@@ -84,9 +84,9 @@ fn demand_retention_distinguishes_shared_and_equal_independent_owners() {
         let independent = build(option, Arc::from(raw.as_ref()));
         assert_equal_identity(&left, &independent);
         assert!(Arc::ptr_eq(&left.path.path, &independent.path.path));
-        assert!(!Arc::ptr_eq(
-            left.windows_long_path_input.as_ref().unwrap(),
-            independent.windows_long_path_input.as_ref().unwrap()
+        assert!(!std::ptr::eq(
+            left.windows_long_path_input().unwrap(),
+            independent.windows_long_path_input().unwrap()
         ));
         assert!(!left.same_retention_owners(&independent));
         assert!(!left.same_retention_owners(&build(!option, raw.dupe())));

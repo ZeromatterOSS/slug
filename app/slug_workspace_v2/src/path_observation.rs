@@ -630,43 +630,37 @@ pub enum PathObservationOperation {
     DirectoryTraversal,
 }
 
+// Keep the public operation order. Variant payloads compare in the same order
+// as the original operation and its separate Windows and image fields.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative, Dupe)]
+enum PathObservationKind {
+    InputImage {
+        request: crate::ImageObservationRequest,
+        path: crate::ImageChargedPath,
+    },
+    Lstat,
+    ReadLink,
+    FileBytes,
+    FileDigest,
+    DirectoryEntries,
+    WindowsLongPath(Arc<[u16]>),
+    WindowsOptionPathLongName(Arc<[u16]>),
+    DirectoryTraversal,
+}
+
 /// One exact operation requested from the outside-DICE observer.
 #[derive(Clone, Allocative, Dupe)]
 pub struct PathObservationDemand {
     namespace: PathObservationNamespace,
     path: NormalizedAbsolutePath,
-    operation: PathObservationOperation,
-    // Both Windows long-name operations share one lossless input allocation.
-    windows_long_path_input: Option<Arc<[u16]>>,
-    // Independent Demand/Key/Need retention must retain the path reservation.
-    image_path: Option<crate::ImageChargedPath>,
+    kind: PathObservationKind,
     cached_hash: u64,
 }
 
 impl PartialEq for PathObservationDemand {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        let Self {
-            namespace,
-            path,
-            operation,
-            windows_long_path_input,
-            image_path,
-            cached_hash: _,
-        } = self;
-        let Self {
-            namespace: other_namespace,
-            path: other_path,
-            operation: other_operation,
-            windows_long_path_input: other_windows_long_path_input,
-            image_path: other_image_path,
-            cached_hash: _,
-        } = other;
-        namespace == other_namespace
-            && path == other_path
-            && operation == other_operation
-            && windows_long_path_input == other_windows_long_path_input
-            && image_path == other_image_path
+        self.structural_fields() == other.structural_fields()
     }
 }
 
@@ -675,39 +669,7 @@ impl Eq for PathObservationDemand {}
 impl Ord for PathObservationDemand {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        let Self {
-            namespace,
-            path,
-            operation,
-            windows_long_path_input,
-            image_path,
-            cached_hash: _,
-        } = self;
-        let Self {
-            namespace: other_namespace,
-            path: other_path,
-            operation: other_operation,
-            windows_long_path_input: other_windows_long_path_input,
-            image_path: other_image_path,
-            cached_hash: _,
-        } = other;
-        let order = namespace.cmp(other_namespace);
-        if order != Ordering::Equal {
-            return order;
-        }
-        let order = path.cmp(other_path);
-        if order != Ordering::Equal {
-            return order;
-        }
-        let order = operation.cmp(other_operation);
-        if order != Ordering::Equal {
-            return order;
-        }
-        let order = windows_long_path_input.cmp(other_windows_long_path_input);
-        if order != Ordering::Equal {
-            return order;
-        }
-        image_path.cmp(other_image_path)
+        self.structural_fields().cmp(&other.structural_fields())
     }
 }
 
@@ -720,13 +682,12 @@ impl PartialOrd for PathObservationDemand {
 
 impl fmt::Debug for PathObservationDemand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (namespace, path, operation, windows_long_path_input, image_path) = self.fields();
         f.debug_struct("PathObservationDemand")
-            .field("namespace", namespace)
-            .field("path", path)
-            .field("operation", operation)
-            .field("windows_long_path_input", windows_long_path_input)
-            .field("image_path", image_path)
+            .field("namespace", &self.namespace)
+            .field("path", &self.path)
+            .field("operation", &self.operation())
+            .field("windows_long_path_input", &self.windows_long_path_input())
+            .field("image_path", &self.image_path())
             .finish()
     }
 }
@@ -739,113 +700,68 @@ impl Hash for PathObservationDemand {
 }
 
 impl PathObservationDemand {
-    /// Physical custody only, after the caller validates semantic agreement.
-    /// Equal paths or image budgets can still own independent reservations.
-    fn same_retention_owners(&self, other: &Self) -> bool {
-        let Self {
-            namespace,
-            path,
-            operation,
-            windows_long_path_input,
-            image_path,
-            cached_hash: _,
-        } = self;
-        let Self {
-            namespace: other_namespace,
-            path: other_path,
-            operation: other_operation,
-            windows_long_path_input: other_windows_input,
-            image_path: other_image_path,
-            cached_hash: _,
-        } = other;
-        let NormalizedAbsolutePath { path } = path;
-        let NormalizedAbsolutePath { path: other_path } = other_path;
-        let same_operation_owners = match operation {
-            PathObservationOperation::InputImage(request) => match other_operation {
-                PathObservationOperation::InputImage(other_request) => {
-                    request.same_retention_owners(other_request)
-                }
-                _ => false,
-            },
-            PathObservationOperation::Lstat
-            | PathObservationOperation::ReadLink
-            | PathObservationOperation::FileBytes
-            | PathObservationOperation::FileDigest
-            | PathObservationOperation::DirectoryEntries
-            | PathObservationOperation::WindowsLongPath
-            | PathObservationOperation::WindowsOptionPathLongName
-            | PathObservationOperation::DirectoryTraversal => operation == other_operation,
-        };
-        namespace == other_namespace
-            && Arc::ptr_eq(path, other_path)
-            && same_operation_owners
-            && match (windows_long_path_input, other_windows_input) {
-                (None, None) => true,
-                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
-                _ => false,
-            }
-            && match (image_path, other_image_path) {
-                (None, None) => true,
-                (Some(left), Some(right)) => left.same_retention_owner(right),
-                _ => false,
-            }
-    }
-
-    // All semantic operations retain the original field order. Exhaustive
-    // destructuring makes a future field require an explicit identity decision.
-    #[inline]
-    fn fields(
+    fn structural_fields(
         &self,
     ) -> (
-        &PathObservationNamespace,
+        PathObservationNamespace,
         &NormalizedAbsolutePath,
-        &PathObservationOperation,
-        &Option<Arc<[u16]>>,
-        &Option<crate::ImageChargedPath>,
+        &PathObservationKind,
     ) {
         let Self {
             namespace,
             path,
-            operation,
-            windows_long_path_input,
-            image_path,
+            kind,
             cached_hash: _,
         } = self;
-        (
-            namespace,
-            path,
-            operation,
-            windows_long_path_input,
-            image_path,
-        )
+        (*namespace, path, kind)
     }
 
-    fn hash_fields<H: Hasher>(&self, state: &mut H) {
-        let (namespace, path, operation, windows_long_path_input, image_path) = self.fields();
-        namespace.hash(state);
-        path.hash(state);
-        operation.hash(state);
-        windows_long_path_input.hash(state);
-        image_path.hash(state);
+    /// Physical custody only, after the caller validates semantic agreement.
+    /// Equal paths or image budgets can still own independent reservations.
+    fn same_retention_owners(&self, other: &Self) -> bool {
+        self.namespace == other.namespace
+            && Arc::ptr_eq(&self.path.path, &other.path.path)
+            && match (&self.kind, &other.kind) {
+                (
+                    PathObservationKind::InputImage { request, path },
+                    PathObservationKind::InputImage {
+                        request: other_request,
+                        path: other_path,
+                    },
+                ) => {
+                    request.same_retention_owners(other_request)
+                        && path.same_retention_owner(other_path)
+                }
+                (
+                    PathObservationKind::WindowsLongPath(left),
+                    PathObservationKind::WindowsLongPath(right),
+                )
+                | (
+                    PathObservationKind::WindowsOptionPathLongName(left),
+                    PathObservationKind::WindowsOptionPathLongName(right),
+                ) => Arc::ptr_eq(left, right),
+                (left, right) => left == right,
+            }
     }
 
-    fn from_fields(
+    fn from_kind(
         namespace: PathObservationNamespace,
         path: NormalizedAbsolutePath,
-        operation: PathObservationOperation,
-        windows_long_path_input: Option<Arc<[u16]>>,
-        image_path: Option<crate::ImageChargedPath>,
+        kind: PathObservationKind,
     ) -> Self {
         let mut demand = Self {
             namespace,
             path,
-            operation,
-            windows_long_path_input,
-            image_path,
+            kind,
             cached_hash: 0,
         };
+        // Keep the established routing hash stream as storage changes.
         let mut hasher = StarlarkHasher::new();
-        demand.hash_fields(&mut hasher);
+        demand.namespace.hash(&mut hasher);
+        demand.path.hash(&mut hasher);
+        demand.operation().hash(&mut hasher);
+        demand.windows_long_path_input().hash(&mut hasher);
+        demand.image_path().hash(&mut hasher);
         demand.cached_hash = hasher.finish();
         demand
     }
@@ -855,18 +771,28 @@ impl PathObservationDemand {
         path: NormalizedAbsolutePath,
         operation: PathObservationOperation,
     ) -> Self {
-        assert!(
-            operation != PathObservationOperation::WindowsLongPath
-                && operation != PathObservationOperation::WindowsOptionPathLongName
-                && !matches!(operation, PathObservationOperation::InputImage(_)),
-            "Windows UTF-16 operations require their dedicated Host demand constructors"
-        );
-        assert!(
-            operation != PathObservationOperation::DirectoryTraversal
-                || namespace == PathObservationNamespace::Host,
-            "directory traversal observations require the Host namespace"
-        );
-        Self::from_fields(namespace, path, operation, None, None)
+        let kind = match operation {
+            PathObservationOperation::Lstat => PathObservationKind::Lstat,
+            PathObservationOperation::ReadLink => PathObservationKind::ReadLink,
+            PathObservationOperation::FileBytes => PathObservationKind::FileBytes,
+            PathObservationOperation::FileDigest => PathObservationKind::FileDigest,
+            PathObservationOperation::DirectoryEntries => PathObservationKind::DirectoryEntries,
+            PathObservationOperation::DirectoryTraversal => {
+                assert!(
+                    namespace == PathObservationNamespace::Host,
+                    "directory traversal observations require the Host namespace"
+                );
+                PathObservationKind::DirectoryTraversal
+            }
+            PathObservationOperation::InputImage(_)
+            | PathObservationOperation::WindowsLongPath
+            | PathObservationOperation::WindowsOptionPathLongName => {
+                panic!(
+                    "Windows UTF-16 operations require their dedicated Host demand constructors"
+                );
+            }
+        };
+        Self::from_kind(namespace, path, kind)
     }
 
     /// Requests Windows short-name expansion while retaining the exact raw
@@ -875,12 +801,10 @@ impl PathObservationDemand {
         path: NormalizedAbsolutePath,
         windows_long_path_input: Arc<[u16]>,
     ) -> Self {
-        Self::from_fields(
+        Self::from_kind(
             PathObservationNamespace::Host,
             path,
-            PathObservationOperation::WindowsLongPath,
-            Some(windows_long_path_input),
-            None,
+            PathObservationKind::WindowsLongPath(windows_long_path_input),
         )
     }
 
@@ -891,12 +815,10 @@ impl PathObservationDemand {
         path: NormalizedAbsolutePath,
         windows_long_path_input: Arc<[u16]>,
     ) -> Self {
-        Self::from_fields(
+        Self::from_kind(
             PathObservationNamespace::Host,
             path,
-            PathObservationOperation::WindowsOptionPathLongName,
-            Some(windows_long_path_input),
-            None,
+            PathObservationKind::WindowsOptionPathLongName(windows_long_path_input),
         )
     }
 
@@ -911,17 +833,18 @@ impl PathObservationDemand {
         {
             return Err(crate::ImageDescriptorBudgetError::ForeignBudget);
         }
-        Ok(Self::from_fields(
+        Ok(Self::from_kind(
             namespace,
             path.normalized(),
-            PathObservationOperation::InputImage(request),
-            None,
-            Some(path),
+            PathObservationKind::InputImage { request, path },
         ))
     }
 
     pub fn image_path(&self) -> Option<&crate::ImageChargedPath> {
-        self.image_path.as_ref()
+        match &self.kind {
+            PathObservationKind::InputImage { path, .. } => Some(path),
+            _ => None,
+        }
     }
 
     pub const fn namespace(&self) -> PathObservationNamespace {
@@ -933,11 +856,29 @@ impl PathObservationDemand {
     }
 
     pub fn operation(&self) -> PathObservationOperation {
-        self.operation.dupe()
+        match &self.kind {
+            PathObservationKind::InputImage { request, .. } => {
+                PathObservationOperation::InputImage(request.dupe())
+            }
+            PathObservationKind::Lstat => PathObservationOperation::Lstat,
+            PathObservationKind::ReadLink => PathObservationOperation::ReadLink,
+            PathObservationKind::FileBytes => PathObservationOperation::FileBytes,
+            PathObservationKind::FileDigest => PathObservationOperation::FileDigest,
+            PathObservationKind::DirectoryEntries => PathObservationOperation::DirectoryEntries,
+            PathObservationKind::WindowsLongPath(_) => PathObservationOperation::WindowsLongPath,
+            PathObservationKind::WindowsOptionPathLongName(_) => {
+                PathObservationOperation::WindowsOptionPathLongName
+            }
+            PathObservationKind::DirectoryTraversal => PathObservationOperation::DirectoryTraversal,
+        }
     }
 
     pub fn windows_long_path_input(&self) -> Option<&[u16]> {
-        self.windows_long_path_input.as_deref()
+        match &self.kind {
+            PathObservationKind::WindowsLongPath(input)
+            | PathObservationKind::WindowsOptionPathLongName(input) => Some(input),
+            _ => None,
+        }
     }
 }
 

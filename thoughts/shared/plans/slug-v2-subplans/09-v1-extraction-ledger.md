@@ -2,6 +2,11 @@
 
 ## WP425 rooted repository consumers
 
+Path demand rows reuse `Arc`, `Dupe` and `Allocative`. The payload layout follows
+Zabel `0795445f3`'s `fs/observations.zig` `PathMetadata` and Bazel 9.2
+`FileStateValue`. The 144-byte row preserves the original hash, ordering and
+lease identity, saving 16 bytes per demand without another allocation.
+
 The selected [root-route operational hash reuse](wp1225-general-repository-workspace-design.md#immutable-root-route-operational-hash-reuse)
 applies the existing Buck2 `Hashed` distinction between weak lookup routing and
 complete identity. One private immutable Arc data owner retains every original

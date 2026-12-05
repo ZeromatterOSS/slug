@@ -464,10 +464,10 @@ fn union_superset_isolates_path_windows_and_result_owner_mismatches() {
             NormalizedAbsolutePath::new("/superset/windows").unwrap(),
             Arc::from(&[67u16, 58, 92, 97][..]),
         );
-        let mut foreign_windows = key.dupe();
-        foreign_windows.windows_long_path_input = Some(Arc::from(
-            key.windows_long_path_input.as_ref().unwrap().as_ref(),
-        ));
+        let foreign_windows = constructor(
+            key.path().dupe(),
+            Arc::from(key.windows_long_path_input().unwrap()),
+        );
         let result = match key.operation() {
             PathObservationOperation::WindowsLongPath => Arc::new(
                 PathObservationResult::WindowsLongPath(Arc::from(&[67u16, 58, 92, 97][..])),

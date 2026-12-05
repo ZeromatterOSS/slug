@@ -37,38 +37,46 @@ fn plain(text: &str) -> PathObservationDemand {
 // Independent copy of the original derived Hash field stream, not the cache's
 // production writer. No weak scalar enters generic NormalizedAbsolutePath Hash.
 fn reference_hash(value: &PathObservationDemand, hasher: &mut impl Hasher) {
-    value.namespace.hash(hasher);
-    value.path.hash(hasher);
-    value.operation.hash(hasher);
-    value.windows_long_path_input.hash(hasher);
-    value.image_path.hash(hasher);
+    let (namespace, path, operation, windows, image) = fields(value);
+    namespace.hash(hasher);
+    path.hash(hasher);
+    operation.hash(hasher);
+    windows.hash(hasher);
+    image.hash(hasher);
 }
 fn fields(
     value: &PathObservationDemand,
 ) -> (
     &PathObservationNamespace,
     &NormalizedAbsolutePath,
-    &PathObservationOperation,
-    &Option<Arc<[u16]>>,
-    &Option<ImageChargedPath>,
+    PathObservationOperation,
+    Option<&Arc<[u16]>>,
+    Option<&ImageChargedPath>,
 ) {
+    let (windows, image) = match &value.kind {
+        PathObservationKind::WindowsLongPath(input)
+        | PathObservationKind::WindowsOptionPathLongName(input) => (Some(input), None),
+        PathObservationKind::InputImage { path, .. } => (None, Some(path)),
+        _ => (None, None),
+    };
     (
         &value.namespace,
         &value.path,
-        &value.operation,
-        &value.windows_long_path_input,
-        &value.image_path,
+        value.operation(),
+        windows,
+        image,
     )
 }
 struct OriginalDebug<'a>(&'a PathObservationDemand);
 impl fmt::Debug for OriginalDebug<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (namespace, path, operation, windows, image) = fields(self.0);
         f.debug_struct("PathObservationDemand")
-            .field("namespace", &self.0.namespace)
-            .field("path", &self.0.path)
-            .field("operation", &self.0.operation)
-            .field("windows_long_path_input", &self.0.windows_long_path_input)
-            .field("image_path", &self.0.image_path)
+            .field("namespace", namespace)
+            .field("path", path)
+            .field("operation", &operation)
+            .field("windows_long_path_input", &windows)
+            .field("image_path", &image)
             .finish()
     }
 }
@@ -198,9 +206,32 @@ fn demand_cache_collisions_preserve_original_five_field_equality_order_and_debug
     // Isolate the fifth field in a private test corruption. No such inconsistent
     // selector can be created through the public checked constructor.
     let mut changed_image_field = values[7].dupe();
-    changed_image_field.image_path =
-        Some(ImageChargedPath::pin_existing(path("/demand/other"), &bank).unwrap());
+    let PathObservationKind::InputImage { path: charged, .. } = &mut changed_image_field.kind
+    else {
+        panic!("expected an image observation");
+    };
+    *charged = ImageChargedPath::pin_existing(path("/demand/other"), &bank).unwrap();
     values.push(changed_image_field);
+    for operation in [
+        PathObservationOperation::ReadLink,
+        PathObservationOperation::FileDigest,
+        PathObservationOperation::DirectoryEntries,
+        PathObservationOperation::DirectoryTraversal,
+    ] {
+        let value = PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            path("/demand/a"),
+            operation.dupe(),
+        );
+        assert_eq!(value.operation(), operation);
+        values.push(value);
+    }
+    values.push(image(
+        &bank,
+        "/demand",
+        "/demand/a",
+        ImageObservationOperation::Lstat,
+    ));
     for value in &mut values {
         value.cached_hash = 5;
     }
@@ -268,7 +299,7 @@ async fn actual_path_key_short_and_long_needs_hash_with_fixed_postconstruction_w
 }
 
 #[test]
-fn demand_inline_cache_layout_and_existing_payload_owners_retire_exactly() {
+fn demand_compact_layout_and_existing_payload_owners_retire_exactly() {
     #[allow(dead_code)]
     struct OriginalDemand {
         namespace: PathObservationNamespace,
@@ -276,19 +307,20 @@ fn demand_inline_cache_layout_and_existing_payload_owners_retire_exactly() {
         operation: PathObservationOperation,
         windows_long_path_input: Option<Arc<[u16]>>,
         image_path: Option<ImageChargedPath>,
+        cached_hash: u64,
     }
     let old = std::mem::size_of::<OriginalDemand>();
     let new = std::mem::size_of::<PathObservationDemand>();
     let key = std::mem::size_of::<PathObservationKey>();
     let old_row = std::mem::size_of::<(OriginalDemand, Arc<PathObservationResult>)>();
     let new_row = std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>();
-    let delta = new.checked_sub(old).unwrap();
+    let saved = old.checked_sub(new).unwrap();
     println!(
-        "DEMAND_HASH_LAYOUT legacy={old} demand={new} key={key} legacy_row={old_row} row={new_row} positive_delta={delta}"
+        "PATH_DEMAND_LAYOUT previous={old} demand={new} key={key} previous_row={old_row} row={new_row} saved={saved}"
     );
-    assert_eq!(delta, std::mem::size_of::<u64>());
+    assert!(saved >= std::mem::size_of::<usize>());
     assert_eq!(key, new);
-    assert_eq!(new_row - old_row, delta);
+    assert_eq!(old_row - new_row, saved);
     assert_eq!(
         std::mem::size_of::<NormalizedAbsolutePath>(),
         std::mem::size_of::<Arc<PathBuf>>()

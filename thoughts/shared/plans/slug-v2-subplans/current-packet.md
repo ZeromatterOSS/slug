@@ -110,7 +110,11 @@ Reusing the prepared Archive parent reduces extraction outside liblzma from
 4.54–4.57 s in the O3 candidates. All four reach 60 Archives at the deadline
 with the same XZ byte counts. All 143 selected O3 checks pass.
 Mixed Cquery profiles identify allocation, byte copying and label hashing
-(`ce38594ce`). Prior reductions cover path transfers and merges (`742244a3b`,
+(`ce38594ce`). Packed path demands shrink from 160 to 144 bytes per row.
+All 213 selected O3 checks pass. All four cold replays return 903 locked
+Generate entries and reach the work deadline after 59 Archives. Mixed retry
+time is 7.52–7.67 s in controls and 7.56–7.73 s with the packed layout.
+Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
 from 55 to 58 Archives at the deadline (`f3fda1db2`). Merging each package

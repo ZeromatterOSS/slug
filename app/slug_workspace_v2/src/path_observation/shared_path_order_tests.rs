@@ -280,9 +280,9 @@ fn shared_path_order_preserves_other_demand_fields_and_image_custody() {
         (
             value.namespace,
             value.path.as_path().to_path_buf(),
-            value.operation.dupe(),
-            value.windows_long_path_input.dupe(),
-            value.image_path.dupe(),
+            value.operation(),
+            value.windows_long_path_input().map(<[u16]>::to_vec),
+            value.image_path().cloned(),
         )
     };
     for (index, left) in values.iter().enumerate() {
