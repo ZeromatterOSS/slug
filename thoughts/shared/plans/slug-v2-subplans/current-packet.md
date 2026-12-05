@@ -99,9 +99,10 @@ and 7.39 s of Archive dispatch. `sorted_vector_map` waits at six records for
 389 retries. Of 295 retries with fresh paths, zero address its workspace.
 `SLUG_TEST_REPOSITORY_EFFECT_WAIT` counts 125 reservation Needs and 14
 operation Needs in 140 selected evaluations, with zero path Needs or successful
-results. The isolated [Git oracle][git-mirror] has explicit mirror inputs. The
-full probe's request forwards only `CC`, `HOME`, and `PATH`, so the host mirror
-configuration cannot establish equivalent Git inputs. All 59 O3 checks pass.
+results. The local full-query harness supplies `CC`, `HOME`, and `PATH` only.
+It needs explicit guest inputs to match the isolated [Git oracle][git-mirror].
+A depth-one Host fetch of the pinned commit verifies the same tree with six
+mirror files totaling 631,958 bytes. All 59 focused O3 checks pass.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
