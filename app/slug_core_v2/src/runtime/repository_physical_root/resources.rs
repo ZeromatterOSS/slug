@@ -61,6 +61,8 @@ pub(in crate::runtime) struct RepositoryRootResources {
     bytes: ImageDescriptorBudget,
     usage: Mutex<Usage>,
     archive_replay: Mutex<Option<Weak<ArchiveReplay>>>,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    probe: Option<Weak<crate::runtime::probe_observer::Observer>>,
     // The native bank's own allocation is retained before this credit retires.
     _control: ImageDescriptorReservation,
 }
@@ -78,6 +80,10 @@ impl RepositoryRootResources {
             bytes,
             usage: Mutex::new(Usage::default()),
             archive_replay: Mutex::new(None),
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            probe: crate::runtime::probe_observer::capture()
+                .as_ref()
+                .map(Arc::downgrade),
             _control: control,
         }))
     }
@@ -160,6 +166,7 @@ impl RepositoryRootResources {
             peak_backing_bytes: usage.peak_backing,
         }
     }
+    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
     pub(in crate::runtime) fn reserve(
         self: &Arc<Self>,
         bytes: usize,
@@ -180,6 +187,7 @@ impl RepositoryRootResources {
         result
     }
 
+    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
     pub(in crate::runtime) fn reserve_optional(
         self: &Arc<Self>,
         bytes: usize,
@@ -190,6 +198,7 @@ impl RepositoryRootResources {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
     pub(super) fn reserve_selected_scratch(
         self: &Arc<Self>,
         bytes: usize,
@@ -198,6 +207,7 @@ impl RepositoryRootResources {
         self.reserve_slots(bytes, 1, quota.0, true)
     }
 
+    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
     fn reserve_slots(
         self: &Arc<Self>,
         bytes: usize,
@@ -223,11 +233,26 @@ impl RepositoryRootResources {
             if selected_scratch && usage.selected_scratch >= 2 {
                 return Err(PhysicalRootError::Resource);
             }
-            let next_fds = usage
+            let Some(next_fds) = usage
                 .fds
                 .checked_add(fds)
                 .filter(|v| *v <= self.limits.native_fds)
-                .ok_or(PhysicalRootError::Resource)?;
+            else {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                {
+                    let live = usage.fds;
+                    drop(usage);
+                    if let Some(observer) = self.probe.as_ref().and_then(Weak::upgrade) {
+                        observer.record_native_fd_refusal(
+                            live,
+                            fds,
+                            self.limits.native_fds,
+                            std::panic::Location::caller(),
+                        );
+                    }
+                }
+                return Err(PhysicalRootError::Resource);
+            };
             let Some(next_backing) = usage
                 .backing
                 .checked_add(backing)
@@ -258,6 +283,32 @@ impl RepositoryRootResources {
             },
         })
     }
+}
+
+#[cfg(all(test, feature = "native-probe-observer"))]
+#[test]
+fn native_fd_refusal_reports_the_worker_reservation() {
+    let probe = crate::runtime::probe_observer::ProbeGuard::install_for_test().unwrap();
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 1, 4096).unwrap())
+            .unwrap();
+    let credit = resources.reserve(0, 1, 0).unwrap();
+    let caller_line = std::thread::spawn(move || {
+        let line = line!() + 1;
+        let refused = resources.reserve(0, 1, 0);
+        assert!(matches!(refused, Err(PhysicalRootError::Resource)));
+        line
+    })
+    .join()
+    .unwrap();
+    let report = probe.observer().workspace_setup_report();
+    assert_eq!(
+        report["last_native_fd_refusal"],
+        serde_json::json!({
+            "live": 1, "requested": 1, "limit": 1, "file": "resources.rs", "line": caller_line,
+        })
+    );
+    drop(credit);
 }
 
 #[derive(Debug)]

@@ -205,6 +205,7 @@ pub(super) struct Totals {
     pub(super) source_attempt_refusal: Option<SourceAttemptRefusal>,
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
+    last_native_fd_refusal: Option<([usize; 3], &'static std::panic::Location<'static>)>,
     backing_inventory: Option<BackingInventory>,
     closed_archive_quotas: [Option<(u32, u32, u32, u32)>; CLOSED_ARCHIVE_QUOTA_ROWS],
 }
@@ -222,6 +223,16 @@ impl Totals {
         limit: usize,
     ) {
         self.last_retained_refusal = Some([sampled_live, requested, limit]);
+    }
+
+    pub(super) fn record_native_fd_refusal(
+        &mut self,
+        live: usize,
+        requested: usize,
+        limit: usize,
+        caller: &'static std::panic::Location<'static>,
+    ) {
+        self.last_native_fd_refusal = Some(([live, requested, limit], caller));
     }
 
     pub(super) fn record_backing_inventory(&mut self, inventory: BackingInventory) {
@@ -324,6 +335,11 @@ impl Totals {
             "rows": &self.rows[SETUP_START..],
             "host_mirror_overlaps_helper_calls": true,
             "projected_first_archive_overlaps_archive_dispatch": true,
+            "last_native_fd_refusal": self.last_native_fd_refusal.map(|([live, requested, limit], caller)| {
+                let file = caller.file().rsplit(['/', '\\']).next().unwrap_or_default();
+                let file = file.get(file.len().saturating_sub(32)..).unwrap_or_default();
+                json!({"live": live, "requested": requested, "limit": limit, "file": file, "line": caller.line()})
+            }),
         })
     }
 }
@@ -584,6 +600,7 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
         }),
         last_backing_refusal: Some([u64::MAX; 3]),
         last_retained_refusal: Some([usize::MAX; 3]),
+        last_native_fd_refusal: Some(([usize::MAX; 3], std::panic::Location::caller())),
         backing_inventory: Some(BackingInventory {
             root_counts: [u64::MAX; 6],
             root_debit_bytes: u64::MAX,

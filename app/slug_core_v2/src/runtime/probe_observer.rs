@@ -607,6 +607,21 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn record_native_fd_refusal(
+        &self,
+        live: usize,
+        requested: usize,
+        limit: usize,
+        caller: &'static std::panic::Location<'static>,
+    ) {
+        self.test_counters
+            .workspace_progress
+            .lock()
+            .expect("workspace progress sampler poisoned")
+            .record_native_fd_refusal(live, requested, limit, caller);
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_backing_inventory(&self, inventory: workspace_progress::BackingInventory) {
         self.test_counters
             .workspace_progress
