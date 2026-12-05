@@ -468,11 +468,22 @@ impl Observer {
 
     #[cfg(test)]
     pub(crate) fn workspace_progress_report(&self) -> serde_json::Value {
-        self.test_counters
+        let mut report = self
+            .test_counters
             .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
-            .report()
+            .report();
+        if let Some(wait) = slug_loading_v2::repository_effect_wait_snapshot() {
+            report["selected_repository_effect_wait"] = serde_json::json!({
+                "selected": wait.selected,
+                "complete": wait.complete,
+                "boundaries": slug_loading_v2::REPOSITORY_EFFECT_WAIT_BOUNDARIES,
+                "channels": slug_loading_v2::REPOSITORY_EFFECT_WAIT_CHANNELS,
+                "need": wait.need,
+            });
+        }
+        report
     }
 
     #[cfg(test)]

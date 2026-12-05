@@ -81,6 +81,8 @@ use crate::repository_rule_context::invoke_repository_rule_with_host_paths;
 
 mod general;
 mod invocation;
+#[cfg(feature = "native-probe-observer")]
+pub(crate) mod probe;
 mod source_binding;
 mod source_snapshot;
 use invocation::invoke_repository_rule_with_label_paths;
@@ -1641,13 +1643,21 @@ async fn compute_effect(
         );
     };
     let repository = repository.clone();
+    #[cfg(feature = "native-probe-observer")]
+    let wait_probe = probe::Probe::select(repository.spec_parts().0.as_str());
     let workspace_demand = match &workspace_context {
         Some(context) => {
             match general::reservation(ctx, key, context, &certificate, &repository, &observations)
                 .await
             {
                 Ok((demand, observed)) => Some((demand, observed)),
-                Err(outcome) => return outcome,
+                Err(outcome) => {
+                    #[cfg(feature = "native-probe-observer")]
+                    if let Some(probe) = wait_probe {
+                        probe.outcome(probe::Boundary::Reservation, &outcome);
+                    }
+                    return outcome;
+                }
             }
         }
         None => None,
@@ -1659,7 +1669,13 @@ async fn compute_effect(
     let (module, observations) =
         match load_definition_module(ctx, key, &certificate, label, mode, observations).await {
             Ok(value) => value,
-            Err(terminal) => return terminal,
+            Err(terminal) => {
+                #[cfg(feature = "native-probe-observer")]
+                if let Some(probe) = wait_probe {
+                    probe.outcome(probe::Boundary::Definition, &terminal);
+                }
+                return terminal;
+            }
         };
     let module = match module {
         Ok(module) => module,
@@ -1723,7 +1739,12 @@ async fn compute_effect(
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
-        return SourcePreparationOutcome::Need(environment_need(key.workspace.dupe(), unknown));
+        let needs = environment_need(key.workspace.dupe(), unknown);
+        #[cfg(feature = "native-probe-observer")]
+        if let Some(probe) = wait_probe {
+            probe.need(probe::Boundary::Environment, &needs);
+        }
+        return SourcePreparationOutcome::Need(needs);
     }
     let platform = match ctx
         .compute(&RepositoryPlatformKey::new(key.workspace.dupe()))
@@ -1763,6 +1784,10 @@ async fn compute_effect(
         if let Err(outcome) =
             verify_enumerated_environment(ctx, key, &certificate, &transaction, &observations).await
         {
+            #[cfg(feature = "native-probe-observer")]
+            if let Some(probe) = wait_probe {
+                probe.outcome(probe::Boundary::Environment, &outcome);
+            }
             return outcome;
         }
         match input.with_workspace(observed, demand) {
@@ -1798,7 +1823,13 @@ async fn compute_effect(
     .await
     {
         Ok(value) => value,
-        Err(terminal) => return terminal,
+        Err(terminal) => {
+            #[cfg(feature = "native-probe-observer")]
+            if let Some(probe) = wait_probe {
+                probe.outcome(probe::Boundary::Invocation, &terminal);
+            }
+            return terminal;
+        }
     };
     let unknown = invocation
         .dynamic_environment()
@@ -1807,7 +1838,12 @@ async fn compute_effect(
         .cloned()
         .collect::<Vec<_>>();
     if !unknown.is_empty() {
-        return SourcePreparationOutcome::Need(environment_need(key.workspace.dupe(), unknown));
+        let needs = environment_need(key.workspace.dupe(), unknown);
+        #[cfg(feature = "native-probe-observer")]
+        if let Some(probe) = wait_probe {
+            probe.need(probe::Boundary::FinalEnvironment, &needs);
+        }
+        return SourcePreparationOutcome::Need(needs);
     }
     let dynamic_observed = match verified_environment(
         ctx,
@@ -1842,6 +1878,10 @@ async fn compute_effect(
         workspace_realization: invocation.workspace_realization.clone(),
         plan: invocation.into_plan(),
     });
+    #[cfg(feature = "native-probe-observer")]
+    if let Some(probe) = wait_probe {
+        probe.complete();
+    }
     SourcePreparationOutcome::Complete(Ok((Arc::new(result), observations)))
 }
 

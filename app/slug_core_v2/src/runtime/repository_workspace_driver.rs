@@ -629,6 +629,13 @@ impl NativeDemandCommand<'_> {
             observer.observe_writer_retry(WriterRetry::ReadyBoundRoot);
             return;
         }
+        let namespace =
+            slug_workspace_v2::PathObservationNamespace::Materialization(reservation.instance());
+        let fresh_bound_paths = needs.path_observations().is_some_and(|paths| {
+            paths.demands().iter().any(|demand| {
+                demand.namespace() == namespace && self.path_observations.get(demand).is_none()
+            })
+        });
         observer.observe_writer_retry(WriterRetry::Waiting {
             lease: reservation.lease(),
             instance: reservation.instance().value(),
@@ -637,6 +644,7 @@ impl NativeDemandCommand<'_> {
             reservations: !needs.workspace_reservations().is_empty(),
             other_operations: !needs.workspace_operations().is_empty(),
             fresh_paths: self.has_fresh_path_observations(needs),
+            fresh_bound_paths,
             fresh_environment: needs.repository_environment().is_some_and(|environment| {
                 environment
                     .names()

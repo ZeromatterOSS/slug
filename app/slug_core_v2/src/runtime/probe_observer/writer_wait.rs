@@ -14,6 +14,7 @@ pub(crate) enum WriterRetry<'a> {
         reservations: bool,
         other_operations: bool,
         fresh_paths: bool,
+        fresh_bound_paths: bool,
         fresh_environment: bool,
     },
 }
@@ -25,6 +26,7 @@ struct Wait {
     reservations: u32,
     other_operations: u32,
     fresh_paths: u32,
+    fresh_bound_paths: u32,
     fresh_environment: u32,
 }
 
@@ -47,6 +49,7 @@ impl WriterWait {
             reservations,
             other_operations,
             fresh_paths,
+            fresh_bound_paths,
             fresh_environment,
         } = retry
         else {
@@ -67,6 +70,7 @@ impl WriterWait {
             reservations: 0,
             other_operations: 0,
             fresh_paths: 0,
+            fresh_bound_paths: 0,
             fresh_environment: 0,
         });
         wait.retries = wait.retries.saturating_add(1);
@@ -75,6 +79,9 @@ impl WriterWait {
             .other_operations
             .saturating_add(u32::from(other_operations));
         wait.fresh_paths = wait.fresh_paths.saturating_add(u32::from(fresh_paths));
+        wait.fresh_bound_paths = wait
+            .fresh_bound_paths
+            .saturating_add(u32::from(fresh_bound_paths));
         wait.fresh_environment = wait
             .fresh_environment
             .saturating_add(u32::from(fresh_environment));
@@ -105,6 +112,7 @@ impl WriterWait {
                     "with_reservations": wait.reservations,
                     "with_other_operations": wait.other_operations,
                     "with_fresh_paths": wait.fresh_paths,
+                    "with_fresh_bound_paths": wait.fresh_bound_paths,
                     "with_fresh_environment": wait.fresh_environment,
                 })
             }),
@@ -115,14 +123,15 @@ impl WriterWait {
 #[test]
 fn writer_wait_distinguishes_retries_from_a_changed_transcript_or_scope() {
     let mut waits = WriterWait::default();
-    let sample = |lease, records, reservations, fresh_paths| WriterRetry::Waiting {
+    let sample = |lease, records, reservations, fresh_bound_paths| WriterRetry::Waiting {
         lease,
         instance: 3,
         repository: "first",
         records,
         reservations,
         other_operations: false,
-        fresh_paths,
+        fresh_paths: true,
+        fresh_bound_paths,
         fresh_environment: false,
     };
     waits.observe(sample(1, 1, true, false));
@@ -135,5 +144,6 @@ fn writer_wait_distinguishes_retries_from_a_changed_transcript_or_scope() {
     assert_eq!(report["waiting_bound_retries"], 5);
     assert_eq!(report["longest_bound_wait"]["retries"], 2);
     assert_eq!(report["longest_bound_wait"]["with_reservations"], 2);
-    assert_eq!(report["longest_bound_wait"]["with_fresh_paths"], 1);
+    assert_eq!(report["longest_bound_wait"]["with_fresh_paths"], 2);
+    assert_eq!(report["longest_bound_wait"]["with_fresh_bound_paths"], 1);
 }

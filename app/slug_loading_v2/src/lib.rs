@@ -340,6 +340,18 @@ pub use module_extension_repository_file_effect::HostSelectedRepositoryFileEffec
 pub use module_extension_repository_file_effect::HostSelectedRepositoryFileEffectObservationKey;
 #[doc(hidden)]
 pub use module_extension_repository_file_effect::ObservedHostSelectedRepositoryFileEffect;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use module_extension_repository_file_effect::probe::REPOSITORY_EFFECT_WAIT_BOUNDARIES;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use module_extension_repository_file_effect::probe::REPOSITORY_EFFECT_WAIT_CHANNELS;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use module_extension_repository_file_effect::probe::RepositoryEffectWaitSnapshot;
+#[cfg(feature = "native-probe-observer")]
+#[doc(hidden)]
+pub use module_extension_repository_file_effect::probe::repository_effect_wait_snapshot;
 #[doc(hidden)]
 pub use module_extension_repository_validation::HostGeneratedRepositoryMapping;
 #[doc(hidden)]

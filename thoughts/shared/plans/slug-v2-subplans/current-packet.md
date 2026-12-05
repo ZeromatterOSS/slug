@@ -94,9 +94,14 @@ Staged preflight now charges only the bounded batch it can issue. Both 16-worker
 reruns reach the deadline after 83–84 Archives with 448–450 native FDs and
 916–923 MiB sampled Core PSS. One-worker runs reach 58–59 Archives. All four
 return 903 locked Generate entries. All 72 focused and installed checks pass.
-At 86 Archives the 16-worker trace records 9.52 s of graph computation and
-7.35 s of Archive dispatch. `sorted_vector_map` stays bound at six records
-through 407 retries, 307 with fresh path observations.
+The 16-worker O3 trace reaches 85 Archives, with 9.39 s of graph computation
+and 7.39 s of Archive dispatch. `sorted_vector_map` waits at six records for
+389 retries. Of 295 retries with fresh paths, zero address its workspace.
+`SLUG_TEST_REPOSITORY_EFFECT_WAIT` counts 125 reservation Needs and 14
+operation Needs in 140 selected evaluations, with zero path Needs or successful
+results. The isolated [Git oracle][git-mirror] has explicit mirror inputs. The
+full probe's request forwards only `CC`, `HOME`, and `PATH`, so the host mirror
+configuration cannot establish equivalent Git inputs. All 59 O3 checks pass.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
@@ -343,6 +348,7 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [physical-demand-roots]: wp1225-physical-demand-root-selection.json
 [file-replay]: wp1225-file-replay-body-reuse.json
 [query-preparation]: wp1225-pinned-query-preparation.json
+[git-mirror]: wp1225-pinned-git-mirror-listing.json
 [configured-dependencies]: wp1225-pinned-configured-dependencies.json
 [function-owner-admission]: wp1225-function-owner-physical-admission.json
 [catalog-memo]: wp1225-function-owner-catalog-memo.json
