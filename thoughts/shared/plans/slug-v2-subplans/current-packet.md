@@ -97,6 +97,11 @@ reach 393 versus 387–391. All four return 903 locked Generate entries and reac
 the deadline. At 24 roots mixed graph retries take 5.19–5.24 s and seven XZ
 decodes take 4.12–4.13 s. Use 24 roots for pinned qualification. The earlier
 eight-root comparison is at `ae0ab813d`.
+Native input staging reuses the canonical workspace path across retries,
+acceptance and restoration. Single-row updates use arrays. All 71 focused and
+nine installed O3 checks pass. Alternating pinned replays spend 99.7–101.3 µs
+per staging attempt versus 98.8–101.2 µs in controls. Candidates reach 160–161
+Archives versus 158 in both controls. All stop at the work deadline.
 Final snapshot verification groups sibling name checks under a freshly opened
 parent and resolves the parent again after checking its children. In O3 pairs,
 filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take

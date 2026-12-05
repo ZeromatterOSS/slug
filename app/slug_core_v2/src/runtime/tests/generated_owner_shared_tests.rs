@@ -345,7 +345,7 @@ fn reciprocal_owner_cycle_spans_two_independently_bound_request_proxies() {
                 ).unwrap();
                 install_selected_extension_download_transaction(
                     &mut data,
-                    &fixture.runtime.workspace,
+                    fixture.runtime.repository_materializer.workspace(),
                     &native.download_results,
                 ).unwrap();
                 data.data.set(RepositoryExecuteEpoch::active(native.lease.0, native.execute_transcript.dupe()));

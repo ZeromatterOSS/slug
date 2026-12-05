@@ -8609,7 +8609,7 @@ impl NativeDemandCommand<'_> {
         self.install_command_registry_epoch(&mut data)?;
         install_selected_extension_download_transaction(
             &mut data,
-            &self.runtime.workspace,
+            self.runtime.repository_materializer.workspace(),
             &self.download_results,
         )
         .map_err(NativeDemandSessionError::Injection)?;
@@ -8672,6 +8672,7 @@ impl NativeDemandCommand<'_> {
         &self,
         updater: &mut DiceTransactionUpdater,
     ) -> Result<(), NativeDemandSessionError> {
+        let workspace = self.runtime.repository_materializer.workspace();
         // The snapshot is fixed for this leased command. Only another
         // environment Need grows the frontier between committed attempts.
         let environment_frontiers = (!self.repository_environment_cells_committed).then_some((
@@ -8695,7 +8696,7 @@ impl NativeDemandCommand<'_> {
             .map_err(NativeDemandSessionError::Injection)?;
         inject_selected_extension_downloads(
             updater,
-            &self.runtime.workspace,
+            workspace,
             &self.download_results,
             &self.prior.download_results,
         )
@@ -8707,26 +8708,22 @@ impl NativeDemandCommand<'_> {
             .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_filesystem_epoch(
             updater,
-            &self.runtime.workspace,
+            workspace,
             RepositoryFilesystemEpoch::active(self.lease.0, self.filesystem_transcript.dupe()),
         )
         .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_execute_epoch(
             updater,
-            &self.runtime.workspace,
+            workspace,
             RepositoryExecuteEpoch::active(self.lease.0, self.execute_transcript.dupe()),
         )
         .map_err(NativeDemandSessionError::Injection)?;
         self.workspace_input_ledger
-            .inject_attempt(
-                updater,
-                self.runtime.repository_materializer.workspace(),
-                self.current_workspace_epoch(),
-            )
+            .inject_attempt(updater, workspace, self.current_workspace_epoch())
             .map_err(NativeDemandSessionError::Injection)?;
         inject_repository_source_snapshot_epoch(
             updater,
-            &self.runtime.workspace,
+            workspace,
             self.current_source_snapshot_epoch(),
         )
         .map_err(NativeDemandSessionError::Injection)?;
@@ -9150,6 +9147,7 @@ impl NativeDemandCommand<'_> {
             .block_on(repository_workspace_driver::command_source_cleanup(
                 command_scope.as_ref(),
                 async {
+                    let workspace = self.runtime.repository_materializer.workspace();
                     let mut data = self
                         .runtime
                         .user_computation_data_with_repository_host_inputs(
@@ -9164,7 +9162,7 @@ impl NativeDemandCommand<'_> {
                         })?;
                     install_selected_extension_download_transaction(
                         &mut data,
-                        &self.runtime.workspace,
+                        workspace,
                         &prior.download_results,
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
@@ -9201,7 +9199,7 @@ impl NativeDemandCommand<'_> {
                         .map_err(NativeDemandSessionError::Restoration)?;
                     inject_selected_extension_downloads(
                         &mut updater,
-                        &self.runtime.workspace,
+                        workspace,
                         &prior.download_results,
                         &self.download_results,
                     )
@@ -9213,26 +9211,26 @@ impl NativeDemandCommand<'_> {
                         .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_filesystem_epoch(
                         &mut updater,
-                        &self.runtime.workspace,
+                        workspace,
                         RepositoryFilesystemEpoch::revoked(),
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_execute_epoch(
                         &mut updater,
-                        &self.runtime.workspace,
+                        workspace,
                         RepositoryExecuteEpoch::revoked(),
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
                     self.workspace_input_ledger
                         .inject(
                             &mut updater,
-                            self.runtime.repository_materializer.workspace(),
+                            workspace,
                             &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
                         )
                         .map_err(NativeDemandSessionError::Restoration)?;
                     inject_repository_source_snapshot_epoch(
                         &mut updater,
-                        &self.runtime.workspace,
+                        workspace,
                         Arc::new(slug_bzlmod_v2::RepositorySourceSnapshotEpoch::revoked()),
                     )
                     .map_err(NativeDemandSessionError::Restoration)?;
@@ -10053,6 +10051,7 @@ fn prepare_selected_native_demand_snapshot(
             "forced selected snapshot injection failure"
         )));
     }
+    let workspace = command.runtime.repository_materializer.workspace();
     let mut data = command
         .runtime
         .user_computation_data_with_repository_host_inputs(
@@ -10063,7 +10062,7 @@ fn prepare_selected_native_demand_snapshot(
         .map_err(|error| NativeDemandSessionError::Injection(anyhow::anyhow!(error.to_string())))?;
     install_selected_extension_download_transaction(
         &mut data,
-        &command.runtime.workspace,
+        workspace,
         &snapshot.download_results,
     )
     .map_err(NativeDemandSessionError::Injection)?;
@@ -10101,7 +10100,7 @@ fn prepare_selected_native_demand_snapshot(
         .map_err(NativeDemandSessionError::Injection)?;
     inject_selected_extension_downloads(
         &mut updater,
-        &command.runtime.workspace,
+        workspace,
         &snapshot.download_results,
         &command.download_results,
     )
@@ -10111,27 +10110,23 @@ fn prepare_selected_native_demand_snapshot(
         .map_err(NativeDemandSessionError::Injection)?;
     inject_repository_filesystem_epoch(
         &mut updater,
-        &command.runtime.workspace,
+        workspace,
         RepositoryFilesystemEpoch::revoked(),
     )
     .map_err(NativeDemandSessionError::Injection)?;
-    inject_repository_execute_epoch(
-        &mut updater,
-        &command.runtime.workspace,
-        RepositoryExecuteEpoch::revoked(),
-    )
-    .map_err(NativeDemandSessionError::Injection)?;
+    inject_repository_execute_epoch(&mut updater, workspace, RepositoryExecuteEpoch::revoked())
+        .map_err(NativeDemandSessionError::Injection)?;
     command
         .workspace_input_ledger
         .inject(
             &mut updater,
-            command.runtime.repository_materializer.workspace(),
+            workspace,
             &slug_bzlmod_v2::RepositoryWorkspaceEpoch::revoked(),
         )
         .map_err(NativeDemandSessionError::Injection)?;
     inject_repository_source_snapshot_epoch(
         &mut updater,
-        &command.runtime.workspace,
+        workspace,
         Arc::new(slug_bzlmod_v2::RepositorySourceSnapshotEpoch::revoked()),
     )
     .map_err(NativeDemandSessionError::Injection)?;
@@ -10161,26 +10156,22 @@ async fn commit_prepared_native_demand_snapshot(
 
 fn inject_repository_filesystem_epoch(
     updater: &mut DiceTransactionUpdater,
-    workspace: &Path,
+    workspace: &NormalizedAbsolutePath,
     epoch: RepositoryFilesystemEpoch,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing repository archive workspace")?;
     updater
-        .changed_to(vec![(RepositoryFilesystemEpochKey::new(workspace), epoch)])
+        .changed_to([(RepositoryFilesystemEpochKey::new(workspace.dupe()), epoch)])
         .context("injecting repository archive epoch")
 }
 
 fn inject_repository_source_snapshot_epoch(
     updater: &mut DiceTransactionUpdater,
-    workspace: &Path,
+    workspace: &NormalizedAbsolutePath,
     epoch: Arc<slug_bzlmod_v2::RepositorySourceSnapshotEpoch>,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing source snapshot workspace")?;
     updater
-        .changed_to(vec![(
-            slug_bzlmod_v2::RepositorySourceSnapshotEpochKey::new(workspace),
+        .changed_to([(
+            slug_bzlmod_v2::RepositorySourceSnapshotEpochKey::new(workspace.dupe()),
             epoch,
         )])
         .context("injecting command source snapshot epoch")
@@ -10188,25 +10179,21 @@ fn inject_repository_source_snapshot_epoch(
 
 fn inject_repository_execute_epoch(
     updater: &mut DiceTransactionUpdater,
-    workspace: &Path,
+    workspace: &NormalizedAbsolutePath,
     epoch: RepositoryExecuteEpoch,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing repository execution workspace")?;
     updater
-        .changed_to(vec![(RepositoryExecuteEpochKey::new(workspace), epoch)])
+        .changed_to([(RepositoryExecuteEpochKey::new(workspace.dupe()), epoch)])
         .context("injecting repository execution epoch")
 }
 
 fn install_selected_extension_download_transaction(
     data: &mut UserComputationData,
-    workspace: &Path,
+    workspace: &NormalizedAbsolutePath,
     results: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing selected extension download workspace")?;
     let transaction = SelectedExtensionDownloadTransaction::new(
-        workspace,
+        workspace.dupe(),
         results.keys().cloned(),
         results.values().cloned(),
     )
@@ -10217,12 +10204,10 @@ fn install_selected_extension_download_transaction(
 
 fn inject_selected_extension_downloads(
     updater: &mut DiceTransactionUpdater,
-    workspace: &Path,
+    workspace: &NormalizedAbsolutePath,
     desired: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
     replaced: &SmallMap<Arc<HostSelectedExtensionOwner>, SelectedExtensionDownloadVerified>,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(workspace.to_path_buf())
-        .context("normalizing selected extension download workspace")?;
     let mut epochs = SmallMap::new();
     for (owner, verified) in desired {
         epochs.insert(
@@ -10235,10 +10220,11 @@ fn inject_selected_extension_downloads(
             epochs.insert(owner.clone(), SelectedExtensionDownloadEpoch::Unauthorized);
         }
     }
+    let workspace = workspace.dupe();
     updater
         .changed_to(epochs.into_iter().map(move |(owner, epoch)| {
             (
-                SelectedExtensionDownloadEpochKey::new(workspace.clone(), owner),
+                SelectedExtensionDownloadEpochKey::new(workspace.dupe(), owner),
                 epoch,
             )
         }))
@@ -10259,15 +10245,14 @@ fn inject_native_demand_snapshot(
         &slug_bzlmod_v2::RepositoryEnvironmentNameFrontier,
     )>,
 ) -> anyhow::Result<()> {
-    let workspace = NormalizedAbsolutePath::new(runtime.workspace.clone())
-        .context("normalizing native-demand workspace")?;
+    let workspace = runtime.repository_materializer.workspace();
     updater
-        .changed_to(vec![(
-            slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicyKey::new(workspace.clone()),
+        .changed_to([(
+            slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicyKey::new(workspace.dupe()),
             runtime.repository_workspace_policy(),
         )])
         .context("injecting repository workspace execution policy")?;
-    super::workspace_status_inputs::inject(updater, &workspace, workspace_status)?;
+    super::workspace_status_inputs::inject(updater, workspace, workspace_status)?;
     inject_root_module_request_inputs(
         updater,
         &runtime.workspace,
@@ -10279,8 +10264,8 @@ fn inject_native_demand_snapshot(
     inject_root_package_policy_inputs(
         updater,
         RootPackagePolicyInputs::new(
-            workspace.clone(),
-            [workspace.clone()],
+            workspace.dupe(),
+            [workspace.dupe()],
             std::iter::empty::<&str>(),
             None,
             Some("warning"),
@@ -10303,7 +10288,7 @@ fn inject_native_demand_snapshot(
     match environment_frontiers {
         Some((desired, replaced)) => super::repository_host_input::inject_repository_host_inputs(
             updater,
-            &workspace,
+            workspace,
             platform,
             environment,
             desired,
@@ -10311,7 +10296,7 @@ fn inject_native_demand_snapshot(
         ),
         None => super::repository_host_input::inject_repository_host_snapshot(
             updater,
-            &workspace,
+            workspace,
             platform,
             environment,
         ),
@@ -10319,7 +10304,7 @@ fn inject_native_demand_snapshot(
     .map_err(anyhow::Error::msg)
     .context("injecting fixed repository Host inputs")?;
     updater
-        .changed_to(vec![(
+        .changed_to([(
             RepositoryMaterializationGenerationKey {
                 workspace: runtime.workspace.clone(),
             },
@@ -10327,7 +10312,7 @@ fn inject_native_demand_snapshot(
         )])
         .context("injecting fixed repository generation")?;
     updater
-        .changed_to(vec![(
+        .changed_to([(
             NativeDemandWorkspaceRevisionKey {
                 workspace: runtime.workspace.clone(),
             },
@@ -10335,13 +10320,13 @@ fn inject_native_demand_snapshot(
         )])
         .context("injecting fixed workspace revision")?;
     updater
-        .changed_to(vec![(
+        .changed_to([(
             slug_bzlmod_v2::RawGuestNamespacePolicyKey::new(workspace.dupe()),
             inputs.request.guest_namespace,
         )])
         .context("injecting guest namespace declaration input")?;
     updater
-        .changed_to(vec![(
+        .changed_to([(
             slug_bzlmod_v2::RuntimeSourceDeclarationPolicyKey::new(workspace.dupe()),
             inputs.request.runtime_sources.dupe(),
         )])
@@ -10349,14 +10334,16 @@ fn inject_native_demand_snapshot(
     materialization_input_ledger
         .inject(
             updater,
-            &workspace,
+            workspace,
             &repository_results,
             materialization_update,
         )
         .context("injecting active repository materialization results")?;
     updater
-        .changed_to(vec![(
-            RepositoryMaterializationResultEpochKey { workspace },
+        .changed_to([(
+            RepositoryMaterializationResultEpochKey {
+                workspace: workspace.dupe(),
+            },
             repository_results,
         )])
         .context("injecting complete repository workset")
