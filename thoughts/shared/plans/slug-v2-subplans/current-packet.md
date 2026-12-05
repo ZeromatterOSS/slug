@@ -121,6 +121,10 @@ parent and resolves the parent again after checking its children. In O3 pairs,
 filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
 1.75 s versus 1.77 s. Candidates reach 158–159 Archives versus 156–158.
 All 71 focused and seven installed native checks pass.
+An O3 descriptor sample reaches 161 Archives and 208 finalizations. Query
+preparation ends at 8.96 s and locked Generate ends at 10.56 s. Near the
+cutoff the sampled Core process holds 264 directory FDs and seven decoded
+Archive FDs. The command bank peaks at 507 native FD charges.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
