@@ -94,15 +94,15 @@ Staged preflight now charges only the bounded batch it can issue. Both 16-worker
 reruns reach the deadline after 83–84 Archives with 448–450 native FDs and
 916–923 MiB sampled Core PSS. One-worker runs reach 58–59 Archives. All four
 return 903 locked Generate entries. All 72 focused and installed checks pass.
-The 16-worker O3 trace reaches 85 Archives, with 9.39 s of graph computation
-and 7.39 s of Archive dispatch. `sorted_vector_map` waits at six records for
-389 retries. Of 295 retries with fresh paths, zero address its workspace.
-`SLUG_TEST_REPOSITORY_EFFECT_WAIT` counts 125 reservation Needs and 14
-operation Needs in 140 selected evaluations, with zero path Needs or successful
-results. The local full-query harness supplies `CC`, `HOME`, and `PATH` only.
-It needs explicit guest inputs to match the isolated [Git oracle][git-mirror].
-A depth-one Host fetch of the pinned commit verifies the same tree with six
-mirror files totaling 631,958 bytes. All 59 focused O3 checks pass.
+The 16-worker O3 replay forwards `SLUG_GENUINE_QUERY_GIT_CONFIG` through
+the repository request and uses the isolated [Git oracle][git-mirror]'s
+pinned mirror. `sorted_vector_map` records two successful evaluations and
+zero bound waits. The previous input set reached 85 Archives and waited at
+six records for 389 retries (`b51c3a295`). With the mirror, locked Generate
+returns 903 entries and the replay reaches 157 Archives and 203 finalizations
+at the work deadline. Graph computation takes 8.04 s and Archive dispatch
+8.33 s. Peaks reach 497 native FDs and 937 MiB sampled Core PSS. All 44
+focused O3 Core checks pass. The full self-query still needs verification.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3

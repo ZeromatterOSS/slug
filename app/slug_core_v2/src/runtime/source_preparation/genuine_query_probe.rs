@@ -113,15 +113,30 @@ fn pinned_first_checkpoint(attach_native: bool) {
     )
     .unwrap();
     request.lockfile_mode = LockfileMode::Off;
-    request.repository_environment = RepositoryEnvironmentSnapshot::from_canonical(Arc::from([
-        RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc"),
+    let mut repository_environment = vec![RepositoryEnvironmentEntry::new("CC", "/usr/bin/gcc")];
+    if let Some(config) = std::env::var_os("SLUG_GENUINE_QUERY_GIT_CONFIG") {
+        let config = config
+            .into_string()
+            .expect("Git configuration path must be UTF-8");
+        let path = Path::new(&config);
+        assert!(
+            path.is_absolute() && path.is_file(),
+            "select a prepared Git configuration file"
+        );
+        repository_environment.extend([
+            RepositoryEnvironmentEntry::new("GIT_CONFIG_GLOBAL", config),
+            RepositoryEnvironmentEntry::new("GIT_CONFIG_NOSYSTEM", "1"),
+        ]);
+    }
+    repository_environment.extend([
         RepositoryEnvironmentEntry::new(
             "HOME",
             crate::runtime::repository_process_wire::SELECTED_SCRATCH_ROOT,
         ),
         RepositoryEnvironmentEntry::new("PATH", "/usr/bin:/bin"),
-    ]))
-    .unwrap();
+    ]);
+    request.repository_environment =
+        RepositoryEnvironmentSnapshot::from_canonical(repository_environment).unwrap();
     request.runtime_sources = Some(policy);
     request.guest_namespace = Some(
         GuestNamespacePolicy::new(
