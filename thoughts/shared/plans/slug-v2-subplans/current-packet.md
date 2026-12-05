@@ -117,6 +117,10 @@ focused and seven installed O3 checks pass. Candidates reach 155–156 Archives
 versus 157 in both controls. All four return 903 locked Generate entries and
 reach the work deadline. Seven XZ decodes take 4.11–4.15 s of 4.63–4.70 s
 extraction, with identical compressed and decoded byte totals.
+A standalone O3 decode of the six pinned archives emits the same 820,514,816
+bytes and per-archive hashes at 64 and 256 KiB output windows. The larger
+window cuts calls from 13,757 to 4,199 and saves about 40 ms of mean decode time.
+Keep the 64 KiB payload scratch.
 Earlier path, label and execution-configuration reductions are recorded at
 `1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
 preparation from 0.88% to 0.56% of mixed-retry leaf samples.
