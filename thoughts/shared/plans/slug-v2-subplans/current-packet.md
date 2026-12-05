@@ -130,6 +130,10 @@ decisions. Each O3 lane still pairs 11 turns. Candidates reach 158–159
 Archives, both controls reach 160, and all four reach the work deadline.
 The trial passes 46 focused and seven installed checks. Keep the established
 pairing rule until Host demand ownership is established.
+The bounded Host census finds 454 sampled batches, all with workspace paths.
+There are 433 repeated fingerprints and a longest run of 179 writer turns.
+The census skips 25 larger batches. The O3 replay reaches 160 Archives with
+903 locked Generate entries. All 26 focused and seven installed checks pass.
 Earlier path, label and execution-configuration reductions are recorded at
 `1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
 preparation from 0.88% to 0.56% of mixed-retry leaf samples.

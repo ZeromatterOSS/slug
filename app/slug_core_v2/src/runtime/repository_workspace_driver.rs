@@ -574,7 +574,12 @@ impl NativeDemandCommand<'_> {
                 }
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(observer) = &self.runtime.probe_observer {
-                    observer.record_staged_path_pair(pairing);
+                    observer.record_staged_path_pair(
+                        pairing,
+                        needs.path_observations(),
+                        &self.path_observations,
+                        self.runtime.repository_materializer.workspace().as_path(),
+                    );
                 }
             }
             return Ok(advanced.then_some(NativeDemandProgress::Workspaces));

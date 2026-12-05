@@ -523,12 +523,22 @@ impl Observer {
     }
 
     #[cfg(test)]
-    pub(crate) fn record_staged_path_pair(&self, pairing: super::dice::WorkspacePathPair) {
-        self.test_counters
+    pub(crate) fn record_staged_path_pair(
+        &self,
+        pairing: super::dice::WorkspacePathPair,
+        paths: Option<&slug_workspace_v2::NeedPathObservations>,
+        observed: &slug_workspace_v2::PathObservationEpoch,
+        workspace: &std::path::Path,
+    ) {
+        let mut frontiers = self
+            .test_counters
             .root_frontiers
             .lock()
-            .expect("root frontier sampler poisoned")
-            .record_staged_path_pair(pairing);
+            .expect("root frontier sampler poisoned");
+        frontiers.record_staged_path_pair(pairing);
+        if let Some(paths) = paths {
+            frontiers.record_staged_host_paths(paths, observed, workspace);
+        }
     }
 
     #[cfg(test)]

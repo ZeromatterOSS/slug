@@ -1,12 +1,20 @@
 //! Cquery root computation grouped by returned Needs, using the phase clocks.
 use std::fs::File;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::io;
 use std::io::BufWriter;
 use std::io::Write;
+use std::path::Path;
 
 use serde_json::Value;
 use serde_json::json;
 use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_workspace_v2::NeedPathObservations;
+use slug_workspace_v2::PathObservationEpoch;
+use slug_workspace_v2::PathObservationNamespace;
+use slug_workspace_v2::PathObservationOperation;
 
 use crate::runtime::dice::WorkspacePathPair;
 
@@ -32,6 +40,7 @@ const LABELS: [&str; Frontier::OtherOrComplete as usize + 1] = [
 ];
 
 const MIXED_WINDOW_LIMIT: usize = 512;
+const HOST_PATH_SAMPLE_LIMIT: usize = 128;
 const PAIR_OUTCOMES: [&str; WorkspacePathPair::OutsideRoot as usize + 1] = [
     "eligible",
     "no_fresh_paths",
@@ -84,6 +93,7 @@ impl RootFrontiers {
             staged_path_rounds: 0,
             staged_extra_facts: 0,
             staged_path_pairs: [0; PAIR_OUTCOMES.len()],
+            staged_host_paths: HostPathFrontiers::default(),
             staged_reservation_handoffs: 0,
         }));
     }
@@ -110,6 +120,17 @@ impl RootFrontiers {
         if let Some(capture) = &mut self.mixed_windows {
             let count = &mut capture.staged_path_pairs[pairing as usize];
             *count = count.saturating_add(1);
+        }
+    }
+
+    pub(super) fn record_staged_host_paths(
+        &mut self,
+        paths: &NeedPathObservations,
+        observed: &PathObservationEpoch,
+        workspace: &Path,
+    ) {
+        if let Some(capture) = &mut self.mixed_windows {
+            capture.staged_host_paths.record(paths, observed, workspace);
         }
     }
 
@@ -151,6 +172,7 @@ impl RootFrontiers {
                 "paired_rounds": capture.staged_path_pairs[WorkspacePathPair::Eligible as usize],
                 "pair_outcomes": PAIR_OUTCOMES,
                 "pair_counts": capture.staged_path_pairs,
+                "host_paths": capture.staged_host_paths.report(),
             })),
             "staged_reservation_handoffs": self.mixed_windows.as_ref().map(|capture| capture.staged_reservation_handoffs),
         })
@@ -164,7 +186,88 @@ pub(super) struct MixedWindows {
     staged_path_rounds: usize,
     staged_extra_facts: usize,
     staged_path_pairs: [usize; PAIR_OUTCOMES.len()],
+    staged_host_paths: HostPathFrontiers,
     staged_reservation_handoffs: usize,
+}
+
+#[derive(Default)]
+struct HostPathFrontiers {
+    sampled_batches: usize,
+    oversized_batches: usize,
+    workspace_only_batches: usize,
+    lstat_only_batches: usize,
+    largest_fresh_batch: usize,
+    repeated_batches: usize,
+    longest_run: usize,
+    previous: Option<(u64, usize)>,
+    run: usize,
+}
+
+impl HostPathFrontiers {
+    fn record(
+        &mut self,
+        paths: &NeedPathObservations,
+        observed: &PathObservationEpoch,
+        workspace: &Path,
+    ) {
+        let demands = paths.demands();
+        let host_end =
+            demands.partition_point(|demand| demand.namespace() == PathObservationNamespace::Host);
+        if host_end > HOST_PATH_SAMPLE_LIMIT {
+            self.oversized_batches = self.oversized_batches.saturating_add(1);
+            self.previous = None;
+            self.run = 0;
+            return;
+        }
+        let mut hash = DefaultHasher::new();
+        let mut rows = 0;
+        let mut workspace_only = true;
+        let mut lstat_only = true;
+        for demand in &demands[..host_end] {
+            if observed.get(demand).is_none() {
+                rows += 1;
+                demand.hash(&mut hash);
+                workspace_only &= demand.path().as_path().starts_with(workspace);
+                lstat_only &= demand.operation() == PathObservationOperation::Lstat;
+            }
+        }
+        if rows == 0 {
+            self.previous = None;
+            self.run = 0;
+            return;
+        }
+        self.sampled_batches = self.sampled_batches.saturating_add(1);
+        self.workspace_only_batches = self
+            .workspace_only_batches
+            .saturating_add(usize::from(workspace_only));
+        self.lstat_only_batches = self
+            .lstat_only_batches
+            .saturating_add(usize::from(lstat_only));
+        self.largest_fresh_batch = self.largest_fresh_batch.max(rows);
+        // Compare fingerprints only for telemetry. Paths and hash values stay
+        // out of the report and never enter an eligibility decision.
+        let fingerprint = (hash.finish(), rows);
+        if self.previous == Some(fingerprint) {
+            self.repeated_batches = self.repeated_batches.saturating_add(1);
+            self.run = self.run.saturating_add(1);
+        } else {
+            self.previous = Some(fingerprint);
+            self.run = 1;
+        }
+        self.longest_run = self.longest_run.max(self.run);
+    }
+
+    fn report(&self) -> Value {
+        json!({
+            "sampled_batches": self.sampled_batches,
+            "oversized_batches": self.oversized_batches,
+            "workspace_only_batches": self.workspace_only_batches,
+            "lstat_only_batches": self.lstat_only_batches,
+            "largest_fresh_batch": self.largest_fresh_batch,
+            "repeated_batches": self.repeated_batches,
+            "longest_run": self.longest_run,
+        })
+    }
 }
 
 impl MixedWindows {
@@ -234,4 +337,61 @@ fn mixed_root_frontier_windows_bound_storage_and_report_truncation() {
     assert_eq!(capture.intervals[MIXED_WINDOW_LIMIT - 1], [511, 512]);
     assert!(frontiers.finish_capture().is_none());
     capture.write().unwrap();
+}
+
+#[test]
+fn host_path_frontiers_count_only_fresh_bounded_prefixes() {
+    use slug_workspace_v2::NormalizedAbsolutePath;
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationInstanceId;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    let demand = |namespace, path: &str| {
+        PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let workspace = Path::new("/workspace");
+    let host = demand(PathObservationNamespace::Host, "/workspace/source");
+    let paths = NeedPathObservations::try_from_iter([
+        demand(
+            PathObservationNamespace::Materialization(PathObservationInstanceId::new(7)),
+            "/workspace/other",
+        ),
+        host.clone(),
+    ])
+    .unwrap();
+    let empty = PathObservationEpoch::empty();
+    let mut census = HostPathFrontiers::default();
+    census.record(&paths, &empty, workspace);
+    census.record(&paths, &empty, workspace);
+    let observed = PathObservationEpoch::new([(
+        host,
+        PathObservationResult::Lstat(PathOperationResult::Missing),
+    )])
+    .unwrap();
+    census.record(&paths, &observed, workspace);
+    census.record(&paths, &empty, workspace);
+    let oversized = NeedPathObservations::try_from_iter(
+        (0..=HOST_PATH_SAMPLE_LIMIT)
+            .map(|row| demand(PathObservationNamespace::Host, &format!("/outside/{row}"))),
+    )
+    .unwrap();
+    census.record(&oversized, &empty, workspace);
+    census.record(&paths, &empty, workspace);
+    assert_eq!(
+        census.report(),
+        json!({
+            "sampled_batches": 4,
+            "oversized_batches": 1,
+            "workspace_only_batches": 4,
+            "lstat_only_batches": 4,
+            "largest_fresh_batch": 1,
+            "repeated_batches": 1,
+            "longest_run": 2,
+        }),
+    );
 }
