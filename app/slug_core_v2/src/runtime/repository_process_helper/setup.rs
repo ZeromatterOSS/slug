@@ -168,37 +168,42 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     tmpfs(c"/__slug_repositories__", 1024 * 1024, 512)?;
     tmpfs(c"/tmp", TMP_BYTES, 4096)?;
     for row in &plan.mirrors {
-        let mut pin = std::mem::MaybeUninit::<libc::stat>::zeroed();
-        checked(3, unsafe { libc::fstat(row.fd, pin.as_mut_ptr()) })?;
-        let pin = unsafe { pin.assume_init() };
-        if pin.st_dev as u64 != row.device
-            || pin.st_ino as u64 != row.inode
-            || pin.st_mode != row.mode
-        {
-            return Err(invalid(3));
-        }
         let path = top(&row.name)?;
         let actual = lstat(&path)?;
-        if row.mode & libc::S_IFMT == libc::S_IFLNK {
-            let mut target = [0u8; 4097];
-            let count =
-                unsafe { libc::readlink(path.as_ptr(), target.as_mut_ptr().cast(), target.len()) };
-            if count < 0 {
-                return Err(failure(3, io::Error::last_os_error()));
+        match &row.source {
+            wire::MirrorSource::Bind {
+                fd,
+                device,
+                inode,
+                mode,
+            } => {
+                let mut pin = std::mem::MaybeUninit::<libc::stat>::zeroed();
+                checked(3, unsafe { libc::fstat(*fd, pin.as_mut_ptr()) })?;
+                let pin = unsafe { pin.assume_init() };
+                if [pin, actual].iter().any(|stat| {
+                    stat.st_dev as u64 != *device
+                        || stat.st_ino as u64 != *inode
+                        || stat.st_mode != *mode
+                }) {
+                    return Err(invalid(3));
+                }
+                attributes(&path, true, RO | NOSUID | NODEV, 0)?;
             }
-            if actual.st_mode & libc::S_IFMT != libc::S_IFLNK
-                || row.link.as_ref().map(|v| v.as_bytes()) != Some(&target[..count as usize])
-            {
-                return Err(invalid(3));
+            wire::MirrorSource::Symlink(expected) => {
+                if actual.st_mode & libc::S_IFMT != libc::S_IFLNK {
+                    return Err(invalid(3));
+                }
+                let mut target = [0u8; wire::MAX_MIRROR_LINK_BYTES + 1];
+                let count = unsafe {
+                    libc::readlink(path.as_ptr(), target.as_mut_ptr().cast(), target.len())
+                };
+                if count < 0 {
+                    return Err(failure(3, io::Error::last_os_error()));
+                }
+                if expected.as_bytes() != &target[..count as usize] {
+                    return Err(invalid(3));
+                }
             }
-        } else {
-            if actual.st_dev as u64 != row.device
-                || actual.st_ino as u64 != row.inode
-                || actual.st_mode != row.mode
-            {
-                return Err(invalid(3));
-            }
-            attributes(&path, true, RO | NOSUID | NODEV, 0)?;
         }
     }
     // Check the complete namespace root, not just the requested mirror rows.
@@ -226,10 +231,14 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     attributes(c"/tmp", true, NOSUID | NODEV, 0)?;
     // Source Host pins are setup-only and must not survive READY. No target
     // root authority has been received at this point.
-    checked(
-        3,
-        unsafe { libc::syscall(libc::SYS_close_range, 6u32, u32::MAX, 0u32) } as i32,
-    )?;
+    checked(3, unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            wire::FIRST_MIRROR_FD as u32,
+            u32::MAX,
+            0u32,
+        )
+    } as i32)?;
     Ok(())
 }
 

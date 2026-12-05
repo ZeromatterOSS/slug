@@ -16,7 +16,7 @@ struct Pin {
 }
 struct Row {
     row: wire::MirrorEntry,
-    pin: Pin,
+    pin: Option<Pin>,
 }
 pub(super) struct HostMirror {
     pins: Vec<Pin>,
@@ -153,7 +153,7 @@ impl HostMirror {
                 return Err(failure("unsupported Host mirror node"));
             }
             let link = if kind == libc::S_IFLNK {
-                let mut scratch = [0u8; 4097];
+                let mut scratch = [0u8; wire::MAX_MIRROR_LINK_BYTES + 1];
                 let n = unsafe {
                     libc::readlinkat(
                         raw,
@@ -196,15 +196,20 @@ impl HostMirror {
             {
                 return Err(failure("unstable Host mirror"));
             }
-            rows.push(Row {
-                row: wire::MirrorEntry {
-                    name,
+            let (source, pin) = if let Some(link) = link {
+                drop(pin);
+                (wire::MirrorSource::Symlink(link), None)
+            } else {
+                let source = wire::MirrorSource::Bind {
                     fd: 0,
                     device: frame.st_dev as u64,
                     inode: frame.st_ino as u64,
                     mode: frame.st_mode,
-                    link,
-                },
+                };
+                (source, Some(pin))
+            };
+            rows.push(Row {
+                row: wire::MirrorEntry { name, source },
                 pin,
             });
         }
@@ -214,21 +219,23 @@ impl HostMirror {
         rows.sort_unstable_by(|a, b| a.row.name.as_bytes().cmp(b.row.name.as_bytes()));
         let mut pins = Vec::new();
         let mut mirrors = Vec::new();
-        pins.try_reserve_exact(rows.len())
+        pins.try_reserve_exact(rows.iter().filter(|row| row.pin.is_some()).count())
             .map_err(|_| PhysicalRootError::Resource)?;
         mirrors
             .try_reserve_exact(rows.len())
             .map_err(|_| PhysicalRootError::Resource)?;
-        for (i, mut row) in rows.into_iter().enumerate() {
+        for mut row in rows {
             if mirrors
                 .last()
                 .is_some_and(|last: &wire::MirrorEntry| last.name == row.row.name)
             {
                 return Err(failure("duplicate Host mirror"));
             }
-            row.row.fd = 6 + i as i32;
+            if let wire::MirrorSource::Bind { fd, .. } = &mut row.row.source {
+                *fd = wire::FIRST_MIRROR_FD + pins.len() as i32;
+            }
             mirrors.push(row.row);
-            pins.push(row.pin);
+            pins.extend(row.pin);
         }
         Ok((Self { pins }, mirrors))
     }
@@ -311,7 +318,7 @@ fn add_spawn_sources<'a>(
     sources: impl IntoIterator<Item = (BorrowedFd<'a>, i32)>,
     minimum: i32,
 ) -> Result<(), PhysicalRootError> {
-    const TARGET_SLOTS: usize = 6 + wire::MAX_MIRRORS + 3;
+    const TARGET_SLOTS: usize = wire::FIRST_MIRROR_FD as usize + wire::MAX_MIRRORS + 3;
     const STDIN: usize = libc::STDIN_FILENO as usize;
     let mut pending = [None; TARGET_SLOTS];
     let pending = pending
@@ -445,7 +452,11 @@ pub(super) fn launch(
             (fixture.0.as_fd(), fixture.1.as_fd(), closefrom)
         }
     };
-    let argv = arguments(platform, plan, namespace.is_some())?;
+    if mirror.pins.len() != plan.mirror_bind_count() {
+        return Err(failure("Host mirror pins do not match the spawn plan"));
+    }
+    let bwrap_fd = wire::FIRST_MIRROR_FD + mirror.pins.len() as i32;
+    let argv = arguments(platform, plan, namespace.is_some(), bwrap_fd)?;
     let pointers: Vec<*mut libc::c_char> = argv
         .iter()
         .map(|v| v.as_ptr().cast_mut())
@@ -461,7 +472,6 @@ pub(super) fn launch(
     nonblocking(stderr.as_fd())?;
     nonblocking(control.as_fd())?;
     nonblocking(status.as_fd())?;
-    let bwrap_fd = 6 + mirror.pins.len() as i32;
     let minimum = bwrap_fd + 3;
     let sources = [
         (stdout_write.as_fd(), 1),
@@ -475,7 +485,7 @@ pub(super) fn launch(
         mirror
             .pins
             .iter()
-            .zip(6..bwrap_fd)
+            .zip(wire::FIRST_MIRROR_FD..bwrap_fd)
             .map(|(pin, target)| (pin.file.as_fd(), target)),
     )
     .chain([
@@ -688,6 +698,7 @@ fn arguments(
     platform: &ProcessPlatform,
     plan: &RunPlan,
     namespace: bool,
+    bwrap_fd: i32,
 ) -> io::Result<Vec<CString>> {
     let mut args = Vec::new();
     args.try_reserve_exact(64 + plan.mirrors.len() * 3)
@@ -740,16 +751,18 @@ fn arguments(
         let mut target = Vec::with_capacity(1 + row.name.as_bytes().len());
         target.push(b'/');
         target.extend_from_slice(row.name.as_bytes());
-        if let Some(link) = &row.link {
-            add(b"--symlink")?;
-            add(link.as_bytes())?;
-            add(&target)?;
-        } else {
-            let source = format!("/proc/self/fd/{}", row.fd);
-            add(b"--ro-bind")?;
-            add(source.as_bytes())?;
-            add(&target)?;
+        match &row.source {
+            wire::MirrorSource::Bind { fd, .. } => {
+                let source = format!("/proc/self/fd/{fd}");
+                add(b"--ro-bind")?;
+                add(source.as_bytes())?;
+            }
+            wire::MirrorSource::Symlink(target) => {
+                add(b"--symlink")?;
+                add(target.as_bytes())?;
+            }
         }
+        add(&target)?;
     }
     for arg in [
         "--proc",
@@ -784,10 +797,10 @@ fn arguments(
         add(arg.as_bytes())?;
     }
     add(b"--json-status-fd")?;
-    let status_fd = (8 + plan.mirrors.len()).to_string();
+    let status_fd = (bwrap_fd + 2).to_string();
     add(status_fd.as_bytes())?;
     add(b"--")?;
-    let helper = format!("/proc/self/fd/{}", 7 + plan.mirrors.len());
+    let helper = format!("/proc/self/fd/{}", bwrap_fd + 1);
     add(helper.as_bytes())?;
     add(wire::HELPER_ARGUMENT.as_bytes())?;
     Ok(args)

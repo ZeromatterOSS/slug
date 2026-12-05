@@ -18,11 +18,12 @@ fn plan() -> RunPlan {
         ],
         mirrors: vec![MirrorEntry {
             name: CString::new("usr").unwrap(),
-            fd: 6,
-            device: 1,
-            inode: 2,
-            mode: libc::S_IFDIR | 0o755,
-            link: None,
+            source: MirrorSource::Bind {
+                fd: FIRST_MIRROR_FD,
+                device: 1,
+                inode: 2,
+                mode: libc::S_IFDIR | 0o755,
+            },
         }],
         views: vec![ViewEntry {
             display: CString::new("/__slug_repositories__/source").unwrap(),
@@ -55,7 +56,20 @@ fn sockets() -> (OwnedFd, OwnedFd) {
 }
 #[test]
 fn plan_roundtrip_preserves_literal_arguments_environment_and_mirror_identity() {
-    let p = plan();
+    let mut p = plan();
+    p.mirrors.push(MirrorEntry {
+        name: c"bin".into(),
+        source: MirrorSource::Symlink(c"usr/bin".into()),
+    });
+    p.mirrors.push(MirrorEntry {
+        name: c"var".into(),
+        source: MirrorSource::Bind {
+            fd: FIRST_MIRROR_FD + 1,
+            device: 1,
+            inode: 3,
+            mode: libc::S_IFDIR | 0o755,
+        },
+    });
     let encoded = p.encode().unwrap();
     let decoded = RunPlan::decode(&encoded).unwrap();
     assert_eq!(decoded.encode().unwrap(), encoded);
@@ -65,7 +79,21 @@ fn plan_roundtrip_preserves_literal_arguments_environment_and_mirror_identity() 
     );
     assert!(decoded.argv[2].as_bytes().is_empty());
     assert_eq!(decoded.env[1].as_bytes(), b"EMPTY=");
-    assert_eq!(decoded.mirrors[0].fd, 6);
+    assert_eq!(decoded.mirror_bind_count(), 2);
+    assert!(matches!(
+        decoded.mirrors[0].source,
+        MirrorSource::Bind {
+            fd: FIRST_MIRROR_FD,
+            inode: 2,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&decoded.mirrors[1].source, MirrorSource::Symlink(target) if target.as_c_str() == c"usr/bin")
+    );
+    assert!(
+        matches!(decoded.mirrors[2].source, MirrorSource::Bind { fd, inode: 3, .. } if fd == FIRST_MIRROR_FD + 1)
+    );
     assert_eq!(decoded.index, 45);
     assert_eq!(decoded.views[0].instance, 17);
     assert_eq!(decoded.views[0].mount, 72);
@@ -80,7 +108,7 @@ fn plan_refuses_truncation_trailing_bytes_version_and_forged_counts() {
     extra.push(0);
     assert!(RunPlan::decode(&extra).is_err());
     let mut version = encoded.clone();
-    version[8] = 2;
+    version[8] = 1;
     assert!(RunPlan::decode(&version).is_err());
     let mut count = encoded;
     let mut offset = 42;
@@ -124,8 +152,19 @@ fn plan_path_scope_environment_roles_and_native_caps_fail_closed() {
     p.mirrors[0].name = CString::new("proc").unwrap();
     assert!(p.validate().is_err());
     p = plan();
-    p.mirrors[0].fd = 7;
+    let MirrorSource::Bind { fd, .. } = &mut p.mirrors[0].source else {
+        panic!("bind fixture required");
+    };
+    *fd += 1;
     assert!(p.validate().is_err());
+    p = plan();
+    for target in [
+        CString::default(),
+        CString::new(vec![b'a'; MAX_MIRROR_LINK_BYTES + 1]).unwrap(),
+    ] {
+        p.mirrors[0].source = MirrorSource::Symlink(target);
+        assert!(p.validate().is_err());
+    }
 }
 
 #[test]

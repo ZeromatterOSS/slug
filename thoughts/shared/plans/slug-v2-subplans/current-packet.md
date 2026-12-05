@@ -113,13 +113,14 @@ copies from the validated plan and refunds them after reap. The same pinned O3
 workload reaches 160 Archives and 207 finalizations at 395 charged FDs versus
 505 in the earlier 160-Archive run. Locked Generate returns 903 entries. All
 34 focused and nine installed checks pass. The full query reaches the deadline.
-Exact descriptor lifetimes and ordered child moves clear the prior refusals
-(`d27a7572b`, `b685ea64f`). The 54 s O3 diagnostic advances from 283 to 308
-Archives and next refuses inherited Host mirrors at 477 live FD charges plus
-36 against 512. The normal replay reaches 158 Archives and 204 finalizations
-at the deadline, with 363 peak FD charges and 903 locked Generate entries. All
-37 focused and nine installed O3 checks pass. Qualify carrying validated Host
-symlink targets as literal plan data without inheriting their capture FDs.
+Literal Host symlinks cut inherited mirror admission from 36 to 14 slots. The
+normal O3 replay reaches 159 Archives and 206 finalizations with 334 peak FD
+charges, down from 363. All 47 focused and nine installed checks pass. The
+54 s diagnostic advances from 308 to 335 Archives and 381 finalizations before
+the work deadline. It reaches 512 charged FDs and records a retry at 499 plus
+14. Both return 903 locked Generate entries. The extended graph computation
+takes 25.50 s, including 22.09 s in mixed retries. Profile the later mixed
+frontier to locate repeated evaluation. Earlier FD receipts are at `d25438fb0`.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

@@ -25,6 +25,9 @@ pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Native callers must reserve this allowance before invoking the codec/worker.
 pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 const PLAN_MAGIC: &[u8; 8] = b"SLUG425P";
+const PLAN_VERSION: u8 = 2;
+const MIRROR_BIND: u8 = 1;
+const MIRROR_SYMLINK: u8 = 2;
 const FRAME_MAGIC: &[u8; 8] = b"SLUG425C";
 const FRAME_LEN: usize = 98;
 const SEALS: i32 = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
@@ -180,6 +183,9 @@ impl TryFrom<u8> for RunMode {
 }
 pub(super) const MAX_MIRRORS: usize = 128;
 pub(super) const MAX_MIRROR_TEXT: usize = 64 * 1024;
+pub(super) const MAX_MIRROR_LINK_BYTES: usize = 4096;
+pub(super) const FIRST_MIRROR_FD: i32 = 6;
+pub(super) const MIRROR_BIND_BYTES: usize = 1 + 8 + 8 + 4;
 pub(super) const MAX_VIEWS: usize = 128;
 pub(super) const MAX_SELECTED_TOOL_VIEWS: usize = 3;
 pub(super) const MAX_SELECTED_OVERLAYS: usize = 3;
@@ -197,11 +203,16 @@ pub(super) struct ViewEntry {
 }
 pub(super) struct MirrorEntry {
     pub name: CString,
-    pub fd: i32,
-    pub device: u64,
-    pub inode: u64,
-    pub mode: u32,
-    pub link: Option<CString>,
+    pub source: MirrorSource,
+}
+pub(super) enum MirrorSource {
+    Bind {
+        fd: i32,
+        device: u64,
+        inode: u64,
+        mode: u32,
+    },
+    Symlink(CString),
 }
 pub(super) struct RunPlan {
     pub mode: RunMode,
@@ -248,6 +259,13 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
     Ok(components)
 }
 impl RunPlan {
+    pub(super) fn mirror_bind_count(&self) -> usize {
+        self.mirrors
+            .iter()
+            .filter(|row| matches!(row.source, MirrorSource::Bind { .. }))
+            .count()
+    }
+
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
         let selected_exec = self.mode.selected_execution();
@@ -369,6 +387,7 @@ impl RunPlan {
             return Err(invalid());
         }
         let mut text = 0usize;
+        let mut next_fd = FIRST_MIRROR_FD;
         for (i, row) in self.mirrors.iter().enumerate() {
             let name = row.name.as_bytes();
             if name.is_empty()
@@ -385,20 +404,33 @@ impl RunPlan {
                 .contains(&name)
                 || selected.is_some_and(|root| name == &root.as_bytes()[1..])
                 || self.mirrors[..i].iter().any(|prior| prior.name == row.name)
-                || row.inode == 0
-                || row.fd != 6 + i as i32
             {
                 return Err(invalid());
             }
-            let kind = row.mode & libc::S_IFMT;
-            if !matches!(kind, libc::S_IFDIR | libc::S_IFREG | libc::S_IFLNK)
-                || (kind == libc::S_IFLNK) != row.link.is_some()
-            {
-                return Err(invalid());
-            }
+            let link_bytes = match &row.source {
+                MirrorSource::Bind {
+                    fd, inode, mode, ..
+                } => {
+                    if *fd != next_fd
+                        || *inode == 0
+                        || !matches!(*mode & libc::S_IFMT, libc::S_IFDIR | libc::S_IFREG)
+                    {
+                        return Err(invalid());
+                    }
+                    next_fd += 1;
+                    0
+                }
+                MirrorSource::Symlink(target) => {
+                    let len = target.as_bytes().len();
+                    if len == 0 || len > MAX_MIRROR_LINK_BYTES {
+                        return Err(invalid());
+                    }
+                    len
+                }
+            };
             text = text
                 .checked_add(name.len())
-                .and_then(|n| n.checked_add(row.link.as_ref().map_or(0, |v| v.as_bytes().len())))
+                .and_then(|n| n.checked_add(link_bytes))
                 .ok_or_else(invalid)?;
             if text > MAX_MIRROR_TEXT {
                 return Err(invalid());
@@ -411,7 +443,7 @@ impl RunPlan {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(MAX_PLAN).map_err(|_| invalid())?;
         bytes.extend_from_slice(PLAN_MAGIC);
-        bytes.push(1);
+        bytes.push(PLAN_VERSION);
         bytes.push(self.mode as u8);
         bytes.extend_from_slice(&self.nonce);
         bytes.extend_from_slice(&self.index.to_le_bytes());
@@ -450,14 +482,29 @@ impl RunPlan {
         bytes.extend_from_slice(&(self.mirrors.len() as u32).to_le_bytes());
         for row in &self.mirrors {
             item(&mut bytes, row.name.as_bytes())?;
-            if bytes.len() > MAX_PLAN - 24 {
-                return Err(invalid());
+            match &row.source {
+                MirrorSource::Bind {
+                    device,
+                    inode,
+                    mode,
+                    ..
+                } => {
+                    if bytes.len() > MAX_PLAN - MIRROR_BIND_BYTES {
+                        return Err(invalid());
+                    }
+                    bytes.push(MIRROR_BIND);
+                    bytes.extend_from_slice(&device.to_le_bytes());
+                    bytes.extend_from_slice(&inode.to_le_bytes());
+                    bytes.extend_from_slice(&mode.to_le_bytes());
+                }
+                MirrorSource::Symlink(target) => {
+                    if bytes.len() >= MAX_PLAN {
+                        return Err(invalid());
+                    }
+                    bytes.push(MIRROR_SYMLINK);
+                    item(&mut bytes, target.as_bytes())?;
+                }
             }
-            bytes.extend_from_slice(&row.device.to_le_bytes());
-            bytes.extend_from_slice(&row.inode.to_le_bytes());
-            bytes.extend_from_slice(&row.mode.to_le_bytes());
-            bytes.extend_from_slice(&row.fd.to_le_bytes());
-            item(&mut bytes, row.link.as_ref().map_or(&[], |v| v.as_bytes()))?;
         }
         if bytes.len() > MAX_PLAN - 4 {
             return Err(invalid());
@@ -520,7 +567,7 @@ impl RunPlan {
             }
         }
         let mut c = Cursor(bytes);
-        if c.take(8)? != PLAN_MAGIC || c.take(1)? != [1] {
+        if c.take(8)? != PLAN_MAGIC || c.take(1)? != [PLAN_VERSION] {
             return Err(invalid());
         }
         let mode = RunMode::try_from(c.take(1)?[0])?;
@@ -533,34 +580,29 @@ impl RunPlan {
         let argv = c.array(MAX_ITEMS)?;
         let env = c.array(MAX_ITEMS)?;
         let count = c.number()?;
-        if count > MAX_MIRRORS || count > c.0.len() / 32 {
+        if count > MAX_MIRRORS || count > c.0.len() / 9 {
             return Err(invalid());
         }
         let mut mirrors = Vec::new();
         mirrors.try_reserve_exact(count).map_err(|_| invalid())?;
+        let mut next_fd = FIRST_MIRROR_FD;
         for _ in 0..count {
             let name = c.string()?;
-            let device = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
-            let inode = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
-            let mode = u32::from_le_bytes(c.take(4)?.try_into().unwrap());
-            let fd = i32::from_le_bytes(c.take(4)?.try_into().unwrap());
-            let link = c.string()?;
-            let link = if mode & libc::S_IFMT == libc::S_IFLNK {
-                Some(link)
-            } else {
-                if !link.as_bytes().is_empty() {
-                    return Err(invalid());
+            let source = match c.take(1)?[0] {
+                MIRROR_BIND => {
+                    let fd = next_fd;
+                    next_fd += 1;
+                    MirrorSource::Bind {
+                        fd,
+                        device: u64::from_le_bytes(c.take(8)?.try_into().unwrap()),
+                        inode: u64::from_le_bytes(c.take(8)?.try_into().unwrap()),
+                        mode: u32::from_le_bytes(c.take(4)?.try_into().unwrap()),
+                    }
                 }
-                None
+                MIRROR_SYMLINK => MirrorSource::Symlink(c.string()?),
+                _ => return Err(invalid()),
             };
-            mirrors.push(MirrorEntry {
-                name,
-                device,
-                inode,
-                mode,
-                link,
-                fd,
-            });
+            mirrors.push(MirrorEntry { name, source });
         }
         let count = c.number()?;
         if count > MAX_VIEWS || count > c.0.len() / 36 {

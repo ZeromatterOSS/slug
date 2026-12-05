@@ -4234,11 +4234,13 @@ and setup-userns authority may already be inherited. Without a close proof,
 their credits survive until exact helper death or trusted terminal monitor
 status plus owned monitor reap.
 Monitor termination alone never proves namespace death.
-The validated plan prepays separate helper and monitor FDs for every Host
-mirror. Spawn orders descriptor moves after pending reads of each target.
-Cycles rotate through prepaid child stdin, which is set to `/dev/null` before
-exec. Parent pins retire when spawn returns. Authenticated READY proves the
-helper closed its mirror FDs. The monitor credit survives through proven
+The validated plan prepays separate helper and monitor FDs for Host bind
+mounts. Host symlinks carry bracketed literal targets in the sealed plan. The
+capture FD closes after validation, and the helper checks the recreated type
+and target bytes. Spawn orders descriptor moves after pending reads of each
+target. Cycles rotate through prepaid child stdin, which is set to `/dev/null`
+before exec. Parent bind pins retire when spawn returns. Authenticated READY
+proves the helper closed its mirror FDs. The monitor credit survives through proven
 namespace death and reap. The fixed control credit covers both inherited image
 copies.
 

@@ -415,8 +415,13 @@ fn plan<L: ProcessLaunch>(
     }
     for row in &mirrors {
         forecast.item(row.name.as_bytes().len())?;
-        forecast.raw(24)?;
-        forecast.item(row.link.as_ref().map_or(0, |l| l.as_bytes().len()))?;
+        match &row.source {
+            wire::MirrorSource::Bind { .. } => forecast.raw(wire::MIRROR_BIND_BYTES)?,
+            wire::MirrorSource::Symlink(target) => {
+                forecast.raw(1)?;
+                forecast.item(target.as_bytes().len())?;
+            }
+        }
     }
     if launch.views().len() > wire::MAX_VIEWS {
         return Err(PhysicalRootError::Resource);
@@ -781,9 +786,9 @@ fn drive<L: ProcessLaunch>(
     }
     owner.scope().check()?;
     let plan = driver.plan.as_ref().unwrap();
-    // Both the helper and its monitor may inherit every mirror. Keep both
+    // Both the helper and its monitor may inherit every bind pin. Keep both
     // allowances in the driver until their respective close proofs.
-    let count = plan.mirrors.len();
+    let count = plan.mirror_bind_count();
     let mut inherited = owner.resources().reserve(0, 2 * count, 0)?;
     driver.helper_mirrors = Some(inherited.split_descriptor_credit(count)?);
     driver.monitor_mirrors = Some(inherited);
