@@ -161,8 +161,8 @@ pub(super) trait ProcessLaunch: Send + 'static {
 const THREAD_STACK: usize = 256 * 1024;
 const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
 // Control, stdio, image pins, directory cursor, PID1 and up to three
-// transient received rights are positively covered; mirror pins/normalization
-// have separate credits. The two inherited image copies also fit here.
+// transient received rights are positively covered. Spawn can use the
+// stdin slot for descriptor cycles. Both inherited image copies fit here.
 // Inherited mirror copies are admitted from the validated spawn plan.
 // At terminal EOF the four host endpoints and two pidfds fit in the fixed
 // allowance after the spawn and received-rights temporaries have retired.

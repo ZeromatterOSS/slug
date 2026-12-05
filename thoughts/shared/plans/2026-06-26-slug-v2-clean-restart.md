@@ -51,7 +51,7 @@ checks passed. Retained Build wall time remains above the activation gate.
 The installed O3 runner passes locked `cargo-bazel query` and `generate`.
 The [generation replay](./slug-v2-subplans/wp1225-selected-generator-stat-2026-11-30.json)
 matches 679 files byte for byte. The [pinned hub query](./slug-v2-subplans/wp1225-generated-alias-query-2026-11-30.json)
-uses the PID1 wakeup path. The pinned self-query matches the
+uses the PID1 wakeup path. The scoped `sorted_vector_map` query matches the
 [Bazel 9.2 CrateInfo reference](./slug-v2-subplans/wp1225-pinned-configured-frontier.json)
 in 24.734 s through normal O3 rule publication within the original allowance.
 Pinned extension orchestration, the production self-query, broader Rust

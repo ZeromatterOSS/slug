@@ -1,6 +1,6 @@
 //! Bounded Host view acquisition and posix_spawn machinery. The FD aliases in
 //! this leaf select pinned HOST mounts only; no workspace root is reopened.
-//! Spawn actions/closefrom normalization are source-derived from the protected
+//! Spawn actions and closefrom are source-derived from the protected
 //! repository_process.rs runner; no GCC argument/source/environment policy is
 //! imported.
 use std::ffi::CStr;
@@ -306,52 +306,95 @@ impl Drop for Actions {
     }
 }
 
-struct SpawnCopies {
-    files: Vec<OwnedFd>,
-    _credit: resources::ResourceCredit,
-}
-
-fn duplicate_at_least(source: BorrowedFd<'_>, minimum: i32) -> io::Result<OwnedFd> {
-    let raw = unsafe { libc::fcntl(source.as_raw_fd(), libc::F_DUPFD_CLOEXEC, minimum) };
-    if raw < minimum {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
-}
-
 fn add_spawn_sources<'a>(
     actions: &mut Actions,
-    sources: impl Iterator<Item = (BorrowedFd<'a>, i32)> + Clone,
+    sources: impl IntoIterator<Item = (BorrowedFd<'a>, i32)>,
     minimum: i32,
-    resources: &Arc<RepositoryRootResources>,
-) -> Result<SpawnCopies, PhysicalRootError> {
-    // Every action target is below the closefrom boundary. An input at or
-    // above it stays pinned until all dup2 actions have used it.
-    let copies = sources
-        .clone()
-        .filter(|(source, _)| source.as_raw_fd() < minimum)
-        .count();
-    let credit = resources.reserve(4096, copies, 0)?;
-    let mut retained = SpawnCopies {
-        files: Vec::new(),
-        _credit: credit,
+) -> Result<(), PhysicalRootError> {
+    const TARGET_SLOTS: usize = 6 + wire::MAX_MIRRORS + 3;
+    const STDIN: usize = libc::STDIN_FILENO as usize;
+    let mut pending = [None; TARGET_SLOTS];
+    let pending = pending
+        .get_mut(..minimum as usize)
+        .ok_or_else(|| failure("invalid spawn closefrom boundary"))?;
+    let mut reads = [0u16; TARGET_SLOTS];
+    let reads = &mut reads[..pending.len()];
+    let mut copy = |source: usize, target: usize| {
+        code(unsafe {
+            libc::posix_spawn_file_actions_adddup2(actions.ptr(), source as i32, target as i32)
+        })
     };
-    retained
-        .files
-        .try_reserve_exact(copies)
-        .map_err(|_| PhysicalRootError::Resource)?;
     for (source, target) in sources {
-        let raw = if source.as_raw_fd() < minimum {
-            let file = duplicate_at_least(source, minimum)?;
-            let raw = file.as_raw_fd();
-            retained.files.push(file);
-            raw
-        } else {
-            source.as_raw_fd()
-        };
-        code(unsafe { libc::posix_spawn_file_actions_adddup2(actions.ptr(), raw, target) })?;
+        let target = target as usize;
+        let slot = pending
+            .get_mut(target)
+            .filter(|_| target != STDIN)
+            .ok_or_else(|| failure("invalid spawn descriptor target"))?;
+        if slot.replace(source).is_some() {
+            return Err(failure("duplicate spawn descriptor target"));
+        }
+        let source = source.as_raw_fd() as usize;
+        if source != target
+            && let Some(count) = reads.get_mut(source)
+        {
+            *count += 1;
+        }
     }
-    Ok(retained)
+
+    // Move into a target once its original descriptor has no remaining
+    // readers. The last reader discovers the next available target in a chain.
+    for start in 0..pending.len() {
+        let mut target = start;
+        while target < pending.len()
+            && reads[target] == 0
+            && let Some(source) = pending[target].take()
+        {
+            let source = source.as_raw_fd() as usize;
+            // The same-FD spawn action clears CLOEXEC for an in-place input.
+            copy(source, target)?;
+            if source == target {
+                break;
+            }
+            if let Some(count) = reads.get_mut(source) {
+                *count -= 1;
+            }
+            target = source;
+        }
+    }
+
+    // Every remaining target has one pending reader and is in a cycle.
+    // All reads of the original stdin are complete. Use the prepaid child
+    // stdin slot for each rotation and install /dev/null before exec.
+    for first in 0..pending.len() {
+        if pending[first].is_none() {
+            continue;
+        }
+        copy(first, STDIN)?;
+        let mut target = first;
+        loop {
+            let source = pending
+                .get_mut(target)
+                .and_then(Option::take)
+                .ok_or_else(|| failure("incomplete spawn descriptor cycle"))?
+                .as_raw_fd() as usize;
+            if source == first {
+                copy(STDIN, target)?;
+                break;
+            }
+            copy(source, target)?;
+            target = source;
+        }
+    }
+    code(unsafe {
+        libc::posix_spawn_file_actions_addopen(
+            actions.ptr(),
+            libc::STDIN_FILENO,
+            c"/dev/null".as_ptr(),
+            libc::O_RDONLY,
+            0,
+        )
+    })?;
+    Ok(())
 }
 
 struct Attributes(libc::posix_spawnattr_t);
@@ -440,16 +483,9 @@ pub(super) fn launch(
         (helper_image, bwrap_fd + 1),
         (status_write.as_fd(), bwrap_fd + 2),
     ]);
+    let _scratch = resources.reserve(4096, 0, 0)?;
     let mut actions = Actions::new()?;
-    code(unsafe {
-        libc::posix_spawn_file_actions_addopen(
-            actions.ptr(),
-            0,
-            c"/dev/null".as_ptr(),
-            libc::O_RDONLY,
-            0,
-        )
-    })?;
+    add_spawn_sources(&mut actions, sources, minimum)?;
     if namespace.is_none() {
         code(unsafe {
             libc::posix_spawn_file_actions_addopen(
@@ -461,7 +497,6 @@ pub(super) fn launch(
             )
         })?;
     }
-    let _copies = add_spawn_sources(&mut actions, sources, minimum, resources)?;
     code(unsafe { closefrom(actions.ptr(), minimum) })?;
     let mut attrs = Attributes::new()?;
     code(unsafe { libc::posix_spawnattr_setflags(attrs.ptr(), libc::POSIX_SPAWN_SETSID) })?;
@@ -492,7 +527,7 @@ pub(super) fn launch(
 
 #[cfg(test)]
 #[test]
-fn spawn_normalizes_a_clobbered_source_and_reuses_a_high_source() {
+fn spawn_moves_a_descriptor_cycle_and_preserves_shared_and_in_place_sources() {
     use std::io::Seek;
     use std::io::Write;
 
@@ -503,31 +538,42 @@ fn spawn_normalizes_a_clobbered_source_and_reuses_a_high_source() {
         file
     }
 
-    let low = duplicate_at_least(input(b"low\n").as_fd(), 3).unwrap();
-    let minimum = low.as_raw_fd() + 1;
-    let high = duplicate_at_least(input(b"high\n").as_fd(), minimum).unwrap();
-    let resources = RepositoryRootResources::new(
-        resources::RepositoryRootResourceLimits::new(1 << 20, 1, 4096).unwrap(),
-    )
-    .unwrap();
+    let left = input(b"left\n");
+    let right = input(b"right\n");
+    let stable = input(b"stable\n");
+    let alias = File::open("/dev/null").unwrap();
+    let fds = [&left, &right, &stable, &alias].map(AsRawFd::as_raw_fd);
+    let [left_fd, right_fd, stable_fd, alias_fd] = fds;
+    let minimum = fds.into_iter().max().unwrap() + 1;
     let mut actions = Actions::new().unwrap();
-    // The first action replaces the low source's number in the child. Its
-    // original file must still be available for the second action.
-    let sources = [(high.as_fd(), low.as_raw_fd()), (low.as_fd(), 0)].into_iter();
-    let copies = add_spawn_sources(&mut actions, sources, minimum, &resources).unwrap();
-    assert_eq!(resources.snapshot().native_fds, 1);
+    let sources = [
+        (right.as_fd(), left_fd),
+        (left.as_fd(), right_fd),
+        (stable.as_fd(), stable_fd),
+        (left.as_fd(), alias_fd),
+    ];
+    add_spawn_sources(&mut actions, sources, minimum).unwrap();
     let closefrom = resolve_closefrom().unwrap();
     code(unsafe { closefrom(actions.ptr(), minimum) }).unwrap();
 
     let shell = c"/bin/sh";
-    let command = c"IFS= read -r low && IFS= read -r high </proc/self/fd/\"$1\" && [ \"$low\" = low ] && [ \"$high\" = high ]";
-    let target = CString::new(low.as_raw_fd().to_string()).unwrap();
+    let command = c"
+        [ /proc/self/fd/0 -ef /dev/null ] &&
+        [ /proc/self/fd/\"$2\" -ef /proc/self/fd/\"$4\" ] &&
+        IFS= read -r left </proc/self/fd/\"$1\" && [ \"$left\" = right ] &&
+        IFS= read -r right </proc/self/fd/\"$2\" && [ \"$right\" = left ] &&
+        IFS= read -r stable </proc/self/fd/\"$3\" && [ \"$stable\" = stable ]";
+    let [left_arg, right_arg, stable_arg, alias_arg] =
+        fds.map(|fd| CString::new(fd.to_string()).unwrap());
     let argv = [
         shell.as_ptr().cast_mut(),
         c"-c".as_ptr().cast_mut(),
         command.as_ptr().cast_mut(),
         c"sh".as_ptr().cast_mut(),
-        target.as_ptr().cast_mut(),
+        left_arg.as_ptr().cast_mut(),
+        right_arg.as_ptr().cast_mut(),
+        stable_arg.as_ptr().cast_mut(),
+        alias_arg.as_ptr().cast_mut(),
         ptr::null_mut(),
     ];
     let environment = [ptr::null_mut()];
@@ -543,8 +589,6 @@ fn spawn_normalizes_a_clobbered_source_and_reuses_a_high_source() {
         )
     })
     .unwrap();
-    drop(copies);
-    assert_eq!(resources.snapshot().native_fds, 0);
     let mut status = 0;
     loop {
         let result = unsafe { libc::waitpid(pid, &mut status, 0) };

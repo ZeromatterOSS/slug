@@ -4230,16 +4230,17 @@ sends its own pidfd over an anonymous Unix seqpacket channel. Parent stores that
 exact kernel handle and ACKs HELLO before any root creation/transfer is allowed.
 The PID1 witness always originates inside the helper. Selected repository root
 authority waits for this ACK. Trusted Host/image/plan/control/status descriptors
-and setup-userns authority may already be inherited. Their credits survive until
-exact helper death or trusted terminal monitor status plus owned monitor reap.
+and setup-userns authority may already be inherited. Without a close proof,
+their credits survive until exact helper death or trusted terminal monitor
+status plus owned monitor reap.
 Monitor termination alone never proves namespace death.
 The validated plan prepays separate helper and monitor FDs for every Host
-mirror. Spawn reuses parent pins at or above the closefrom boundary and charges
-copies of lower sources to prevent clobbering. Parent pins retire when spawn
-returns. Authenticated READY proves the helper closed its mirror FDs. The
-monitor credit survives through proven namespace death and reap. Cleanup
-retains any inherited credit without a close proof. The fixed control credit
-covers both inherited image copies.
+mirror. Spawn orders descriptor moves after pending reads of each target.
+Cycles rotate through prepaid child stdin, which is set to `/dev/null` before
+exec. Parent pins retire when spawn returns. Authenticated READY proves the
+helper closed its mirror FDs. The monitor credit survives through proven
+namespace death and reap. The fixed control credit covers both inherited image
+copies.
 
 After authenticated Done and all three EOFs, a pending proof may open one
 pidfd for the runner's still-unreaped launcher within the existing FD credit.
