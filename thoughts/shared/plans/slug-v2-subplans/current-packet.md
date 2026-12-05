@@ -103,6 +103,11 @@ returns 903 entries and the replay reaches 157 Archives and 203 finalizations
 at the work deadline. Graph computation takes 8.04 s and Archive dispatch
 8.33 s. Peaks reach 497 native FDs and 937 MiB sampled Core PSS. All 44
 focused O3 Core checks pass. The full self-query still needs verification.
+The O3 CPU sample covers the first 512 of 654 mixed retries with 4,445 user
+samples and zero lost events. DICE key lookup has 87 samples, canonical label
+hashing 68, path hashing 64, and command event activation 38. Libc accounts
+for 1,327 samples at library resolution. The sampled replay reaches 153
+Archives and returns all 903 locked Generate entries.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
