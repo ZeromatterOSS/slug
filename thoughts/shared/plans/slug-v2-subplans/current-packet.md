@@ -100,10 +100,12 @@ parent and resolves the parent again after checking its children. In O3 pairs,
 filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
 1.75 s versus 1.77 s. Candidates reach 158–159 Archives versus 156–158.
 All 71 focused and seven installed native checks pass.
-An O3 descriptor sample reaches 161 Archives and 208 finalizations. Query
-preparation ends at 8.96 s and locked Generate ends at 10.56 s. Near the
-cutoff the sampled Core process holds 264 directory FDs and seven decoded
-Archive FDs. The command bank peaks at 507 native FD charges.
+The O3 descriptor census found 264 directory FDs and seven decoded Archive FDs
+near cutoff, with a 507-slot command bank peak. The driver now charges monitor
+copies from the validated plan and refunds them after reap. The same pinned O3
+workload reaches 160 Archives and 207 finalizations at 395 charged FDs versus
+505 in the earlier 160-Archive run. Locked Generate returns 903 entries. All
+34 focused and nine installed checks pass. The full query reaches the deadline.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

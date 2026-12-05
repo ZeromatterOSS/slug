@@ -4233,6 +4233,9 @@ authority waits for this ACK. Trusted Host/image/plan/control/status descriptors
 and setup-userns authority may already be inherited. Their credits survive until
 exact helper death or trusted terminal monitor status plus owned monitor reap.
 Monitor termination alone never proves namespace death.
+Before spawning, the driver reserves one extra monitor FD per mirror in the
+validated plan. It holds this credit through proven namespace death and monitor
+reap, including cancellation. The fixed control credit covers both image copies.
 
 After authenticated Done and all three EOFs, a pending proof may open one
 pidfd for the runner's still-unreaped launcher within the existing FD credit.

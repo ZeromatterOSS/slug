@@ -162,13 +162,11 @@ const THREAD_STACK: usize = 256 * 1024;
 const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered; mirror pins/normalization
-// have separate credits. No existing source bank/default is raised.
-// Covers the monitor's additional mirror/image FD copies before its
-// close_extra_fds runs, held until actual monitor reap. Not a kernel-wide FD
-// or RSS claim; caller still supplies the finite native resource bank.
+// have separate credits. The two inherited image copies also fit here.
+// The monitor's mirror copies are admitted from the validated spawn plan.
 // At terminal EOF the four host endpoints and two pidfds fit in the fixed
 // allowance after the spawn and received-rights temporaries have retired.
-const CONTROL_FDS: usize = 48 + wire::MAX_MIRRORS + 2;
+const CONTROL_FDS: usize = 48 + 2;
 // Virtual allowances for plan/newroot/scaffold/tmp, minimal dev mount and
 // the bounded2048-entry Host-proc masking inventory. Not a kernel-RAM claim.
 const TEMP_BACKING: u64 = (2 + 1 + 1 + 16) * 1024 * 1024 + 4096 + 2048 * 4096;
@@ -659,6 +657,7 @@ struct Driver<L: ProcessLaunch> {
     plan: Option<RunPlan>,
     credit: Option<resources::ResourceCredit>,
     selected_broker: Option<selected_broker::SelectedBroker>,
+    monitor_mirrors: Option<resources::ResourceCredit>,
 }
 impl<L: ProcessLaunch> Drop for Driver<L> {
     fn drop(&mut self) {
@@ -756,6 +755,7 @@ fn drive<L: ProcessLaunch>(
         plan: None,
         credit: Some(credit),
         selected_broker: None,
+        monitor_mirrors: None,
     };
     let attempt_nonce = nonce()?;
     driver
@@ -781,9 +781,13 @@ fn drive<L: ProcessLaunch>(
         return Err(PhysicalRootError::Inactive);
     }
     owner.scope().check()?;
+    let plan = driver.plan.as_ref().unwrap();
+    // The monitor may inherit every mirror before closing its extra FDs.
+    // Arm that exact allowance in the driver before any child can exist.
+    driver.monitor_mirrors = Some(owner.resources().reserve(0, plan.mirrors.len(), 0)?);
     let child = spawn::launch(
         &platform,
-        driver.plan.as_ref().unwrap(),
+        plan,
         driver.mirror.as_ref().unwrap(),
         owner.namespace()?,
         owner.resources(),
@@ -1013,6 +1017,7 @@ fn drive<L: ProcessLaunch>(
             .proof(captures.out_eof && captures.err_eof && control_closed)?
         {
             drop(monitor_wait);
+            drop(driver.monitor_mirrors.take());
             if phase != Phase::Done {
                 return Err(failure("unbound native completion"));
             }
