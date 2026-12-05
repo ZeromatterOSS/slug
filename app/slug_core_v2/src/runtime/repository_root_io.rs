@@ -294,6 +294,25 @@ impl<'root> RootIo<'root> {
         relative: &Path,
         buffer: &'buffer mut [u8],
     ) -> io::Result<&'buffer [u8]> {
+        self.read_link_kernel(relative, None, buffer)
+            .map(|target| target.expect("link read has no expected frame"))
+    }
+
+    pub(super) fn read_framed_link<'buffer>(
+        &self,
+        relative: &Path,
+        expected: &RootedFrame,
+        buffer: &'buffer mut [u8],
+    ) -> io::Result<Option<&'buffer [u8]>> {
+        self.read_link_kernel(relative, Some(expected), buffer)
+    }
+
+    fn read_link_kernel<'buffer>(
+        &self,
+        relative: &Path,
+        expected: Option<&RootedFrame>,
+        buffer: &'buffer mut [u8],
+    ) -> io::Result<Option<&'buffer [u8]>> {
         let needed = self
             .limits
             .max_link_bytes
@@ -305,6 +324,9 @@ impl<'root> RootIo<'root> {
         let (parent, name) = self.parent(relative)?;
         let before = linux::lstat(&parent, name)?;
         self.same_device(&before)?;
+        if expected.is_some_and(|frame| !frame.matches(&before)) {
+            return Ok(None);
+        }
         if before.st_mode & libc::S_IFMT != libc::S_IFLNK {
             return Err(invalid("readlink target is not a literal link"));
         }
@@ -315,7 +337,7 @@ impl<'root> RootIo<'root> {
         if !unchanged(&before, &linux::lstat(&parent, name)?) {
             return Err(stale());
         }
-        Ok(&buffer[..count])
+        Ok(Some(&buffer[..count]))
     }
 
     /// Visits immediate child names and no-follow metadata. Order is native;
@@ -325,11 +347,37 @@ impl<'root> RootIo<'root> {
         &self,
         relative: &Path,
         active: &dyn Fn() -> bool,
-        mut visitor: impl FnMut(&OsStr, &libc::stat) -> io::Result<()>,
+        visitor: impl FnMut(&OsStr, &libc::stat) -> io::Result<()>,
     ) -> io::Result<()> {
+        self.read_directory_kernel(relative, None, active, visitor)
+            .map(|_| ())
+    }
+
+    /// Check the discovered directory frame before visiting children. The
+    /// snapshot owner rechecks every pathname after capture.
+    pub(super) fn read_framed_directory(
+        &self,
+        relative: &Path,
+        expected: &RootedFrame,
+        active: &dyn Fn() -> bool,
+        visitor: impl FnMut(&OsStr, &libc::stat) -> io::Result<()>,
+    ) -> io::Result<bool> {
+        self.read_directory_kernel(relative, Some(expected), active, visitor)
+    }
+
+    fn read_directory_kernel(
+        &self,
+        relative: &Path,
+        expected: Option<&RootedFrame>,
+        active: &dyn Fn() -> bool,
+        mut visitor: impl FnMut(&OsStr, &libc::stat) -> io::Result<()>,
+    ) -> io::Result<bool> {
         check_active(active)?;
         let directory = self.directory(relative)?;
         let before = linux::stat(&directory)?;
+        if expected.is_some_and(|frame| !frame.matches(&before)) {
+            return Ok(false);
+        }
         let prefix = relative.as_os_str().as_bytes();
         let depth = if prefix.is_empty() {
             0
@@ -368,7 +416,7 @@ impl<'root> RootIo<'root> {
         if !unchanged(&before, &linux::stat(&directory)?) {
             return Err(stale());
         }
-        Ok(())
+        Ok(true)
     }
 
     /// The returned descriptor stays internal to native IO. Its outer native

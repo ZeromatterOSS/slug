@@ -105,10 +105,11 @@ Archive profiles attribute 4.56 of 6.85 s to extraction (`946b16085`).
 The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`).
 Rooted snapshot frame checks cut filesystem snapshot time from 1.30 s to
 1.16 s and advance the cutoff from 59 to 60 Archives (`22dd729a3`).
-Reusing the prepared Archive parent reduces extraction outside liblzma from
-441–451 ms to 434 ms. Full extraction takes 4.52 s in both controls and
-4.54–4.57 s in the O3 candidates. All four reach 60 Archives at the deadline
-with the same XZ byte counts. All 143 selected O3 checks pass.
+Reusing the Archive parent cuts extraction outside liblzma from 441–451 ms to
+434 ms. All four runs reach 60 Archives with the same XZ input (`fbbd132ba`).
+Framed directory and link reads cut 16-worker filesystem snapshots from
+1.19–1.21 s to 1.15 s with full final name checks. Controls reach 85–86 Archives
+at the deadline and candidates reach 86. All 50 selected O3 checks pass.
 Mixed Cquery profiles identify allocation, byte copying and label hashing
 (`ce38594ce`). Packed path demands shrink from 160 to 144 bytes per row.
 All 213 selected O3 checks pass. All four cold replays return 903 locked
@@ -126,6 +127,9 @@ Staged preflight now charges only the bounded batch it can issue. Both 16-worker
 reruns reach the deadline after 83–84 Archives with 448–450 native FDs and
 916–923 MiB sampled Core PSS. One-worker runs reach 58–59 Archives. All four
 return 903 locked Generate entries. All 72 focused and installed checks pass.
+At 86 Archives the 16-worker trace records 9.52 s of graph computation and
+7.35 s of Archive dispatch. `sorted_vector_map` stays bound at six records
+through 407 retries, 307 with fresh path observations.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3

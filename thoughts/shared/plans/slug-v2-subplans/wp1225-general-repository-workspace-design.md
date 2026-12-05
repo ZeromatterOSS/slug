@@ -205,8 +205,9 @@ payload, the reader can send the full rooted stream to an admitted Linux null
 device. It keeps the 64 KiB cancellation checks, EOF and current frame checks.
 The buffered read remains available when the optional drain is unavailable.
 Snapshot streams match the discovered frame on the opened file before
-consuming bytes. They re-resolve the name at EOF, and the full snapshot
-rechecks every discovered name after capture.
+consuming bytes and re-resolve its name at EOF. Directory enumeration checks
+the discovered frame on the opened directory. Link reads check it at the held
+parent. The full snapshot rechecks every discovered name after capture.
 All twelve toolchain Archives now complete. [Command-owned replay][command-owned-replay]
 uses the existing verified capture cache and retires its registration with the
 command. The pinned O3 self-query reaches the first Archive of

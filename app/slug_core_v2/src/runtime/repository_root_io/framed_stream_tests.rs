@@ -1,6 +1,7 @@
 //! Ordinary FD kernels only; these fixtures grant no native root authority.
 use std::cell::Cell;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 
 use super::*;
@@ -49,6 +50,73 @@ fn compact_frame_retains_each_field_used_in_rooted_freshness() {
     read.st_atime_nsec ^= 1;
     assert!(frame.matches(&read));
     assert!(std::mem::size_of::<RootedFrame>() < std::mem::size_of::<libc::stat>());
+}
+
+#[test]
+fn framed_directory_and_link_reads_reject_replacement_before_observing_contents() {
+    let fixture = tempfile::tempdir().unwrap();
+    let directory = fixture.path().join("directory");
+    let link = fixture.path().join("link");
+    let relative_directory = Path::new("directory");
+    let relative_link = Path::new("link");
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("entry"), b"entry").unwrap();
+    symlink("directory", &link).unwrap();
+    let root = File::open(fixture.path()).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let directory_frame = RootedFrame::from(&io.lstat(relative_directory).unwrap());
+    let link_frame = RootedFrame::from(&io.lstat(relative_link).unwrap());
+    let mut target = [0; 257];
+
+    fs::rename(&directory, fixture.path().join("prior_directory")).unwrap();
+    fs::create_dir(&directory).unwrap();
+    fs::write(directory.join("entry"), b"entry").unwrap();
+    fs::rename(&link, fixture.path().join("prior_link")).unwrap();
+    symlink("directory", &link).unwrap();
+
+    assert!(
+        !io.read_framed_directory(relative_directory, &directory_frame, &|| true, |_, _| {
+            panic!("a changed directory must refuse before enumeration")
+        })
+        .unwrap()
+    );
+    assert_eq!(
+        io.read_framed_link(relative_link, &link_frame, &mut target)
+            .unwrap(),
+        None
+    );
+    let current_link = RootedFrame::from(&io.lstat(relative_link).unwrap());
+    assert_eq!(
+        io.read_framed_link(relative_link, &current_link, &mut target)
+            .unwrap(),
+        Some(b"directory".as_slice())
+    );
+
+    let current_directory = RootedFrame::from(&io.lstat(relative_directory).unwrap());
+    let mut visited = false;
+    assert!(
+        io.read_framed_directory(
+            relative_directory,
+            &current_directory,
+            &|| true,
+            |name, _| {
+                assert_eq!(name, "entry");
+                visited = true;
+                Ok(())
+            }
+        )
+        .unwrap()
+    );
+    assert!(visited);
+    assert!(
+        io.read_framed_directory(relative_directory, &current_directory, &|| true, |_, _| {
+            fs::set_permissions(
+                &directory,
+                fs::Permissions::from_mode((current_directory.mode & 0o7777) ^ 1),
+            )
+        })
+        .is_err()
+    );
 }
 
 #[test]

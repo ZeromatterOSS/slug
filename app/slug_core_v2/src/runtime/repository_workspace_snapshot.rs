@@ -498,18 +498,12 @@ fn capture_at_with_sources<'prior>(
             .expect("only validated Unicode paths retained");
         let path = Path::new(text);
         let framed = rows[index].frame;
-        // Regular-file streams check the discovered frame on the opened FD,
-        // then resolve the full name again at EOF.
-        let regular = matches!(rows[index].node, Node::File(_));
-        if !regular && !framed.matches(&io.lstat(path)?) {
-            return Err(PhysicalRootError::Snapshot);
-        }
         match &rows[index].node {
             Node::Directory => {
                 let running = || active() && scope.check().is_ok();
                 let mut visitor_error = None;
                 let mut child_scratch = [0u8; 4096];
-                let listed = io.read_directory(path, &running, |name, stat| {
+                let listed = io.read_framed_directory(path, &framed, &running, |name, stat| {
                     let result = (|| {
                         check(scope, active)?;
                         let slash = usize::from(!text.is_empty());
@@ -573,7 +567,9 @@ fn capture_at_with_sources<'prior>(
                     return Err(error);
                 }
                 check(scope, active)?;
-                listed?;
+                if !listed? {
+                    return Err(PhysicalRootError::Snapshot);
+                }
             }
             Node::File(_) => {
                 let size = u64::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
@@ -596,7 +592,9 @@ fn capture_at_with_sources<'prior>(
                 rows[index].node = Node::File(Some(body));
             }
             Node::Link(_) => {
-                let target = io.read_link(path, &mut link_scratch)?;
+                let target = io
+                    .read_framed_link(path, &framed, &mut link_scratch)?
+                    .ok_or(PhysicalRootError::Snapshot)?;
                 check(scope, active)?;
                 let target =
                     std::str::from_utf8(target).map_err(|_| PhysicalRootError::Snapshot)?;
@@ -627,9 +625,6 @@ fn capture_at_with_sources<'prior>(
                 }
                 rows[index].node = Node::Link(Some(retained));
             }
-        }
-        if !regular && !framed.matches(&io.lstat(path)?) {
-            return Err(PhysicalRootError::Snapshot);
         }
     }
     // Recheck every discovered name after capture. Quiescence is still the
