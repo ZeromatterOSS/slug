@@ -130,6 +130,9 @@ ordering and the artifact label owner govern identity.
 Execution projection follows Zabel's `session_exec_transition_configuration.zig`
 ownership pattern. Slug's DICE key retains the complete existing configuration
 and canonical platform. The native projector returns the shared typed Arc.
+Command event lineage stores the first version in the existing Buck2-derived
+SmallMap row. Later distinct versions promote that row to an ordered vector.
+Version cutoffs preserve silent activations and accepted event owners.
 
 Shared immutable path ordering reuses the existing Arc<PathBuf> owner and
 constant-time pointer comparison as a sufficient equality witness for one path

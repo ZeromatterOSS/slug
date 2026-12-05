@@ -108,6 +108,10 @@ samples and zero lost events. DICE key lookup has 87 samples, canonical label
 hashing 68, path hashing 64, and command event activation 38. Libc accounts
 for 1,327 samples at library resolution. The sampled replay reaches 153
 Archives and returns all 903 locked Generate entries.
+Event lineage holds one version inline and uses one SmallMap lookup per
+evaluation. All 31 focused and five protected O3 checks pass. At the deadline,
+controls reach 148–153 Archives and candidates reach 149–155. Sampled Core
+PSS is 933–936 MiB in controls and 934–937 MiB with inline lineage.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3

@@ -32,6 +32,7 @@ use slug_events_v2::EvaluationDiagnosticLevel;
 use slug_events_v2::EvaluationEvent;
 use slug_events_v2::EventBatch;
 use slug_loading_v2::bzl_module::LoadingEventBatch;
+use starlark_map::small_map::Entry;
 use starlark_map::small_map::SmallMap;
 
 use super::demands::DemandProvenanceError;
@@ -55,10 +56,53 @@ struct AttemptRoot {
     completed_transient: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct EventBatchTransition {
     version: VersionNumber,
     batch: Option<TrackedEventBatch>,
+}
+
+/// A node's first observed version needs no separate heap allocation.
+#[derive(Debug)]
+enum EventLineage {
+    Single(EventBatchTransition),
+    Multiple(Vec<EventBatchTransition>),
+}
+
+impl EventLineage {
+    fn record(&mut self, transition: EventBatchTransition) {
+        match self {
+            Self::Single(current) if current.version == transition.version => {
+                *current = transition;
+            }
+            Self::Single(current) => {
+                let current = current.clone();
+                let ordered = if current.version < transition.version {
+                    vec![current, transition]
+                } else {
+                    vec![transition, current]
+                };
+                *self = Self::Multiple(ordered);
+            }
+            Self::Multiple(transitions) => {
+                match transitions.binary_search_by_key(&transition.version, |entry| entry.version) {
+                    Ok(index) => transitions[index] = transition,
+                    Err(index) => transitions.insert(index, transition),
+                }
+            }
+        }
+    }
+
+    fn at(&self, version: VersionNumber) -> Option<&EventBatchTransition> {
+        let transitions = match self {
+            Self::Single(transition) => std::slice::from_ref(transition),
+            Self::Multiple(transitions) => transitions.as_slice(),
+        };
+        transitions
+            .iter()
+            .rev()
+            .find(|entry| entry.version <= version)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Allocative, Dupe)]
@@ -96,7 +140,7 @@ enum CommandEffectPhase {
 struct CommandEffectState {
     next_attempt: u64,
     phase: CommandEffectPhase,
-    lineage: SmallMap<DiceNodeId, Vec<EventBatchTransition>>,
+    lineage: SmallMap<DiceNodeId, EventLineage>,
 }
 
 /// One command-local owner for event lineage across serial DICE attempts.
@@ -871,14 +915,14 @@ impl CommandEffectOwner {
     }
 
     fn record_activation(&self, id: CommandAttemptId, activation: RichActivation<'_>) {
+        if activation.kind() != ActivationKind::Evaluated {
+            return;
+        }
         let mut state = self
             .state
             .lock()
             .expect("command effect owner mutex poisoned");
         if !matches!(&state.phase, CommandEffectPhase::Open(active) if active.id == id) {
-            return;
-        }
-        if activation.kind() != ActivationKind::Evaluated {
             return;
         }
         let batch = activation.evaluation_data().and_then(|data| {
@@ -889,22 +933,15 @@ impl CommandEffectOwner {
                     .map(|batch| TrackedEventBatch::Plain(batch.dupe()))
             }
         });
-        if !state.lineage.contains_key(&activation.node()) {
-            state.lineage.insert(activation.node(), Vec::new());
-        }
-        let transitions = state
-            .lineage
-            .get_mut(&activation.node())
-            .expect("event lineage was inserted");
-        match transitions.binary_search_by_key(&activation.version(), |entry| entry.version) {
-            Ok(index) => transitions[index].batch = batch,
-            Err(index) => transitions.insert(
-                index,
-                EventBatchTransition {
-                    version: activation.version(),
-                    batch,
-                },
-            ),
+        let transition = EventBatchTransition {
+            version: activation.version(),
+            batch,
+        };
+        match state.lineage.entry(activation.node()) {
+            Entry::Vacant(entry) => {
+                entry.insert(EventLineage::Single(transition));
+            }
+            Entry::Occupied(entry) => entry.into_mut().record(transition),
         }
     }
 
@@ -1106,12 +1143,7 @@ impl CommandEffectOwner {
             let transition = state
                 .lineage
                 .get(&node.node())
-                .and_then(|transitions| {
-                    transitions
-                        .iter()
-                        .rev()
-                        .find(|entry| entry.version <= closure.version())
-                })
+                .and_then(|transitions| transitions.at(closure.version()))
                 .map_or(SelectedEventTransition::NoTransition, |entry| {
                     SelectedEventTransition::Known(entry.batch.as_ref().map(Dupe::dupe))
                 });
@@ -1323,6 +1355,8 @@ mod tests {
     use super::CommandEffectOwner;
     use super::CommandEffectPhase;
     use super::CommandOutputBuffer;
+    use super::EventBatchTransition;
+    use super::EventLineage;
     use super::EventReconciliationPolicy;
     use super::SealedCommandAttempt;
     use super::SelectedEventBatches;
@@ -1349,6 +1383,43 @@ mod tests {
         let mapped = accepted.map_terminal(|terminal| terminal.len());
         assert_eq!(mapped.terminal_for_test(), &8);
         assert_eq!(mapped.batches_for_test().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn event_lineage_retains_silent_and_out_of_order_versions() -> anyhow::Result<()> {
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let mut versions = Vec::new();
+        for mode in 0..3 {
+            let mut updater = dice.updater();
+            updater.changed_to([(EventMode, mode)])?;
+            versions.push(updater.commit().await.version());
+        }
+        let [first, middle, last] = versions.as_slice() else {
+            unreachable!("three revisions were injected");
+        };
+        assert!(first < middle && middle < last);
+        let recorded = |version| EventBatchTransition {
+            version,
+            batch: Some(TrackedEventBatch::Plain(EventBatch::empty())),
+        };
+        let silent = |version| EventBatchTransition {
+            version,
+            batch: None,
+        };
+        let mut lineage = EventLineage::Single(recorded(*last));
+        assert!(lineage.at(*middle).is_none());
+        lineage.record(silent(*last));
+        assert!(matches!(lineage, EventLineage::Single(_)));
+        lineage.record(recorded(*first));
+        assert_eq!(lineage.at(*middle).unwrap().version, *first);
+        assert!(lineage.at(*last).unwrap().batch.is_none());
+        lineage.record(recorded(*middle));
+        lineage.record(silent(*middle));
+        assert!(lineage.at(*first).unwrap().batch.is_some());
+        assert!(lineage.at(*middle).unwrap().batch.is_none());
+        assert_eq!(lineage.at(*middle).unwrap().version, *middle);
+        assert_eq!(lineage.at(*last).unwrap().version, *last);
+        Ok(())
     }
 
     #[test]
