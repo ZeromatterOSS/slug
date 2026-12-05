@@ -1,5 +1,7 @@
 //! Pure child-visible repository inputs. These projections contain neither
 //! upstream transcripts nor native root, mount, namespace or reader authority.
+use triomphe::ThinArc;
+
 use super::*;
 use crate::RepoSpec;
 use crate::source_preparation::workspace_identity::WorkspaceSpecStorageWalk;
@@ -205,12 +207,33 @@ impl RepositoryWorkspaceReadView {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+#[derive(Clone, Allocative)]
 pub struct RepositoryWorkspaceReadViewManifest {
     workspace: NormalizedAbsolutePath,
     lease: u64,
-    views: Arc<[RepositoryWorkspaceReadView]>,
+    // The header counts this allocation and the views' owned metadata.
+    views: Option<ThinArc<usize, RepositoryWorkspaceReadView>>,
 }
+impl fmt::Debug for RepositoryWorkspaceReadViewManifest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RepositoryWorkspaceReadViewManifest")
+            .field("workspace", &self.workspace)
+            .field("lease", &self.lease)
+            .field("views", &self.views())
+            .finish()
+    }
+}
+impl PartialEq for RepositoryWorkspaceReadViewManifest {
+    fn eq(&self, other: &Self) -> bool {
+        self.workspace == other.workspace && self.lease == other.lease && {
+            let views = self.views();
+            let other = other.views();
+            std::ptr::eq(views, other) || views == other
+        }
+    }
+}
+impl Eq for RepositoryWorkspaceReadViewManifest {}
+
 impl RepositoryWorkspaceReadViewManifest {
     pub(super) fn try_eq_with_states<E>(
         &self,
@@ -220,17 +243,11 @@ impl RepositoryWorkspaceReadViewManifest {
             RepositoryWorkspaceReadViewStateRef<'_>,
         ) -> Result<bool, E>,
     ) -> Result<bool, E> {
-        let Self {
-            workspace,
-            lease,
-            views,
-        } = self;
-        let Self {
-            workspace: other_workspace,
-            lease: other_lease,
-            views: other_views,
-        } = other;
-        if workspace != other_workspace || lease != other_lease || views.len() != other_views.len()
+        let views = self.views();
+        let other_views = other.views();
+        if self.workspace != other.workspace
+            || self.lease != other.lease
+            || views.len() != other_views.len()
         {
             return Ok(false);
         }
@@ -250,27 +267,49 @@ impl RepositoryWorkspaceReadViewManifest {
         if views.len() > REPOSITORY_WORKSPACE_MAX_READ_VIEWS {
             return Err(RepositoryWorkspaceError::StateLimit);
         }
-        Self::validate_rows(executor, &views)?;
+        if views.is_empty() {
+            return Ok(Self::empty(executor));
+        }
+        // ThinArc stores a refcount, length, and the measured metadata bytes.
+        let mut metadata =
+            array_bytes_with_header::<[usize; 3], RepositoryWorkspaceReadView>(views.len())?;
+        let mut walk = WorkspaceSpecStorageWalk::default();
+        for (index, view) in views.iter().enumerate() {
+            Self::validate_binding(executor, view)?;
+            if views[..index].iter().any(|previous| {
+                previous.repository() == view.repository()
+                    || previous.instance() == view.instance()
+                    || overlaps(
+                        previous.display_root().as_path(),
+                        view.display_root().as_path(),
+                    )
+            }) {
+                return Err(RepositoryWorkspaceError::ForeignReservation);
+            }
+            metadata = add(metadata, view.owned_metadata_bytes_with(&mut walk)?)?;
+        }
         views.sort_unstable_by(|a, b| {
             a.display_root()
                 .cmp(b.display_root())
                 .then_with(|| a.repository().cmp(b.repository()))
         });
+        let views = ThinArc::try_from_header_and_iter(metadata, views.into_iter())
+            .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
         Ok(Self {
             workspace: executor.workspace.clone(),
             lease: executor.lease,
-            views: views.into(),
+            views: Some(views),
         })
     }
     pub fn empty(executor: &RepositoryWorkspaceReservation) -> Self {
         Self {
             workspace: executor.workspace.clone(),
             lease: executor.lease,
-            views: Arc::from([]),
+            views: None,
         }
     }
     pub fn views(&self) -> &[RepositoryWorkspaceReadView] {
-        &self.views
+        self.views.as_ref().map_or(&[], |views| &views.slice)
     }
     pub fn workspace(&self) -> &NormalizedAbsolutePath {
         &self.workspace
@@ -285,74 +324,62 @@ impl RepositoryWorkspaceReadViewManifest {
         if self.workspace != executor.workspace || self.lease != executor.lease {
             return Err(RepositoryWorkspaceError::ForeignReservation);
         }
-        Self::validate_rows(executor, &self.views)
-    }
-    fn validate_rows(
-        executor: &RepositoryWorkspaceReservation,
-        views: &[RepositoryWorkspaceReadView],
-    ) -> Result<(), RepositoryWorkspaceError> {
-        if views.len() > REPOSITORY_WORKSPACE_MAX_READ_VIEWS {
-            return Err(RepositoryWorkspaceError::StateLimit);
+        // Construction already checks disjointness and the metadata bound for
+        // these immutable rows. Rebind every view to the current executor.
+        for view in self.views() {
+            Self::validate_binding(executor, view)?;
         }
-        let mut walk = WorkspaceSpecStorageWalk::default();
-        for (index, view) in views.iter().enumerate() {
-            let foreign_lease = match view {
-                RepositoryWorkspaceReadView::Source { state } => {
-                    state.reservation().request().lease() != executor.request_lease()
-                }
-                RepositoryWorkspaceReadView::Workspace { state, .. } => {
-                    state.reservation().lease != executor.lease
-                        || state.reservation().limits != executor.limits
-                }
-            };
-            if view.workspace() != &executor.workspace
-                || foreign_lease
-                || view.instance() == executor.instance
-                || view.repository() == &executor.repository
-                || overlaps(
-                    view.display_root().as_path(),
-                    executor.display_root.as_path(),
-                )
-                || views[..index].iter().any(|p| {
-                    p.repository() == view.repository()
-                        || p.instance() == view.instance()
-                        || overlaps(p.display_root().as_path(), view.display_root().as_path())
-                })
-            {
+        Ok(())
+    }
+    fn validate_binding(
+        executor: &RepositoryWorkspaceReservation,
+        view: &RepositoryWorkspaceReadView,
+    ) -> Result<(), RepositoryWorkspaceError> {
+        let foreign_lease = match view {
+            RepositoryWorkspaceReadView::Source { state } => {
+                state.reservation().request().lease() != executor.request_lease()
+            }
+            RepositoryWorkspaceReadView::Workspace { state, .. } => {
+                state.reservation().lease != executor.lease
+                    || state.reservation().limits != executor.limits
+            }
+        };
+        if view.workspace() != &executor.workspace
+            || foreign_lease
+            || view.instance() == executor.instance
+            || view.repository() == &executor.repository
+            || overlaps(
+                view.display_root().as_path(),
+                executor.display_root.as_path(),
+            )
+        {
+            return Err(RepositoryWorkspaceError::ForeignReservation);
+        }
+        if let RepositoryWorkspaceReadView::Workspace { repo_spec, state } = view {
+            if repo_spec != state.reservation().expected_repo_spec().as_ref() {
                 return Err(RepositoryWorkspaceError::ForeignReservation);
             }
-            if let RepositoryWorkspaceReadView::Workspace { repo_spec, state } = view {
-                if repo_spec != state.reservation().expected_repo_spec().as_ref() {
-                    return Err(RepositoryWorkspaceError::ForeignReservation);
-                }
-            }
-            view.owned_metadata_bytes_with(&mut walk)?;
         }
         Ok(())
     }
     pub(super) fn owned_metadata_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
-        let mut bytes = add(
+        let bytes = add(
             std::mem::size_of::<Self>(),
-            array_bytes::<RepositoryWorkspaceReadView>(self.views.len())?,
+            self.views.as_ref().map_or(0, |views| views.header.header),
         )?;
-        bytes = add(
+        add(
             bytes,
             self.workspace
                 .retained_storage_bytes()
                 .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-        )?;
-        let mut walk = WorkspaceSpecStorageWalk::default();
-        for view in self.views.iter() {
-            bytes = add(bytes, view.owned_metadata_bytes_with(&mut walk)?)?;
-        }
-        Ok(bytes)
+        )
     }
     #[doc(hidden)]
     pub fn storage_partition(
         &self,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
         let mut sources = 0;
-        for view in self.views.iter() {
+        for view in self.views() {
             sources = add(sources, view.source_storage_bytes()?)?
         }
         RepositoryWorkspaceStoragePartition::new(self.owned_metadata_bytes()?, sources)

@@ -546,6 +546,9 @@ Both pinned configured runs still reach the work deadline before `CrateInfo`.
 stack. Execute reuses the completed Process predecessor and still checks its
 current limits, manifest and cumulative history. The default O3 prefix
 replays 11,951 records and reuses admission for 3,517 Process predecessors.
+Read-view manifests check row disjointness and measure owned metadata at
+construction. The checked charge shares the immutable row allocation. Each
+replay still validates the views against its current executor.
 
 [Selected syscall entry][selected-entry-defer] retains the stopped task when
 its guard is pending. The supervisor processes kernel status and retries the

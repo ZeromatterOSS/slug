@@ -300,9 +300,12 @@ fn add(left: usize, right: usize) -> Result<usize, RepositoryWorkspaceError> {
         .ok_or(RepositoryWorkspaceError::RetentionLimit)
 }
 fn array_bytes<T>(count: usize) -> Result<usize, RepositoryWorkspaceError> {
+    array_bytes_with_header::<[usize; 2], T>(count)
+}
+fn array_bytes_with_header<H, T>(count: usize) -> Result<usize, RepositoryWorkspaceError> {
     let items = std::alloc::Layout::array::<T>(count)
         .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
-    let (owner, _) = std::alloc::Layout::new::<[usize; 2]>()
+    let (owner, _) = std::alloc::Layout::new::<H>()
         .extend(items)
         .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
     Ok(owner.pad_to_align().size())

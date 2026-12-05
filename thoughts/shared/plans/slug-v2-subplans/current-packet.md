@@ -114,6 +114,10 @@ Mixed Cquery profiles identify allocation, byte copying and label hashing
 All 213 selected O3 checks pass. All four cold replays return 903 locked
 Generate entries and reach the work deadline after 59 Archives. Mixed retry
 time is 7.52–7.67 s in controls and 7.56–7.73 s with the packed layout.
+Execute read-view manifests retain their checked metadata charge. All 200
+selected O3 checks pass. The four cold runs again return 903 Generate entries
+and reach the deadline after 59 Archives. Mixed retries take 7.66–7.73 s in
+controls and 7.70–7.72 s with the retained charge.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3

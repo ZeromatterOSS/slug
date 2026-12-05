@@ -128,6 +128,18 @@ fn manifest_canonicalizes_exact_bound_and_refuses_aliases_and_foreign_command_fa
     );
     let base = source_reservation("source", 100, "/views/source");
     let row = projection(&RepositoryWorkspaceTranscript::new(base.clone(), 0o755).unwrap());
+    let admitted = RepositoryWorkspaceReadViewManifest::new(&executor, vec![row.clone()]).unwrap();
+    assert!(admitted.validate_for(&executor).is_ok());
+    for foreign in [
+        source_reservation("source", 102, "/views/unrelated"),
+        source_reservation("other", 100, "/views/unrelated"),
+        source_reservation("other", 102, "/views/source/child"),
+    ] {
+        assert_eq!(
+            admitted.validate_for(&foreign),
+            Err(RepositoryWorkspaceError::ForeignReservation)
+        );
+    }
     for conflict in [
         source_reservation("source", 101, "/views/other"),
         source_reservation("other", 100, "/views/other"),
@@ -403,17 +415,22 @@ fn repeated_view_refs_charge_specs_and_refs_but_never_repeat_mutable_bodies() {
         ));
     });
     assert_eq!(refs, 128);
-    let mut spare = CompactString::with_capacity(32768);
-    spare.push_str("value");
-    let mut larger = spec();
-    larger.attributes = Arc::new(SmallMap::from_iter([(
-        CompactString::new("key"),
-        crate::OverrideAttributeValue::String(spare),
-    )]));
-    let larger = manifest(vec![projection_with_spec(source.current(), larger)]);
+    let from_capacity = |capacity| {
+        let mut value = CompactString::with_capacity(capacity);
+        value.push_str("value");
+        let mut repo_spec = spec();
+        repo_spec.attributes = Arc::new(SmallMap::from_iter([(
+            CompactString::new("key"),
+            crate::OverrideAttributeValue::String(value),
+        )]));
+        manifest(vec![projection_with_spec(source.current(), repo_spec)])
+    };
+    let larger = from_capacity(32768);
+    let smaller = from_capacity(5);
+    assert_eq!(larger, smaller);
     assert!(
         larger.storage_partition().unwrap().owned_bytes()
-            > selected.storage_partition().unwrap().owned_bytes() + 32000
+            > smaller.storage_partition().unwrap().owned_bytes() + 32000
     );
     let shared: Arc<[crate::OverrideAttributeValue]> = Arc::from(
         (0..65535)
