@@ -561,12 +561,12 @@ impl NativeDemandCommand<'_> {
             {
                 // Published roots have their own immutable namespaces. Their
                 // reads can share this retry with the completed writer work.
-                let paired = super::anchored_file_reads::is_published_workspace_batch(
+                let pairing = super::anchored_file_reads::published_workspace_batch(
                     self,
                     needs,
                     staging.publications.get(),
                 );
-                if paired {
+                if pairing == super::anchored_file_reads::WorkspacePathPair::Eligible {
                     self.progress_path_observations(
                         needs,
                         PathObservationRound::ValidatedWorkspaceFrontier,
@@ -574,7 +574,7 @@ impl NativeDemandCommand<'_> {
                 }
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(observer) = &self.runtime.probe_observer {
-                    observer.record_staged_path_pair(paired);
+                    observer.record_staged_path_pair(pairing);
                 }
             }
             return Ok(advanced.then_some(NativeDemandProgress::Workspaces));

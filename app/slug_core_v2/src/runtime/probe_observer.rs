@@ -523,12 +523,12 @@ impl Observer {
     }
 
     #[cfg(test)]
-    pub(crate) fn record_staged_path_pair(&self, paired: bool) {
+    pub(crate) fn record_staged_path_pair(&self, pairing: super::dice::WorkspacePathPair) {
         self.test_counters
             .root_frontiers
             .lock()
             .expect("root frontier sampler poisoned")
-            .record_staged_path_pair(paired);
+            .record_staged_path_pair(pairing);
     }
 
     #[cfg(test)]

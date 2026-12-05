@@ -8,6 +8,8 @@ use serde_json::Value;
 use serde_json::json;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 
+use crate::runtime::dice::WorkspacePathPair;
+
 #[derive(Clone, Copy)]
 enum Frontier {
     SinglePath,
@@ -30,6 +32,16 @@ const LABELS: [&str; Frontier::OtherOrComplete as usize + 1] = [
 ];
 
 const MIXED_WINDOW_LIMIT: usize = 512;
+const PAIR_OUTCOMES: [&str; WorkspacePathPair::OutsideRoot as usize + 1] = [
+    "eligible",
+    "no_fresh_paths",
+    "demand_limit",
+    "host_path",
+    "unsupported_operation",
+    "unavailable_root",
+    "legacy_root",
+    "outside_root",
+];
 
 fn classify(needs: Option<&SourcePreparationNeeds>) -> Frontier {
     let Some(needs) = needs else {
@@ -71,8 +83,7 @@ impl RootFrontiers {
             truncated: false,
             staged_path_rounds: 0,
             staged_extra_facts: 0,
-            staged_path_pair_attempts: 0,
-            staged_paired_path_rounds: 0,
+            staged_path_pairs: [0; PAIR_OUTCOMES.len()],
             staged_reservation_handoffs: 0,
         }));
     }
@@ -95,12 +106,10 @@ impl RootFrontiers {
         }
     }
 
-    pub(super) fn record_staged_path_pair(&mut self, paired: bool) {
+    pub(super) fn record_staged_path_pair(&mut self, pairing: WorkspacePathPair) {
         if let Some(capture) = &mut self.mixed_windows {
-            capture.staged_path_pair_attempts = capture.staged_path_pair_attempts.saturating_add(1);
-            capture.staged_paired_path_rounds = capture
-                .staged_paired_path_rounds
-                .saturating_add(usize::from(paired));
+            let count = &mut capture.staged_path_pairs[pairing as usize];
+            *count = count.saturating_add(1);
         }
     }
 
@@ -138,8 +147,10 @@ impl RootFrontiers {
             "staged_path_progress": self.mixed_windows.as_ref().map(|capture| json!({
                 "rounds": capture.staged_path_rounds,
                 "extra_file_facts": capture.staged_extra_facts,
-                "pair_attempts": capture.staged_path_pair_attempts,
-                "paired_rounds": capture.staged_paired_path_rounds,
+                "pair_attempts": capture.staged_path_pairs.into_iter().fold(0, usize::saturating_add),
+                "paired_rounds": capture.staged_path_pairs[WorkspacePathPair::Eligible as usize],
+                "pair_outcomes": PAIR_OUTCOMES,
+                "pair_counts": capture.staged_path_pairs,
             })),
             "staged_reservation_handoffs": self.mixed_windows.as_ref().map(|capture| capture.staged_reservation_handoffs),
         })
@@ -152,8 +163,7 @@ pub(super) struct MixedWindows {
     truncated: bool,
     staged_path_rounds: usize,
     staged_extra_facts: usize,
-    staged_path_pair_attempts: usize,
-    staged_paired_path_rounds: usize,
+    staged_path_pairs: [usize; PAIR_OUTCOMES.len()],
     staged_reservation_handoffs: usize,
 }
 
@@ -204,6 +214,15 @@ fn root_frontiers_keep_exact_completed_counts_and_bound_the_report() {
 fn mixed_root_frontier_windows_bound_storage_and_report_truncation() {
     let mut frontiers = RootFrontiers::default();
     frontiers.capture_mixed_windows(File::options().write(true).open("/dev/null").unwrap());
+    frontiers.record_staged_path_pair(WorkspacePathPair::Eligible);
+    frontiers.record_staged_path_pair(WorkspacePathPair::HostPath);
+    frontiers.record_staged_path_pair(WorkspacePathPair::LegacyRoot);
+    let report = frontiers.report();
+    let pairs = &report["staged_path_progress"];
+    assert_eq!(pairs["pair_attempts"], 3);
+    assert_eq!(pairs["paired_rounds"], 1);
+    assert_eq!(pairs["pair_outcomes"], json!(PAIR_OUTCOMES));
+    assert_eq!(pairs["pair_counts"], json!([1, 0, 0, 1, 0, 0, 1, 0]));
     let capture = frontiers.mixed_windows.as_mut().unwrap();
     for start in 0..=MIXED_WINDOW_LIMIT as u64 {
         capture.record([start, start + 1]);

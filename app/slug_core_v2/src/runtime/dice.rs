@@ -508,6 +508,8 @@ mod materialization_inputs;
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
 #[path = "anchored_file_reads.rs"]
 mod anchored_file_reads;
+#[cfg(all(test, feature = "native-probe-observer"))]
+pub(super) use anchored_file_reads::WorkspacePathPair;
 #[path = "path_inputs.rs"]
 mod path_inputs;
 #[path = "repository_workspace_driver.rs"]

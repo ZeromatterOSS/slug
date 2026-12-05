@@ -35,18 +35,30 @@ enum RouteStop {
     Refused(NativeDemandSessionError),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) enum WorkspacePathPair {
+    Eligible,
+    NoFreshPaths,
+    DemandLimit,
+    HostPath,
+    UnsupportedOperation,
+    UnavailableRoot,
+    LegacyRoot,
+    OutsideRoot,
+}
+
 /// Only complete fresh batches from already published General workspaces can
 /// share a writer turn. The rooted observer still authenticates every read.
-pub(super) fn is_published_workspace_batch(
+pub(super) fn published_workspace_batch(
     command: &NativeDemandCommand<'_>,
     needs: &SourcePreparationNeeds,
     max_publications: usize,
-) -> bool {
+) -> WorkspacePathPair {
     let Some(paths) = needs.path_observations() else {
-        return false;
+        return WorkspacePathPair::NoFreshPaths;
     };
     if paths.demands().len() > MAX_FACTS {
-        return false;
+        return WorkspacePathPair::DemandLimit;
     }
 
     let workspace = command.runtime.repository_materializer.workspace();
@@ -56,7 +68,7 @@ pub(super) fn is_published_workspace_batch(
             continue;
         }
         let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
-            return false;
+            return WorkspacePathPair::HostPath;
         };
         if !matches!(
             demand.operation(),
@@ -66,7 +78,7 @@ pub(super) fn is_published_workspace_batch(
                 | PathObservationOperation::FileBytes
                 | PathObservationOperation::FileDigest
         ) {
-            return false;
+            return WorkspacePathPair::UnsupportedOperation;
         }
         // Demand order groups namespaces, so each selected root needs one lookup.
         if selected_root.is_none_or(|(selected, _)| selected != instance) {
@@ -75,13 +87,13 @@ pub(super) fn is_published_workspace_batch(
                 instance,
                 max_publications,
             ) else {
-                return false;
+                return WorkspacePathPair::UnavailableRoot;
             };
             if !matches!(
                 view.request().kind,
                 RepositoryMaterializationKind::GeneralWorkspace(_)
             ) {
-                return false;
+                return WorkspacePathPair::LegacyRoot;
             }
             selected_root = Some((instance, view.generation_root()));
         }
@@ -89,10 +101,14 @@ pub(super) fn is_published_workspace_batch(
         if path.as_os_str().len() > MAX_PATH
             || !selected_root.is_some_and(|(_, root)| path.starts_with(root))
         {
-            return false;
+            return WorkspacePathPair::OutsideRoot;
         }
     }
-    selected_root.is_some()
+    if selected_root.is_some() {
+        WorkspacePathPair::Eligible
+    } else {
+        WorkspacePathPair::NoFreshPaths
+    }
 }
 
 pub(super) fn extend(
