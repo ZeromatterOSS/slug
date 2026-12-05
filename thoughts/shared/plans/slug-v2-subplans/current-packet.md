@@ -125,6 +125,11 @@ The next O3 replay pairs 11 of 493 writer turns. The 32-row rule stops 474
 whole path batches. Host paths and legacy roots stop four each. The replay
 reaches 160 Archives and the work deadline. All 25 focused and seven installed
 checks pass.
+Using the rooted reader's row limit exposes Host demands in 473–475 pairing
+decisions. Each O3 lane still pairs 11 turns. Candidates reach 158–159
+Archives, both controls reach 160, and all four reach the work deadline.
+The trial passes 46 focused and seven installed checks. Keep the established
+pairing rule until Host demand ownership is established.
 Earlier path, label and execution-configuration reductions are recorded at
 `1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
 preparation from 0.88% to 0.56% of mixed-retry leaf samples.
