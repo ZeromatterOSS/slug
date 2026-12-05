@@ -63,44 +63,11 @@ Pinned Bazel 9.2 reports 1,270 labels in the configured-rule closure for
 `deps(//app/slug_cli_v2:slug)`. The selected Slug crate repositories map to 314
 distinct HTTP archive pins in the lockfile. Cold self-query admission needs
 to account for that input frontier under the existing custody and resource rules.
-The offline O3 `SLUG_GENUINE_QUERY_STAGE_ROOTS` probe completes locked
-Generate with 903 entries. Before staged path scheduling, the final writer
-exhausts 64 Source attempts after 81 completed Archive dispatches. The
-one-root cutoff holds 60 finalized roots, one bound root and four pending
-reservations. Reservation limiting alone retains the 16-root refusal
-(`6120d5756`). The bound `sorted_vector_map` root waits at six records for
-110 baseline retries and 115 limited-admission retries, each with fresh path
-demands (`57ec89169`).
-Staged retries now drain fresh paths when bound roots have no operation ready
-and bound new reservations by the stage target. The O3 16-root and one-root
-runs record six and 95 handoffs and stop at the deadline after 55 and 52
-Archive dispatches. The one-root run uses rooted extraction on 51 dispatches.
-All 31 focused checks and five protected replays pass. Full self-query remains
-open.
-An O3 A/B/B/A trial of filling spare reservation slots after ready operations
-records zero combined turns in both candidate runs. All four runs perform 112
-reservations and six handoffs and reach the deadline after 55 Archives. The
-trial was dropped.
-The successor now reserves a fresh batch during handoff. O3 exercises this on
-all six 16-root and 95 one-root handoffs, reaching the deadline after 55 and 53
-Archives respectively. All 81 focused and native checks pass.
-After full preflight, a staged path turn can continue the leading file read
-in a published generation. O3 records three extra facts in 115 staged path
-turns at 16 roots and zero in 70 turns at one root. Both replays reach the
-same deadline and Archive counts. All 37 focused and five native checks pass.
-Pairing published path reads with writer work advances 11 batches in each O3
-candidate run. Alternating 16-root runs record 320–321 mixed retries versus
-325–326 in the control, with 1,208–1,209 total retries and 55 Archives in both.
-The one-root run reaches 53 Archives. All 81 focused and native checks pass.
-An O3 adoption trial required the complete path batch to qualify both before
-and after publication. All 87 selected checks pass. Both candidates pair zero
-adoptions on the pinned cold replay. All four runs return 903 locked Generate
-entries and reach the deadline after 59–60 Archives. Retire adoption pairing.
-The O3 setup split attributes 0.21 s and 0.39 s to writer bootstraps and 0.9 ms
-and 4.1 ms to handoffs. Graph computation takes 11.12 s and 11.90 s.
-Workspace finalization takes 1.71 s and 1.68 s. Host mirror preparation totals
-40 and 35 ms across all helper modes. These command-wide totals use the local
-full-query harness and fewer than 7 KiB of output per run.
+The staged writer drains fresh paths while bound roots wait, limits
+reservations by stage capacity, and issues a fresh batch after handoff. Reads
+from published workspaces can share a writer turn. The spare-slot and adoption
+pairing trials triggered zero times. Earlier Source refusals, staged schedules,
+and phase measurements are recorded at `23407668e`, lines 66–103.
 Archive profiles attribute 4.56 of 6.85 s to extraction (`946b16085`).
 The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`).
 Rooted snapshot frame checks cut filesystem snapshot time from 1.30 s to
