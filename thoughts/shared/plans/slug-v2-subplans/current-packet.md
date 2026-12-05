@@ -130,6 +130,9 @@ All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
 Sampled Core PSS is 931–933 MiB versus 935–936 MiB. All four return 903 locked
 Generate entries and reach the work deadline.
+The next O3 replay reaches 155 Archives and 201 finalized workspaces. Mixed
+path retries spend 5.24 s in graph computation. Archive dispatch takes 8.30 s,
+including 4.63 s in extraction. Whole-frontier preflight takes 126 ms.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
