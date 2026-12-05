@@ -30,6 +30,46 @@ fn read(io: &RootIo<'_>, name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn framed_children_recheck_the_parent_name_after_the_last_child() {
+    let fixture = tempfile::tempdir().unwrap();
+    let host = fixture.path();
+    let parent = Path::new("live/parent");
+    fs::create_dir_all(host.join(parent)).unwrap();
+    fs::create_dir_all(host.join("replacement/parent")).unwrap();
+    let children = ["live/parent/a", "live/parent/b", "live/parent/c"].map(Path::new);
+    for child in children {
+        fs::write(host.join(child), b"body").unwrap();
+    }
+    let root = File::open(host).unwrap();
+    let io = RootIo::new(&root, limits()).unwrap();
+    let parent_frame = RootedFrame::from(&io.lstat(parent).unwrap());
+    let child_frames = children.map(|path| RootedFrame::from(&io.lstat(path).unwrap()));
+    let pairs = || children.into_iter().zip(child_frames.iter());
+    assert!(
+        io.verify_framed_children(parent, &parent_frame, pairs(), &|| true)
+            .unwrap()
+    );
+
+    let polls = Cell::new(0);
+    let replace_ancestor = || {
+        let count = polls.get();
+        polls.set(count + 1);
+        if count == children.len() + 1 {
+            fs::rename(host.join("live"), host.join("moved")).unwrap();
+            fs::rename(host.join("replacement"), host.join("live")).unwrap();
+        }
+        true
+    };
+    assert!(
+        !io.verify_framed_children(parent, &parent_frame, pairs(), &replace_ancestor)
+            .unwrap()
+    );
+    // The opened parent itself stayed intact. Only a fresh rooted lookup sees
+    // that its original name now leads to another inode.
+    assert!(parent_frame.matches(&io.lstat(Path::new("moved/parent")).unwrap()));
+}
+
+#[test]
 fn renamed_root_and_foreign_display_preserve_actual_reads_and_mutations() {
     let fixture = tempfile::tempdir().unwrap();
     let display = fixture.path().join("display");

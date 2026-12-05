@@ -287,6 +287,40 @@ impl<'root> RootIo<'root> {
         Ok(metadata)
     }
 
+    /// Verify each immediate child through one freshly opened directory, then
+    /// resolve the directory's name again from the root before accepting it.
+    pub(super) fn verify_framed_children<'rows>(
+        &self,
+        relative: &Path,
+        expected: &RootedFrame,
+        children: impl IntoIterator<Item = (&'rows Path, &'rows RootedFrame)>,
+        active: &dyn Fn() -> bool,
+    ) -> io::Result<bool> {
+        check_active(active)?;
+        let directory = self.directory(relative)?;
+        if !expected.matches(&linux::stat(&directory)?) {
+            return Ok(false);
+        }
+        for (path, frame) in children {
+            check_active(active)?;
+            let (parent, name) = self.split_parent(path)?;
+            if parent != relative {
+                return Err(invalid("rooted frame is not an immediate child"));
+            }
+            let metadata = linux::lstat(&directory, name)?;
+            self.same_device(&metadata)?;
+            if !frame.matches(&metadata) {
+                return Ok(false);
+            }
+        }
+        check_active(active)?;
+        if !expected.matches(&linux::stat(&directory)?) {
+            return Ok(false);
+        }
+        drop(directory);
+        Ok(expected.matches(&self.lstat(relative)?))
+    }
+
     /// The caller supplies max_link_bytes+1 scratch so exact and truncated
     /// targets are distinguishable without an allocation or unbounded retry.
     pub fn read_link<'buffer>(

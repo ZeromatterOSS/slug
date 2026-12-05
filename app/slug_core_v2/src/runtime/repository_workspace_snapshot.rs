@@ -299,7 +299,7 @@ impl Limits {
 }
 
 enum Node {
-    Directory,
+    Directory(std::ops::Range<usize>),
     File(Option<RepositoryWorkspaceBody>),
     Link(Option<CompactString>),
 }
@@ -499,7 +499,8 @@ fn capture_at_with_sources<'prior>(
         let path = Path::new(text);
         let framed = rows[index].frame;
         match &rows[index].node {
-            Node::Directory => {
+            Node::Directory(_) => {
+                let first_child = rows.len();
                 let running = || active() && scope.check().is_ok();
                 let mut visitor_error = None;
                 let mut child_scratch = [0u8; 4096];
@@ -570,6 +571,8 @@ fn capture_at_with_sources<'prior>(
                 if !listed? {
                     return Err(PhysicalRootError::Snapshot);
                 }
+                let after_children = rows.len();
+                rows[index].node = Node::Directory(first_child..after_children);
             }
             Node::File(_) => {
                 let size = u64::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
@@ -627,12 +630,41 @@ fn capture_at_with_sources<'prior>(
             }
         }
     }
-    // Recheck every discovered name after capture. Quiescence is still the
-    // authority precondition; finite checks never prove child/writer death.
+    // Recheck every discovered name on the quiescent writer after capture.
+    // Directory rows identify their immediate children in discovery order.
+    check(scope, active)?;
+    if !rows[0].frame.matches(&io.root_stat()?) {
+        return Err(PhysicalRootError::Snapshot);
+    }
     for row in &rows {
-        check(scope, active)?;
-        if !row.frame.matches(&io.lstat(Path::new(row.path.as_str()))?) {
-            return Err(PhysicalRootError::Snapshot);
+        let Node::Directory(children) = &row.node else {
+            continue;
+        };
+        let children = &rows[children.clone()];
+        // The two directory walks replace at least three separate name walks.
+        if children.len() >= 3 {
+            let checked = io.verify_framed_children(
+                Path::new(row.path.as_str()),
+                &row.frame,
+                children
+                    .iter()
+                    .map(|child| (Path::new(child.path.as_str()), &child.frame)),
+                &|| active() && scope.check().is_ok(),
+            );
+            check(scope, active)?;
+            if !checked? {
+                return Err(PhysicalRootError::Snapshot);
+            }
+        } else {
+            for child in children {
+                check(scope, active)?;
+                if !child
+                    .frame
+                    .matches(&io.lstat(Path::new(child.path.as_str()))?)
+                {
+                    return Err(PhysicalRootError::Snapshot);
+                }
+            }
         }
     }
     let bytes = rows
@@ -654,7 +686,7 @@ fn capture_at_with_sources<'prior>(
     }
     for row in rows {
         let node = match row.node {
-            Node::Directory => RepositoryWorkspaceNode::Directory,
+            Node::Directory(_) => RepositoryWorkspaceNode::Directory,
             Node::File(Some(body)) => RepositoryWorkspaceNode::File(body),
             Node::Link(Some(target)) => RepositoryWorkspaceNode::Link(target),
             _ => return Err(PhysicalRootError::Snapshot),
@@ -706,7 +738,7 @@ pub(super) fn grow<T>(
 }
 fn node(stat: &libc::stat) -> Result<Node, PhysicalRootError> {
     match stat.st_mode & libc::S_IFMT {
-        libc::S_IFDIR => Ok(Node::Directory),
+        libc::S_IFDIR => Ok(Node::Directory(0..0)),
         libc::S_IFREG if stat.st_nlink == 1 => Ok(Node::File(None)),
         libc::S_IFLNK => Ok(Node::Link(None)),
         _ => Err(PhysicalRootError::Snapshot),

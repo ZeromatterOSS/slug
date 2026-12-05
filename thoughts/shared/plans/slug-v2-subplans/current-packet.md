@@ -116,6 +116,11 @@ An alternating O3 stage-width trial reaches 155–156 Archives at 16 roots
 and 152–153 at eight. Peak native FDs are 493–497 and 487–489 respectively.
 All four runs pair 11 path rounds and return 903 locked Generate entries.
 Use 16 roots for the next comparison.
+Final snapshot verification groups sibling name checks under a freshly opened
+parent and resolves the parent again after checking its children. In O3 pairs,
+filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
+1.75 s versus 1.77 s. Candidates reach 158–159 Archives versus 156–158.
+All 71 focused and seven installed native checks pass.
 Prior reductions cover path transfers and merges (`742244a3b`,
 `a27d7491d`, `5d6f0f36e`), cached label routing (`cc48e83cf`) and borrowed
 dependency labels (`c4ef42614`). Execution configuration sharing advances O3
