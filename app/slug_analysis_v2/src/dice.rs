@@ -1324,26 +1324,6 @@ impl PrintHandler for AnalysisPrintCapture {
     }
 }
 
-fn starlark_rule_implementation<'a>(
-    package: &'a LoadedPackage,
-    configured_target: &ConfiguredTargetKey,
-) -> Result<&'a StarlarkRuleImplementation, AnalysisError> {
-    let label = configured_target.label();
-    let target = package
-        .targets
-        .iter()
-        .find(|target| target.name == label.target().as_str())
-        .ok_or_else(|| {
-            AnalysisError::target_not_found(label.clone(), package.build_file.clone())
-        })?;
-    let PackageTargetKind::StarlarkRule(implementation) = &target.kind else {
-        return Err(AnalysisError::new(format!(
-            "target `{label}` is not a Starlark rule"
-        )));
-    };
-    Ok(implementation)
-}
-
 struct PreparedConfiguredConditions {
     values: Vec<ConfiguredAttributeCondition>,
     packages: Arc<[ConfiguredNodeKey]>,
@@ -1580,15 +1560,11 @@ async fn prepare_configured_rule_attributes(
     ctx: &mut DiceComputations<'_>,
     mode: ConfiguredAnalysisMode,
     workspace: &NormalizedAbsolutePath,
-    package: &LoadedPackage,
-    configured_target: &ConfiguredTargetKey,
+    implementation: &StarlarkRuleImplementation,
+    configuration: &ConfigurationKey,
     omitted_transition_outputs: &[slug_loading_v2::attrs::TransitionSetting],
     omit_unresolved_attributes: bool,
 ) -> AnalysisSemanticOutcome<(Vec<ResolvedRuleAttribute>, Arc<[ConfiguredNodeKey]>)> {
-    let implementation = match starlark_rule_implementation(package, configured_target) {
-        Ok(implementation) => implementation,
-        Err(error) => return analysis_semantic_complete(Err(error)),
-    };
     let mut selector_labels = Vec::new();
     if let Some(config_dependencies) = implementation
         .values()
@@ -1606,7 +1582,7 @@ async fn prepare_configured_rule_attributes(
         ctx,
         mode,
         workspace,
-        configured_target.configuration(),
+        configuration,
         selector_labels,
         implementation.build_setting_definition().is_none(),
     )
@@ -1681,23 +1657,22 @@ async fn root_declared_dependency_keys(
     mode: ConfiguredAnalysisMode,
     workspace: &NormalizedAbsolutePath,
     package: &LoadedPackage,
+    implementation: &StarlarkRuleImplementation,
     configured_target: &ConfiguredTargetKey,
     resolved_attributes: &[ResolvedRuleAttribute],
     exec_configurations: Option<&BTreeMap<ConfiguredExecGroup, ConfigurationKey>>,
 ) -> AnalysisSemanticOutcome<Vec<DeclaredDependencyKey>> {
-    let implementation = match starlark_rule_implementation(package, configured_target) {
-        Ok(implementation) => implementation,
-        Err(error) => return analysis_semantic_complete(Err(error)),
-    };
     let mut dependencies = Vec::new();
-    for value in resolved_attributes {
-        let Some(schema) = implementation
-            .schema()
-            .iter()
-            .find(|schema| schema.declaration_name() == value.declaration_name)
-        else {
-            continue;
-        };
+    // Ordinary preparation resolves every attribute in the loaded schema order.
+    // The partial transition attribute projection never enters this step.
+    let schema = implementation.schema();
+    assert_eq!(
+        resolved_attributes.len(),
+        schema.len(),
+        "ordinary configured attributes must align with the loaded schema"
+    );
+    for (value, schema) in resolved_attributes.iter().zip(schema) {
+        debug_assert_eq!(value.declaration_name.as_str(), schema.declaration_name());
         if !schema.ordinary_dependency() {
             continue;
         }
@@ -1963,7 +1938,7 @@ async fn rule_transition_delegate(
     ctx: &mut DiceComputations<'_>,
     mode: ConfiguredAnalysisMode,
     workspace: &NormalizedAbsolutePath,
-    package: &LoadedPackage,
+    implementation: &StarlarkRuleImplementation,
     configured_target: &ConfiguredTargetKey,
     transition: &TransitionDefinition,
 ) -> AnalysisSemanticOutcome<Option<ConfiguredTargetKey>> {
@@ -1972,8 +1947,8 @@ async fn rule_transition_delegate(
             ctx,
             mode,
             workspace,
-            package,
-            configured_target,
+            implementation,
+            configured_target.configuration(),
             transition.outputs(),
             true,
         )
@@ -2025,19 +2000,18 @@ async fn maybe_compute_rule_transition_delegate(
     ctx: &mut DiceComputations<'_>,
     mode: ConfiguredAnalysisMode,
     workspace: &NormalizedAbsolutePath,
-    package: &LoadedPackage,
+    implementation: &StarlarkRuleImplementation,
     configured_target: &ConfiguredTargetKey,
-    transition: Option<&TransitionDefinition>,
 ) -> Option<RootAnalysisDriverValue> {
     if !configured_target.should_apply_rule_transition() {
         return None;
     }
-    let transition = transition?;
+    let transition = implementation.incoming_transition()?;
     let delegated = match rule_transition_delegate(
         ctx,
         mode,
         workspace,
-        package,
+        implementation,
         configured_target,
         transition,
     )
@@ -2402,6 +2376,7 @@ fn prepare_configured_attributes<T: ComputedAnalysis>(
 
 fn finish_analysis<T>(
     package: &LoadedPackage,
+    target: &slug_loading_v2::PackageTarget,
     workspace_status: Arc<slug_build_api_v2::WorkspaceStatusArtifacts>,
     configured_target: &ConfiguredTargetKey,
     resolved_attributes: Vec<ResolvedRuleAttribute>,
@@ -2419,11 +2394,6 @@ fn finish_analysis<T>(
 where
     T: ComputedAnalysis,
 {
-    let target = package
-        .targets
-        .iter()
-        .find(|target| target.name == configured_target.label().target().as_str())
-        .expect("configured Starlark rule remains present in its loaded package");
     let PackageTargetKind::StarlarkRule(implementation) = &target.kind else {
         return Err(AnalysisError::message(
             "configured target stopped being a Starlark rule",
@@ -2474,17 +2444,11 @@ where
             validate_configured_dependency(dependency, result.result())
         })
         .collect::<Result<Vec<_>, _>>()?;
-    for attribute in &resolved_attributes {
-        let schema = implementation
-            .schema()
-            .iter()
-            .find(|schema| schema.declaration_name() == attribute.declaration_name)
-            .ok_or_else(|| {
-                AnalysisError::message(format!(
-                    "configured rule attribute `{}` has no retained schema",
-                    attribute.declaration_name
-                ))
-            })?;
+    for (attribute, schema) in resolved_attributes.iter().zip(implementation.schema()) {
+        debug_assert_eq!(
+            attribute.declaration_name.as_str(),
+            schema.declaration_name()
+        );
         if !schema.allow_empty() && attribute.value.collection_is_empty() == Some(true) {
             return Err(AnalysisError::message(format!(
                 "attribute `{}` must be non empty",
@@ -2651,7 +2615,7 @@ where
     let value = evaluate_loaded_rule(
         package,
         workspace_status,
-        label.target().as_str(),
+        target,
         configured_target.clone(),
         label.package().package().as_str(),
         dependencies,
@@ -3134,10 +3098,11 @@ fn require_supported_canonical_configured_target(
 
 fn require_macro_namespace_compliance(
     package: &slug_loading_v2::LoadedPackage,
+    target_index: Option<usize>,
     label: &CanonicalLabel,
 ) -> Result<(), AnalysisError> {
-    let Some(macro_name) = package
-        .macro_origin(label.target().as_str())
+    let Some(macro_name) = target_index
+        .and_then(|index| package.macro_origin_at(index))
         .and_then(|origin| origin.namespace_violation.as_deref())
     else {
         return Ok(());
@@ -5529,17 +5494,20 @@ impl ConfiguredNodeAnalysisKey {
                 return root_analysis_driver_complete(Err(package_inventory_error(error)));
             }
         };
-        let target = package
+        let located_target = package
             .targets
             .iter()
-            .find(|target| target.name == label.target().as_str());
-        if let Err(error) = require_macro_namespace_compliance(package, label) {
+            .enumerate()
+            .find(|(_, target)| target.name == label.target().as_str());
+        let target_index = located_target.map(|(index, _)| index);
+        let target = located_target.map(|(_, target)| target);
+        if let Err(error) = require_macro_namespace_compliance(package, target_index, label) {
             return root_analysis_driver_complete(Err(error));
         }
         if let Err(error) = require_supported_canonical_configured_target(node, target) {
             return root_analysis_driver_complete(Err(error));
         }
-        match (&self.node, target.map(|target| &target.kind)) {
+        let implementation = match (&self.node, target.map(|target| &target.kind)) {
             (ConfiguredNodeKey::Null(_), source_kind)
                 if matches!(source_kind, Some(PackageTargetKind::ExportedFile))
                     || (source_kind.is_none() && package_declares_source_label(package, label)) =>
@@ -5785,8 +5753,8 @@ impl ConfiguredNodeAnalysisKey {
                 ConfigurationKind::Target | ConfigurationKind::Exec
             ) =>
             {
-                if package
-                    .native_attributes(label.target().as_str())
+                if target_index
+                    .and_then(|index| package.native_attributes_at(index))
                     .and_then(|attrs| attrs.get("refines_constraint_value"))
                     .is_some_and(|(_, attr)| !matches!(attr.value, CoercedAttributeValue::None))
                 {
@@ -6349,17 +6317,17 @@ impl ConfiguredNodeAnalysisKey {
                     &[],
                 ));
             }
-            (ConfiguredNodeKey::Configured(_), Some(PackageTargetKind::StarlarkRule(_))) => {}
+            (ConfiguredNodeKey::Configured(_), Some(PackageTargetKind::StarlarkRule(rule))) => rule,
             (ConfiguredNodeKey::Configured(_), None) => {
                 return root_analysis_driver_complete(Err(AnalysisError::target_not_found(
                     label.clone(),
                     package.build_file.clone(),
                 )));
             }
-            (ConfiguredNodeKey::Configured(configured_target), Some(_)) => {
-                let error = starlark_rule_implementation(package, configured_target)
-                    .expect_err("non-Starlark configured nodes retain the existing error");
-                return root_analysis_driver_complete(Err(error));
+            (ConfiguredNodeKey::Configured(_), Some(_)) => {
+                return root_analysis_driver_complete(Err(AnalysisError::new(format!(
+                    "target `{label}` is not a Starlark rule"
+                ))));
             }
             _ => {
                 return root_analysis_driver_complete(Err(AnalysisError::new(format!(
@@ -6367,15 +6335,12 @@ impl ConfiguredNodeAnalysisKey {
                     self.node
                 ))));
             }
-        }
+        };
         let configured_target = self
             .node
             .configured_target()
             .expect("Starlark rule nodes retain structural configuration");
-        let implementation = match starlark_rule_implementation(package, configured_target) {
-            Ok(implementation) => implementation,
-            Err(error) => return root_analysis_driver_complete(Err(error)),
-        };
+        let target = target.expect("Starlark rule nodes retain their loaded target");
         if let Some(attached) = implementation.attached_aspects().first() {
             let attribute = &implementation.schema()[attached.schema_index() as usize];
             return root_analysis_driver_complete(Err(AnalysisError::message(format!(
@@ -6387,9 +6352,8 @@ impl ConfiguredNodeAnalysisKey {
             ctx,
             mode,
             &self.workspace,
-            package,
+            implementation,
             configured_target,
-            implementation.incoming_transition(),
         )
         .await
         {
@@ -6399,8 +6363,8 @@ impl ConfiguredNodeAnalysisKey {
             ctx,
             mode,
             &self.workspace,
-            package,
-            configured_target,
+            implementation,
+            configured_target.configuration(),
             &[],
             false,
         )
@@ -6462,6 +6426,7 @@ impl ConfiguredNodeAnalysisKey {
                 mode,
                 &self.workspace,
                 package,
+                implementation,
                 configured_target,
                 &resolved_attributes,
                 None,
@@ -6645,6 +6610,7 @@ impl ConfiguredNodeAnalysisKey {
                 mode,
                 &self.workspace,
                 package,
+                implementation,
                 configured_target,
                 &resolved_attributes,
                 Some(&exec_configurations),
@@ -6718,11 +6684,6 @@ impl ConfiguredNodeAnalysisKey {
         } else {
             target_only_prepared.expect("target-only dependencies were prepared before resolution")
         };
-        let target = package
-            .targets
-            .iter()
-            .find(|target| target.name == configured_target.label().target().as_str())
-            .expect("configured Starlark rule remains loaded");
         for label in package
             .effective_visibility(target)
             .as_ref()
@@ -6887,6 +6848,7 @@ impl ConfiguredNodeAnalysisKey {
         };
         root_analysis_driver_complete(finish_analysis(
             package,
+            target,
             workspace_status,
             configured_target,
             resolved_attributes,

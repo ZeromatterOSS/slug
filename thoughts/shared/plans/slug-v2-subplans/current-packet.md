@@ -162,6 +162,12 @@ Two pinned O3 self-cquery replays return 903 locked Generate entries in
 10.55–10.67 s and reach the 27 s work deadline. The measured replay completes
 171 Archives and 217 finalizations. Archive dispatch takes 8.36 s, including
 4.10 s in XZ. The 740 mixed-path retries take 5.21 s. Peak native FDs are 352.
+Loading and configured analysis walk aligned attribute rows. Analysis reuses
+the loaded target and its sparse metadata ordinal. All 405 O3 tests and a
+public CLI cquery pass. Across eight pinned O3 replays, candidates reach
+170–171 Archives versus 170. At 500 ms sampling, paired anonymous peak PSS
+differs by at most 3.1 MiB. All runs return 903 locked Generate entries and
+reach the work deadline.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

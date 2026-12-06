@@ -272,10 +272,18 @@ impl PackageEvaluation {
     }
 
     pub fn macro_origin(&self, target: &str) -> Option<&MacroTargetOrigin> {
+        if self.macro_target_origins.is_empty() {
+            return None;
+        }
         let target_index = self
             .targets
             .iter()
             .position(|candidate| candidate.name == target)?;
+        self.macro_origin_at(target_index)
+    }
+
+    /// Read sparse macro metadata by the target's stable package ordinal.
+    pub fn macro_origin_at(&self, target_index: usize) -> Option<&MacroTargetOrigin> {
         let target_index = u32::try_from(target_index).ok()?;
         self.macro_target_origins
             .binary_search_by_key(&target_index, |entry| entry.target_index)
@@ -1959,16 +1967,19 @@ impl PackageRecorder {
         let mut dependencies = Vec::new();
         // Deduplicate borrowed values before retaining the first occurrence.
         let mut seen = SmallSet::new();
-        for value in values.iter() {
+        anyhow::ensure!(
+            schema.len() == values.len(),
+            "rule attribute values do not match the declaration schema"
+        );
+        for (schema, value) in schema.iter().zip(values.iter()) {
+            anyhow::ensure!(
+                schema.declaration_name() == value.declaration_name.as_str(),
+                "rule attribute values do not match the declaration schema"
+            );
             if let CoercedAttributeValue::LabelList(labels) = value.value.as_ref() {
                 reject_duplicate_canonical_labels(labels, &value.declaration_name, &name)?;
             }
-            let schema = schema
-                .iter()
-                .find(|schema| schema.declaration_name() == value.declaration_name);
-            if schema
-                .is_some_and(|schema| schema.dependency_reachable() && schema.ordinary_dependency())
-            {
+            if schema.dependency_reachable() && schema.ordinary_dependency() {
                 value.value.visit_labels(&mut |label| {
                     if seen.insert(label) {
                         dependencies.push(label.clone());

@@ -2163,7 +2163,7 @@ fn lower_default_info<'v>(
 pub(crate) fn evaluate_loaded_rule(
     package: &LoadedPackage,
     workspace_status: Arc<slug_build_api_v2::WorkspaceStatusArtifacts>,
-    target_name: &str,
+    target: &slug_loading_v2::PackageTarget,
     key: ConfiguredTargetKey,
     package_path: &str,
     dependencies: Vec<PreparedDependency>,
@@ -2175,11 +2175,7 @@ pub(crate) fn evaluate_loaded_rule(
     runfiles_packages: RunfilesPackageDepset,
     print_handler: Option<&dyn PrintHandler>,
 ) -> Result<ConfiguredNodeResult, LoadedRuleError> {
-    let target = package
-        .targets
-        .iter()
-        .find(|target| target.name == target_name)
-        .ok_or_else(|| format!("target `{target_name}` was not found in loaded package"))?;
+    let target_name = target.name.as_str();
     let rule_capability = target.rule_capability().cloned();
     let PackageTargetKind::StarlarkRule(implementation) = &target.kind else {
         return Err(format!("target `{target_name}` is not a Starlark rule").into());
