@@ -13,6 +13,7 @@ use slug_identity_v2::PackagePath;
 use slug_identity_v2::RepositoryMapping;
 use slug_identity_v2::RepositoryMappingId;
 use slug_identity_v2::ResolvedOptionLabel;
+use slug_identity_v2::SourceTargetNames;
 use slug_identity_v2::TargetName;
 use slug_identity_v2::serialization::StableSerialize;
 
@@ -38,6 +39,36 @@ fn canonical_label_can_share_its_verified_repository_text() {
     assert_eq!(label, expected);
     assert_eq!(label.cloned_text_lengths(), [0, 3, 4, 0]);
     assert_eq!(CanonicalRepoName::root().storage_identity(), None);
+}
+
+#[test]
+fn source_target_text_shares_storage_within_its_pool() {
+    let pool = SourceTargetNames::new(1, 4096);
+    let first = CanonicalLabel::parse("@@one//:src/lib.rs").unwrap();
+    let second = CanonicalLabel::parse("@@other//:src/lib.rs").unwrap();
+    let first_shared = first.with_target(pool.share(first.target()).unwrap());
+    let second_shared = second.with_target(pool.share(second.target()).unwrap());
+    assert_eq!(first_shared, first);
+    assert_eq!(second_shared, second);
+    assert_eq!(
+        first_shared.target().source_name_slot(),
+        second_shared.target().source_name_slot()
+    );
+    assert_eq!(
+        first_shared.target().as_str().as_ptr(),
+        second_shared.target().as_str().as_ptr()
+    );
+    assert_eq!(first_shared.cloned_text_lengths()[2], 0);
+    assert!(
+        pool.share(&TargetName::parse("src/main.rs").unwrap())
+            .is_none()
+    );
+    let other_pool = SourceTargetNames::new(1, 4096);
+    let other = other_pool.share(first.target()).unwrap();
+    assert_ne!(
+        other.source_name_slot(),
+        first_shared.target().source_name_slot()
+    );
 }
 
 #[test]

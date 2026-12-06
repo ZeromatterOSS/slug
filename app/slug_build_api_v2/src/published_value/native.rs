@@ -55,8 +55,14 @@ pub(super) fn label_storage(label: &slug_identity_v2::CanonicalLabel) -> (usize,
             .saturating_add(text.len())
             .saturating_add(std::mem::size_of::<compact_str::CompactString>())
     });
-    (edges, bytes)
+    (edges, bytes.saturating_add(label_target_allocation_overhead(label)))
 }
+
+fn label_target_allocation_overhead(label: &slug_identity_v2::CanonicalLabel) -> usize {
+    let target = label.target();
+    target.retained_capacity_bytes() - target.as_str().len()
+}
+
 fn label(
     b: &mut PublishedValueArenaBuilder,
     l: &slug_identity_v2::CanonicalLabel,
@@ -64,6 +70,7 @@ fn label(
     text(b, l.package().repo().as_str())?;
     package_path(b, l.package().package())?;
     text(b, l.target().as_str())?;
+    b.charge_bytes(label_target_allocation_overhead(l))?;
     if let Some(mapping) = l.mapping_id() {
         text(b, mapping.as_str())?;
     }

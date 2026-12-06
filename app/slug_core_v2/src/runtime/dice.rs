@@ -6688,6 +6688,10 @@ impl WorkspaceRuntime {
             None
         };
         let mut dice_builder = Dice::builder();
+        dice_builder.set(slug_identity_v2::SourceTargetNames::new(
+            slug_build_api_v2::published_value::NODE_LIMIT,
+            slug_build_api_v2::published_value::BYTE_LIMIT,
+        ));
         let _registry_tls = match &source_scope {
             Some(scope) => {
                 super::registry_io::install_scoped(&mut dice_builder, scope.clone());

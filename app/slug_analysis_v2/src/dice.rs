@@ -5533,7 +5533,13 @@ impl ConfiguredNodeAnalysisKey {
                 };
                 match resolved {
                     source_file::SourceFileState::RegularFile => {
-                        let mut source = label.clone();
+                        let target = ctx
+                            .global_data()
+                            .get::<slug_identity_v2::SourceTargetNames>()
+                            .ok()
+                            .and_then(|names| names.share(label.target()))
+                            .unwrap_or_else(|| label.target().clone());
+                        let mut source = label.with_target(target);
                         source.share_repository_backing(package.runfiles_package().package().repo());
                         return root_analysis_driver_complete(native_configured_result(
                             package,

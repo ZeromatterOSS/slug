@@ -278,7 +278,7 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .audit_first_regional_import(&sibling, &sibling_index)
         .unwrap();
     install(&mut limited);
-    let rows = limited.finish_row_backings();
+    let rows = limited.finish_row_backings().unwrap();
     limited.visits = NODE_LIMIT;
     let index = limited
         .take_region_row_backing_index(&rows)
@@ -427,7 +427,7 @@ fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
     child
         .register_regional_import_row(&RowBacking::source_artifact(&distinct).unwrap().0)
         .unwrap();
-    let (inherited, _) = RowBacking::source_artifact(&value).unwrap();
+    let (inherited, _, _) = RowBacking::source_artifact(&value).unwrap();
     let before = child.charged_visits();
     assert!(matches!(
         child.register_regional_import_row(&inherited).unwrap(),
@@ -440,6 +440,69 @@ fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
         Some(RegionalImportRow::Repeated)
     ));
     assert!(!child.failed_budget);
+}
+
+#[test]
+fn pooled_source_target_names_compose_across_sealed_predecessors() {
+    let names = slug_identity_v2::SourceTargetNames::new(64, 8192);
+    let install = |draft: &mut PublishedValueArenaBuilder, label: &str, pool| {
+        let label = CanonicalLabel::parse(label).unwrap();
+        let label = if pool {
+            label.with_target(names.share(label.target()).unwrap())
+        } else {
+            label
+        };
+        let node = draft.reserve().unwrap();
+        let value = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+        draft.set_source_artifact(node, &value).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+    };
+    let builder = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_regional_row_overlaps();
+        draft.keep_region_row_backing_index = true;
+        draft
+    };
+    let add_seed = |draft: &mut PublishedValueArenaBuilder, arena: &PublishedValueArena| {
+        let index = arena
+            .0
+            .sealed_row_index
+            .as_ref()
+            .unwrap()
+            .clone()
+            .owned_proof();
+        draft.register_import(arena).unwrap();
+        draft.audit_first_regional_import(arena, &index).unwrap();
+    };
+    let build = |pool: bool, seeded: bool| {
+        let mut leaf = builder();
+        install(&mut leaf, "@@one//:src/lib.rs", pool);
+        let leaf = finish(leaf).unwrap();
+        let mut middle = builder();
+        if seeded {
+            add_seed(&mut middle, &leaf);
+        } else {
+            middle.import(leaf).unwrap();
+        }
+        install(&mut middle, "@@two//:src/main.rs", pool);
+        let middle = finish(middle).unwrap();
+        let mut sink = builder();
+        if seeded {
+            add_seed(&mut sink, &middle);
+        } else {
+            sink.import(middle).unwrap();
+        }
+        let mut sibling = builder();
+        install(&mut sibling, "@@three//:src/lib.rs", pool);
+        install(&mut sibling, "@@four//:src/main.rs", pool);
+        sink.import(finish(sibling).unwrap()).unwrap();
+        finish(sink).unwrap().shape().visits
+    };
+    let plain = build(false, false);
+    assert_eq!(build(true, false), plain - 2);
+    assert_eq!(build(true, true), plain - 2);
 }
 
 #[test]
@@ -767,7 +830,7 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, separate.clone());
-        let rows = builder.finish_row_backings();
+        let rows = builder.finish_row_backings().unwrap();
         assert_eq!(rows.entries.len(), 4);
         assert_eq!(file_store_backings(&rows), 2);
         assert_eq!(rows.repeated_visits, body);

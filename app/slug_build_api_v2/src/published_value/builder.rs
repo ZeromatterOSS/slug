@@ -1048,7 +1048,7 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("complete visits")
             })?;
-        let row_backings = self.finish_row_backings();
+        let row_backings = self.finish_row_backings()?;
         let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;

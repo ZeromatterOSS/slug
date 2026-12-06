@@ -48,23 +48,31 @@ impl FileStore<'_> {
     pub(super) fn backings(
         self,
         visits: u32,
-    ) -> Result<impl Iterator<Item = RowBacking>, PublishedValueError> {
+    ) -> Result<(impl Iterator<Item = RowBacking>, Option<(usize, u32)>), PublishedValueError> {
         // The full audit covers physical stores regardless of the logical
         // root. Only partition a leaf selected by the allocation itself.
         let leaf = match self {
             Self::Files(files) => files.sole_local_leaf(),
             _ => None,
         };
-        let artifacts = match leaf {
+        let (artifacts, target) = match leaf {
             Some(file) => RowBacking::artifact(file)?,
-            None => [None, None, None],
+            None => ([None, None, None], None),
         };
-        let leaf_visits = artifacts.iter().flatten().map(|row| row.body.visits).sum();
+        let leaf_visits = artifacts
+            .iter()
+            .flatten()
+            .map(|row| row.body.visits)
+            .sum::<u32>()
+            + u32::from(target.is_some());
         let body = visits
             .checked_sub(leaf_visits)
             .ok_or(PublishedValueError::Invalid("file store leaf backing"))?;
         let store = RowBacking::new(self.identity(), RowBackingKind::FileStore, body);
-        Ok(std::iter::once(store).chain(artifacts.into_iter().flatten()))
+        Ok((
+            std::iter::once(store).chain(artifacts.into_iter().flatten()),
+            target,
+        ))
     }
 
     fn certify_body_visits(self, visits: u32) -> bool {
@@ -137,7 +145,12 @@ pub(super) struct AuditedFileStore {
 
 impl AuditedFileStore {
     pub(super) fn backings(&self) -> Result<impl Iterator<Item = RowBacking>, PublishedValueError> {
-        self.guard.store().backings(self.visits)
+        // Owner certificates retain the source name as part of their raw
+        // audit. Only the arena route currently composes ordinal words.
+        self.guard
+            .store()
+            .backings(self.visits)
+            .map(|(rows, _)| rows)
     }
 }
 

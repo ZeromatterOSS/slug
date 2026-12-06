@@ -9,6 +9,8 @@ use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
 use super::row_backing_accounting::RowFingerprint;
+use super::row_backing_accounting::SourceTargetNames;
+use super::row_backing_accounting::SourceTargetWord;
 use super::source_preparation::SourceUse;
 use super::*;
 
@@ -229,6 +231,7 @@ pub(super) struct RegionClosureIndex {
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     sources: fxhash::FxHashMap<usize, SourceUse>,
     seen: fxhash::FxHashMap<Backing, BackingProof>,
+    source_targets: SourceTargetNames,
 }
 
 pub(super) fn table_storage_bytes<T>(capacity: usize) -> usize {
@@ -246,7 +249,8 @@ impl RegionClosureIndex {
             + table_storage_bytes::<(usize, owner_accounting::SeenOwner)>(self.owners.capacity())
             + table_storage_bytes::<(usize, SharedPublicationInput)>(self.shared.capacity())
             + table_storage_bytes::<(usize, SourceUse)>(self.sources.capacity());
-        let proof_scratch = table_storage_bytes::<(Backing, BackingProof)>(self.seen.capacity());
+        let proof_scratch = table_storage_bytes::<(Backing, BackingProof)>(self.seen.capacity())
+            + table_storage_bytes::<((usize, u32), u64)>(self.source_targets.capacity());
         (proof_scratch, guards)
     }
 }
@@ -255,6 +259,7 @@ impl RegionClosureIndex {
 pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
+    source_targets: SourceTargetNames,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
     pub(super) local_arenas: ArenaPresence,
@@ -309,6 +314,7 @@ impl PublishedValueArenaBuilder {
             shared: std::mem::take(&mut self.shared_seen),
             sources: std::mem::take(&mut self.source_seen),
             seen: std::mem::take(&mut self.retained_backings.seen),
+            source_targets: std::mem::take(&mut self.retained_backings.source_targets),
         }
     }
 
@@ -650,6 +656,7 @@ impl PublishedValueArenaBuilder {
             } else {
                 self.count_imported_rows(rows, &mut shared)?;
             }
+            self.count_source_target_reuse(&rows.source_targets, &mut shared)?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -836,6 +843,7 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
         self.count_repeated_rows(rows, shared)?;
+        self.count_source_target_reuse(&rows.source_targets, shared)?;
         if let Some(overlaps) = self.retained_backings.regional_row_overlaps {
             shared.row_backing_visits = shared
                 .row_backing_visits
@@ -861,6 +869,89 @@ impl PublishedValueArenaBuilder {
             }
         }
         Ok(())
+    }
+
+    fn count_source_target_reuse(
+        &mut self,
+        names: &[SourceTargetWord],
+        shared: &mut SharedBackingReuse,
+    ) -> Result<(), PublishedValueError> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let mut admitted = std::mem::take(&mut self.retained_backings.source_targets);
+        let result = (|| {
+            for &(key, bits) in names {
+                let repeated = self.admit_source_target_word(&mut admitted, key, bits, true)?;
+                shared.row_backing_visits = shared
+                    .row_backing_visits
+                    .checked_add(repeated as usize)
+                    .ok_or(PublishedValueError::Limit("source target name facts"))?;
+            }
+            Ok(())
+        })();
+        self.retained_backings.source_targets = admitted;
+        result
+    }
+
+    pub(super) fn admit_source_target_word(
+        &mut self,
+        words: &mut SourceTargetNames,
+        key: (usize, u32),
+        bits: u64,
+        inherit: bool,
+    ) -> Result<u32, PublishedValueError> {
+        self.charge_visit()?;
+        if words.len() == words.capacity() {
+            if let Some(word) = words.get_mut(&key) {
+                return Ok(merge_source_target_word(word, bits));
+            }
+            let mut word = self.inherited_source_target_word(key, inherit)?;
+            let repeated = merge_source_target_word(&mut word, bits);
+            if repeated != bits.count_ones() {
+                self.charge_visit()?;
+                let growth = table_storage_bytes::<((usize, u32), u64)>((words.len() + 1) * 4);
+                self.producer_scratch().charge_bytes(growth)?;
+                words.insert(key, word);
+            }
+            return Ok(repeated);
+        }
+        match words.entry(key) {
+            Entry::Occupied(mut entry) => Ok(merge_source_target_word(entry.get_mut(), bits)),
+            Entry::Vacant(entry) => {
+                let mut word = self.inherited_source_target_word(key, inherit)?;
+                let repeated = merge_source_target_word(&mut word, bits);
+                // Admitted capacity can memoize the complete inherited word.
+                entry.insert(word);
+                Ok(repeated)
+            }
+        }
+    }
+
+    fn inherited_source_target_word(
+        &mut self,
+        key: (usize, u32),
+        inherit: bool,
+    ) -> Result<u64, PublishedValueError> {
+        if !inherit {
+            return Ok(0);
+        }
+        // Each recorded word includes its inherited bits. The first word in
+        // the chain supplies the union even when several predecessors own bits.
+        Ok(self
+            .inherited_proof(
+                |index| index.full_closure,
+                |index| {
+                    index
+                        .lookup
+                        .closure
+                        .as_ref()?
+                        .source_targets
+                        .get(&key)
+                        .copied()
+                },
+            )?
+            .unwrap_or_default())
     }
 
     fn count_repeated_rows(
@@ -1070,6 +1161,12 @@ impl PublishedValueArenaBuilder {
         }
         result.inspect_err(|_| self.failed_budget = true)
     }
+}
+
+fn merge_source_target_word(word: &mut u64, bits: u64) -> u32 {
+    let repeated = (*word & bits).count_ones();
+    *word |= bits;
+    repeated
 }
 
 fn feature_backing(row: &PublishedNode) -> Result<(Backing, usize), PublishedValueError> {

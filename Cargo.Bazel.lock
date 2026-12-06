@@ -1,5 +1,5 @@
 {
-  "checksum": "758f7a636ed5af627605013cc927aeb20e08648be4109095f1e675a6d49f05bb",
+  "checksum": "ec985154f2a4c20b0cebeaa042143395b168e92b48d923f8e189aa166ea4869a",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -22280,6 +22280,15 @@
         "compile_data_glob": [
           "**"
         ],
+        "deps": {
+          "common": [
+            {
+              "id": "triomphe 0.1.16",
+              "target": "triomphe"
+            }
+          ],
+          "selects": {}
+        },
         "edition": "2024",
         "version": "0.1.0"
       },

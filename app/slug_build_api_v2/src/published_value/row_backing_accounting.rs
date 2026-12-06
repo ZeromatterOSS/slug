@@ -23,6 +23,8 @@ use crate::RetainedRunfiles;
 pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
+    source_targets: SourceTargetNames,
+    pending_source_target: Option<SourceTargetWord>,
     presence: RowMembership,
     inherited_memo_rows: usize,
     recent_repository: Option<usize>,
@@ -272,17 +274,25 @@ pub(super) struct RowBacking {
 pub(in crate::published_value) struct RowBackings {
     pub(super) entries: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
+    pub(super) source_targets: Box<[SourceTargetWord]>,
 }
 
 impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.source_targets.is_empty()
     }
 
     pub(super) fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.source_targets.len()
     }
 }
+
+/// Ordinal words from a workspace's source name pool. The original source
+/// values keep both each text allocation and its ordinal namespace alive.
+pub(super) type SourceTargetWord = ((usize, u32), u64);
+pub(super) type SourceTargetNames = fxhash::FxHashMap<(usize, u32), u64>;
+
+type SourceTargetName = Option<(usize, u32)>;
 
 impl RowBacking {
     pub(super) fn new(key: usize, kind: RowBackingKind, visits: u32) -> Self {
@@ -292,42 +302,50 @@ impl RowBacking {
         }
     }
 
-    pub(super) fn source_artifact(value: &AnalysisValue) -> Option<(Self, Option<Self>)> {
+    pub(super) fn source_artifact(
+        value: &AnalysisValue,
+    ) -> Option<(Self, Option<Self>, SourceTargetName)> {
         let (key, label) = value.source_artifact_backing()?;
         let repository = label
             .package()
             .repo()
             .storage_identity()
             .map(|key| Self::new(key, RowBackingKind::RepositoryName, 1));
+        let target = label.target().source_name_slot();
         let artifact = Self::new(
             key,
             RowBackingKind::SourceArtifact,
-            source_artifact_visits(label) - u32::from(repository.is_some()),
+            source_artifact_visits(label)
+                - u32::from(repository.is_some())
+                - u32::from(target.is_some()),
         );
-        Some((artifact, repository))
+        Some((artifact, repository, target))
     }
 
     pub(super) fn artifact(
         value: &AnalysisValue,
-    ) -> Result<[Option<Self>; 3], PublishedValueError> {
+    ) -> Result<([Option<Self>; 3], SourceTargetName), PublishedValueError> {
         match value.kind() {
-            AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok([
-                Some(Self::canonical_label(owner.label_owner())),
-                owner
-                    .toolchain_execution_platform()
-                    .map(Self::canonical_label),
-                Some(Self::new(
-                    output.storage_identity(),
-                    RowBackingKind::ArtifactOutput,
-                    1,
-                )),
-            ]),
+            AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok((
+                [
+                    Some(Self::canonical_label(owner.label_owner())),
+                    owner
+                        .toolchain_execution_platform()
+                        .map(Self::canonical_label),
+                    Some(Self::new(
+                        output.storage_identity(),
+                        RowBackingKind::ArtifactOutput,
+                        1,
+                    )),
+                ],
+                None,
+            )),
             AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
-                let (artifact, repository) = Self::source_artifact(value)
+                let (artifact, repository, target) = Self::source_artifact(value)
                     .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
-                Ok([Some(artifact), repository, None])
+                Ok(([Some(artifact), repository, None], target))
             }
-            _ => Ok([None, None, None]),
+            _ => Ok(([None, None, None], None)),
         }
     }
 
@@ -510,12 +528,13 @@ impl PublishedValueArenaBuilder {
         match row {
             PublishedNode::SourceArtifact(file) => match &file.0 {
                 SourceArtifactStorage::Anchor { value, .. } if collect => {
-                    let (backing, repository) = RowBacking::source_artifact(value)
+                    let (backing, repository, target) = RowBacking::source_artifact(value)
                         .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
                     self.index_row_backing(backing)?;
                     if let Some(repository) = repository {
                         self.index_row_backing(repository)?;
                     }
+                    self.index_source_target(target)?;
                 }
                 SourceArtifactStorage::Local(id) if validate => {
                     if !matches!(
@@ -537,9 +556,11 @@ impl PublishedValueArenaBuilder {
                     self.index_runfiles(runfiles.retained())?
                 }
                 AnalysisValueKind::Artifact(_) => {
-                    for backing in RowBacking::artifact(atom.value())?.into_iter().flatten() {
+                    let (backings, target) = RowBacking::artifact(atom.value())?;
+                    for backing in backings.into_iter().flatten() {
                         self.index_row_backing(backing)?;
                     }
+                    self.index_source_target(target)?;
                 }
                 AnalysisValueKind::CcHeaderInfo(headers) => {
                     // The native wrapper and root inspection are independent
@@ -664,11 +685,41 @@ impl PublishedValueArenaBuilder {
         self.charge_visit()?;
         let visits = store.body_visits();
         if visits != 0 {
-            for backing in store.backings(visits)? {
+            let (backings, target) = store.backings(visits)?;
+            for backing in backings {
                 self.index_row_backing(backing)?;
             }
+            self.index_source_target(target)?;
         }
         Ok(())
+    }
+
+    fn index_source_target(&mut self, target: SourceTargetName) -> Result<(), PublishedValueError> {
+        let Some((scope, ordinal)) = target else {
+            return Ok(());
+        };
+        let key = (scope, ordinal / u64::BITS);
+        let bit = 1 << (ordinal % u64::BITS);
+        if let Some((pending, mask)) = &mut self.local_row_backings.pending_source_target {
+            if *pending == key {
+                let repeated = (*mask & bit).count_ones();
+                *mask |= bit;
+                return self.repeat_row_backing_facts(repeated);
+            }
+        }
+        self.flush_source_target_word()?;
+        self.local_row_backings.pending_source_target = Some((key, bit));
+        Ok(())
+    }
+
+    fn flush_source_target_word(&mut self) -> Result<(), PublishedValueError> {
+        let Some((key, bits)) = self.local_row_backings.pending_source_target.take() else {
+            return Ok(());
+        };
+        let mut masks = std::mem::take(&mut self.local_row_backings.source_targets);
+        let repeated = self.admit_source_target_word(&mut masks, key, bits, false);
+        self.local_row_backings.source_targets = masks;
+        self.repeat_row_backing_facts(repeated?)
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
@@ -887,10 +938,21 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    pub(super) fn finish_row_backings(&mut self) -> RowBackings {
+    pub(super) fn finish_row_backings(&mut self) -> Result<RowBackings, PublishedValueError> {
+        self.flush_source_target_word()?;
+        let masks = std::mem::take(&mut self.local_row_backings.source_targets);
+        if !masks.is_empty() {
+            // The producer pays for scanning the scratch table once. Sealed
+            // consumers iterate its packed, occupied words.
+            for _ in 0..masks.capacity() {
+                self.charge_closure_visit()?;
+            }
+            self.charge_bytes(masks.len() * size_of::<SourceTargetWord>())?;
+            self.local_row_backings.proofs.source_targets = masks.into_iter().collect();
+        }
         // Dense records were admitted and stored during row installation.
         // Only the producer's address-to-index lookup drops here.
-        std::mem::take(&mut self.local_row_backings.proofs)
+        Ok(std::mem::take(&mut self.local_row_backings.proofs))
     }
 
     pub(super) fn take_region_row_backing_index(

@@ -10,6 +10,7 @@ rust_library(
     edition = crate_edition(),
     deps = all_crate_deps(normal = True) + [
         "//allocative/allocative",
+        "//starlark-rust/starlark_map",
     ],
     proc_macro_deps = all_crate_deps(proc_macro = True),
 )

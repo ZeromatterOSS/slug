@@ -513,7 +513,7 @@ impl CanonicalLabel {
         [
             0,
             self.package.package().as_str().len(),
-            self.target.as_str().len(),
+            self.target.clone_text_bytes(),
             self.mapping_id()
                 .map_or(0, |mapping| mapping.as_str().len()),
         ]

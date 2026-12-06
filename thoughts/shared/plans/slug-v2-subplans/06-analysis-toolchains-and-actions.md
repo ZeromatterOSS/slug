@@ -141,9 +141,10 @@ stores aliases as ordinal indexes into the anchor rows. Prefix ranks take only
 the bits required by the alias count, and targets use the narrower absolute or
 relative range. The mask and target words share an allocation. Each alias
 owns its original slot and storage edge and borrows the anchor's descriptor.
-Configured source labels share the loaded package's repository text when the
-canonical names match. Source certificates
-count the exact repository allocation once across the retained closure. An
+Configured source labels share the loaded package's repository text and draw
+target names from a bounded workspace pool. Arena certificates count exact
+repository allocations and merge target name masks by pool and ordinal.
+Each inherited word includes the corresponding bits from its predecessors. An
 exact source target with one native DefaultInfo retains its checked singleton
 file view in one row. Its frozen target remains the original for replay.
 Container records borrow the fixed header once. Capture checks depth, host

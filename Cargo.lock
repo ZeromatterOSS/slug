@@ -3584,6 +3584,8 @@ name = "slug_identity_v2"
 version = "0.1.0"
 dependencies = [
  "allocative",
+ "starlark_map",
+ "triomphe",
 ]
 
 [[package]]

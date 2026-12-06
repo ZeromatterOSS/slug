@@ -8,19 +8,91 @@
  * above-listed licenses.
  */
 
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::mem::size_of;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use allocative::Allocative;
+use starlark_map::small_set::SmallSet;
+use triomphe::ThinArc;
 
 use crate::repo::CanonicalRepoName;
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative)]
 pub struct PackagePath(Option<Box<str>>);
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
-pub struct TargetName(String);
+#[derive(Clone, Allocative)]
+pub struct TargetName(TargetNameStorage);
+
+#[derive(Clone, Allocative)]
+enum TargetNameStorage {
+    Owned(Box<str>),
+    Shared(ThinArc<SourceTargetOrdinal, u8>),
+}
+
+#[derive(Allocative)]
+struct SourceTargetOrdinal {
+    scope: Arc<()>,
+    ordinal: u32,
+}
+
+/// Canonical source name storage for one workspace's DICE lifetime.
+pub struct SourceTargetNames {
+    scope: Arc<()>,
+    state: Mutex<SourceTargetNameState>,
+    name_limit: usize,
+    byte_limit: usize,
+}
+
+#[derive(Default)]
+struct SourceTargetNameState {
+    names: SmallSet<TargetName>,
+    bytes: usize,
+}
+
+impl SourceTargetNames {
+    pub fn new(name_limit: usize, byte_limit: usize) -> Self {
+        Self {
+            scope: Arc::new(()),
+            state: Mutex::default(),
+            name_limit: name_limit.min(u32::MAX as usize),
+            byte_limit,
+        }
+    }
+
+    pub fn share(&self, name: &TargetName) -> Option<TargetName> {
+        let mut state = self.state.lock().expect("source target names");
+        let text = name.as_str();
+        if let Some(found) = state.names.get(text) {
+            return Some(found.clone());
+        }
+        let ordinal = state.names.len();
+        let storage = TargetName::shared_capacity_bytes(text.len());
+        // Include both the dense entry and hash table with room for growth.
+        let bytes = state
+            .bytes
+            .checked_add(storage + 4 * (size_of::<TargetName>() + size_of::<usize>()))?;
+        if ordinal >= self.name_limit || bytes > self.byte_limit {
+            return None;
+        }
+        let ordinal = SourceTargetOrdinal {
+            scope: self.scope.clone(),
+            ordinal: ordinal as u32,
+        };
+        let shared = TargetName(TargetNameStorage::Shared(ThinArc::from_header_and_slice(
+            ordinal,
+            text.as_bytes(),
+        )));
+        state.names.insert_unique_unchecked(shared.clone());
+        state.bytes = bytes;
+        Some(shared)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub struct PackageIdentifier {
@@ -96,7 +168,7 @@ impl TargetName {
             return Err("target names may not contain up-level references '..'".to_owned());
         }
         if value == "." {
-            return Ok(Self(value.to_owned()));
+            return Ok(Self(TargetNameStorage::Owned(value.into())));
         }
         if value.starts_with("./") {
             return Err("target names may not contain '.' as a path segment".to_owned());
@@ -145,16 +217,86 @@ impl TargetName {
             return Err("target names may not end with '/'".to_owned());
         }
 
-        Ok(Self(value.strip_suffix("/.").unwrap_or(value).to_owned()))
+        Ok(Self(TargetNameStorage::Owned(
+            value.strip_suffix("/.").unwrap_or(value).into(),
+        )))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        match &self.0 {
+            TargetNameStorage::Owned(name) => name,
+            // SAFETY: the private shared constructor copies bytes from str
+            // into an immutable ThinArc slice.
+            TargetNameStorage::Shared(name) => unsafe {
+                std::str::from_utf8_unchecked(&name.slice)
+            },
+        }
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.0.capacity()
+        match &self.0 {
+            TargetNameStorage::Owned(name) => name.len(),
+            TargetNameStorage::Shared(name) => Self::shared_capacity_bytes(name.slice.len()),
+        }
+    }
+
+    fn shared_capacity_bytes(len: usize) -> usize {
+        let align = size_of::<usize>();
+        (len + size_of::<SourceTargetOrdinal>() + 2 * align).next_multiple_of(align)
+    }
+
+    pub(crate) fn clone_text_bytes(&self) -> usize {
+        match &self.0 {
+            TargetNameStorage::Owned(name) => name.len(),
+            TargetNameStorage::Shared(_) => 0,
+        }
+    }
+
+    /// Identifies an exact text allocation while the owning name is retained.
+    pub fn source_name_slot(&self) -> Option<(usize, u32)> {
+        let TargetNameStorage::Shared(name) = &self.0 else {
+            return None;
+        };
+        let ordinal = &name.header.header;
+        Some((Arc::as_ptr(&ordinal.scope) as usize, ordinal.ordinal))
+    }
+}
+
+impl fmt::Debug for TargetName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("TargetName").field(&self.as_str()).finish()
+    }
+}
+
+impl Borrow<str> for TargetName {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl PartialEq for TargetName {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+impl Eq for TargetName {}
+
+impl PartialOrd for TargetName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for TargetName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl Hash for TargetName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 
@@ -261,7 +403,7 @@ impl fmt::Display for PackagePath {
 
 impl fmt::Display for TargetName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(self.as_str())
     }
 }
 
