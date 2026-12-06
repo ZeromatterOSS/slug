@@ -702,9 +702,19 @@ impl RepositoryPhysicalRoot {
     fn validate_backing(&self) -> Result<(), PhysicalRootError> {
         self.validated_backing_flags().map(|_| ())
     }
+    fn file_identity(&self) -> RootIdentity {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(archive) = &self.archive_overlay {
+            return RootIdentity {
+                mount: archive.read_mount,
+                ..self.identity
+            };
+        }
+        self.identity
+    }
     fn validated_backing_flags(&self) -> Result<u64, PhysicalRootError> {
         let (identity, flags) = self.backing_for_view(&self.file)?;
-        if identity != self.identity {
+        if identity != self.file_identity() {
             return Err(PhysicalRootError::RootIdentity);
         }
         self.backing

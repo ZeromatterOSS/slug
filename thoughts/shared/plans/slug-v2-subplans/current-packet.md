@@ -129,6 +129,12 @@ reserves seven working slots. All 185 O3 checks pass. The 27 s replay returns
 The 60 s replay charges two image FDs instead of 16 and reaches 357 Archives
 and 403 finalizations before the same Host mirror refusal. Seven more roots
 and seven more successor tokens account for the returned slots.
+Sealed layered Archives share their data FD with the initial Execute token.
+All 151 focused and seven installed O3 tests pass, including a held reader
+across two Execute transfers. The 27 s replay reaches 177 Archives with 324
+peak FD credits. The 60 s diagnostic reaches 374 Archives and 420 finalizations
+before a 14-slot request against 499 live credits. Projected Archive roots
+account for 350 live credits.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

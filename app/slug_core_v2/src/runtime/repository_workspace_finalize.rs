@@ -233,9 +233,8 @@ impl NativeViewFinalization {
         let retirement = self.retirement_observer();
         let (command, sealed) = self.seal_admission.seal(&scope, active)?;
         commit_backing(&sealed, &pending)?;
-        let view = FinalizedRepositoryView::bind(&sealed, pending, domain, &scope, active)
-            .map_err(PhysicalRootError::mount)?
-            .with_retirement_observer(retirement);
-        Ok((command, sealed, view))
+        let (sealed, view) = FinalizedRepositoryView::bind(sealed, pending, domain, &scope, active)
+            .map_err(PhysicalRootError::mount)?;
+        Ok((command, sealed, view.with_retirement_observer(retirement)))
     }
 }

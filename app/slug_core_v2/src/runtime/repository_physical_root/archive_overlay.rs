@@ -196,6 +196,7 @@ fn send_process_budget(
 pub(in crate::runtime::repository_physical_root) struct SealedArchiveBacking {
     filesystem: ArchiveOverlayFilesystem,
     quota: (u64, u64),
+    pub(in crate::runtime::repository_physical_root) read_mount: u64,
     _credit: Arc<ResourceCredit>,
 }
 
@@ -522,6 +523,7 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(SealedArchiveBacking {
         filesystem,
         quota: sealed.upper_quota,
+        read_mount: view.mount,
         _credit: sealed.mount_credit,
     }));
     builder.frozen_archive_quota = sealed.frozen_upper;

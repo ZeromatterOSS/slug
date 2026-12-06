@@ -282,9 +282,12 @@ one slot per stage and reads both after rejecting a third reservation before
 resource use. The installed configured fixtures retain exact Source reads and
 rollback with two slots per writer. Production retains its existing stage policy.
 
-[Layered publication][archive-view-ownership] retains one view descriptor.
-The upper still participates in full seal verification and closes with its
-descriptor credit. Reads recheck the original mount and frozen filesystem facts.
+[Layered Archive publication][archive-view-ownership] verifies the upper, the original
+data root and the detached read-only mount before closing the verification
+handles. The detached mount then supplies both the rooted reader and the
+initial Execute token. Reads check its mount identity and frozen filesystem
+facts. Execute transfers the token through the existing linear protocol and
+retains a separate successor only after a successful transfer.
 
 [Request work admission][staged-request-work] carries the six unused work
 allowances across the exact retiring scope. Each successor must satisfy both

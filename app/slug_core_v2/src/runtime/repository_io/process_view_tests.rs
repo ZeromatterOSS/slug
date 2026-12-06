@@ -678,10 +678,31 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 #[test]
 #[ignore = "actual installed helper, layered source and registry-selected Execute"]
 fn native_selected_execute_renews_the_adopted_layered_read_view() {
+    use std::io::Read;
+
     let mut fixture = Fixture::new_with_overlay(false, true);
+    let selected = fixture
+        .actor
+        .selected_process_sources(
+            fixture.token,
+            &fixture.sources,
+            &fixture.results,
+            &[],
+            &fixture.scope,
+            &|| true,
+        )
+        .unwrap();
+    let RetainedRootOwner::Physical(root) = &selected.rows[0].root else {
+        panic!("expected the selected layered Archive root");
+    };
+    let mut held_reader = root.open_member("data", &fixture.scope, &|| true).unwrap();
+    drop(selected);
     let operation = fixture.operation(false);
     fixture.execute(operation.clone());
     fixture.execute(operation);
+    let mut held_bytes = Vec::new();
+    held_reader.read_to_end(&mut held_bytes).unwrap();
+    assert_eq!(held_bytes, b"alpha");
     let command = fixture.command.as_ref().unwrap();
     let records = command
         .epoch()

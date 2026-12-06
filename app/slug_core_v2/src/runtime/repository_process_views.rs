@@ -198,6 +198,7 @@ impl ViewDataRoot {
     fn validate_mount_backing(
         &self,
         mount: &FinalizedReadOnlyMount,
+        token: &File,
     ) -> Result<(), MountLeaseError> {
         match self {
             Self::Workspace(root) =>
@@ -205,7 +206,7 @@ impl ViewDataRoot {
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
                 if root.archive_overlay.is_some() {
                     if !matches!(mount.kind, MountRootKind::ArchiveOverlay)
-                        || root.backing_for_view(&mount.token)?.0 != mount.detached
+                        || root.backing_for_view(token)?.0 != mount.detached
                     {
                         return Err(MountLeaseError::AttachedRoot);
                     }
@@ -220,7 +221,7 @@ impl ViewDataRoot {
         let expected = self
             .frozen_quota()
             .map_or_else(|| quota(self.mode()), |class| class.quota());
-        super::quota::facts_for_quota(&mount.token, expected)?;
+        super::quota::facts_for_quota(token, expected)?;
         Ok(())
     }
     fn display(&self) -> &slug_workspace_v2::NormalizedAbsolutePath {
@@ -255,16 +256,58 @@ impl ViewDataRoot {
             Self::Source(r) => r.validate_backing(),
         }
     }
+
+    fn finish_initial_token(
+        &mut self,
+        mut clone: AttachedMountClone,
+        _kind: MountRootKind,
+    ) -> Result<FinalizedReadOnlyToken, MountLeaseError> {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Self::Workspace(data) = self
+            && data.frozen_archive_quota.is_some()
+            && let Some(data) = Arc::get_mut(data)
+            && let Some(archive) = &mut data.archive_overlay
+        {
+            if !matches!(_kind, MountRootKind::ArchiveOverlay)
+                || !same_backing(clone.attached, data.identity)
+                || !same_backing(clone.detached, data.identity)
+                || clone.detached.mount == data.identity.mount
+                || clone.attached.mount == clone.detached.mount
+            {
+                return Err(MountLeaseError::AttachedRoot);
+            }
+            // The full seal and paired upper proof used the original FD.
+            // Close it before returning the clone's descriptor debit. The
+            // sealed root's existing debit now covers the detached FD.
+            data.file = clone.token;
+            archive.read_mount = clone.detached.mount;
+            return Ok(FinalizedReadOnlyToken::ReadRoot);
+        }
+        let descriptor = clone.credit.split_descriptor_credit(1)?;
+        Ok(FinalizedReadOnlyToken::Owned {
+            file: clone.token,
+            _descriptor: descriptor,
+        })
+    }
 }
 /// A proved read-only token can outlive its issuing writer. Its only transport
 /// goes through an active writer's checked Execute attempt.
 #[derive(Debug)]
+enum FinalizedReadOnlyToken {
+    Owned {
+        file: File,
+        _descriptor: resources::ResourceCredit,
+    },
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    ReadRoot,
+}
+
+#[derive(Debug)]
 struct FinalizedReadOnlyMount {
-    token: File,
+    token: FinalizedReadOnlyToken,
     attached: RootIdentity,
     detached: RootIdentity,
     kind: MountRootKind,
-    _descriptor: resources::ResourceCredit,
 }
 
 #[derive(Debug)]
@@ -301,12 +344,12 @@ impl FinalizedRepositoryView {
         )
     }
     pub(in crate::runtime::repository_physical_root) fn bind(
-        sealed: &SealedWorkspaceMaterialization,
+        sealed: SealedWorkspaceMaterialization,
         mount: ReadOnlyMountClone,
         domain: Arc<NativeMountDomain>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-    ) -> Result<Self, MountLeaseError> {
+    ) -> Result<(SealedWorkspaceMaterialization, Self), MountLeaseError> {
         let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
             &sealed.request().kind
         else {
@@ -317,16 +360,17 @@ impl FinalizedRepositoryView {
         {
             return Err(MountLeaseError::Request);
         }
-        Self::from_sealed_mount(
-            ViewDataRoot::Workspace(sealed.root().clone()),
-            mount,
-            domain,
-            scope,
-            active,
-        )
+        let (request, root, credit) = sealed.into_parts();
+        let view =
+            Self::from_sealed_mount(ViewDataRoot::Workspace(root), mount, domain, scope, active)?;
+        let root = view.data_root().ok_or(MountLeaseError::Request)?.clone();
+        Ok((
+            SealedWorkspaceMaterialization::from_command(request, root, credit),
+            view,
+        ))
     }
     fn from_sealed_mount(
-        root: ViewDataRoot,
+        mut root: ViewDataRoot,
         mount: ReadOnlyMountClone,
         domain: Arc<NativeMountDomain>,
         scope: &Arc<SourceServiceScope>,
@@ -342,24 +386,16 @@ impl FinalizedRepositoryView {
             return Err(MountLeaseError::AttachedRoot);
         }
         let credit = root.resources().reserve(view_control_bytes(), 0, 0)?;
-        let AttachedMountClone {
-            token,
-            owner,
-            attached,
-            detached,
-            credit: mut clone_credit,
-            ..
-        } = mount.clone;
-        let descriptor = clone_credit.split_descriptor_credit(1)?;
-        drop(owner);
-        drop(clone_credit);
+        let ReadOnlyMountClone { clone, kind } = mount;
+        let attached = clone.attached;
+        let detached = clone.detached;
+        let token = root.finish_initial_token(clone, kind)?;
         let owner = Self {
             mount: FinalizedReadOnlyMount {
                 token,
                 attached,
                 detached,
-                kind: mount.kind,
-                _descriptor: descriptor,
+                kind,
             },
             root,
             domain: Some(domain),
@@ -390,22 +426,33 @@ impl FinalizedRepositoryView {
         self.validate_mount()
     }
     fn validate_mount(&self) -> Result<(), MountLeaseError> {
+        let token = self.token()?;
         if !same_backing(self.mount.attached, self.root.identity())
             || !same_backing(self.mount.detached, self.root.identity())
             || self.mount.attached.mount == self.mount.detached.mount
-            || mount_identity(&self.mount.token, self.mount.kind)? != self.mount.detached
+            || mount_identity(token, self.mount.kind)? != self.mount.detached
         {
             return Err(MountLeaseError::AttachedRoot);
         }
         self.root.validate_backing()?;
-        self.root.validate_mount_backing(&self.mount)?;
+        self.root.validate_mount_backing(&self.mount, token)?;
         self.root.backing().matches_data(
             self.root.resources(),
             self.root.mode(),
             self.root.frozen_quota(),
         )?;
-        check_readonly(&self.mount.token)?;
+        check_readonly(token)?;
         Ok(())
+    }
+    fn token(&self) -> Result<&File, MountLeaseError> {
+        match &self.mount.token {
+            FinalizedReadOnlyToken::Owned { file, .. } => Ok(file),
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            FinalizedReadOnlyToken::ReadRoot => self
+                .data_root()
+                .map(|root| &root.file)
+                .ok_or(MountLeaseError::Request),
+        }
     }
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime::repository_physical_root) fn stage_source(
@@ -682,7 +729,7 @@ impl ReadOnlyViewAttempt {
         binding.check_view(view, scope, active)?;
         let mut frame = Frame::new(Kind::ViewIncoming, binding.nonce, binding.index()?);
         frame.words[0] = u64::try_from(slot).map_err(|_| MountLeaseError::Request)?;
-        wire::send(socket, &frame, &[view.mount.token.as_fd()])?;
+        wire::send(socket, &frame, &[view.token()?.as_fd()])?;
         check(scope, active)?;
         // No fallible step follows this move. On all earlier errors self still
         // owns data/backing and the consumed authority until the worker reaps.
@@ -737,11 +784,13 @@ impl ReadOnlyViewInFlight {
         let credit = resources.reserve(view_control_bytes(), 0, 0)?;
         let descriptor = resources.reserve(0, 1, 0)?;
         let mount = FinalizedReadOnlyMount {
-            token,
+            token: FinalizedReadOnlyToken::Owned {
+                file: token,
+                _descriptor: descriptor,
+            },
             attached: attached_id,
             detached,
             kind,
-            _descriptor: descriptor,
         };
         let mut next = FinalizedRepositoryView {
             mount,

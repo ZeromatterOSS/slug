@@ -49,7 +49,7 @@ impl RepositoryPhysicalRoot {
         let (identity, view_flags) = self
             .backing_for_view(file)
             .map_err(|_| InputImageCaptureError::StaleSource)?;
-        if identity != self.identity {
+        if identity != self.file_identity() {
             return Err(InputImageCaptureError::StaleSource);
         }
         if self.frozen_archive_quota.is_some() {

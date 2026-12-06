@@ -789,8 +789,8 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         repo_spec: spec.as_ref().clone(),
         kind: RepositoryMaterializationKind::GeneralWorkspace(transcript.realize(4).unwrap()),
     });
-    let (command, sealed) = runtime
-        .block_on(command.finalize_workspace(terminal.clone(), &scope, &|| true))
+    let (command, sealed, view) = runtime
+        .block_on(command.finalize_read_view(terminal.clone(), &scope, &|| true))
         .unwrap();
     assert_eq!(sealed.request().as_ref(), terminal.as_ref());
     assert_eq!(sealed.root().reservation(), first.reservation());
@@ -809,6 +809,13 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     use slug_workspace_v2::PathOperationResult;
 
     let root = sealed.root();
+    assert_ne!(root.file_identity().mount, root.identity.mount);
+    assert!(same_backing(root.file_identity(), root.identity));
+    assert_eq!(root.file_identity(), view.attachment_identity());
+    assert_eq!(
+        mount_identity(&root.file, MountRootKind::ArchiveOverlay).unwrap(),
+        root.file_identity()
+    );
     let before_image = resources.snapshot().native_fds;
     let image = root.image_source(&scope, &|| true).unwrap();
     let idle_image = resources.snapshot().native_fds;
@@ -941,6 +948,9 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         Err(crate::runtime::input_image::InputImageCaptureError::StaleSource)
     ));
     let mut reader = sealed.root().open_member(entry, &scope, &|| true).unwrap();
+    let command = command
+        .install_process_view(&sealed, view, &scope, &|| true)
+        .unwrap();
     materializer
         .adopt_workspace(
             token,
