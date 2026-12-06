@@ -173,6 +173,10 @@ shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
 Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
 builds reach 170–171 Archives, return 903 locked Generate entries and reach
 the 27 s work deadline.
+The opening-frame reuse trial removes one `fstat` per rooted read. All 333
+focused and protected O3 Core checks pass. Archive dispatch rises 40–41 ms
+across the two pinned pairs and completed Archives shift +2 and −1. All four
+return 903 locked Generate entries and reach the 27 s deadline. Retire the trial.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
