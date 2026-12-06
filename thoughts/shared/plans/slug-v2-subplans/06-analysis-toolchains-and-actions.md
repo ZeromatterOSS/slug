@@ -164,9 +164,11 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Regional placement validates original slots in reservation order. Each
-destination packs its own rebased slots at seal. A region may retain its paid
-closure index with exact imported guards. Negative membership summaries end
-row and arena lookup for that suffix. The arena summary merges occupied words
+destination packs its own rebased slots at seal. An immutable body payment
+checks and inserts its guard in one probe within admitted table capacity.
+Growth still pays for a second probe and the new buckets. A region may retain
+its paid closure index with exact imported guards. Negative membership
+summaries end row and arena lookup for that suffix. The arena summary merges occupied words
 and includes the prior arena root. Exact guards still establish every match.
 Admitted table capacity can memoize inherited arena and backing hits.
 Owners also share inline provider headers when they retain the same immutable

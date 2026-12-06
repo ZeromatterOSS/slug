@@ -65,7 +65,7 @@ pub struct PublishedValueArenaBuilder {
     // Each key is guarded by sources.
     source_seen: fxhash::FxHashMap<usize, source_preparation::SourceUse>,
     sources: Vec<CallableSourceAuthority>,
-    closure_seen: fxhash::FxHashSet<PublishedArenaIdentity>,
+    closure_seen: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     imported_nodes: usize,
     imported_edges: usize,
     import_bytes: usize,

@@ -7,7 +7,7 @@ pub(super) fn first<'a>(
     out: &mut PublicationNativeRetentionCensus,
 ) -> Option<feature::Candidate<'a>> {
     let mut candidate = feature::Candidate::default();
-    for identity in &b.closure_seen {
+    for identity in b.closure_seen.keys() {
         cursor.reads.before_read()?;
         let arena = &identity.0.0;
         if arena.rows.len() > cursor.rows {
@@ -92,7 +92,7 @@ pub(super) fn second(
     candidate: &feature::Candidate<'_>,
     out: &mut PublicationNativeRetentionCensus,
 ) -> Option<()> {
-    for identity in &b.closure_seen {
+    for identity in b.closure_seen.keys() {
         cursor.reads.before_read()?;
         let arena = &identity.0.0;
         if arena.rows.len() > cursor.rows {

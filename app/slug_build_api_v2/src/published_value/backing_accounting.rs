@@ -223,7 +223,7 @@ impl ArenaPresence {
 
 #[derive(Debug, Allocative)]
 pub(super) struct RegionClosureIndex {
-    arenas: fxhash::FxHashSet<PublishedArenaIdentity>,
+    arenas: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     owners: fxhash::FxHashMap<usize, owner_accounting::SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     sources: fxhash::FxHashMap<usize, SourceUse>,
@@ -298,7 +298,7 @@ impl PublishedValueArenaBuilder {
         if self.keep_region_row_backing_index {
             self.retained_backings.local_arenas.insert(&identity);
         }
-        self.closure_seen.insert(identity);
+        self.closure_seen.insert(identity, ());
     }
 
     pub(super) fn freeze_region_closure_index(&mut self) -> RegionClosureIndex {
@@ -337,7 +337,7 @@ impl PublishedValueArenaBuilder {
                 },
                 |index| {
                     let closure = index.lookup.closure.as_ref()?;
-                    (index.anchors_arena(identity) || closure.arenas.contains(identity))
+                    (index.anchors_arena(identity) || closure.arenas.contains_key(identity))
                         .then_some(())
                 },
             )?

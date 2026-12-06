@@ -295,7 +295,7 @@ impl EmittedPublishedValueRegions {
                 .take()
                 .expect("regional certificate owns payments");
             let arena = prepared.bind(originals)?;
-            body_payments.record(RegionBody::Arena(&arena), |work, bytes| {
+            body_payments.record_new_arena(&arena, |work, bytes| {
                 debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
             })?;
             bound[index] = Some(RegionBinding { arena, row_index });

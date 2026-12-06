@@ -144,7 +144,7 @@ fn observe(
             FunctionOwnerDomain::ConfiguredAspect => out.configured_aspect.add(visits)?,
         }
     }
-    for identity in &b.closure_seen {
+    for identity in b.closure_seen.keys() {
         observer.before_read()?;
         let arena = &identity.0;
         // Same prepaid fixed arena header read; inability affects native only.

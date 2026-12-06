@@ -175,6 +175,11 @@ exact name allocations. The 55.40 s O3 diagnostic removes 4,229 retained facts
 and reaches the grouped refusal at 133,341 facts and 63,640 producer visits.
 The other draft reaches binding of a 55-row region before the producer cap.
 All 19 label, 399 Build API and 77 focused Analysis O3 checks pass.
+Single-probe body payments save 803 capture visits and 947 total producer
+visits before the same 133,341-fact refusal in the 55.76 s O3 diagnostic. Its
+widest capture hits the producer cap at 15,361 rows. The 4,304 source labels
+contain 3,190 distinct target names. All 400 Build API and 77 focused
+Analysis O3 checks pass.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

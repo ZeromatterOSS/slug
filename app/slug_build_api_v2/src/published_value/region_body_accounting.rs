@@ -1,4 +1,6 @@
 //! Account for immutable bodies by their exact owning guards.
+use std::collections::hash_map::Entry;
+use std::hash::Hash;
 use std::mem::size_of;
 
 use super::owner_accounting::SeenOwner;
@@ -15,7 +17,7 @@ pub(super) enum RegionBody<'a> {
 pub(in crate::published_value) struct RegionBodyPayments {
     // These guards carry payments made by the draft and earlier regions.
     // Each region still builds its own closure certificate from the bodies.
-    arenas: fxhash::FxHashSet<PublishedArenaIdentity>,
+    arenas: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     owners: fxhash::FxHashMap<usize, SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
 }
@@ -75,22 +77,26 @@ impl RegionBodyPayments {
             return Err(PublishedValueError::Limit("closure storage depth"));
         }
         charge(1, 0)?;
-        if self.contains(body) || already_paid(body) {
-            return Ok(());
-        }
-        let bytes = match body {
-            RegionBody::Arena(arena) => arena.0.local_shape.bytes,
-            RegionBody::Owner(owner) => owner.intrinsic_shape().bytes,
-            RegionBody::Shared(shared) => shared.intrinsic_shape().bytes,
-        };
-        self.record(body, |work, table_bytes| {
+        let new_payment = self.record_if_absent(body, |work, table_bytes| {
+            if already_paid(body) {
+                return Ok(false);
+            }
+            let bytes = match body {
+                RegionBody::Arena(arena) => arena.0.local_shape.bytes,
+                RegionBody::Owner(owner) => owner.intrinsic_shape().bytes,
+                RegionBody::Shared(shared) => shared.intrinsic_shape().bytes,
+            };
             charge(
                 work,
                 bytes
                     .checked_add(table_bytes)
                     .ok_or(PublishedValueError::Limit("closure storage bytes"))?,
-            )
+            )?;
+            Ok(true)
         })?;
+        if !new_payment {
+            return Ok(());
+        }
         let depth = depth + 1;
         match body {
             RegionBody::Arena(arena) => {
@@ -125,6 +131,46 @@ impl RegionBodyPayments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_payment_uses_the_paid_bucket_and_grows_only_after_admission() {
+        use super::super::import_accounting::tests::leaf;
+
+        let first = leaf(4);
+        let second = leaf(4);
+        let mut payments = RegionBodyPayments::default();
+        let first = RegionBody::Arena(&first);
+        let second = RegionBody::Arena(&second);
+
+        let refused = payments.record_if_absent(first, |work, bytes| {
+            assert_eq!(work, 1);
+            assert!(bytes > 0);
+            Err(PublishedValueError::Limit("payment test"))
+        });
+        assert!(matches!(
+            refused,
+            Err(PublishedValueError::Limit("payment test"))
+        ));
+        assert_eq!(payments.arenas.capacity(), 0);
+        assert!(!payments.contains(first));
+        assert!(payments.record_if_absent(first, |_, _| Ok(true)).unwrap());
+        let capacity = payments.arenas.capacity();
+        assert!(
+            !payments
+                .record_if_absent(first, |_, _| panic!("already paid"))
+                .unwrap()
+        );
+        assert!(
+            payments
+                .record_if_absent(second, |work, bytes| {
+                    assert_eq!((work, bytes), (0, 0));
+                    Ok(true)
+                })
+                .unwrap()
+        );
+        assert!(payments.contains(second));
+        assert_eq!(payments.arenas.capacity(), capacity);
+    }
 
     #[test]
     fn deferred_import_pays_the_body_before_certifying_its_facts() {
@@ -231,57 +277,82 @@ mod tests {
 impl RegionBodyPayments {
     fn contains(&self, body: RegionBody<'_>) -> bool {
         match body {
-            RegionBody::Arena(arena) => self.arenas.contains(&arena.identity()),
+            RegionBody::Arena(arena) => self.arenas.contains_key(&arena.identity()),
             RegionBody::Owner(owner) => self.owners.contains_key(&owner.storage_identity()),
             RegionBody::Shared(shared) => self.shared.contains_key(&shared.storage_identity()),
         }
     }
 
-    pub(super) fn record(
+    pub(super) fn record_new_arena(
         &mut self,
-        body: RegionBody<'_>,
+        arena: &PublishedValueArena,
         charge: impl FnOnce(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
-        let growth = |len: usize, capacity, cell| {
-            if len == capacity {
-                ((len + 1) * 4).next_power_of_two() * (cell + 1) + 32
-            } else {
-                0
-            }
-        };
-        let bytes = match body {
-            RegionBody::Arena(_) => growth(
-                self.arenas.len(),
-                self.arenas.capacity(),
-                size_of::<PublishedArenaIdentity>(),
-            ),
-            RegionBody::Owner(_) => growth(
-                self.owners.len(),
-                self.owners.capacity(),
-                size_of::<(usize, SeenOwner)>(),
-            ),
-            RegionBody::Shared(_) => growth(
-                self.shared.len(),
-                self.shared.capacity(),
-                size_of::<(usize, SharedPublicationInput)>(),
-            ),
-        };
-        charge(1, bytes)?;
-        match body {
-            RegionBody::Arena(arena) => {
-                self.arenas.insert(arena.identity());
-            }
-            RegionBody::Owner(owner) => {
-                self.owners
-                    .insert(owner.storage_identity(), SeenOwner::new(owner));
-            }
-            RegionBody::Shared(shared) => {
-                self.shared
-                    .insert(shared.storage_identity(), shared.clone());
-            }
-        }
+        charge(1, payment_growth_bytes(&self.arenas))?;
+        let prior = self.arenas.insert(arena.identity(), ());
+        debug_assert!(prior.is_none());
         Ok(())
     }
+
+    /// The caller pays for the first probe. Admit a missing guard before
+    /// publishing it, or return false when the body needs no new payment.
+    fn record_if_absent(
+        &mut self,
+        body: RegionBody<'_>,
+        admit: impl FnOnce(usize, usize) -> Result<bool, PublishedValueError>,
+    ) -> Result<bool, PublishedValueError> {
+        match body {
+            RegionBody::Arena(arena) => {
+                insert_payment(&mut self.arenas, arena.identity(), || (), admit)
+            }
+            RegionBody::Owner(owner) => insert_payment(
+                &mut self.owners,
+                owner.storage_identity(),
+                || SeenOwner::new(owner),
+                admit,
+            ),
+            RegionBody::Shared(shared) => insert_payment(
+                &mut self.shared,
+                shared.storage_identity(),
+                || shared.clone(),
+                admit,
+            ),
+        }
+    }
+}
+
+fn payment_growth_bytes<K, V>(table: &fxhash::FxHashMap<K, V>) -> usize {
+    if table.len() == table.capacity() {
+        ((table.len() + 1) * 4).next_power_of_two() * (size_of::<(K, V)>() + 1) + 32
+    } else {
+        0
+    }
+}
+
+fn insert_payment<K: Eq + Hash, V>(
+    table: &mut fxhash::FxHashMap<K, V>,
+    key: K,
+    guard: impl FnOnce() -> V,
+    admit: impl FnOnce(usize, usize) -> Result<bool, PublishedValueError>,
+) -> Result<bool, PublishedValueError> {
+    let growth = payment_growth_bytes(table);
+    if growth != 0 {
+        // Entry lookup may grow a full table. Probe first and pay both the
+        // reservation and the insertion probe before modifying the table.
+        if table.contains_key(&key) || !admit(1, growth)? {
+            return Ok(false);
+        }
+        table.insert(key, guard());
+        return Ok(true);
+    }
+    let Entry::Vacant(slot) = table.entry(key) else {
+        return Ok(false);
+    };
+    if !admit(0, 0)? {
+        return Ok(false);
+    }
+    slot.insert(guard());
+    Ok(true)
 }
 
 impl PublishedValueArenaBuilder {
@@ -360,7 +431,7 @@ impl PublishedValueArenaBuilder {
             RegionBody::Arena(arena),
             0,
             &|body| match body {
-                RegionBody::Arena(arena) => self.closure_seen.contains(&arena.identity()),
+                RegionBody::Arena(arena) => self.closure_seen.contains_key(&arena.identity()),
                 RegionBody::Owner(owner) => self.owner_seen.contains_key(&owner.storage_identity()),
                 RegionBody::Shared(shared) => {
                     self.shared_seen.contains_key(&shared.storage_identity())
@@ -396,7 +467,7 @@ impl PublishedValueArenaBuilder {
         };
         for body in prior
             .arenas
-            .iter()
+            .keys()
             .map(|arena| RegionBody::Arena(&arena.0))
             .chain(
                 prior
@@ -407,12 +478,10 @@ impl PublishedValueArenaBuilder {
             .chain(prior.shared.values().map(RegionBody::Shared))
         {
             self.charge_closure_visit()?;
-            if !payments.contains(body) {
-                payments.record(body, |_, bytes| {
-                    self.charge_closure_visit()?;
-                    self.producer_scratch().charge_bytes(bytes)
-                })?;
-            }
+            payments.record_if_absent(body, |work, bytes| {
+                self.admit_payment_entry(work, bytes)?;
+                Ok(true)
+            })?;
         }
         Ok(payments)
     }
@@ -427,19 +496,29 @@ impl PublishedValueArenaBuilder {
         };
         let result = (|| {
             self.charge_closure_visit()?;
-            if payments.contains(body) {
+            let new_payment = payments.record_if_absent(body, |work, bytes| {
+                self.charge_storage(charge)?;
+                self.admit_payment_entry(work, bytes)?;
+                Ok(true)
+            })?;
+            if !new_payment {
                 self.retain_relocated_bytes(charge.bytes)?;
-                return self.charge_storage_shape(charge);
+                self.charge_storage_shape(charge)?;
             }
-            self.charge_storage(charge)?;
-            payments.record(body, |work, bytes| {
-                for _ in 0..work {
-                    self.charge_closure_visit()?;
-                }
-                self.producer_scratch().charge_bytes(bytes)
-            })
+            Ok(())
         })();
         self.region_body_payments = Some(payments);
         result
+    }
+
+    fn admit_payment_entry(
+        &mut self,
+        work: usize,
+        bytes: usize,
+    ) -> Result<(), PublishedValueError> {
+        for _ in 0..work {
+            self.charge_closure_visit()?;
+        }
+        self.producer_scratch().charge_bytes(bytes)
     }
 }

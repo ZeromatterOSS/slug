@@ -51,7 +51,7 @@ fn preread_bounds_and_unavailable_native_detail_preserve_old_census_and_ledgers(
     );
     let guards = b
         .closure_seen
-        .iter()
+        .keys()
         .map(|i| i.0.identity())
         .collect::<Vec<_>>();
     let rows = closure.native_retention().unwrap().rows();
@@ -115,7 +115,7 @@ fn preread_bounds_and_unavailable_native_detail_preserve_old_census_and_ledgers(
     );
     assert_eq!(
         b.closure_seen
-            .iter()
+            .keys()
             .map(|i| i.0.identity())
             .collect::<Vec<_>>(),
         guards

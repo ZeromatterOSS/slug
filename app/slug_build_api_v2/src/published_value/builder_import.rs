@@ -102,14 +102,14 @@ impl PublishedValueArenaBuilder {
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(arena.shape().depth))?;
         let key = arena.identity();
-        if self.closure_seen.contains(&key) {
+        if self.closure_seen.contains_key(&key) {
             return Ok(());
         }
         if self.inherited_arena(&key)? {
             // This exact body was included in the admitted seed. Keep the
             // resolved identity only when the current table has paid room.
             if self.closure_seen.len() < self.closure_seen.capacity() {
-                self.closure_seen.insert(key);
+                self.closure_seen.insert(key, ());
                 self.retained_backings.inherited_arena_memos += 1;
             }
             return Ok(());
