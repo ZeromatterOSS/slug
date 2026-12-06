@@ -197,6 +197,11 @@ with 686 incoming. Across the same 908 arena bodies and 50,521 nodes, 166
 segmented ranges reduce successor storage from 3,909 to 780 words. The
 refusal is 378 facts over the cap. Rebasing remaining dense import ordinals
 offers only 11 guaranteed whole-word savings in this closure.
+The repeated census finds one original-slot record per arena and models at
+most 366 saved ordinary edge words among four fixed block sizes. Of 11,993
+anchored source File rows, 6,411 have distinct exact occurrence and backing
+pairs. The next reuse check should establish which of the 5,582 repeats have
+an existing owning shard in the same consumer closure.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
