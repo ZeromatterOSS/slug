@@ -741,7 +741,9 @@ impl NativeDemandCommand<'_> {
         self.workspace_input_ledger.forget_attempt();
         let token = self.repository_session;
         let retired = writer
-            .retire_workspace_stage(&|| runtime.repository_materializer.session_is_active(token))
+            .retire_workspace_stage(&runtime.runtime, &|| {
+                runtime.repository_materializer.session_is_active(token)
+            })
             .map_err(NativeDemandSessionError::RepositoryWorkspace)?;
         self.workspace_input_ledger
             .retain_workspace_stage(

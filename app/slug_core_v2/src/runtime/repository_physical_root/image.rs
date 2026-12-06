@@ -18,7 +18,10 @@ impl RepositoryPhysicalRoot {
             .resources
             .reserve(std::mem::size_of::<ScopedImageSource>(), 1, 0)
             .map_err(|_| InputImageCaptureError::LimitExceeded)?;
-        let read = self.read_view();
+        let read = self.read_view().map_err(|error| match error {
+            PhysicalRootError::Resource => InputImageCaptureError::LimitExceeded,
+            _ => InputImageCaptureError::StaleSource,
+        })?;
         read.validate()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
         let file = read.file().try_clone()?;

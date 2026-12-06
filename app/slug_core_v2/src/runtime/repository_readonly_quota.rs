@@ -399,7 +399,7 @@ impl PendingReadOnlyCompaction {
             crate::runtime::repository_process_wire::RunMode::FinalizeArchive,
             &self.nonce,
         )?;
-        let read = root.read_view();
+        let read = root.read_view()?;
         if root.mode != RepositoryWorkspaceMode::Archive
             || root.frozen_archive_quota != Some(self.class)
             || root.identity != self.root

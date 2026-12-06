@@ -310,7 +310,7 @@ fn run_case(id: u64, inputs: &[&ArchiveInput], overflow: Option<&str>) {
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         facts(fd),
@@ -441,7 +441,7 @@ fn native_archive_complete_tree_paths_accept_exact_limit_and_refuse_one_more() {
             .block_on(command.finalize_read_view(request, &scope, &|| true))
             .unwrap();
         assert_eq!(sealed.root().identity, identity);
-        assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+        assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
         let after = facts(fd);
         assert_eq!(
             (after.allocated, after.used_inodes),

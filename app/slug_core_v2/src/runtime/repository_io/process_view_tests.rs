@@ -627,7 +627,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert_full(&scope);
     assert_eq!(scope.snapshot().source_attempts, 1);
     assert_eq!(scope.remaining(attempts), Ok(0));
-    let retired = first.retire_workspace_stage(&active).unwrap();
+    let retired = first.retire_workspace_stage(&runtime, &active).unwrap();
     let (second_scope, second_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(lease, second_lease);
     assert_eq!(scope.work_deadline(), second_scope.work_deadline());
@@ -646,7 +646,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
 
     let (second, second_request, _, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
-    let retired = second.retire_workspace_stage(&active).unwrap();
+    let retired = second.retire_workspace_stage(&runtime, &active).unwrap();
     let (third_scope, third_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
     assert_ne!(second_lease, third_lease);
     assert_eq!(second_scope.snapshot().source_attempts, 1);
@@ -673,6 +673,179 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     );
     actor.discard(token).unwrap();
     assert!(actor.observe_native(token, demands).is_err());
+}
+
+#[test]
+#[ignore = "installed runner and two layered Archive publications in the same writer stage"]
+fn native_writer_retirement_packs_archives_and_preserves_live_readers() {
+    use std::io::Read;
+    use std::num::NonZeroUsize;
+
+    use slug_workspace_v2::PathObservationDemand;
+    use slug_workspace_v2::PathObservationOperation;
+    use slug_workspace_v2::PathObservationResult;
+    use slug_workspace_v2::PathOperationResult;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(128 * 1024 * 1024, 512, 4 * ARCHIVE).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot();
+    let deadline = Instant::now() + Duration::from_secs(26);
+    let scope = SourceServiceScope::new_command(
+        normalized.clone(),
+        deadline,
+        deadline + Duration::from_secs(1),
+        SourceServiceLimits::default(),
+        bank.clone(),
+    )
+    .unwrap();
+    let actor = RepositoryMaterializer::new(normalized.clone());
+    let token = actor.begin_with_command_scope(Some(scope.clone())).unwrap();
+    actor.preflight_native(token, []).unwrap();
+    let limits = RepositoryWorkspaceRetentionLimits::new(3, 16 * 1024 * 1024, ARCHIVE).unwrap();
+    let admission =
+        reservations::WorkspaceAdmissionLimits::staged(limits, NonZeroUsize::new(3).unwrap())
+            .unwrap();
+    let lease = actor
+        .begin_general_workspace(token, bank.clone(), admission, &scope)
+        .unwrap();
+    let active = || actor.session_is_active(token);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut writer = RepositoryWorkspaceCommand::new(
+        normalized.clone(),
+        lease,
+        limits,
+        bank.clone(),
+        scope.clone(),
+        &active,
+    )
+    .unwrap();
+    let owner = crate::runtime::dice::physical_root_owner_for_test();
+    let distdirs = crate::runtime::ArchiveDistdirPolicy::default();
+    let mut roots = Vec::new();
+    let mut demands = Vec::new();
+    for (ordinal, name) in ["seed", "first", "second"].into_iter().enumerate() {
+        let spec = spec();
+        let key = Arc::new(
+            slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey::new(
+                normalized.clone(),
+                owner.clone(),
+                CanonicalRepoName::new(name).unwrap(),
+                ordinal,
+            )
+            .unwrap(),
+        );
+        let ticket = actor
+            .reserve_workspace(token, key, spec.clone(), &scope)
+            .unwrap();
+        let reservation = ticket.reservation();
+        if ordinal == 0 {
+            // As in the normal driver, an ordinary initial root establishes
+            // the writer's domain before it can project layered Archives.
+            writer = runtime
+                .block_on(writer.initialize_claimed_root(
+                    reservation.clone(),
+                    ticket.claim().clone(),
+                    bank.clone(),
+                    scope.clone(),
+                    &active,
+                ))
+                .unwrap();
+        } else {
+            writer = writer
+                .reserve_claimed_root(reservation.clone(), ticket.claim().clone(), &scope, &active)
+                .unwrap();
+            let operation = writer
+                .epoch()
+                .request_at(reservation, 0, overlay_archive(workspace.path()))
+                .unwrap();
+            let links = SourceLinkSet::new(&[], &bank, &scope, &active).unwrap();
+            writer = writer
+                .apply_projected_first_archive(
+                    operation,
+                    links,
+                    &runtime,
+                    &distdirs,
+                    &scope,
+                    &active,
+                    |_| Ok(None),
+                )
+                .unwrap();
+        }
+        let label = writer
+            .request(
+                reservation,
+                RepositoryWorkspaceOperation::File {
+                    path: "label".into(),
+                    body: slug_bzlmod_v2::RepositoryWorkspaceBody::from_arc(Arc::from(
+                        name.as_bytes(),
+                    )),
+                    mode: 0o644,
+                },
+                &scope,
+                &active,
+            )
+            .unwrap();
+        writer = writer
+            .apply(label, &runtime, &distdirs, &scope, &active)
+            .unwrap();
+        let request = materialization(&writer, reservation, &spec);
+        let (command, seal) = runtime
+            .block_on(writer.finalize_workspace(request, &scope, &active))
+            .unwrap();
+        writer = command;
+        roots.push(seal.root().clone());
+        demands.push(PathObservationDemand::new(
+            PathObservationNamespace::Materialization(reservation.instance()),
+            NormalizedAbsolutePath::new(reservation.display_root().as_path().join("label"))
+                .unwrap(),
+            PathObservationOperation::FileBytes,
+        ));
+        actor
+            .adopt_workspace(
+                token,
+                &ticket,
+                RepositoryMaterializationGeneration(1),
+                seal,
+                &scope,
+                None,
+            )
+            .unwrap();
+    }
+    let mut held = roots[1].open_member("label", &scope, &active).unwrap();
+    let retired = writer.retire_workspace_stage(&runtime, &active).unwrap();
+    let mut contents = Vec::new();
+    held.read_to_end(&mut contents).unwrap();
+    assert_eq!(contents, b"first");
+    let with_reader = bank.snapshot().native_fds;
+    drop(held);
+    assert_eq!(bank.snapshot().native_fds, with_reader - 2);
+    assert_eq!(bank.snapshot().native_fds, baseline.native_fds + 2);
+
+    let (successor, _, _) = actor.advance_workspace_stage(token, retired).unwrap();
+    assert_eq!(successor.work_deadline(), deadline);
+    let observed = actor.observe_native(token, demands.clone()).unwrap();
+    for (demand, expected) in demands
+        .iter()
+        .zip([b"seed".as_slice(), b"first", b"second"])
+    {
+        assert!(matches!(
+            observed.get(demand).map(AsRef::as_ref),
+            Some(PathObservationResult::FileBytes(PathOperationResult::Present(body)))
+                if body.as_ref() == expected
+        ));
+    }
+    drop(observed);
+    actor.discard(token).unwrap();
+    drop(roots);
+    assert_eq!(bank.snapshot().native_fds, baseline.native_fds);
+    assert_eq!(bank.snapshot().backing_bytes, baseline.backing_bytes);
 }
 
 #[test]

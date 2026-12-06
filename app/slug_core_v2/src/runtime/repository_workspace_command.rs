@@ -12,6 +12,10 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::super::mount_lease::InitialRepositoryMount;
 use super::super::mount_lease::RepositoryMountLease;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use super::super::mount_lease::archive_read_group::ArchiveGroupMember;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use super::super::mount_lease::archive_read_group::PackArchiveReadGroup;
 use super::super::mount_lease::domain::NativeMountDomain;
 use super::super::mount_lease::quota::VerifiedProcessQuota;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -66,6 +70,7 @@ pub(in crate::runtime::repository_physical_root) struct RepositoryProcessJob {
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) struct RepositoryProcessJobDrain<'a> {
     observer: &'a RepositoryWorkspaceRetirementObserver,
+    resume_on_drop: bool,
 }
 #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
 #[derive(Clone)]
@@ -116,17 +121,21 @@ impl RepositoryWorkspaceRetirementObserver {
                 "native repository process admission is closed",
             ));
         }
+        Ok(self.start_process_job(&mut counts))
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    fn start_process_job(&self, counts: &mut RetirementCounts) -> RepositoryProcessJob {
         counts.owners = counts
             .owners
             .checked_add(1)
             .expect("bounded native retirement ownership");
         // Process jobs are a subset of total owners.
         counts.process_jobs += 1;
-        Ok(RepositoryProcessJob {
+        RepositoryProcessJob {
             state: self.state.clone(),
-        })
+        }
     }
-
     /// Stop dispatch and wait for all admitted native process jobs. The caller
     /// supplies the existing Source work scope around this cancel-safe future.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -142,19 +151,13 @@ impl RepositoryWorkspaceRetirementObserver {
                 ));
             }
             counts.process_jobs_closed = true;
-            RepositoryProcessJobDrain { observer: self }
-        };
-        loop {
-            let idle = self.state.process_jobs_idle.notified();
-            tokio::pin!(idle);
-            // Register before inspecting the count so a concurrent last drop
-            // wakes this waiter even between the check and the await.
-            idle.as_mut().enable();
-            if self.state.counts().process_jobs == 0 {
-                return Ok(drain);
+            RepositoryProcessJobDrain {
+                observer: self,
+                resume_on_drop: true,
             }
-            idle.await;
-        }
+        };
+        drain.wait_idle().await;
+        Ok(drain)
     }
 
     /// Zero means all command fields and worker/result owners have retired.
@@ -199,9 +202,45 @@ impl Drop for RepositoryProcessJob {
     }
 }
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl RepositoryProcessJobDrain<'_> {
+    async fn wait_idle(&self) {
+        loop {
+            let idle = self.observer.state.process_jobs_idle.notified();
+            tokio::pin!(idle);
+            // Register before inspecting the count so a concurrent last drop
+            // wakes this waiter even between the check and the await.
+            idle.as_mut().enable();
+            if self.observer.state.counts().process_jobs == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn begin_archive_pack_job(
+        &self,
+        observer: &RepositoryWorkspaceRetirementObserver,
+    ) -> Result<RepositoryProcessJob, PhysicalRootError> {
+        let mut counts = self.observer.state.counts();
+        if !Arc::ptr_eq(&self.observer.state, &observer.state)
+            || !counts.process_jobs_closed
+            || counts.process_jobs != 0
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(observer.start_process_job(&mut counts))
+    }
+
+    fn seal(mut self) {
+        self.resume_on_drop = false;
+    }
+}
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 impl Drop for RepositoryProcessJobDrain<'_> {
     fn drop(&mut self) {
-        self.observer.state.counts().process_jobs_closed = false;
+        if self.resume_on_drop {
+            self.observer.state.counts().process_jobs_closed = false;
+        }
     }
 }
 
@@ -549,7 +588,8 @@ impl RepositoryWorkspaceCommand {
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime) fn retire_workspace_stage(
         mut self,
-        active: &dyn Fn() -> bool,
+        runtime: &tokio::runtime::Runtime,
+        active: &(dyn Fn() -> bool + Sync),
     ) -> Result<RetiredWorkspaceStage, PhysicalRootError> {
         self.check_scope(&self.scope, active)?;
         if !self.workspace_stage_ready(1) {
@@ -564,14 +604,25 @@ impl RepositoryWorkspaceCommand {
             0,
             0,
         )?;
+        let _packing_scratch = self.resources.reserve(
+            self.finalized.len() * std::mem::size_of::<(usize, ArchiveGroupMember)>(),
+            0,
+            0,
+        )?;
         let mut roots = Vec::with_capacity(self.finalized.len());
+        let mut archive_members = Vec::with_capacity(self.finalized.len());
         for slot in &self.finalized {
-            let root = slot
+            let view = slot
                 .process_view
                 .as_ref()
-                .and_then(|view| view.data.root())
                 .ok_or(PhysicalRootError::Reservation)?;
+            let root = view.data.root().ok_or(PhysicalRootError::Reservation)?;
             root.check_staged_workspace()?;
+            if let Some(domain) = &self.mount_domain
+                && let Some(member) = view.view.archive_group_member(root, domain)
+            {
+                archive_members.push((roots.len(), member));
+            }
             roots.push(root.clone());
         }
         for slot in &mut self.source_views.slots {
@@ -594,19 +645,62 @@ impl RepositoryWorkspaceCommand {
         let sources = std::mem::take(&mut self.source_views);
         let scope = self.scope.clone();
         let retirement = self.retirement_observer();
-        {
-            let mut counts = retirement.state.counts();
-            if counts.process_jobs_closed {
-                return Err(PhysicalRootError::Reservation);
-            }
-            counts.process_jobs_closed = true;
-        }
+        let resources = self.resources.clone();
+        let domain = self.mount_domain.take();
+        let launcher = self.launcher.clone();
+        let deadline = tokio::time::Instant::from_std(scope.work_deadline());
+        let drain = runtime
+            .block_on(async {
+                tokio::time::timeout_at(deadline, retirement.close_process_jobs()).await
+            })
+            .map_err(|_| SourceServiceError::WorkDeadline)??;
         drop(self);
+        // The retired writer's setup and Execute controllers have closed.
+        // Only the drain can now admit the bounded packing helper.
+        let packing = runtime.block_on(async {
+            let mut members = archive_members.into_iter();
+            while members.len() >= 2 {
+                const LIMIT: usize =
+                    crate::runtime::repository_process_wire::MAX_ARCHIVE_READ_GROUP_MEMBERS;
+                let count = members.len().min(LIMIT);
+                let mut indices = [0; LIMIT];
+                let batch =
+                    members
+                        .by_ref()
+                        .take(count)
+                        .enumerate()
+                        .map(|(slot, (index, member))| {
+                            indices[slot] = index;
+                            member
+                        });
+                let launch = PackArchiveReadGroup::new(
+                    batch,
+                    domain.clone().ok_or(PhysicalRootError::Reservation)?,
+                    scope.clone(),
+                    resources.clone(),
+                    retirement.clone(),
+                    active,
+                )?;
+                tokio::time::timeout_at(deadline, drain.wait_idle())
+                    .await
+                    .map_err(|_| SourceServiceError::WorkDeadline)?;
+                let launch = launch.admit_during_retirement(&drain)?;
+                let group = process_owner::run(launch, launcher.platform()?, active).await?;
+                // Nothing fallible follows the first slot swap in this group.
+                check(&scope, active)?;
+                for (slot, index) in indices[..count].iter().copied().enumerate() {
+                    roots[index].read_file.publish_group(group.clone(), slot);
+                }
+            }
+            Ok::<(), PhysicalRootError>(())
+        });
+        drain.seal();
         if !retirement.wait_until(scope.cleanup_deadline()) {
             return Err(PhysicalRootError::SourceService(
                 SourceServiceError::CleanupDeadline,
             ));
         }
+        packing?;
         check(&scope, active)?;
         Ok(RetiredWorkspaceStage {
             scope,

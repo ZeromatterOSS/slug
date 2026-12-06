@@ -141,6 +141,11 @@ pub(super) fn seal(
     let (read_file, archive_overlay) = match builder.mount {
         RepositoryMount::Tmpfs => (ReadRootFile::Tmpfs(builder.file), None),
         RepositoryMount::SealedArchiveOverlay { backing, credit } => {
+            builder
+                .credit
+                .bytes
+                .try_grow(std::mem::size_of::<SealedArchiveBacking>())
+                .map_err(|_| PhysicalRootError::Resource)?;
             (ReadRootFile::archive(builder.file, credit)?, Some(backing))
         }
         RepositoryMount::ArchiveOverlay(_)

@@ -71,7 +71,7 @@ pub(super) fn open(
         3,
         0,
     )?;
-    let read = root.read_view();
+    let read = root.read_view()?;
     let before_flags = read.validate()?;
     let io = read.io()?;
     let before = io.lstat(Path::new(relative))?;
@@ -107,7 +107,7 @@ pub(super) fn open(
         file: Some(file),
         route: None,
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        archive_pin: read.archive_pin(),
+        archive_pin: read.into_archive_pin(),
         root: root.clone(),
         scope: scope.clone(),
         entry: index,
@@ -121,7 +121,7 @@ pub(super) fn open(
 impl RepositoryRootReader {
     fn validate(&self) -> Result<(), PhysicalRootError> {
         self.scope.check()?;
-        let root_file = self.root_file();
+        let root_file = self.root_file()?;
         let flags = self.root.validate_read_file(root_file)?;
         if self.verified_archive_frame {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
@@ -150,12 +150,12 @@ impl RepositoryRootReader {
         Ok(())
     }
 
-    fn root_file(&self) -> &File {
+    fn root_file(&self) -> Result<&File, PhysicalRootError> {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if let Some(pin) = &self.archive_pin {
-            return &pin.file;
+            return Ok(&pin.file);
         }
-        self.root.read_file.file()
+        self.root.read_file.tmpfs_file()
     }
 }
 
@@ -437,7 +437,7 @@ impl RepositoryPhysicalRoot {
             scope,
             &|| true,
         )?;
-        let read = self.read_view();
+        let read = self.read_view()?;
         read.validate()?;
         let frames = routed::RouteRoots::new(
             read.file(),
@@ -486,7 +486,7 @@ impl RepositoryPhysicalRoot {
                     sources,
                 }),
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-                archive_pin: read.archive_pin(),
+                archive_pin: read.into_archive_pin(),
                 root: self.clone(),
                 scope: scope.clone(),
                 entry: 0,

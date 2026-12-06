@@ -127,7 +127,7 @@ fn run_history(id: u64, order: [&DirectoryArchive; 3], expect_refusal: bool) {
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         sealed.root().state().entries().len(),

@@ -190,7 +190,7 @@ fn native_archive_and_process_roots_seal_same_backing_and_readers_own_last_relea
         assert_eq!(resources.snapshot().native_fds, 1);
         assert_eq!(resources.snapshot().backing_bytes, quota(mode).0);
         let root = builder.seal(&terminal, &scope, &|| true).unwrap();
-        assert_eq!(root.read_view().file().as_raw_fd(), raw);
+        assert_eq!(root.read_view().unwrap().file().as_raw_fd(), raw);
         assert!(Arc::ptr_eq(root.state(), terminal.final_state()));
         assert_eq!(root.reservation(), &reservation);
         assert_eq!(root.anchor().root(), reservation.display_root());

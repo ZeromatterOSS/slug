@@ -590,7 +590,7 @@ impl ReapedArchiveUpper {
         {
             return Err(PhysicalRootError::Backing);
         }
-        let read = root.read_view();
+        let read = root.read_view()?;
         for (file, expected) in [
             (read.file(), root.identity),
             (&pending.clone.token, pending.clone.detached),

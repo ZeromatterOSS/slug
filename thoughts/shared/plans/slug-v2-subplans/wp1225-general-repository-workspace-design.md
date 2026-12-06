@@ -290,7 +290,8 @@ facts. Execute transfers the token through the existing linear protocol and
 retains a separate successor only after a successful transfer.
 
 Pack eligible sealed Archive mounts at writer retirement after DICE and native
-jobs drain. The installed runner moves the tokens into fixed slots on a detached
+jobs drain. The drain admits only the pack job while ordinary admission stays
+closed. The installed runner moves untouched tokens into fixed slots on a detached
 read-only parent and verifies the original mount identities after helper reap.
 The parent holds all backing charges. Streaming readers pin their existing
 charged descriptor. New reads cross only their verified slot before ordinary

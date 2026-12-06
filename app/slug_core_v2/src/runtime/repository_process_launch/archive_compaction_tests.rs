@@ -276,7 +276,7 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
         .block_on(process_owner::run(checked, platform(), &|| true))
         .unwrap();
     assert!(verified.load(Ordering::Acquire));
-    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     {
         let _writer_credit = bank.reserve(0, 1, 0).unwrap();
@@ -441,7 +441,7 @@ fn native_archive_compaction_does_not_promote_deleted_large_history_to_process()
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         sealed.root().frozen_archive_quota(),
@@ -561,7 +561,7 @@ fn native_archive_measured_inode_crossing_keeps_wide_inode_quota_without_name_co
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().unwrap().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(
         sealed.root().frozen_archive_quota(),

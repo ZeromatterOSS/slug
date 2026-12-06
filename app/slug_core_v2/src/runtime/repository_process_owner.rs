@@ -74,6 +74,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
     ) -> Option<super::progress::command::RepositoryWorkspaceRetirementObserver> {
         None
     }
+    fn take_admitted_job(&mut self) -> Option<RepositoryProcessJob> {
+        None
+    }
     #[cfg(test)]
     fn process_probe(&self) -> Option<super::progress::command::RepositoryWorkspaceProcessProbe> {
         None
@@ -592,7 +595,7 @@ impl<L: ProcessLaunch> ProcessWorker<L> {
 /// No native child exists if worker creation fails. A dropped future only sets
 /// cancellation; the existing worker retains every command/root/credit owner.
 pub(super) async fn run<L: ProcessLaunch>(
-    launch: L,
+    mut launch: L,
     platform: ProcessPlatform,
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<L::Output, PhysicalRootError> {
@@ -612,10 +615,13 @@ pub(super) async fn run<L: ProcessLaunch>(
         ),
         None => (platform, None),
     };
-    let job = launch
-        .retirement_observer()
-        .map(|observer| observer.begin_process_job())
-        .transpose()?;
+    let job = match launch.take_admitted_job() {
+        Some(job) => Some(job),
+        None => launch
+            .retirement_observer()
+            .map(|observer| observer.begin_process_job())
+            .transpose()?,
+    };
     // A later admission failure drops the launch before the job, too.
     let admitted = (launch, job);
     let credit = admitted

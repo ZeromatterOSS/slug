@@ -111,11 +111,15 @@ impl RepositoryWorkspaceCommand {
                     SlotClass::SealedProcess.record(&mut inventory, PROCESS_BYTES);
                 }
                 (RepositoryWorkspaceMode::Archive, Some(class)) => {
+                    let Ok(read) = root.read_view() else {
+                        inventory.complete = false;
+                        continue;
+                    };
                     record_sealed_archive(
                         &mut inventory,
                         ArchiveFamily::General,
                         index,
-                        root.read_view().file(),
+                        read.file(),
                         class,
                     );
                 }

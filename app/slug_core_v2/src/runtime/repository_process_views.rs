@@ -426,33 +426,67 @@ impl FinalizedRepositoryView {
         self.validate_mount()
     }
     fn validate_mount(&self) -> Result<(), MountLeaseError> {
-        let token = self.token()?;
-        if !same_backing(self.mount.attached, self.root.identity())
-            || !same_backing(self.mount.detached, self.root.identity())
-            || self.mount.attached.mount == self.mount.detached.mount
-            || mount_identity(token, self.mount.kind)? != self.mount.detached
-        {
-            return Err(MountLeaseError::AttachedRoot);
-        }
-        self.root.validate_backing()?;
-        self.root.validate_mount_backing(&self.mount, token)?;
-        self.root.backing().matches_data(
-            self.root.resources(),
-            self.root.mode(),
-            self.root.frozen_quota(),
-        )?;
-        check_readonly(token)?;
-        Ok(())
+        self.with_token(|token| {
+            if !same_backing(self.mount.attached, self.root.identity())
+                || !same_backing(self.mount.detached, self.root.identity())
+                || self.mount.attached.mount == self.mount.detached.mount
+                || mount_identity(token, self.mount.kind)? != self.mount.detached
+            {
+                return Err(MountLeaseError::AttachedRoot);
+            }
+            self.root.validate_backing()?;
+            self.root.validate_mount_backing(&self.mount, token)?;
+            self.root.backing().matches_data(
+                self.root.resources(),
+                self.root.mode(),
+                self.root.frozen_quota(),
+            )?;
+            check_readonly(token)?;
+            Ok(())
+        })
     }
-    fn token(&self) -> Result<&File, MountLeaseError> {
+
+    fn with_token<T>(
+        &self,
+        use_token: impl FnOnce(&File) -> Result<T, MountLeaseError>,
+    ) -> Result<T, MountLeaseError> {
         match &self.mount.token {
-            FinalizedReadOnlyToken::Owned { file, .. } => Ok(file),
+            FinalizedReadOnlyToken::Owned { file, .. } => use_token(file),
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            FinalizedReadOnlyToken::ReadRoot => self
-                .data_root()
-                .map(|root| root.read_file.file())
-                .ok_or(MountLeaseError::Request),
+            FinalizedReadOnlyToken::ReadRoot => {
+                let direct = self
+                    .data_root()
+                    .and_then(|root| root.read_file.direct_archive())
+                    .ok_or(MountLeaseError::Request)?;
+                use_token(&direct.file)
+            }
         }
+    }
+
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    pub(in crate::runtime::repository_physical_root) fn archive_group_member(
+        &self,
+        root: &Arc<RepositoryPhysicalRoot>,
+        domain: &Arc<NativeMountDomain>,
+    ) -> Option<super::archive_read_group::ArchiveGroupMember> {
+        let frozen = root.frozen_archive_quota?;
+        // Only this untouched Execute token still names the original detached
+        // read mount. A renewed Execute successor has a separate mount ID.
+        if !matches!(self.mount.token, FinalizedReadOnlyToken::ReadRoot)
+            || !matches!(self.mount.kind, MountRootKind::ArchiveOverlay)
+            || self.mount.detached != root.file_identity()
+            || !self.in_domain(domain)
+            || !self.data_root().is_some_and(|data| Arc::ptr_eq(data, root))
+        {
+            return None;
+        }
+        Some(super::archive_read_group::ArchiveGroupMember {
+            reservation: root.reservation.clone(),
+            read: root.read_file.direct_archive()?,
+            identity: self.mount.detached,
+            backing: root.backing.clone(),
+            frozen: Some(frozen),
+        })
     }
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(in crate::runtime::repository_physical_root) fn stage_source(
@@ -729,7 +763,7 @@ impl ReadOnlyViewAttempt {
         binding.check_view(view, scope, active)?;
         let mut frame = Frame::new(Kind::ViewIncoming, binding.nonce, binding.index()?);
         frame.words[0] = u64::try_from(slot).map_err(|_| MountLeaseError::Request)?;
-        wire::send(socket, &frame, &[view.token()?.as_fd()])?;
+        view.with_token(|token| Ok(wire::send(socket, &frame, &[token.as_fd()])?))?;
         check(scope, active)?;
         // No fallible step follows this move. On all earlier errors self still
         // owns data/backing and the consumed authority until the worker reaps.

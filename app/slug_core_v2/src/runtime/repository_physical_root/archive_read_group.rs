@@ -13,6 +13,7 @@ use super::domain::NativeMountDomain;
 use super::*;
 use crate::runtime::repository_physical_root::process_owner::ProcessLaunch;
 use crate::runtime::repository_physical_root::process_owner::ReapedCapture;
+use crate::runtime::repository_physical_root::progress::command::RepositoryProcessJob;
 use crate::runtime::repository_physical_root::read_view::ArchiveReadFile;
 
 const MAX_MEMBERS: usize = wire::MAX_ARCHIVE_READ_GROUP_MEMBERS;
@@ -161,6 +162,7 @@ pub(in crate::runtime::repository_physical_root) struct PackArchiveReadGroup {
     parent_credit: Option<ResourceCredit>,
     nonce: Option<[u8; 16]>,
     _control: ResourceCredit,
+    admitted_job: Option<RepositoryProcessJob>,
 }
 
 pub(in crate::runtime::repository_physical_root) struct ArchiveGroupMember {
@@ -254,7 +256,16 @@ impl PackArchiveReadGroup {
             parent_credit: Some(parent_credit),
             nonce: None,
             _control: control,
+            admitted_job: None,
         })
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn admit_during_retirement(
+        mut self,
+        drain: &RepositoryProcessJobDrain<'_>,
+    ) -> Result<Self, PhysicalRootError> {
+        self.admitted_job = Some(drain.begin_archive_pack_job(&self.retirement)?);
+        Ok(self)
     }
 
     fn check_members(&self, group: &ArchiveReadGroup) -> Result<(), PhysicalRootError> {
@@ -295,6 +306,9 @@ impl ProcessLaunch for PackArchiveReadGroup {
     }
     fn retirement_observer(&self) -> Option<RepositoryWorkspaceRetirementObserver> {
         Some(self.retirement.clone())
+    }
+    fn take_admitted_job(&mut self) -> Option<RepositoryProcessJob> {
+        self.admitted_job.take()
     }
     fn views(&self) -> &[ViewEntry] {
         &self.views

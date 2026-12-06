@@ -20,7 +20,8 @@ impl<'a> SealedGeneralObservation<'a> {
         active: &'a dyn Fn() -> bool,
         stage: Option<crate::runtime::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<Self, PhysicalRootError> {
-        read.root.check_observation_scope(scope, active, stage)?;
+        read.root
+            .check_observation_authority(scope, active, stage)?;
         Ok(Self {
             io: read.io()?,
             root: read.root,

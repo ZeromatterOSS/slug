@@ -601,16 +601,35 @@ impl RepositoryPhysicalRoot {
     }
 
     pub(in crate::runtime) fn check_staged_workspace(&self) -> Result<(), PhysicalRootError> {
-        if !self.can_stage_sealed_workspace() || !self.source_dependencies.covers_state(&self.state)
-        {
-            return Err(PhysicalRootError::Reservation);
-        }
+        self.check_staged_state()?;
         let flags = self.validated_backing_flags()?;
         mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         Ok(())
     }
 
+    fn check_staged_state(&self) -> Result<(), PhysicalRootError> {
+        if !self.can_stage_sealed_workspace() || !self.source_dependencies.covers_state(&self.state)
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime) fn check_observation_scope(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
+    ) -> Result<(), PhysicalRootError> {
+        self.check_observation_authority(scope, active, stage)?;
+        if stage.is_some() {
+            let flags = self.validated_backing_flags()?;
+            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+        }
+        Ok(())
+    }
+
+    fn check_observation_authority(
         &self,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
@@ -624,7 +643,7 @@ impl RepositoryPhysicalRoot {
             }
             check_bank(scope, &self.resources)?;
             check(scope, active)?;
-            self.check_staged_workspace()
+            self.check_staged_state()
         } else {
             self.check_origin(scope, active)
         }
@@ -677,10 +696,13 @@ impl RepositoryPhysicalRoot {
         )>,
         stage: Option<super::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
-        self.check_observation_scope(scope, active, stage)?;
+        self.check_observation_authority(scope, active, stage)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
-        let read = self.read_view();
+        let read = self.read_view()?;
         let flags = read.validate()?;
+        if stage.is_some() {
+            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+        }
         // The frozen backing is authenticated above. A read-only detached
         // view alone cannot qualify: inspect the original parent FD.
         let tracking = tracking.filter(|_| {
@@ -694,10 +716,10 @@ impl RepositoryPhysicalRoot {
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;
         let flags = read.validate()?;
-        if tracked {
+        if tracked || stage.is_some() {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         }
-        self.check_observation_scope(scope, active, stage)?;
+        self.check_observation_authority(scope, active, stage)?;
         Ok(result)
     }
     pub fn open_member(
@@ -711,8 +733,8 @@ impl RepositoryPhysicalRoot {
     fn validate_backing(&self) -> Result<(), PhysicalRootError> {
         self.validated_backing_flags().map(|_| ())
     }
-    fn read_view(&self) -> WorkspaceRead<'_> {
-        WorkspaceRead { root: self }
+    fn read_view(&self) -> Result<WorkspaceRead<'_>, PhysicalRootError> {
+        WorkspaceRead::new(self)
     }
     fn file_identity(&self) -> RootIdentity {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -725,7 +747,7 @@ impl RepositoryPhysicalRoot {
         self.identity
     }
     fn validated_backing_flags(&self) -> Result<u64, PhysicalRootError> {
-        self.read_view().validate()
+        self.read_view()?.validate()
     }
     fn validate_read_file(&self, file: &File) -> Result<u64, PhysicalRootError> {
         let (identity, flags) = self.backing_for_view(file)?;
