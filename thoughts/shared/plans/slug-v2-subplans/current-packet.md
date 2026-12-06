@@ -178,9 +178,11 @@ finalizations with 211 peak FD credits. All 507 selected O3 tests pass.
 The 24-row destination declares six imports. Its 25 imported value coordinates
 reach all 6,596 rows of the refused body and 65,517 of 65,556 rows in the
 measured closure. The closure stores 14,515 ordinary edge records, 1,707 depset
-words and 9,547 original-root records. The reached rows and destination already
-exceed the node limit by five, so layout work also needs to reduce rows retained
-for the same values.
+words and 9,547 original-root records. The ordinary edge arrays are packed.
+The reached rows and destination exceed the node limit by five. The closure's
+22,146 source File rows represent 6,411 distinct frozen occurrence and native
+backing pairs. Reuse scoped to imported depset siblings passed focused tests
+and left the pinned refusal at 138,771 retained facts.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
