@@ -175,6 +175,12 @@ relations and regular successors clears that refusal. Captures above 10,000
 rows now reach a later import refusal at 138,771 facts against 131,072. The
 58.92 s O3 replay returns 903 Generate entries, 386 Archives and 433
 finalizations with 211 peak FD credits. All 507 selected O3 tests pass.
+The 24-row destination declares six imports. Its 25 imported value coordinates
+reach all 6,596 rows of the refused body and 65,517 of 65,556 rows in the
+measured closure. The closure stores 14,515 ordinary edge records, 1,707 depset
+words and 9,547 original-root records. The reached rows and destination already
+exceed the node limit by five, so layout work also needs to reduce rows retained
+for the same values.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
