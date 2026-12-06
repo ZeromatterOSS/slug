@@ -179,7 +179,10 @@ the seed and hits the 65,536-visit cap. The caller census splits 3,446 exact
 import encounters from 2,299 container inspections. Capturing the fixed
 container header once passes all 77 focused Analysis O3 checks. The 56.14 s
 replay refuses 131,117 adjusted import facts against 131,072. A second draft
-hits the 65,536-visit cap at 14,197 rows. The 27 s gate stays open.
+hits the 65,536-visit cap at 14,197 rows. Inline mixed ranges reduce the
+8,553-row draft's stored edges from 9,170 to 8,902. All 397 Build API and 77
+focused Analysis O3 checks pass. The 55.92 s replay finishes 32 grouped
+roots after the seed before the producer visit cap. The 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

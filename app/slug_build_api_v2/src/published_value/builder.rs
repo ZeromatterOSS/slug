@@ -421,13 +421,13 @@ impl PublishedValueArenaBuilder {
             _ => Err(PublishedValueError::Invalid("local edge")),
         }
     }
-    /// Use an inline row descriptor when the complete local range fits.
+    /// Use an inline row descriptor when the complete range fits.
     /// Installation checks and counts every use, including repeated ranges.
     pub fn compact_edges(
         &mut self,
         edges: &[PublishedEdge],
     ) -> Result<PublishedEdgeRange, PublishedValueError> {
-        let Some(packed) = PublishedEdgeRange::pack_local(edges) else {
+        let Some(packed) = PublishedEdgeRange::pack_inline(edges) else {
             let range = self.append_edges(edges)?;
             self.pack_edge_backing |= edges.len() > 1;
             return Ok(range);

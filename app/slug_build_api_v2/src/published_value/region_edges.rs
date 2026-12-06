@@ -259,7 +259,7 @@ impl Rebase<'_> {
                 *slot = self.edge(edge)?;
             }
             let relocated = &slots[..len];
-            if let Some(inline) = PublishedEdgeRange::pack_local(relocated) {
+            if let Some(inline) = PublishedEdgeRange::pack_inline(relocated) {
                 *range = inline;
                 return Ok(());
             }

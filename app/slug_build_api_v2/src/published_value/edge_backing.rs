@@ -253,6 +253,32 @@ impl PackedEdgeWords {
 }
 
 #[test]
+fn inline_ranges_keep_high_imports_and_use_all_short_count_tags() {
+    let local = PublishedEdge::Local(PublishedNodeId(19));
+    let imported = PublishedEdge::Imported {
+        arena: PublishedImportId(4),
+        node: PublishedNodeId(7),
+    };
+    let highest = PublishedEdge::Imported {
+        arena: PublishedImportId::new(NODE_LIMIT - 1).unwrap(),
+        node: PublishedNodeId::new(NODE_LIMIT - 1).unwrap(),
+    };
+    for edges in [
+        &[highest][..],
+        &[local, imported, local, imported, local, imported][..],
+        &[PublishedEdge::Local(PublishedNodeId(1)); 8][..],
+    ] {
+        let range = PublishedEdgeRange::pack_inline(edges).unwrap();
+        assert_eq!(range.inline_len(), edges.len());
+        assert!(range.bounds().is_none());
+        let decoded = range.inline().unwrap();
+        assert!(decoded.iter().eq(edges.iter().copied()));
+        assert_eq!(decoded.get(edges.len()), None);
+    }
+    assert!(PublishedEdgeRange::pack_inline(&[highest, local]).is_none());
+}
+
+#[test]
 fn packed_lanes_preserve_the_full_ids_and_import_rank_across_groups() {
     let node = PublishedNodeId::new(NODE_LIMIT - 1).unwrap();
     let local = PublishedEdge::Local(node);
@@ -356,7 +382,7 @@ pub struct PublishedEdges<'a>(EdgeStorage<'a>);
 enum EdgeStorage<'a> {
     Stored(&'a [PublishedEdge]),
     Inline {
-        bits: u64,
+        range: PublishedEdgeRange,
         len: usize,
     },
     Packed {
@@ -370,8 +396,8 @@ impl<'a> PublishedEdges<'a> {
         Self(EdgeStorage::Stored(edges))
     }
 
-    pub(super) fn inline(bits: u64, len: usize) -> Self {
-        Self(EdgeStorage::Inline { bits, len })
+    pub(super) fn inline(range: PublishedEdgeRange, len: usize) -> Self {
+        Self(EdgeStorage::Inline { range, len })
     }
 
     pub fn len(&self) -> usize {
@@ -389,8 +415,7 @@ impl<'a> PublishedEdges<'a> {
     pub fn get(&self, index: usize) -> Option<PublishedEdge> {
         match &self.0 {
             EdgeStorage::Stored(edges) => edges.get(index).copied(),
-            EdgeStorage::Inline { bits, len } => (index < *len)
-                .then(|| PublishedEdge::Local(PublishedEdgeRange::inline_node(*bits, index))),
+            EdgeStorage::Inline { range, len } => (index < *len).then(|| range.inline_edge(index)),
             EdgeStorage::Packed { edges, span } => {
                 (index < span.len()).then(|| edges.get(span.start + index))
             }

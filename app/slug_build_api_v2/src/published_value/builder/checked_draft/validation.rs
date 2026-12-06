@@ -730,9 +730,11 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
     let local = PublishedEdge::Local(PublishedNodeId::new(0).unwrap());
     let high = PublishedEdge::Local(PublishedNodeId::new(1 << 15).unwrap());
     assert!(PublishedEdgeRange::pack_local(&[high]).is_none());
-    let wide = b.compact_edges(&[local; 5]).unwrap();
+    let wide = b
+        .compact_edges(&[local; PublishedEdgeRange::INLINE_MAX + 1])
+        .unwrap();
     assert_eq!(wide.inline_len(), 0);
-    assert_eq!(b.edges.len(), 5);
+    assert_eq!(b.edges.len(), PublishedEdgeRange::INLINE_MAX + 1);
 }
 
 #[test]
@@ -789,10 +791,10 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
 }
 
 #[test]
-fn packed_mixed_backing_preserves_order_and_import_domains() {
+fn mixed_ranges_preserve_order_and_import_domains() {
     let left = seal(builder(0));
     let right = seal(builder(0));
-    let build = |pack: bool| {
+    let build = |len: usize, pack: bool| {
         let mut b = PublishedValueArenaBuilder::new();
         let local = PublishedEdge::Local(cell(&mut b));
         let left = PublishedEdge::Imported {
@@ -804,11 +806,11 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
             node: PublishedNodeId::new(0).unwrap(),
         };
         b.append_edges(&[right]).unwrap();
-        let edges = [local, left, right, local, right, left];
+        let edges = &[local, left, right, local, right, left, local, right, left][..len];
         let range = if pack {
-            b.compact_edges(&edges)
+            b.compact_edges(edges)
         } else {
-            b.append_edges(&edges)
+            b.append_edges(edges)
         }
         .unwrap();
         let root = b.reserve().unwrap();
@@ -818,8 +820,8 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
         let originals = binding(&b, 1);
         let arena = b.seal(originals).unwrap();
         let view = arena.edges(range).unwrap();
-        assert!(view.iter().eq(edges));
-        assert!(view.iter().rev().eq(edges.into_iter().rev()));
+        assert!(view.iter().eq(edges.iter().copied()));
+        assert!(view.iter().rev().eq(edges.iter().rev().copied()));
         assert_eq!(view.get(edges.len()), None);
         let mut visited = Vec::new();
         arena
@@ -834,8 +836,20 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
         (arena, root)
     };
 
-    let (packed, packed_root) = build(true);
-    let (stored, stored_root) = build(false);
+    let (inline, inline_root) = build(6, true);
+    let (stored, stored_root) = build(6, false);
+    assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.len() == 1));
+    assert_eq!(stored.shape().visits - inline.shape().visits, 6);
+    assert_eq!(stored.shape().edges - inline.shape().edges, 6);
+    assert!(
+        inline
+            .value(inline_root)
+            .unwrap()
+            .publication_eq(&stored.value(stored_root).unwrap())
+    );
+
+    let (packed, packed_root) = build(9, true);
+    let (stored, stored_root) = build(9, false);
     let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
@@ -846,12 +860,12 @@ fn packed_mixed_backing_preserves_order_and_import_domains() {
             import_bits: 2,
         }
     ));
-    assert_eq!((words.len, words.words.len()), (7, 1));
+    assert_eq!((words.len, words.words.len()), (10, 1));
     assert_eq!(packed.shape().edges, stored.shape().edges);
-    assert_eq!(stored.shape().visits - packed.shape().visits, 6);
+    assert_eq!(stored.shape().visits - packed.shape().visits, 9);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
-        7 * std::mem::size_of::<PublishedEdge>() - std::mem::size_of::<u64>()
+        10 * std::mem::size_of::<PublishedEdge>() - std::mem::size_of::<u64>()
     );
     assert!(
         packed

@@ -221,10 +221,11 @@ The sealed arena stores tagged successors in one buffer. Each row keeps
 its range, and one record holds the relation and complete destination.
 Each encounter pays the producer once. Host inspection, byte forecasts,
 retained edge validation and the logical depth limit remain enforced.
-Ordinary ranges with up to four local destinations store the IDs in their
-eight-byte row descriptor when each ordinal fits. Larger or imported ranges
-use the backing array. Every use pays the logical edge count and checks its
-destinations. The retained certificate counts the actual backing records.
+Ordinary ranges fit up to four local destinations in fixed lanes within the
+eight-byte row descriptor. Short ranges can also use variable-width lanes
+for local and imported destinations. Wider ranges use the backing array.
+Every use pays the logical edge count and checks its destinations. The
+retained certificate counts the actual backing records.
 The sealed edge backing packs checked ordinal widths across word boundaries.
 Dense mixed lanes use a local sentinel. Sparse imports use a ranked mask and
 an import-only ordinal stream. Ranges keep their offsets and order. Seal pays
