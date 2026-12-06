@@ -4,6 +4,7 @@ use std::num::NonZeroU32;
 
 use super::backing_accounting::ImportedRowIndex;
 use super::backing_accounting::RegionClosureIndex;
+use super::backing_accounting::table_storage_bytes;
 use super::owner_file_stores::FileStore;
 use super::*;
 use crate::AnalysisArtifact;
@@ -19,21 +20,22 @@ pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
     presence: RowMembership,
+    inherited_memo_rows: usize,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Allocative)]
 struct LocalBackingIndex {
     index: u32,
     header_total: Option<NonZeroU32>,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Allocative)]
 struct RegionalBackingEntry {
     local: Option<LocalBackingIndex>,
     imported: Option<RowBackingBody>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 enum RowBackingIndex {
     Local(fxhash::FxHashMap<usize, LocalBackingIndex>),
     Regional(fxhash::FxHashMap<usize, RegionalBackingEntry>),
@@ -80,7 +82,7 @@ impl RowBackingIndex {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 pub(in crate::published_value) struct RegionRowBackingIndex {
     index: RowBackingIndex,
     pub(super) closure: Option<RegionClosureIndex>,
@@ -89,9 +91,28 @@ pub(in crate::published_value) struct RegionRowBackingIndex {
     presence: RowMembership,
 }
 
+// The arena's immutable proof owns some of its imported arenas. Keep the
+// Send/Sync boundary here so consumers needn't expand that recursive type.
+pub(in crate::published_value) trait SealedRowIndex:
+    fmt::Debug + Allocative + Send + Sync
+{
+    fn proof(&self) -> &RegionRowBackingIndex;
+    fn owned_proof(self: Arc<Self>) -> Arc<RegionRowBackingIndex>;
+}
+
+impl SealedRowIndex for RegionRowBackingIndex {
+    fn proof(&self) -> &RegionRowBackingIndex {
+        self
+    }
+
+    fn owned_proof(self: Arc<Self>) -> Arc<RegionRowBackingIndex> {
+        self
+    }
+}
+
 const ROW_PRESENCE_WORDS: usize = 64;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Allocative)]
 enum RowMembership {
     #[default]
     Empty,
@@ -99,7 +120,7 @@ enum RowMembership {
     Unavailable,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 struct RowPresence([u64; ROW_PRESENCE_WORDS]);
 
 impl RowPresence {
@@ -125,6 +146,56 @@ impl RowPresence {
 }
 
 impl RegionRowBackingIndex {
+    pub(super) fn sealed_storage_bytes(&self) -> Option<(usize, usize)> {
+        let closure = self.closure.as_ref()?;
+        if self.coverage == 0 {
+            return None;
+        }
+        let previous_presence = if let Some(previous) = &self.previous {
+            // A named import owns and pays for its own sealed index. An
+            // ephemeral group or prior seed never escapes this publication.
+            let arena = previous.arena.as_ref()?;
+            let sealed = arena.0.sealed_row_index.as_ref()?.proof();
+            if !previous.full_closure || !std::ptr::eq(sealed, previous.lookup.as_ref()) {
+                return None;
+            }
+            Some(&sealed.presence)
+        } else {
+            None
+        };
+        let presence_bytes = match (&self.presence, previous_presence) {
+            (RowMembership::Filter(local), Some(RowMembership::Filter(prior)))
+                if Arc::ptr_eq(local, prior) =>
+            {
+                0
+            }
+            (RowMembership::Filter(_), _) => size_of::<RowPresence>() + 2 * size_of::<usize>(),
+            _ => 0,
+        };
+        let rows = match &self.index {
+            RowBackingIndex::Local(entries) => {
+                table_storage_bytes::<(usize, LocalBackingIndex)>(entries.capacity())
+            }
+            RowBackingIndex::Regional(entries) => {
+                table_storage_bytes::<(usize, RegionalBackingEntry)>(entries.capacity())
+            }
+        };
+        let (backing_scratch, guards) = closure.storage_bytes();
+        let scratch =
+            size_of::<Self>() + 2 * size_of::<usize>() + rows + backing_scratch + presence_bytes;
+        Some((scratch, guards))
+    }
+
+    pub(super) fn merge_coverage(&self) -> Option<usize> {
+        // A composed membership filter can visit every word. Seed a group
+        // only when the borrowed scope can amortize that pass.
+        let merge_work = match self.presence {
+            RowMembership::Filter(_) => ROW_PRESENCE_WORDS,
+            RowMembership::Empty | RowMembership::Unavailable => 0,
+        };
+        (self.coverage > merge_work).then_some(self.coverage)
+    }
+
     pub(super) fn coverage(&self) -> usize {
         self.coverage
     }
@@ -280,17 +351,37 @@ impl PublishedValueArenaBuilder {
             return Ok(None);
         };
         let entry = entries.get(&row.key);
-        if let Some(imported) = entry.and_then(|entry| entry.imported) {
-            if imported.kind != row.body.kind {
-                return Ok(Some(RegionalImportRow::OtherKind));
-            }
+        let imported = entry.and_then(|entry| entry.imported);
+        if let Some(imported) = imported.filter(|body| body.kind == row.body.kind) {
             if imported.visits != row.body.visits {
                 return Err(PublishedValueError::Invalid("shared backing visit proof"));
             }
             return Ok(Some(RegionalImportRow::Repeated));
         }
         let local = entry.and_then(|entry| entry.local);
-        if entries.len() == entries.capacity() && entry.is_none() {
+        let needs_growth = entries.len() == entries.capacity() && entry.is_none();
+        let inherited = self.matches_previous_regional_row(row, imported.is_some())?;
+        if imported.is_some() {
+            return Ok(Some(if inherited {
+                RegionalImportRow::Repeated
+            } else {
+                RegionalImportRow::OtherKind
+            }));
+        }
+        if inherited
+            && (needs_growth
+                || !self
+                    .retained_backings
+                    .first_row_index
+                    .as_ref()
+                    .is_some_and(|index| index.full_closure))
+        {
+            // An exact hit does not require another allocation. Only keep a
+            // memo when the admitted table already has room and its owning
+            // closure keeps the proof alive.
+            return Ok(Some(RegionalImportRow::Repeated));
+        }
+        if needs_growth {
             self.charge_visit()?;
             self.reserve_backing_key(row.key)?;
         }
@@ -298,6 +389,11 @@ impl PublishedValueArenaBuilder {
             unreachable!("regional backing index");
         };
         entries.entry(row.key).or_default().imported = Some(row.body);
+        if inherited {
+            self.local_row_backings.inherited_memo_rows += usize::from(local.is_none());
+            // A local row has already checked this exact inherited scope.
+            return Ok(Some(RegionalImportRow::Repeated));
+        }
         self.record_regional_row_presence(row)?;
         if let Some(local) = local {
             self.match_local_backing_index(row, local)?;
@@ -742,7 +838,7 @@ impl PublishedValueArenaBuilder {
             .charge_bytes(size_of::<RegionRowBackingIndex>() + 2 * size_of::<usize>())?;
         let index = std::mem::take(&mut self.local_row_backings.index);
         let coverage = if complete {
-            index.len()
+            index.len() - self.local_row_backings.inherited_memo_rows
                 + self.closure_seen.len()
                 + self.owner_seen.len()
                 + self.shared_seen.len()

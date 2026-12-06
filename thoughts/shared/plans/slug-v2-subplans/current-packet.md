@@ -155,7 +155,10 @@ audit and exhausts the same cap in import-closure accounting after 11,623 row
 backing encounters. The grouped proof starts at 52,396 visits and covers 38
 prior roots. A second draft reaches the cap while binding a 28-row region
 with 32 imports. Placement now packs slots only at the destination seal.
-All 393 Build API O3 checks pass. Both replay refusals persist, and the 27 s
+Sealed proof reuse, suffix filtering and regional row memoization reduce
+the grouped row ancestor probes from 7,407 to 1,359. The 56.20 s replay
+finishes nine group roots after its sealed seed and hits the same visit cap.
+All 395 Build API O3 checks pass. Both replay refusals persist, and the 27 s
 gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

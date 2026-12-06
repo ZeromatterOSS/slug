@@ -233,6 +233,7 @@ struct PublishedValueArenaStorage {
     original_slots: builder::original_slots::OriginalSlots,
     feature_atoms: Vec<PublishedNodeId>,
     row_backings: builder::row_backing_accounting::RowBackings,
+    sealed_row_index: Option<Arc<dyn builder::row_backing_accounting::SealedRowIndex>>,
     // One installed row guards each distinct local ordered name allocation.
     name_rows: Vec<PublishedNodeId>,
     sources: Arc<[CallableSourceAuthority]>,

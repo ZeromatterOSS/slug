@@ -150,7 +150,9 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Regional placement validates original slots in reservation order. Each
-destination packs its own rebased slots at seal.
+destination packs its own rebased slots at seal. A region may retain its paid
+closure index with exact imported guards. A negative membership summary ends
+row lookup for that suffix. Admitted capacity can memoize inherited row hits.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.

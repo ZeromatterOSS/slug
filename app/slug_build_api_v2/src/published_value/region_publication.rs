@@ -44,6 +44,13 @@ struct GroupedImportSeed {
     index: Arc<RegionRowBackingIndex>,
 }
 
+#[derive(Default)]
+struct PriorImportGroup {
+    roots: usize,
+    records: usize,
+    sealed_seed: Option<(usize, usize)>,
+}
+
 impl GroupedImportSeed {
     fn covers(&self, root: PublishedImportId) -> bool {
         self.masks
@@ -201,8 +208,10 @@ impl EmittedPublishedValueRegions {
                 producer_scratch_bytes: byte_debt,
                 region_body_payments: Some(body_payments),
                 regional_compaction_share: count - position,
-                // Only a later region importing this arena can borrow its proof.
-                keep_region_row_backing_index: region.has_regional_users,
+                // Shared siblings and closures assembled from several imports
+                // can supply a completed proof to another publication.
+                keep_region_row_backing_index: region.has_regional_users
+                    || region.imports.len() > 1,
                 ..PublishedValueArenaBuilder::default()
             };
             child.track_regional_row_overlaps();
@@ -213,22 +222,32 @@ impl EmittedPublishedValueRegions {
             for import in &*region.imports {
                 let (arena, row_index) = match *import {
                     RegionImport::Prior(id) => self.prior.get(id.index()).map(|arena| {
-                        let index = prior_seed
+                        let index = arena
+                            .0
+                            .sealed_row_index
                             .as_ref()
-                            .filter(|(seed, _)| *seed == id)
-                            .map(|(_, index)| index);
+                            .map(|sealed| sealed.clone().owned_proof())
+                            .or_else(|| {
+                                prior_seed
+                                    .as_ref()
+                                    .filter(|(seed, _)| *seed == id)
+                                    .map(|(_, index)| index.clone())
+                            });
                         (arena, index)
                     }),
                     RegionImport::Region(id) => bound[usize::from(id)]
                         .as_ref()
-                        .map(|region| (&region.arena, region.row_index.as_ref())),
+                        .map(|region| (&region.arena, region.row_index.clone())),
                 }
                 .ok_or(PublishedValueError::Invalid("regional import order"))?;
                 let position = child.imports.len();
                 if let Some(row_index) = row_index
-                    && first_index.is_none_or(|(_, _, size)| row_index.coverage() > size)
+                    && first_index
+                        .as_ref()
+                        .is_none_or(|(_, _, size)| row_index.coverage() > *size)
                 {
-                    first_index = Some((position, row_index, row_index.coverage()));
+                    let coverage = row_index.coverage();
+                    first_index = Some((position, row_index, coverage));
                 }
                 if child.register_import(arena)?.index() != position {
                     return Err(PublishedValueError::Invalid("duplicate regional import"));
@@ -241,7 +260,7 @@ impl EmittedPublishedValueRegions {
                 None
             } else if let Some((position, row_index, _)) = first_index {
                 let arena = child.imports[position].clone();
-                child.audit_first_regional_import(&arena, row_index)?;
+                child.audit_first_regional_import(&arena, &row_index)?;
                 Some(position)
             } else {
                 None
@@ -303,7 +322,8 @@ impl EmittedPublishedValueRegions {
             .sum::<usize>();
         let roots = self.prior.len();
         let work = 2 * self.regions.len() + 4 * roots + edges;
-        let bytes = roots * size_of::<u64>() + 4 * roots * (size_of::<(u64, (usize, usize))>() + 1);
+        let bytes =
+            roots * size_of::<u64>() + 4 * roots * (size_of::<(u64, PriorImportGroup)>() + 1);
         if work > self.work_left || bytes > self.bytes_left {
             return Ok(None);
         }
@@ -316,22 +336,31 @@ impl EmittedPublishedValueRegions {
                 }
             }
         }
-        let mut groups = fxhash::FxHashMap::<u64, (usize, usize)>::default();
-        for (&mask, arena) in masks.iter().zip(&self.prior) {
+        let mut groups = fxhash::FxHashMap::<u64, PriorImportGroup>::default();
+        for (position, (&mask, arena)) in masks.iter().zip(&self.prior).enumerate() {
             if mask.count_ones() < 2 {
                 continue;
             }
-            let (length, records) = groups.entry(mask).or_default();
-            *length += 1;
-            *records += arena.0.row_backings.len()
+            let group = groups.entry(mask).or_default();
+            group.roots += 1;
+            group.records += arena.0.row_backings.len()
                 + arena.0.name_rows.len()
                 + arena.imports().len()
                 + arena.owners().len();
+            if let Some(coverage) = arena
+                .0
+                .sealed_row_index
+                .as_ref()
+                .and_then(|index| index.proof().merge_coverage())
+                && group.sealed_seed.is_none_or(|(_, prior)| coverage > prior)
+            {
+                group.sealed_seed = Some((position, coverage));
+            }
         }
         let exact = groups
             .iter()
-            .filter(|(_, (count, records))| *count > 1 && *records > work)
-            .map(|(&mask, &(_, records))| (records * (mask.count_ones() as usize - 1), mask))
+            .filter(|(_, group)| group.roots > 1 && group.records > work)
+            .map(|(&mask, group)| (group.records * (mask.count_ones() as usize - 1), mask))
             .max();
         let Some((_, regions)) = exact else {
             return Ok(None);
@@ -346,8 +375,21 @@ impl EmittedPublishedValueRegions {
             ..PublishedValueArenaBuilder::default()
         };
         proof.track_regional_row_overlaps();
+        let sealed_seed = groups[&regions].sealed_seed.map(|(position, _)| position);
+        if let Some(position) = sealed_seed {
+            let arena = &self.prior[position];
+            proof.check_prepaid_arena(arena)?;
+            let index = arena
+                .0
+                .sealed_row_index
+                .as_ref()
+                .unwrap()
+                .clone()
+                .owned_proof();
+            proof.audit_first_regional_import(arena, &index)?;
+        }
         for (index, &mask) in masks.iter().enumerate() {
-            if mask == regions {
+            if mask == regions && Some(index) != sealed_seed {
                 proof.audit_prepaid_arena_closure(&self.prior[index])?;
             }
         }
@@ -414,6 +456,9 @@ impl EmittedPublishedValueRegions {
                     continue;
                 }
                 let arena = &self.prior[id.index()];
+                if arena.0.sealed_row_index.is_some() {
+                    continue;
+                }
                 let direct_work = arena.0.row_backings.len()
                     + arena.0.name_rows.len()
                     + arena.imports().len()
@@ -621,12 +666,16 @@ fn region_emission_places_rows_without_packing_the_original_slot_table() {
 }
 
 #[cfg(test)]
-fn source_rows(prefix: &str, count: usize) -> PublishedValueArena {
+fn source_rows(prefix: &str, count: usize, keep_index: bool) -> PublishedValueArena {
     use slug_identity_v2::CanonicalLabel;
 
     use super::import_accounting::tests::finish;
 
     let mut builder = PublishedValueArenaBuilder::new();
+    if keep_index {
+        builder.track_regional_row_overlaps();
+        builder.keep_region_row_backing_index = true;
+    }
     for index in 0..count {
         let node = builder.reserve().unwrap();
         let file = CanonicalLabel::parse(&format!("@@//pkg:{prefix}{index}")).unwrap();
@@ -642,7 +691,27 @@ fn source_rows(prefix: &str, count: usize) -> PublishedValueArena {
 #[cfg(test)]
 #[test]
 fn grouped_import_seed_reuses_only_the_common_roots() {
-    let arenas = ["first", "second", "separate"].map(|prefix| source_rows(prefix, 40));
+    let fresh_work = grouped_import_seed_work(false);
+    let sealed_work = grouped_import_seed_work(true);
+    assert!(sealed_work < fresh_work);
+}
+
+#[cfg(test)]
+fn grouped_import_seed_work(keep_index: bool) -> usize {
+    let arenas = [
+        source_rows("first", 128, keep_index),
+        source_rows("second", 40, false),
+        source_rows("separate", 40, false),
+    ];
+    assert_eq!(arenas[0].0.sealed_row_index.is_some(), keep_index);
+    if let Some(index) = &arenas[0].0.sealed_row_index {
+        let freshly_checked = source_rows("first", 128, false);
+        let (scratch, guards) = index.proof().sealed_storage_bytes().unwrap();
+        assert!(
+            arenas[0].0.local_shape.bytes >= freshly_checked.0.local_shape.bytes + scratch + guards
+        );
+        assert_eq!(arenas[0].shape().visits, freshly_checked.shape().visits);
+    }
     let mut draft = PublishedValueArenaBuilder::new();
     draft.track_retention_regions().unwrap();
     let ids = arenas
@@ -669,6 +738,14 @@ fn grouped_import_seed_reuses_only_the_common_roots() {
         .emit_regions_for_originals(groups.len(), &roots)
         .unwrap();
     let seed = emitted.prepare_grouped_import_seed().unwrap().unwrap();
+    if let Some(index) = &arenas[0].0.sealed_row_index {
+        let prior = seed.index.previous.as_ref().unwrap();
+        assert_eq!(
+            prior.arena.as_ref().unwrap().identity(),
+            arenas[0].identity()
+        );
+        assert!(std::ptr::eq(prior.lookup.as_ref(), index.proof()));
+    }
     let shared = |group: &[PublishedNodeId]| 1 << emitted.layout().location(group[0]).unwrap().0;
     assert_eq!(seed.regions, shared(roots[0]) | shared(roots[1]));
     assert!(seed.covers(ids[0]));
@@ -706,6 +783,7 @@ fn grouped_import_seed_reuses_only_the_common_roots() {
         dimensions(regular.storage.shape)
     );
     assert!(seeded.preparation_cost.0 < regular.preparation_cost.0);
+    NODE_LIMIT - emitted.work_left
 }
 
 #[cfg(test)]

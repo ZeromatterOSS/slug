@@ -1,5 +1,6 @@
 //! Compose exact immutable backings guarded by owners and published rows.
 use std::collections::hash_map::Entry;
+use std::mem::size_of;
 
 use super::owner_runfiles::OwnerBackingKey;
 use super::row_backing_accounting::RegionRowBackingIndex;
@@ -10,7 +11,7 @@ use super::row_backing_accounting::RowBackings;
 use super::source_preparation::SourceUse;
 use super::*;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Allocative)]
 enum Backing {
     Mapping(usize),
     SourceChildren(usize),
@@ -140,7 +141,7 @@ impl SharedBackingReuse {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Allocative)]
 struct BackingProof {
     visits: u32,
     mapping_paid: bool,
@@ -170,20 +171,40 @@ impl BackingProof {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 pub(super) struct ImportedRowIndex {
     pub(super) arena: Option<PublishedValueArena>,
     pub(super) lookup: Arc<RegionRowBackingIndex>,
     pub(super) full_closure: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 pub(super) struct RegionClosureIndex {
     arenas: fxhash::FxHashSet<PublishedArenaIdentity>,
     owners: fxhash::FxHashMap<usize, owner_accounting::SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     sources: fxhash::FxHashMap<usize, SourceUse>,
     seen: fxhash::FxHashMap<Backing, BackingProof>,
+}
+
+pub(super) fn table_storage_bytes<T>(capacity: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    // These tables grow by insertion and have no deleted buckets. Rounded
+    // capacity covers their bucket storage plus control lanes and alignment.
+    capacity.max(4).next_power_of_two() * (size_of::<T>() + 1) + 32
+}
+
+impl RegionClosureIndex {
+    pub(super) fn storage_bytes(&self) -> (usize, usize) {
+        let guards = table_storage_bytes::<PublishedArenaIdentity>(self.arenas.capacity())
+            + table_storage_bytes::<(usize, owner_accounting::SeenOwner)>(self.owners.capacity())
+            + table_storage_bytes::<(usize, SharedPublicationInput)>(self.shared.capacity())
+            + table_storage_bytes::<(usize, SourceUse)>(self.sources.capacity());
+        let proof_scratch = table_storage_bytes::<(Backing, BackingProof)>(self.seen.capacity());
+        (proof_scratch, guards)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -214,21 +235,25 @@ impl PublishedValueArenaBuilder {
         identity: &PublishedArenaIdentity,
     ) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(|index| {
+            .inherited_proof(None, |index| {
                 let closure = index
                     .lookup
                     .closure
                     .as_ref()
                     .filter(|_| index.full_closure)?;
-                (index.arena.as_ref().is_some_and(|arena| arena.identity() == *identity)
-                    || closure.arenas.contains(identity)).then_some(())
+                (index
+                    .arena
+                    .as_ref()
+                    .is_some_and(|arena| arena.identity() == *identity)
+                    || closure.arenas.contains(identity))
+                .then_some(())
             })?
             .is_some())
     }
 
     pub(super) fn inherited_owner(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(|index| {
+            .inherited_proof(None, |index| {
                 let closure = index
                     .lookup
                     .closure
@@ -241,7 +266,7 @@ impl PublishedValueArenaBuilder {
 
     pub(super) fn inherited_shared(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(|index| {
+            .inherited_proof(None, |index| {
                 let closure = index
                     .lookup
                     .closure
@@ -254,7 +279,7 @@ impl PublishedValueArenaBuilder {
 
     pub(super) fn inherited_source(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(|index| {
+            .inherited_proof(None, |index| {
                 let closure = index
                     .lookup
                     .closure
@@ -755,7 +780,29 @@ impl PublishedValueArenaBuilder {
         mapping_bytes: usize,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
-        if facts == 0 || self.reuse_borrowed_row(shared, backing, facts, route)? {
+        if facts == 0 {
+            return Ok(());
+        }
+        let mut other_kind = None;
+        if self.retained_backings.regional_row_overlaps.is_some()
+            && let Backing::Row(kind, key) = backing
+        {
+            let visits = u32::try_from(facts)
+                .map_err(|_| PublishedValueError::Limit("shared backing visits"))?;
+            let row = RowBacking::new(key, kind, visits);
+            match self.register_regional_import_row(&row)? {
+                Some(RegionalImportRow::First) => {
+                    self.retained_backings.has_row_proofs = true;
+                    return Ok(());
+                }
+                Some(RegionalImportRow::Repeated) => return shared.repeat(backing, facts, route),
+                Some(RegionalImportRow::OtherKind) => {
+                    self.retained_backings.alternate_row_kinds = true;
+                    other_kind = Some(row);
+                }
+                None => return Err(PublishedValueError::Invalid("regional row proof index")),
+            }
+        } else if self.reuse_borrowed_row(shared, backing, facts, route)? {
             return Ok(());
         }
         if !matches!(backing, Backing::Row(..))
@@ -765,7 +812,7 @@ impl PublishedValueArenaBuilder {
                 .as_ref()
                 .is_some_and(|seed| seed.full_closure)
             && !self.retained_backings.seen.contains_key(&backing)
-            && let Some(mut prior) = self.inherited_proof(|index| {
+            && let Some(mut prior) = self.inherited_proof(None, |index| {
                 let closure = index
                     .lookup
                     .closure
@@ -781,28 +828,6 @@ impl PublishedValueArenaBuilder {
             }
             // This occurrence paid a previously borrowed but unpaid mapping.
             // Install one local payment flag after recording the repeat.
-        }
-        let mut other_kind = None;
-        if self.retained_backings.regional_row_overlaps.is_some()
-            && let Backing::Row(kind, key) = backing
-        {
-            let facts = u32::try_from(facts)
-                .map_err(|_| PublishedValueError::Limit("shared backing visits"))?;
-            let row = RowBacking::new(key, kind, facts);
-            match self.register_regional_import_row(&row)? {
-                Some(RegionalImportRow::First) => {
-                    self.retained_backings.has_row_proofs = true;
-                    return Ok(());
-                }
-                Some(RegionalImportRow::Repeated) => {
-                    return shared.repeat(backing, facts as usize, route);
-                }
-                Some(RegionalImportRow::OtherKind) => {
-                    self.retained_backings.alternate_row_kinds = true;
-                    other_kind = Some(row);
-                }
-                None => return Err(PublishedValueError::Invalid("regional row proof index")),
-            }
         }
         let map = &mut self.retained_backings.seen;
         if map.len() == map.capacity() {
@@ -866,15 +891,7 @@ impl PublishedValueArenaBuilder {
         let Backing::Row(kind, key) = backing else {
             return Ok(false);
         };
-        if self
-            .retained_backings
-            .first_row_index
-            .as_ref()
-            .is_some_and(|index| !index.lookup.might_contain_row(key, kind))
-        {
-            return Ok(false);
-        }
-        let Some(prior) = self.inherited_proof(|index| {
+        let Some(prior) = self.inherited_proof(Some((key, kind)), |index| {
             let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
             index.lookup.lookup_row(rows, key, kind, index.full_closure)
         })?
@@ -890,11 +907,18 @@ impl PublishedValueArenaBuilder {
 
     fn inherited_proof<T>(
         &mut self,
+        row: Option<(usize, RowBackingKind)>,
         mut find: impl FnMut(&ImportedRowIndex) -> Option<T>,
     ) -> Result<Option<T>, PublishedValueError> {
         let Some(mut index) = self.retained_backings.first_row_index.as_ref() else {
             return Ok(None);
         };
+        let might_match = |index: &ImportedRowIndex| {
+            row.is_none_or(|(key, kind)| index.lookup.might_contain_row(key, kind))
+        };
+        if !might_match(index) {
+            return Ok(None);
+        }
         // The encounter includes the first probe. Meter inherited tables
         // before each additional probe and commit the spent work.
         let mut extra = 0;
@@ -911,6 +935,11 @@ impl PublishedValueArenaBuilder {
             else {
                 break Ok(None);
             };
+            // Each filter describes the entire suffix starting at its index.
+            // A negative excludes that suffix without probing another table.
+            if !might_match(previous) {
+                break Ok(None);
+            }
             if extra == available {
                 break Err(PublishedValueError::Limit("visits"));
             }

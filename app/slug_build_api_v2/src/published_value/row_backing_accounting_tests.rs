@@ -290,6 +290,97 @@ fn regional_membership_allocation_is_optional_scratch() {
 }
 
 #[test]
+fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
+    let row = RowBacking::new(37, RowBackingKind::FileStore, 1);
+    let index = |presence, previous| ImportedRowIndex {
+        arena: None,
+        lookup: Arc::new(RegionRowBackingIndex {
+            index: RowBackingIndex::default(),
+            closure: None,
+            coverage: 0,
+            presence,
+            previous,
+        }),
+        full_closure: true,
+    };
+    let mut head = RowPresence([0; ROW_PRESENCE_WORDS]);
+    head.add(&row);
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.retained_backings.first_row_index = Some(index(
+        RowMembership::Filter(Arc::new(head)),
+        Some(index(RowMembership::Empty, None)),
+    ));
+    builder.visits = NODE_LIMIT;
+    assert!(!builder.matches_previous_regional_row(&row, false).unwrap());
+    assert_eq!(builder.charged_visits(), NODE_LIMIT);
+    assert!(!builder.failed_budget);
+}
+
+#[test]
+fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
+    let mut base = PublishedValueArenaBuilder::new();
+    base.track_regional_row_overlaps();
+    base.keep_region_row_backing_index = true;
+    let value = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:base").unwrap(),
+    ));
+    let node = base.reserve().unwrap();
+    base.set_source_artifact(node, &value).unwrap();
+    base.set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let base = finish(base).unwrap();
+    let base_index = base
+        .0
+        .sealed_row_index
+        .as_ref()
+        .unwrap()
+        .clone()
+        .owned_proof();
+
+    let mut middle = PublishedValueArenaBuilder::new();
+    middle.track_regional_row_overlaps();
+    middle.keep_region_row_backing_index = true;
+    middle.register_import(&base).unwrap();
+    middle
+        .audit_first_regional_import(&base, &base_index)
+        .unwrap();
+    let middle = finish(middle).unwrap();
+    let middle_index = middle
+        .0
+        .sealed_row_index
+        .as_ref()
+        .unwrap()
+        .clone()
+        .owned_proof();
+
+    let mut child = PublishedValueArenaBuilder::new();
+    child.track_regional_row_overlaps();
+    child.register_import(&middle).unwrap();
+    child
+        .audit_first_regional_import(&middle, &middle_index)
+        .unwrap();
+    let distinct = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:distinct").unwrap(),
+    ));
+    child
+        .register_regional_import_row(&RowBacking::source_artifact(&distinct).unwrap())
+        .unwrap();
+    let inherited = RowBacking::source_artifact(&value).unwrap();
+    let before = child.charged_visits();
+    assert!(matches!(
+        child.register_regional_import_row(&inherited).unwrap(),
+        Some(RegionalImportRow::Repeated)
+    ));
+    assert_eq!(child.charged_visits(), before + 1);
+    child.visits = NODE_LIMIT;
+    assert!(matches!(
+        child.register_regional_import_row(&inherited).unwrap(),
+        Some(RegionalImportRow::Repeated)
+    ));
+    assert!(!child.failed_budget);
+}
+
+#[test]
 fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
     let mut b = PublishedValueArenaBuilder::new();
     let new_identity =

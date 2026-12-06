@@ -17,7 +17,7 @@ pub(super) struct SourcePreparations {
     header_admitted: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Allocative)]
 pub(super) struct SourceUse {
     pub(super) paid_locally: bool,
     // Store one plus the row count so an unaudited authority needs no tag.

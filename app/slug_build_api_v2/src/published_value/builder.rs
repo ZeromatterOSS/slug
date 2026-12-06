@@ -1016,7 +1016,11 @@ impl PublishedValueArenaBuilder {
         let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
-        let mut region_row_backing_index = if self.keep_region_row_backing_index {
+        let index_header = std::mem::size_of::<row_backing_accounting::RegionRowBackingIndex>()
+            + 2 * std::mem::size_of::<usize>();
+        let mut region_row_backing_index = if self.keep_region_row_backing_index
+            && index_header <= BYTE_LIMIT - self.charged_bytes()
+        {
             self.take_region_row_backing_index(&row_backings)?
         } else {
             None
@@ -1097,6 +1101,19 @@ impl PublishedValueArenaBuilder {
         intrinsic_shape.visits = local_facts.total;
         if let Some(index) = &mut region_row_backing_index {
             self.bind_region_closure_index(index);
+        }
+        let mut sealed_row_index: Option<Arc<dyn row_backing_accounting::SealedRowIndex>> = None;
+        if let Some(index) = &region_row_backing_index
+            && let Some((scratch, guards)) = index.sealed_storage_bytes()
+            && guards <= BYTE_LIMIT - self.charged_bytes()
+        {
+            // Move the already paid index storage into the sealed body. The
+            // closure guards have a separate retained table forecast.
+            self.retain_relocated_bytes(scratch)?;
+            self.charge_bytes(guards)?;
+            intrinsic_shape.bytes += guards;
+            complete_shape.bytes += guards;
+            sealed_row_index = Some(index.clone());
         }
         let ((intrinsic_depth, complete_depth), rows) =
             if let Some((heights, (plan, offsets))) = placement {
@@ -1206,6 +1223,7 @@ impl PublishedValueArenaBuilder {
                 original_slots,
                 feature_atoms: self.feature_atoms,
                 row_backings,
+                sealed_row_index,
                 name_rows,
                 sources: sources.into(),
                 source_body_paid,

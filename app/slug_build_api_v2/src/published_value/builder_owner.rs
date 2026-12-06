@@ -4,7 +4,7 @@ use super::*;
 #[path = "owner_completion.rs"]
 pub(in crate::published_value) mod owner_completion;
 
-#[derive(Debug)]
+#[derive(Debug, Allocative)]
 pub(super) struct SeenOwner {
     pub(super) owner: FunctionEvaluationOwner,
     rooted: bool,
