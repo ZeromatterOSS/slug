@@ -6,6 +6,7 @@ use serde_json::Value;
 use serde_json::json;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 
+use super::native_fd_census::NativeFdRefusal;
 use super::snapshot_work;
 use super::xz_calls;
 
@@ -205,7 +206,7 @@ pub(super) struct Totals {
     pub(super) source_attempt_refusal: Option<SourceAttemptRefusal>,
     last_backing_refusal: Option<[u64; 3]>,
     last_retained_refusal: Option<[usize; 3]>,
-    last_native_fd_refusal: Option<([usize; 3], &'static std::panic::Location<'static>)>,
+    last_native_fd_refusal: Option<NativeFdRefusal>,
     backing_inventory: Option<BackingInventory>,
     closed_archive_quotas: [Option<(u32, u32, u32, u32)>; CLOSED_ARCHIVE_QUOTA_ROWS],
 }
@@ -225,14 +226,8 @@ impl Totals {
         self.last_retained_refusal = Some([sampled_live, requested, limit]);
     }
 
-    pub(super) fn record_native_fd_refusal(
-        &mut self,
-        live: usize,
-        requested: usize,
-        limit: usize,
-        caller: &'static std::panic::Location<'static>,
-    ) {
-        self.last_native_fd_refusal = Some(([live, requested, limit], caller));
+    pub(super) fn record_native_fd_refusal(&mut self, refusal: NativeFdRefusal) {
+        self.last_native_fd_refusal = Some(refusal);
     }
 
     pub(super) fn record_backing_inventory(&mut self, inventory: BackingInventory) {
@@ -335,11 +330,7 @@ impl Totals {
             "rows": &self.rows[SETUP_START..],
             "host_mirror_overlaps_helper_calls": true,
             "projected_first_archive_overlaps_archive_dispatch": true,
-            "last_native_fd_refusal": self.last_native_fd_refusal.map(|([live, requested, limit], caller)| {
-                let file = caller.file().rsplit(['/', '\\']).next().unwrap_or_default();
-                let file = file.get(file.len().saturating_sub(32)..).unwrap_or_default();
-                json!({"live": live, "requested": requested, "limit": limit, "file": file, "line": caller.line()})
-            }),
+            "last_native_fd_refusal": self.last_native_fd_refusal.as_ref().map(NativeFdRefusal::report),
         })
     }
 }
@@ -600,7 +591,7 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
         }),
         last_backing_refusal: Some([u64::MAX; 3]),
         last_retained_refusal: Some([usize::MAX; 3]),
-        last_native_fd_refusal: Some(([usize::MAX; 3], std::panic::Location::caller())),
+        last_native_fd_refusal: Some(NativeFdRefusal::maximum_report_fixture()),
         backing_inventory: Some(BackingInventory {
             root_counts: [u64::MAX; 6],
             root_debit_bytes: u64::MAX,
@@ -621,7 +612,7 @@ fn workspace_progress_report_is_bounded_at_maximum_counts() {
     let report = totals.report();
     assert_eq!(report["stages"].as_array().unwrap().len(), SETUP_START);
     assert!(json!({"workspace_progress": report}).to_string().len() < REPORT_BYTES);
-    assert!(totals.setup_report().to_string().len() < 1024);
+    assert!(totals.setup_report().to_string().len() < 2 * 1024);
 }
 
 // The original probe subtracts this from its fixed event partition. Reserve

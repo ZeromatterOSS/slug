@@ -7,6 +7,8 @@ use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
+#[cfg(all(test, feature = "native-probe-observer"))]
+use crate::runtime::probe_observer::native_fd_census::NativeFdSites;
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::runtime) struct RepositoryRootResourceLimits {
@@ -53,6 +55,8 @@ struct Usage {
     backing: u64,
     peak_backing: u64,
     selected_scratch: usize,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    fd_sites: Option<Box<NativeFdSites>>,
 }
 
 #[derive(Debug)]
@@ -75,15 +79,21 @@ impl RepositoryRootResources {
         let control = bytes
             .try_reserve(add(arc_bytes::<Self>()?, 64)?)
             .map_err(|_| PhysicalRootError::Resource)?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let probe = crate::runtime::probe_observer::capture()
+            .as_ref()
+            .map(Arc::downgrade);
         Ok(Arc::new(Self {
             limits,
             bytes,
-            usage: Mutex::new(Usage::default()),
+            usage: Mutex::new(Usage {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                fd_sites: probe.as_ref().map(|_| Box::default()),
+                ..Usage::default()
+            }),
             archive_replay: Mutex::new(None),
             #[cfg(all(test, feature = "native-probe-observer"))]
-            probe: crate::runtime::probe_observer::capture()
-                .as_ref()
-                .map(Arc::downgrade),
+            probe,
             _control: control,
         }))
     }
@@ -228,6 +238,10 @@ impl RepositoryRootResources {
             }
             PhysicalRootError::Resource
         })?;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let caller = std::panic::Location::caller();
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        let fd_site;
         {
             let mut usage = self.usage.lock().map_err(|_| PhysicalRootError::Resource)?;
             if selected_scratch && usage.selected_scratch >= 2 {
@@ -239,17 +253,13 @@ impl RepositoryRootResources {
                 .filter(|v| *v <= self.limits.native_fds)
             else {
                 #[cfg(all(test, feature = "native-probe-observer"))]
-                {
-                    let live = usage.fds;
+                if let (Some(sites), Some(observer)) = (
+                    usage.fd_sites.as_ref(),
+                    self.probe.as_ref().and_then(Weak::upgrade),
+                ) {
+                    let refusal = sites.refusal(usage.fds, fds, self.limits.native_fds, caller);
                     drop(usage);
-                    if let Some(observer) = self.probe.as_ref().and_then(Weak::upgrade) {
-                        observer.record_native_fd_refusal(
-                            live,
-                            fds,
-                            self.limits.native_fds,
-                            std::panic::Location::caller(),
-                        );
-                    }
+                    observer.record_native_fd_refusal(refusal);
                 }
                 return Err(PhysicalRootError::Resource);
             };
@@ -272,6 +282,14 @@ impl RepositoryRootResources {
             usage.peak_fds = usage.peak_fds.max(next_fds);
             usage.peak_backing = usage.peak_backing.max(next_backing);
             usage.selected_scratch += usize::from(selected_scratch);
+            #[cfg(all(test, feature = "native-probe-observer"))]
+            {
+                fd_site = usage
+                    .fd_sites
+                    .as_mut()
+                    .filter(|_| fds != 0)
+                    .map(|sites| sites.reserve(caller, fds));
+            }
         }
         Ok(ResourceCredit {
             bytes,
@@ -280,6 +298,8 @@ impl RepositoryRootResources {
                 fds,
                 backing,
                 selected_scratch,
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                fd_site,
             },
         })
     }
@@ -290,12 +310,18 @@ impl RepositoryRootResources {
 fn native_fd_refusal_reports_the_worker_reservation() {
     let probe = crate::runtime::probe_observer::ProbeGuard::install_for_test().unwrap();
     let resources =
-        RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 1, 4096).unwrap())
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 4, 4096).unwrap())
             .unwrap();
-    let credit = resources.reserve(0, 1, 0).unwrap();
+    let primary_line = line!() + 1;
+    let mut primary = resources.reserve(0, 3, 0).unwrap();
+    let moved = primary.split_descriptor_credit(2).unwrap();
+    let secondary_line = line!() + 1;
+    let secondary = resources.reserve(0, 1, 0).unwrap();
+    drop(primary);
+    let worker_bank = resources.clone();
     let caller_line = std::thread::spawn(move || {
         let line = line!() + 1;
-        let refused = resources.reserve(0, 1, 0);
+        let refused = worker_bank.reserve(0, 2, 0);
         assert!(matches!(refused, Err(PhysicalRootError::Resource)));
         line
     })
@@ -305,10 +331,25 @@ fn native_fd_refusal_reports_the_worker_reservation() {
     assert_eq!(
         report["last_native_fd_refusal"],
         serde_json::json!({
-            "live": 1, "requested": 1, "limit": 1, "file": "resources.rs", "line": caller_line,
+            "live": 3, "requested": 2, "limit": 4, "file": "resources.rs", "line": caller_line,
+            "owners": {
+                "columns": ["file", "line", "slots"],
+                "rows": [["resources.rs", primary_line, 2], ["resources.rs", secondary_line, 1]],
+                "other_slots": 0,
+            },
         })
     );
-    drop(credit);
+    drop(moved);
+    assert!(matches!(
+        resources.reserve(0, 4, 0),
+        Err(PhysicalRootError::Resource)
+    ));
+    let report = probe.observer().workspace_setup_report();
+    assert_eq!(
+        report["last_native_fd_refusal"]["owners"]["rows"],
+        serde_json::json!([["resources.rs", secondary_line, 1]])
+    );
+    drop(secondary);
 }
 
 #[derive(Debug)]
@@ -317,6 +358,8 @@ struct SlotCredit {
     fds: usize,
     backing: u64,
     selected_scratch: bool,
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    fd_site: Option<u8>,
 }
 impl Drop for SlotCredit {
     fn drop(&mut self) {
@@ -326,6 +369,12 @@ impl Drop for SlotCredit {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         usage.fds -= self.fds;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if self.fds != 0
+            && let Some(site) = self.fd_site
+        {
+            usage.fd_sites.as_mut().unwrap().release(site, self.fds);
+        }
         usage.backing -= self.backing;
         usage.selected_scratch -= usize::from(self.selected_scratch);
     }
@@ -356,6 +405,10 @@ impl ResourceCredit {
             .ok_or(PhysicalRootError::Resource)?;
         let mut descriptors = self.slots.resources.reserve_optional(0, 0, 0)?;
         descriptors.slots.fds = count;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        {
+            descriptors.slots.fd_site = self.slots.fd_site;
+        }
         self.slots.fds = remaining;
         Ok(descriptors)
     }

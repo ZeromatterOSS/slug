@@ -10,6 +10,8 @@ compile_error!("native-probe-observer requires little-endian Linux x86_64 with 6
 pub(crate) mod family_counts;
 pub(crate) mod mapping;
 #[cfg(test)]
+pub(crate) mod native_fd_census;
+#[cfg(test)]
 mod root_frontiers;
 #[cfg(test)]
 pub(crate) mod snapshot_work;
@@ -607,18 +609,12 @@ impl Observer {
     }
 
     #[cfg(test)]
-    pub(crate) fn record_native_fd_refusal(
-        &self,
-        live: usize,
-        requested: usize,
-        limit: usize,
-        caller: &'static std::panic::Location<'static>,
-    ) {
+    pub(crate) fn record_native_fd_refusal(&self, refusal: native_fd_census::NativeFdRefusal) {
         self.test_counters
             .workspace_progress
             .lock()
             .expect("workspace progress sampler poisoned")
-            .record_native_fd_refusal(live, requested, limit, caller);
+            .record_native_fd_refusal(refusal);
     }
 
     #[cfg(test)]

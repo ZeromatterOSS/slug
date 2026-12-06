@@ -129,7 +129,11 @@ installed O3 checks pass. The normal replay reaches 168 Archives and 214
 finalizations at the deadline. A profiled extended replay reaches 337 Archives
 and refuses inherited Host mirrors at 500 live FD charges plus 14 against 512.
 Canonical label clone has 391 call-chain samples versus 362 in the earlier
-profile. Attribute the live FD owners at the later refusal.
+profile. The bounded FD census accounts for all 500 live slots in a 60 s O3
+diagnostic at the same refusal. Projected Archive mounts hold 315, tmpfs roots
+70, runner control 50 and successor leases 32. All 37 focused O3 checks pass.
+Qualify sharing pinned namespace descriptors across verified Archive successor
+leases after checking both namespace identities and the resource bank.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
