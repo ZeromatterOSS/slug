@@ -903,6 +903,21 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     assert!(compact.publication_eq(&expanded));
     assert!(expanded.publication_eq(&compact));
     assert!(!compact.publication_eq(&other));
+
+    let target = crate::ConfiguredTargetValue::new(
+        identity,
+        crate::ProviderCollection::new(vec![ProviderValue::DefaultInfo(default)]).unwrap(),
+    );
+    let borrowed = SourceFileTarget::from_target(&target).unwrap();
+    let mut inline = PublishedValueArenaBuilder::new();
+    let native = inline.compact_source_file_target(&borrowed, 0).unwrap();
+    let id = row(&mut inline, native);
+    let inline = finish(inline).unwrap();
+    assert_eq!(inline.local_nodes().len(), 1);
+    let native = inline.value(id).unwrap();
+    assert!(native.publication_eq(&compact));
+    assert!(expanded.publication_eq(&native));
+    assert!(!native.publication_eq(&other));
 }
 
 #[test]
@@ -964,7 +979,10 @@ fn source_target_requires_a_matching_same_builder_file_store_proof() {
         panic!("expected a source file target");
     };
     assert!(fast.identity.is_none());
-    assert_eq!(fast.default_view().view(), PublishedEdge::Local(view));
+    assert_eq!(
+        fast.default_view().unwrap().view(),
+        PublishedEdge::Local(view)
+    );
     assert!(matches!(
         builder.reuse_source_file_target(&borrowed, view, DEPTH_LIMIT - relative_depth + 1),
         Err(PublishedValueError::Limit("depth"))

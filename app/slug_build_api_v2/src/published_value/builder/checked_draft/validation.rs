@@ -538,8 +538,7 @@ fn a_regional_file_target_uses_its_forward_view_and_shared_files() {
         row.identity(target.arena()).unwrap(),
         PublishedTargetIdentityRef::SourceFile(actual) if actual == &label
     ));
-    let crate::ProviderValue::DefaultInfo(projected) =
-        row.default_view().project(target.arena()).unwrap()
+    let crate::ProviderValue::DefaultInfo(projected) = row.project_default(target.arena()).unwrap()
     else {
         panic!("expected DefaultInfo");
     };

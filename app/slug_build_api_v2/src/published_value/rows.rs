@@ -521,12 +521,18 @@ pub enum PublishedTargetProvider {
 #[derive(Debug, Clone, Copy, Allocative)]
 pub struct PublishedFileDefault(pub(super) PublishedNodeId);
 
-/// A target with one typed DefaultInfo view. A matching source label lives in
-/// that view, so the row needs no separate label guard.
+/// A target with one typed DefaultInfo. An exact source target borrows its
+/// label from the checked native file it retains.
 #[derive(Debug, Clone, Allocative)]
 pub struct PublishedFileTarget {
     pub(super) identity: Option<AnalysisTargetIdentity>,
-    pub(super) default: PublishedFileDefault,
+    pub(super) default: FileTargetDefault,
+}
+
+#[derive(Debug, Clone, Allocative)]
+pub(super) enum FileTargetDefault {
+    View(PublishedFileDefault),
+    Source(PurePublishedFilesToRun),
 }
 
 /// A borrowed native source target eligible for a checked file view.
@@ -534,6 +540,7 @@ pub struct SourceFileTarget<'a> {
     pub(super) identity: &'a slug_identity_v2::CanonicalLabel,
     pub(super) source: &'a slug_identity_v2::CanonicalLabel,
     pub(super) files: &'a crate::AnalysisDepset,
+    pub(super) files_to_run: &'a FilesToRunProvider,
 }
 
 impl<'a> SourceFileTarget<'a> {
@@ -555,7 +562,12 @@ impl<'a> SourceFileTarget<'a> {
             identity: identity.label(),
             source,
             files: files.files(),
+            files_to_run: files,
         })
+    }
+
+    pub fn has_matching_label(&self) -> bool {
+        self.identity == self.source
     }
 }
 
@@ -578,8 +590,33 @@ impl PublishedTargetIdentityRef<'_> {
 }
 
 impl PublishedFileTarget {
-    pub fn default_view(&self) -> PublishedFileDefault {
-        self.default
+    pub fn default_view(&self) -> Option<PublishedFileDefault> {
+        match self.default {
+            FileTargetDefault::View(default) => Some(default),
+            FileTargetDefault::Source(_) => None,
+        }
+    }
+
+    pub fn project_default(
+        &self,
+        arena: &PublishedValueArena,
+    ) -> Result<crate::ProviderValue, PublishedValueError> {
+        let files = self
+            .files_in(arena)
+            .ok_or(PublishedValueError::Invalid("file target default"))?;
+        Ok(crate::ProviderValue::DefaultInfo(
+            crate::DefaultInfo::from_file_view(files),
+        ))
+    }
+
+    pub(super) fn files_in<'a>(
+        &'a self,
+        arena: &'a PublishedValueArena,
+    ) -> Option<&'a FilesToRunProvider> {
+        match &self.default {
+            FileTargetDefault::View(default) => default.files_in(arena),
+            FileTargetDefault::Source(files) => Some(files.value()),
+        }
     }
 
     pub fn identity<'a>(
@@ -589,8 +626,7 @@ impl PublishedFileTarget {
         if let Some(identity) = &self.identity {
             return Ok(PublishedTargetIdentityRef::Full(identity));
         }
-        self.default
-            .files_in(arena)
+        self.files_in(arena)
             .and_then(Self::source_label)
             .map(PublishedTargetIdentityRef::SourceFile)
             .ok_or(PublishedValueError::Invalid("file target source identity"))

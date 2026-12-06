@@ -350,7 +350,11 @@ pub(super) fn visit_local_ties(
         PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Local(
             anchor,
         ))) => link(*anchor)?,
-        PublishedNode::FileTarget(target) => link(target.default.0)?,
+        PublishedNode::FileTarget(target) => {
+            if let Some(default) = target.default_view() {
+                link(default.0)?;
+            }
+        }
         PublishedNode::ConfiguredTarget { providers, .. } => {
             for provider in providers.iter() {
                 if let PublishedTargetProvider::FileDefault(default) = provider {

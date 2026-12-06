@@ -381,7 +381,10 @@ impl Rebase<'_> {
                 }
                 Ok(())
             }
-            PublishedNode::FileTarget(target) => self.local(&mut target.default.0),
+            PublishedNode::FileTarget(target) => match &mut target.default {
+                FileTargetDefault::View(default) => self.local(&mut default.0),
+                FileTargetDefault::Source(_) => Ok(()),
+            },
             PublishedNode::Depset(depset) => self.depset(&mut depset.successors),
             PublishedNode::CcVariables(variables) => {
                 self.optional(&mut variables.parent)?;

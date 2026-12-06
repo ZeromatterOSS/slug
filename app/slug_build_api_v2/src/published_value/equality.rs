@@ -116,8 +116,35 @@ fn target_parts<'a>(
         PublishedNode::FileTarget(target) => {
             let identity = target.identity(value.arena()).ok()?;
             let provider =
-                inline.insert(PublishedTargetProvider::FileDefault(target.default_view()));
+                inline.insert(PublishedTargetProvider::FileDefault(target.default_view()?));
             Some((identity, std::slice::from_ref(provider)))
+        }
+        _ => None,
+    }
+}
+
+fn single_default_parts(
+    value: &PublishedValueRef,
+) -> Option<(
+    PublishedTargetIdentityRef<'_>,
+    crate::providers::DefaultInfoParts<'_>,
+)> {
+    match value.node() {
+        PublishedNode::FileTarget(target) => Some((
+            target.identity(value.arena()).ok()?,
+            crate::providers::DefaultInfoParts::from_file_view(target.files_in(value.arena())?),
+        )),
+        PublishedNode::ConfiguredTarget {
+            identity,
+            providers,
+        } => {
+            let [provider] = providers.as_ref() else {
+                return None;
+            };
+            Some((
+                PublishedTargetIdentityRef::Full(identity),
+                provider.default_parts(value.arena())?,
+            ))
         }
         _ => None,
     }
@@ -129,6 +156,19 @@ fn targets(
     state: &mut PublicationEqState,
     w: &mut Vec<(PublishedValueRef, PublishedValueRef)>,
 ) -> bool {
+    if [l.node(), r.node()].into_iter().any(|row| {
+        matches!(
+            row,
+            PublishedNode::FileTarget(PublishedFileTarget {
+                default: FileTargetDefault::Source(_),
+                ..
+            })
+        )
+    }) {
+        return single_default_parts(l)
+            .zip(single_default_parts(r))
+            .is_some_and(|((a, av), (b, bv))| a.matches(&b) && av.publication_eq_with(bv, state));
+    }
     let mut left_inline = None;
     let mut right_inline = None;
     let Some(((a, av), (b, bv))) =

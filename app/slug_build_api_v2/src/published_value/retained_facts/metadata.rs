@@ -131,7 +131,13 @@ pub(super) fn row<B: checked_backing::Backing>(
             if let Some(identity) = &target.identity {
                 target_identity(identity, meter)?;
             }
-            draft.edge(target.default_view().view(), meter)?;
+            match &target.default {
+                FileTargetDefault::View(default) => draft.edge(default.view(), meter)?,
+                FileTargetDefault::Source(files) => {
+                    meter.record()?; // Canonical DefaultInfo header.
+                    meter.native(files.retained_visits())?;
+                }
+            }
         }
         PublishedNode::Depset(depset) => {
             for input in depset.successors.resolve(draft.depset_inputs)?.iter() {

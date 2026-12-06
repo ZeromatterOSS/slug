@@ -610,8 +610,10 @@ where
                 .next()
                 .filter(|(identity, _)| views.len() == 1 && identity.is_builtin("DefaultInfo"))
                 .ok_or_else(|| "original file target default changed during freeze".to_owned())?;
-            charge(1, 0)?;
-            visit(target.default_view().view(), child.to_value(), charge)?;
+            if let Some(default) = target.default_view() {
+                charge(1, 0)?;
+                visit(default.view(), child.to_value(), charge)?;
+            }
         }
         PublishedNode::Depset(depset) => {
             let view = StarlarkDepset::borrow_from_value(parent)

@@ -110,7 +110,11 @@ pub(super) fn visit_resolved_edges<'a>(
                 f(p.view())?;
             }
         }
-        PublishedNode::FileTarget(target) => f(target.default_view().view())?,
+        PublishedNode::FileTarget(target) => {
+            if let Some(default) = target.default_view() {
+                f(default.view())?;
+            }
+        }
         PublishedNode::Depset(d) => {
             for input in successors(d)?.iter() {
                 f(input.edge())?;
@@ -377,15 +381,12 @@ pub(crate) fn validate_value(
                 return Err(PublishedValueError::Invalid("target projection"));
             }
             if t.providers().default_info().is_some_and(|actual| {
-                target
-                    .default_view()
-                    .files_in(origin.arena())
-                    .is_some_and(|files| {
-                        actual.publication_parts().publication_eq_with(
-                            crate::providers::DefaultInfoParts::from_file_view(files),
-                            &mut crate::analysis_value::PublicationEqState::default(),
-                        )
-                    })
+                target.files_in(origin.arena()).is_some_and(|files| {
+                    actual.publication_parts().publication_eq_with(
+                        crate::providers::DefaultInfoParts::from_file_view(files),
+                        &mut crate::analysis_value::PublicationEqState::default(),
+                    )
+                })
             }) {
                 Ok(())
             } else {

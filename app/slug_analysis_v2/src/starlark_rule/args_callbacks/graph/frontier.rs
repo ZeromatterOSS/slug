@@ -49,6 +49,24 @@ impl<'v> PublicationBuilder<'v> {
             if target.providers().len() != views.len() {
                 return Err("configured target physical/native provider map mismatch".into());
             }
+            if let Some(source) = source_file
+                .as_ref()
+                .filter(|source| source.has_matching_label())
+            {
+                self.step(depth)?;
+                if views
+                    .iter()
+                    .next()
+                    .is_none_or(|(identity, _)| !identity.is_builtin("DefaultInfo"))
+                {
+                    return Err("configured target physical/native provider order mismatch".into());
+                }
+                return self
+                    .graph
+                    .compact_source_file_target(source, depth)
+                    .map(Some)
+                    .map_err(|error| error.to_string());
+            }
             let mut providers = if views.len() == 1 {
                 Vec::new()
             } else {

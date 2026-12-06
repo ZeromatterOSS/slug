@@ -59,14 +59,20 @@ impl<'a> InspectedRow<'a> {
             PublishedNode::Intrinsic(_)
             | PublishedNode::ConfiguredTarget { .. }
             | PublishedNode::CcVariables(_) => return Self::Deferred(None),
-            PublishedNode::FileTarget(target) => RowFacts::new(
-                2 + target
-                    .identity
-                    .as_ref()
-                    .map_or(0, metadata::target_identity_facts),
-                None,
-                0,
-            ),
+            PublishedNode::FileTarget(target) => {
+                let visits = match &target.default {
+                    FileTargetDefault::View(_) => None,
+                    FileTargetDefault::Source(files) => Some(files.retained_visits()),
+                };
+                RowFacts::new(
+                    2 + target
+                        .identity
+                        .as_ref()
+                        .map_or(0, metadata::target_identity_facts),
+                    visits,
+                    0,
+                )
+            }
             PublishedNode::Native(atom) => RowFacts::new(1, Some(atom.retained_visits()), 0),
             PublishedNode::SourceArtifact(file) => RowFacts {
                 retained: 1 + file.body_facts(),

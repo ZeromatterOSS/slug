@@ -180,7 +180,11 @@ impl Projector {
                         identity.clone()
                     }
                 };
-                let provider = self.file_default(arena, target.default_view())?;
+                let provider = if let Some(default) = target.default_view() {
+                    self.file_default(arena, default)?
+                } else {
+                    target.project_default(arena).map_err(err)?
+                };
                 AnalysisValue::configured_target(ConfiguredTargetValue::new(
                     identity,
                     ProviderCollection::new(vec![provider]).map_err(err)?,

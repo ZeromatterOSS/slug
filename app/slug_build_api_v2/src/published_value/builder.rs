@@ -233,7 +233,35 @@ impl PublishedValueArenaBuilder {
             && PublishedFileTarget::source_label(files) == Some(identity.label());
         Ok(PublishedNode::FileTarget(PublishedFileTarget {
             identity: (!borrows_label).then(|| identity.clone()),
-            default,
+            default: FileTargetDefault::View(default),
+        }))
+    }
+
+    /// Retain the exact native file view as one row. Its frozen target still
+    /// owns the original Starlark provider and File values.
+    pub fn compact_source_file_target(
+        &mut self,
+        target: &SourceFileTarget<'_>,
+        depth: usize,
+    ) -> Result<PublishedNode, PublishedValueError> {
+        if !target.has_matching_label() {
+            return Err(PublishedValueError::Invalid("source file target label"));
+        }
+        // The frozen original still owns its target label and provider header.
+        self.charge_bytes(
+            std::mem::size_of::<AnalysisValue>() + std::mem::size_of::<crate::ProviderValue>(),
+        )?;
+        native::charge_label_storage(self, target.identity)?;
+        self.charge_owner_edge()?;
+        let files = self.files_to_run_atom_borrowed(target.files_to_run)?;
+        self.observe_depth(
+            depth
+                .saturating_add(2)
+                .saturating_add(files.ordinary_depth()),
+        )?;
+        Ok(PublishedNode::FileTarget(PublishedFileTarget {
+            identity: None,
+            default: FileTargetDefault::Source(files),
         }))
     }
 
@@ -271,7 +299,7 @@ impl PublishedValueArenaBuilder {
         self.charge_owner_edge()?;
         Ok(Some(PublishedNode::FileTarget(PublishedFileTarget {
             identity: None,
-            default,
+            default: FileTargetDefault::View(default),
         })))
     }
 

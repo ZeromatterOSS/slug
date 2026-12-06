@@ -180,6 +180,12 @@ visits before the same 133,341-fact refusal in the 55.76 s O3 diagnostic. Its
 widest capture hits the producer cap at 15,361 rows. The 4,304 source labels
 contain 3,190 distinct target names. All 400 Build API and 77 focused
 Analysis O3 checks pass.
+The reachability census from `e4b1593f6` reaches all 3,379 rows in the refused
+arena and 69,333 of 69,371 rows across the 38 common roots. Compact native
+source targets reduce the 8,553-row draft to 8,045 rows. The 58.26 s O3 replay
+reaches binding of an 88-row region before refusing 131,151 facts against
+131,072. The separate producer refusal moves to header dependency indexing
+in a 277-row region. All 400 Build API and 77 focused Analysis O3 checks pass.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
