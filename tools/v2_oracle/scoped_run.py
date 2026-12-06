@@ -6,6 +6,8 @@ import argparse
 from collections.abc import Iterator
 from contextlib import contextmanager
 import ctypes
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import shutil
@@ -44,15 +46,39 @@ def terminating_signals() -> Iterator[None]:
 
 
 @contextmanager
-def scratch_directory(parent: Path, min_free_bytes: int = 0) -> Iterator[Path]:
+def scratch_directory(
+    parent: Path, min_free_bytes: int = 0, *, checkout: Path = REPO_ROOT
+) -> Iterator[Path]:
+    """Reserve the checkout's only validation scratch slot."""
+    checkout = checkout.resolve(strict=True)
     parent = parent.resolve(strict=True)
-    if not parent.is_dir() or parent.is_relative_to(REPO_ROOT):
+    if not parent.is_dir() or parent.is_relative_to(checkout):
         raise ValueError("scratch parent must be a directory outside the checkout")
-    free = shutil.disk_usage(parent).free
-    if free < min_free_bytes:
-        raise ValueError(f"scratch parent has {free} bytes free, needs {min_free_bytes}")
-    with tempfile.TemporaryDirectory(prefix="sv2-", dir=parent) as scratch:
-        yield Path(scratch)
+
+    lock = os.open(checkout, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError("another V2 validation is already using this checkout") from exc
+
+        free = shutil.disk_usage(parent).free
+        if free < min_free_bytes:
+            raise ValueError(f"scratch parent has {free} bytes free, needs {min_free_bytes}")
+
+        # Keep the slot name short for Unix sockets and stable after interruption.
+        slot = hashlib.blake2s(os.fsencode(checkout), digest_size=4).hexdigest()
+        scratch = parent / f"sv2-{slot}"
+        try:
+            scratch.mkdir(mode=0o700)
+        except FileExistsError as exc:
+            raise RuntimeError(f"validation scratch still exists at {scratch}") from exc
+        try:
+            yield scratch
+        finally:
+            shutil.rmtree(scratch)
+    finally:
+        os.close(lock)
 
 
 def scratch_env(root: Path) -> dict[str, str]:

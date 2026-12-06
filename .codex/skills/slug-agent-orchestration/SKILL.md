@@ -170,11 +170,11 @@ Rust and always run `git diff --check`.
 For solo validation, run batches serially in the active checkout without
 additional worktrees or clones. Reuse one Cargo target cache with
 `CARGO_INCREMENTAL=0` for O3. Use
-`python3 -B -m tools.v2_oracle.scoped_run` for one scratch root outside the
-workspace, or `supervised_scratch_directory` for a standalone Python runner.
-Put all Bazel output bases, unpacked fixtures and bounded logs there.
-Check free space before large trials, stop daemons before removing the scratch
-root, and verify its removal before starting the next batch.
+`python3 -B -m tools.v2_oracle.scoped_run` or `supervised_scratch_directory`
+with the same scratch parent outside the workspace for every batch. Put Bazel
+output bases, unpacked fixtures and bounded logs in its single reserved slot.
+Check free space before large trials and verify cleanup afterwards. If a hard
+interrupt leaves the slot, stop its daemons and clean it up before retrying.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan

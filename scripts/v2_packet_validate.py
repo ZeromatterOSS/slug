@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -100,19 +97,6 @@ def _validate_daemon_socket_paths(selected: list[Fixture], run_root: Path) -> li
     return failures
 
 
-@contextmanager
-def _packet_lock() -> Iterator[None]:
-    checkout = os.open(REPO_ROOT, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        try:
-            fcntl.flock(checkout, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as exc:
-            raise RuntimeError("another V2 packet validation is already running") from exc
-        yield
-    finally:
-        os.close(checkout)
-
-
 def _build_slug(env: dict[str, str]) -> bool:
     try:
         completed = subprocess.run(
@@ -179,9 +163,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         with (
-            _packet_lock(),
             terminating_signals(),
-            scratch_directory(Path(tempfile.gettempdir())) as run_root,
+            scratch_directory(Path(tempfile.gettempdir()), checkout=REPO_ROOT) as run_root,
         ):
             child_env = scratch_env(run_root)
             daemon_path_failures = _validate_daemon_socket_paths(selected, run_root)

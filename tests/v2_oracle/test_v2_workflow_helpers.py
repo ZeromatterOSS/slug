@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest import mock
 
+from tools.v2_oracle.scoped_run import scratch_directory
+
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -115,6 +117,35 @@ class WorkflowHelpersTest(unittest.TestCase):
         self.assertEqual(7, result.returncode, result.stderr)
         self.assertEqual(b"ran\n", result.stdout)
         self.assertEqual([], list(self.root.iterdir()))
+
+    def test_scoped_run_rejects_a_second_batch_on_another_parent(self) -> None:
+        other = self.root / "other"
+        other.mkdir()
+        with scratch_directory(self.root) as first:
+            result = self.scoped("print('should not run')", "--scratch-dir", str(other))
+            self.assertEqual(1, result.returncode)
+            self.assertEqual(b"", result.stdout)
+            self.assertIn(b"already using this checkout", result.stderr)
+            self.assertEqual([], list(other.iterdir()))
+            self.assertTrue(first.is_dir())
+        self.assertFalse(first.exists())
+
+    def test_scoped_run_reports_an_interrupted_slot_before_creating_another(self) -> None:
+        interrupted = subprocess.run(
+            [sys.executable, "-B", "-c", "import os, sys; from pathlib import Path\n"
+             "from tools.v2_oracle.scoped_run import scratch_directory\n"
+             "with scratch_directory(Path(sys.argv[1])) as scratch:\n"
+             "    (scratch / 'evidence').touch()\n"
+             "    os._exit(23)", str(self.root)], cwd=ROOT, timeout=5,
+        )
+        self.assertEqual(23, interrupted.returncode)
+        slot, = self.root.iterdir()
+        result = self.scoped("print('should not run')")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(b"", result.stdout)
+        self.assertIn(os.fsencode(slot), result.stderr)
+        self.assertEqual([slot], list(self.root.iterdir()))
+        self.assertTrue((slot / "evidence").is_file())
 
     def test_scoped_run_cleans_up_on_timeout_overflow_and_signal(self) -> None:
         for source, code, stdout_bytes, diagnostic in (

@@ -127,7 +127,7 @@ class PacketValidateTest(unittest.TestCase):
 
     def test_lock_contention_fails_before_build(self) -> None:
         self.fixture("one")
-        with packet_validate._packet_lock():
+        with packet_validate.scratch_directory(Path(tempfile.gettempdir()), checkout=self.root):
             with mock.patch.object(packet_validate.subprocess, "run") as run:
                 result = packet_validate.main(["--fixture", "one"])
         self.assertEqual(2, result)
