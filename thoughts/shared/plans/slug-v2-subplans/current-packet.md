@@ -152,9 +152,10 @@ clone caller samples fall from 207–215 to 57–85. Paired peak Core PSS falls
 deadline. The O3 owner sweep builds all 36 targets. All 312 Starlark-rule
 cases and the complete Bzlmod and Query suites pass. Forty-eight Core
 fixture consumers pass.
-Three stale assertions passed on recheck. Four Loading cases remain open,
-including the repeatable same-DICE subrule crash. The CLI supervisor run
-passes 54 of 70, and the legacy Core custom-rule case returns analysis needs.
+All 1,373 ordinary Loading checks pass at O3. Detached rule, transition and
+aspect diagnostics use structural metadata. Normalized declaration checks
+preserve source invalidation and restoration. The CLI supervisor run passes
+54 of 70, and the legacy Core custom-rule case returns analysis needs.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

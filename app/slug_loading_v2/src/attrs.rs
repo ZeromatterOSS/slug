@@ -557,7 +557,8 @@ impl PartialEq for TransitionSetting {
 
 impl Eq for TransitionSetting {}
 
-#[derive(Debug, Clone, Allocative)]
+/// Transition declaration whose executable borrows its loaded package's heaps.
+#[derive(Clone, Allocative)]
 pub struct TransitionDefinition {
     #[allocative(skip)]
     implementation: FrozenValue,
@@ -634,6 +635,17 @@ impl TransitionDefinition {
         self.source_identities_by_filename.raw()
     }
 }
+impl fmt::Debug for TransitionDefinition {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransitionDefinition")
+            .field("defining_label", &self.definition_source.label)
+            .field("inputs", &self.inputs)
+            .field("outputs", &self.outputs)
+            .field("sources", &self.source_identities_by_filename.raw().len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl PartialEq for TransitionDefinition {
     fn eq(&self, other: &Self) -> bool {
         self.inputs == other.inputs

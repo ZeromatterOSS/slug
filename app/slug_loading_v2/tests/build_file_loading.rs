@@ -3769,16 +3769,21 @@ probe = rule(implementation = _impl, attrs = {
     assert_eq!(complete.inputs()[1], complete.outputs()[4]);
     assert!(transition("empty").inputs().is_empty());
     assert!(transition("empty").outputs().is_empty());
-    let PackageTargetKind::StarlarkRule(incoming) = &loaded
-        .targets
-        .iter()
-        .find(|target| target.name == "incoming")
-        .unwrap()
-        .kind
-    else {
-        panic!("expected incoming-transition rule")
-    };
-    assert_eq!(incoming.incoming_transition(), Some(complete));
+    fn incoming_transition(
+        loaded: &slug_loading_v2::LegacyLoadedPackage,
+    ) -> &slug_loading_v2::attrs::TransitionDefinition {
+        let PackageTargetKind::StarlarkRule(incoming) = &loaded
+            .targets
+            .iter()
+            .find(|target| target.name == "incoming")
+            .unwrap()
+            .kind
+        else {
+            panic!("expected incoming-transition rule")
+        };
+        incoming.incoming_transition().unwrap()
+    }
+    assert_eq!(incoming_transition(&loaded), complete);
 
     let dice = Dice::builder().build(DetectCycles::Enabled);
     let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -3797,7 +3802,14 @@ probe = rule(implementation = _impl, attrs = {
         let reordered = load_package_with_retained_dice(&dice, &workspace, &package)
             .await
             .unwrap();
-        assert_eq!(first.targets, reordered.targets);
+        let reordered_transition = incoming_transition(&reordered);
+        assert_eq!(complete.inputs(), reordered_transition.inputs());
+        assert_eq!(complete.outputs(), reordered_transition.outputs());
+        assert!(
+            complete.source_identities_by_filename()
+                != reordered_transition.source_identities_by_filename(),
+            "the edited callable source must remain distinguishable"
+        );
         fs::write(
             package.join("defs.bzl"),
             definitions.replace("@//pkg:zeta", "@//pkg:beta"),
@@ -3806,6 +3818,7 @@ probe = rule(implementation = _impl, attrs = {
         let changed = load_package_with_retained_dice(&dice, &workspace, &package)
             .await
             .unwrap();
+        assert_ne!(complete.inputs(), incoming_transition(&changed).inputs());
         assert_ne!(first.targets, changed.targets);
         fs::write(package.join("defs.bzl"), definitions).unwrap();
         let restored = load_package_with_retained_dice(&dice, &workspace, &package)
@@ -3813,6 +3826,12 @@ probe = rule(implementation = _impl, attrs = {
             .unwrap();
         assert_eq!(first, restored);
     });
+
+    let detached = complete.clone();
+    drop(runtime);
+    drop(dice);
+    drop(loaded);
+    assert!(format!("{detached:?}").contains("TransitionDefinition"));
 }
 
 #[test]
@@ -5502,6 +5521,9 @@ cc_proto_library = rule(
         &CanonicalLabel::parse("@@//pkg:defs.bzl").unwrap()
     );
     assert_eq!(attachment.exported_name(), "cc_proto_aspect");
+    let detached = attachment.clone();
+    drop(loaded);
+    assert!(format!("{detached:?}").contains("cc_proto_aspect"));
 }
 
 #[test]

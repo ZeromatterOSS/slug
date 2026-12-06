@@ -690,7 +690,7 @@ fn subrule_declaration_validation_matches_the_admitted_bazel_matrix() {
         (
             "subrule-coverage-aspect",
             "def aspect_impl(target, ctx): return []\na = aspect(implementation = aspect_impl)\ndef impl(ctx, **kwargs): return None\nbad = subrule(implementation = impl, attrs = {'_x': attr.label(default = configuration_field(fragment = 'coverage', name = 'output_generator'), aspects = [a])})\n",
-            "Found `aspects` extra named parameter(s) for call to label",
+            "nonempty label aspects are unsupported",
         ),
         (
             "tag-computed",
@@ -814,8 +814,10 @@ PropellerOptimizeInfo = provider()
 MemProfProfileInfo = provider()
 TemplateVariableInfo = platform_common.TemplateVariableInfo
 def _check_template_variable_info():
-    if type(TemplateVariableInfo) != "analysis_builtin" or str(TemplateVariableInfo) != "TemplateVariableInfo":
-        fail("platform_common.TemplateVariableInfo loading token changed")
+    variables = {"FDO_FIXTURE": "loaded"}
+    info = TemplateVariableInfo(variables)
+    if info.variables != variables:
+        fail("platform_common.TemplateVariableInfo lost its loading-time payload")
 
 _check_template_variable_info()
 

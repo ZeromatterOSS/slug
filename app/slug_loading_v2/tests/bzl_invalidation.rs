@@ -2060,7 +2060,32 @@ probe = rule(
             .expect("subject retains its Starlark rule")
     };
 
+    let declaration = |rule: &slug_loading_v2::package::StarlarkRuleImplementation| {
+        let attachments = rule
+            .direct_subrule_names()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let attributes = rule
+            .configured_dependency_attributes()
+            .map(|attribute| {
+                let (literal, field) = match attribute.default() {
+                    ConfiguredDependencyDefault::Literal(value) => (Some(value.clone()), None),
+                    ConfiguredDependencyDefault::ConfigurationField(value) => {
+                        (None, Some(value.clone()))
+                    }
+                };
+                (
+                    attribute.name().to_owned(),
+                    literal,
+                    field,
+                    attribute.required_providers().to_vec(),
+                )
+            })
+            .collect::<Vec<_>>();
+        (attachments, attributes)
+    };
     let initial = load_rule();
+    let initial_declaration = declaration(&initial);
     for changed_source in [
         definitions("//dep:two", "fdo_optimize", "left", "libc_top", "[P, Q]"),
         definitions("//dep:one", "fdo_optimize", "right", "libc_top", "[P, Q]"),
@@ -2069,7 +2094,13 @@ probe = rule(
         definitions("//dep:one", "fdo_optimize", "left", "libc_top", "[P]"),
     ] {
         write(&defs, &changed_source);
-        assert_ne!(initial, load_rule(), "{changed_source}");
+        let changed = load_rule();
+        assert_ne!(
+            initial_declaration,
+            declaration(&changed),
+            "{changed_source}"
+        );
+        assert_ne!(initial, changed, "{changed_source}");
         write(&defs, &source_a);
         assert_eq!(initial, load_rule(), "{changed_source}");
     }
@@ -2085,7 +2116,11 @@ probe = rule(
         "[P, Q]",
     );
     write(&defs, &two_direct_roots);
-    assert_ne!(one_direct_root, load_rule());
+    let two_direct_roots = load_rule();
+    assert_ne!(
+        declaration(&one_direct_root),
+        declaration(&two_direct_roots)
+    );
     write(
         &defs,
         &definitions("//dep:one", "fdo_optimize", "right", "libc_top", "[P, Q]"),
@@ -2101,7 +2136,16 @@ probe = rule(
             equivalent_providers,
         );
         write(&defs, &equivalent);
-        assert_eq!(initial, load_rule(), "{equivalent_providers}");
+        let equivalent = load_rule();
+        assert_eq!(
+            initial_declaration,
+            declaration(&equivalent),
+            "{equivalent_providers}"
+        );
+        assert!(
+            initial.source_identities_by_filename() != equivalent.source_identities_by_filename(),
+            "the edited callable source must remain distinguishable"
+        );
     }
 
     let unrestricted = definitions("//dep:one", "fdo_optimize", "left", "libc_top", "[]");
@@ -2109,7 +2153,17 @@ probe = rule(
     let unrestricted = load_rule();
     let empty_alternative = definitions("//dep:one", "fdo_optimize", "left", "libc_top", "[[]]");
     write(&defs, &empty_alternative);
-    assert_eq!(unrestricted, load_rule());
+    let empty_alternative = load_rule();
+    assert_eq!(declaration(&unrestricted), declaration(&empty_alternative));
+    assert!(
+        unrestricted.source_identities_by_filename()
+            != empty_alternative.source_identities_by_filename(),
+        "the edited callable source must remain distinguishable"
+    );
+
+    drop(runtime);
+    drop(dice);
+    assert!(format!("{initial:?}").contains("StarlarkRuleImplementation"));
 }
 
 #[test]

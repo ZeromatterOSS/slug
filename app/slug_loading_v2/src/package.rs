@@ -942,15 +942,24 @@ impl BuildSettingDefinition {
     }
 }
 
-/// Frozen attachment retained for the lifetime of its loaded package. The
-/// callable is not a configured aspect application or part of target equality.
-#[derive(Debug, Clone, Allocative)]
+/// Frozen attachment whose callable borrows its loaded package's heaps.
+#[derive(Clone, Allocative)]
 pub struct RetainedAttachedAspect {
     schema_index: u32,
     defining_label: CanonicalLabel,
     exported_name: CompactString,
     #[allocative(skip)]
     frozen_value: FrozenValue,
+}
+
+impl fmt::Debug for RetainedAttachedAspect {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RetainedAttachedAspect")
+            .field("schema_index", &self.schema_index)
+            .field("defining_label", &self.defining_label)
+            .field("exported_name", &self.exported_name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl RetainedAttachedAspect {
@@ -984,7 +993,8 @@ impl Eq for RetainedAttachedAspect {}
 
 mod owner_metadata;
 
-#[derive(Debug, Clone, Allocative)]
+/// A loaded rule's structural declaration and borrowed executable handles.
+#[derive(Clone, Allocative)]
 pub struct StarlarkRuleImplementation {
     #[allocative(skip)]
     implementation: FrozenValue,
@@ -1007,6 +1017,21 @@ pub struct StarlarkRuleImplementation {
     incoming_transition: Option<LoadingTransitionDefinition>,
     pub predeclared_outputs: Arc<[PredeclaredOutput]>,
     pub output_to_genfiles: bool,
+}
+
+impl fmt::Debug for StarlarkRuleImplementation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Metadata clones can outlive the package's executable heaps.
+        f.debug_struct("StarlarkRuleImplementation")
+            .field("defining_label", &self.definition_source.label)
+            .field("sources", &self.source_identities_by_filename.raw().len())
+            .field("dependencies", &self.dependencies.len())
+            .field("attributes", &self.schema.len())
+            .field("subrules", &self.attached_subrules.definitions.len())
+            .field("aspects", &self.attached_aspects.len())
+            .field("incoming_transition", &self.incoming_transition)
+            .finish_non_exhaustive()
+    }
 }
 
 impl PartialEq for StarlarkRuleImplementation {
