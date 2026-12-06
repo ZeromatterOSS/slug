@@ -1015,7 +1015,7 @@ fn resolve_configured_condition_target<'a>(
                         .await
                     );
                     label = match resolve_configured_attribute(actual, &conditions.values) {
-                        Ok(CoercedAttributeValue::Label(selected)) => selected,
+                        Ok(CoercedAttributeValue::Label(selected)) => Arc::unwrap_or_clone(selected),
                         Ok(_) => {
                             return analysis_semantic_complete(Err(AnalysisError::message(
                                 "native alias actual must resolve to a label",
@@ -1791,7 +1791,7 @@ async fn root_declared_dependency_keys(
             None => None,
         };
         let attribute_start = dependencies.len();
-        value.value.visit_labels(&mut |label| {
+        value.value.visit_label_owners(&mut |label| {
             let node = if label.package() == configured_target.label().package()
                 && package
                     .targets
@@ -1799,10 +1799,10 @@ async fn root_declared_dependency_keys(
                     .find(|target| target.name == label.target().as_str())
                     .is_none()
             {
-                ConfiguredNodeKey::null(label.clone())
+                ConfiguredNodeKey::from_null_label_owner(label)
             } else {
-                ConfiguredNodeKey::configured(ConfiguredTargetKey::new(
-                    label.clone(),
+                ConfiguredNodeKey::configured(ConfiguredTargetKey::from_label_owner(
+                    label,
                     configuration.clone(),
                 ))
             };
@@ -2153,7 +2153,7 @@ async fn prepare_declared_dependency_keys(
                             source_admitted,
                             inventory,
                         )? {
-                            ConfiguredNodeKey::null(target.label().clone())
+                            ConfiguredNodeKey::from_null_label_owner(target.label_owner().clone())
                         } else {
                             ConfiguredNodeKey::configured(
                                 target.reconfigure(target.configuration().clone(), true),
@@ -2451,15 +2451,12 @@ where
             AttributeKind::Label => row
                 .labels
                 .first()
-                .map(|label| label.as_ref().clone())
+                .cloned()
                 .map(CoercedAttributeValue::Label)
                 .unwrap_or(CoercedAttributeValue::None),
-            AttributeKind::LabelList => CoercedAttributeValue::LabelList(
-                row.labels
-                    .iter()
-                    .map(|label| label.as_ref().clone())
-                    .collect(),
-            ),
+            AttributeKind::LabelList => {
+                CoercedAttributeValue::LabelList(row.labels.iter().cloned().collect())
+            }
             _ => unreachable!("configured dependency row kinds were validated"),
         });
     }
@@ -3714,7 +3711,7 @@ async fn prepare_toolchain_target_settings(
                 "toolchain target_settings did not resolve to a label list: {label}"
             ))));
         };
-        selected_labels.extend(settings.iter().cloned());
+        selected_labels.extend(settings.iter().map(Arc::as_ref).cloned());
         resolved.push((label.clone(), settings));
     }
 
@@ -3753,7 +3750,7 @@ async fn prepare_toolchain_target_settings(
                     .values
                     .iter()
                     .chain(&selected_conditions.values)
-                    .find(|condition| &condition.label == setting)
+                    .find(|condition| &condition.label == setting.as_ref())
                     .is_some_and(|condition| condition.matches)
             });
             (label, eligible)
@@ -6045,7 +6042,6 @@ impl ConfiguredNodeAnalysisKey {
                 for (attribute, labels) in [
                     ("exec_compatible_with", exec_constraints),
                     ("target_compatible_with", target_constraints),
-                    ("target_settings", selected_settings.as_ref()),
                 ] {
                     for (index, label) in labels.iter().cloned().enumerate() {
                         inputs.push((
@@ -6054,6 +6050,17 @@ impl ConfiguredNodeAnalysisKey {
                         ));
                     }
                 }
+                inputs.extend(selected_settings.iter().cloned().enumerate().map(
+                    |(index, label)| {
+                        (
+                            Some((CompactString::new("target_settings"), index)),
+                            ConfiguredNodeKey::configured(ConfiguredTargetKey::from_label_owner(
+                                label,
+                                configuration.clone(),
+                            )),
+                        )
+                    },
+                ));
                 inputs.extend(conditions.packages.iter().cloned().map(|key| (None, key)));
                 let cycle_guard = ctx.cycle_guard::<ConfiguredAnalysisCycleGuard>();
                 let child_future = ctx.compute_join(inputs, |ctx, (edge, node)| {
@@ -6194,7 +6201,7 @@ impl ConfiguredNodeAnalysisKey {
                         )));
                     }
                 };
-                let inputs = std::iter::once((true, actual.clone()))
+                let inputs = std::iter::once((true, actual.as_ref().clone()))
                     .chain(
                         conditions
                             .packages

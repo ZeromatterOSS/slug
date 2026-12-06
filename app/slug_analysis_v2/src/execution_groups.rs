@@ -267,7 +267,7 @@ pub(crate) fn normalize_execution_groups(
             default_declared_requirements.clone()
         },
         constraints: normalize_constraints(
-            default_constraints.iter().cloned().chain(
+            default_constraints.iter().map(Arc::as_ref).cloned().chain(
                 constraints_by_group
                     .remove(&ConfiguredExecGroup::Default)
                     .map(|constraints| constraints.as_ref().to_vec())
@@ -310,6 +310,7 @@ pub(crate) fn normalize_execution_groups(
                 constraints: normalize_constraints(
                     default_constraints
                         .iter()
+                        .map(Arc::as_ref)
                         .cloned()
                         .chain(target_constraints),
                 ),
@@ -545,7 +546,7 @@ mod tests {
             attribute(
                 "exec_compatible_with",
                 AttributeKind::LabelList,
-                CoercedAttributeValue::LabelList(Arc::from([label("@@//constraints:x86")])),
+                CoercedAttributeValue::label_list([label("@@//constraints:x86")]),
             ),
             attribute(
                 "_use_auto_exec_groups",

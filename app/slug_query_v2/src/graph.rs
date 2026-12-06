@@ -141,10 +141,11 @@ impl QueryLabel {
     }
 
     fn from_canonical_for_external_owner(
-        label: CanonicalLabel,
+        label: impl Into<Arc<CanonicalLabel>>,
         canonical_repo: &CanonicalRepoName,
         apparent_repo: Option<&ApparentRepoName>,
     ) -> Self {
+        let label = label.into();
         let repository = if label.package().repo() == canonical_repo {
             apparent_repo.map_or(QueryRepository::Canonical, |apparent| {
                 QueryRepository::Apparent(Arc::new(apparent.clone()))
@@ -153,7 +154,7 @@ impl QueryLabel {
             QueryRepository::Unrouted
         };
         Self {
-            canonical: Arc::new(label),
+            canonical: label,
             repository,
         }
     }
@@ -2552,7 +2553,10 @@ fn filegroup_selector_condition_edges(
                         "root filegroup foreign repository selector condition is deferred: {condition}"
                     )));
                 }
-                QueryLabel::from_canonical(condition.clone())
+                QueryLabel {
+                    canonical: condition.clone(),
+                    repository: QueryRepository::Unrouted,
+                }
             }
         };
         if seen.insert(target.dupe()) {
@@ -3191,7 +3195,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
             PackageTarget {
                 name: "files_alias".to_owned(),
                 kind: PackageTargetKind::Alias {
-                    actual: AliasActual::Visible(CoercedAttributeValue::Label(source("files"))),
+                    actual: AliasActual::Visible(CoercedAttributeValue::label(source("files"))),
                 },
                 visibility: VisibilitySource::PackageDefault,
             },
@@ -3594,9 +3598,9 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
                                 if schema.query_name() == "$config_dependencies" {
                                     NativeAttributeValue {
                                         provenance: AttributeProvenance::Explicit,
-                                        value: CoercedAttributeValue::LabelList(Arc::from([
+                                        value: CoercedAttributeValue::label_list([
                                             CanonicalLabel::parse("@@//main:condition").unwrap(),
-                                        ])),
+                                        ]),
                                     }
                                 } else {
                                     attribute.clone()
@@ -3657,7 +3661,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
             PackageTarget {
                 name: "foreign".to_owned(),
                 kind: PackageTargetKind::Alias {
-                    actual: AliasActual::Visible(CoercedAttributeValue::Label(foreign.clone())),
+                    actual: AliasActual::Visible(CoercedAttributeValue::label(foreign.clone())),
                 },
                 visibility: VisibilitySource::PackageDefault,
             },
@@ -4084,7 +4088,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let alias = project(
             source("@@dep+//:member"),
             PackageTargetKind::Alias {
-                actual: AliasActual::Visible(CoercedAttributeValue::Label(source(
+                actual: AliasActual::Visible(CoercedAttributeValue::label(source(
                     "@@dep+//:source.txt",
                 ))),
             },
@@ -4332,14 +4336,14 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
             PackageTarget {
                 name: "first".to_owned(),
                 kind: PackageTargetKind::Alias {
-                    actual: AliasActual::Visible(CoercedAttributeValue::Label(source("second"))),
+                    actual: AliasActual::Visible(CoercedAttributeValue::label(source("second"))),
                 },
                 visibility: VisibilitySource::PackageDefault,
             },
             PackageTarget {
                 name: "second".to_owned(),
                 kind: PackageTargetKind::Alias {
-                    actual: AliasActual::Visible(CoercedAttributeValue::Label(source(
+                    actual: AliasActual::Visible(CoercedAttributeValue::label(source(
                         "source.txt",
                     ))),
                 },
@@ -4357,7 +4361,7 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let build_destination = project(vec![PackageTarget {
             name: "to_build".to_owned(),
             kind: PackageTargetKind::Alias {
-                actual: AliasActual::Visible(CoercedAttributeValue::Label(source("BUILD.bazel"))),
+                actual: AliasActual::Visible(CoercedAttributeValue::label(source("BUILD.bazel"))),
             },
             visibility: VisibilitySource::PackageDefault,
         }])
@@ -4391,9 +4395,9 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
                     no_match_error: None,
                     branches: Arc::from([(
                         provisional("condition"),
-                        Arc::new(CoercedAttributeValue::Label(provisional("left"))),
+                        Arc::new(CoercedAttributeValue::label(provisional("left"))),
                     )]),
-                    default: Some(Arc::new(CoercedAttributeValue::Label(provisional("right")))),
+                    default: Some(Arc::new(CoercedAttributeValue::label(provisional("right")))),
                 }),
             },
             visibility: VisibilitySource::AlwaysPublic,

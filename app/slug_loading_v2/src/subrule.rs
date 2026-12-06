@@ -946,9 +946,9 @@ mod tests {
             user_name: "_deps".into(),
             kind: AttributeKind::LabelList,
             configurable: true,
-            default: SubruleAttributeDefault::Literal(CoercedAttributeValue::LabelList(Arc::from(
+            default: SubruleAttributeDefault::Literal(CoercedAttributeValue::label_list(
                 [],
-            ))),
+            )),
             file_admissibility: FileAdmissibility::default(),
             flags,
             rule_class_admissibility: RuleClassAdmissibility::only(vec!["library".into()]),

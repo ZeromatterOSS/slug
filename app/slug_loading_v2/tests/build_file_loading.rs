@@ -671,7 +671,7 @@ config_setting(name = "setting", values = {"cpu": "k8"})
     assert!(matches!(
         value("plain", "visibility").value.as_ref(),
         CoercedAttributeValue::LabelList(labels)
-            if labels.as_ref() == [CanonicalLabel::parse("@@//visibility:public").unwrap()]
+            if labels.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//visibility:public").unwrap()])
     ));
     assert!(matches!(
         &loaded
@@ -1320,7 +1320,7 @@ native_emit()
     assert!(matches!(
         &target("alias").kind,
         PackageTargetKind::Alias { actual: AliasActual::Visible(actual) }
-            if actual == &CoercedAttributeValue::Label(
+            if actual == &CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//pkg:typed").unwrap()
             )
     ));
@@ -1422,7 +1422,7 @@ def emit():
     assert!(matches!(
         &loaded.targets[0].kind,
         PackageTargetKind::Alias { actual: AliasActual::Visible(actual) }
-            if actual == &CoercedAttributeValue::Label(
+            if actual == &CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//owner:typed").unwrap()
             )
     ));
@@ -1568,7 +1568,10 @@ probe(name = "starlark_none", applicable_licenses = None)
         let CoercedAttributeValue::LabelList(labels) = &value.value else {
             panic!("package_metadata must remain a label list")
         };
-        (value.provenance, labels.to_vec())
+        (
+            value.provenance,
+            labels.iter().map(Arc::as_ref).cloned().collect::<Vec<_>>(),
+        )
     };
     assert_eq!(
         native_metadata("native_default"),
@@ -1627,7 +1630,10 @@ probe(name = "starlark_none", applicable_licenses = None)
         let CoercedAttributeValue::LabelList(labels) = value.value.as_ref() else {
             panic!("package_metadata must remain a label list")
         };
-        (value.provenance, labels.to_vec())
+        (
+            value.provenance,
+            labels.iter().map(Arc::as_ref).cloned().collect::<Vec<_>>(),
+        )
     };
     assert_eq!(
         starlark_metadata("starlark_alias"),
@@ -1780,7 +1786,7 @@ filegroup(name = "metadata")
     };
     assert!(
         matches!(&target("alias").kind, PackageTargetKind::Alias { actual: AliasActual::Visible(actual) }
-        if actual == &CoercedAttributeValue::Label(
+        if actual == &CoercedAttributeValue::label(
             CanonicalLabel::parse("@@//pkg:typed").unwrap()
         ))
     );
@@ -1808,10 +1814,10 @@ filegroup(name = "metadata")
     );
     assert!(matches!(
         &loaded.native_attributes("metadata").unwrap().get("package_metadata").unwrap().1.value,
-        CoercedAttributeValue::LabelList(labels) if labels.as_ref() == [
+        CoercedAttributeValue::LabelList(labels) if labels.iter().map(Arc::as_ref).eq(&[
             CanonicalLabel::parse("@@//pkg:typed").unwrap(),
             CanonicalLabel::parse("@@//pkg:metadata").unwrap(),
-        ]
+        ])
     ));
     let special_labels = ["all", "all-targets", "*", "...", "sub/..."]
         .map(|name| CanonicalLabel::parse(&format!("@@//pkg:{name}")).unwrap());
@@ -1865,7 +1871,7 @@ fn constraint_setting_retains_default_value_presence() {
     assert!(matches!(
         &default.1.value,
         CoercedAttributeValue::Label(label)
-            if label == &CanonicalLabel::parse("@@//:value").unwrap()
+            if label.as_ref() == &CanonicalLabel::parse("@@//:value").unwrap()
     ));
     let PackageTargetKind::NativeToolchain(value) = &loaded.targets[1].kind else {
         panic!("value must remain a native toolchain target")
@@ -1976,7 +1982,7 @@ toolchain(
     assert!(matches!(
         &attributes.get("$config_dependencies").unwrap().1.value,
         CoercedAttributeValue::LabelList(values)
-            if values.as_ref() == [CanonicalLabel::parse("@@//pkg:condition").unwrap()]
+            if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//pkg:condition").unwrap()])
     ));
     assert_eq!(
         attributes.get("$config_dependencies").unwrap().1.provenance,
@@ -2051,12 +2057,12 @@ def legacy_native_toolchains(name):
             .1
             .value,
         CoercedAttributeValue::Label(value)
-            if value == &CanonicalLabel::parse("@@//pkg:macro_case_value").unwrap()
+            if value.as_ref() == &CanonicalLabel::parse("@@//pkg:macro_case_value").unwrap()
     ));
     assert!(matches!(
         &attrs("macro_case_value").get("constraint_setting").unwrap().1.value,
         CoercedAttributeValue::Label(value)
-            if value == &CanonicalLabel::parse("@@//pkg:macro_case_constraint").unwrap()
+            if value.as_ref() == &CanonicalLabel::parse("@@//pkg:macro_case_constraint").unwrap()
     ));
     assert!(matches!(
         &attrs("macro_case_platform").get("exec_properties").unwrap().1.value,
@@ -2074,7 +2080,7 @@ def legacy_native_toolchains(name):
             .1
             .value,
         CoercedAttributeValue::LabelList(values)
-            if values.as_ref() == [CanonicalLabel::parse("@@//pkg:macro_case_value").unwrap()]
+            if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//pkg:macro_case_value").unwrap()])
     ));
     for name in [
         "macro_case_config",
@@ -2241,7 +2247,7 @@ fn java_plugins_flag_alias_retains_native_loading_rule_and_empty_private_default
     assert!(matches!(
         &direct.get("visibility").unwrap().1.value,
         CoercedAttributeValue::LabelList(values)
-            if values.as_ref() == [CanonicalLabel::parse("@@//visibility:public").unwrap()]
+            if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//visibility:public").unwrap()])
     ));
     assert_eq!(
         direct.get("visibility").unwrap().1.provenance,
@@ -2250,7 +2256,7 @@ fn java_plugins_flag_alias_retains_native_loading_rule_and_empty_private_default
     assert!(matches!(
         &private.get("visibility").unwrap().1.value,
         CoercedAttributeValue::LabelList(values)
-            if values.as_ref() == [CanonicalLabel::parse("@@//visibility:private").unwrap()]
+            if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//visibility:private").unwrap()])
     ));
     assert_eq!(
         private.get("visibility").unwrap().1.provenance,
@@ -2662,7 +2668,7 @@ fn package_load_evaluates_loaded_macro_and_bazel_package_globals() {
             PackageTarget {
                 name: "alias_fg".to_owned(),
                 kind: PackageTargetKind::Alias {
-                    actual: AliasActual::Visible(CoercedAttributeValue::Label(
+                    actual: AliasActual::Visible(CoercedAttributeValue::label(
                         CanonicalLabel::parse("@@//pkg:fg").unwrap(),
                     )),
                 },
@@ -2728,7 +2734,7 @@ fn native_labels_canonicalize_spelling_preserve_order_and_reject_duplicates() {
     assert!(matches!(
         &equivalent.targets[1].kind,
         PackageTargetKind::Alias { actual: AliasActual::Visible(actual) }
-            if actual == &CoercedAttributeValue::Label(
+            if actual == &CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//pkg:group").unwrap()
             )
     ));
@@ -4292,7 +4298,7 @@ probe = rule(
     assert!(matches!(
         defaulted_schema.default(),
         Some(CoercedAttributeValue::LabelList(labels))
-            if labels.as_ref() == defining_defaults.as_slice()
+            if labels.iter().map(Arc::as_ref).eq(&defining_defaults)
     ));
 }
 
@@ -5065,7 +5071,7 @@ fn native_rule_attributes_keep_ruleclass_order_overrides_and_removals() {
         matches!(&files.get("output_group").unwrap().1.value, CoercedAttributeValue::String(value) if value == "group")
     );
     assert!(
-        matches!(&files.get("data").unwrap().1.value, CoercedAttributeValue::LabelList(values) if values.as_ref() == [CanonicalLabel::parse("@@//pkg:leaf").unwrap()])
+        matches!(&files.get("data").unwrap().1.value, CoercedAttributeValue::LabelList(values) if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//pkg:leaf").unwrap()]))
     );
     assert!(
         matches!(&files.get("output_licenses").unwrap().1.value, CoercedAttributeValue::StringList(values) if values.as_ref() == ["z", "a"])
@@ -5113,13 +5119,13 @@ fn native_rule_attributes_keep_ruleclass_order_overrides_and_removals() {
         CanonicalLabel::parse("@@//pkg:condition").unwrap()
     );
     assert!(
-        matches!(branches[0].1.as_ref(), CoercedAttributeValue::LabelList(values) if values.as_ref() == [CanonicalLabel::parse("@@//pkg:leaf").unwrap()])
+        matches!(branches[0].1.as_ref(), CoercedAttributeValue::LabelList(values) if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//pkg:leaf").unwrap()]))
     );
     assert!(
         matches!(default.as_deref(), Some(CoercedAttributeValue::LabelList(values)) if values.is_empty())
     );
     assert!(
-        matches!(&selected.get("$config_dependencies").unwrap().1.value, CoercedAttributeValue::LabelList(values) if values.as_ref() == [CanonicalLabel::parse("@@//pkg:condition").unwrap()])
+        matches!(&selected.get("$config_dependencies").unwrap().1.value, CoercedAttributeValue::LabelList(values) if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//pkg:condition").unwrap()]))
     );
     let PackageTargetKind::Filegroup { srcs, .. } = &loaded
         .targets
@@ -5485,7 +5491,7 @@ cc_proto_library = rule(
     assert_eq!(value.provenance, AttributeProvenance::Explicit);
     assert!(matches!(
         value.value.as_ref(),
-        CoercedAttributeValue::LabelList(labels) if labels.as_ref() == [dependency]
+        CoercedAttributeValue::LabelList(labels) if labels.iter().map(Arc::as_ref).eq(&[dependency])
     ));
     let [attachment] = rule.attached_aspects() else {
         panic!("expected exactly one retained attached aspect")
@@ -5691,7 +5697,7 @@ fn empty_aspect_dependency_restores_after_nonempty_source_on_same_dice() {
         starlark_rule_attr(&changed, "subject", "_deps_analyzed_by_graph_structure_aspect")
             .value
             .as_ref(),
-        CoercedAttributeValue::LabelList(labels) if labels.as_ref() == [dependency]
+        CoercedAttributeValue::LabelList(labels) if labels.iter().map(Arc::as_ref).eq(&[dependency])
     ));
     assert_ne!(first.load_fingerprint, changed.load_fingerprint);
     assert_ne!(first, changed);
@@ -5991,11 +5997,11 @@ probe = rule(implementation = _impl, initializer = _init, attrs = {
         starlark_rule_attr(&loaded, "subject", "$config_dependencies")
             .value
             .as_ref(),
-        &CoercedAttributeValue::LabelList(Arc::from([
+        &CoercedAttributeValue::label_list([
             CanonicalLabel::parse("@@//pkg:msvc").unwrap(),
             CanonicalLabel::parse("@@//pkg:android").unwrap(),
             CanonicalLabel::parse("@@//pkg:darwin").unwrap(),
-        ]))
+        ])
     );
     let direct = starlark_rule_attr(&loaded, "subject", "direct");
     assert_eq!(direct.provenance, AttributeProvenance::Explicit);
@@ -6558,7 +6564,7 @@ alias(name = "selected", actual = select({":a": ":left", ":b": ":right", "//cond
     assert!(matches!(
         &target("literal").kind,
         PackageTargetKind::Alias { actual: AliasActual::Visible(actual) }
-            if actual == &CoercedAttributeValue::Label(
+            if actual == &CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//pkg:left").unwrap()
             )
     ));
@@ -6579,17 +6585,17 @@ alias(name = "selected", actual = select({":a": ":left", ":b": ":right", "//cond
         [
             (
                 "@@//pkg:a".to_owned(),
-                CoercedAttributeValue::Label(CanonicalLabel::parse("@@//pkg:left").unwrap())
+                CoercedAttributeValue::label(CanonicalLabel::parse("@@//pkg:left").unwrap())
             ),
             (
                 "@@//pkg:b".to_owned(),
-                CoercedAttributeValue::Label(CanonicalLabel::parse("@@//pkg:right").unwrap())
+                CoercedAttributeValue::label(CanonicalLabel::parse("@@//pkg:right").unwrap())
             ),
         ]
     );
     assert_eq!(
         default.as_deref(),
-        Some(&CoercedAttributeValue::Label(
+        Some(&CoercedAttributeValue::label(
             CanonicalLabel::parse("@@//pkg:fallback").unwrap()
         ))
     );
@@ -6601,10 +6607,10 @@ alias(name = "selected", actual = select({":a": ":left", ":b": ":right", "//cond
     assert!(matches!(
         &attributes.get("$config_dependencies").unwrap().1.value,
         CoercedAttributeValue::LabelList(labels)
-            if labels.as_ref() == [
+            if labels.iter().map(Arc::as_ref).eq(&[
                 CanonicalLabel::parse("@@//pkg:a").unwrap(),
                 CanonicalLabel::parse("@@//pkg:b").unwrap(),
-            ]
+            ])
     ));
 }
 

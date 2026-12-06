@@ -36,7 +36,7 @@ impl LabelFlagDeclaration {
             (
                 ":alias",
                 AttributeProvenance::Implicit,
-                CoercedAttributeValue::Label(self.default().clone()),
+                CoercedAttributeValue::label(self.default().clone()),
             ),
             (
                 "scope",
@@ -50,7 +50,7 @@ impl LabelFlagDeclaration {
             (
                 "build_setting_default",
                 AttributeProvenance::Explicit,
-                CoercedAttributeValue::Label(self.default().clone()),
+                CoercedAttributeValue::label(self.default().clone()),
             ),
             (
                 "help",

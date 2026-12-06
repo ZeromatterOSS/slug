@@ -378,7 +378,7 @@ async fn native_select_tracks_only_selected_files_and_rejects_condition_errors()
         let repo = if external { "dep+" } else { "" };
         assert_eq!(
             edges[0].target(),
-            &ConfiguredNodeKey::Null(CanonicalLabel::parse(&format!("@@{repo}//:a.txt")).unwrap())
+            &ConfiguredNodeKey::null(CanonicalLabel::parse(&format!("@@{repo}//:a.txt")).unwrap())
         );
         assert!(
             !edges

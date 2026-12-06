@@ -44,7 +44,7 @@ async fn native_implicit_nested_data_sources_preserve_selection_macro_guards_and
                 let repo = if external { "dep+" } else { "" };
                 assert_eq!(
                     data[0].target(),
-                    &ConfiguredNodeKey::Null(
+                    &ConfiguredNodeKey::null(
                         CanonicalLabel::parse(&format!("@@{repo}//:nested/data-only.txt")).unwrap()
                     )
                 );

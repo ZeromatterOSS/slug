@@ -406,7 +406,7 @@ impl fmt::Display for ConfiguredTargetKey {
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
 pub enum ConfiguredNodeKey {
     Configured(ConfiguredTargetKey),
-    Null(CanonicalLabel),
+    Null(Arc<CanonicalLabel>),
 }
 
 impl ConfiguredNodeKey {
@@ -415,6 +415,10 @@ impl ConfiguredNodeKey {
     }
 
     pub fn null(label: CanonicalLabel) -> Self {
+        Self::from_null_label_owner(Arc::new(label))
+    }
+
+    pub(crate) fn from_null_label_owner(label: Arc<CanonicalLabel>) -> Self {
         Self::Null(label)
     }
 

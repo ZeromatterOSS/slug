@@ -171,30 +171,30 @@ async fn prepare(
     let inputs = labels
         .iter()
         .enumerate()
-        .map(|(i, l)| (InputRole::Source(i), l.clone()))
+        .map(|(i, l)| (InputRole::Source(i), l.as_ref()))
         .chain(
             data_labels
                 .iter()
                 .enumerate()
-                .map(|(i, l)| (InputRole::Data(i), l.clone())),
+                .map(|(i, l)| (InputRole::Data(i), l.as_ref())),
         )
         .chain(
             conditions
                 .packages
                 .iter()
-                .map(|k| (InputRole::Condition, k.label().clone())),
+                .map(|k| (InputRole::Condition, k.label())),
         )
         .chain(
             visibility_labels
                 .iter()
-                .map(|l| (InputRole::Visibility, l.clone())),
+                .map(|l| (InputRole::Visibility, l)),
         )
         .collect::<Vec<_>>();
     let cycle_guard = ctx.cycle_guard::<ConfiguredAnalysisCycleGuard>();
     let future = ctx.compute_join(inputs, |ctx, (role, label)| {
         Box::pin(async move {
             let result = if matches!(role, InputRole::Source(_) | InputRole::Data(_)) {
-                source_child(ctx, mode, workspace, &label, target.configuration()).await
+                source_child(ctx, mode, workspace, label, target.configuration()).await
             } else {
                 compute_configured_child(
                     ctx,

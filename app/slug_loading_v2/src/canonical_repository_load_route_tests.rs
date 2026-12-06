@@ -2168,7 +2168,7 @@ compatibility=module_extension(implementation=impl)
             .unwrap()
             .kind,
             PackageTargetKind::Alias { actual: crate::AliasActual::Visible(actual) }
-                if actual == &CoercedAttributeValue::Label(
+                if actual == &CoercedAttributeValue::label(
                     CanonicalLabel::parse("@@platforms//host:host").unwrap()
                 )
         ));
@@ -2461,7 +2461,7 @@ compatibility=module_extension(implementation=impl)
             &by_name["autodetecting_toolchain"].kind,
             PackageTargetKind::Alias {
                 actual: crate::AliasActual::Visible(CoercedAttributeValue::Label(actual))
-            } if actual == &CanonicalLabel::parse(
+            } if actual.as_ref() == &CanonicalLabel::parse(
                 "@@rules_python+//python:autodetecting_toolchain"
             ).unwrap()
         ));

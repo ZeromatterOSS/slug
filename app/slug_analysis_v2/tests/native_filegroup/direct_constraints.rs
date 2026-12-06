@@ -53,7 +53,7 @@ fn assert_selected_source(result: &ConfiguredNodeResult, name: &str) {
         .filter(|edge| matches!(edge.kind(), ConfiguredEdgeKind::Attribute { attribute, .. } if attribute == "srcs"))
         .collect::<Vec<_>>();
     assert_eq!(edges.len(), 1, "{edges:?}");
-    assert_eq!(edges[0].target(), &ConfiguredNodeKey::Null(source));
+    assert_eq!(edges[0].target(), &ConfiguredNodeKey::null(source));
 }
 
 #[tokio::test]

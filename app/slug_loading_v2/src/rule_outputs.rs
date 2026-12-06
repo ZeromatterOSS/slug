@@ -115,7 +115,7 @@ fn projected_values<'a>(
         CoercedAttributeValue::String(value) => vec![value.as_str()],
         CoercedAttributeValue::StringList(values) => values.iter().map(|v| v.as_str()).collect(),
         CoercedAttributeValue::Label(label) => vec![remove_extension(label)],
-        CoercedAttributeValue::LabelList(labels) => labels.iter().map(remove_extension).collect(),
+        CoercedAttributeValue::LabelList(labels) => labels.iter().map(Arc::as_ref).map(remove_extension).collect(),
         CoercedAttributeValue::Output(label) => vec![label.target().as_str()],
         CoercedAttributeValue::OutputList(labels) => {
             labels.iter().map(|label| label.target().as_str()).collect()
@@ -181,8 +181,8 @@ mod tests {
         let attributes = vec![
             attribute("text", CoercedAttributeValue::String("value".into())),
             attribute("words", CoercedAttributeValue::StringList(Arc::from(["same".into(), "same".into()]))),
-            attribute("src", CoercedAttributeValue::Label(source.clone())),
-            attribute("srcs", CoercedAttributeValue::LabelList(Arc::from([source.clone(), source]))),
+            attribute("src", CoercedAttributeValue::label(source.clone())),
+            attribute("srcs", CoercedAttributeValue::label_list([source.clone(), source])),
             attribute("out", CoercedAttributeValue::Output(output.clone())),
             attribute("outs", CoercedAttributeValue::OutputList(Arc::from([output.clone(), output]))),
         ];

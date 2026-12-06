@@ -1105,7 +1105,7 @@ emit(name = "generator", out = "generated.txt", visibility = [":default_group"])
         assert!(matches!(
             &visibility.value.as_ref().unwrap().value,
             CoercedAttributeValue::LabelList(values)
-                if values.as_ref() == [CanonicalLabel::parse(expected).unwrap()]
+                if values.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse(expected).unwrap()])
         ));
     }
     assert!(visibility("declared").explicit);
@@ -2070,7 +2070,7 @@ async fn graph_projects_test_suite_membership_scalars_edges_and_total_explicitne
     assert!(matches!(
         &visibility.value.as_ref().unwrap().value,
         CoercedAttributeValue::LabelList(labels)
-            if labels.as_ref() == [CanonicalLabel::parse("@@//visibility:public").unwrap()]
+            if labels.iter().map(Arc::as_ref).eq(&[CanonicalLabel::parse("@@//visibility:public").unwrap()])
     ));
     let attribute_names = node("attrs")
         .attributes

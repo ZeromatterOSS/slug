@@ -185,7 +185,10 @@ impl Audit {
     pub(super) fn node_key(&mut self, key: &ConfiguredNodeKey) -> Result<(), String> {
         match key {
             ConfiguredNodeKey::Configured(key) => self.input_key(key),
-            ConfiguredNodeKey::Null(label) => self.label(label),
+            ConfiguredNodeKey::Null(label) => {
+                self.row::<Arc<slug_identity_v2::CanonicalLabel>>()?;
+                self.key_label(label, true)
+            }
         }
     }
     pub(super) fn callable(&mut self, value: FrozenValue) -> Result<(), String> {
@@ -216,8 +219,17 @@ impl Audit {
         self.row::<CoercedAttributeValue>()?;
         match value {
             V::None | V::Boolean(_) | V::Integer(_) => {}
-            V::Label(value) | V::Output(value) => self.label(value)?,
-            V::LabelList(values) | V::OutputList(values) => {
+            V::Label(value) => self.key_label(value, true)?,
+            V::Output(value) => self.label(value)?,
+            V::LabelList(values) => {
+                self.bytes(2 * size_of::<usize>())?;
+                for value in &**values {
+                    self.edge()?;
+                    self.row::<Arc<slug_identity_v2::CanonicalLabel>>()?;
+                    self.key_label(value, true)?;
+                }
+            }
+            V::OutputList(values) => {
                 for value in &**values {
                     self.edge()?;
                     self.label(value)?;

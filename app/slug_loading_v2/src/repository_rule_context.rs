@@ -257,6 +257,7 @@ enum RepositoryAttributeIterableRef<'a> {
     Integers(&'a [i32]),
     Strings(&'a [CompactString]),
     Labels(&'a [slug_identity_v2::CanonicalLabel]),
+    SharedLabels(&'a [Arc<slug_identity_v2::CanonicalLabel>]),
     Empty,
 }
 
@@ -265,6 +266,7 @@ enum RepositoryAttributeIterableIter<'a> {
     Integers(std::slice::Iter<'a, i32>),
     Strings(std::slice::Iter<'a, CompactString>),
     Labels(std::slice::Iter<'a, slug_identity_v2::CanonicalLabel>),
+    SharedLabels(std::slice::Iter<'a, Arc<slug_identity_v2::CanonicalLabel>>),
     Empty,
 }
 
@@ -278,6 +280,7 @@ impl<'a> IntoIterator for RepositoryAttributeIterableRef<'a> {
             Self::Integers(values) => RepositoryAttributeIterableIter::Integers(values.iter()),
             Self::Strings(values) => RepositoryAttributeIterableIter::Strings(values.iter()),
             Self::Labels(values) => RepositoryAttributeIterableIter::Labels(values.iter()),
+            Self::SharedLabels(values) => RepositoryAttributeIterableIter::SharedLabels(values.iter()),
             Self::Empty => RepositoryAttributeIterableIter::Empty,
         }
     }
@@ -296,6 +299,7 @@ impl<'a> Iterator for RepositoryAttributeIterableIter<'a> {
                 .next()
                 .map(|value| RepositoryAttributeValueRef::String(value)),
             Self::Labels(values) => values.next().map(RepositoryAttributeValueRef::Label),
+            Self::SharedLabels(values) => values.next().map(Arc::as_ref).map(RepositoryAttributeValueRef::Label),
             Self::Empty => None,
         }
     }
@@ -424,14 +428,15 @@ impl<'a> RepositoryAttributeValueRef<'a> {
                 Self::Iterable(RepositoryAttributeIterableRef::Integers(values))
             }
             CoercedAttributeValue::String(value) => Self::String(value),
-            CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => {
-                Self::Label(value)
-            }
+            CoercedAttributeValue::Label(value) => Self::Label(value),
+            CoercedAttributeValue::Output(value) => Self::Label(value),
             CoercedAttributeValue::StringList(values) => {
                 Self::Iterable(RepositoryAttributeIterableRef::Strings(values))
             }
-            CoercedAttributeValue::LabelList(values)
-            | CoercedAttributeValue::OutputList(values) => {
+            CoercedAttributeValue::LabelList(values) => {
+                Self::Iterable(RepositoryAttributeIterableRef::SharedLabels(values))
+            }
+            CoercedAttributeValue::OutputList(values) => {
                 Self::Iterable(RepositoryAttributeIterableRef::Labels(values))
             }
             CoercedAttributeValue::StringDict(values) => {
@@ -1900,7 +1905,7 @@ def implementation(ctx):
                 "_private_label",
                 AttributeKind::Label,
                 false,
-                Some(CoercedAttributeValue::Label(
+                Some(CoercedAttributeValue::label(
                     CanonicalLabel::parse("@@dep+//:marker.txt").unwrap(),
                 )),
             ),
@@ -1988,10 +1993,10 @@ def implementation(ctx):
             "_capabilities_templates",
             AttributeKind::LabelList,
             false,
-            Some(CoercedAttributeValue::LabelList(Arc::from([
+            Some(CoercedAttributeValue::label_list([
                 CanonicalLabel::parse("@@rules_kotlin+//kotlin:legacy.tpl").unwrap(),
                 CanonicalLabel::parse("@@rules_kotlin+//kotlin:new.tpl").unwrap(),
-            ]))),
+            ])),
         )]
         .into();
         let default_input = RepositoryRuleInvocationInput::new(
@@ -2070,7 +2075,7 @@ def implementation(ctx):
                 "l",
                 AttributeKind::Label,
                 false,
-                Some(CoercedAttributeValue::Label(label_z.clone())),
+                Some(CoercedAttributeValue::label(label_z.clone())),
             ),
             schema(
                 "o",
@@ -2091,10 +2096,10 @@ def implementation(ctx):
                 "ll",
                 AttributeKind::LabelList,
                 false,
-                Some(CoercedAttributeValue::LabelList(Arc::from([
+                Some(CoercedAttributeValue::label_list([
                     label_z.clone(),
                     label_a.clone(),
-                ]))),
+                ])),
             ),
             schema(
                 "ol",

@@ -1067,8 +1067,8 @@ impl AttributeValue {
 pub enum CoercedAttributeValue {
     /// Bazel's optional scalar-label default is null; it is not a label.
     None,
-    Label(CanonicalLabel),
-    LabelList(Arc<[CanonicalLabel]>),
+    Label(Arc<CanonicalLabel>),
+    LabelList(Arc<[Arc<CanonicalLabel>]>),
     String(CompactString),
     StringList(Arc<[CompactString]>),
     StringListDict(Arc<[(CompactString, Arc<[CompactString]>)]>),
@@ -1113,6 +1113,10 @@ impl std::error::Error for AttrCandidateError {}
 trait LabelVisitor<'a> {
     fn visit(&mut self, label: &'a CanonicalLabel);
 
+    fn visit_shared(&mut self, label: &'a Arc<CanonicalLabel>) {
+        self.visit(label);
+    }
+
     fn visit_each(&mut self, labels: impl Iterator<Item = &'a CanonicalLabel>) {
         labels.for_each(|label| self.visit(label));
     }
@@ -1136,7 +1140,27 @@ impl<'a> LabelVisitor<'a> for ClonedLabels<'_> {
     }
 }
 
+struct LabelOwners<'a, F>(&'a mut F);
+
+impl<'a, F: FnMut(Arc<CanonicalLabel>)> LabelVisitor<'a> for LabelOwners<'_, F> {
+    fn visit(&mut self, label: &'a CanonicalLabel) {
+        (self.0)(Arc::new(label.clone()));
+    }
+
+    fn visit_shared(&mut self, label: &'a Arc<CanonicalLabel>) {
+        (self.0)(label.clone());
+    }
+}
+
 impl CoercedAttributeValue {
+    pub fn label(label: CanonicalLabel) -> Self {
+        Self::Label(Arc::new(label))
+    }
+
+    pub fn label_list(labels: impl IntoIterator<Item = CanonicalLabel>) -> Self {
+        Self::LabelList(labels.into_iter().map(Arc::new).collect())
+    }
+
     /// Returns the selector condition labels reachable from this retained
     /// expression, in first-seen order. Selector keys are configuration
     /// dependencies, not ordinary labels from branch values.
@@ -1290,14 +1314,23 @@ impl CoercedAttributeValue {
                 Ok(value.clone())
             }
         };
+        let shared_label = |value: &Arc<CanonicalLabel>| {
+            if value.package().repo().is_root() {
+                value
+                    .rebind_provisional_root_repository(destination)
+                    .map(Arc::new)
+            } else {
+                Ok(value.clone())
+            }
+        };
         Ok(match self {
             Self::None => Self::None,
-            Self::Label(value) => Self::Label(label(value)?),
+            Self::Label(value) => Self::Label(shared_label(value)?),
             Self::Output(value) => Self::Output(label(value)?),
             Self::LabelList(values) => Self::LabelList(
                 values
                     .iter()
-                    .map(label)
+                    .map(shared_label)
                     .collect::<Result<Vec<_>, _>>()?
                     .into(),
             ),
@@ -1402,10 +1435,17 @@ impl CoercedAttributeValue {
         self.walk_labels(visit);
     }
 
+    /// Visit dependency labels with individual ownership in expression order.
+    pub fn visit_label_owners(&self, visit: &mut impl FnMut(Arc<CanonicalLabel>)) {
+        self.walk_labels(&mut LabelOwners(visit));
+    }
+
     fn walk_labels<'a>(&'a self, visitor: &mut impl LabelVisitor<'a>) {
         match self {
-            Self::Label(label) | Self::Output(label) => visitor.visit(label),
-            Self::LabelList(values) | Self::OutputList(values) => visitor.visit_each(values.iter()),
+            Self::Label(label) => visitor.visit_shared(label),
+            Self::LabelList(values) => values.iter().for_each(|label| visitor.visit_shared(label)),
+            Self::Output(label) => visitor.visit(label),
+            Self::OutputList(values) => visitor.visit_each(values.iter()),
             Self::StringKeyedLabelDict(values) => {
                 visitor.visit_each(values.iter().map(|(_, value)| value));
             }
@@ -1593,9 +1633,8 @@ fn expand_attr_candidates(
 ) -> Result<Vec<AttrCandidate<'_>>, AttrCandidateError> {
     Ok(match value {
         CoercedAttributeValue::None => Vec::new(),
-        CoercedAttributeValue::Label(label) | CoercedAttributeValue::Output(label) => {
-            scalar_label_candidate(label)
-        }
+        CoercedAttributeValue::Label(label) => scalar_label_candidate(label),
+        CoercedAttributeValue::Output(label) => scalar_label_candidate(label),
         CoercedAttributeValue::String(value) => scalar_string_candidate(value.clone()),
         CoercedAttributeValue::Boolean(value) => {
             scalar_string_candidate(CompactString::new(if *value { "1" } else { "0" }))
@@ -1608,7 +1647,10 @@ fn expand_attr_candidates(
                 .iter()
                 .map(|value| AttrCandidateAtom::String(CompactString::new(value.to_string()))),
         ),
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::LabelList(values) => {
+            list_candidate(values.iter().map(Arc::as_ref).map(AttrCandidateAtom::Label))
+        }
+        CoercedAttributeValue::OutputList(values) => {
             list_candidate(values.iter().map(AttrCandidateAtom::Label))
         }
         CoercedAttributeValue::StringList(values) => {
@@ -1983,26 +2025,38 @@ mod tests {
     }
 
     #[test]
+    fn label_list_owners_survive_independently_of_the_loaded_list() {
+        let wanted = Arc::new(CanonicalLabel::parse("@@//pkg:wanted").unwrap());
+        let sibling = Arc::new(CanonicalLabel::parse("@@//pkg:sibling").unwrap());
+        let weak_sibling = Arc::downgrade(&sibling);
+        let list = CoercedAttributeValue::LabelList(Arc::from([wanted.clone(), sibling]));
+        let mut owners = Vec::new();
+        list.visit_label_owners(&mut |owner| owners.push(owner));
+        drop(list);
+        drop(owners.pop());
+        assert!(weak_sibling.upgrade().is_none());
+        assert!(Arc::ptr_eq(&owners[0], &wanted));
+    }
+
+    #[test]
     fn query_value_keeps_the_loading_value_structure_order_and_provenance() {
         let schema = AttributeSchema::new("chosen", AttributeKind::LabelList, false, true, None);
         let before = CanonicalLabel::parse("@@//pkg:before").unwrap();
         let selected = CanonicalLabel::parse("@@//pkg:selected").unwrap();
         let fallback = CanonicalLabel::parse("@@//pkg:fallback").unwrap();
         let retained = Arc::new(CoercedAttributeValue::Concatenation(
-            Arc::new(CoercedAttributeValue::LabelList(Arc::from(
-                [before.clone()],
-            ))),
+            Arc::new(CoercedAttributeValue::label_list([before.clone()])),
             Arc::new(CoercedAttributeValue::Selector {
                 no_match_error: None,
                 branches: Arc::from([(
                     CanonicalLabel::parse("@@//conditions:enabled").unwrap(),
-                    Arc::new(CoercedAttributeValue::LabelList(Arc::from([
+                    Arc::new(CoercedAttributeValue::label_list([
                         selected.clone()
-                    ]))),
+                    ])),
                 )]),
-                default: Some(Arc::new(CoercedAttributeValue::LabelList(Arc::from([
+                default: Some(Arc::new(CoercedAttributeValue::label_list([
                     fallback.clone(),
-                ])))),
+                ]))),
             }),
         ));
         let value = AttributeValue {
@@ -2146,8 +2200,8 @@ mod tests {
     #[test]
     fn invalid_concatenation_returns_a_typed_error() {
         let invalid = CoercedAttributeValue::Concatenation(
-            Arc::new(CoercedAttributeValue::Label(label("@@//pkg:left"))),
-            Arc::new(CoercedAttributeValue::Label(label("@@//pkg:right"))),
+            Arc::new(CoercedAttributeValue::label(label("@@//pkg:left"))),
+            Arc::new(CoercedAttributeValue::label(label("@@//pkg:right"))),
         );
 
         let error = invalid
@@ -2165,7 +2219,7 @@ mod tests {
         let empty = [
             CoercedAttributeValue::IntegerList(Arc::from([])),
             CoercedAttributeValue::StringList(Arc::from([])),
-            CoercedAttributeValue::LabelList(Arc::from([])),
+            CoercedAttributeValue::label_list([]),
             CoercedAttributeValue::OutputList(Arc::from([])),
             CoercedAttributeValue::StringDict(Arc::from([])),
             CoercedAttributeValue::StringListDict(Arc::from([])),
@@ -2194,14 +2248,14 @@ mod tests {
 
     #[test]
     fn attr_candidates_render_ordered_lists_and_dictionaries_with_canonical_labels() {
-        let scalar_label = CoercedAttributeValue::Label(label("@@//pkg:scalar"));
+        let scalar_label = CoercedAttributeValue::label(label("@@//pkg:scalar"));
         let scalar_string = CoercedAttributeValue::String(CompactString::new("literal"));
         let integers = CoercedAttributeValue::IntegerList(Arc::from([1, -2, 1]));
-        let labels = CoercedAttributeValue::LabelList(Arc::from([
+        let labels = CoercedAttributeValue::label_list([
             label("@@//pkg:first"),
             label("@@//pkg:second"),
             label("@@//pkg:second"),
-        ]));
+        ]);
         let keyed_labels = CoercedAttributeValue::StringKeyedLabelDict(Arc::from([
             (CompactString::new("z"), label("@@//pkg:last")),
             (CompactString::new("a"), label("@@//pkg:first")),

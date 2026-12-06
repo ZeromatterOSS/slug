@@ -9828,7 +9828,7 @@ mod module_extension_definition_loading_tests {
         assert!(matches!(
             &tags[0].attributes[3].1,
             crate::attrs::CoercedAttributeValue::Label(label)
-                if label == &CanonicalLabel::parse("@@//:item").unwrap()
+                if label.as_ref() == &CanonicalLabel::parse("@@//:item").unwrap()
         ));
         let activations = tracker.take();
         assert!(activations.iter().any(|event| {

@@ -1085,7 +1085,7 @@ def run(tool):
         assert_eq!(definition.attributes[1].kind, AttributeKind::Label);
         assert_eq!(
             definition.attributes[1].default,
-            Some(CoercedAttributeValue::Label(
+            Some(CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//:default_tool").unwrap()
             ))
         );

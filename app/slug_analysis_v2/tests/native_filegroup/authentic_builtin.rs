@@ -166,7 +166,7 @@ async fn authentic_builtin_def_parser_forwards_linux_target_exec_and_refuses_win
         assert_eq!(source_edges.len(), 1, "{source_edges:?}");
         assert_eq!(
             source_edges[0].target(),
-            &ConfiguredNodeKey::Null(source.clone())
+            &ConfiguredNodeKey::null(source.clone())
         );
         assert!(matches!(
             source_edges[0].kind(),
@@ -266,7 +266,7 @@ async fn authentic_builtin_module_tool_filegroups_select_linux_executables() {
                 dependency: ConfiguredAttributeDependency::Target,
             } if attribute == "srcs"
         ));
-        assert_eq!(src_edges[0].target(), &ConfiguredNodeKey::Null(source));
+        assert_eq!(src_edges[0].target(), &ConfiguredNodeKey::null(source));
 
         let default = info(&result);
         assert_eq!(default.file_artifacts(), [expected_file.clone()]);

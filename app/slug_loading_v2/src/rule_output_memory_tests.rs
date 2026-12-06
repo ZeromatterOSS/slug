@@ -54,14 +54,14 @@ fn projected_values_share_all_six_source_shapes_and_first_duplicate_owners() {
     let pointer = single_label.target().as_str().as_ptr();
     cases.push((
         "label",
-        CoercedAttributeValue::Label(single_label),
+        CoercedAttributeValue::label(single_label),
         vec![(source.clone(), pointer)],
     ));
-    let labels: Arc<[CanonicalLabel]> = Arc::from([
+    let labels: Arc<[Arc<CanonicalLabel>]> = Arc::from([
         label(&format!("{source}.gz")),
         label(&format!("{source}.zip")),
         label(&format!("{source}2.ext")),
-    ]);
+    ].map(Arc::new));
     assert_ne!(
         labels[0].target().as_str().as_ptr(),
         labels[1].target().as_str().as_ptr()
@@ -152,10 +152,10 @@ fn projected_output_semantics_and_owned_results_survive_input_drop() {
             attribute("text", CoercedAttributeValue::String(text.clone().into())),
             attribute(
                 "labels",
-                CoercedAttributeValue::LabelList(Arc::from([
+                CoercedAttributeValue::label_list([
                     label("dir.with.dot/.hidden"),
                     label("dir.with.dot/.other"),
-                ])),
+                ]),
             ),
             attribute(
                 "words",

@@ -167,10 +167,19 @@ pub(crate) fn coerced(
         CoercedAttributeValue::None
         | CoercedAttributeValue::Boolean(_)
         | CoercedAttributeValue::Integer(_) => {}
-        CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => {
-            label(value, visit)?
+        CoercedAttributeValue::Label(value) => {
+            row::<[usize; 2]>(visit)?;
+            label(value, visit)?;
         }
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::Output(value) => label(value, visit)?,
+        CoercedAttributeValue::LabelList(values) => {
+            row::<[usize; 2]>(visit)?;
+            for value in &**values {
+                row::<(Arc<CanonicalLabel>, [usize; 2])>(visit)?;
+                label(value, visit)?;
+            }
+        }
+        CoercedAttributeValue::OutputList(values) => {
             for value in &**values {
                 label(value, visit)?;
             }

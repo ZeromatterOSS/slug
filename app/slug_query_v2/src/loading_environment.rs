@@ -1984,11 +1984,11 @@ mod tests {
 
     #[test]
     fn attr_matcher_renders_repository_labels_and_requires_typed_rule_values() {
-        let labels = CoercedAttributeValue::LabelList(Arc::from([
+        let labels = CoercedAttributeValue::label_list([
             CanonicalLabel::parse("@@//pkg:main").unwrap(),
             CanonicalLabel::parse("@@ext+//leaf:external").unwrap(),
             CanonicalLabel::parse("@@bazel_tools//tools/test:test_wrapper").unwrap(),
-        ]));
+        ]);
         let rule = attr_test_node(
             crate::QueryNodeKind::Rule("probe rule".into()),
             Some(attr_query_value(AttributeKind::LabelList, labels)),
@@ -2029,10 +2029,10 @@ mod tests {
     #[test]
     fn attr_matcher_surfaces_contextual_typed_candidate_errors() {
         let invalid = CoercedAttributeValue::Concatenation(
-            Arc::new(CoercedAttributeValue::Label(
+            Arc::new(CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//pkg:left").unwrap(),
             )),
-            Arc::new(CoercedAttributeValue::Label(
+            Arc::new(CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@//pkg:right").unwrap(),
             )),
         );

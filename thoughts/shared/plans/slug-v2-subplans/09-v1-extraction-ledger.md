@@ -132,6 +132,9 @@ existing label Arc and routing hash when rebuilding the key.
 Configured attribute selection shares the loaded value with dependency
 preparation and the retained function owner. Concatenation creates a combined
 value. The owner audit covers the Arc header and full value payload.
+Loaded scalar and list dependencies share individual label owners with first
+configured and null keys. List siblings retire independently. Forecasts charge
+the Arc headers, label payloads and list rows.
 Execution projection follows Zabel's `session_exec_transition_configuration.zig`
 ownership pattern. Slug's DICE key retains the complete existing configuration
 and canonical platform. The native projector returns the shared typed Arc.

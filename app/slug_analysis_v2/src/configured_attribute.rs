@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn configured_selection_retains_the_loaded_value_owner() {
         let label = CanonicalLabel::parse("@@//pkg:dependency").unwrap();
-        let leaf = Arc::new(CoercedAttributeValue::Label(label.clone()));
+        let leaf = Arc::new(CoercedAttributeValue::label(label.clone()));
         let selected = resolve_shared_configured_attribute(&leaf, &[]).unwrap();
         assert!(Arc::ptr_eq(&selected, &leaf));
 
@@ -362,6 +362,6 @@ mod tests {
         let selected = resolve_shared_configured_attribute(&expression, &[condition]).unwrap();
         assert!(Arc::ptr_eq(&selected, &leaf));
         drop((expression, leaf));
-        assert_eq!(selected.as_ref(), &CoercedAttributeValue::Label(label));
+        assert_eq!(selected.as_ref(), &CoercedAttributeValue::label(label));
     }
 }

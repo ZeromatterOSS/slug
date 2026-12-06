@@ -1957,7 +1957,7 @@ async fn rule_initializer_reexport_invokes_copies_merges_and_restores() {
     );
     assert_eq!(
         starlark_attr(package, "whole", "dep").value,
-        CoercedAttributeValue::Label(CanonicalLabel::parse("@@//pkg:whole").unwrap())
+        CoercedAttributeValue::label(CanonicalLabel::parse("@@//pkg:whole").unwrap())
     );
     let events = tracker.take();
     let package_events = batch_with_prefix(&events, "host-package-load:")
@@ -2141,7 +2141,7 @@ async fn java_toolchain_initializer_passes_authentic_labels_and_legacy_lists() {
     for name in names {
         assert_eq!(
             starlark_attr(package, "jdk", name).value,
-            CoercedAttributeValue::Label(
+            CoercedAttributeValue::label(
                 CanonicalLabel::parse(&format!("@@//pkg:{name}")).unwrap()
             )
         );
@@ -2152,13 +2152,13 @@ async fn java_toolchain_initializer_passes_authentic_labels_and_legacy_lists() {
     );
     assert_eq!(
         starlark_attr(package, "normalized", "genclass").value,
-        CoercedAttributeValue::Label(CanonicalLabel::parse("@@//pkg:genclass").unwrap())
+        CoercedAttributeValue::label(CanonicalLabel::parse("@@//pkg:genclass").unwrap())
     );
     let reset = starlark_attr(package, "normalized", "deps_checker");
     assert_eq!(reset.provenance, AttributeProvenance::Default);
     assert_eq!(
         reset.value,
-        CoercedAttributeValue::Label(CanonicalLabel::parse("@@//defaults:deps_checker").unwrap())
+        CoercedAttributeValue::label(CanonicalLabel::parse("@@//defaults:deps_checker").unwrap())
     );
     let rejected = compute_package(
         &dice,
@@ -33362,13 +33362,13 @@ rust_toolchain(name = 'explicit', allocator_library = ':allocator', global_alloc
     let defaults = [
         (
             "allocator_library",
-            CoercedAttributeValue::Label(
+            CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@dep+//rust/settings:default_allocator_library").unwrap(),
             ),
         ),
         (
             "global_allocator_library",
-            CoercedAttributeValue::Label(
+            CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@dep+//rust/private/cc:global_allocator_library").unwrap(),
             ),
         ),
@@ -33405,11 +33405,11 @@ rust_toolchain(name = 'explicit', allocator_library = ':allocator', global_alloc
     for (name, expected) in [
         (
             "allocator_library",
-            CoercedAttributeValue::Label(CanonicalLabel::parse("@@dep+//:allocator").unwrap()),
+            CoercedAttributeValue::label(CanonicalLabel::parse("@@dep+//:allocator").unwrap()),
         ),
         (
             "global_allocator_library",
-            CoercedAttributeValue::Label(
+            CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@dep+//:global_allocator").unwrap(),
             ),
         ),
@@ -33477,7 +33477,7 @@ forwarded(name = 'explicit', constraints = [], tags = ['chosen'], testonly = Fal
     );
     assert_eq!(
         starlark_attr(package, "explicit", "target_compatible_with").value,
-        CoercedAttributeValue::LabelList(Arc::from([])),
+        CoercedAttributeValue::label_list([]),
     );
 }
 
@@ -33584,10 +33584,10 @@ async fn root_starlark_rule_none_visibility_uses_package_default_and_replays_a_b
         } else {
             "private"
         };
-        let expected = CoercedAttributeValue::LabelList(Arc::from([CanonicalLabel::parse(
+        let expected = CoercedAttributeValue::label_list([CanonicalLabel::parse(
             &format!("@@//visibility:{expected}"),
         )
-        .unwrap()]));
+        .unwrap()]);
         for name in ["omitted", "direct_none", "forwarded_none"] {
             let target = package
                 .targets
@@ -33677,10 +33677,10 @@ async fn external_starlark_rule_forwarded_none_visibility_uses_calling_package_d
         assert_eq!(attribute.provenance, AttributeProvenance::Default, "{name}");
         assert_eq!(
             attribute.value,
-            CoercedAttributeValue::LabelList(Arc::from([CanonicalLabel::parse(
+            CoercedAttributeValue::label_list([CanonicalLabel::parse(
                 "@@//visibility:public"
             )
-            .unwrap(),])),
+            .unwrap(),]),
             "{name}"
         );
     }
@@ -39842,11 +39842,11 @@ async fn package_relative_label_in_canonical_external_macro_uses_calling_package
     assert_eq!(branches[0].0.to_string(), "@@dep+//consumer:condition");
     assert_eq!(
         branches[0].1.as_ref(),
-        &CoercedAttributeValue::Label(CanonicalLabel::parse("@@dep+//consumer:dbg").unwrap())
+        &CoercedAttributeValue::label(CanonicalLabel::parse("@@dep+//consumer:dbg").unwrap())
     );
     assert_eq!(
         default.as_deref(),
-        Some(&CoercedAttributeValue::Label(
+        Some(&CoercedAttributeValue::label(
             CanonicalLabel::parse("@@dep+//consumer:opt").unwrap()
         ))
     );
@@ -39865,7 +39865,7 @@ async fn package_relative_label_in_canonical_external_macro_uses_calling_package
     assert_eq!(branches[0].0.to_string(), "@@dep+//:raw_condition");
     assert_eq!(
         default.as_deref(),
-        Some(&CoercedAttributeValue::Label(
+        Some(&CoercedAttributeValue::label(
             CanonicalLabel::parse("@@dep+//consumer:opt").unwrap()
         ))
     );

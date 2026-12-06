@@ -919,13 +919,15 @@ fn default_call_value(value: &CoercedAttributeValue) -> Option<RepositoryRuleCal
             sequence_call(values.iter().copied().map(RepositoryRuleCallValue::Int))
         }
         CoercedAttributeValue::String(value) => RepositoryRuleCallValue::String(value.clone()),
-        CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => {
-            RepositoryRuleCallValue::Label(value.clone())
-        }
+        CoercedAttributeValue::Label(value) => RepositoryRuleCallValue::Label(value.as_ref().clone()),
+        CoercedAttributeValue::Output(value) => RepositoryRuleCallValue::Label(value.clone()),
         CoercedAttributeValue::StringList(values) => {
             sequence_call(values.iter().cloned().map(RepositoryRuleCallValue::String))
         }
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::LabelList(values) => {
+            sequence_call(values.iter().map(Arc::as_ref).cloned().map(RepositoryRuleCallValue::Label))
+        }
+        CoercedAttributeValue::OutputList(values) => {
             sequence_call(values.iter().cloned().map(RepositoryRuleCallValue::Label))
         }
         CoercedAttributeValue::StringDict(values) => map_call(values.iter().map(|(key, value)| {
@@ -1253,7 +1255,7 @@ pub(crate) mod tests {
                     "_private_label",
                     AttributeKind::Label,
                     false,
-                    Some(CoercedAttributeValue::Label(
+                    Some(CoercedAttributeValue::label(
                         CanonicalLabel::parse(label).unwrap(),
                     )),
                 ),
@@ -1900,7 +1902,7 @@ pub(crate) mod tests {
                     "l",
                     AttributeKind::Label,
                     false,
-                    Some(CoercedAttributeValue::Label(label.clone())),
+                    Some(CoercedAttributeValue::label(label.clone())),
                 ),
                 schema(
                     "sl",
@@ -1914,7 +1916,7 @@ pub(crate) mod tests {
                     "ll",
                     AttributeKind::LabelList,
                     false,
-                    Some(CoercedAttributeValue::LabelList(Arc::from([label.clone()]))),
+                    Some(CoercedAttributeValue::label_list([label.clone()])),
                 ),
                 schema(
                     "sd",
@@ -1982,7 +1984,7 @@ pub(crate) mod tests {
                     "default_target",
                     AttributeKind::Label,
                     false,
-                    Some(CoercedAttributeValue::Label(
+                    Some(CoercedAttributeValue::label(
                         CanonicalLabel::parse("@@hidden+//defs:default").unwrap(),
                     )),
                 ),
@@ -2207,7 +2209,7 @@ pub(crate) mod tests {
                     "target",
                     AttributeKind::Label,
                     false,
-                    Some(CoercedAttributeValue::Label(
+                    Some(CoercedAttributeValue::label(
                         CanonicalLabel::parse("@@hidden+//:item").unwrap(),
                     )),
                 ),
@@ -2225,7 +2227,7 @@ pub(crate) mod tests {
                     "target",
                     AttributeKind::Label,
                     false,
-                    Some(CoercedAttributeValue::Label(
+                    Some(CoercedAttributeValue::label(
                         CanonicalLabel::parse("@@hidden+//:item").unwrap(),
                     )),
                 ),
@@ -2672,7 +2674,7 @@ ext=module_extension(implementation=impl)
                 .find(|attribute| attribute.name == "default_target")
                 .and_then(|attribute| attribute.default.as_ref()),
             Some(CoercedAttributeValue::Label(label))
-                if label == &CanonicalLabel::parse("@@//:default_a").unwrap()
+                if label.as_ref() == &CanonicalLabel::parse("@@//:default_a").unwrap()
         ));
         assert!(rows[0].call().definition.local);
         assert!(rows[0].call().definition.configure);
@@ -2722,7 +2724,7 @@ ext=module_extension(implementation=impl)
             .iter_mut()
             .find(|attribute| attribute.name == "default_target")
             .unwrap()
-            .default = Some(CoercedAttributeValue::Label(
+            .default = Some(CoercedAttributeValue::label(
             CanonicalLabel::parse("@@defs+//rules:default").unwrap(),
         ));
         imported_attributes.push(schema("output", AttributeKind::Output, false, None));
@@ -2765,7 +2767,7 @@ ext=module_extension(implementation=impl)
                 .find(|attribute| attribute.name == "default_target")
                 .and_then(|attribute| attribute.default.as_ref()),
             Some(CoercedAttributeValue::Label(label))
-                if label == &CanonicalLabel::parse("@@defs+//rules:default").unwrap()
+                if label.as_ref() == &CanonicalLabel::parse("@@defs+//rules:default").unwrap()
         ));
         for package in ["conditions", "visibility"] {
             assert_eq!(
@@ -2834,7 +2836,7 @@ ext=module_extension(implementation=impl)
                 .find(|attribute| attribute.name == "default_target")
                 .and_then(|attribute| attribute.default.as_ref()),
             Some(CoercedAttributeValue::Label(label))
-                if label == &CanonicalLabel::parse("@@//:default_b").unwrap()
+                if label.as_ref() == &CanonicalLabel::parse("@@//:default_b").unwrap()
         ));
         let default_restored = compute(&dice, &module("replacement"), &source_a, true).await;
         assert!(HostInstantiatedModuleExtensionRepositoriesKey::equality(

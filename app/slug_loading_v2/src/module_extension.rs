@@ -2356,14 +2356,18 @@ fn allocate_frozen_attribute(value: &CoercedAttributeValue, heap: &FrozenHeap) -
         CoercedAttributeValue::IntegerList(values) => heap.alloc(AllocList(
             values.iter().copied().map(|value| heap.alloc(value)),
         )),
-        CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => label(value),
+        CoercedAttributeValue::Label(value) => label(value),
+        CoercedAttributeValue::Output(value) => label(value),
         CoercedAttributeValue::None => FrozenValue::new_none(),
         CoercedAttributeValue::StringList(values) => heap.alloc(AllocList(
             values
                 .iter()
                 .map(|value| heap.alloc_str(value).to_frozen_value()),
         )),
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::LabelList(values) => {
+            heap.alloc(AllocList(values.iter().map(Arc::as_ref).map(label)))
+        }
+        CoercedAttributeValue::OutputList(values) => {
             heap.alloc(AllocList(values.iter().map(label)))
         }
         CoercedAttributeValue::StringDict(values) => {
@@ -3460,7 +3464,7 @@ mod tests {
                 tag_class: "tag".into(),
                 attributes: Arc::from([(
                     CompactString::from("target"),
-                    CoercedAttributeValue::Label(label),
+                    CoercedAttributeValue::label(label),
                 )]),
                 dev_dependency: true,
                 location: slug_bzlmod_v2::LogicalSpan {
@@ -3529,10 +3533,10 @@ mod tests {
                             Arc::from(["one".into(), "two".into()]),
                         )])),
                     ),
-                    ("label".into(), CoercedAttributeValue::Label(dep.clone())),
+                    ("label".into(), CoercedAttributeValue::label(dep.clone())),
                     (
                         "labels".into(),
-                        CoercedAttributeValue::LabelList(Arc::from([local.clone(), dep.clone()])),
+                        CoercedAttributeValue::label_list([local.clone(), dep.clone()]),
                     ),
                     (
                         "labels_by_string".into(),

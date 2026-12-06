@@ -66,8 +66,12 @@ fn alloc_raw_attribute<'v>(
     let label = |label: &CanonicalLabel| alloc_starlark_label(heap, label.clone());
     Ok(match value {
         CoercedAttributeValue::None => Value::new_none(),
-        CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => label(value),
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::Label(value) => label(value),
+        CoercedAttributeValue::Output(value) => label(value),
+        CoercedAttributeValue::LabelList(values) => {
+            heap.alloc(values.iter().map(|value| label(value)).collect::<Vec<_>>())
+        }
+        CoercedAttributeValue::OutputList(values) => {
             heap.alloc(values.iter().map(label).collect::<Vec<_>>())
         }
         CoercedAttributeValue::String(value) => heap.alloc_str(value).to_value(),

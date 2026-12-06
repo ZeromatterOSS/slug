@@ -1703,7 +1703,7 @@ impl PackageRecorder {
                     .0,
                 value: NativeAttributeValue {
                     provenance: AttributeProvenance::Explicit,
-                    value: CoercedAttributeValue::LabelList(config_dependencies.into()),
+                    value: CoercedAttributeValue::label_list(config_dependencies),
                 },
             });
         }
@@ -2621,7 +2621,7 @@ fn native_rule_class(kind: &PackageTargetKind) -> Option<NativeRuleClass> {
 }
 
 fn empty_labels() -> CoercedAttributeValue {
-    CoercedAttributeValue::LabelList(Arc::from([]))
+    CoercedAttributeValue::label_list([])
 }
 
 fn empty_strings() -> CoercedAttributeValue {
@@ -2629,16 +2629,21 @@ fn empty_strings() -> CoercedAttributeValue {
 }
 
 fn visibility_value(visibility: &RuleVisibility) -> CoercedAttributeValue {
-    let labels: Arc<[CanonicalLabel]> = match visibility {
+    match visibility {
         RuleVisibility::Public => {
-            Arc::from([CanonicalLabel::parse("@@//visibility:public").unwrap()])
+            CoercedAttributeValue::label_list([
+                CanonicalLabel::parse("@@//visibility:public").unwrap()
+            ])
         }
         RuleVisibility::Private => {
-            Arc::from([CanonicalLabel::parse("@@//visibility:private").unwrap()])
+            CoercedAttributeValue::label_list([
+                CanonicalLabel::parse("@@//visibility:private").unwrap()
+            ])
         }
-        RuleVisibility::Restricted(value) => Arc::from(value.declared_labels()),
-    };
-    CoercedAttributeValue::LabelList(labels)
+        RuleVisibility::Restricted(value) => {
+            CoercedAttributeValue::label_list(value.declared_labels().iter().cloned())
+        }
+    }
 }
 
 fn native_default(schema: NativeAttributeSchema) -> NativeAttributeValue {
@@ -2768,7 +2773,7 @@ fn native_rule_attributes(
         &mut values,
         "package_metadata",
         AttributeProvenance::Default,
-        CoercedAttributeValue::LabelList(package.default_package_metadata.clone()),
+        CoercedAttributeValue::label_list(package.default_package_metadata.iter().cloned()),
     );
     set_native_value_if_present(
         class,
@@ -2791,7 +2796,7 @@ fn native_rule_attributes(
             } else {
                 AttributeProvenance::Default
             },
-            CoercedAttributeValue::LabelList(srcs.clone()),
+            CoercedAttributeValue::label_list(srcs.iter().cloned()),
         ),
         PackageTargetKind::Alias {
             actual: AliasActual::Visible(actual),
@@ -2849,7 +2854,7 @@ fn native_rule_attributes(
                 &mut values,
                 "constraint_values",
                 setting.constraint_values.provenance,
-                CoercedAttributeValue::LabelList(setting.constraint_values.value.clone()),
+                CoercedAttributeValue::label_list(setting.constraint_values.value.iter().cloned()),
             );
         }
         PackageTargetKind::JavaPluginsFlagAlias => {}
@@ -2877,14 +2882,14 @@ fn native_rule_attributes(
                 } else {
                     AttributeProvenance::Default
                 },
-                CoercedAttributeValue::LabelList(Arc::from(membership.tests())),
+                CoercedAttributeValue::label_list(membership.tests().iter().cloned()),
             );
             set_native_value(
                 class,
                 &mut values,
                 "$implicit_tests",
                 AttributeProvenance::Implicit,
-                CoercedAttributeValue::LabelList(Arc::from(membership.implicit_tests())),
+                CoercedAttributeValue::label_list(membership.implicit_tests().iter().cloned()),
             );
         }
         PackageTargetKind::NativeToolchain(native) => {
@@ -2914,7 +2919,7 @@ fn native_rule_attributes(
                     default_constraint_value
                         .as_ref()
                         .map_or(CoercedAttributeValue::None, |label| {
-                            CoercedAttributeValue::Label(label.clone())
+                            CoercedAttributeValue::label(label.clone())
                         }),
                 ),
                 NativeToolchainTarget::ConstraintValue { constraint_setting } => {
@@ -2923,7 +2928,7 @@ fn native_rule_attributes(
                         &mut values,
                         "constraint_setting",
                         AttributeProvenance::Explicit,
-                        CoercedAttributeValue::Label(constraint_setting.clone()),
+                        CoercedAttributeValue::label(constraint_setting.clone()),
                     );
                 }
                 NativeToolchainTarget::Platform { constraint_values } => {
@@ -2932,7 +2937,7 @@ fn native_rule_attributes(
                         &mut values,
                         "constraint_values",
                         AttributeProvenance::Explicit,
-                        CoercedAttributeValue::LabelList(constraint_values.clone()),
+                        CoercedAttributeValue::label_list(constraint_values.iter().cloned()),
                     );
                     set_native_value(
                         class,
@@ -2958,28 +2963,28 @@ fn native_rule_attributes(
                         &mut values,
                         "toolchain_type",
                         AttributeProvenance::Explicit,
-                        CoercedAttributeValue::Label(toolchain_type.clone()),
+                        CoercedAttributeValue::label(toolchain_type.clone()),
                     );
                     set_native_value(
                         class,
                         &mut values,
                         "toolchain",
                         AttributeProvenance::Explicit,
-                        CoercedAttributeValue::Label(implementation.clone()),
+                        CoercedAttributeValue::label(implementation.clone()),
                     );
                     set_native_value(
                         class,
                         &mut values,
                         "exec_compatible_with",
                         exec_compatible_with.provenance(),
-                        CoercedAttributeValue::LabelList(exec_compatible_with.value().clone()),
+                        CoercedAttributeValue::label_list(exec_compatible_with.value().iter().cloned()),
                     );
                     set_native_value(
                         class,
                         &mut values,
                         "target_compatible_with",
                         target_compatible_with.provenance(),
-                        CoercedAttributeValue::LabelList(target_compatible_with.value().clone()),
+                        CoercedAttributeValue::label_list(target_compatible_with.value().iter().cloned()),
                     );
                     set_native_value(
                         class,
@@ -3002,7 +3007,7 @@ fn native_rule_attributes(
                             &mut values,
                             "$config_dependencies",
                             AttributeProvenance::Implicit,
-                            CoercedAttributeValue::LabelList(config_dependencies.into()),
+                            CoercedAttributeValue::label_list(config_dependencies),
                         );
                     }
                 }
@@ -3022,7 +3027,7 @@ fn native_rule_attributes(
                 &mut values,
                 "$config_dependencies",
                 AttributeProvenance::Implicit,
-                CoercedAttributeValue::LabelList(config_dependencies.into()),
+                CoercedAttributeValue::label_list(config_dependencies),
             );
         }
     }
@@ -3075,12 +3080,13 @@ fn reject_filegroup_data_duplicates(
 }
 
 fn reject_duplicate_canonical_labels(
-    labels: &[CanonicalLabel],
+    labels: &[impl std::borrow::Borrow<CanonicalLabel>],
     attribute: &str,
     rule: &str,
 ) -> anyhow::Result<()> {
     let mut seen = SmallSet::new();
     for label in labels {
+        let label = label.borrow();
         let package = label.package();
         let identity = (
             package.repo().as_str(),
@@ -3826,7 +3832,7 @@ fn coerce_native_overrides<'v>(
                     }
                     CoercedAttributeValue::LabelList(values) => {
                         let mut sorted = values.to_vec();
-                        sorted.sort_by(CanonicalLabel::bazel_natural_cmp);
+                        sorted.sort_by(|left, right| left.bazel_natural_cmp(right));
                         *values = sorted.into();
                     }
                     _ => {}
@@ -3876,7 +3882,7 @@ fn selector_key_labels(value: &CoercedAttributeValue) -> Vec<CanonicalLabel> {
 fn intrinsic_default(kind: AttributeKind) -> CoercedAttributeValue {
     match kind {
         AttributeKind::Label | AttributeKind::Output => CoercedAttributeValue::None,
-        AttributeKind::LabelList => CoercedAttributeValue::LabelList(Arc::from([])),
+        AttributeKind::LabelList => CoercedAttributeValue::label_list([]),
         AttributeKind::String => CoercedAttributeValue::String(CompactString::default()),
         AttributeKind::StringList => CoercedAttributeValue::StringList(Arc::from([])),
         AttributeKind::StringListDict => CoercedAttributeValue::StringListDict(Arc::from([])),
@@ -3951,7 +3957,7 @@ fn coerce_raw_value(
             .collect::<anyhow::Result<Vec<_>>>()
     };
     match kind {
-        AttributeKind::Label => Ok(CoercedAttributeValue::Label(context.label(raw, "label")?)),
+        AttributeKind::Label => Ok(CoercedAttributeValue::label(context.label(raw, "label")?)),
         AttributeKind::Output => Ok(CoercedAttributeValue::Output(
             context.output(raw, "output")?,
         )),
@@ -4041,7 +4047,7 @@ fn coerce_raw_value(
                     .collect::<anyhow::Result<Vec<_>>>()?
             };
             Ok(if kind == AttributeKind::LabelList {
-                CoercedAttributeValue::LabelList(values.into())
+                CoercedAttributeValue::label_list(values)
             } else {
                 CoercedAttributeValue::OutputList(values.into())
             })
@@ -4142,6 +4148,15 @@ fn coerce_starlark_value(
     if kind == AttributeKind::Label && value.is_none() {
         return Ok(CoercedAttributeValue::None);
     }
+    let raw = starlark_attribute_raw_value(kind, attribute_name, value)?;
+    coerce_raw_value(RawLabelContext::Package(recorder), kind, &raw)
+}
+
+fn starlark_attribute_raw_value(
+    kind: AttributeKind,
+    attribute_name: &str,
+    value: Value,
+) -> anyhow::Result<RawAttributeValue> {
     if matches!(
         kind,
         AttributeKind::LabelList | AttributeKind::OutputList | AttributeKind::StringList
@@ -4153,10 +4168,9 @@ fn coerce_starlark_value(
         }
         anyhow::bail!("attribute `{attribute_name}` must be a list of labels");
     }
-    let raw = raw_attribute_value(value).map_err(|_| {
+    raw_attribute_value(value).map_err(|_| {
         anyhow::anyhow!("attribute `{attribute_name}` must contain only string labels")
-    })?;
-    coerce_raw_value(RawLabelContext::Package(recorder), kind, &raw)
+    })
 }
 
 fn coerce_direct_starlark_rule_value(
@@ -4302,10 +4316,11 @@ fn coerce_native_direct_label(
     attribute: &str,
     value: Value,
 ) -> anyhow::Result<CanonicalLabel> {
-    match coerce_starlark_value(recorder, AttributeKind::Label, attribute, false, value)? {
-        CoercedAttributeValue::Label(label) => Ok(label),
-        _ => anyhow::bail!("attribute `{attribute}` must be a label"),
+    if value.is_none() {
+        anyhow::bail!("attribute `{attribute}` must be a label");
     }
+    let raw = native_direct_label_raw_value(AttributeKind::Label, attribute, value)?;
+    RawLabelContext::Package(recorder).label(&raw, "label")
 }
 
 fn coerce_native_direct_labels(
@@ -4313,10 +4328,26 @@ fn coerce_native_direct_labels(
     attribute: &str,
     value: Value,
 ) -> anyhow::Result<Arc<[CanonicalLabel]>> {
-    match coerce_starlark_value(recorder, AttributeKind::LabelList, attribute, false, value)? {
-        CoercedAttributeValue::LabelList(labels) => Ok(labels),
-        _ => anyhow::bail!("attribute `{attribute}` must be a list of labels"),
+    let raw = native_direct_label_raw_value(AttributeKind::LabelList, attribute, value)?;
+    let RawAttributeValue::List(values) = raw else {
+        anyhow::bail!("attribute must be a list of labels");
+    };
+    let context = RawLabelContext::Package(recorder);
+    values
+        .iter()
+        .map(|value| context.label(value, "label list"))
+        .collect()
+}
+
+fn native_direct_label_raw_value(
+    kind: AttributeKind,
+    attribute: &str,
+    value: Value,
+) -> anyhow::Result<RawAttributeValue> {
+    if SelectorValue::from_value(value).is_some() {
+        anyhow::bail!("attribute `{attribute}` is not configurable and cannot use select()");
     }
+    starlark_attribute_raw_value(kind, attribute, value)
 }
 
 fn coerce_native_direct_label_keyed_strings(
@@ -5735,22 +5766,6 @@ fn starlark_builtin_ordinary_dependency(name: &str, kind: AttributeKind) -> bool
     kind.contributes_ordinary_dependencies() && !matches!(name, "visibility" | "transitive_configs")
 }
 
-fn starlark_effective_visibility(
-    visibility: &RuleVisibility,
-) -> anyhow::Result<CoercedAttributeValue> {
-    let labels: Arc<[CanonicalLabel]> =
-        match visibility {
-            RuleVisibility::Public => Arc::from([
-                CanonicalLabel::parse("@@//visibility:public").map_err(anyhow::Error::msg)?
-            ]),
-            RuleVisibility::Private => Arc::from([
-                CanonicalLabel::parse("@@//visibility:private").map_err(anyhow::Error::msg)?
-            ]),
-            RuleVisibility::Restricted(restricted) => restricted.declared_labels().to_vec().into(),
-        };
-    Ok(CoercedAttributeValue::LabelList(labels))
-}
-
 fn starlark_generator_metadata(
     recorder: &PackageRecorder,
     eval: &Evaluator<'_, '_, '_>,
@@ -5810,7 +5825,7 @@ fn symbolic_macro_generator_metadata(
 }
 
 fn starlark_fixed_label(value: &str) -> CoercedAttributeValue {
-    CoercedAttributeValue::Label(CanonicalLabel::parse(value).expect("static Bazel tools label"))
+    CoercedAttributeValue::label(CanonicalLabel::parse(value).expect("static Bazel tools label"))
 }
 
 fn starlark_builtin_default(
@@ -5851,11 +5866,11 @@ fn starlark_builtin_default(
         ),
         "package_metadata" => (
             AttributeProvenance::Default,
-            CoercedAttributeValue::LabelList(package_metadata.clone()),
+            CoercedAttributeValue::label_list(package_metadata.iter().cloned()),
         ),
         "$config_dependencies" => (
             AttributeProvenance::Implicit,
-            CoercedAttributeValue::LabelList(Arc::from([])),
+            CoercedAttributeValue::label_list([]),
         ),
         "size" => (
             AttributeProvenance::Default,
@@ -5883,10 +5898,10 @@ fn starlark_builtin_default(
         ),
         "$test_runtime" => (
             AttributeProvenance::Implicit,
-            CoercedAttributeValue::LabelList(Arc::from([CanonicalLabel::parse(
+            CoercedAttributeValue::label_list([CanonicalLabel::parse(
                 "@@bazel_tools//tools/test:runtime",
             )
-            .expect("static Bazel tools label")])),
+            .expect("static Bazel tools label")]),
         ),
         "$test_setup_script" => (
             AttributeProvenance::Implicit,
@@ -5936,7 +5951,7 @@ fn normalize_starlark_value(
         }
         CoercedAttributeValue::LabelList(values) => {
             let mut values = values.to_vec();
-            values.sort_by(CanonicalLabel::bazel_natural_cmp);
+            values.sort_by(|left, right| left.bazel_natural_cmp(right));
             CoercedAttributeValue::LabelList(values.into())
         }
         CoercedAttributeValue::Selector {
@@ -6579,7 +6594,7 @@ fn coerce_module_extension_value(
             .as_i32()
             .map(CoercedAttributeValue::Integer)
             .ok_or_else(|| CompactString::from("integer is outside i32")),
-        (AttributeKind::Label, _) => label(raw).map(CoercedAttributeValue::Label),
+        (AttributeKind::Label, _) => label(raw).map(CoercedAttributeValue::label),
         (AttributeKind::Output, _) => output(raw).map(CoercedAttributeValue::Output),
         (AttributeKind::IntegerList, _) => module_extension_sequence(raw)?
             .iter()
@@ -6602,7 +6617,7 @@ fn coerce_module_extension_value(
             .iter()
             .map(label)
             .collect::<Result<Vec<_>, _>>()
-            .map(|values| CoercedAttributeValue::LabelList(values.into())),
+            .map(|values| CoercedAttributeValue::label_list(values)),
         (AttributeKind::OutputList, _) => module_extension_sequence(raw)?
             .iter()
             .map(output)
@@ -7216,7 +7231,7 @@ fn coerce_label_default(
     source: &BzlModuleIdentity,
 ) -> anyhow::Result<CoercedAttributeValue> {
     if let Some(label) = StarlarkLabel::from_value(value) {
-        return Ok(CoercedAttributeValue::Label(label.canonical().clone()));
+        return Ok(CoercedAttributeValue::label(label.canonical().clone()));
     }
     let raw = raw_attribute_value(value)?;
     coerce_raw_value(
@@ -8476,7 +8491,7 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                     .as_ref()
                     .cloned()
                     .unwrap_or(default_visibility);
-                let visibility_value = starlark_effective_visibility(&effective_visibility)?;
+                let visibility_value = visibility_value(&effective_visibility);
                 let generator = starlark_generator_metadata(recorder, eval);
                 let mut schema = Vec::with_capacity(self.schema.len());
                 let mut values = Vec::with_capacity(self.schema.len());
@@ -8710,7 +8725,7 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                 replace_starlark_builtin_value(
                     &mut values,
                     "$config_dependencies",
-                    CoercedAttributeValue::LabelList(config_dependencies.into()),
+                    CoercedAttributeValue::label_list(config_dependencies),
                     AttributeProvenance::Implicit,
                 );
                 if values
@@ -8813,11 +8828,15 @@ fn allocate_macro_attribute<'v>(
         CoercedAttributeValue::Integer(value) => heap.alloc(*value),
         CoercedAttributeValue::IntegerList(values) => heap.alloc(AllocList(values.iter().copied())),
         CoercedAttributeValue::String(value) => heap.alloc_str(value).to_value(),
-        CoercedAttributeValue::Label(value) | CoercedAttributeValue::Output(value) => label(value),
+        CoercedAttributeValue::Label(value) => label(value),
+        CoercedAttributeValue::Output(value) => label(value),
         CoercedAttributeValue::StringList(values) => {
             heap.alloc(AllocList(values.iter().map(|value| value.as_str())))
         }
-        CoercedAttributeValue::LabelList(values) | CoercedAttributeValue::OutputList(values) => {
+        CoercedAttributeValue::LabelList(values) => {
+            heap.alloc(AllocList(values.iter().map(Arc::as_ref).map(label)))
+        }
+        CoercedAttributeValue::OutputList(values) => {
             heap.alloc(AllocList(values.iter().map(label)))
         }
         CoercedAttributeValue::StringDict(values) => heap.alloc(AllocDict(
@@ -8998,7 +9017,7 @@ fn invoke_rule_label_computed_default(
             result.get_type()
         )
     })?;
-    Ok(CoercedAttributeValue::Label(label.canonical().clone()))
+    Ok(CoercedAttributeValue::label(label.canonical().clone()))
 }
 
 fn invoke_rule_outputs_callback(
@@ -12501,7 +12520,7 @@ mod module_extension_definition_tests {
         assert_eq!(prepared[2].1, CoercedAttributeValue::Integer(7));
         assert_eq!(
             prepared[3].1,
-            CoercedAttributeValue::Label(CanonicalLabel::parse("@@dep+//pkg:item").unwrap())
+            CoercedAttributeValue::label(CanonicalLabel::parse("@@dep+//pkg:item").unwrap())
         );
 
         let omitted =
@@ -12579,7 +12598,7 @@ mod module_extension_definition_tests {
             "target",
             AttributeKind::Label,
             false,
-            Some(CoercedAttributeValue::Label(
+            Some(CoercedAttributeValue::label(
                 CanonicalLabel::parse("@@dep+//:default").unwrap(),
             )),
         )];
@@ -12598,7 +12617,7 @@ mod module_extension_definition_tests {
                 "target",
                 AttributeKind::Label,
                 false,
-                Some(CoercedAttributeValue::Label(
+                Some(CoercedAttributeValue::label(
                     CanonicalLabel::parse("@@missing+//:default").unwrap(),
                 )),
             ),
@@ -12626,7 +12645,7 @@ mod module_extension_definition_tests {
         .unwrap();
         assert_eq!(
             prepared[1].1,
-            CoercedAttributeValue::Label(CanonicalLabel::parse("@@missing+//:default").unwrap())
+            CoercedAttributeValue::label(CanonicalLabel::parse("@@missing+//:default").unwrap())
         );
         let prepared = prepare_module_extension_tag_attributes(
             &[tag_attribute(
@@ -13010,19 +13029,16 @@ ext = module_extension(
                 prepare_module_extension_tag_attributes(schema, &raw, &context, &mapping).unwrap();
             assert_eq!(
                 prepared[0].1,
-                CoercedAttributeValue::LabelList(Arc::from([CanonicalLabel::parse(&format!(
+                CoercedAttributeValue::label_list([CanonicalLabel::parse(&format!(
                     "@@//:{filename}"
                 ))
-                .unwrap()]))
+                .unwrap()])
             );
         }
         let omitted =
             prepare_module_extension_tag_attributes(schema, &SmallMap::new(), &context, &mapping)
                 .unwrap();
-        assert_eq!(
-            omitted[0].1,
-            CoercedAttributeValue::LabelList(Arc::from([]))
-        );
+        assert_eq!(omitted[0].1, CoercedAttributeValue::label_list([]));
         let wrong_type = SmallMap::from_iter([(
             CompactString::from("manifests"),
             NonrootAttributeValue::List(Arc::from([NonrootAttributeValue::Int(

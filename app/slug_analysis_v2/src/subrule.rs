@@ -164,7 +164,7 @@ pub(crate) fn configured_dependency_rows(
             let labels = match attribute.default() {
                 ConfiguredDependencyDefault::Literal(value) => {
                     let mut labels = Vec::new();
-                    value.visit_labels(&mut |label| labels.push(Arc::new(label.clone())));
+                    value.visit_label_owners(&mut |label| labels.push(label));
                     labels
                 }
                 ConfiguredDependencyDefault::ConfigurationField(identity) => configuration
@@ -357,7 +357,7 @@ fn source_file_label(result: &ConfiguredNodeResult) -> Option<&CanonicalLabel> {
         .files()
         .singleton_value()?;
     match value.kind() {
-        AnalysisValueKind::Artifact(AnalysisArtifact::Source(label)) if label == actual => {
+        AnalysisValueKind::Artifact(AnalysisArtifact::Source(label)) if label == actual.as_ref() => {
             Some(label)
         }
         _ => None,
