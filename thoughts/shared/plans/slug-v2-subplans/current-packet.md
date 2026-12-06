@@ -171,12 +171,13 @@ Two pinned O3 self-cquery replays return 903 locked Generate entries in
 10.55–10.67 s and reach the 27 s work deadline. The measured replay completes
 171 Archives and 217 finalizations. Archive dispatch takes 8.36 s, including
 4.10 s in XZ. The 740 mixed-path retries take 5.21 s. Peak native FDs are 352.
-Loading and configured analysis walk aligned attribute rows. Analysis reuses
-the loaded target and its sparse metadata ordinal. All 405 O3 tests and a
-public CLI cquery pass. Across eight pinned O3 replays, candidates reach
-170–171 Archives versus 170. At 500 ms sampling, paired anonymous peak PSS
-differs by at most 3.1 MiB. All runs return 903 locked Generate entries and
-reach the work deadline.
+Aligned attribute rows and shared target ordinals pass 405 O3 checks and public
+cquery (`4a664c247`). The O3 pairs reach 170–171 Archives versus 170.
+Retire the shared package owner and hashed ordinal trial. It passes 1,662 O3
+checks and cuts varied-name lookup in a 64-target package from 18.8 to 9.0 ns.
+Paired 60 s replays add 566–626 ms and reach the same 357 Archives. The 27 s
+deadline cancels two Loading workers through panicking Host glob and package
+inventory DICE checks. Cancellation cleanup remains open.
 Frozen rules share one loaded schema across packages. The inline frozen rule
 shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
 Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
