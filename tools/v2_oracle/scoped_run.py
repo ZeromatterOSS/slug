@@ -79,7 +79,8 @@ def _reap_children() -> None:
 
 
 @contextmanager
-def _child_scope() -> Iterator[None]:
+def supervised_children() -> Iterator[None]:
+    """Reap this command's descendants before its caller retires their scratch."""
     if sys.platform != "linux":
         yield
         return
@@ -113,7 +114,7 @@ def _child_scope() -> Iterator[None]:
 @contextmanager
 def supervised_scratch_directory(parent: Path, min_free_bytes: int = 0) -> Iterator[Path]:
     """Own scratch and descendants of a standalone validation runner."""
-    with terminating_signals(), scratch_directory(parent, min_free_bytes) as root, _child_scope():
+    with terminating_signals(), scratch_directory(parent, min_free_bytes) as root, supervised_children():
         yield root
 
 

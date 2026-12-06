@@ -127,15 +127,11 @@ class PacketValidateTest(unittest.TestCase):
 
     def test_lock_contention_fails_before_build(self) -> None:
         self.fixture("one")
-        lock_path = self.root / "target" / "v2_packet_validate" / "packet.lock"
-        lock_path.parent.mkdir(parents=True)
-        with lock_path.open("a+", encoding="utf-8") as lock_file:
-            import fcntl
-
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with packet_validate._packet_lock():
             with mock.patch.object(packet_validate.subprocess, "run") as run:
                 result = packet_validate.main(["--fixture", "one"])
         self.assertEqual(2, result)
+        self.assertFalse((self.root / "target").exists())
         run.assert_not_called()
 
     def test_overlong_daemon_socket_path_fails_before_build(self) -> None:
@@ -179,6 +175,49 @@ class PacketValidateTest(unittest.TestCase):
         self.assertEqual("second", run.call_args_list[-1].args[0][-1])
         argv = run.call_args_list[-1].args[0]
         self.assertFalse(Path(argv[argv.index("--run-root") + 1]).exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "descendant supervision uses Linux subreaping")
+    def test_failed_fixture_reaps_its_detached_child_before_next_fixture(self) -> None:
+        self.fixture("first")
+        self.fixture("second")
+        self.binary()
+        detached_pid = None
+        first_output = None
+
+        def run_fixture(
+            fixture: packet_validate.Fixture,
+            _slug: Path,
+            scratch: Path,
+            _timeout: int,
+            env: dict[str, str],
+        ) -> int:
+            nonlocal detached_pid, first_output
+            if fixture.name == "first":
+                first_output = scratch / "ob"
+                first_output.mkdir()
+                launch = (
+                    "import subprocess, sys; "
+                    "child = subprocess.Popen([sys.executable, '-B', '-c', "
+                    "'import time; time.sleep(8)'], start_new_session=True, "
+                    "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+                    "print(child.pid)"
+                )
+                detached_pid = int(subprocess.check_output(
+                    [sys.executable, "-B", "-c", launch], cwd=first_output, env=env, timeout=5,
+                ))
+                return 1
+            self.assertIsNotNone(detached_pid)
+            self.assertFalse(Path(f"/proc/{detached_pid}").exists())
+            self.assertIsNotNone(first_output)
+            self.assertFalse(first_output.exists())
+            return 0
+
+        with (
+            mock.patch.object(packet_validate, "_build_slug", return_value=True),
+            mock.patch.object(packet_validate, "_run_fixture", side_effect=run_fixture) as run,
+        ):
+            self.assertEqual(1, packet_validate.main(["--fixture", "first", "--fixture", "second"]))
+        self.assertEqual(2, run.call_count)
 
     def test_missing_or_nonexecutable_binary_fails_before_fixtures(self) -> None:
         self.fixture("one")

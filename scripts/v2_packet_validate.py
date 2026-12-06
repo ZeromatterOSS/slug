@@ -23,7 +23,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools.v2_oracle_lib.fixture import Fixture, discover_fixtures
-from tools.v2_oracle.scoped_run import scratch_directory, scratch_env
+from tools.v2_oracle.scoped_run import (
+    scratch_directory,
+    scratch_env,
+    supervised_children,
+    terminating_signals,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,17 +102,15 @@ def _validate_daemon_socket_paths(selected: list[Fixture], run_root: Path) -> li
 
 @contextmanager
 def _packet_lock() -> Iterator[None]:
-    lock_path = REPO_ROOT / "target" / "v2_packet_validate" / "packet.lock"
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+", encoding="utf-8") as lock_file:
+    checkout = os.open(REPO_ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
         try:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(checkout, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise RuntimeError("another V2 packet validation is already running") from exc
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        yield
+    finally:
+        os.close(checkout)
 
 
 def _build_slug(env: dict[str, str]) -> bool:
@@ -175,7 +178,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        with _packet_lock(), scratch_directory(Path(tempfile.gettempdir())) as run_root:
+        with (
+            _packet_lock(),
+            terminating_signals(),
+            scratch_directory(Path(tempfile.gettempdir())) as run_root,
+        ):
             child_env = scratch_env(run_root)
             daemon_path_failures = _validate_daemon_socket_paths(selected, run_root)
             if daemon_path_failures:
@@ -183,7 +190,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(failure, file=sys.stderr)
                 print(f"result: failed ({len(daemon_path_failures)} failure(s))")
                 return 1
-            if not _build_slug(child_env):
+            with supervised_children():
+                built = _build_slug(child_env)
+            if not built:
                 print("Slug build failed", file=sys.stderr)
                 return 1
             slug = _slug_binary()
@@ -193,7 +202,8 @@ def main(argv: list[str] | None = None) -> int:
 
             failures: list[str] = []
             for fixture in selected:
-                exit_code = _run_fixture(fixture, slug, run_root, args.timeout, child_env)
+                with supervised_children():
+                    exit_code = _run_fixture(fixture, slug, run_root, args.timeout, child_env)
                 if exit_code is None:
                     failures.append(f"{fixture.name}: oracle could not start")
                 elif exit_code != 0:
@@ -211,7 +221,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"result: ok ({len(selected)} fixture(s))")
             return 0
     except RuntimeError as exc:
-        print(f"validation lock failed: {exc}", file=sys.stderr)
+        print(f"packet validation failed: {exc}", file=sys.stderr)
         return 2
     except (OSError, ValueError) as exc:
         print(f"validation scratch failed: {exc}", file=sys.stderr)
