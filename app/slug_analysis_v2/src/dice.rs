@@ -2232,12 +2232,10 @@ fn configured_file_path(label: &CanonicalLabel) -> String {
 }
 
 fn file_target_providers(
-    artifact: AnalysisArtifact,
+    default: DefaultInfo,
     generator: Option<&ConfiguredNodeResult>,
 ) -> ProviderCollection {
-    let mut providers = vec![ProviderValue::DefaultInfo(DefaultInfo::from_file_target(
-        artifact,
-    ))];
+    let mut providers = vec![ProviderValue::DefaultInfo(default)];
     if let Some(validation) = generator
         .and_then(|generator| generator.providers().output_group_info())
         .and_then(|groups| groups.groups().get("_validation"))
@@ -5541,11 +5539,18 @@ impl ConfiguredNodeAnalysisKey {
                             .unwrap_or_else(|| label.target().clone());
                         let mut source = label.with_target(target);
                         source.share_repository_backing(package.runfiles_package().package().repo());
+                        let ordinals = ctx
+                            .global_data()
+                            .get::<slug_build_api_v2::SourceArtifactOrdinals>()
+                            .ok();
                         return root_analysis_driver_complete(native_configured_result(
                             package,
                             self.node.clone(),
                             ConfiguredNodeKind::SourceFile,
-                            file_target_providers(AnalysisArtifact::Source(source), None),
+                            file_target_providers(
+                                DefaultInfo::from_source_file_target(source, ordinals),
+                                None,
+                            ),
                             None,
                             Vec::new(),
                             &[],
@@ -6307,7 +6312,10 @@ impl ConfiguredNodeAnalysisKey {
                     )));
                 };
                 let providers = file_target_providers(
-                    derived_artifact(owner, configured_file_path(label)),
+                    DefaultInfo::from_file_target(derived_artifact(
+                        owner,
+                        configured_file_path(label),
+                    )),
                     Some(&child),
                 );
                 let edges = vec![crate::configured_target::ConfiguredEdge::new(

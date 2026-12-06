@@ -107,6 +107,7 @@ pub use analysis_value::AnalysisValueType;
 pub use analysis_value::ConfiguredTargetValue;
 pub use analysis_value::ProviderIdentity;
 pub use analysis_value::ProviderOccurrence;
+pub use analysis_value::SourceArtifactOrdinals;
 pub use args_mapper::ArgsDirectoryContext;
 pub use args_mapper::ArgsExpansionError;
 pub use args_mapper::NoopArgsDirectoryContext;

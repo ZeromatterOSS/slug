@@ -488,12 +488,12 @@ impl FilesToRunProvider {
     }
 
     pub fn single_executable_without_support(executable: AnalysisArtifact) -> Self {
-        let files = AnalysisDepset::new(
-            DepsetOrder::Default,
-            vec![AnalysisValue::artifact(executable)],
-            Vec::new(),
-        )
-        .expect("a singleton executable artifact depset is valid");
+        Self::singleton_executable(AnalysisValue::artifact(executable))
+    }
+
+    fn singleton_executable(executable: AnalysisValue) -> Self {
+        let files = AnalysisDepset::new(DepsetOrder::Default, vec![executable], Vec::new())
+            .expect("a singleton executable artifact depset is valid");
         Self {
             contents: FilesToRunContents::SingletonExecutable(files),
             support: None,
@@ -599,6 +599,18 @@ impl DefaultInfo {
     pub fn from_file_target(artifact: AnalysisArtifact) -> Self {
         Self {
             files_to_run: FilesToRunProvider::single_executable_without_support(artifact),
+            details: None,
+        }
+    }
+
+    pub fn from_source_file_target(
+        label: slug_identity_v2::CanonicalLabel,
+        ordinals: Option<&crate::SourceArtifactOrdinals>,
+    ) -> Self {
+        Self {
+            files_to_run: FilesToRunProvider::singleton_executable(
+                AnalysisValue::native_source_artifact(label, ordinals),
+            ),
             details: None,
         }
     }

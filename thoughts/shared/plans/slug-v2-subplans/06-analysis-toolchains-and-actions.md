@@ -142,11 +142,12 @@ the bits required by the alias count, and targets use the narrower absolute or
 relative range. The mask and target words share an allocation. Each alias
 owns its original slot and storage edge and borrows the anchor's descriptor.
 Configured source labels share the loaded package's repository text and draw
-target names from a bounded workspace pool. Arena certificates count exact
-repository allocations and merge target name masks by pool and ordinal.
-Each inherited word includes the corresponding bits from its predecessors. An
-exact source target with one native DefaultInfo retains its checked singleton
-file view in one row. Its frozen target remains the original for replay.
+target names from a bounded workspace pool. Native source Files also carry a
+workspace ordinal minted with the actual allocation. Arena certificates count
+exact repository allocations and merge weighted masks for File backings and
+target names. Each inherited word includes the corresponding predecessor bits.
+An exact source target with one native DefaultInfo retains its checked
+singleton file view in one row. Its frozen target remains the original for replay.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated

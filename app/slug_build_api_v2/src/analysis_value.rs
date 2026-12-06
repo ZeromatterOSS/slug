@@ -13,9 +13,12 @@ use std::error::Error;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::Once;
+use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicUsize;
 
 use allocative::Allocative;
@@ -1392,6 +1395,45 @@ fn merge_depset_type(
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct AnalysisValue(Arc<AnalysisValueData>);
 
+/// Allocates exact backing ordinals for native source Files in one workspace.
+/// An ordinal is minted with its AnalysisValue allocation and cloned with it.
+#[derive(Debug)]
+pub struct SourceArtifactOrdinals {
+    scope: Option<NonZeroU32>,
+    next: AtomicU32,
+}
+
+impl Default for SourceArtifactOrdinals {
+    fn default() -> Self {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        // Sealed values may outlive their workspace. Never recycle a scope
+        // number while any allocation from that scope could still be live.
+        static NEXT_SCOPE: AtomicU32 = AtomicU32::new(1);
+        let scope = NEXT_SCOPE
+            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+            .ok()
+            .and_then(NonZeroU32::new);
+        Self {
+            scope,
+            next: AtomicU32::new(0),
+        }
+    }
+}
+
+impl SourceArtifactOrdinals {
+    fn allocate(&self) -> Option<NonZeroU64> {
+        use std::sync::atomic::Ordering::Relaxed;
+
+        let scope = u64::from(self.scope?.get());
+        let ordinal = self
+            .next
+            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+            .ok()?;
+        NonZeroU64::new(scope << u32::BITS | u64::from(ordinal))
+    }
+}
+
 /// Owning allocation-identity key for transient Starlark value projection.
 ///
 /// This key retains the native Arc to prevent address reuse while it is in a
@@ -1437,7 +1479,7 @@ enum AnalysisValueData {
     String(CompactString),
     Label(CanonicalLabel),
     ConfiguredTarget(ConfiguredTargetValue),
-    Artifact(AnalysisArtifact),
+    Artifact(AnalysisArtifact, Option<NonZeroU64>),
     ArtifactRoot(crate::AnalysisArtifactRoot),
     List(Arc<[AnalysisValue]>),
     Tuple(Arc<[AnalysisValue]>),
@@ -1609,7 +1651,26 @@ impl AnalysisValue {
     }
 
     pub fn artifact(value: AnalysisArtifact) -> Self {
-        Self::new(AnalysisValueData::Artifact(value))
+        Self::new(AnalysisValueData::Artifact(value, None))
+    }
+
+    pub(crate) fn native_source_artifact(
+        label: CanonicalLabel,
+        ordinals: Option<&SourceArtifactOrdinals>,
+    ) -> Self {
+        Self::new(AnalysisValueData::Artifact(
+            AnalysisArtifact::Source(label),
+            ordinals.and_then(SourceArtifactOrdinals::allocate),
+        ))
+    }
+
+    pub(crate) fn source_artifact_ordinal(&self) -> Option<(usize, u32)> {
+        match self.0.as_ref() {
+            AnalysisValueData::Artifact(AnalysisArtifact::Source(_), Some(slot)) => {
+                Some(((slot.get() >> u32::BITS) as usize, slot.get() as u32))
+            }
+            _ => None,
+        }
     }
 
     /// Fixed allocation for an owned artifact, excluding any cloned text.
@@ -1619,7 +1680,7 @@ impl AnalysisValue {
 
     pub(crate) fn source_artifact_backing(&self) -> Option<(usize, &CanonicalLabel)> {
         match self.0.as_ref() {
-            AnalysisValueData::Artifact(AnalysisArtifact::Source(label)) => {
+            AnalysisValueData::Artifact(AnalysisArtifact::Source(label), _) => {
                 Some((Arc::as_ptr(&self.0) as usize, label))
             }
             _ => None,
@@ -1714,7 +1775,7 @@ impl AnalysisValue {
             AnalysisValueData::ConfiguredTarget(value) => {
                 AnalysisValueKind::ConfiguredTarget(value)
             }
-            AnalysisValueData::Artifact(value) => AnalysisValueKind::Artifact(value),
+            AnalysisValueData::Artifact(value, _) => AnalysisValueKind::Artifact(value),
             AnalysisValueData::ArtifactRoot(value) => AnalysisValueKind::ArtifactRoot(value),
             AnalysisValueData::List(value) => AnalysisValueKind::List(value),
             AnalysisValueData::Tuple(value) => AnalysisValueKind::Tuple(value),
@@ -1754,7 +1815,7 @@ impl AnalysisValue {
             AnalysisValueData::String(_) => AnalysisValueType::String,
             AnalysisValueData::Label(_) => AnalysisValueType::Label,
             AnalysisValueData::ConfiguredTarget(_) => AnalysisValueType::ConfiguredTarget,
-            AnalysisValueData::Artifact(_) => AnalysisValueType::Artifact,
+            AnalysisValueData::Artifact(..) => AnalysisValueType::Artifact,
             AnalysisValueData::ArtifactRoot(_) => AnalysisValueType::ArtifactRoot,
             AnalysisValueData::List(_) => AnalysisValueType::List,
             AnalysisValueData::Tuple(_) => AnalysisValueType::Tuple,
@@ -1844,7 +1905,7 @@ impl AnalysisValue {
     pub fn projection_identity(&self) -> Option<AnalysisProjectionIdentity> {
         if matches!(
             self.0.as_ref(),
-            AnalysisValueData::Artifact(AnalysisArtifact::Source(_))
+            AnalysisValueData::Artifact(AnalysisArtifact::Source(_), _)
         ) {
             return Some(AnalysisProjectionIdentity(self.dupe()));
         }
@@ -1969,7 +2030,7 @@ impl AnalysisValue {
                 left.identity == right.identity
                     && left.providers.publication_eq_with(&right.providers, state)
             }
-            (AnalysisValueData::Artifact(left), AnalysisValueData::Artifact(right)) => {
+            (AnalysisValueData::Artifact(left, _), AnalysisValueData::Artifact(right, _)) => {
                 left == right
             }
             (AnalysisValueData::ArtifactRoot(left), AnalysisValueData::ArtifactRoot(right)) => {
@@ -2112,7 +2173,7 @@ impl PartialEq for AnalysisValue {
                 AnalysisValueData::ConfiguredTarget(left),
                 AnalysisValueData::ConfiguredTarget(right),
             ) => left.identity == right.identity,
-            (AnalysisValueData::Artifact(left), AnalysisValueData::Artifact(right)) => {
+            (AnalysisValueData::Artifact(left, _), AnalysisValueData::Artifact(right, _)) => {
                 left == right
             }
             (AnalysisValueData::ArtifactRoot(left), AnalysisValueData::ArtifactRoot(right)) => {
@@ -2215,7 +2276,7 @@ impl Hash for AnalysisValue {
                 5u8.hash(state);
                 value.identity.hash(state);
             }
-            AnalysisValueData::Artifact(value) => {
+            AnalysisValueData::Artifact(value, _) => {
                 6u8.hash(state);
                 value.hash(state);
             }

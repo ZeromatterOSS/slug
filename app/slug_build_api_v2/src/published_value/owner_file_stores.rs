@@ -1,6 +1,8 @@
 //! Share successful closed file-store proofs during one publication draft.
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
+use super::row_backing_accounting::SourceBackingBits;
+use super::row_backing_accounting::SourceWord;
 use super::*;
 use crate::AnalysisDepset;
 use crate::DepsetStorageCharge;
@@ -48,30 +50,30 @@ impl FileStore<'_> {
     pub(super) fn backings(
         self,
         visits: u32,
-    ) -> Result<(impl Iterator<Item = RowBacking>, Option<(usize, u32)>), PublishedValueError> {
+    ) -> Result<(impl Iterator<Item = RowBacking>, SourceBackingBits), PublishedValueError> {
         // The full audit covers physical stores regardless of the logical
         // root. Only partition a leaf selected by the allocation itself.
         let leaf = match self {
             Self::Files(files) => files.sole_local_leaf(),
             _ => None,
         };
-        let (artifacts, target) = match leaf {
+        let (artifacts, bits) = match leaf {
             Some(file) => RowBacking::artifact(file)?,
-            None => ([None, None, None], None),
+            None => ([None, None, None], SourceBackingBits::default()),
         };
         let leaf_visits = artifacts
             .iter()
             .flatten()
             .map(|row| row.body.visits)
             .sum::<u32>()
-            + u32::from(target.is_some());
+            + bits.visits();
         let body = visits
             .checked_sub(leaf_visits)
             .ok_or(PublishedValueError::Invalid("file store leaf backing"))?;
         let store = RowBacking::new(self.identity(), RowBackingKind::FileStore, body);
         Ok((
             std::iter::once(store).chain(artifacts.into_iter().flatten()),
-            target,
+            bits,
         ))
     }
 
@@ -144,13 +146,15 @@ pub(super) struct AuditedFileStore {
 }
 
 impl AuditedFileStore {
-    pub(super) fn backings(&self) -> Result<impl Iterator<Item = RowBacking>, PublishedValueError> {
-        // Owner certificates retain the source name as part of their raw
-        // audit. Only the arena route currently composes ordinal words.
+    pub(super) fn backings(
+        &self,
+    ) -> Result<(impl Iterator<Item = RowBacking>, Option<SourceWord>), PublishedValueError> {
+        // Owner certificates keep source name facts in their raw audit and
+        // compose only the allocation proof for the source File itself.
         self.guard
             .store()
             .backings(self.visits)
-            .map(|(rows, _)| rows)
+            .map(|(rows, bits)| (rows, bits.artifact))
     }
 }
 

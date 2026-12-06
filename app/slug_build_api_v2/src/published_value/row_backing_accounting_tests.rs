@@ -1308,6 +1308,87 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
 }
 
 #[test]
+fn packed_source_artifacts_share_only_exact_allocations() {
+    let ordinals = crate::SourceArtifactOrdinals::default();
+    let other_scope = crate::SourceArtifactOrdinals::default();
+    let shared = CanonicalLabel::parse("@@//pkg:file").unwrap();
+    let external = CanonicalLabel::parse("@@dep+//:file").unwrap();
+    let run = |pack: bool| {
+        let make = |label: &CanonicalLabel| {
+            AnalysisValue::native_source_artifact(label.clone(), pack.then_some(&ordinals))
+        };
+        let first = make(&shared);
+        let separate = make(&shared);
+        let other =
+            AnalysisValue::native_source_artifact(shared.clone(), pack.then_some(&other_scope));
+        let external = make(&external);
+        assert_eq!(first, separate);
+        assert_eq!(first, other);
+        assert!(!first.shares_storage_with(&separate));
+        let publish = |files: &[AnalysisValue]| {
+            let depset =
+                AnalysisDepset::new(DepsetOrder::Default, files.to_vec(), Vec::new()).unwrap();
+            let mut builder = PublishedValueArenaBuilder::new();
+            let atom = builder.depset_atom_borrowed(&depset).unwrap();
+            row(&mut builder, PublishedNode::Native(atom));
+            finish(builder).unwrap()
+        };
+        let arena = publish(&[first.clone()]);
+        if pack {
+            assert_eq!(arena.0.row_backings.source_words.len(), 1);
+            assert!(
+                !arena
+                    .0
+                    .row_backings
+                    .entries
+                    .iter()
+                    .any(|row| row.body.kind == RowBackingKind::SourceArtifact)
+            );
+        }
+        // The native File-store owner and arena both guard this exact leaf.
+        // Independent but equal Files in either scope carry their own facts.
+        let owner = |file: AnalysisValue| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            let files = AnalysisDepset::new(DepsetOrder::Default, vec![file], Vec::new()).unwrap();
+            draft
+                .audit_owner_native(&AnalysisValue::depset(files))
+                .unwrap();
+            draft.finish_owner_backings().unwrap()
+        };
+        let import = |file| {
+            let mut importer = PublishedValueArenaBuilder::new();
+            importer
+                .count_root_owner_backing_reuse(&owner(file))
+                .unwrap();
+            importer.import(arena.clone()).unwrap();
+            importer.cached_import_visits().unwrap()
+        };
+        let exact = import(first.clone());
+        let distinct = import(separate);
+        assert_eq!(distinct, import(other));
+        assert_eq!(distinct - exact, source_artifact_visits(&shared) as usize);
+
+        // Two weights in the same ordinal block preserve their own facts.
+        let mut draft = PublishedValueArenaBuilder::new();
+        let mut publish_sources = |files: &[AnalysisValue]| {
+            let mut sources = PublishedValueArenaBuilder::new();
+            for file in files {
+                let id = sources.reserve().unwrap();
+                sources.set_source_artifact(id, file).unwrap();
+                sources
+                    .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+                    .unwrap();
+            }
+            draft.import(finish(sources).unwrap()).unwrap();
+        };
+        publish_sources(&[first.clone(), external.clone()]);
+        publish_sources(&[first, external]);
+        (exact, distinct, draft.cached_import_visits().unwrap())
+    };
+    assert_eq!(run(true), run(false));
+}
+
+#[test]
 fn source_artifacts_share_the_complete_backing_across_seals_and_imports() {
     let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
     let retained = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
