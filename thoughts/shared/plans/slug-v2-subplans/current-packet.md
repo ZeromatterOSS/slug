@@ -323,94 +323,31 @@ producer's validated map. Mixed batches keep sorted conflict detection and
 first-owner retention. All 70 selected default-feature O3 Core checks pass.
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons and checks pinned CrateInfo, executable and cache records. O3 Slug takes
-5.57–5.67 s first and 2.93–2.95 s on repeat. Bazel 9.2 takes 2.90–3.10 s and
-41–45 ms. The first-Build ratio is 1.80–1.96× against the 1.25× gate. Slug verifies
-cached outputs before staging inputs. Missing bytes trigger remote execution
-after source recertification. Keep full CAS readback before Execute.
-Bazel 9.2's `RemoteExecutionCache` caches presence and successful uploads for
-later `ensureInputsPresent` calls.
-Using the current frozen Archive seal digest avoids hashing the same file
-again during its first rooted digest observation. The full read, history
-charge and receipt publication checks stay. O3 pairs save 302–330 ms on first
-Build. All 42 focused Core checks and eight protected native checks pass.
+daemons and verifies pinned CrateInfo, executable and cache records. O3 Slug
+takes 5.57–5.67 s first and 2.93–2.95 s on repeat. Bazel 9.2 takes 2.90–3.10 s
+and 41–45 ms. The first-Build ratio is 1.80–1.96× against the 1.25× gate.
+Slug certifies outputs before staging inputs and recertifies sources on misses.
+Keep full CAS readback before Execute. Bazel's `RemoteExecutionCache` caches
+presence and successful uploads.
 
-After seal digest reuse, two stock O3 lanes spent 2.749–2.753 s before REAPI
-and 2.808–2.811 s after for first Build. Repeat spent 2.815–2.825 s before
-REAPI and 79–81 ms after. Daemon `rchar` rose by about 9.1 GB before REAPI
-on both builds, with zero physical reads. After the first REAPI connection,
-SHA-256 took 71–74% of user-mode samples. Entry counts attribute 2.42–2.43 GB
-of first-Build hashing to CAS readback and 586–605 MB to upload. Repeat readback
-hashed 7.8–8.6 MB. Before REAPI, identified SHA-256 callers processed 702–729 MB,
-led by rooted file reads and compressed Archive checks. Earlier decoder counts
-attribute 1.082–1.088 GB to repeat packed comparisons and 4.4 KB to publication.
-The current protected O3 control takes 5.716 s first and 2.931 s on repeat.
-SHA-256 accounts for 83–84% of first-Build user-mode samples after REAPI connects.
-Before the repeat connection, 49–51 of 829–869 samples land in artifact hashing.
-Artifact owners cache the hash of their full configuration bytes. Output roots
-reuse the existing projection. Equality remains structural and publication
-charges the hash storage. All 720 O3 tests and four protected lanes pass.
-First Builds save 117–151 ms and repeats save 121–170 ms in the two pairs.
-Paired peak daemon RSS rises 0.6–1.0 MiB.
-CAS readback fills the second stream with the largest eligible digest in the
-eight-entry window. Results and failures remain in digest order. Four O3 pairs
-save 23–41 ms on first Build.
-The four verified first-Build input closures share 606.09 MB. Their largest
-blobs, 186.89 and 153.29 MB, sit 16 stream positions apart in digest order.
-The 32-position trial shifted paired first Build by +63 and −14 ms. Keep eight
-positions and store one failure separately. O3 sizes the rows and error slot at
-312 bytes, down from 1,472 bytes. The compact queue passed the 94 REAPI and
-three protected checks. Its first-Build pairs were 15 and 74 ms faster.
-The sealed digest drain passed 42 focused O3 Core and eight native checks.
-Retire it after first Builds slowed by 13 and 19 ms. Repeats saved 46 and 34 ms
-with the pinned output and four cache hits. Retired packed-block and scope
-trials shifted repeat Build by +3/+57 ms and +7/−13 ms respectively.
-Discarded framed payloads accounted for 58% of sampled read bytes before the
-Linux drain. The drain keeps the complete rooted stream, scope and EOF checks.
-Packed bodies share one payload allocation per four blocks under the 2 MiB
-construction allowance and full decode checks. Snapshot rows and pinned Archive
-receipts use compact frames.
-All 33 focused O3 and five native Archive tests pass. Both retained pairs verify
-the pinned output and cache behavior, with wall shifts under 0.8% and paired
-peak daemon RSS shifts under 0.8 MiB.
+[Retained Build profiles][retained-build-history] identify rooted reads and
+Archive verification before REAPI, then SHA-256 in CAS readback and upload.
+Archive seal reuse saves 302–330 ms on first Build with full rooted reads,
+scope/history checks and receipt publication. Artifact-owner configuration
+hashes save 117–151 ms first and 121–170 ms on repeat with structural equality.
+CAS readback uses two responses, 1 MiB requests and an eight-entry window with
+digest-ordered results and failures. Keep packed four-block Archive bodies
+under the 2 MiB construction allowance and full scope, frame and EOF checks.
 
-Rust argv matched Bazel 9.2 (`eb76f6abf`). ActionKey deferred.
-Distdir order, frozen FileWrite and spill passed (`ad344eef7`). Sealed digest reuse
-checks current FD, path and scope. Sealing, refusal, Source64 and quota at
-`abf266471`, lines 30–48. REAPI certifies before effects. Keep bounded CAS/workers,
-drains, Source budget, freshness and cancellation.
-Held readers and post-miss Host drift block Execute. Close Process before transport,
-drain on the original clock and keep dormant backing charged. Registry drains
-after DICE idle. HTTPS resolver credit survives cancellation (`983981a62`).
-Retire readback before cleanup. EOF permits reuse
-(`3efd37aaa`). Pairing cut 60 reads to six (`4ef19b9b2`). Keep two responses,
-1 MiB requests, sorted failures and Source checks. H1/H2 Registry uses weak
-capabilities. H2 cancellation closes the connection (`abf266471`, lines 54–71).
-[NativeLink 1.7.1][native-cancel] returns `UNIMPLEMENTED` for `CancelOperation`.
-[Quota, reader release and nested Host proc][installed-quota] passed.
-Charge launcher FDs until drop. Attest directory, mount and namespace at admission
-and dispatch. Lifecycle and Generic coexistence at `41dfe1c8f`, lines 54–79.
-[Workspace][scoped-workspace] keeps input history.
-[Materialization][scoped-materialization] keeps slot history. [Retry inputs][retry-inputs]
-reuse committed cells. [Preparation][first-execute] and [digest window][source-digest-window] measured.
-[Grouped digests][native-retry-cohorts], [terminal inputs][root-cohorts] and [refills][readback-refill].
-[Uploads][upload-phases] queue 40–325 ms earlier. [PID1][native-child-exit], [Archive
-pairs][archive-pair-trial], [finalizers][need-repo] and [retries][workspace-graph] receipts.
-[CAS worker][sha-worker], [handoff][sha-handoff], [SHA][sha-backends].
-[Sealed capture][native-capture] keeps EOF, frame and scope checks, FD-before-credit
-retirement and both manifests.
-[Frozen file overlap][native-placement] regressed at O3.
-[Prompt ACKs][ack-connector] reduced [CAS stalls][cas-ack].
-[Early pre-upload][preupload-native], [ready width][native-frontier-width],
-[first reads][first-read-cost] and [eager seals][seal-digest-trial].
-[Repeat inflate][immutable-overlap], [sealed credit][capture-refund] and
-[sparse XZ][sparse-xz] led to [packed Source][native-packed], saving 145 ms.
-[Source overlap][retained-overlap], [retries][configured-outcomes],
-[edges][configured-edges] and [inventory][package-projection].
-[Execute phases][execute-phases], [upload width][bytestream-width], [reader frames][reader-jobs].
-[Archive comparisons][archive-body-comparisons], [origins][archive-emission],
-[writer proof][archive-writer-proof] and [native binding][native-binding].
-[Source creation][source-create] and [manifest reads][source-scan] reuse a parent FD.
+[Repository lifecycle and source receipts][source-lifecycle-history] cover
+Rust argv (exact), ActionKey (deferred), transport and storage trials, and
+accepted receipt links. Held readers and post-miss Host drift block Execute.
+Close Process before transport, drain on the original clock and keep dormant
+backing charged. Retire readback before cleanup and registry after DICE idle.
+H2 cancellation closes the connection. [NativeLink 1.7.1][native-cancel]
+returns `UNIMPLEMENTED` for `CancelOperation`. Charge launcher FDs until drop
+and attest directory, mount and namespace at admission and dispatch.
+Sealed capture retains both manifests and retires the FD before its credit.
 Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
 Exclude private message parsing, blind retries, unproven API repair, diagnostics
 as activation, source-demand pruning, Need cacheability, new routes, unselected
@@ -557,6 +494,8 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [analysis-failure-events]: wp1225-analysis-failure-events.json
 [prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/957dd9560/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L48-L111
 [configured-owner-receipts]: https://github.com/ZeromatterOSS/slug/blob/4f07803ee/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L62-L92
+[retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
+[source-lifecycle-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L377-L413
 [canonical-import-visits]: wp1225-canonical-import-visits.json
 [seal-row-counts]: wp1225-seal-row-counts.json
 [critical-profile]: wp1225-current-critical-profile.json
@@ -580,25 +519,6 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
-[scoped-workspace]: wp1225-workspace-slot-history-2026-11-29.json
-[scoped-materialization]: wp1225-materialization-slot-history-2026-11-29.json
-[retry-inputs]: wp1225-native-environment-cells-2026-11-29.json
-[source-digest-window]: wp1225-source-digest-window-acceptance-2026-11-29.json
-[native-retry-cohorts]: wp1225-grouped-archive-read-census-2026-11-29.json
-[root-cohorts]: wp1225-terminal-label-paths-2026-11-30.json
-[readback-refill]: wp1225-required-readback-refill-2026-11-29.json
-[upload-phases]: wp1225-verified-upload-body-sha-2026-11-30.json
-[native-child-exit]: wp1225-native-child-exit-acceptance-2026-11-29.json
-[archive-pair-trial]: wp1225-archive-whole-file-pair-trial-2026-11-29.json
-[need-repo]: wp1225-need-repository-phases-2026-11-29.json
-[sha-handoff]: wp1225-required-sha-handoff-replay-2026-11-29.json
-[sha-backends]: wp1225-required-sha-backends-2026-11-29.json
-[sha-worker]: wp1225-cas-worker-acceptance-2026-11-29.json
-[native-packed]: wp1225-native-packed-source-replay-2026-11-29.json
-[retained-overlap]: wp1225-retained-source-graph-overlap-2026-11-29.json
-[configured-outcomes]: wp1225-configured-analysis-retry-outcomes-2026-11-29.json
-[configured-edges]: wp1225-configured-analysis-changed-edges-2026-11-29.json
-[package-projection]: wp1225-package-inventory-projection-2026-11-29.json
 [prequeue-current]: wp1225-retained-gate-after-upload-body-sha-2026-11-30.json
 [ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
 [sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
@@ -614,32 +534,10 @@ Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
 [confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [installed-sweep]: wp1225-current-protected-correctness-2026-11-29.json
 [installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
-[execute-phases]: wp1225-payload-supervisor-phases-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [compact-layout]: wp1225-compact-source-layout-2026-11-29.json
-[bytestream-width]: wp1225-bytestream-width-trial-2026-11-29.json
-[reader-jobs]: wp1225-rooted-reader-frame-reuse-2026-11-30.json
-[archive-body-comparisons]: wp1225-writable-archive-body-comparisons-2026-11-29.json
-[archive-emission]: wp1225-archive-emission-origin-model-2026-11-29.json
-[archive-writer-proof]: wp1225-archive-writer-proof-2026-11-29.json
-[native-binding]: wp1225-native-predecessor-binding-2026-11-29.json
-[source-create]: wp1225-source-fused-parent-create-2026-11-29.json
-[source-scan]: wp1225-source-manifest-parent-reuse-2026-11-29.json
 [source-archive-phases]: wp1225-source-manifest-buffer-2026-11-30.json
-[native-capture]: wp1225-native-sealed-capture-acceptance-2026-11-29.json
-[native-placement]: wp1225-frozen-proof-window-2026-11-29.json
-[cas-ack]: wp1225-cas-control-rpc-ack-2026-11-29.json
-[ack-connector]: wp1225-reapi-ack-connector-acceptance-2026-11-29.json
-[native-frontier-width]: wp1225-native-frontier-width-2026-11-29.json
-[first-read-cost]: wp1225-frozen-archive-first-read-cost-2026-11-29.json
-[seal-digest-trial]: wp1225-seal-carried-digest-trial-2026-11-29.json
-[preupload-native]: wp1225-preupload-native-partition-2026-11-29.json
-[immutable-overlap]: wp1225-retained-immutable-archive-overlap-2026-11-29.json
-[capture-refund]: wp1225-sealed-capture-backing-refund-2026-11-29.json
-[sparse-xz]: wp1225-sparse-xz-replay-2026-11-29.json
-[workspace-graph]: wp1225-workspace-graph-retries-2026-11-29.json
-[first-execute]: wp1225-prequeue-refresh-2026-11-30.json
 [rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
 [public-rust-correctness]: wp1225-public-rust-correctness-refresh.json
 [glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
