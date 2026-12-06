@@ -235,8 +235,9 @@ booleans and None directly and retain the runfiles containment depth.
 Typed depset publication borrows frozen and mutable successors. One frame per
 active row stages successors in shared scratch, retaining resolved transitive
 IDs through row assembly. It preserves physical edge order and original slots.
-The sealed arena stores tagged successors in one buffer. Each row keeps
-its range, and one record holds the relation and complete destination.
+The sealed arena stores packed successor ranges in one buffer. Larger ranges
+record a uniform direct or transitive relation once. A regular same-arena
+sequence with one relation can fit in the row descriptor.
 Each encounter pays the producer once. Host inspection, byte forecasts,
 retained edge validation and the logical depth limit remain enforced.
 Ordinary ranges fit up to four local destinations in fixed lanes within the

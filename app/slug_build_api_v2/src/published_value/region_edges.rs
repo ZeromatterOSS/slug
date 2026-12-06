@@ -2,6 +2,7 @@
 use std::mem::size_of;
 use std::mem::size_of_val;
 
+use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeOrdinals;
 use super::*;
 
@@ -309,17 +310,15 @@ impl Rebase<'_> {
         let original = range.resolve(self.source.depset_inputs)?;
         self.successors.clear();
         reserve(self.successors, original.len(), EDGE_LIMIT, self.charge)?;
-        let mut ordinals = EdgeOrdinals::default();
+        let mut summary = SuccessorSummary::default();
         for input in original.iter() {
             let edge = self.edge(input.edge())?;
-            ordinals.observe(edge);
-            self.successors.push(if input.is_transitive() {
-                PublishedDepsetInput::transitive(edge)
-            } else {
-                PublishedDepsetInput::direct(edge)
-            });
+            let transitive = input.is_transitive();
+            summary.observe(edge, transitive);
+            self.successors
+                .push(PublishedDepsetInput::with_relation(edge, transitive));
         }
-        *range = PublishedDepsetRange::new(self.output.depset_bit_len, self.successors, ordinals);
+        *range = PublishedDepsetRange::new(self.output.depset_bit_len, self.successors, summary);
         let records = range.record_count();
         (self.charge)(records, 0)?;
         reserve(&mut self.output.depsets, records, EDGE_LIMIT, self.charge)?;
@@ -631,11 +630,11 @@ mod tests {
             PublishedDepsetInput::transitive(local(1)),
             PublishedDepsetInput::transitive(foreign(3, 13)),
         ];
-        let mut ordinals = EdgeOrdinals::default();
+        let mut summary = SuccessorSummary::default();
         for input in inputs {
-            ordinals.observe(input.edge());
+            summary.observe(input.edge(), input.is_transitive());
         }
-        let range = PublishedDepsetRange::new(0, &inputs, ordinals);
+        let range = PublishedDepsetRange::new(0, &inputs, summary);
         let depset = |successors| {
             PublishedNode::Depset(PublishedDepset {
                 order: crate::DepsetOrder::Default,

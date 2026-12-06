@@ -148,7 +148,7 @@ fn small_raw_full_counts_and_semantic_equality_survive_checked_seal() {
 #[test]
 fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
     let mut measured_work = None;
-    for (count, stored_words) in [(0, 0), (1, 0), (3, 0), (4, 0), (1024, 32)] {
+    for count in [0, 1, 3, 4, 1024] {
         let mut builder = PublishedValueArenaBuilder::new();
         let leaf = cell(&mut builder);
         let edge = PublishedEdge::Local(leaf);
@@ -164,7 +164,7 @@ fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
                 &vec![PublishedDepsetInput::direct(edge); count],
             )
             .unwrap();
-        assert_eq!(builder.depset_inputs.len(), stored_words);
+        assert!(builder.depset_inputs.is_empty());
         assert_eq!(builder.local_shape().edges - prior_edges, count);
         builder
             .set_original_slot(depset, PublishedRootSlot::new(0).unwrap())
@@ -205,7 +205,7 @@ fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
                 &mut work,
             )
             .unwrap();
-        assert_eq!(checked.total, 8 + 2 * count + stored_words);
+        assert_eq!(checked.total, 8 + 2 * count);
         assert_eq!(checked.total, raw.total);
         assert_eq!((checked.source, checked.native), (raw.source, raw.native));
         assert_eq!(work, *measured_work.get_or_insert(work));

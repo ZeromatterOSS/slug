@@ -170,10 +170,11 @@ reads and to a separate 55-row region. Bazel's offline dependency query accepts
 the refreshed lock.
 Packed File proof words clear the producer refusal. The same 8,045-row
 capture reaches 131,139 retained facts against 131,072. Inline stride ranges
-lower this to 131,085 at 53,498 work. Shared-arena lanes bring the refusal to
-131,078 at 53,576 work and cut the capture's stored edges from 8,861 to 8,441.
-The 58.84 s O3 replay returns 903 Generate entries, 386 Archives and 433
-finalizations with 211 peak FD credits. All 506 selected O3 tests pass.
+and shared-arena lanes bring the refusal to 131,078. Packing uniform depset
+relations and regular successors clears that refusal. Captures above 10,000
+rows now reach a later import refusal at 138,771 facts against 131,072. The
+58.92 s O3 replay returns 903 Generate entries, 386 Archives and 433
+finalizations with 211 peak FD credits. All 507 selected O3 tests pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

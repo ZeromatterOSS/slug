@@ -1,3 +1,4 @@
+use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeOrdinals;
 use super::edge_backing::PackedEdgeWords;
 use super::rows::NativeCertificate;
@@ -593,14 +594,14 @@ impl PublishedValueArenaBuilder {
         }
         self.check_inline_edge_capacity(inputs.len())?;
         self.charge_bytes(0)?;
-        let mut ordinals = EdgeOrdinals::default();
+        let mut summary = SuccessorSummary::default();
         for input in inputs {
             let edge = input.edge();
             self.check_edge(edge)?;
-            ordinals.observe(edge);
+            summary.observe(edge, input.is_transitive());
         }
         let start = self.depset_inputs.len();
-        let successors = PublishedDepsetRange::new(self.depset_bit_len, inputs, ordinals);
+        let successors = PublishedDepsetRange::new(self.depset_bit_len, inputs, summary);
         let needed = start + successors.record_count();
         let capacity = self.depset_inputs.capacity();
         if needed > capacity {

@@ -162,8 +162,7 @@ impl PublishedEdgeRange {
     pub(super) fn inline(self) -> Option<PublishedEdges<'static>> {
         let tag = self.len >> Self::INLINE_LENGTH_SHIFT;
         if tag == Self::RUN_TAG {
-            let run = EdgeRun::unpack(self.inline_bits());
-            return run.valid().then(|| PublishedEdges::run(run));
+            return EdgeRun::from_payload(self.inline_bits()).map(PublishedEdges::run);
         }
         if tag == Self::SHARED_ARENA_TAG {
             return Some(PublishedEdges::shared_arena(SharedArenaEdges::unpack(
@@ -375,16 +374,25 @@ impl EdgeRun {
     }
 
     pub(super) fn pack(self) -> PublishedEdgeRange {
-        debug_assert!(self.valid());
-        let bits = u64::from(self.first)
-            | (u64::from(self.import) << Self::IMPORT_SHIFT)
-            | (((self.stride + Self::STRIDE_BIAS) as u64) << Self::STRIDE_SHIFT)
-            | ((self.len as u64) << Self::LEN_SHIFT);
+        let bits = self.payload();
         PublishedEdgeRange {
             start: bits as u32,
             len: (bits >> 32) as u32
                 | (PublishedEdgeRange::RUN_TAG << PublishedEdgeRange::INLINE_LENGTH_SHIFT),
         }
+    }
+
+    pub(super) fn payload(&self) -> u64 {
+        debug_assert!(self.valid());
+        u64::from(self.first)
+            | (u64::from(self.import) << Self::IMPORT_SHIFT)
+            | (((self.stride + Self::STRIDE_BIAS) as u64) << Self::STRIDE_SHIFT)
+            | ((self.len as u64) << Self::LEN_SHIFT)
+    }
+
+    pub(super) fn from_payload(payload: u64) -> Option<Self> {
+        let run = Self::unpack(payload);
+        run.valid().then_some(run)
     }
 
     fn unpack(bits: u64) -> Self {
