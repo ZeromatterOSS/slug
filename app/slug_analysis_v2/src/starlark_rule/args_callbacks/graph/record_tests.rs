@@ -244,8 +244,8 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     assert_eq!(b.graph.local_shape().nodes, 3);
     assert_eq!(
         b.graph.charged_visits(),
-        7,
-        "four encounters plus three container walks"
+        4,
+        "three container records and one exact memo encounter"
     );
     assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 7);
     let (native, roots) = b.finish();
@@ -270,8 +270,8 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     );
     assert_eq!(
         b.graph.charged_visits(),
-        3,
-        "encounter, container, paid in-progress memo hit"
+        2,
+        "one container record and one in-progress memo encounter"
     );
     let (native, roots) = b.finish();
     assert!(matches!(
@@ -279,6 +279,20 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
         Err(PublishedValueError::Unsupported("cyclic native projection"))
     ));
     // No cyclic VM freeze is needed to prove its exact native structural refusal.
+
+    let mut bounded = PublicationBuilder::new(&module);
+    assert!(bounded.value(payload, &mut lowerer, DEPTH_LIMIT).is_err());
+    assert_eq!(bounded.graph.charged_visits(), 1);
+    assert_eq!(bounded.roots.len(), 1, "depth is checked before any child");
+
+    let mut bounded = PublicationBuilder::new(&module);
+    bounded.remaining = 1;
+    assert_eq!(
+        bounded.add_value(payload, &mut lowerer).unwrap_err(),
+        "Args callable inspection visit limit"
+    );
+    assert_eq!(bounded.graph.charged_visits(), 1);
+    assert_eq!(bounded.roots.len(), 1, "host admission precedes any child");
 }
 
 #[test]

@@ -414,14 +414,7 @@ impl<'v> PublicationBuilder<'v> {
             self.set(id, node)?;
         } else if let Some(node) = self.frontier(id, value, lowerer, depth + 1)? {
             self.set(id, node)?;
-        } else if ListRef::from_value(value).is_some()
-            || SetRef::unpack_value_opt(value).is_some()
-            || TupleRef::from_value(value).is_some()
-            || DictRef::from_value(value).is_some()
-            || StructRef::from_value(value).is_some()
-            || provider_header(value).is_some()
-        {
-            let node = self.container(id, value, lowerer, depth + 1)?;
+        } else if let Some(node) = self.container(id, value, lowerer, depth + 1)? {
             self.set(id, node)?;
         } else {
             // This bounded borrowed audit runs BEFORE lowerer creates native copies.
@@ -438,8 +431,11 @@ impl<'v> PublicationBuilder<'v> {
                 self.set(id, PublishedNode::Native(atom))?;
                 return Ok(id);
             }
-            let node = self.container(id, value, lowerer, depth + 1)?;
-            self.set(id, node)?;
+            return Err(format!(
+                "Args capture contains an unsupported value/capability of type `{}` ({})",
+                value.get_type(),
+                bounded_value_class(value)
+            ));
         }
         Ok(id)
     }
@@ -609,81 +605,89 @@ impl<'v> PublicationBuilder<'v> {
             .charge_bytes(count.saturating_mul(std::mem::size_of::<Value<'v>>()))
             .map_err(|e| e.to_string())
     }
+
+    fn container_membership(&mut self, count: usize, depth: usize) -> Result<(), String> {
+        // The occurrence record pays for the fixed container header. Check
+        // depth, host work and membership before reading any child.
+        self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
+        self.host_visit()?;
+        self.membership(count)
+    }
+
     fn container(
         &mut self,
         carrier: PublishedNodeId,
         value: Value<'v>,
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
-    ) -> Result<PublishedNode, String> {
-        self.step(depth)?;
+    ) -> Result<Option<PublishedNode>, String> {
         if let Some(set) = SetRef::unpack_value_opt(value) {
-            self.membership(set.len())?;
+            self.container_membership(set.len(), depth)?;
             let mut edges = Vec::with_capacity(set.len());
             for child in set.iter() {
                 edges.push(self.member_edge(None, child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Set(
+            return Ok(Some(PublishedNode::Set(
                 self.graph
                     .compact_edges(&edges)
                     .map_err(|e| e.to_string())?,
-            ));
+            )));
         }
         if let Some(list) = ListRef::from_value(value) {
-            self.membership(list.content().len())?;
+            self.container_membership(list.content().len(), depth)?;
             let mut edges = Vec::new();
             for child in list.iter() {
                 edges.push(self.member_edge(Some(carrier), child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::List(
+            return Ok(Some(PublishedNode::List(
                 self.graph
                     .compact_edges(&edges)
                     .map_err(|e| e.to_string())?,
-            ));
+            )));
         }
         if let Some(tuple) = TupleRef::from_value(value) {
-            self.membership(tuple.len())?;
+            self.container_membership(tuple.len(), depth)?;
             let mut edges = Vec::new();
             for child in tuple.iter() {
                 edges.push(self.member_edge(Some(carrier), child, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Tuple(
+            return Ok(Some(PublishedNode::Tuple(
                 self.graph
                     .compact_edges(&edges)
                     .map_err(|e| e.to_string())?,
-            ));
+            )));
         }
         if let Some(dict) = DictRef::from_value(value) {
-            self.membership(dict.iter().len().saturating_mul(2))?;
+            self.container_membership(dict.iter().len().saturating_mul(2), depth)?;
             let mut edges = Vec::new();
             for (k, v) in dict.iter() {
                 edges.push(self.member_edge(None, k, lowerer, depth + 1, false)?);
                 edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Dictionary(
+            return Ok(Some(PublishedNode::Dictionary(
                 self.graph
                     .compact_edges(&edges)
                     .map_err(|e| e.to_string())?,
-            ));
+            )));
         }
         if let Some(fields) = StructRef::from_value(value) {
-            self.membership(fields.iter().len())?;
+            self.container_membership(fields.iter().len(), depth)?;
             let mut names = Vec::new();
             let mut edges = Vec::new();
             for (name, v) in fields.iter() {
                 names.push(self.text(name.as_str())?);
                 edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
             }
-            return Ok(PublishedNode::Struct {
+            return Ok(Some(PublishedNode::Struct {
                 names: names.into(),
                 values: self
                     .graph
                     .compact_edges(&edges)
                     .map_err(|e| e.to_string())?,
-            });
+            }));
         }
         if let Some((identity, count, has_schema, hidden, shared_names)) = provider_header(value) {
-            self.membership(count)?;
+            self.container_membership(count, depth)?;
             self.graph
                 .producer_scratch()
                 .charge_bytes(count * std::mem::size_of::<&str>())
@@ -727,7 +731,7 @@ impl<'v> PublicationBuilder<'v> {
                         .map_err(|e| e.to_string())
                 })
                 .transpose()?;
-            return Ok(PublishedNode::Provider(
+            return Ok(Some(PublishedNode::Provider(
                 slug_build_api_v2::published_value::PublishedProvider {
                     identity,
                     names: match shared_names {
@@ -741,13 +745,9 @@ impl<'v> PublicationBuilder<'v> {
                     has_schema,
                     files_to_run,
                 },
-            ));
+            )));
         }
-        Err(format!(
-            "Args capture contains an unsupported value/capability of type `{}` ({})",
-            value.get_type(),
-            bounded_value_class(value)
-        ))
+        Ok(None)
     }
 }
 use diagnostic::bounded_value_class;
