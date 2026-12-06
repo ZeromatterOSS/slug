@@ -19,8 +19,11 @@ use std::task::Poll;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use futures::future::Future;
+use futures::future::Map;
 use pin_project::pin_project;
 use thiserror::Error;
+use tokio::task::JoinError;
+use tokio::task::JoinHandle;
 
 use crate::cancellation::CancellationContext;
 use crate::cancellation::CancellationHandle;
@@ -37,6 +40,9 @@ pub enum WeakFutureError {
     #[error("Cancelled")]
     Cancelled,
 }
+
+type TaskValue = Box<dyn Any + Send>;
+type DecodeJoinResult<T> = fn(Result<TaskValue, JoinError>) -> Result<T, WeakFutureError>;
 
 /// Spawn a future and return a DropcancelJoinHandle. The future will begin execution even before
 /// the handle is polled. The future will be able to observe and control its cancellation with the
@@ -64,23 +70,22 @@ where
     let future = future.map(|v| Box::new(v) as _);
 
     let task = spawner.spawn(ctx, future.boxed());
-    let task = task
-        .map(|v| {
-            v.map_err(|_e: tokio::task::JoinError| WeakFutureError::JoinError)?
-                .downcast::<ExplicitlyCancellableResult<T>>()
-                .expect("Spawned task returned the wrong type")
-                .map_err(|_| WeakFutureError::Cancelled)
-        })
-        .boxed();
+    let decode: DecodeJoinResult<T> = |result| {
+        result
+            .map_err(|_| WeakFutureError::JoinError)?
+            .downcast::<ExplicitlyCancellableResult<T>>()
+            .expect("Spawned task returned the wrong type")
+            .map_err(|_| WeakFutureError::Cancelled)
+    };
 
     DropcancelJoinHandle {
-        fut: task,
+        fut: CancellableJoinHandle(task.map(decode)),
         guard: cancellation_handle.into_dropcancel(),
     }
 }
 
 #[pin_project]
-pub struct CancellableJoinHandle<T>(#[pin] BoxFuture<'static, Result<T, WeakFutureError>>);
+pub struct CancellableJoinHandle<T>(#[pin] Map<JoinHandle<TaskValue>, DecodeJoinResult<T>>);
 
 impl<T> Future for CancellableJoinHandle<T> {
     type Output = Result<T, WeakFutureError>;
@@ -104,17 +109,14 @@ impl<T> Future for CancellableJoinHandle<T> {
 pub struct DropcancelJoinHandle<T> {
     guard: DropcancelHandle,
     #[pin]
-    fut: BoxFuture<'static, Result<T, WeakFutureError>>,
+    fut: CancellableJoinHandle<T>,
 }
 
 impl<T> DropcancelJoinHandle<T> {
     /// "Detaches" the task. This will return a pair of the Future for the task and a CancellationHandle for it. The task will no
     /// longer be cancelled on drop of anything (unless the CancellationHandle is explicitly converted into a new DropcancelHandle).
     pub fn detach(self) -> (CancellableJoinHandle<T>, CancellationHandle) {
-        (
-            CancellableJoinHandle(self.fut),
-            self.guard.into_cancellable(),
-        )
+        (self.fut, self.guard.into_cancellable())
     }
 }
 
@@ -147,7 +149,7 @@ mod tests {
 
         let sp = Arc::new(TokioSpawner);
 
-        let (_, cancellation_handle) = spawn_dropcancel(
+        let (task, cancellation_handle) = spawn_dropcancel(
             move |_| {
                 async move {
                     recv_release_task.await.unwrap();
@@ -169,6 +171,7 @@ mod tests {
         // The task should never get to sending in notify_success since cancellation was trigger,
         // but it *should* drop the channel itself.
         recv_success.await.unwrap_err();
+        assert_eq!(task.await, Err(WeakFutureError::Cancelled));
     }
 
     #[tokio::test]

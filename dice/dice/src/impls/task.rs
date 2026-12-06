@@ -16,7 +16,6 @@ use dice_futures::owning_future::OwningFuture;
 use dice_futures::spawn::spawn_dropcancel;
 use dice_futures::spawner::Spawner;
 use dupe::Dupe;
-use futures::FutureExt;
 use futures::future::BoxFuture;
 
 use crate::arc::Arc;
@@ -48,10 +47,10 @@ pub(crate) fn spawn_dice_task<S>(
     let (_fut, cancellation_handle) = spawn_dropcancel(
         {
             let internal = internal.dupe();
-            |cancellations| {
+            |cancellations| -> BoxFuture<'_, _> {
                 let handle = DiceTaskHandle::new(internal, cancellations);
 
-                OwningFuture::new(handle, f).boxed()
+                OwningFuture::new(handle, f)
             }
         },
         spawner,

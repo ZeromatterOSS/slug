@@ -116,10 +116,12 @@ share label ownership with node keys (`7f4243110`). The 60 s diagnostic accounts
 for all 500 live FD charges at a request for 14 against 512 (`f396a84c8`).
 Verified Archive successors share namespace pins (`0cf5cb1cd`). A sealed
 capture returns seven acquisition-only slots (`81fb3568a`). That O3 replay
-reaches 166 Archives and 213 finalizations at the 27 s deadline. The 60 s
-diagnostic reaches 350 Archives and 396 finalizations, then refuses mirror
-admission at 500 plus 14. Projected Archive mounts account for 327 live slots,
-tmpfs roots for 71 and runner control for 50.
+reaches 166 Archives and 213 finalizations at the 27 s deadline. The 60 s O3
+recheck at `1e37821e6` again stops after 350 Archives and 396 finalizations.
+Host mirror admission requests 14 slots with 500 of 512 live. Projected Archive
+mounts account for 327 live slots, tmpfs roots for 71 and runner control for 50.
+The last 512 mixed graph retries span 9.94 s. The 19,650 task-clock samples
+include vector growth, future allocation, DICE lookups and label and path hashes.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
@@ -173,15 +175,15 @@ shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
 Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
 builds reach 170–171 Archives, return 903 locked Generate entries and reach
 the 27 s work deadline.
-The opening-frame reuse trial removes one `fstat` per rooted read. All 333
-focused and protected O3 Core checks pass. Archive dispatch rises 40–41 ms
-across the two pinned pairs and completed Archives shift +2 and −1. All four
-return 903 locked Generate entries and reach the 27 s deadline. Retire the trial.
-Finalization carries one admitted request through reap and rechecks live scope
-before the full seal. All 145 focused and nine protected O3 Core checks pass.
-Finalization wall time shifts −11 and +12 ms in paired replays. Candidates
-complete 173–175 Archives versus 174–176 in controls. All four return 903
-locked Generate entries and reach the 27 s work deadline.
+The opening-frame reuse trial passed 333 O3 checks and added 40–41 ms to
+Archive dispatch in paired replays. Retired at `1b8ec1028`.
+Finalization carries one admission through reap and rechecks scope before the
+full seal. All 154 O3 checks pass (`1e37821e6`). Finalization shifts −11 and
++12 ms in paired 27 s replays, with 173–175 Archives versus 174–176.
+DICE reuses its pinned task allocation and stores the join adapter inline.
+All 162 O3 DICE checks pass. In paired 60 s diagnostics, the same 1,545 mixed
+retries take 246–421 ms less. All four return 903 locked Generate entries and
+stop with a resource refusal after 350 Archives.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
