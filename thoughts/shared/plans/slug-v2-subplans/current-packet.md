@@ -158,6 +158,10 @@ metadata. The offline custom-rule case declares FileWrite through the accepted
 Build command. Snapshot evaluation reports its unmet source request. CLI query
 fixtures share the pinned local registry writer and reuse each label-kind
 workspace. The 57-row case takes 0.68 s. The complete CLI sweep takes 184.43 s.
+Two pinned O3 self-cquery replays return 903 locked Generate entries in
+10.55–10.67 s and reach the 27 s work deadline. The measured replay completes
+171 Archives and 217 finalizations. Archive dispatch takes 8.36 s, including
+4.10 s in XZ. The 740 mixed-path retries take 5.21 s. Peak native FDs are 352.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
