@@ -2,6 +2,7 @@
 use std::ops::Range;
 
 use super::ids::EdgeRun;
+use super::ids::SharedArenaEdges;
 use super::*;
 
 const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
@@ -294,6 +295,25 @@ fn inline_stride_keeps_the_full_import_ordinal_and_reverse_order() {
 }
 
 #[test]
+fn same_arena_lanes_keep_absolute_and_relative_nodes_in_input_order() {
+    let arena = PublishedImportId::new(NODE_LIMIT - 1).unwrap();
+    let foreign = |node| PublishedEdge::Imported {
+        arena,
+        node: PublishedNodeId(node),
+    };
+    for nodes in [[101, 7, 101, 100], [65534, 65530, 65529, 65535]] {
+        let edges = nodes.map(foreign);
+        let range = PublishedEdgeRange::pack_inline(&edges).unwrap();
+        assert_eq!(range.inline_len(), edges.len());
+        let view = range.inline().unwrap();
+        assert!(view.iter().eq(edges));
+        assert!(view.iter().rev().eq(edges.into_iter().rev()));
+        assert_eq!(view.get(edges.len()), None);
+    }
+    assert!(PublishedEdgeRange::pack_inline(&[0, 32768, 65535].map(foreign)).is_none());
+}
+
+#[test]
 fn packed_lanes_preserve_the_full_ids_and_import_rank_across_groups() {
     let node = PublishedNodeId::new(NODE_LIMIT - 1).unwrap();
     let local = PublishedEdge::Local(node);
@@ -397,6 +417,7 @@ pub struct PublishedEdges<'a>(EdgeStorage<'a>);
 enum EdgeStorage<'a> {
     Stored(&'a [PublishedEdge]),
     Run(EdgeRun),
+    SharedArena(SharedArenaEdges),
     Inline {
         range: PublishedEdgeRange,
         len: usize,
@@ -416,6 +437,10 @@ impl<'a> PublishedEdges<'a> {
         Self(EdgeStorage::Run(run))
     }
 
+    pub(super) fn shared_arena(edges: SharedArenaEdges) -> Self {
+        Self(EdgeStorage::SharedArena(edges))
+    }
+
     pub(super) fn inline(range: PublishedEdgeRange, len: usize) -> Self {
         Self(EdgeStorage::Inline { range, len })
     }
@@ -424,6 +449,7 @@ impl<'a> PublishedEdges<'a> {
         match &self.0 {
             EdgeStorage::Stored(edges) => edges.len(),
             EdgeStorage::Run(run) => run.len(),
+            EdgeStorage::SharedArena(edges) => edges.len(),
             EdgeStorage::Inline { len, .. } => *len,
             EdgeStorage::Packed { span, .. } => span.len(),
         }
@@ -437,6 +463,7 @@ impl<'a> PublishedEdges<'a> {
         match &self.0 {
             EdgeStorage::Stored(edges) => edges.get(index).copied(),
             EdgeStorage::Run(run) => (index < run.len()).then(|| run.edge(index)),
+            EdgeStorage::SharedArena(edges) => (index < edges.len()).then(|| edges.edge(index)),
             EdgeStorage::Inline { range, len } => (index < *len).then(|| range.inline_edge(index)),
             EdgeStorage::Packed { edges, span } => {
                 (index < span.len()).then(|| edges.get(span.start + index))

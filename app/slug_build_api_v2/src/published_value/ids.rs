@@ -34,6 +34,26 @@ pub enum PublishedEdge {
         node: PublishedNodeId,
     },
 }
+
+impl PublishedEdge {
+    fn coordinates(self) -> (u32, u32) {
+        match self {
+            Self::Local(node) => (node.0, 0),
+            Self::Imported { arena, node } => (node.0, arena.0 + 1),
+        }
+    }
+
+    fn from_coordinates(node: PublishedNodeId, import: u32) -> Self {
+        match import.checked_sub(1) {
+            Some(arena) => Self::Imported {
+                arena: PublishedImportId(arena),
+                node,
+            },
+            None => Self::Local(node),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Dupe, Eq, PartialEq, Allocative)]
 pub struct PublishedEdgeRange {
     pub(super) start: u32,
@@ -49,6 +69,7 @@ impl PublishedEdgeRange {
     const LOCAL_TAG: u32 = 8;
     const INLINE_LOCAL_MAX: usize = 4;
     const RUN_TAG: u32 = 13;
+    const SHARED_ARENA_TAG: u32 = 14;
     const DENSE_NODE_SHIFT: u32 = 50;
     const DENSE_IMPORT_SHIFT: u32 = 55;
     const DENSE_WIDTH_MASK: u64 = 31;
@@ -101,17 +122,16 @@ impl PublishedEdgeRange {
         if width * edges.len() > Self::DENSE_NODE_SHIFT as usize {
             let (&first, rest) = edges.split_first()?;
             let mut run = EdgeRun::new(first);
-            return rest.iter().all(|&edge| run.push(edge)).then(|| run.pack());
+            if rest.iter().all(|&edge| run.push(edge)) {
+                return Some(run.pack());
+            }
+            return SharedArenaEdges::pack(edges);
         }
         let mut bits = (u64::from(node_bits) << Self::DENSE_NODE_SHIFT)
             | (u64::from(import_bits) << Self::DENSE_IMPORT_SHIFT);
         for (index, &edge) in edges.iter().enumerate() {
-            let lane = match edge {
-                PublishedEdge::Local(node) => u64::from(node.0),
-                PublishedEdge::Imported { arena, node } => {
-                    u64::from(node.0) | (u64::from(arena.0 + 1) << node_bits)
-                }
-            };
+            let (node, import) = edge.coordinates();
+            let lane = u64::from(node) | (u64::from(import) << node_bits);
             bits |= lane << (index * width);
         }
         Some(Self {
@@ -124,6 +144,9 @@ impl PublishedEdgeRange {
         let tag = self.len >> Self::INLINE_LENGTH_SHIFT;
         if tag == Self::RUN_TAG {
             return EdgeRun::unpack(self.inline_bits()).len();
+        }
+        if tag == Self::SHARED_ARENA_TAG {
+            return SharedArenaEdges::count(self.inline_bits());
         }
         if tag <= Self::LOCAL_TAG {
             return tag as usize;
@@ -141,6 +164,11 @@ impl PublishedEdgeRange {
         if tag == Self::RUN_TAG {
             let run = EdgeRun::unpack(self.inline_bits());
             return run.valid().then(|| PublishedEdges::run(run));
+        }
+        if tag == Self::SHARED_ARENA_TAG {
+            return Some(PublishedEdges::shared_arena(SharedArenaEdges::unpack(
+                self.inline_bits(),
+            )?));
         }
         let len = self.inline_len();
         if (1..=Self::LOCAL_TAG).contains(&tag) {
@@ -177,13 +205,7 @@ impl PublishedEdgeRange {
         let width = node_bits + import_bits;
         let lane = (bits >> (index as u64 * width)) & ((1 << width) - 1);
         let node = PublishedNodeId((lane & ((1 << node_bits) - 1)) as u32);
-        match ((lane >> node_bits) as u32).checked_sub(1) {
-            Some(arena) => PublishedEdge::Imported {
-                arena: PublishedImportId(arena),
-                node,
-            },
-            None => PublishedEdge::Local(node),
-        }
+        PublishedEdge::from_coordinates(node, (lane >> node_bits) as u32)
     }
 
     pub(super) fn bounds(self) -> Option<std::ops::Range<usize>> {
@@ -204,6 +226,105 @@ impl PublishedEdgeRange {
 
 const _: () = assert!(super::EDGE_LIMIT < (1 << PublishedEdgeRange::INLINE_LENGTH_SHIFT));
 
+/// One arena ordinal and ordered node lanes, optionally relative to their minimum.
+#[derive(Debug)]
+pub(super) struct SharedArenaEdges {
+    lanes: u64,
+    base: u32,
+    import: u32,
+    len: u8,
+    width: u8,
+}
+
+impl SharedArenaEdges {
+    const IMPORT_SHIFT: u32 = 43;
+    const IMPORT_MASK: u64 = (1 << 17) - 1;
+    const COUNT_SHIFT: u32 = 40;
+    const LANES_BITS: u32 = 39;
+    const HAS_BASE: u64 = 1 << Self::LANES_BITS;
+    const DELTA_BITS: u32 = Self::LANES_BITS - u16::BITS;
+
+    fn width(count: usize, relative: bool) -> u8 {
+        let bits = if relative {
+            Self::DELTA_BITS
+        } else {
+            Self::LANES_BITS
+        };
+        (bits / count as u32).min(u16::BITS) as u8
+    }
+
+    fn pack(edges: &[PublishedEdge]) -> Option<PublishedEdgeRange> {
+        let count = edges.len();
+        debug_assert!((2..=PublishedEdgeRange::INLINE_MAX).contains(&count));
+        let (&first, rest) = edges.split_first()?;
+        let (node, import) = first.coordinates();
+        let (mut min, mut max) = (node, node);
+        for &edge in rest {
+            let (node, arena) = edge.coordinates();
+            if arena != import {
+                return None;
+            }
+            min = min.min(node);
+            max = max.max(node);
+        }
+        let mut width = Self::width(count, false);
+        let mut base = 0;
+        let mut bits =
+            (u64::from(import) << Self::IMPORT_SHIFT) | (((count - 2) as u64) << Self::COUNT_SHIFT);
+        if max >= 1 << width {
+            base = min;
+            width = Self::width(count, true);
+            if max - base >= 1 << width {
+                return None;
+            }
+            bits |= Self::HAS_BASE | (u64::from(base) << Self::DELTA_BITS);
+        }
+        for (index, &edge) in edges.iter().enumerate() {
+            let (node, _) = edge.coordinates();
+            bits |= u64::from(node - base) << (index * usize::from(width));
+        }
+        Some(PublishedEdgeRange {
+            start: bits as u32,
+            len: (bits >> 32) as u32
+                | (PublishedEdgeRange::SHARED_ARENA_TAG << PublishedEdgeRange::INLINE_LENGTH_SHIFT),
+        })
+    }
+
+    fn count(bits: u64) -> usize {
+        2 + ((bits >> Self::COUNT_SHIFT) & 7) as usize
+    }
+
+    fn unpack(bits: u64) -> Option<Self> {
+        let count = Self::count(bits);
+        let import = ((bits >> Self::IMPORT_SHIFT) & Self::IMPORT_MASK) as u32;
+        if count > PublishedEdgeRange::INLINE_MAX || import as usize > NODE_LIMIT {
+            return None;
+        }
+        let relative = bits & Self::HAS_BASE != 0;
+        let base = if relative {
+            (bits >> Self::DELTA_BITS) as u16 as u32
+        } else {
+            0
+        };
+        Some(Self {
+            lanes: bits,
+            base,
+            import,
+            len: count as u8,
+            width: Self::width(count, relative),
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        usize::from(self.len)
+    }
+
+    pub(super) fn edge(&self, index: usize) -> PublishedEdge {
+        let lane = (self.lanes >> (index * usize::from(self.width))) & ((1 << self.width) - 1);
+        PublishedEdge::from_coordinates(PublishedNodeId(self.base + lane as u32), self.import)
+    }
+}
+
 /// A same-arena range whose ordered destinations advance by a small stride.
 /// The row's existing descriptor holds the first destination and all metadata.
 #[derive(Debug)]
@@ -221,15 +342,8 @@ impl EdgeRun {
     const STRIDE_BIAS: i32 = 64;
     const PAYLOAD_BITS: u32 = 32 + PublishedEdgeRange::INLINE_LENGTH_SHIFT;
 
-    fn coordinates(edge: PublishedEdge) -> (u32, u32) {
-        match edge {
-            PublishedEdge::Local(node) => (node.0, 0),
-            PublishedEdge::Imported { arena, node } => (node.0, arena.0 + 1),
-        }
-    }
-
     pub(super) fn new(edge: PublishedEdge) -> Self {
-        let (first, import) = Self::coordinates(edge);
+        let (first, import) = edge.coordinates();
         Self {
             first,
             import,
@@ -239,7 +353,7 @@ impl EdgeRun {
     }
 
     pub(super) fn push(&mut self, edge: PublishedEdge) -> bool {
-        let (node, import) = Self::coordinates(edge);
+        let (node, import) = edge.coordinates();
         if import != self.import {
             return false;
         }
@@ -295,14 +409,7 @@ impl EdgeRun {
     }
 
     pub(super) fn edge(&self, index: usize) -> PublishedEdge {
-        let node = PublishedNodeId(self.node(index) as u32);
-        match self.import.checked_sub(1) {
-            Some(arena) => PublishedEdge::Imported {
-                arena: PublishedImportId(arena),
-                node,
-            },
-            None => PublishedEdge::Local(node),
-        }
+        PublishedEdge::from_coordinates(PublishedNodeId(self.node(index) as u32), self.import)
     }
 
     pub(super) fn iter(&self) -> impl Iterator<Item = PublishedEdge> + '_ {

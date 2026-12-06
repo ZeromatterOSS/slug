@@ -242,10 +242,11 @@ retained edge validation and the logical depth limit remain enforced.
 Ordinary ranges fit up to four local destinations in fixed lanes within the
 eight-byte row descriptor. Short ranges can also use variable-width lanes
 for local and imported destinations. A same-arena range with a fixed stride
-stores its first destination, stride and count in the descriptor. Regional
-rebasing writes backing records for ranges that need them. Every use pays the
-logical edge count and checks its destinations. The retained certificate counts
-the actual backing records.
+stores its first destination, stride and count in the descriptor. Short
+same-arena ranges can instead store one arena ordinal with absolute or relative
+node lanes. Regional rebasing writes backing records for ranges that need them.
+Every use pays the logical edge count and checks its destinations. The retained
+certificate counts the actual backing records.
 The sealed edge backing packs checked ordinal widths across word boundaries.
 Dense mixed lanes use a local sentinel. Sparse imports use a ranked mask and
 an import-only ordinal stream. Ranges keep their offsets and order. Seal pays
