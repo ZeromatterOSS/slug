@@ -27,8 +27,8 @@ use slug_loading_v2::keys::WorkspaceFileValue;
 use slug_query_v2::QueryOrder;
 use slug_query_v2::QueryPolicy;
 
-#[path = "../../slug_analysis_v2/tests/fixtures/builtin_module_pins.rs"]
-mod builtin_module_pins;
+#[path = "../../../tests/v2_fixture_support/src/local_builtin_registry.rs"]
+mod local_builtin_registry;
 
 #[test]
 fn query_policy_defaults_and_primary_runtime_path_toggle_without_semantic_state() {
@@ -346,29 +346,14 @@ fn loaded_custom_rule_reaches_analysis_and_declares_an_action() {
 
     // The bundled module graph reads metadata for these pins. The target uses
     // only the local platforms source and its own package.
-    let registry = workspace.path().join(".registry");
-    for (name, version) in builtin_module_pins::BUILTIN_MODULES {
-        let module = registry.join("modules").join(name).join(version);
-        fs::create_dir_all(&module).unwrap();
-        fs::write(
-            module.join("MODULE.bazel"),
-            format!("module(name = {name:?}, version = {version:?})\n"),
-        )
-        .unwrap();
-        fs::write(
-            module.join("source.json"),
-            format!("{{\"url\":\"https://origin.invalid/{name}.tgz\",\"integrity\":\"sha256-a\"}}"),
-        )
-        .unwrap();
-    }
-    fs::write(registry.join("bazel_registry.json"), "{}").unwrap();
+    let registry = local_builtin_registry::write(&workspace.path().join(".registry")).unwrap();
     let accepted = evaluate_workspace_build_command_with_bzlmod_inputs(
         workspace.path(),
         &targets,
         BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
         BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
         LockfileMode::Off,
-        &[format!("file://{}", registry.display())],
+        &[registry],
         CommandConfigurationOverlay::default(),
     )
     .unwrap();

@@ -58,7 +58,11 @@ rust_test(
         "tests/cli.rs",
         "//tests/v2_fixture_support:src/lib.rs",
     ],
-    compile_data = ["//tests/v2_fixture_payload:fixtures.payload"],
+    compile_data = [
+        "//app/slug_analysis_v2:tests/fixtures/builtin_module_pins.rs",
+        "//tests/v2_fixture_payload:fixtures.payload",
+        "//tests/v2_fixture_support:src/local_builtin_registry.rs",
+    ],
     crate_root = "tests/cli.rs",
     data = [":slug"],
     edition = crate_edition(),

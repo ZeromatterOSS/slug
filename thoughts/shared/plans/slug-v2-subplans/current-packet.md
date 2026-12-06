@@ -152,12 +152,12 @@ clone caller samples fall from 207–215 to 57–85. Paired peak Core PSS falls
 deadline. The O3 owner sweep builds all 36 targets. All 312 Starlark-rule
 cases and the complete Bzlmod and Query suites pass. Forty-eight Core
 fixture consumers pass.
-All 1,373 ordinary Loading checks pass at O3. Detached rule, transition and
-aspect diagnostics use structural metadata. Normalized declaration checks
-preserve source invalidation and restoration. All 13 Core runtime integration
-tests pass at O3. The offline custom-rule case declares the expected FileWrite
-through the accepted Build command. Snapshot evaluation reports its unmet
-source preparation request. The CLI supervisor run passes 54 of 70.
+All 1,373 ordinary Loading, 13 Core runtime integration and 70 CLI tests pass
+at O3. Structural diagnostics preserve detached rule, transition and aspect
+metadata. The offline custom-rule case declares FileWrite through the accepted
+Build command. Snapshot evaluation reports its unmet source request. CLI query
+fixtures share the pinned local registry writer and reuse each label-kind
+workspace. The 57-row case takes 0.68 s. The complete CLI sweep takes 184.43 s.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

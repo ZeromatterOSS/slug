@@ -5,7 +5,10 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(
     ["tests/fixtures/builtin_module_pins.rs"],
-    visibility = ["//app/slug_core_v2:__pkg__"],
+    visibility = [
+        "//app/slug_cli_v2:__pkg__",
+        "//app/slug_core_v2:__pkg__",
+    ],
 )
 
 exports_files(

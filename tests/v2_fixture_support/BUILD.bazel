@@ -1,4 +1,5 @@
 exports_files([
     "src/builtin_graph_registry.rs",
     "src/lib.rs",
+    "src/local_builtin_registry.rs",
 ])

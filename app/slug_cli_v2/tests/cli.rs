@@ -8,7 +8,9 @@
  * above-listed licenses.
  */
 
+use std::path::PathBuf;
 use std::process::Command;
+use std::process::Output;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -20,6 +22,9 @@ use slug_core_v2::runtime::evaluate_workspace_build_command_with_bzlmod_inputs;
 #[path = "../../../tests/v2_fixture_support/src/lib.rs"]
 mod fixture_support;
 use fixture_support::FixtureWorkspace;
+
+#[path = "../../../tests/v2_fixture_support/src/local_builtin_registry.rs"]
+mod local_builtin_registry;
 
 #[path = "../../slug_core_v2/src/runtime/source_staging/test_workspace.rs"]
 mod source_staging_workspace;
@@ -132,6 +137,45 @@ fn offline_cquery_workspace(root: &std::path::Path, module: &str) -> (std::path:
 
 fn fixture_workspace(name: &str) -> FixtureWorkspace {
     FixtureWorkspace::new(name).unwrap()
+}
+
+struct LoadingQueryFixture {
+    scratch: FixtureWorkspace,
+    workspace: PathBuf,
+    registry_flag: String,
+}
+
+impl LoadingQueryFixture {
+    fn restore(name: &str) -> Self {
+        let scratch = scratch();
+        let workspace = scratch.restore_workspace(name).unwrap();
+        Self::new(scratch, workspace)
+    }
+
+    fn new(scratch: FixtureWorkspace, workspace: PathBuf) -> Self {
+        let registry = local_builtin_registry::write(&scratch.join("registry")).unwrap();
+        Self {
+            scratch,
+            workspace,
+            registry_flag: format!("--registry={registry}"),
+        }
+    }
+
+    fn command(&self, output_base: Option<&str>) -> Command {
+        let mut command = slug();
+        command
+            .current_dir(&self.workspace)
+            .args(output_base)
+            .args(["query", &self.registry_flag]);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        let ["query", options @ ..] = args else {
+            panic!("expected query arguments: {args:?}");
+        };
+        self.command(None).args(options).output().unwrap()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -521,16 +565,15 @@ fn visible_oracle_cases() -> [NamedQueryOracleCase; 25] {
 }
 
 fn assert_visible_oracle_case(
-    workspace: &std::path::Path,
+    fixture: &LoadingQueryFixture,
     output_base_arg: Option<&str>,
     named: &NamedQueryOracleCase,
 ) {
-    let mut command = slug();
-    command.current_dir(&workspace);
-    if let Some(output_base_arg) = output_base_arg {
-        command.arg(output_base_arg);
-    }
-    let output = command.arg("query").args(named.case.args).output().unwrap();
+    let output = fixture
+        .command(output_base_arg)
+        .args(named.case.args)
+        .output()
+        .unwrap();
     if named.case.error_fragments.is_empty() {
         assert!(output.status.success(), "{}: {output:?}", named.name);
         assert!(output.stderr.is_empty(), "{}: {output:?}", named.name);
@@ -726,16 +769,15 @@ fn non_function_tests_oracle_cases() -> [QueryOracleCase; 6] {
 }
 
 fn assert_query_oracle_case(
-    workspace: &std::path::Path,
+    fixture: &LoadingQueryFixture,
     output_base_arg: Option<&str>,
     case: QueryOracleCase,
 ) {
-    let mut command = slug();
-    command.current_dir(&workspace);
-    if let Some(output_base_arg) = output_base_arg {
-        command.arg(output_base_arg);
-    }
-    let output = command.arg("query").args(case.args).output().unwrap();
+    let output = fixture
+        .command(output_base_arg)
+        .args(case.args)
+        .output()
+        .unwrap();
     if case.error_fragments.is_empty() {
         assert!(output.status.success(), "{:?}: {output:?}", case.args);
         assert!(output.stderr.is_empty(), "{:?}: {output:?}", case.args);
@@ -2487,51 +2529,48 @@ fn typed_query_activation_publishes_cold_events_without_warm_daemon_replay() {
 
 #[test]
 fn tests_query_expansion_fixture_matches_exact_twenty_seven_non_build_rows_one_shot() {
-    let workspace = fixture_workspace("tests-query-expansion");
+    let fixture = LoadingQueryFixture::restore("tests-query-expansion");
     let function_cases = tests_function_oracle_cases();
     let non_function_cases = non_function_tests_oracle_cases();
     assert_eq!(function_cases.len() + non_function_cases.len(), 27);
     for case in function_cases.into_iter().chain(non_function_cases) {
-        assert_query_oracle_case(&workspace, None, case);
+        assert_query_oracle_case(&fixture, None, case);
     }
 }
 
 #[test]
 fn visibility_stage4_fixture_matches_exact_twelve_non_visible_rows() {
-    let workspace = fixture_workspace("query-visible-visibility");
+    let fixture = LoadingQueryFixture::restore("query-visible-visibility");
     let cases = visibility_stage4_oracle_cases();
     assert_eq!(cases.len(), 12);
     for named in cases {
         assert!(!named.name.starts_with("visible_"), "{}", named.name);
-        assert_query_oracle_case(&workspace, None, named.case);
+        assert_query_oracle_case(&fixture, None, named.case);
     }
 }
 
 #[test]
 fn visible_fixture_matches_exact_twenty_five_rows_one_shot() {
-    let workspace = fixture_workspace("query-visible-visibility");
+    let fixture = LoadingQueryFixture::restore("query-visible-visibility");
     let cases = visible_oracle_cases();
     assert_eq!(cases.len(), 25);
     for named in &cases {
         assert!(named.name.starts_with("visible_"), "{}", named.name);
-        assert_visible_oracle_case(&workspace, None, named);
+        assert_visible_oracle_case(&fixture, None, named);
     }
 }
 
 #[test]
 fn visible_fixture_matches_exact_twenty_five_rows_through_one_daemon() {
-    let scratch = scratch();
-    let workspace = scratch
-        .restore_workspace("query-visible-visibility")
-        .unwrap();
-    let output_base = scratch_dir(&scratch, "out");
+    let fixture = LoadingQueryFixture::restore("query-visible-visibility");
+    let output_base = scratch_dir(&fixture.scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let cases = visible_oracle_cases();
     assert_eq!(cases.len(), 25);
     let mut daemon_pid = None;
     for named in &cases {
-        assert_visible_oracle_case(&workspace, Some(&output_base_arg), named);
+        assert_visible_oracle_case(&fixture, Some(&output_base_arg), named);
         let pid = std::fs::read_to_string(slug_server_v2::pid_path(&output_base)).unwrap();
         if let Some(previous) = &daemon_pid {
             assert_eq!(&pid, previous, "{}", named.name);
@@ -2543,22 +2582,21 @@ fn visible_fixture_matches_exact_twenty_five_rows_through_one_daemon() {
 
 #[test]
 fn tests_query_expansion_fixture_matches_all_twenty_one_function_rows_through_daemon() {
-    let scratch = scratch();
-    let workspace = scratch.restore_workspace("tests-query-expansion").unwrap();
-    let output_base = scratch_dir(&scratch, "out");
+    let fixture = LoadingQueryFixture::restore("tests-query-expansion");
+    let output_base = scratch_dir(&fixture.scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
     let output_base_arg = format!("--output_base={}", output_base.display());
     let cases = tests_function_oracle_cases();
     assert_eq!(cases.len(), 21);
     for case in cases {
-        assert_query_oracle_case(&workspace, Some(&output_base_arg), case);
+        assert_query_oracle_case(&fixture, Some(&output_base_arg), case);
     }
     assert!(slug_server_v2::pid_path(&output_base).is_file());
 }
 
 #[test]
 fn build_load_files_provenance_fixture_matches_all_fifty_seven_text_bazel_rows_through_cli() {
-    let workspace = fixture_workspace("query-build-load-files-provenance");
+    let fixture = LoadingQueryFixture::restore("query-build-load-files-provenance");
     let successes: &[(&str, &[&str], &str)] = &[
         (
             "buildfiles_direct_primary",
@@ -2912,7 +2950,7 @@ fn build_load_files_provenance_fixture_matches_all_fifty_seven_text_bazel_rows_t
     assert_eq!(successes.len() + failures.len(), 57);
 
     for (name, args, expected_stdout) in successes {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert!(output.status.success(), "{name} {args:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{name} {args:?}: {output:?}");
         assert_eq!(
@@ -2922,7 +2960,7 @@ fn build_load_files_provenance_fixture_matches_all_fifty_seven_text_bazel_rows_t
         );
     }
     for (name, args, exit, diagnostic) in failures {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert_eq!(
             output.status.code(),
             Some(*exit),
@@ -2936,7 +2974,7 @@ fn build_load_files_provenance_fixture_matches_all_fifty_seven_text_bazel_rows_t
 
 #[test]
 fn siblings_build_file_node_fixture_matches_all_oracle_rows() {
-    let workspace = fixture_workspace("query-siblings-build-file-node");
+    let fixture = LoadingQueryFixture::restore("query-siblings-build-file-node");
     const MODERN: &str = "//modern:BUILD.bazel\n//modern:alias\n//modern:custom\n//modern:cycle_a\n//modern:cycle_b\n//modern:explicit.txt\n//modern:implicit.txt\n//modern:leaf\n//modern:rule\n";
     const MODERN_FULL: &str = "//modern:rule\n//modern:leaf\n//modern:implicit.txt\n//modern:explicit.txt\n//modern:cycle_b\n//modern:cycle_a\n//modern:custom\n//modern:alias\n//modern:BUILD.bazel\n";
     let successful = [
@@ -3109,7 +3147,7 @@ fn siblings_build_file_node_fixture_matches_all_oracle_rows() {
     assert_eq!(successful.len() + failures.len(), 43);
 
     for (argv, expected_stdout) in successful {
-        let output = slug().current_dir(&workspace).args(&argv).output().unwrap();
+        let output = fixture.run(&argv);
         assert!(output.status.success(), "{argv:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{argv:?}: {output:?}");
         assert_eq!(
@@ -3119,7 +3157,7 @@ fn siblings_build_file_node_fixture_matches_all_oracle_rows() {
         );
     }
     for (argv, expected_exit, expected_message) in failures {
-        let output = slug().current_dir(&workspace).args(&argv).output().unwrap();
+        let output = fixture.run(&argv);
         assert_eq!(output.status.code(), Some(expected_exit), "{argv:?}");
         assert!(output.stdout.is_empty(), "{argv:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -3129,7 +3167,7 @@ fn siblings_build_file_node_fixture_matches_all_oracle_rows() {
 
 #[test]
 fn loading_query_fixture_matches_full_bazel_semantic_slice() {
-    let workspace = fixture_workspace("query-loading-thin-vertical");
+    let fixture = LoadingQueryFixture::restore("query-loading-thin-vertical");
     let successful = [
         ("//app:app", "//app:app\n"),
         ("//lib:implicit.txt", "//lib:implicit.txt\n"),
@@ -3155,11 +3193,7 @@ fn loading_query_fixture_matches_full_bazel_semantic_slice() {
         ),
     ];
     for (expression, expected) in successful {
-        let output = slug()
-            .current_dir(&workspace)
-            .args(["query", expression])
-            .output()
-            .unwrap();
+        let output = fixture.run(&["query", expression]);
         assert!(output.status.success(), "{expression}: {output:?}");
         assert_eq!(
             std::str::from_utf8(&output.stdout).unwrap(),
@@ -3179,11 +3213,7 @@ fn loading_query_fixture_matches_full_bazel_semantic_slice() {
             "no such package 'missing': BUILD file not found",
         ),
     ] {
-        let output = slug()
-            .current_dir(&workspace)
-            .args(["query", expression])
-            .output()
-            .unwrap();
+        let output = fixture.run(&["query", expression]);
         assert_eq!(output.status.code(), Some(7), "{expression}: {output:?}");
         assert!(output.stdout.is_empty(), "{expression}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -3193,7 +3223,7 @@ fn loading_query_fixture_matches_full_bazel_semantic_slice() {
 
 #[test]
 fn labels_metadata_fixture_matches_twenty_nine_non_label_kind_bazel_rows_through_cli() {
-    let workspace = fixture_workspace("query-labels-attribute-metadata");
+    let fixture = LoadingQueryFixture::restore("query-labels-attribute-metadata");
     let successes: &[(&[&str], &str)] = &[
         (
             &["query", "labels(one, //pkg:explicit)"],
@@ -3362,7 +3392,7 @@ fn labels_metadata_fixture_matches_twenty_nine_non_label_kind_bazel_rows_through
     assert_eq!(successes.len() + graph_rows.len() + failures.len(), 29);
 
     for (argv, expected_stdout) in successes {
-        let output = slug().current_dir(&workspace).args(*argv).output().unwrap();
+        let output = fixture.run(*argv);
         assert!(output.status.success(), "{argv:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{argv:?}: {output:?}");
         assert_eq!(
@@ -3372,7 +3402,7 @@ fn labels_metadata_fixture_matches_twenty_nine_non_label_kind_bazel_rows_through
         );
     }
     for (argv, expected_stdout) in graph_rows {
-        let output = slug().current_dir(&workspace).args(*argv).output().unwrap();
+        let output = fixture.run(*argv);
         assert!(output.status.success(), "{argv:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{argv:?}: {output:?}");
         assert_eq!(
@@ -3382,7 +3412,7 @@ fn labels_metadata_fixture_matches_twenty_nine_non_label_kind_bazel_rows_through
         );
     }
     for (argv, expected_fragments) in failures {
-        let output = slug().current_dir(&workspace).args(*argv).output().unwrap();
+        let output = fixture.run(*argv);
         assert_eq!(output.status.code(), Some(7), "{argv:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{argv:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -3394,7 +3424,7 @@ fn labels_metadata_fixture_matches_twenty_nine_non_label_kind_bazel_rows_through
 
 #[test]
 fn executables_rule_capability_fixture_matches_all_thirty_two_non_label_kind_bazel_rows() {
-    let workspace = fixture_workspace("query-executables-rule-capability");
+    let fixture = LoadingQueryFixture::restore("query-executables-rule-capability");
     let successes: &[(&[&str], &str)] = &[
         (
             &["query", "executables(//pkg:all)"],
@@ -3542,7 +3572,7 @@ fn executables_rule_capability_fixture_matches_all_thirty_two_non_label_kind_baz
     assert_eq!(successes.len() + graph_rows.len() + failures.len(), 32);
 
     for (argv, expected_stdout) in successes.iter().chain(graph_rows) {
-        let output = slug().current_dir(&workspace).args(*argv).output().unwrap();
+        let output = fixture.run(*argv);
         assert!(output.status.success(), "{argv:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{argv:?}: {output:?}");
         assert_eq!(
@@ -3552,7 +3582,7 @@ fn executables_rule_capability_fixture_matches_all_thirty_two_non_label_kind_baz
         );
     }
     for (argv, expected_exit, diagnostic) in failures {
-        let output = slug().current_dir(&workspace).args(*argv).output().unwrap();
+        let output = fixture.run(*argv);
         assert_eq!(
             output.status.code(),
             Some(*expected_exit),
@@ -3572,11 +3602,15 @@ fn executables_rule_capability_fixture_matches_all_thirty_two_non_label_kind_baz
 fn output_base_executables_reuses_one_daemon_across_capability_transitions() {
     let scratch = scratch();
     let workspace = scratch_dir(&scratch, "workspace");
-    let output_base = scratch_dir(&scratch, "out");
+    let fixture = LoadingQueryFixture::new(scratch, workspace);
+    let output_base = scratch_dir(&fixture.scratch, "out");
     let _cleanup = DaemonCleanup(output_base.clone());
-    write(workspace.join("MODULE.bazel"), "module(name = \"demo\")\n");
-    let defs = workspace.join("pkg/defs.bzl");
-    let build = workspace.join("pkg/BUILD.bazel");
+    write(
+        fixture.workspace.join("MODULE.bazel"),
+        "module(name = \"demo\")\n",
+    );
+    let defs = fixture.workspace.join("pkg/defs.bzl");
+    let build = fixture.workspace.join("pkg/BUILD.bazel");
     let definition = |name: &str, arguments: &str| {
         format!(
             "def _impl(ctx):\n    return [DefaultInfo()]\n\n{name} = rule(implementation = _impl{arguments})\n"
@@ -3587,9 +3621,9 @@ fn output_base_executables_reuses_one_daemon_across_capability_transitions() {
     };
     let output_base_arg = format!("--output_base={}", output_base.display());
     let query = |expression: &str| {
-        slug()
-            .current_dir(&workspace)
-            .args([output_base_arg.as_str(), "query", expression])
+        fixture
+            .command(Some(&output_base_arg))
+            .arg(expression)
             .output()
             .unwrap()
     };
@@ -3657,7 +3691,7 @@ fn output_base_executables_reuses_one_daemon_across_capability_transitions() {
 
 #[test]
 fn reverse_query_fixture_matches_all_twenty_six_bazel_rows_through_cli() {
-    let workspace = fixture_workspace("query-rdeps-and-subtree-patterns");
+    let fixture = LoadingQueryFixture::restore("query-rdeps-and-subtree-patterns");
     let successes: &[(&[&str], &str)] = &[
         (
             &["query", "//tree/left/..."],
@@ -3764,7 +3798,7 @@ fn reverse_query_fixture_matches_all_twenty_six_bazel_rows_through_cli() {
         ),
     ];
     for (args, expected) in successes {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         assert_eq!(
             std::str::from_utf8(&output.stdout).unwrap(),
@@ -3806,7 +3840,7 @@ fn reverse_query_fixture_matches_all_twenty_six_bazel_rows_through_cli() {
         ),
     ];
     for (args, exit, message) in failures {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert_eq!(output.status.code(), Some(*exit), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -3816,7 +3850,7 @@ fn reverse_query_fixture_matches_all_twenty_six_bazel_rows_through_cli() {
 
 #[test]
 fn path_topology_fixture_covers_all_forty_three_bazel_rows_through_cli() {
-    let workspace = fixture_workspace("query-path-topology");
+    let fixture = LoadingQueryFixture::restore("query-path-topology");
     const LINEAR_ALL_AUTO: &str = "//:linear_end\n//:linear_mid\n//:linear_start\n";
     const LINEAR_FORWARD: &str = "//:linear_start\n//:linear_mid\n//:linear_end\n";
     const EMPTY: &str = "";
@@ -4015,7 +4049,7 @@ fn path_topology_fixture_covers_all_forty_three_bazel_rows_through_cli() {
         ),
     ];
     for (args, alternatives) in successes {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert!(output.status.success(), "{args:?}: {output:?}");
         let stdout = std::str::from_utf8(&output.stdout).unwrap();
         assert!(
@@ -4073,7 +4107,7 @@ fn path_topology_fixture_covers_all_forty_three_bazel_rows_through_cli() {
         ),
     ];
     for (args, exit, message) in failures {
-        let output = slug().current_dir(&workspace).args(*args).output().unwrap();
+        let output = fixture.run(*args);
         assert_eq!(output.status.code(), Some(*exit), "{args:?}: {output:?}");
         assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
         let stderr = String::from_utf8(output.stderr).unwrap();
@@ -4083,7 +4117,7 @@ fn path_topology_fixture_covers_all_forty_three_bazel_rows_through_cli() {
 
 #[test]
 fn some_selection_fixture_covers_all_forty_two_bazel_rows_through_cli() {
-    let workspace = fixture_workspace("query-some-selection");
+    let fixture = LoadingQueryFixture::restore("query-some-selection");
     const ONE_OF_THREE: &[&str] = &["//:zeta\n", "//:alpha\n", "//:middle\n"];
     const TWO_AUTO: &[&str] = &[
         "//:alpha\n//:middle\n",
@@ -4251,8 +4285,7 @@ fn some_selection_fixture_covers_all_forty_two_bazel_rows_through_cli() {
     assert_eq!(successes.len() + failures.len(), 42);
 
     for (expression, order, alternatives) in successes {
-        let mut command = slug();
-        command.current_dir(&workspace).arg("query");
+        let mut command = fixture.command(None);
         if let Some(order) = order {
             command.arg(format!("--order_output={order}"));
         }
@@ -4262,11 +4295,7 @@ fn some_selection_fixture_covers_all_forty_two_bazel_rows_through_cli() {
         assert!(alternatives.contains(&stdout), "{expression}: {stdout:?}");
     }
     for (expression, exit, message) in failures {
-        let output = slug()
-            .current_dir(&workspace)
-            .args(["query", expression])
-            .output()
-            .unwrap();
+        let output = fixture.run(&["query", expression]);
         assert_eq!(
             output.status.code(),
             Some(*exit),
@@ -5267,86 +5296,69 @@ fn output_base_labels_reuses_one_daemon_across_metadata_semantic_transitions() {
 
 #[test]
 fn label_kind_matches_the_accepted_rule_capability_and_generated_file_rows() {
-    let cases = [
+    let groups = [
         (
             "query-executables-rule-capability",
-            "//pkg:arbitrary_target",
-            "exec_arbitrary rule //pkg:arbitrary_target\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:ordinary_target",
-            "implicit_test_test rule //pkg:ordinary_target\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:explicit_test_target",
-            "explicit_test_test rule //pkg:explicit_test_target\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:plain",
-            "plain_rule rule //pkg:plain\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:generated_owner",
-            "output_rule rule //pkg:generated_owner\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:files",
-            "filegroup rule //pkg:files\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:alias_exec",
-            "alias rule //pkg:alias_exec\n",
-        ),
-        (
-            "query-executables-rule-capability",
-            "//pkg:setting",
-            "config_setting rule //pkg:setting\n",
+            &[
+                (
+                    "//pkg:arbitrary_target",
+                    "exec_arbitrary rule //pkg:arbitrary_target\n",
+                ),
+                (
+                    "//pkg:ordinary_target",
+                    "implicit_test_test rule //pkg:ordinary_target\n",
+                ),
+                (
+                    "//pkg:explicit_test_target",
+                    "explicit_test_test rule //pkg:explicit_test_target\n",
+                ),
+                ("//pkg:plain", "plain_rule rule //pkg:plain\n"),
+                (
+                    "//pkg:generated_owner",
+                    "output_rule rule //pkg:generated_owner\n",
+                ),
+                ("//pkg:files", "filegroup rule //pkg:files\n"),
+                ("//pkg:alias_exec", "alias rule //pkg:alias_exec\n"),
+                ("//pkg:setting", "config_setting rule //pkg:setting\n"),
+            ][..],
         ),
         (
             "query-labels-attribute-metadata",
-            "labels(out, //pkg:outputs)",
-            "generated file //pkg:one.out\n",
-        ),
-        (
-            "query-labels-attribute-metadata",
-            "labels(outs, //pkg:outputs)",
-            "generated file //pkg:three.out\ngenerated file //pkg:two.out\n",
+            &[
+                (
+                    "labels(out, //pkg:outputs)",
+                    "generated file //pkg:one.out\n",
+                ),
+                (
+                    "labels(outs, //pkg:outputs)",
+                    "generated file //pkg:three.out\ngenerated file //pkg:two.out\n",
+                ),
+            ][..],
         ),
     ];
 
-    for (fixture, expression, expected) in cases {
-        let workspace = fixture_workspace(fixture);
-        let output = slug()
-            .current_dir(&workspace)
-            .args(["query", "--output=label_kind", expression])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{fixture} {expression}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(
-            output.stderr.is_empty(),
-            "{fixture} {expression}: {output:?}"
-        );
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap(),
-            expected,
-            "{fixture} {expression}"
-        );
+    for (name, rows) in groups {
+        let fixture = LoadingQueryFixture::restore(name);
+        for &(expression, expected) in rows {
+            let output = fixture.run(&["query", "--output=label_kind", expression]);
+            assert!(
+                output.status.success(),
+                "{name} {expression}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(output.stderr.is_empty(), "{name} {expression}: {output:?}");
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                expected,
+                "{name} {expression}"
+            );
+        }
     }
 }
 
 #[test]
 fn package_output_matches_the_three_accepted_bazel_rows() {
-    let workspace = fixture_workspace("query-loading-thin-vertical");
+    let fixture = LoadingQueryFixture::restore("query-loading-thin-vertical");
     for (expression, expected) in [
         (
             "set(//nested/child:child //:root //app:app //nested:branch //app:via_alias)",
@@ -5355,11 +5367,7 @@ fn package_output_matches_the_three_accepted_bazel_rows() {
         ("deps(//app:app)", "app\nlib\nnested\nnested/child\n"),
         ("loadfiles(//app:app)", "rules\n"),
     ] {
-        let output = slug()
-            .current_dir(&workspace)
-            .args(["query", "--output=package", expression])
-            .output()
-            .unwrap();
+        let output = fixture.run(&["query", "--output=package", expression]);
         assert!(
             output.status.success(),
             "{expression}: {}",
