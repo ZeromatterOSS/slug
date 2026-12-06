@@ -158,8 +158,12 @@ with 32 imports. Placement now packs slots only at the destination seal.
 Sealed proof reuse, suffix filtering and regional row memoization reduce
 the grouped row ancestor probes from 7,407 to 1,359. The 56.20 s replay
 finishes nine group roots after its sealed seed and hits the same visit cap.
-All 395 Build API O3 checks pass. Both replay refusals persist, and the 27 s
-gate stays open.
+Capture spends 48,215 visits before placement, including 18,573 record
+encounters for 8,553 rows and 4,761 name-memo visits. A batch overlap trial
+skipped 31 backing reads and was discarded. Memoized arena and body hits use
+already admitted buckets. The 56.33 s replay raises admitted import facts at
+the grouped refusal from 113,701 to 115,456. All 395 Build API O3 checks pass.
+Both replay refusals persist, and the 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

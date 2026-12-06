@@ -232,6 +232,24 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
     let sibling_index = sibling.region_row_backing_index.clone().unwrap();
     let sibling = bind(sibling, 0);
 
+    let mut reuse = PublishedValueArenaBuilder::new();
+    reuse.track_regional_row_overlaps();
+    reuse.register_import(&sibling).unwrap();
+    reuse
+        .audit_first_regional_import(&sibling, &sibling_index)
+        .unwrap();
+    reuse
+        .import(finish(PublishedValueArenaBuilder::new()).unwrap())
+        .unwrap();
+    let facts = reuse.checked_cached_visits();
+    let before = reuse.charged_visits();
+    reuse.audit_arena_closure(&middle, 0).unwrap();
+    let found = reuse.charged_visits();
+    assert_eq!(found - before, 2);
+    reuse.audit_arena_closure(&middle, 0).unwrap();
+    assert_eq!(reuse.charged_visits() - found, 1);
+    assert_eq!(reuse.checked_cached_visits(), facts);
+
     let build = |seed: bool| {
         let mut draft = PublishedValueArenaBuilder::new();
         draft.track_regional_row_overlaps();

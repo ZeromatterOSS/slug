@@ -383,6 +383,7 @@ impl PublishedValueArenaBuilder {
     pub(super) fn take_region_body_payments(
         &mut self,
     ) -> Result<Box<RegionBodyPayments>, PublishedValueError> {
+        self.retained_backings.inherited_arena_memos = 0;
         let prior = RegionBodyPayments {
             arenas: std::mem::take(&mut self.closure_seen),
             owners: std::mem::take(&mut self.owner_seen),

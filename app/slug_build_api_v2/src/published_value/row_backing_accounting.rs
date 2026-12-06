@@ -839,7 +839,7 @@ impl PublishedValueArenaBuilder {
         let index = std::mem::take(&mut self.local_row_backings.index);
         let coverage = if complete {
             index.len() - self.local_row_backings.inherited_memo_rows
-                + self.closure_seen.len()
+                + (self.closure_seen.len() - self.retained_backings.inherited_arena_memos)
                 + self.owner_seen.len()
                 + self.shared_seen.len()
                 + previous.as_ref().map_or(0, |link| link.lookup.coverage())

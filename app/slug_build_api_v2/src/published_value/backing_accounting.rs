@@ -212,6 +212,7 @@ pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
+    pub(super) inherited_arena_memos: usize,
     has_row_proofs: bool,
     pub(super) alternate_row_kinds: bool,
     pub(super) regional_row_overlaps: Option<usize>,
@@ -824,6 +825,12 @@ impl PublishedValueArenaBuilder {
             let store_paid = !prior.mapping_paid && mapping_bytes != 0;
             prior.repeat(shared, backing, facts, mapping_bytes, route)?;
             if !store_paid {
+                let seen = &mut self.retained_backings.seen;
+                // Reuse the paid bucket only. The inherited scope owns the
+                // exact backing and the memo carries its current payment flag.
+                if seen.len() < seen.capacity() {
+                    seen.insert(backing, prior);
+                }
                 return Ok(());
             }
             // This occurrence paid a previously borrowed but unpaid mapping.
