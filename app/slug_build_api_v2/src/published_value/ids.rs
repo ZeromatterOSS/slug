@@ -384,15 +384,35 @@ impl EdgeRun {
 
     pub(super) fn payload(&self) -> u64 {
         debug_assert!(self.valid());
+        self.payload_with_end(self.len)
+    }
+
+    pub(super) fn segment_payload(&self, end: usize) -> u64 {
+        debug_assert!(self.valid_segment() && (self.len()..=super::EDGE_LIMIT).contains(&end));
+        self.payload_with_end(end as u32)
+    }
+
+    fn payload_with_end(&self, end: u32) -> u64 {
         u64::from(self.first)
             | (u64::from(self.import) << Self::IMPORT_SHIFT)
             | (((self.stride + Self::STRIDE_BIAS) as u64) << Self::STRIDE_SHIFT)
-            | ((self.len as u64) << Self::LEN_SHIFT)
+            | (u64::from(end) << Self::LEN_SHIFT)
     }
 
     pub(super) fn from_payload(payload: u64) -> Option<Self> {
         let run = Self::unpack(payload);
         run.valid().then_some(run)
+    }
+
+    pub(super) fn segment_end(payload: u64) -> usize {
+        let mask = (1 << Self::PAYLOAD_BITS) - 1;
+        ((payload & mask) >> Self::LEN_SHIFT) as usize
+    }
+
+    pub(super) fn from_segment(payload: u64, start: usize) -> Option<Self> {
+        let mut run = Self::unpack(payload);
+        run.len = run.len.checked_sub(start as u32)?;
+        run.valid_segment().then_some(run)
     }
 
     fn unpack(bits: u64) -> Self {
@@ -406,7 +426,11 @@ impl EdgeRun {
     }
 
     fn valid(&self) -> bool {
-        (2..=super::EDGE_LIMIT).contains(&self.len())
+        self.len() >= 2 && self.valid_segment()
+    }
+
+    fn valid_segment(&self) -> bool {
+        (1..=super::EDGE_LIMIT).contains(&self.len())
             && (self.first as usize) < NODE_LIMIT
             && self.import as usize <= NODE_LIMIT
             && (0..NODE_LIMIT as i32).contains(&self.node(self.len() - 1))

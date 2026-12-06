@@ -88,6 +88,7 @@ pub(super) struct SuccessorSummary {
     ordinals: EdgeOrdinals,
     relation: SuccessorRelation,
     run: Option<EdgeRun>,
+    preceding_runs: usize,
 }
 
 #[derive(Default)]
@@ -114,7 +115,12 @@ impl SuccessorSummary {
                 if let Some(run) = &mut self.run
                     && !run.push(edge)
                 {
-                    self.run = None;
+                    self.preceding_runs += 1;
+                    if self.preceding_runs == PublishedDepsetRange::MAX_SEGMENTS {
+                        self.run = None;
+                    } else {
+                        *run = EdgeRun::new(edge);
+                    }
                 }
             }
             SuccessorRelation::Mixed => {}
@@ -174,6 +180,11 @@ impl PublishedDepsetRange {
     const STORED_DENSE: u64 = 6;
     const DIRECT_RUN: u64 = 7;
     const TRANSITIVE_RUN: u64 = 8;
+    const DIRECT_SEGMENTS: u64 = 9;
+    const TRANSITIVE_SEGMENTS: u64 = 10;
+    // A random access examines at most this many segment headers. Longer
+    // mixed runs use the ordinary lanes and their constant-time offsets.
+    const MAX_SEGMENTS: usize = 8;
     // The dense forms share five bits per destination width. The remaining
     // payload holds either inline successors or a bit offset and length.
     const INLINE_DENSE_LEN_SHIFT: u32 = 45;
@@ -230,13 +241,28 @@ impl PublishedDepsetRange {
                 }
                 let mut relation = 0;
                 if let SuccessorRelation::Uniform(transitive) = summary.relation {
-                    if let Some(run) = summary.run {
+                    if summary.preceding_runs == 0
+                        && let Some(run) = summary.run
+                    {
                         let tag = if transitive {
                             Self::TRANSITIVE_RUN
                         } else {
                             Self::DIRECT_RUN
                         };
                         return Self((tag << Self::TAG_SHIFT) | run.payload());
+                    }
+                    let segments = summary.preceding_runs + 1;
+                    let start = bit_offset.div_ceil(64);
+                    let dense_end = bit_offset + count * usize::from(bits - 1);
+                    if segments <= Self::MAX_SEGMENTS && segments < dense_end.div_ceil(64) - start {
+                        let tag = if transitive {
+                            Self::TRANSITIVE_SEGMENTS
+                        } else {
+                            Self::DIRECT_SEGMENTS
+                        };
+                        return Self(
+                            (tag << Self::TAG_SHIFT) | ((segments as u64) << 32) | start as u64,
+                        );
                     }
                     relation = u64::from(transitive) + 1;
                 }
@@ -291,7 +317,7 @@ impl PublishedDepsetRange {
 
     pub(super) fn record_count(self) -> usize {
         match self.tag() {
-            Self::STORED => self.stored_len(),
+            Self::STORED | Self::DIRECT_SEGMENTS | Self::TRANSITIVE_SEGMENTS => self.stored_len(),
             Self::STORED_DENSE => {
                 // An earlier range owns the existing partial word.
                 self.dense_end().div_ceil(64) - self.dense_start().div_ceil(64)
@@ -306,6 +332,28 @@ impl PublishedDepsetRange {
         words: &mut Vec<u64>,
         bit_len: &mut usize,
     ) {
+        if matches!(
+            self.tag(),
+            Self::DIRECT_SEGMENTS | Self::TRANSITIVE_SEGMENTS
+        ) {
+            let start = self.0 as u32 as usize;
+            debug_assert_eq!(words.len(), start);
+            let Some(first) = inputs.first() else {
+                unreachable!("segmented depset has successors");
+            };
+            let mut run = EdgeRun::new(first.edge());
+            for (index, input) in inputs.iter().enumerate().skip(1) {
+                let edge = input.edge();
+                if !run.push(edge) {
+                    words.push(run.segment_payload(index));
+                    run = EdgeRun::new(edge);
+                }
+            }
+            words.push(run.segment_payload(inputs.len()));
+            debug_assert_eq!(words.len() - start, self.stored_len());
+            *bit_len = words.len() * u64::BITS as usize;
+            return;
+        }
         if self.tag() != Self::STORED_DENSE {
             return;
         }
@@ -367,6 +415,19 @@ impl PublishedDepsetRange {
             .ok_or(PublishedValueError::Invalid("depset range"))?;
         let storage = match tag {
             Self::STORED => InputStorage::Stored(stored),
+            Self::DIRECT_SEGMENTS | Self::TRANSITIVE_SEGMENTS => {
+                let len = stored.last().copied().map_or(0, EdgeRun::segment_end);
+                if !(2..=Self::MAX_SEGMENTS).contains(&stored.len())
+                    || !(stored.len()..=EDGE_LIMIT).contains(&len)
+                {
+                    return Err(PublishedValueError::Invalid("depset successor segments"));
+                }
+                InputStorage::Segments {
+                    words: stored,
+                    len,
+                    transitive: tag == Self::TRANSITIVE_SEGMENTS,
+                }
+            }
             _ => return Err(PublishedValueError::Invalid("depset range tag")),
         };
         Ok(PublishedDepsetInputs(storage))
@@ -388,6 +449,11 @@ enum InputStorage<'a> {
     Stored(&'a [u64]),
     Run {
         edges: EdgeRun,
+        transitive: bool,
+    },
+    Segments {
+        words: &'a [u64],
+        len: usize,
         transitive: bool,
     },
     DenseInline {
@@ -412,6 +478,7 @@ impl PublishedDepsetInputs<'_> {
         match self.0 {
             InputStorage::Inline { len, .. }
             | InputStorage::DenseInline { len, .. }
+            | InputStorage::Segments { len, .. }
             | InputStorage::Dense { len, .. } => len,
             InputStorage::Stored(words) => words.len(),
             InputStorage::Run { ref edges, .. } => edges.len(),
@@ -434,6 +501,16 @@ impl PublishedDepsetInputs<'_> {
                 ref edges,
                 transitive,
             } => PublishedDepsetInput::with_relation(edges.edge(index), transitive),
+            InputStorage::Segments {
+                words, transitive, ..
+            } => {
+                let segment = words.partition_point(|word| EdgeRun::segment_end(*word) <= index);
+                let start = segment
+                    .checked_sub(1)
+                    .map_or(0, |prior| EdgeRun::segment_end(words[prior]));
+                let edges = EdgeRun::from_segment(*words.get(segment)?, start)?;
+                PublishedDepsetInput::with_relation(edges.edge(index - start), transitive)
+            }
             InputStorage::DenseInline { word, lanes, .. } => lanes.decode(
                 PackedEdgeWords::read_lane(std::slice::from_ref(&word), index, lanes.width()),
             ),
@@ -468,6 +545,41 @@ impl Eq for PublishedDepsetInputs<'_> {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packs_successor_runs_across_regions_and_keeps_the_dense_prefix() {
+        let edges = (1..=68)
+            .map(|node| PublishedEdge::Local(PublishedNodeId(node)))
+            .chain(std::iter::once(PublishedEdge::Imported {
+                arena: PublishedImportId(2),
+                node: PublishedNodeId(4),
+            }))
+            .chain((0..33).rev().map(|node| PublishedEdge::Imported {
+                arena: PublishedImportId(3),
+                node: PublishedNodeId(node),
+            }));
+        for transitive in [false, true] {
+            let mut summary = SuccessorSummary::default();
+            let inputs: Vec<_> = edges
+                .clone()
+                .map(|edge| {
+                    summary.observe(edge, transitive);
+                    PublishedDepsetInput::with_relation(edge, transitive)
+                })
+                .collect();
+            let mut bit_len = 13;
+            let mut words = vec![0x1234];
+            let range = PublishedDepsetRange::new(bit_len, &inputs, summary);
+            assert_eq!(range.record_count(), 3);
+            range.append(&inputs, &mut words, &mut bit_len);
+            assert_eq!(words[0], 0x1234);
+            assert_eq!(bit_len, 4 * u64::BITS as usize);
+            let decoded = range.resolve(&words).unwrap();
+            assert!(decoded.iter().eq(inputs.iter().copied()));
+            assert!(decoded.iter().rev().eq(inputs.iter().rev().copied()));
+            assert_eq!(decoded.get(inputs.len()), None);
+        }
+    }
 
     #[test]
     fn packed_successors_preserve_order_relations_and_full_ids() {

@@ -190,8 +190,13 @@ All 508 selected O3 checks pass. The installed qualification image matches
 the four pinned Bazel 9.2 CrateInfo cases on both CLI routes. The 58.17 s
 pinned diagnostic produces
 903 Generate entries, 386 Archives and 433 finalizations with 211 peak FDs.
-It refuses 131,283 retained facts against 131,072. The next step is to reduce
-the extra depset successor words from cross-shard edges under the same caps.
+It refuses 131,283 retained facts against 131,072 with 421 incoming facts.
+Segmented successors pass 489 O3 checks and match all eight protected Bazel
+CrateInfo results. The 56.50 s pinned replay refuses 131,450 retained facts
+with 686 incoming. Across the same 908 arena bodies and 50,521 nodes, 166
+segmented ranges reduce successor storage from 3,909 to 780 words. The
+refusal is 378 facts over the cap. Rebasing remaining dense import ordinals
+offers only 11 guaranteed whole-word savings in this closure.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
