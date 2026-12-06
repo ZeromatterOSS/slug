@@ -58,7 +58,7 @@ pub(crate) struct ResolvedRuleAttribute {
     pub(crate) declaration_name: CompactString,
     pub(crate) kind: AttributeKind,
     pub(crate) sequence: bool,
-    pub(crate) value: CoercedAttributeValue,
+    pub(crate) value: Arc<CoercedAttributeValue>,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
@@ -100,13 +100,69 @@ impl fmt::Display for ConfiguredAttributeError {
 
 impl std::error::Error for ConfiguredAttributeError {}
 
-/// Resolves one retained attribute without retaining a configured copy in
-/// DICE. Only the selected branch is recursively materialized.
+#[derive(Clone, Copy)]
+enum AttributeValueRef<'a> {
+    Inline(&'a CoercedAttributeValue),
+    Shared(&'a Arc<CoercedAttributeValue>),
+}
+
+impl<'a> AttributeValueRef<'a> {
+    fn value(self) -> &'a CoercedAttributeValue {
+        match self {
+            Self::Inline(value) => value,
+            Self::Shared(value) => value,
+        }
+    }
+}
+
+enum SelectedAttribute<'a> {
+    Loaded(AttributeValueRef<'a>),
+    Concatenated(CoercedAttributeValue),
+}
+
+impl SelectedAttribute<'_> {
+    fn value(&self) -> &CoercedAttributeValue {
+        match self {
+            Self::Loaded(source) => source.value(),
+            Self::Concatenated(value) => value,
+        }
+    }
+}
+
 pub(crate) fn resolve_configured_attribute(
     value: &CoercedAttributeValue,
     conditions: &[ConfiguredAttributeCondition],
 ) -> Result<CoercedAttributeValue, ConfiguredAttributeError> {
-    match value {
+    Ok(
+        match select_configured_attribute(AttributeValueRef::Inline(value), conditions)? {
+            SelectedAttribute::Loaded(source) => source.value().clone(),
+            SelectedAttribute::Concatenated(value) => value,
+        },
+    )
+}
+
+/// Keep the loaded allocation when the selected expression already owns its
+/// value. Only concatenation constructs new attribute data.
+pub(crate) fn resolve_shared_configured_attribute(
+    value: &Arc<CoercedAttributeValue>,
+    conditions: &[ConfiguredAttributeCondition],
+) -> Result<Arc<CoercedAttributeValue>, ConfiguredAttributeError> {
+    Ok(
+        match select_configured_attribute(AttributeValueRef::Shared(value), conditions)? {
+            SelectedAttribute::Loaded(AttributeValueRef::Shared(value)) => value.clone(),
+            SelectedAttribute::Loaded(AttributeValueRef::Inline(_)) => {
+                unreachable!("shared resolution only traverses shared values")
+            }
+            SelectedAttribute::Concatenated(value) => Arc::new(value),
+        },
+    )
+}
+
+fn select_configured_attribute<'a>(
+    source: AttributeValueRef<'a>,
+    conditions: &[ConfiguredAttributeCondition],
+) -> Result<SelectedAttribute<'a>, ConfiguredAttributeError> {
+    match source.value() {
         CoercedAttributeValue::Selector {
             branches,
             default,
@@ -124,11 +180,13 @@ pub(crate) fn resolve_configured_attribute(
             }
             if matching.is_empty() {
                 return default
-                    .as_deref()
+                    .as_ref()
                     .ok_or_else(|| {
                         ConfiguredAttributeError::NoMatchingCondition(no_match_error.clone())
                     })
-                    .and_then(|value| resolve_configured_attribute(value, conditions));
+                    .and_then(|value| {
+                        select_configured_attribute(AttributeValueRef::Shared(value), conditions)
+                    });
             }
 
             // The existing config_setting specialization slice omits constraint
@@ -182,29 +240,32 @@ pub(crate) fn resolve_configured_attribute(
             let resolved = maximal
                 .into_iter()
                 .map(|(condition, value)| {
-                    resolve_configured_attribute(value, conditions).map(|value| (condition, value))
+                    select_configured_attribute(AttributeValueRef::Shared(value), conditions)
+                        .map(|value| (condition, value))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            let (selected, selected_value) = &resolved[0];
-            if let Some((other, _)) = resolved
-                .iter()
-                .skip(1)
-                .find(|(_, value)| value != selected_value)
+            let mut resolved = resolved.into_iter();
+            let (selected, selected_value) =
+                resolved.next().expect("matching selector has a maximum");
+            if let Some((other, _)) =
+                resolved.find(|(_, value)| value.value() != selected_value.value())
             {
                 return Err(ConfiguredAttributeError::Ambiguous {
                     first: selected.label.clone(),
                     second: other.label.clone(),
                 });
             }
-            Ok(selected_value.clone())
+            Ok(selected_value)
         }
         CoercedAttributeValue::Concatenation(left, right) => {
-            let left = resolve_configured_attribute(left, conditions)?;
-            let right = resolve_configured_attribute(right, conditions)?;
-            left.concatenate_resolved(&right)
+            let left = select_configured_attribute(AttributeValueRef::Shared(left), conditions)?;
+            let right = select_configured_attribute(AttributeValueRef::Shared(right), conditions)?;
+            left.value()
+                .concatenate_resolved(right.value())
+                .map(SelectedAttribute::Concatenated)
                 .map_err(|error| ConfiguredAttributeError::Concatenation(error.to_string()))
         }
-        value => Ok(value.clone()),
+        _ => Ok(SelectedAttribute::Loaded(source)),
     }
 }
 
@@ -275,4 +336,32 @@ pub(crate) fn config_setting_refines(
         || candidate_flags
             .iter()
             .any(|pair| !other_flags.contains(pair))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn configured_selection_retains_the_loaded_value_owner() {
+        let label = CanonicalLabel::parse("@@//pkg:dependency").unwrap();
+        let leaf = Arc::new(CoercedAttributeValue::Label(label.clone()));
+        let selected = resolve_shared_configured_attribute(&leaf, &[]).unwrap();
+        assert!(Arc::ptr_eq(&selected, &leaf));
+
+        let condition = ConfiguredAttributeCondition {
+            label: CanonicalLabel::parse("@@//pkg:condition").unwrap(),
+            kind: ConfiguredAttributeConditionKind::ConstraintValue,
+            matches: true,
+        };
+        let expression = Arc::new(CoercedAttributeValue::Selector {
+            branches: Arc::from([(condition.label.clone(), leaf.clone())]),
+            default: Some(Arc::new(CoercedAttributeValue::None)),
+            no_match_error: None,
+        });
+        let selected = resolve_shared_configured_attribute(&expression, &[condition]).unwrap();
+        assert!(Arc::ptr_eq(&selected, &leaf));
+        drop((expression, leaf));
+        assert_eq!(selected.as_ref(), &CoercedAttributeValue::Label(label));
+    }
 }

@@ -685,7 +685,7 @@ impl<'v> StarlarkValue<'v> for AnalysisOutputs {
                 )
         });
         if let Some(attribute) = explicit {
-            return match (&attribute.kind, &attribute.value) {
+            return match (&attribute.kind, attribute.value.as_ref()) {
                 (AttributeKind::Output, CoercedAttributeValue::None) => Some(Value::new_none()),
                 (AttributeKind::Output, CoercedAttributeValue::Output(label)) => {
                     Some(heap.alloc_simple(predeclared_file(
@@ -766,7 +766,7 @@ fn allocate_analysis_attribute<'v>(
                 )
             })
     };
-    Ok(match &attribute.value {
+    Ok(match attribute.value.as_ref() {
         CoercedAttributeValue::None => Value::new_none(),
         CoercedAttributeValue::Label(_) if attribute.sequence => {
             heap.alloc(dependency()?.into_iter().collect::<Vec<_>>())
@@ -1963,7 +1963,7 @@ fn target_execution_tags(attributes: &[ResolvedRuleAttribute]) -> CanonicalStrin
     let Some(CoercedAttributeValue::StringList(tags)) = attributes
         .iter()
         .find(|attribute| attribute.declaration_name == "tags")
-        .map(|attribute| &attribute.value)
+        .map(|attribute| attribute.value.as_ref())
     else {
         return CanonicalStringMap::default();
     };
@@ -2054,7 +2054,7 @@ fn predeclared_output_artifacts(
         .map(|output| &output.label)
         .collect::<Vec<_>>();
     for attribute in attributes {
-        match (&attribute.kind, &attribute.value) {
+        match (&attribute.kind, attribute.value.as_ref()) {
             (AttributeKind::Output, CoercedAttributeValue::Output(label)) => outputs.push(label),
             (AttributeKind::OutputList, CoercedAttributeValue::OutputList(labels)) => {
                 outputs.extend(labels.iter())
@@ -2807,7 +2807,7 @@ mod integer_list_projection_tests {
             declaration_name: "numbers".into(),
             kind: AttributeKind::IntegerList,
             sequence: false,
-            value: CoercedAttributeValue::IntegerList(Arc::from([1, -2, 3])),
+            value: Arc::new(CoercedAttributeValue::IntegerList(Arc::from([1, -2, 3]))),
         };
         let value = allocate_analysis_attribute(&attribute, &[], module.heap()).unwrap();
         assert_eq!(value.to_repr(), "[1, -2, 3]");

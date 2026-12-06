@@ -42,6 +42,7 @@ impl Audit {
             self.edge()?;
             self.row::<ResolvedAttributeMetadata>()?;
             self.text(&attribute.declaration_name)?;
+            self.bytes(2 * size_of::<usize>())?;
             self.coerced(&attribute.value, 0)?;
         }
         Ok(())

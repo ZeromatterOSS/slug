@@ -70,11 +70,9 @@ impl CcContextProjection {
                 let rule = match attributes
                     .iter()
                     .find(|attr| attr.declaration_name == "features")
+                    .map(|attr| attr.value.as_ref())
                 {
-                    Some(ResolvedRuleAttribute {
-                        value: CoercedAttributeValue::StringList(values),
-                        ..
-                    }) => values.as_ref(),
+                    Some(CoercedAttributeValue::StringList(values)) => values.as_ref(),
                     None => &[],
                     _ => {
                         return Err(

@@ -137,9 +137,13 @@ unwinding limits attribution of dependency validation. Rebuilt dependency and
 transition keys share their existing canonical label and routing hash. All
 13 Analysis, 72 Core and 12 installed O3 checks pass. In alternating normal
 replays, canonical-label clone samples fall from 231–246 to 202–216 and
-Archives reach 162 in both candidates versus 158–159 in controls. All four
-return 903 locked Generate entries and reach the deadline. Qualify sharing the
-loaded label owner when constructing the first configured dependency key.
+Archives reach 162 in both candidates versus 158–159 in controls. Configured
+selection now shares the loaded value through analysis and function ownership.
+All 16 Analysis, seven configured-rule, 72 Core and 12 installed O3 checks pass.
+In four alternating replays, candidates and controls reach 160–161 Archives.
+Clone samples fall from 231–238 to 211–218 and peak Core PSS from 941–943 to
+932–933 MiB. Both sets return 903 locked Generate entries and reach the deadline.
+Qualify individual loaded label owners for the first dependency-key construction.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

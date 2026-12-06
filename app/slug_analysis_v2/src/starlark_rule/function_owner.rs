@@ -55,7 +55,7 @@ struct ResolvedAttributeMetadata {
     declaration: CompactString,
     kind: AttributeKind,
     sequence: bool,
-    value: CoercedAttributeValue,
+    value: Arc<CoercedAttributeValue>,
 }
 
 #[derive(Debug, Allocative)]

@@ -129,6 +129,9 @@ The 32-bit scalar fits the existing 64-bit key layout. Full label equality,
 ordering and the artifact label owner govern identity.
 Package-validated configured dependencies and rule transitions reuse the
 existing label Arc and routing hash when rebuilding the key.
+Configured attribute selection shares the loaded value with dependency
+preparation and the retained function owner. Concatenation creates a combined
+value. The owner audit covers the Arc header and full value payload.
 Execution projection follows Zabel's `session_exec_transition_configuration.zig`
 ownership pattern. Slug's DICE key retains the complete existing configuration
 and canonical platform. The native projector returns the shared typed Arc.

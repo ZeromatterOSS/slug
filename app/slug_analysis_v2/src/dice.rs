@@ -79,6 +79,7 @@ use crate::configured_attribute::ConfiguredAttributeCondition;
 use crate::configured_attribute::ConfiguredAttributeConditionKind;
 use crate::configured_attribute::ResolvedRuleAttribute;
 use crate::configured_attribute::resolve_configured_attribute;
+use crate::configured_attribute::resolve_shared_configured_attribute;
 use crate::configured_target::ConfiguredAttributeDependency;
 use crate::exec_group::ConfiguredExecGroup;
 use crate::execution_groups::ConfiguredExecGroupCollection;
@@ -1656,7 +1657,7 @@ async fn prepare_configured_rule_attributes(
             })
         })
         .filter_map(|(attribute, schema)| {
-            match resolve_configured_attribute(attribute.value.as_ref(), &conditions.values) {
+            match resolve_shared_configured_attribute(&attribute.value, &conditions.values) {
                 Ok(value) => Some(Ok(ResolvedRuleAttribute {
                     declaration_name: attribute.declaration_name.clone(),
                     kind: schema.kind(),
@@ -2446,7 +2447,7 @@ where
                     row.attribute
                 ))
             })?;
-        attribute.value = match row.kind {
+        attribute.value = Arc::new(match row.kind {
             AttributeKind::Label => row
                 .labels
                 .first()
@@ -2460,7 +2461,7 @@ where
                     .collect(),
             ),
             _ => unreachable!("configured dependency row kinds were validated"),
-        };
+        });
     }
     let mut dependencies = Vec::new();
     let mut edges = Vec::with_capacity(declared_dependency_keys.len() + visibility_labels.len());

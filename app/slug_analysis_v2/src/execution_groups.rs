@@ -79,7 +79,7 @@ fn resolved_value<'a>(
     attributes
         .iter()
         .find(|attribute| attribute.declaration_name == name)
-        .map(|attribute| &attribute.value)
+        .map(|attribute| attribute.value.as_ref())
 }
 
 fn normalize_constraints(
@@ -530,7 +530,7 @@ mod tests {
             declaration_name: name.into(),
             kind,
             sequence: false,
-            value,
+            value: Arc::new(value),
         }
     }
 
