@@ -592,7 +592,18 @@ fn retention_masks_keep_cycles_and_local_backings_with_every_consumer() {
     let left = list(&mut draft, [first, anchor]);
     draft.set_retention_group(Some(1)).unwrap();
     draft.begin_record(1).unwrap().retain(second).unwrap();
-    let repeated = file(&mut draft);
+    let visits = draft.charged_visits();
+    let record = draft.begin_record(0).unwrap();
+    let record::PublishedSourceRecord::Alias(repeated) = record
+        .source_artifact(&shared, 0, |_, _, _| Ok(None), std::convert::identity)
+        .unwrap()
+    else {
+        panic!("expected a distinct original sharing the source anchor");
+    };
+    assert_eq!(draft.charged_visits() - visits, 1);
+    draft
+        .set_original_slot(repeated, PublishedRootSlot::new(repeated.index()).unwrap())
+        .unwrap();
     let bridge = list(&mut draft, [second, second]);
     let delayed = list(&mut draft, [bridge, bridge]);
     let right = list(&mut draft, [delayed, repeated]);

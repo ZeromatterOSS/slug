@@ -30,6 +30,7 @@ impl CapturedRegions {
     pub(super) fn reserve_next(
         &mut self,
         node: PublishedNodeId,
+        tied_to: Option<PublishedNodeId>,
         charge: impl FnOnce(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         assert_eq!(self.links.len(), node.index());
@@ -68,7 +69,24 @@ impl CapturedRegions {
                 self.masks.reserve_exact(next_masks - self.masks.len());
             }
         }
-        self.links.push(LinkedRow::single(node.0));
+        let link = if let Some(existing) = tied_to {
+            // Join the known component as the record is written. Creating a
+            // singleton first would require another visit to rewrite its leader.
+            let leader = self.links[existing.index()].leader;
+            let head = &mut self.links[leader as usize];
+            let link = LinkedRow {
+                leader,
+                next: head.next,
+                members: 1,
+            };
+            head.next = node.0;
+            head.members += 1;
+            self.masks[leader as usize].consumers |= self.active;
+            link
+        } else {
+            LinkedRow::single(node.0)
+        };
+        self.links.push(link);
         self.masks.push(RowDemand {
             consumers: self.active,
             sent: 0,

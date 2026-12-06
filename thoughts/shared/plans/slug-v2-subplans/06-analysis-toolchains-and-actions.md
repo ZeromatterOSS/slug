@@ -135,7 +135,8 @@ Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
 The native File index cites the anchor and the most recent alias from one
 bucket. Other aliases use the original identity lookup. Each wrapper keeps
-its own row and original slot.
+its own row and original slot. A new alias joins its anchor's retention
+component as its row is reserved.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated

@@ -164,8 +164,12 @@ after 32 grouped roots at 64,838 producer visits. Admission refuses 137,570
 adjusted facts against 131,072. Caching the most recent alias in the native
 File bucket saves 752 visits before placement and reaches the same retained
 refusal at 64,018 visits. The wider draft reaches 14,701 rows at the producer
-cap, up from 14,197, with 1,212 alias probes compared to 3,491. All 398 Build
-API and 77 focused Analysis O3 checks pass.
+cap, up from 14,197, with 1,212 alias probes compared to 3,491. Linking aliases
+at reservation saves another 555 visits before placement in the 56.04 s O3
+diagnostic. The grouped refusal reaches 63,322 producer visits and the same
+137,570 retained facts. The wider draft reaches 15,084 rows. The retained
+census counts 4,304 distinct source labels across 75 repository roots. All
+398 Build API and 77 focused Analysis O3 checks pass.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

@@ -376,9 +376,13 @@ impl PublishedValueArenaBuilder {
     }
 
     pub fn reserve(&mut self) -> Result<PublishedNodeId, PublishedValueError> {
-        self.reserve_impl(true)
+        self.reserve_impl(true, None)
     }
-    fn reserve_impl(&mut self, pay_visit: bool) -> Result<PublishedNodeId, PublishedValueError> {
+    fn reserve_impl(
+        &mut self,
+        pay_visit: bool,
+        tied_to: Option<PublishedNodeId>,
+    ) -> Result<PublishedNodeId, PublishedValueError> {
         if self
             .rows
             .len()
@@ -399,7 +403,7 @@ impl PublishedValueArenaBuilder {
                 + crate::analysis_value::published_projection_forecast(),
         )?;
         if let Some(mut captured) = self.capture_regions.take() {
-            let result = captured.reserve_next(id, |retained, overlap| {
+            let result = captured.reserve_next(id, tied_to, |retained, overlap| {
                 self.producer_scratch().charge_parts(retained, overlap)
             });
             self.capture_regions = Some(captured);
