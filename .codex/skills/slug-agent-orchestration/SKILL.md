@@ -173,8 +173,9 @@ additional worktrees or clones. Reuse one Cargo target cache with
 `python3 -B -m tools.v2_oracle.scoped_run` or `supervised_scratch_directory`
 with the same scratch parent outside the workspace for every batch. Put Bazel
 output bases, unpacked fixtures and bounded logs in its single reserved slot.
-Check free space before large trials and verify cleanup afterwards. If a hard
-interrupt leaves the slot, stop its daemons and clean it up before retrying.
+Check free space before large trials and verify cleanup afterwards. After a
+hard interrupt, stop the daemons, remove the directory named in the reservation
+file and then remove that file.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan

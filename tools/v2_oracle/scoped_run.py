@@ -66,17 +66,27 @@ def scratch_directory(
         if free < min_free_bytes:
             raise ValueError(f"scratch parent has {free} bytes free, needs {min_free_bytes}")
 
-        # Keep the slot name short for Unix sockets and stable after interruption.
-        slot = hashlib.blake2s(os.fsencode(checkout), digest_size=4).hexdigest()
-        scratch = parent / f"sv2-{slot}"
+        # The reservation survives hard interruption and names the single root.
+        checkout_tag = hashlib.blake2s(os.fsencode(checkout), digest_size=4).hexdigest()
+        reservation = parent / f".sv2-{checkout_tag}.active"
         try:
-            scratch.mkdir(mode=0o700)
+            marker = os.open(reservation, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         except FileExistsError as exc:
-            raise RuntimeError(f"validation scratch still exists at {scratch}") from exc
+            raise RuntimeError(f"validation scratch is still reserved by {reservation}") from exc
+
+        scratch = None
         try:
-            yield scratch
+            with (
+                os.fdopen(marker, "w", encoding="utf-8") as record,
+                tempfile.TemporaryDirectory(prefix="sv2-", dir=parent) as directory,
+            ):
+                scratch = Path(directory)
+                record.write(f"{scratch}\n")
+                record.flush()
+                yield scratch
         finally:
-            shutil.rmtree(scratch)
+            if scratch is None or not scratch.exists():
+                reservation.unlink()
     finally:
         os.close(lock)
 

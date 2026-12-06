@@ -108,6 +108,13 @@ class WorkflowHelpersTest(unittest.TestCase):
                    "--", sys.executable, "-B", "-c", source]
         return subprocess.run(command, cwd=ROOT, capture_output=True, timeout=5)
 
+    def active_scratch(self, parent: Path) -> Path:
+        reservation, = parent.glob(".sv2-*.active")
+        scratch = Path(reservation.read_text().rstrip("\n"))
+        self.assertEqual({reservation, scratch}, set(parent.iterdir()))
+        self.assertTrue(scratch.is_dir())
+        return scratch
+
     def test_scoped_run_routes_temp_and_cleans_up_on_exit(self) -> None:
         result = self.scoped(
             "import os, tempfile; from pathlib import Path; "
@@ -116,6 +123,15 @@ class WorkflowHelpersTest(unittest.TestCase):
         )
         self.assertEqual(7, result.returncode, result.stderr)
         self.assertEqual(b"ran\n", result.stdout)
+        self.assertEqual([], list(self.root.iterdir()))
+
+    def test_scoped_run_removes_protected_work_directories(self) -> None:
+        result = self.scoped(
+            "import tempfile; from pathlib import Path; "
+            "work = Path(tempfile.gettempdir(), 'build-work', 'work'); "
+            "work.mkdir(parents=True); (work / 'data').touch(); work.chmod(0)"
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([], list(self.root.iterdir()))
 
     def test_scoped_run_rejects_a_second_batch_on_another_parent(self) -> None:
@@ -139,13 +155,14 @@ class WorkflowHelpersTest(unittest.TestCase):
              "    os._exit(23)", str(self.root)], cwd=ROOT, timeout=5,
         )
         self.assertEqual(23, interrupted.returncode)
-        slot, = self.root.iterdir()
+        reservation, = self.root.glob(".sv2-*.active")
+        scratch = self.active_scratch(self.root)
         result = self.scoped("print('should not run')")
         self.assertEqual(1, result.returncode)
         self.assertEqual(b"", result.stdout)
-        self.assertIn(os.fsencode(slot), result.stderr)
-        self.assertEqual([slot], list(self.root.iterdir()))
-        self.assertTrue((slot / "evidence").is_file())
+        self.assertIn(os.fsencode(reservation), result.stderr)
+        self.assertEqual(scratch, self.active_scratch(self.root))
+        self.assertTrue((scratch / "evidence").is_file())
 
     def test_scoped_run_cleans_up_on_timeout_overflow_and_signal(self) -> None:
         for source, code, stdout_bytes, diagnostic in (
@@ -265,7 +282,7 @@ class WorkflowHelpersTest(unittest.TestCase):
         pair = startup_compare._pair
 
         def checked_pair(tool, options, scratch):
-            self.assertEqual([scratch], list(scratch_parent.iterdir()))
+            self.assertEqual(scratch, self.active_scratch(scratch_parent))
             self.assertEqual([], list(scratch.iterdir()))
             if tool in ("bazel", "slug-daemon"):
                 return (1, 1, (1, 1))
@@ -294,14 +311,14 @@ class WorkflowHelpersTest(unittest.TestCase):
 
         def run_lane(directory, _inputs, _cases, _startup, _timeout, env, _sample=None):
             scope = directory.parent
-            self.assertEqual([scope], list(scratch_parent.iterdir()))
+            self.assertEqual(scope, self.active_scratch(scratch_parent))
             self.assertEqual(str(scope), env["TMPDIR"])
             self.assertEqual(str(scope), env["TEST_TMPDIR"])
             if directory.name == "daemon":
                 raise RuntimeError("CrateInfo mismatch")
 
         def retire_daemon(*_exc):
-            self.assertEqual(1, len(list(scratch_parent.iterdir())))
+            self.active_scratch(scratch_parent)
             return False
 
         with (
@@ -338,7 +355,7 @@ class WorkflowHelpersTest(unittest.TestCase):
 
         def lane(tool, path, *_args):
             self.assertTrue(path.is_dir())
-            self.assertEqual([path.parent], list(self.root.iterdir()))
+            self.assertEqual(path.parent, self.active_scratch(self.root))
             self.assertEqual([path], list(path.parent.iterdir()))
             self.assertTrue(all(not previous.exists() for _, previous in lanes))
             lanes.append((tool, path))
