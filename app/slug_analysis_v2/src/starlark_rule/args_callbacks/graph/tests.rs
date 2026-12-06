@@ -275,10 +275,18 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
             2,
             vec![StarlarkDepsetSuccessorGen::Transitive(sources.unwrap())],
         );
+        let mut origins = materializer.into_capture_origins();
+        if reuse {
+            let captured = origins.get(sources.unwrap().to_value()).unwrap();
+            let mut probe = PublishedValueArenaBuilder::new();
+            probe.track_retention_regions().unwrap();
+            let edge = origins.import_edge(captured, &mut probe).unwrap();
+            let before = probe.charged_visits();
+            assert_eq!(origins.import_edge(captured, &mut probe).unwrap(), edge);
+            assert_eq!(probe.charged_visits(), before);
+        }
         let mut publisher = super::super::Publisher::new(&consumer);
-        publisher
-            .attach_capture_origins(materializer.into_capture_origins())
-            .unwrap();
+        publisher.attach_capture_origins(origins).unwrap();
         let mut lowerer = AnalysisValueLowerer::default();
         let row = publisher.capture(depset.to_value(), &mut lowerer).unwrap();
         let draft = publisher.seal(&mut lowerer).unwrap();

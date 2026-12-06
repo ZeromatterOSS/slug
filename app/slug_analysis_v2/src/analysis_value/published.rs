@@ -5,6 +5,7 @@ pub(crate) mod project;
 
 use std::any::Any;
 use std::fmt;
+use std::num::NonZeroU32;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -14,12 +15,14 @@ use slug_build_api_v2::published_value::PublishedArenaIdentity;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::published_value::PublishedDepset;
 use slug_build_api_v2::published_value::PublishedEdge;
+use slug_build_api_v2::published_value::PublishedImportId;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
 use slug_build_api_v2::published_value::PublishedOriginalBinding;
 use slug_build_api_v2::published_value::PublishedProviderIdentity;
 use slug_build_api_v2::published_value::PublishedRootSlot;
 use slug_build_api_v2::published_value::PublishedValueArena;
+use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_loading_v2::provider::StarlarkDepset;
@@ -36,14 +39,93 @@ use self::original_roots::ReplayError;
 use self::original_roots::RootLayout;
 
 /// Exact frozen provider roots and depsets restored in this rule evaluation.
-/// Each usable entry keeps its original arena and frozen heap alive.
+/// Arena slots keep the original arenas and frozen heaps alive.
 #[derive(Default)]
 pub(crate) struct CaptureOrigins {
-    values: UnorderedMap<NonZeroUsize, Option<PublishedValueRef>>,
+    values: UnorderedMap<NonZeroUsize, Option<CapturedValue>>,
     bytes: usize,
-    file_target_arenas: UnorderedMap<PublishedArenaIdentity, ()>,
+    arenas: CapturedArenas,
     file_target_scan_rows: usize,
-    file_target_scan_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CapturedValue {
+    arena: NonZeroU32,
+    node: PublishedNodeId,
+}
+
+#[derive(Default)]
+struct CapturedArenas {
+    slots: UnorderedMap<PublishedArenaIdentity, NonZeroU32>,
+    entries: Vec<CapturedArena>,
+    bytes: usize,
+}
+
+struct CapturedArena {
+    guard: PublishedValueArena,
+    import: Option<PublishedImportId>,
+    file_targets_scanned: bool,
+}
+
+impl CapturedArenas {
+    fn get(&self, slot: NonZeroU32) -> &CapturedArena {
+        &self.entries[slot.get() as usize - 1]
+    }
+
+    fn get_mut(&mut self, slot: NonZeroU32) -> &mut CapturedArena {
+        &mut self.entries[slot.get() as usize - 1]
+    }
+
+    fn growth_bytes(&self) -> Result<usize, ReplayError> {
+        let len = self.entries.len() + 1;
+        project::budget::map_peak::<PublishedArenaIdentity, NonZeroU32>(len)?
+            .checked_add(project::budget::vec_peak::<CapturedArena>(len)?)
+            .ok_or_else(|| "capture arena forecast".to_owned().into())
+    }
+
+    fn insert(
+        &mut self,
+        key: PublishedArenaIdentity,
+        arena: &PublishedValueArena,
+        bytes: usize,
+    ) -> NonZeroU32 {
+        // Every slot has passed the projection storage forecast.
+        let slot = NonZeroU32::new(u32::try_from(self.entries.len() + 1).unwrap()).unwrap();
+        self.entries.push(CapturedArena {
+            guard: arena.clone(),
+            import: None,
+            file_targets_scanned: false,
+        });
+        self.slots.insert(key, slot);
+        self.bytes = bytes;
+        slot
+    }
+
+    fn capture(
+        &mut self,
+        original: &PublishedValueRef,
+        slot: Option<NonZeroU32>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<CapturedValue, ReplayError> {
+        let arena = if let Some(slot) = slot {
+            debug_assert!(self.get(slot).guard.identity() == original.arena().identity());
+            slot
+        } else {
+            charge(1, 0)?;
+            let key = original.arena().identity();
+            if let Some(&slot) = self.slots.get(&key) {
+                slot
+            } else {
+                let bytes = self.growth_bytes()?;
+                charge(0, bytes - self.bytes)?;
+                self.insert(key, original.arena(), bytes)
+            }
+        };
+        Ok(CapturedValue {
+            arena,
+            node: original.node_id(),
+        })
+    }
 }
 
 enum FileDepsetOrigin {
@@ -79,7 +161,12 @@ impl CaptureOrigins {
         replay: &mut original_roots::OriginalReplay,
         mut charge: impl FnMut(usize, usize) -> Result<(), ReplayError>,
     ) -> Result<(), ReplayError> {
-        if self.file_target_arenas.contains_key(&arena.identity()) {
+        if self
+            .arenas
+            .slots
+            .get(&arena.identity())
+            .is_some_and(|slot| self.arenas.get(*slot).file_targets_scanned)
+        {
             return Ok(());
         }
         let depth = arena.shape().depth + 1;
@@ -112,7 +199,8 @@ impl CaptureOrigins {
         mut charge: impl FnMut(usize, usize) -> Result<(), ReplayError>,
     ) -> Result<bool, ReplayError> {
         let key = arena.identity();
-        if self.file_target_arenas.contains_key(&key) {
+        let slot = self.arenas.slots.get(&key).copied();
+        if slot.is_some_and(|slot| self.arenas.get(slot).file_targets_scanned) {
             return Ok(false);
         }
         let rows = arena.local_nodes().len();
@@ -123,14 +211,15 @@ impl CaptureOrigins {
         else {
             return Ok(false);
         };
-        let next = project::budget::map_peak::<PublishedArenaIdentity, ()>(
-            self.file_target_arenas.len() + 1,
-        )?;
-        let bytes = next - self.file_target_scan_bytes;
+        let next = if slot.is_some() {
+            self.arenas.bytes
+        } else {
+            self.arenas.growth_bytes()?
+        };
+        let bytes = next - self.arenas.bytes;
         replay.reserve_scratch(bytes, || charge(rows + 1, bytes))?;
         self.file_target_scan_rows = total;
-        self.file_target_scan_bytes = next;
-        self.file_target_arenas.insert(key, ());
+        let slot = slot.unwrap_or_else(|| self.arenas.insert(key, arena, next));
         for (id, node) in arena.local_nodes() {
             if !matches!(node, PublishedNode::FileTarget(_)) {
                 continue;
@@ -141,10 +230,11 @@ impl CaptureOrigins {
                 .value()
                 .unpack_frozen()
                 .ok_or_else(|| "mutable file target origin".to_owned())?;
-            self.record(value, Some(&origin), &mut |work, bytes| {
+            self.record_in(value, Some(&origin), Some(slot), &mut |work, bytes| {
                 replay.reserve_scratch(bytes, || charge(work, bytes))
             })?;
         }
+        self.arenas.get_mut(slot).file_targets_scanned = true;
         Ok(true)
     }
 
@@ -336,6 +426,16 @@ impl CaptureOrigins {
         original: Option<&PublishedValueRef>,
         charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
     ) -> Result<(), ReplayError> {
+        self.record_in(value, original, None, charge)
+    }
+
+    fn record_in(
+        &mut self,
+        value: FrozenValue,
+        original: Option<&PublishedValueRef>,
+        slot: Option<NonZeroU32>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
         charge(1, 0)?;
         let key = value.occurrence_key();
         if let Some(previous) = self.values.get_mut(&key) {
@@ -343,40 +443,82 @@ impl CaptureOrigins {
                 *previous = None;
                 return Ok(());
             };
-            if let Some(prior) = previous.as_ref()
-                && !prior.same_original(original)
-            {
+            if let Some(prior) = *previous {
+                let guard = &self.arenas.get(prior.arena).guard;
+                if prior.node == original.node_id()
+                    && guard.identity() == original.arena().identity()
+                {
+                    return Ok(());
+                }
                 if matches!(
-                    (prior.node(), original.node()),
+                    (
+                        guard.node(prior.node).expect("guarded captured node"),
+                        original.node()
+                    ),
                     (PublishedNode::FileTarget(_), PublishedNode::FileTarget(_))
                 ) {
                     // The exact frozen target provides the same native file
                     // view in each occurrence. Prefer its smaller closure.
-                    if original.arena().shape().visits < prior.arena().shape().visits {
-                        *previous = Some(original.clone());
+                    if original.arena().shape().visits < guard.shape().visits {
+                        *previous = Some(self.arenas.capture(original, slot, charge)?);
                     }
                 } else {
                     *previous = None;
                 }
             }
         } else if self.values.len() < slug_build_api_v2::published_value::NODE_LIMIT {
-            let bytes = project::budget::map_peak::<NonZeroUsize, Option<PublishedValueRef>>(
+            let bytes = project::budget::map_peak::<NonZeroUsize, Option<CapturedValue>>(
                 self.values.len() + 1,
             )?;
+            let original = original
+                .map(|original| self.arenas.capture(original, slot, charge))
+                .transpose()?;
             charge(0, bytes - self.bytes)?;
             self.bytes = bytes;
-            self.values.insert(key, original.cloned());
+            self.values.insert(key, original);
         }
         Ok(())
     }
 
-    pub(crate) fn get(&self, value: starlark::values::Value<'_>) -> Option<&PublishedValueRef> {
+    pub(crate) fn get(&self, value: starlark::values::Value<'_>) -> Option<CapturedValue> {
         let frozen = value.unpack_frozen()?;
-        self.values.get(&frozen.occurrence_key())?.as_ref()
+        self.values.get(&frozen.occurrence_key()).copied().flatten()
+    }
+
+    pub(crate) fn node(&self, value: CapturedValue) -> &PublishedNode {
+        self.arenas
+            .get(value.arena)
+            .guard
+            .node(value.node)
+            .expect("guarded captured node")
+    }
+
+    pub(crate) fn import_edge(
+        &mut self,
+        value: CapturedValue,
+        graph: &mut PublishedValueArenaBuilder,
+    ) -> Result<PublishedEdge, PublishedValueError> {
+        let origin = self.arenas.get_mut(value.arena);
+        // The caller has paid for the value encounter. Reuse the coordinate
+        // only while this draft owns the exact arena registered there.
+        let arena = if let Some(id) = origin
+            .import
+            .filter(|id| graph.matches_import(*id, &origin.guard))
+        {
+            id
+        } else {
+            let id = graph.import(origin.guard.clone())?;
+            origin.import = Some(id);
+            id
+        };
+        Ok(PublishedEdge::Imported {
+            arena,
+            node: value.node,
+        })
     }
 
     pub(crate) fn scratch_bytes(&self) -> usize {
-        self.bytes + self.file_target_scan_bytes
+        self.bytes + self.arenas.bytes
     }
 }
 

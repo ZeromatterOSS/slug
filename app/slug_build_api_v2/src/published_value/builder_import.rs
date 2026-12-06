@@ -2,6 +2,13 @@
 use super::*;
 
 impl PublishedValueArenaBuilder {
+    /// Check a resolved import coordinate against its exact owning arena.
+    pub fn matches_import(&self, id: PublishedImportId, arena: &PublishedValueArena) -> bool {
+        self.imports
+            .get(id.index())
+            .is_some_and(|prior| Arc::ptr_eq(&prior.0, &arena.0))
+    }
+
     pub fn import(
         &mut self,
         arena: PublishedValueArena,

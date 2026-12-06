@@ -167,7 +167,12 @@ Borrowed provider field ordering avoids temporary owned names. All 96 focused
 Loading and Analysis O3 checks pass. The exact name table index serves 781 hits
 across 15 tables and cuts memo visits from 4,761 to 1,061. All 396 Build API O3
 checks pass. The 56.15 s replay reaches 12 grouped roots after the sealed seed,
-up from nine, and still hits the 65,536-visit cap. The 27 s gate stays open.
+up from nine. In the backing census, 6,869 source records occupy 6,692 groups
+by 512-byte address block and visit count. Only 261 repeated source records
+match a backing in their own import closure. Reusing exact capture import
+ordinals removes 3,299 visits before placement. All 76 focused Analysis O3
+tests pass. The 56.44 s replay finishes 19 grouped roots after the seed and
+still hits the 65,536-visit cap. The 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

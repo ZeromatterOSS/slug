@@ -478,27 +478,23 @@ impl<'v> PublicationBuilder<'v> {
         depth: usize,
         allow_provider: bool,
     ) -> Result<Option<PublishedEdge>, String> {
-        let Some(original) = self.capture_origins.get(value).cloned() else {
+        let Some(original) = self.capture_origins.get(value) else {
             return Ok(None);
         };
         if self.values.contains_key(&value.identity())
             || (!allow_provider
                 && !matches!(
-                    original.node(),
+                    self.capture_origins.node(original),
                     PublishedNode::Depset(_) | PublishedNode::FileTarget(_)
                 ))
         {
             return Ok(None);
         }
         self.step(depth)?;
-        let arena = self
-            .graph
-            .import(original.arena().clone())
-            .map_err(|error| error.to_string())?;
-        Ok(Some(PublishedEdge::Imported {
-            arena,
-            node: original.node_id(),
-        }))
+        self.capture_origins
+            .import_edge(original, &mut self.graph)
+            .map(Some)
+            .map_err(|error| error.to_string())
     }
 
     fn omit_original_anchor(

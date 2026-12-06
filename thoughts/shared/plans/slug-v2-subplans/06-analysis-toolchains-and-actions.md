@@ -131,6 +131,8 @@ Provider capture orders borrowed field names and copies them only when no
 existing name table exactly matches the fields. Publication reuses validated
 name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
+Captured values store arena and node ordinals. A cached import ordinal is
+reused only when the current draft holds that exact arena at that coordinate.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.
