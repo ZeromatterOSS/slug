@@ -60,7 +60,7 @@ rust_test(
 rust_test(
     name = "root_analysis_test",
     srcs = [
-        "tests/builtin_module_pins.rs",
+        "tests/fixtures/builtin_module_pins.rs",
         "tests/fixtures/builtin_registry.rs",
         "tests/root_analysis.rs",
     ],
@@ -85,7 +85,22 @@ rust_test(
 
 rust_test(
     name = "starlark_rule_test",
-    srcs = ["tests/starlark_rule.rs"] + glob(["tests/rustc_map_each/**/*.rs", "tests/cc_configure_features/*.rs", "tests/cc_feature_expansion/*.rs", "tests/native_filegroup/**/*.rs", "tests/native_label_flag/**/*.rs"]),
+    srcs = [
+        "tests/fixtures/builtin_module_pins.rs",
+        "tests/starlark_rule.rs",
+    ] + glob([
+        "tests/cc_configure_features/**/*.rs",
+        "tests/cc_feature_expansion/**/*.rs",
+        "tests/effective_output_groups/**/*.rs",
+        "tests/file_output_providers/**/*.rs",
+        "tests/native_filegroup/**/*.rs",
+        "tests/native_label_flag/**/*.rs",
+        "tests/output_group_info/**/*.rs",
+        "tests/package_specification/**/*.rs",
+        "tests/provider_callables/**/*.rs",
+        "tests/rustc_map_each/**/*.rs",
+        "tests/starlark_rule/**/*.rs",
+    ]),
     compile_data = glob([
         "tests/fixtures/rustc-map-each/**/*.bzl",
         "tests/rustc_map_each/**/*.bzl",

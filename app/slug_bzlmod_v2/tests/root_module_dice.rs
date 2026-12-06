@@ -438,8 +438,9 @@ fn event_texts(batch: &EventBatch) -> Vec<&str> {
         .iter()
         .map(|event| match event {
             EvaluationEvent::StarlarkPrint { text, .. } => text.as_str(),
-            EvaluationEvent::Diagnostic { .. } => {
-                unreachable!("diagnostic events are not produced by this packet")
+            EvaluationEvent::Diagnostic { .. }
+            | EvaluationEvent::RepositoryExecuteOutput { .. } => {
+                panic!("unexpected root module evaluation event: {event:?}")
             }
         })
         .collect()
@@ -1250,7 +1251,10 @@ async fn root_event_batch_preserves_inline_order_and_never_replays() {
         .iter()
         .map(|event| match event {
             EvaluationEvent::StarlarkPrint { location, .. } => location.to_string(),
-            EvaluationEvent::Diagnostic { .. } => unreachable!(),
+            EvaluationEvent::Diagnostic { .. }
+            | EvaluationEvent::RepositoryExecuteOutput { .. } => {
+                panic!("unexpected root module evaluation event: {event:?}")
+            }
         })
         .collect::<Vec<_>>();
     assert_eq!(

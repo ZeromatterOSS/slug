@@ -7,7 +7,7 @@
  */
 
 #[cfg(test)]
-#[path = "../../../slug_analysis_v2/tests/builtin_module_pins.rs"]
+#[path = "../../../slug_analysis_v2/tests/fixtures/builtin_module_pins.rs"]
 mod builtin_module_pins;
 
 #[cfg(test)]

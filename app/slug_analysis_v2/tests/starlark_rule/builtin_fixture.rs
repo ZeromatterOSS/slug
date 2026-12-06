@@ -29,7 +29,7 @@ pub(super) use requests::ready as ready_transaction;
 mod platform_observations;
 pub(super) use platform_observations::observations as platform_constraint_observations;
 
-#[path = "../builtin_module_pins.rs"]
+#[path = "../fixtures/builtin_module_pins.rs"]
 mod builtin_module_pins;
 use builtin_module_pins::BUILTIN_MODULES as MODULES;
 

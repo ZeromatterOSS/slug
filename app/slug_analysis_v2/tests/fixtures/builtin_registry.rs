@@ -10,7 +10,7 @@ use slug_bzlmod_v2::RegistryTransportError;
 use slug_bzlmod_v2::install_registry_io;
 use starlark_map::small_map::SmallMap;
 
-#[path = "../builtin_module_pins.rs"]
+#[path = "builtin_module_pins.rs"]
 mod builtin_module_pins;
 use builtin_module_pins::BUILTIN_MODULES;
 

@@ -157,9 +157,11 @@ use slug_workspace_v2::WorkspaceRawSnapshotKey;
 use slug_workspace_v2::path_observation_shards;
 use starlark_map::small_map::SmallMap;
 
+#[path = "starlark_rule/attribute_files.rs"]
 mod attribute_files;
 mod cc_configure_features;
 mod cc_feature_expansion;
+#[path = "starlark_rule/directory_args.rs"]
 mod directory_args;
 mod effective_output_groups;
 mod file_output_providers;
@@ -172,12 +174,15 @@ mod runtime_module_label_tests;
 mod rustc_map_each;
 #[path = "starlark_rule/starlark_platform_selector_tests.rs"]
 mod starlark_platform_selector_tests;
+#[path = "starlark_rule/template_variable.rs"]
 mod template_variable;
 #[path = "starlark_rule/toolchain_declaration_laziness_tests.rs"]
 mod toolchain_declaration_laziness_tests;
 #[path = "starlark_rule/toolchain_frontier_tests.rs"]
 mod toolchain_frontier_tests;
+#[path = "starlark_rule/workspace_name.rs"]
 mod workspace_name;
+#[path = "starlark_rule/workspace_status.rs"]
 mod workspace_status;
 
 #[derive(Debug, Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
@@ -16471,7 +16476,6 @@ mod args_callback_lifecycle_tests;
 #[path = "starlark_rule/run_environment_info_tests.rs"]
 mod run_environment_info_tests;
 
-#[path = "provider_callables.rs"]
 mod provider_callables;
 
 #[path = "starlark_rule/apple_builtin_tests.rs"]

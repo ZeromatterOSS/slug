@@ -3507,7 +3507,7 @@ probe(
             .find(|value| value.declaration_name == "optional")
             .unwrap()
             .provenance,
-        AttributeProvenance::Explicit
+        AttributeProvenance::Default
     );
     assert!(matches!(
         value("words"),

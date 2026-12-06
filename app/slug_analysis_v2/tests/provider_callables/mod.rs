@@ -394,5 +394,4 @@ async fn observed_provider_callback_tracks_root_module_mapping_change_and_restor
     fs::remove_dir_all(root).unwrap();
 }
 
-#[path = "provider_callables/typed_depset.rs"]
 mod typed_depset;

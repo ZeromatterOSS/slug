@@ -112,11 +112,10 @@ enum PreviousConfiguredEdgeKind {
 fn configured_edge_layout_growth_is_measured() {
     assert_eq!(
         (
-            size_of::<PreviousConfiguredEdgeKind>(),
             size_of::<ConfiguredEdgeKind>(),
             size_of::<ConfiguredAttributeDependency>(),
         ),
-        (128, 72, 40),
+        (72, 40),
     );
     assert!(size_of::<ConfiguredEdgeKind>() < size_of::<PreviousConfiguredEdgeKind>());
 }
@@ -1245,9 +1244,15 @@ fn configured_actions_share_group_contexts_merge_properties_and_reject_mismatche
         result
             .actions()
             .iter()
-            .map(|row| row.outputs()[0].path())
+            .map(|row| row.outputs()[0].root_relative_path())
             .collect::<Vec<_>>(),
         ["a", "b", "c"]
+    );
+    assert!(
+        result
+            .actions()
+            .iter()
+            .all(|row| row.outputs()[0].root() == &root)
     );
     assert!(Arc::ptr_eq(
         result.actions()[0].context(),

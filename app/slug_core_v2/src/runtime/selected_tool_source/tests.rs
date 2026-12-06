@@ -19,7 +19,7 @@ use super::*;
 use crate::runtime::ProcessHostOwner;
 use crate::runtime::dice::source_service::SourceServiceLimits;
 
-#[path = "../../../../slug_analysis_v2/tests/builtin_module_pins.rs"]
+#[path = "../../../../slug_analysis_v2/tests/fixtures/builtin_module_pins.rs"]
 mod builtin_module_pins;
 
 pub(in crate::runtime::dice) const FIXTURE_BUILTIN_MODULE_COUNT: u64 =
