@@ -779,6 +779,9 @@ file modes and existing backing quotas. Finalization creates no Execute record,
 advances no operation index and never creates cwd content. A pending RO clone
 becomes a usable finalized view only after actual namespace/helper/monitor reap
 and the existing full-history, complete-tree, same-root materialization seal.
+The runner closes its control endpoints and pidfds after reap and stream EOF,
+then returns their descriptor credits before same-root verification. Stack and
+temporary-backing credits stay with the worker until disposal.
 
 A later setup consumes each selected RO token, attaches it at its stable display
 and mints/attests its RO successor while attached. Transfer is sequential: one

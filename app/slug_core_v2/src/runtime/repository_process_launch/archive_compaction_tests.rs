@@ -140,6 +140,7 @@ struct CheckedFinalize {
     before: Facts,
     verified: Arc<AtomicBool>,
     refuse_after_successor: bool,
+    descriptors_before_reap: usize,
 }
 impl ProcessLaunch for CheckedFinalize {
     type Output = <FinalizeLaunch as ProcessLaunch>::Output;
@@ -205,6 +206,7 @@ impl ProcessLaunch for CheckedFinalize {
             (after.allocated, after.used_inodes),
             (self.before.allocated, self.before.used_inodes)
         );
+        self.descriptors_before_reap = self.resources().snapshot().native_fds;
         self.verified.store(true, Ordering::Release);
         if self.refuse_after_successor {
             return Err(PhysicalRootError::Inactive);
@@ -216,6 +218,16 @@ impl ProcessLaunch for CheckedFinalize {
         capture: ReapedCapture,
         active: &dyn Fn() -> bool,
     ) -> Result<Self::Output, PhysicalRootError> {
+        let usage = self.resources().snapshot();
+        assert!(
+            usage.native_fds + process_owner::control_descriptors_for_test()
+                <= self.descriptors_before_reap,
+            "runner descriptor credits must return before same-root verification"
+        );
+        assert_eq!(
+            usage.backing_bytes,
+            ARCHIVE_BYTES + process_owner::temporary_backing_for_test()
+        );
         self.inner.finish_reaped(capture, active)
     }
 }
@@ -258,6 +270,7 @@ fn native_small_archive_finalization_contracts_same_original_root_only_after_rea
         before,
         verified: verified.clone(),
         refuse_after_successor: false,
+        descriptors_before_reap: 0,
     };
     let (command, sealed, view) = runtime
         .block_on(process_owner::run(checked, platform(), &|| true))
@@ -619,6 +632,7 @@ fn native_archive_compaction_refusal_after_successor_reaps_without_publishing_or
         before,
         verified: verified.clone(),
         refuse_after_successor: true,
+        descriptors_before_reap: 0,
     };
     let retirement = checked.retirement_observer().unwrap();
     let result = runtime.block_on(process_owner::run(checked, platform(), &|| true));

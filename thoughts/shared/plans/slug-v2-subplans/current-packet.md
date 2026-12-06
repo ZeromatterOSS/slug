@@ -109,41 +109,22 @@ parent and resolves the parent again after checking its children. In O3 pairs,
 filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
 1.75 s versus 1.77 s. Candidates reach 158–159 Archives versus 156–158.
 All 71 focused and seven installed native checks pass.
-The O3 descriptor census found 264 directory FDs and seven decoded Archive FDs
-near cutoff, with a 507-slot command bank peak. The driver now charges monitor
-copies from the validated plan and refunds them after reap. The same pinned O3
-workload reaches 160 Archives and 207 finalizations at 395 charged FDs versus
-505 in the earlier 160-Archive run. Locked Generate returns 903 entries. All
-34 focused and nine installed checks pass. The full query reaches the deadline.
-Literal Host symlinks cut inherited mirror admission from 36 to 14 slots. The
-normal O3 replay reaches 159 Archives and 206 finalizations with 334 peak FD
-charges, down from 363. All 47 focused and nine installed checks pass. The
-54 s diagnostic advances from 308 to 335 Archives and 381 finalizations before
-the work deadline. It reaches 512 charged FDs and records a retry at 499 plus
-14. Both return 903 locked Generate entries. The extended graph computation
-takes 25.50 s, including 22.09 s in mixed retries. Earlier FD receipts are
-at `d25438fb0`.
-Configured dependency rows share label ownership with node keys and emit keys
-directly into the caller's vector. Eight owner, 25 subrule, 37 Core and nine
-installed O3 checks pass. The normal replay reaches 168 Archives and 214
-finalizations at the deadline. A profiled extended replay reaches 337 Archives
-and refuses inherited Host mirrors at 500 live FD charges plus 14 against 512.
-Canonical label clone has 391 call-chain samples versus 362 in the earlier
-profile. The bounded FD census accounts for all 500 live slots in a 60 s O3
-diagnostic at the same refusal. Projected Archive mounts hold 315, tmpfs roots
-70, runner control 50 and successor leases 32. All 37 focused O3 checks pass.
-Verified Archive successors share their predecessor's namespace pin after
-checking both namespace identities and the resource bank. All 59 focused and
-ten installed O3 checks pass. The normal replay reaches 159 Archives and 206
-finalizations with 332 peak FD charges. The 60 s diagnostic moves from 337 to
-349 Archives and from 383 to 396 finalizations. Mirror admission still refuses
-at 500 plus 14. Eight live slots belong to a verified compressed capture.
-Sealed capture returns seven acquisition-only slots at handoff. All 72 focused
-and ten installed O3 checks pass. The normal replay reaches 166 Archives and
-213 finalizations at the deadline. The extended replay reaches 350 Archives and
-396 finalizations, then refuses mirror admission at 500 plus 14. Projected
-Archive mounts hold 327 slots, tmpfs roots 71 and runner control 50. Qualify
-the runner control allowance against the Archive setup descriptor lifetimes.
+The driver charges inherited copies from the validated mirror plan and returns
+them after reap. Literal Host symlinks cut mirror admission from 36 to 14 slots.
+See `d25438fb0` and `67063895e` for the O3 receipts. Configured dependency rows
+share label ownership with node keys (`7f4243110`). The 60 s diagnostic accounts
+for all 500 live FD charges at a request for 14 against 512 (`f396a84c8`).
+Verified Archive successors share namespace pins (`0cf5cb1cd`). A sealed
+capture returns seven acquisition-only slots (`81fb3568a`). That O3 replay
+reaches 166 Archives and 213 finalizations at the 27 s deadline. The 60 s
+diagnostic reaches 350 Archives and 396 finalizations, then refuses mirror
+admission at 500 plus 14. Projected Archive mounts account for 327 live slots,
+tmpfs roots for 71 and runner control for 50.
+The runner returns its 50 control FD credits after reap, stream EOF and close,
+before final verification. All 72 focused and 12 installed O3 checks pass. The
+normal replay returns 903 locked Generate entries and reaches 163 Archives and
+210 finalizations in 27.430 s with 340 peak FD charges and no resource refusal.
+Measure the Archive launch footprint before changing the pre-spawn allowance.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

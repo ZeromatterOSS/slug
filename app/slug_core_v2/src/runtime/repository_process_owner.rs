@@ -167,6 +167,10 @@ const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 10
 // At terminal EOF the four host endpoints and two pidfds fit in the fixed
 // allowance after the spawn and received-rights temporaries have retired.
 const CONTROL_FDS: usize = 48 + 2;
+#[cfg(test)]
+pub(super) fn control_descriptors_for_test() -> usize {
+    CONTROL_FDS
+}
 // Virtual allowances for plan/newroot/scaffold/tmp, minimal dev mount and
 // the bounded2048-entry Host-proc masking inventory. Not a kernel-RAM claim.
 const TEMP_BACKING: u64 = (2 + 1 + 1 + 16) * 1024 * 1024 + 4096 + 2048 * 4096;
@@ -659,7 +663,7 @@ struct Driver<L: ProcessLaunch> {
     life: Option<lifecycle::Lifecycle>,
     captures: Option<capture::Captures>,
     plan: Option<RunPlan>,
-    credit: Option<resources::ResourceCredit>,
+    credit: resources::ResourceCredit,
     selected_broker: Option<selected_broker::SelectedBroker>,
     helper_mirrors: Option<resources::ResourceCredit>,
     monitor_mirrors: Option<resources::ResourceCredit>,
@@ -757,7 +761,7 @@ fn drive<L: ProcessLaunch>(
         life: None,
         captures: None,
         plan: None,
-        credit: Some(credit),
+        credit,
         selected_broker: None,
         helper_mirrors: None,
         monitor_mirrors: None,
@@ -1029,7 +1033,14 @@ fn drive<L: ProcessLaunch>(
             .proof(captures.out_eof && captures.err_eof && control_closed)?
         {
             drop(monitor_wait);
+            // The namespace and monitor are reaped and all streams reached
+            // EOF. Close the parent endpoints and pidfd before returning the
+            // runner's descriptor credit to post-reap verification.
+            drop(driver.child.take());
+            drop(driver.life.take());
+            drop(driver.selected_broker.take());
             drop(driver.monitor_mirrors.take());
+            driver.credit.retain_descriptor_slots(0)?;
             if phase != Phase::Done {
                 return Err(failure("unbound native completion"));
             }
