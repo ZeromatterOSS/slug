@@ -174,8 +174,12 @@ impl CertifiedSourceTable {
         &self.declarations
     }
     pub(crate) fn capture(&self, work: &mut Budget) -> Result<Self, String> {
-        work.charge(4, std::mem::size_of::<Self>())?;
+        self.charge_capture(work)?;
         Ok(self.clone())
+    }
+
+    pub(crate) fn charge_capture(&self, work: &mut Budget) -> Result<(), String> {
+        work.charge(4, std::mem::size_of::<Self>())
     }
 }
 impl PartialEq for CertifiedSourceTable {

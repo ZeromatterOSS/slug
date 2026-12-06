@@ -36811,6 +36811,79 @@ fn bazel_config_typed_descriptors_are_bzl_only_and_require_supported_flags() {
     }
 }
 
+#[test]
+fn loaded_targets_share_the_frozen_rule_schema_across_packages() {
+    let defs = r#"
+def _transition(settings, attr):
+    return {}
+
+step = transition(implementation = _transition, inputs = [], outputs = [])
+
+def _impl(ctx):
+    return []
+
+probe = rule(implementation = _impl, attrs = {"dep": attr.label(cfg = step)})
+"#;
+    let identity = BzlModuleIdentity {
+        label: CanonicalLabel::parse("@@//:defs.bzl").unwrap(),
+        source: slug_build_api_v2::ModuleSourceOrigin::Workspace(PathBuf::from(
+            "/workspace/defs.bzl",
+        )),
+        repository_mapping: Arc::from([]),
+    };
+    let loader = LocalBzlLoader {
+        modules: vec![(":defs.bzl", eval_bzl_with_identity(defs, identity).unwrap())],
+    };
+    let load = |package: &str| {
+        let module = Module::new();
+        let recorder =
+            PackageRecorder::new(PackageListing::new(vec![], vec![], vec![], vec![]), package);
+        let ast = AstModule::parse(
+            "BUILD.bazel",
+            "load(\":defs.bzl\", \"probe\")\nprobe(name = \"rule\", dep = \":input\")\n".to_owned(),
+            &Dialect::Bazel,
+        )
+        .unwrap();
+        let mut evaluator = Evaluator::new(&module);
+        evaluator.extra = Some(&recorder);
+        evaluator.set_loader(&loader);
+        evaluator
+            .eval_module(ast, &build_file_loading_globals())
+            .unwrap();
+        drop(evaluator);
+        let directory = PathBuf::from("/workspace").join(package);
+        recorder.finish_legacy(
+            directory.clone(),
+            directory.join("BUILD.bazel"),
+            Arc::from([]),
+            Arc::from([]),
+            [0; 32],
+            Arc::from([]),
+        )
+    };
+    let first = load("first");
+    let second = load("second");
+    let PackageTargetKind::StarlarkRule(first) = &first.targets[0].kind else {
+        panic!("expected the first loaded rule");
+    };
+    let PackageTargetKind::StarlarkRule(second) = &second.targets[0].kind else {
+        panic!("expected the second loaded rule");
+    };
+    assert!(std::ptr::eq(first.schema(), second.schema()));
+    let dep_index = first
+        .schema()
+        .iter()
+        .position(|attribute| attribute.declaration_name() == "dep")
+        .unwrap();
+    assert!(first.schema()[dep_index].transition().is_some());
+    for (rule, label) in [(first, "@@//first:input"), (second, "@@//second:input")] {
+        assert_eq!(
+            *rule.values()[dep_index].value,
+            CoercedAttributeValue::label(CanonicalLabel::parse(label).unwrap()),
+        );
+    }
+}
+
 #[tokio::test]
 async fn repository_package_retains_all_config_string_rule_shapes() {
     for (facts, descriptor, flag, allow_multiple) in [

@@ -605,6 +605,13 @@ impl TransitionDefinition {
             source_identities_by_filename,
         }
     }
+
+    pub(crate) fn charge_source_capture(
+        &self,
+        work: &mut crate::bzl_module::semantic_evaluation::budget::Budget,
+    ) -> Result<(), String> {
+        self.source_identities_by_filename.charge_capture(work)
+    }
     #[cfg(test)]
     pub(crate) fn certified_source_table(&self) -> &crate::source_table::CertifiedSourceTable {
         &self.source_identities_by_filename

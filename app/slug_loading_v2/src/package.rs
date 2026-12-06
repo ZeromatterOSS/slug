@@ -16,6 +16,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -4463,15 +4464,14 @@ struct RuleDefinitionGen<V> {
     rule_class: OnceCell<CompactString>,
 }
 
-/// The frozen definition contains no export-time interior mutability. Its
-/// shared capability is cloned into every package instance of this rule.
+/// A frozen rule shares its capability and lazily published attribute schema
+/// across package instances.
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
 pub(crate) struct FrozenRuleDefinition {
     implementation: FrozenValue,
     initializer: Option<FrozenValue>,
     computed_default_attributes: Arc<[ComputedDefaultRuleAttributeGen<FrozenValue>]>,
     declared_exec_groups: Option<Arc<[(CompactString, DeclaredExecGroup)]>>,
-    named_exec_transition_attributes: Option<Arc<[(u32, CompactString)]>>,
     definition_source: Arc<BzlModuleIdentity>,
     source_identities_by_filename: crate::source_table::CertifiedSourceTable,
     required_toolchains: Arc<[ToolchainTypeRequirement]>,
@@ -4481,12 +4481,27 @@ pub(crate) struct FrozenRuleDefinition {
     #[allocative(skip)]
     subrule_callables: Arc<[FrozenValue]>,
     late_bound_attributes: Arc<[LateBoundRuleAttribute]>,
-    pub(crate) schema: Arc<[FrozenRuleAttributeSchema]>,
+    pub(crate) schema: Box<FrozenRuleSchema>,
     capability: Arc<RuleCapability>,
     pub(crate) build_setting_definition: Option<BuildSettingDefinition>,
     incoming_transition: Option<FrozenTransitionDefinition>,
     outputs: RuleOutputsDefinitionGen<FrozenValue>,
     output_to_genfiles: bool,
+}
+
+#[derive(Debug, Allocative)]
+pub(crate) struct FrozenRuleSchema {
+    rows: Box<[FrozenRuleAttributeSchema]>,
+    named_exec_transition_attributes: Option<Arc<[(u32, CompactString)]>>,
+    loaded: OnceLock<Arc<[AttributeSchema]>>,
+}
+
+impl Deref for FrozenRuleSchema {
+    type Target = [FrozenRuleAttributeSchema];
+
+    fn deref(&self) -> &Self::Target {
+        &self.rows
+    }
 }
 
 #[derive(Debug, Trace, Allocative)]
@@ -4869,7 +4884,6 @@ impl<'v> Freeze for RuleDefinition<'v> {
                 .collect::<FreezeResult<Vec<_>>>()?
                 .into(),
             declared_exec_groups: self.declared_exec_groups,
-            named_exec_transition_attributes: self.named_exec_transition_attributes,
             definition_source: self.definition_source,
             source_identities_by_filename: self.source_identities_by_filename,
             required_toolchains: self.required_toolchains,
@@ -4878,13 +4892,17 @@ impl<'v> Freeze for RuleDefinition<'v> {
             attached_subrules: self.attached_subrules,
             subrule_callables,
             late_bound_attributes: self.late_bound_attributes,
-            schema: self
-                .schema
-                .iter()
-                .cloned()
-                .map(|schema| schema.freeze(freezer))
-                .collect::<FreezeResult<Vec<_>>>()?
-                .into(),
+            schema: {
+                let mut rows = Vec::with_capacity(self.schema.len());
+                for row in self.schema.iter().cloned() {
+                    rows.push(row.freeze(freezer)?);
+                }
+                Box::new(FrozenRuleSchema {
+                    rows: rows.into_boxed_slice(),
+                    named_exec_transition_attributes: self.named_exec_transition_attributes,
+                    loaded: OnceLock::new(),
+                })
+            },
             capability: Arc::new(RuleCapability {
                 rule_class,
                 executable: self.executable || self.test,
@@ -8433,6 +8451,83 @@ fn invoke_rule_initializer<'v>(
     Ok(overrides)
 }
 
+impl FrozenRuleDefinition {
+    fn load_attribute_schema(
+        &self,
+        schema_index: usize,
+        declaration: &FrozenRuleAttributeSchema,
+        publication_work: &mut crate::bzl_module::semantic_evaluation::budget::Budget,
+    ) -> anyhow::Result<AttributeSchema> {
+        let schema = if declaration.builtin {
+            AttributeSchema::builtin(
+                declaration.name.clone(),
+                declaration.kind,
+                declaration.mandatory,
+                declaration.configurable,
+                None,
+                starlark_builtin_order_independent(&declaration.name),
+                starlark_builtin_ordinary_dependency(&declaration.name, declaration.kind),
+            )
+            .with_required_providers(declaration.required_providers.clone())
+        } else {
+            let dependency_configuration = match (
+                declaration.exec_configuration,
+                self.schema
+                    .named_exec_transition_attributes
+                    .as_deref()
+                    .and_then(|attributes| {
+                        attributes.iter().find_map(|(index, group)| {
+                            (*index as usize == schema_index).then_some(group)
+                        })
+                    }),
+                declaration.transition.as_ref(),
+            ) {
+                (false, None, None) => AttributeDependencyConfiguration::Target,
+                (true, None, None) => AttributeDependencyConfiguration::Exec,
+                (false, Some(group), None) => {
+                    AttributeDependencyConfiguration::ExecGroup(group.clone())
+                }
+                (false, None, Some(transition)) => AttributeDependencyConfiguration::Starlark(
+                    LoadingTransitionDefinition::with_source_table(
+                        transition.implementation,
+                        transition.inputs.clone(),
+                        transition.outputs.clone(),
+                        transition.definition_source.clone(),
+                        transition
+                            .source_identities_by_filename
+                            .capture(publication_work)
+                            .map_err(anyhow::Error::msg)?,
+                    ),
+                ),
+                _ => anyhow::bail!(
+                    "attribute '{}' has conflicting dependency transitions",
+                    declaration.name
+                ),
+            };
+            AttributeSchema::new(
+                declaration.name.clone(),
+                declaration.kind,
+                declaration.mandatory,
+                declaration.configurable,
+                Some(
+                    declaration
+                        .default
+                        .clone()
+                        .unwrap_or_else(|| intrinsic_default(declaration.kind)),
+                ),
+            )
+            .with_dependency_configuration(dependency_configuration, declaration.executable)
+            .with_file_admissibility(declaration.file_admissibility.clone())
+            .with_flags(declaration.flags)
+            .with_rule_class_admissibility(declaration.rule_class_admissibility.clone())
+            .with_allowed_values(declaration.allowed_values.clone())
+            .with_allow_empty(declaration.allow_empty)
+            .with_required_providers(declaration.required_providers.clone())
+        };
+        Ok(schema)
+    }
+}
+
 #[starlark_value(type = "rule")]
 impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
     type Canonical = Self;
@@ -8529,87 +8624,31 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                     .unwrap_or(default_visibility);
                 let visibility_value = visibility_value(&effective_visibility);
                 let generator = starlark_generator_metadata(recorder, eval);
-                let mut schema = Vec::with_capacity(self.schema.len());
+                let loaded_schema = self.schema.loaded.get();
+                let mut pending_schema = loaded_schema
+                    .is_none()
+                    .then(|| Vec::with_capacity(self.schema.len()));
                 let mut values = Vec::with_capacity(self.schema.len());
                 let mut generated = Vec::new();
                 for (schema_index, declaration) in self.schema.iter().enumerate() {
                     let builtin = declaration.builtin;
-                    let attribute_schema = if builtin {
-                        AttributeSchema::builtin(
-                            declaration.name.clone(),
-                            declaration.kind,
-                            declaration.mandatory,
-                            declaration.configurable,
-                            None,
-                            starlark_builtin_order_independent(&declaration.name),
-                            starlark_builtin_ordinary_dependency(
-                                &declaration.name,
-                                declaration.kind,
-                            ),
-                        )
-                        .with_required_providers(declaration.required_providers.clone())
+                    let attribute_schema = if let Some(schema) = &mut pending_schema {
+                        schema.push(self.load_attribute_schema(
+                            schema_index,
+                            declaration,
+                            &mut publication_work,
+                        )?);
+                        schema.last().unwrap()
                     } else {
-                        let dependency_configuration = match (
-                            declaration.exec_configuration,
-                            self.named_exec_transition_attributes
-                                .as_deref()
-                                .and_then(|attributes| {
-                                    attributes.iter().find_map(|(index, group)| {
-                                        (*index as usize == schema_index).then_some(group)
-                                    })
-                                }),
-                            declaration.transition.as_ref(),
-                        ) {
-                            (false, None, None) => AttributeDependencyConfiguration::Target,
-                            (true, None, None) => AttributeDependencyConfiguration::Exec,
-                            (false, Some(group), None) => {
-                                AttributeDependencyConfiguration::ExecGroup(group.clone())
-                            }
-                            (false, None, Some(transition)) => {
-                                AttributeDependencyConfiguration::Starlark(
-                                    LoadingTransitionDefinition::with_source_table(
-                                        transition.implementation,
-                                        transition.inputs.clone(),
-                                        transition.outputs.clone(),
-                                        transition.definition_source.clone(),
-                                        transition.source_identities_by_filename.capture(&mut publication_work).map_err(anyhow::Error::msg)?,
-                                    ),
-                                )
-                            }
-                            _ => anyhow::bail!(
-                                "attribute '{}' has conflicting dependency transitions",
-                                declaration.name
-                            ),
-                        };
-                        AttributeSchema::new(
-                            declaration.name.clone(),
-                            declaration.kind,
-                            declaration.mandatory,
-                            declaration.configurable,
-                            Some(
-                                declaration
-                                    .default
-                                    .clone()
-                                    .unwrap_or_else(|| intrinsic_default(declaration.kind)),
-                            ),
-                        )
-                        .with_dependency_configuration(
-                            dependency_configuration,
-                            declaration.executable,
-                        )
-                        .with_file_admissibility(declaration.file_admissibility.clone())
-                        .with_flags(declaration.flags)
-                        .with_rule_class_admissibility(
-                            declaration.rule_class_admissibility.clone(),
-                        )
-                        .with_allowed_values(declaration.allowed_values.clone())
-                        .with_allow_empty(declaration.allow_empty)
-                        .with_required_providers(declaration.required_providers.clone())
+                        let schema = &loaded_schema.unwrap()[schema_index];
+                        // Each target still charges its use of a transition source table.
+                        if let Some(transition) = schema.transition() {
+                            transition
+                                .charge_source_capture(&mut publication_work)
+                                .map_err(anyhow::Error::msg)?;
+                        }
+                        schema
                     };
-                    // Keep the full declaration schema even for an omitted
-                    // optional value. Stage 8 must distinguish absent-looking
-                    // values from a missing declaration.
-                    schema.push(attribute_schema.clone());
                     let initialized = initialized.get(declaration.name.as_str());
                     let explicit = initialized
                         .is_none()
@@ -8784,7 +8823,6 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                         AttributeProvenance::Implicit,
                     );
                 }
-                let schema: Arc<[AttributeSchema]> = schema.into();
                 let values: Arc<[AttributeValue]> = values.into();
                 let resolved_outputs = match &self.outputs {
                     RuleOutputsDefinitionGen::Static(entries) => {
@@ -8821,6 +8859,11 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                     .map(|output| output.label.clone())
                     .chain(generated)
                     .collect::<Vec<_>>();
+                // Publish the completed schema after attribute and output validation.
+                let schema = match pending_schema {
+                    Some(schema) => self.schema.loaded.get_or_init(|| schema.into()),
+                    None => loaded_schema.unwrap(),
+                };
                 recorder.starlark_rule(
                     name.to_owned(),
                     implementation,
@@ -8835,7 +8878,7 @@ impl<'v> StarlarkValue<'v> for FrozenRuleDefinition {
                     late_bound_attributes,
                     attached_aspects,
                     capability,
-                    schema,
+                    schema.clone(),
                     values,
                     self.build_setting_definition,
                     incoming_transition,
@@ -9537,7 +9580,7 @@ fn symbolic_macro_global<'v>(
                         .collect()
                 }
                 starlark::__macro_refs::Either::Right(rule) => {
-                    reject_inherited_named_exec(&rule.named_exec_transition_attributes)?;
+                    reject_inherited_named_exec(&rule.schema.named_exec_transition_attributes)?;
                     rule.schema
                         .iter()
                         .filter_map(MacroAttributeSchema::inherited)
@@ -11391,8 +11434,8 @@ mod module_extension_definition_tests {
                 std::mem::size_of::<RuleDefinition<'static>>(),
                 std::mem::size_of::<FrozenRuleDefinition>(),
             ),
-            // Both rule layouts include the CertifiedSourceTable publication input.
-            (24, 32, 16, 16, 392, 360)
+            // The frozen rule holds one pointer to its schema and projections.
+            (24, 32, 16, 16, 392, 336)
         );
         let source = concat!(
             "def impl(ctx): fail('implementation stayed lazy')\n",
@@ -11456,7 +11499,12 @@ mod module_extension_definition_tests {
                 groups[2].1.exec_compatible_with[0].target().as_str(),
                 "constraint"
             );
-            let [(index, group)] = rule.named_exec_transition_attributes.as_deref().unwrap() else {
+            let [(index, group)] = rule
+                .schema
+                .named_exec_transition_attributes
+                .as_deref()
+                .unwrap()
+            else {
                 panic!("named transition was not retained sparsely")
             };
             assert_eq!(rule.schema[*index as usize].name, "dep");
@@ -11467,8 +11515,8 @@ mod module_extension_definition_tests {
                 .downcast::<FrozenRuleDefinition>()
                 .unwrap();
             assert_eq!(
-                positional_rule.named_exec_transition_attributes,
-                rule.named_exec_transition_attributes
+                positional_rule.schema.named_exec_transition_attributes,
+                rule.schema.named_exec_transition_attributes
             );
             let cloned = rule.declared_exec_groups.clone();
             assert!(Arc::ptr_eq(
@@ -11499,7 +11547,7 @@ mod module_extension_definition_tests {
                     .downcast::<FrozenRuleDefinition>()
                     .unwrap();
                 assert!(plain.declared_exec_groups.is_none());
-                assert!(plain.named_exec_transition_attributes.is_none());
+                assert!(plain.schema.named_exec_transition_attributes.is_none());
             }
         }
         for source in [

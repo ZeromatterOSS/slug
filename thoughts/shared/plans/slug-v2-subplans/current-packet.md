@@ -168,6 +168,11 @@ public CLI cquery pass. Across eight pinned O3 replays, candidates reach
 170–171 Archives versus 170. At 500 ms sampling, paired anonymous peak PSS
 differs by at most 3.1 MiB. All runs return 903 locked Generate entries and
 reach the work deadline.
+Frozen rules share one loaded schema across packages. The inline frozen rule
+shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
+Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
+builds reach 170–171 Archives, return 903 locked Generate entries and reach
+the 27 s work deadline.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
