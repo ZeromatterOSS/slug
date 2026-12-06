@@ -26,7 +26,7 @@ const SEALS: libc::c_int =
 struct Backing {
     // The anonymous file closes before its native descriptor and storage credit.
     file: File,
-    _control: ResourceCredit,
+    control: ResourceCredit,
     storage: ResourceCredit,
 }
 
@@ -127,7 +127,7 @@ impl<'scope> SealedCompressedInput<'scope> {
         } = self;
         let mut backing = Backing {
             file,
-            _control: control,
+            control,
             storage,
         };
         // Cover every file page and any larger reported allocation. Keep the
@@ -143,6 +143,8 @@ impl<'scope> SealedCompressedInput<'scope> {
                 .refund_backing_above(rounded.max(allocated))?;
         }
         check(scope, active)?;
+        // Acquisition has returned and only the sealed capture FD survives.
+        backing.control.retain_descriptor_slots(1)?;
         Ok(CompressedCapture {
             backing,
             frame,

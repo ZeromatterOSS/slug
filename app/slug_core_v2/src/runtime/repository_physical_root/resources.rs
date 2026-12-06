@@ -313,7 +313,8 @@ fn native_fd_refusal_reports_the_worker_reservation() {
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 4, 4096).unwrap())
             .unwrap();
     let primary_line = line!() + 1;
-    let mut primary = resources.reserve(0, 3, 0).unwrap();
+    let mut primary = resources.reserve(0, 4, 0).unwrap();
+    primary.retain_descriptor_slots(3).unwrap();
     let moved = primary.split_descriptor_credit(2).unwrap();
     let secondary_line = line!() + 1;
     let secondary = resources.reserve(0, 1, 0).unwrap();
@@ -361,6 +362,17 @@ struct SlotCredit {
     #[cfg(all(test, feature = "native-probe-observer"))]
     fd_site: Option<u8>,
 }
+impl SlotCredit {
+    fn release_descriptors(&self, usage: &mut Usage, count: usize) {
+        usage.fds -= count;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        if count != 0
+            && let Some(site) = self.fd_site
+        {
+            usage.fd_sites.as_mut().unwrap().release(site, count);
+        }
+    }
+}
 impl Drop for SlotCredit {
     fn drop(&mut self) {
         let mut usage = self
@@ -368,13 +380,7 @@ impl Drop for SlotCredit {
             .usage
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        usage.fds -= self.fds;
-        #[cfg(all(test, feature = "native-probe-observer"))]
-        if self.fds != 0
-            && let Some(site) = self.fd_site
-        {
-            usage.fd_sites.as_mut().unwrap().release(site, self.fds);
-        }
+        self.release_descriptors(&mut usage, self.fds);
         usage.backing -= self.backing;
         usage.selected_scratch -= usize::from(self.selected_scratch);
     }
@@ -411,6 +417,30 @@ impl ResourceCredit {
         }
         self.slots.fds = remaining;
         Ok(descriptors)
+    }
+
+    /// Return surplus slots after the transient descriptors have closed.
+    pub(super) fn retain_descriptor_slots(
+        &mut self,
+        retained: usize,
+    ) -> Result<(), PhysicalRootError> {
+        let released = self
+            .slots
+            .fds
+            .checked_sub(retained)
+            .ok_or(PhysicalRootError::Resource)?;
+        if released == 0 {
+            return Ok(());
+        }
+        let mut usage = self
+            .slots
+            .resources
+            .usage
+            .lock()
+            .map_err(|_| PhysicalRootError::Resource)?;
+        self.slots.release_descriptors(&mut usage, released);
+        self.slots.fds = retained;
+        Ok(())
     }
 
     pub(super) fn refund_backing_above(&mut self, occupied: u64) -> Result<(), PhysicalRootError> {

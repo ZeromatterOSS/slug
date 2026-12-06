@@ -138,7 +138,12 @@ ten installed O3 checks pass. The normal replay reaches 159 Archives and 206
 finalizations with 332 peak FD charges. The 60 s diagnostic moves from 337 to
 349 Archives and from 383 to 396 finalizations. Mirror admission still refuses
 at 500 plus 14. Eight live slots belong to a verified compressed capture.
-Qualify returning acquisition-only FD credit at the sealed capture handoff.
+Sealed capture returns seven acquisition-only slots at handoff. All 72 focused
+and ten installed O3 checks pass. The normal replay reaches 166 Archives and
+213 finalizations at the deadline. The extended replay reaches 350 Archives and
+396 finalizations, then refuses mirror admission at 500 plus 14. Projected
+Archive mounts hold 327 slots, tmpfs roots 71 and runner control 50. Qualify
+the runner control allowance against the Archive setup descriptor lifetimes.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

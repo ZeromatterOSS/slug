@@ -328,7 +328,15 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
     let frame = file.metadata().unwrap();
     assert_eq!(frame.len(), compressed.len() as u64);
     assert_eq!(frame.nlink(), 0);
-    assert_eq!(bank.snapshot().native_fds, 8);
+    assert_eq!(bank.snapshot().peak_native_fds, 8);
+    assert_eq!(bank.snapshot().native_fds, 1);
+    {
+        let _descriptors = bank.reserve(0, 15, 0).unwrap();
+        assert!(matches!(
+            bank.reserve(0, 1, 0),
+            Err(PhysicalRootError::Resource)
+        ));
+    }
     assert_eq!(bank.snapshot().peak_backing_bytes, CAPTURE_BYTES);
     let page_bytes = u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap();
     let occupied = frame
