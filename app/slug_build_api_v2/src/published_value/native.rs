@@ -659,7 +659,7 @@ fn inspect_headers(
     b.charge_visit()?;
     b.observe_depth(depth)?;
     let m = h.model();
-    b.charge_bytes(std::mem::size_of::<crate::CcHeaderInfoInput>())?;
+    b.charge_bytes(crate::CcHeaderInfo::model_bytes())?;
     for a in [
         &m.header_module,
         &m.pic_header_module,

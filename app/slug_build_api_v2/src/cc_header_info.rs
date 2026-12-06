@@ -2,6 +2,7 @@
 //! publication compares complete payloads and the shared graph's alias topology.
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::mem::size_of;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -30,7 +31,13 @@ pub struct CcHeaderInfoInput {
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct CcHeaderInfo {
     occurrence: CcHeaderInfoOccurrence,
-    model: Arc<CcHeaderInfoInput>,
+    data: Arc<CcHeaderInfoData>,
+}
+
+#[derive(Debug, Allocative)]
+struct CcHeaderInfoData {
+    model: CcHeaderInfoInput,
+    dependency_references: u32,
 }
 
 impl CcHeaderInfo {
@@ -80,9 +87,9 @@ impl CcHeaderInfo {
         }
         for dep in merged_deps {
             for (headers, set) in [
-                (&dep.model.modular_public_headers, &mut public),
-                (&dep.model.modular_private_headers, &mut private),
-                (&dep.model.textual_headers, &mut textual),
+                (&dep.model().modular_public_headers, &mut public),
+                (&dep.model().modular_private_headers, &mut private),
+                (&dep.model().textual_headers, &mut textual),
             ] {
                 for header in headers {
                     set.insert(header.clone());
@@ -92,9 +99,19 @@ impl CcHeaderInfo {
         input.modular_public_headers = public.into_iter().collect();
         input.modular_private_headers = private.into_iter().collect();
         input.textual_headers = textual.into_iter().collect();
+        // Count each incoming dependency reference, even when two references
+        // reach the same occurrence. Counts above the publication limit can
+        // saturate while the unexpanded value remains usable by analysis.
+        let direct = u32::try_from(input.deps.len()).unwrap_or(u32::MAX);
+        let dependency_references = input.deps.iter().fold(direct, |total, dep| {
+            total.saturating_add(dep.dependency_references())
+        });
         Ok(Self {
             occurrence: CcHeaderInfoOccurrence::new(),
-            model: Arc::new(input),
+            data: Arc::new(CcHeaderInfoData {
+                model: input,
+                dependency_references,
+            }),
         })
     }
 
@@ -123,7 +140,15 @@ impl CcHeaderInfo {
     }
 
     pub fn model(&self) -> &CcHeaderInfoInput {
-        &self.model
+        &self.data.model
+    }
+
+    pub(crate) fn model_bytes() -> usize {
+        size_of::<CcHeaderInfoData>()
+    }
+
+    pub(crate) fn dependency_references(&self) -> u32 {
+        self.data.dependency_references
     }
 
     pub fn occurrence(&self) -> &CcHeaderInfoOccurrence {

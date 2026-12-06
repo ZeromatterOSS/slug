@@ -153,39 +153,18 @@ inspections save 3,299, 3,290, and 2,299 visits respectively. A batch overlap
 trial skips 31 reads. The census finds 6,692 address-block and visit-count
 groups for 6,869 source records and only 261 repeats in their own import closure.
 
-At `56e9cf9b1`, inline mixed ranges reduce stored edges from 9,170 to 8,902
-in the 8,553-row draft. All 397 Build API and 77 focused Analysis O3 checks
-pass. The 55.92 s diagnostic finishes 32 of 38 grouped roots after its sealed
-seed before the 65,536 producer visit cap. The prior diagnostic recorded
-131,117 adjusted facts against 131,072 and another producer refusal at 14,197
-rows. The whole-workload 27 s cquery gate remains open.
-Arena suffix summaries let the 56.24 s diagnostic reach retained admission
-after 32 grouped roots at 64,838 producer visits. Admission refuses 137,570
-adjusted facts against 131,072. Caching the most recent alias in the native
-File bucket saves 752 visits before placement and reaches the same retained
-refusal at 64,018 visits. The wider draft reaches 14,701 rows at the producer
-cap, up from 14,197, with 1,212 alias probes compared to 3,491. Linking aliases
-at reservation saves another 555 visits before placement in the 56.04 s O3
-diagnostic. The grouped refusal reaches 63,322 producer visits and the same
-137,570 retained facts. The wider draft reaches 15,084 rows. The retained
-census counts 4,304 distinct source labels across 75 repository roots. All
-398 Build API and 77 focused Analysis O3 checks pass.
-Sharing the loaded package's repository name gives those source labels 75
-exact name allocations. The 55.40 s O3 diagnostic removes 4,229 retained facts
-and reaches the grouped refusal at 133,341 facts and 63,640 producer visits.
-The other draft reaches binding of a 55-row region before the producer cap.
-All 19 label, 399 Build API and 77 focused Analysis O3 checks pass.
-Single-probe body payments save 803 capture visits and 947 total producer
-visits before the same 133,341-fact refusal in the 55.76 s O3 diagnostic. Its
-widest capture hits the producer cap at 15,361 rows. The 4,304 source labels
-contain 3,190 distinct target names. All 400 Build API and 77 focused
-Analysis O3 checks pass.
-The reachability census from `e4b1593f6` reaches all 3,379 rows in the refused
-arena and 69,333 of 69,371 rows across the 38 common roots. Compact native
-source targets reduce the 8,553-row draft to 8,045 rows. The 58.26 s O3 replay
-reaches binding of an 88-row region before refusing 131,151 facts against
-131,072. The separate producer refusal moves to header dependency indexing
-in a 277-row region. All 400 Build API and 77 focused Analysis O3 checks pass.
+Inline mixed ranges reduce stored edges from 9,170 to 8,902. Arena suffix
+summaries, alias links and single-probe body payments move the producer refusal
+into regional binding. The 4,304 source labels share 75 canonical repository
+name allocations, removing 4,229 retained facts. They contain 3,190 distinct
+target names. The census at `e4b1593f6` reaches all 3,379 rows in the refused
+arena and 69,333 of 69,371 across the 38 common roots. Compact native source
+targets reduce the 8,553-row draft to 8,045 rows. Single-probe row backing
+admission saves 189 visits at the same 131,151-fact refusal against 131,072.
+The 58.09 s O3 diagnostic reaches the separate 65,536 producer cap during
+sealed-seed import after 16,635 row-proof encounters. All 401 Build API and
+77 focused Analysis O3 checks pass.
+The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

@@ -626,6 +626,30 @@ fn partial_providers_share_the_declared_schema_and_keep_their_field_order() {
 }
 
 #[test]
+fn local_backing_entry_pays_for_the_probes_it_uses() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    let mut entries = fxhash::FxHashMap::<usize, u32>::default();
+    let mut insert = |entries: &mut _, key, work, expected| {
+        let before = builder.checked_producer_work().unwrap();
+        let inserted = builder
+            .update_backing_entry(entries, key, |_, prior| Ok(prior.is_none().then_some(1)))
+            .unwrap();
+        assert_eq!(inserted, expected);
+        assert_eq!(builder.checked_producer_work().unwrap() - before, work);
+    };
+    insert(&mut entries, 0, 2, true);
+    let capacity = entries.capacity();
+    for key in 1..capacity {
+        insert(&mut entries, key, 1, true);
+    }
+    assert_eq!(entries.len(), capacity);
+    insert(&mut entries, 0, 1, false);
+    assert_eq!(entries.capacity(), capacity);
+    insert(&mut entries, capacity, 2, true);
+    assert!(entries.capacity() > capacity);
+}
+
+#[test]
 fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
     let header = |deps: Vec<CcHeaderInfo>| {
         CcHeaderInfo::create(
@@ -639,7 +663,9 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
         .unwrap()
     };
     let publish = |child: CcHeaderInfo| {
-        let value = AnalysisValue::cc_header_info(header(vec![child.clone(), child]));
+        let headers = header(vec![child.clone(), child]);
+        assert_eq!(headers.dependency_references(), 8);
+        let value = AnalysisValue::cc_header_info(headers);
         // Checked atoms can be admitted by a different arena than the draft
         // that produced them. The proof is derived from the installed value.
         let atom = PublishedValueArenaBuilder::new()
