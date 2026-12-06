@@ -170,6 +170,11 @@ diagnostic. The grouped refusal reaches 63,322 producer visits and the same
 137,570 retained facts. The wider draft reaches 15,084 rows. The retained
 census counts 4,304 distinct source labels across 75 repository roots. All
 398 Build API and 77 focused Analysis O3 checks pass.
+Sharing the loaded package's repository name gives those source labels 75
+exact name allocations. The 55.40 s O3 diagnostic removes 4,229 retained facts
+and reaches the grouped refusal at 133,341 facts and 63,640 producer visits.
+The other draft reaches binding of a 55-row region before the producer cap.
+All 19 label, 399 Build API and 77 focused Analysis O3 checks pass.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

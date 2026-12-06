@@ -404,9 +404,9 @@ fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
         CanonicalLabel::parse("@@//pkg:distinct").unwrap(),
     ));
     child
-        .register_regional_import_row(&RowBacking::source_artifact(&distinct).unwrap())
+        .register_regional_import_row(&RowBacking::source_artifact(&distinct).unwrap().0)
         .unwrap();
-    let inherited = RowBacking::source_artifact(&value).unwrap();
+    let (inherited, _) = RowBacking::source_artifact(&value).unwrap();
     let before = child.charged_visits();
     assert!(matches!(
         child.register_regional_import_row(&inherited).unwrap(),
@@ -419,6 +419,41 @@ fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
         Some(RegionalImportRow::Repeated)
     ));
     assert!(!child.failed_budget);
+}
+
+#[test]
+fn source_arenas_share_only_the_guarded_repository_name() {
+    let repo = slug_identity_v2::CanonicalRepoName::new("project+").unwrap();
+    let source = |name: &str, share: bool| {
+        let mut label = CanonicalLabel::parse(&format!("@@project+//:{name}")).unwrap();
+        if share {
+            label.share_repository_backing(&repo);
+        }
+        let value = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+        let mut draft = PublishedValueArenaBuilder::new();
+        let node = draft.reserve().unwrap();
+        draft.set_source_artifact(node, &value).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        finish(draft).unwrap()
+    };
+    let left = source("one", true);
+    let shared = source("two", true);
+    let distinct = source("two", false);
+    assert_eq!(shared.shape().visits, distinct.shape().visits);
+
+    let compose = |right| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.import(left.clone()).unwrap();
+        draft.import(right).unwrap();
+        finish(draft).unwrap().shape()
+    };
+    let shared = compose(shared);
+    let distinct = compose(distinct);
+    assert_eq!(shared.nodes, distinct.nodes);
+    assert_eq!(shared.edges, distinct.edges);
+    assert_eq!(shared.visits + 1, distinct.visits);
 }
 
 #[test]

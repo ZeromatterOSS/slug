@@ -22,6 +22,7 @@ pub(super) struct LocalRowBackings {
     proofs: RowBackings,
     presence: RowMembership,
     inherited_memo_rows: usize,
+    recent_repository: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, Allocative)]
@@ -239,6 +240,7 @@ pub(super) enum RowBackingKind {
     SourceArtifact,
     HeaderDependencies,
     ProviderIdentity,
+    RepositoryName,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -285,15 +287,19 @@ impl RowBacking {
         }
     }
 
-    pub(super) fn source_artifact(value: &AnalysisValue) -> Option<Self> {
+    pub(super) fn source_artifact(value: &AnalysisValue) -> Option<(Self, Option<Self>)> {
         let (key, label) = value.source_artifact_backing()?;
-        // One AnalysisValue body owns both the artifact and its label. A
-        // graph row or a file-store successor pays its own reference to it.
-        Some(Self::new(
+        let repository = label
+            .package()
+            .repo()
+            .storage_identity()
+            .map(|key| Self::new(key, RowBackingKind::RepositoryName, 1));
+        let artifact = Self::new(
             key,
             RowBackingKind::SourceArtifact,
-            source_artifact_visits(label),
-        ))
+            source_artifact_visits(label) - u32::from(repository.is_some()),
+        );
+        Some((artifact, repository))
     }
 
     pub(super) fn artifact(
@@ -311,14 +317,11 @@ impl RowBacking {
                     1,
                 )),
             ]),
-            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => Ok([
-                Some(
-                    Self::source_artifact(value)
-                        .ok_or(PublishedValueError::Invalid("source artifact backing"))?,
-                ),
-                None,
-                None,
-            ]),
+            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
+                let (artifact, repository) = Self::source_artifact(value)
+                    .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
+                Ok([Some(artifact), repository, None])
+            }
             _ => Ok([None, None, None]),
         }
     }
@@ -503,9 +506,12 @@ impl PublishedValueArenaBuilder {
             PublishedNode::SourceArtifact(file) => match &file.0 {
                 SourceArtifactStorage::Anchor { value, .. } if collect => {
                     self.charge_visit()?;
-                    let backing = RowBacking::source_artifact(value)
+                    let (backing, repository) = RowBacking::source_artifact(value)
                         .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
                     self.index_row_backing(backing)?;
+                    if let Some(repository) = repository {
+                        self.index_row_backing(repository)?;
+                    }
                 }
                 SourceArtifactStorage::Local(id) if validate => {
                     if !matches!(
@@ -528,7 +534,9 @@ impl PublishedValueArenaBuilder {
                 }
                 AnalysisValueKind::Artifact(_) => {
                     for backing in RowBacking::artifact(atom.value())?.into_iter().flatten() {
-                        self.charge_visit()?;
+                        if backing.body.kind != RowBackingKind::RepositoryName {
+                            self.charge_visit()?;
+                        }
                         self.index_row_backing(backing)?;
                     }
                 }
@@ -646,7 +654,10 @@ impl PublishedValueArenaBuilder {
         let visits = store.body_visits();
         if visits != 0 {
             for backing in store.backings(visits)? {
-                if backing.body.kind != RowBackingKind::FileStore {
+                if !matches!(
+                    backing.body.kind,
+                    RowBackingKind::FileStore | RowBackingKind::RepositoryName
+                ) {
                     self.charge_visit()?;
                 }
                 self.index_row_backing(backing)?;
@@ -656,7 +667,18 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
-        self.index_row_backing_and_bytes(row, 0)
+        let repository = (row.body.kind == RowBackingKind::RepositoryName).then_some(row.key);
+        if let Some(key) = repository {
+            if self.local_row_backings.recent_repository == Some(key) {
+                return self.repeat_row_backing_facts(row.body.visits);
+            }
+            self.charge_visit()?;
+        }
+        self.index_row_backing_and_bytes(row, 0)?;
+        if repository.is_some() {
+            self.local_row_backings.recent_repository = repository;
+        }
+        Ok(())
     }
 
     fn index_row_backing_and_bytes(

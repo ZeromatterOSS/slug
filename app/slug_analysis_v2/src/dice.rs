@@ -5533,11 +5533,13 @@ impl ConfiguredNodeAnalysisKey {
                 };
                 match resolved {
                     source_file::SourceFileState::RegularFile => {
+                        let mut source = label.clone();
+                        source.share_repository_backing(package.runfiles_package().package().repo());
                         return root_analysis_driver_complete(native_configured_result(
                             package,
                             self.node.clone(),
                             ConfiguredNodeKind::SourceFile,
-                            file_target_providers(AnalysisArtifact::Source(label.clone()), None),
+                            file_target_providers(AnalysisArtifact::Source(source), None),
                             None,
                             Vec::new(),
                             &[],

@@ -17,6 +17,30 @@ use slug_identity_v2::TargetName;
 use slug_identity_v2::serialization::StableSerialize;
 
 #[test]
+fn canonical_label_can_share_its_verified_repository_text() {
+    let expected = CanonicalLabel::parse("@@crate+//src:file").unwrap();
+    let mut label = expected.clone();
+    let repository = CanonicalRepoName::new("crate+").unwrap();
+    label.share_repository_backing(&CanonicalRepoName::new("other+").unwrap());
+    assert_eq!(
+        label.package().repo().storage_identity(),
+        expected.package().repo().storage_identity()
+    );
+    assert_ne!(
+        label.package().repo().storage_identity(),
+        repository.storage_identity()
+    );
+    label.share_repository_backing(&repository);
+    assert_eq!(
+        label.package().repo().storage_identity(),
+        repository.storage_identity()
+    );
+    assert_eq!(label, expected);
+    assert_eq!(label.cloned_text_lengths(), [0, 3, 4, 0]);
+    assert_eq!(CanonicalRepoName::root().storage_identity(), None);
+}
+
+#[test]
 fn bazel_package_identifier_spellings_canonicalize_main_and_literal_repositories() {
     let main = PackageIdentifier::new(
         CanonicalRepoName::root(),

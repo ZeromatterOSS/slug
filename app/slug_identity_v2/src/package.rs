@@ -195,6 +195,12 @@ impl PackageIdentifier {
         &self.repo
     }
 
+    pub(crate) fn share_repository_backing(&mut self, repository: &CanonicalRepoName) {
+        if self.repo == *repository {
+            self.repo = repository.clone();
+        }
+    }
+
     pub fn package(&self) -> &PackagePath {
         &self.package
     }

@@ -9,24 +9,27 @@
  */
 
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::sync::Arc;
 
 use allocative::Allocative;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
-pub struct CanonicalRepoName(String);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative)]
+pub struct CanonicalRepoName(Option<Arc<str>>);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub struct ApparentRepoName(String);
 
 impl CanonicalRepoName {
     pub fn root() -> Self {
-        Self(String::new())
+        Self(None)
     }
 
-    pub fn new(name: impl Into<String>) -> Result<Self, String> {
-        let name = name.into();
-        validate_repo_name(&name)?;
-        Ok(Self(name))
+    pub fn new(name: impl AsRef<str>) -> Result<Self, String> {
+        let name = name.as_ref();
+        validate_repo_name(name)?;
+        Ok(Self(Some(Arc::from(name))))
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -40,16 +43,23 @@ impl CanonicalRepoName {
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_deref().unwrap_or("")
     }
 
-    /// Retained allocation capacity; semantic identity uses the string contents.
+    /// Bytes held by the name allocation, including its reference counts.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.0.capacity()
+        self.0.as_ref().map_or(0, |name| {
+            name.len().next_multiple_of(size_of::<usize>()) + 2 * size_of::<usize>()
+        })
+    }
+
+    /// Address of the shared text, usable only while a name keeps it live.
+    pub fn storage_identity(&self) -> Option<usize> {
+        self.0.as_ref().map(|name| name.as_ptr() as usize)
     }
 
     pub fn is_root(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
     }
 
     pub(crate) fn new_for_bazel_package_identifier(name: &str) -> Result<Self, String> {
@@ -69,7 +79,21 @@ impl CanonicalRepoName {
                 "invalid repository name {name:?}: repo names may contain only A-Z, a-z, 0-9, '-', '_', '.' and '+'"
             ));
         }
-        Ok(Self(name.to_owned()))
+        Ok(Self(Some(Arc::from(name))))
+    }
+}
+
+impl fmt::Debug for CanonicalRepoName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("CanonicalRepoName")
+            .field(&self.as_str())
+            .finish()
+    }
+}
+
+impl Hash for CanonicalRepoName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
     }
 }
 
@@ -118,7 +142,7 @@ impl fmt::Display for CanonicalRepoName {
         if self.is_root() {
             f.write_str("@@")
         } else {
-            write!(f, "@@{}", self.0)
+            write!(f, "@@{}", self.as_str())
         }
     }
 }

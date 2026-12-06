@@ -136,7 +136,9 @@ reused only when the current draft holds that exact arena at that coordinate.
 The native File index cites the anchor and the most recent alias from one
 bucket. Other aliases use the original identity lookup. Each wrapper keeps
 its own row and original slot. A new alias joins its anchor's retention
-component as its row is reserved.
+component as its row is reserved. Configured source labels share the loaded
+package's repository text when the canonical names match. Source certificates
+count the exact repository allocation once across the retained closure.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated

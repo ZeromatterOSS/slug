@@ -503,10 +503,15 @@ impl CanonicalLabel {
         self.mapping_id.as_ref()
     }
 
+    /// Share the producer's name allocation when it denotes this repository.
+    pub fn share_repository_backing(&mut self, repository: &CanonicalRepoName) {
+        self.package.share_repository_backing(repository);
+    }
+
     /// Lengths of the owned strings copied when cloning this label.
     pub fn cloned_text_lengths(&self) -> [usize; 4] {
         [
-            self.package.repo().as_str().len(),
+            0,
             self.package.package().as_str().len(),
             self.target.as_str().len(),
             self.mapping_id()
