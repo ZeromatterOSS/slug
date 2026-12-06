@@ -690,7 +690,7 @@ impl PublishedValueArenaBuilder {
         if !projection::is_symbolic(&row) {
             self.containment_references += edges;
         }
-        self.source_rows.observe(&row);
+        self.source_rows.observe(id, &row);
         self.rows[id.index()] = Some(row);
         Ok(())
     }

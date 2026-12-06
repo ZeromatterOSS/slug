@@ -137,8 +137,10 @@ The native File index cites the anchor and the most recent alias from one
 bucket. Other aliases use the original identity lookup. Each wrapper keeps
 its own row and original slot. A new alias joins its anchor's retention
 component as its row is reserved. When packing saves records, the sealed arena
-stores aliases as ordinal indexes into the anchor rows. The alias retains its
-own original slot and storage edge and borrows the anchor's descriptor.
+stores aliases as ordinal indexes into the anchor rows. Prefix ranks take only
+the bits required by the alias count, and targets use the narrower absolute or
+relative range. The mask and target words share an allocation. Each alias
+owns its original slot and storage edge and borrows the anchor's descriptor.
 Configured source labels share the loaded package's repository text when the
 canonical names match. Source certificates
 count the exact repository allocation once across the retained closure. An

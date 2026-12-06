@@ -160,11 +160,12 @@ name allocations, removing 4,229 retained facts. They contain 3,190 distinct
 target names. The census at `e4b1593f6` reaches all 3,379 rows in the refused
 arena and 69,333 of 69,371 across the 38 common roots. Compact native source
 targets reduce the 8,553-row draft to 8,045 rows. Single-probe row backing
-admission saves 189 visits before the 131,151-fact refusal. Packing source
-aliases without representative rows reaches a later import in the same
-region at 131,106 facts against 131,072. The 58.76 s O3 replay still reaches
-the separate 65,536 producer cap during sealed-seed import. All 402 Build API
-and 77 focused Analysis O3 checks pass.
+admission saves 189 visits before the 131,151-fact refusal. Adaptive source
+alias packing passes the previous 870-fact import and reaches a later refusal
+at 131,476 facts against 131,072. The 57.90 s O3 replay reaches
+the separate 65,536 producer cap with 2,381 of 2,794 extra inherited row
+probes ending in misses. All 403 Build API and 77 focused Analysis O3 checks
+pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

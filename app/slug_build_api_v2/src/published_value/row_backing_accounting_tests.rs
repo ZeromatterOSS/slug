@@ -1383,7 +1383,7 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
     assert_eq!(packed.shape().edges, dense.shape().edges);
     assert_eq!(
         dense.shape().visits - packed.shape().visits,
-        107 - (1 + 3 + 2)
+        107 - (1 + 2 + 2)
     );
     assert!(packed.shape().bytes < dense.shape().bytes);
     for (id, row) in packed.local_nodes() {
@@ -1461,7 +1461,7 @@ fn distinct_source_anchors_with_one_alias_each_share_descriptors() {
     assert_eq!(packed.shape().nodes, dense.shape().nodes);
     assert_eq!(packed.shape().edges, dense.shape().edges);
     assert_eq!(packed.0.row_backings.len(), values.len());
-    assert_eq!(dense.shape().visits - packed.shape().visits, 65);
+    assert_eq!(dense.shape().visits - packed.shape().visits, 76);
     assert!(packed.shape().bytes < dense.shape().bytes);
     for index in 0..values.len() {
         let anchor = PublishedNodeId::new(index * 2).unwrap();
