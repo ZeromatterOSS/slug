@@ -512,7 +512,9 @@ fn launch_inner(
                 verify_before_payload(&attached_file, phase)?;
             }
             let credit = resources
-                .reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)
+                .reserve(std::mem::size_of::<AttachedMountClone>(), 1, 0)
+                .map_err(|e| fail(format!("{e:?}")))?;
+            let owner = MountNamespacePin::pin(resources, || Ok(owner))
                 .map_err(|e| fail(format!("{e:?}")))?;
             let successor = AttachedMountClone {
                 token,

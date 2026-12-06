@@ -774,7 +774,7 @@ async fn prepare_placement(
         };
         let owner = base
             .as_ref()
-            .map(|base| &base.layer.root.mount.owner)
+            .map(|base| &base.layer.root.mount.owner.file)
             .or(namespace.as_ref());
         super::selected_scratch_volume::initialize(
             view.facts().profile().tool_sources().prefix().dupe(),
@@ -1114,6 +1114,7 @@ impl ProcessLaunch for Setup {
                 words,
                 &self.resources,
                 MountRootKind::SelectedOverlay,
+                None,
             )?;
             if mount.namespace != lower.root.mount.namespace
                 || mount.namespace != delta.mount.namespace
@@ -1134,6 +1135,7 @@ impl ProcessLaunch for Setup {
                 words,
                 &self.resources,
                 MountRootKind::SelectedOverlay,
+                None,
             )?;
             if !same_backing(prior.mount.attached, mount.attached)
                 || prior.mount.namespace != mount.namespace
@@ -1395,7 +1397,7 @@ mod tests {
                 }
             };
             let base = seal_layer(
-                &namespace.clone.owner,
+                namespace.clone.owner.as_fd(),
                 false,
                 &scope,
                 &resources,
@@ -1407,7 +1409,7 @@ mod tests {
             .await
             .unwrap();
             let delta = seal_layer(
-                &namespace.clone.owner,
+                namespace.clone.owner.as_fd(),
                 false,
                 &scope,
                 &resources,

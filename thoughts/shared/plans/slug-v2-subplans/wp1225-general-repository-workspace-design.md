@@ -4244,6 +4244,11 @@ proves the helper closed its mirror FDs. The monitor credit survives through pro
 namespace death and reap. The fixed control credit covers both inherited image
 copies.
 
+Archive successor attestation checks the incoming user namespace, the
+predecessor's pinned namespace and the shared resource bank before sharing a
+pin. The runner closes the incoming duplicate. The last setup lease holding
+the shared pin closes its descriptor and releases its FD credit.
+
 After authenticated Done and all three EOFs, a pending proof may open one
 pidfd for the runner's still-unreaped launcher within the existing FD credit.
 The descriptor wakes the unchanged proof loop and retires on readiness or

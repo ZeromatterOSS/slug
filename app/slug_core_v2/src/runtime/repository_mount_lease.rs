@@ -292,11 +292,40 @@ fn current_owner(resources: &Arc<RepositoryRootResources>) -> Result<File, Mount
     Ok(owner)
 }
 
+/// The actual user namespace pin and its admission belong to the same owner.
+/// A mount successor can retain this allocation after its predecessor drops.
+#[derive(Debug)]
+struct MountNamespacePin {
+    file: File,
+    _credit: resources::ResourceCredit,
+}
+
+impl MountNamespacePin {
+    fn pin(
+        resources: &Arc<RepositoryRootResources>,
+        acquire: impl FnOnce() -> Result<File, MountLeaseError>,
+    ) -> Result<Arc<Self>, MountLeaseError> {
+        let credit = resources.reserve(arc_bytes::<Self>()?, 1, 0)?;
+        Ok(Arc::new(Self {
+            file: acquire()?,
+            _credit: credit,
+        }))
+    }
+}
+
+impl std::ops::Deref for MountNamespacePin {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.file
+    }
+}
+
 /// Opaque output of trusted attached-root setup. No Clone or raw-FD accessor.
 #[derive(Debug)]
 pub(super) struct AttachedMountClone {
     token: File,
-    owner: File,
+    owner: Arc<MountNamespacePin>,
     attached: RootIdentity,
     detached: RootIdentity,
     namespace: NamespaceIdentity,
@@ -350,11 +379,11 @@ fn clone_attached_mount(
     if display.as_os_str().len() > 4096 {
         return Err(MountLeaseError::AttachedRoot);
     }
-    let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)?;
+    let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 1, 0)?;
     let _scratch = resources.reserve(IO_SCRATCH, 0, 0)?;
     let attached = mount_identity(root, kind)?;
     path_identity(display, attached)?;
-    let owner = current_owner(resources)?;
+    let owner = MountNamespacePin::pin(resources, || current_owner(resources))?;
     let namespace = namespace_identity(&owner)?;
     let token = detach_tree(root, recursive)?;
     let detached = mount_identity(&token, kind)?;
@@ -658,7 +687,7 @@ pub(super) struct MountInFlight {
     reservation: Arc<RepositoryWorkspaceReservation>,
     root: RootIdentity,
     request: Arc<CoveredWorkspaceRequest>,
-    owner: File,
+    owner: Arc<MountNamespacePin>,
     namespace: NamespaceIdentity,
     incoming: RootIdentity,
     backing: Arc<RepositoryRootBacking>,

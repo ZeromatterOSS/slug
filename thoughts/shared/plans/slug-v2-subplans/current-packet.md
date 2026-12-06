@@ -132,8 +132,13 @@ Canonical label clone has 391 call-chain samples versus 362 in the earlier
 profile. The bounded FD census accounts for all 500 live slots in a 60 s O3
 diagnostic at the same refusal. Projected Archive mounts hold 315, tmpfs roots
 70, runner control 50 and successor leases 32. All 37 focused O3 checks pass.
-Qualify sharing pinned namespace descriptors across verified Archive successor
-leases after checking both namespace identities and the resource bank.
+Verified Archive successors share their predecessor's namespace pin after
+checking both namespace identities and the resource bank. All 59 focused and
+ten installed O3 checks pass. The normal replay reaches 159 Archives and 206
+finalizations with 332 peak FD charges. The 60 s diagnostic moves from 337 to
+349 Archives and from 383 to 396 finalizations. Mirror admission still refuses
+at 500 plus 14. Eight live slots belong to a verified compressed capture.
+Qualify returning acquisition-only FD credit at the sealed capture handoff.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

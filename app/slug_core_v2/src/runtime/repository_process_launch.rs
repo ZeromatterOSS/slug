@@ -215,7 +215,15 @@ pub(super) fn attest_successor(
     words: [u64; 8],
     resources: &Arc<RepositoryRootResources>,
 ) -> Result<AttachedMountClone, PhysicalRootError> {
-    attest_successor_mount(root, token, owner, words, resources, MountRootKind::Tmpfs)
+    attest_successor_mount(
+        root,
+        token,
+        owner,
+        words,
+        resources,
+        MountRootKind::Tmpfs,
+        None,
+    )
 }
 
 pub(super) fn attest_successor_mount(
@@ -225,8 +233,9 @@ pub(super) fn attest_successor_mount(
     words: [u64; 8],
     resources: &Arc<RepositoryRootResources>,
     kind: MountRootKind,
+    prior: Option<&AttachedMountClone>,
 ) -> Result<AttachedMountClone, PhysicalRootError> {
-    let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 2, 0)?;
+    let credit = resources.reserve(std::mem::size_of::<AttachedMountClone>(), 1, 0)?;
     let attached = mount_identity(root, kind).map_err(PhysicalRootError::mount)?;
     let detached = mount_identity(&token, kind).map_err(PhysicalRootError::mount)?;
     let namespace = namespace_identity(&owner).map_err(PhysicalRootError::mount)?;
@@ -246,6 +255,20 @@ pub(super) fn attest_successor_mount(
     {
         return Err(PhysicalRootError::Backing);
     }
+    let owner = if let Some(prior) = prior {
+        if !Arc::ptr_eq(resources, &prior.resources)
+            || prior.namespace != namespace
+            || namespace_identity(&prior.owner).map_err(PhysicalRootError::mount)? != namespace
+        {
+            return Err(PhysicalRootError::Backing);
+        }
+        // The runner's transient allowance covers this received duplicate.
+        // The original pin and its credit stay together across both leases.
+        drop(owner);
+        prior.owner.clone()
+    } else {
+        MountNamespacePin::pin(resources, || Ok(owner)).map_err(PhysicalRootError::mount)?
+    };
     Ok(AttachedMountClone {
         token,
         owner,
@@ -377,8 +400,15 @@ impl ProcessLaunch for ExecuteLaunch {
         } else {
             MountRootKind::Tmpfs
         };
-        let mut successor =
-            attest_successor_mount(&attached, token, userns, words, &builder.resources, kind)?;
+        let mut successor = attest_successor_mount(
+            &attached,
+            token,
+            userns,
+            words,
+            &builder.resources,
+            kind,
+            None,
+        )?;
         successor.backing = Some(builder.backing.clone());
         match self {
             Self::First(q) => q.verify_and_commit(

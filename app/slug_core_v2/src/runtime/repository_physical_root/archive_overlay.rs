@@ -828,11 +828,16 @@ impl ProcessLaunch for ArchiveSetup {
         owner: File,
         words: [u64; 8],
     ) -> Result<(), PhysicalRootError> {
-        let mount = attest_successor(&file, token, owner, words, &self.resources)?;
-        if mount.namespace != self.namespace_mount().namespace
-            || self.view.is_some()
-            || self.upper.is_some()
-        {
+        let mount = attest_successor_mount(
+            &file,
+            token,
+            owner,
+            words,
+            &self.resources,
+            MountRootKind::Tmpfs,
+            Some(self.namespace_mount()),
+        )?;
+        if self.view.is_some() || self.upper.is_some() {
             return Err(PhysicalRootError::Backing);
         }
         let readonly =
@@ -926,10 +931,8 @@ impl ProcessLaunch for ArchiveSetup {
             words,
             &self.resources,
             MountRootKind::ArchiveOverlay,
+            Some(self.namespace_mount()),
         )?;
-        if mount.namespace != self.namespace_mount().namespace {
-            return Err(PhysicalRootError::Backing);
-        }
         let sealed = self.mode() == RunMode::SealArchiveOverlay;
         let upper_quota = self.upper_quota();
         check_archive_overlay_quota(&file, &upper.file, upper_quota, sealed)

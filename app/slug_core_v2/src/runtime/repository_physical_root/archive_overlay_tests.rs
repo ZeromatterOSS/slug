@@ -329,6 +329,37 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         "ARCHIVE_LOWER decoded={decoded} projected={extracted} verified={verified} warm_decoded=0 warm_writes=0"
     );
     runtime.block_on(async {
+        let pin = first.view.mount.owner.clone();
+        assert!(Arc::ptr_eq(&pin, &first.upper.mount.owner));
+        {
+            let _received = resources.reserve(0, 2, 0).unwrap();
+            let owner = File::open("/proc/self/ns/user").unwrap();
+            let foreign = namespace_identity(&owner).unwrap();
+            let mount = &first.view.mount;
+            assert_ne!(foreign, mount.namespace);
+            let words = [
+                mount.attached.device,
+                mount.attached.inode,
+                mount.attached.mount,
+                mount.detached.device,
+                mount.detached.inode,
+                mount.detached.mount,
+                foreign.device,
+                foreign.inode,
+            ];
+            assert!(matches!(
+                attest_successor_mount(
+                    &first.view.file,
+                    mount.token.try_clone().unwrap(),
+                    owner,
+                    words,
+                    &resources,
+                    MountRootKind::ArchiveOverlay,
+                    Some(mount),
+                ),
+                Err(PhysicalRootError::Backing)
+            ));
+        }
         assert_ne!(
             first.view.mount.attached.device,
             peer.view.mount.attached.device
@@ -383,6 +414,8 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
         let id = first.view.mount.attached;
         let SealedArchiveOverlay(sealed) = first.seal(launcher, &|| true).await.unwrap();
         assert!(same_backing(id, sealed.view.mount.attached));
+        assert!(Arc::ptr_eq(&pin, &sealed.view.mount.owner));
+        assert!(Arc::ptr_eq(&pin, &sealed.upper.mount.owner));
         assert_eq!(sealed.frozen_upper, Some(FrozenArchiveQuota::MINIMUM));
         assert_eq!(read(&sealed.view.file), b"private");
         for file in [&old_view, &old_upper] {
@@ -399,7 +432,7 @@ fn installed_archive_overlay_hands_off_and_seals_both_backings() {
                 .unwrap_err();
             assert_eq!(error.raw_os_error(), Some(libc::EROFS));
         }
-        drop((old_view, old_upper, aliases, sealed));
+        drop((old_view, old_upper, aliases, sealed, pin));
         assert_eq!(
             resources.snapshot().backing_bytes,
             lower_debit + PROJECTED_ARCHIVE_UPPER_QUOTA.0
