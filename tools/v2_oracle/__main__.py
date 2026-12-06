@@ -16,7 +16,7 @@ if str(REPO_ROOT) not in sys.path:
 from tools.v2_oracle_lib.compare import compare_result, load_expected, write_expected, write_failure_artifacts
 from tools.v2_oracle_lib.evidence import validate_evidence
 from tools.v2_oracle_lib.fixture import discover_fixtures, find_fixture
-from tools.v2_oracle.scoped_run import scratch_directory, terminating_signals
+from tools.v2_oracle.scoped_run import supervised_scratch_directory, terminating_signals
 from tools.v2_oracle_lib.runner import RunOptions, ToolConfig, run_fixture
 
 DEFAULT_FIXTURES_ROOT = REPO_ROOT / "tests" / "v2_oracle" / "fixtures"
@@ -67,7 +67,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     retain = bool(configured_root)
     scope = (
         nullcontext(Path(configured_root).resolve()) if configured_root
-        else scratch_directory(Path(tempfile.gettempdir()))
+        else supervised_scratch_directory(Path(tempfile.gettempdir()))
     )
 
     with terminating_signals(), scope as run_root:

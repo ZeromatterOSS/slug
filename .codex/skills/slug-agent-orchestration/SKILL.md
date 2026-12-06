@@ -171,7 +171,8 @@ For solo validation, run batches serially in the active checkout without
 additional worktrees or clones. Reuse one Cargo target cache with
 `CARGO_INCREMENTAL=0` for O3. Use
 `python3 -B -m tools.v2_oracle.scoped_run` for one scratch root outside the
-workspace. Put all Bazel output bases, unpacked fixtures and bounded logs there.
+workspace, or `supervised_scratch_directory` for a standalone Python runner.
+Put all Bazel output bases, unpacked fixtures and bounded logs there.
 Check free space before large trials, stop daemons before removing the scratch
 root, and verify its removal before starting the next batch.
 

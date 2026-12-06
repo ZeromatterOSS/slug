@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from tools.v2_oracle import rust_toolchain_fixture
 from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
 from tools.v2_oracle.rust_toolchain_compare import _cases
-from tools.v2_oracle.scoped_run import scratch_directory, scratch_env, terminating_signals
+from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
 from tools.v2_oracle.startup_compare import _generation, _sha256, _shutdown_bazel
 from tools.v2_oracle_lib.bounded_process import capture
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
@@ -227,7 +227,7 @@ def _compare(options) -> dict:
     ):
         raise ValueError("comparison requires the pinned Bazel and NativeLink binaries")
     cases = []
-    with terminating_signals(), scratch_directory(options.scratch_dir, options.min_free_bytes) as root:
+    with supervised_scratch_directory(options.scratch_dir, options.min_free_bytes) as root:
         inputs = rust_toolchain_fixture.assemble(options.cache_root, root / "inputs", variant="pinned-sha")
         with offline_mirror(root, inputs) as mirror:
             for tool in (control, "slug", "slug", control):

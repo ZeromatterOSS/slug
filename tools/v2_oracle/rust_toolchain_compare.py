@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 from tools.v2_oracle import rust_toolchain_fixture
-from tools.v2_oracle.scoped_run import scratch_directory, scratch_env, terminating_signals
+from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory, terminating_signals
 from tools.v2_oracle_lib.bounded_process import capture
 from tools.v2_oracle_lib.compare import load_expected
 from tools.v2_oracle_lib.fixture import FixtureCommand, load_fixture
@@ -113,7 +113,7 @@ def main() -> int:
         with terminating_signals(), ExitStack() as cleanup:
             if args.output is None:
                 parent = args.scratch_dir or Path(tempfile.gettempdir())
-                destination = cleanup.enter_context(scratch_directory(parent))
+                destination = cleanup.enter_context(supervised_scratch_directory(parent))
             else:
                 destination = args.output.absolute()
             env = scratch_env(destination)

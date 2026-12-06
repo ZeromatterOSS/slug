@@ -130,6 +130,22 @@ class WorkflowHelpersTest(unittest.TestCase):
                 self.assertIn(diagnostic, result.stderr)
                 self.assertEqual([], list(self.root.iterdir()))
 
+    @unittest.skipUnless(sys.platform == "linux", "descendant supervision uses Linux subreaping")
+    def test_scoped_run_reaps_detached_children_before_removing_scratch(self) -> None:
+        launch = (
+            "import os, subprocess, sys, time; "
+            "child = subprocess.Popen([sys.executable, '-B', '-c', 'import time; time.sleep(8)'], "
+            "cwd=os.environ['TMPDIR'], env={}, start_new_session=True, "
+            "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+            "print(child.pid, flush=True); "
+        )
+        for end, expected in (("raise SystemExit(7)", 7), ("time.sleep(8)", 1)):
+            with self.subTest(end=end):
+                result = self.scoped(launch + end)
+                self.assertEqual(expected, result.returncode, result.stderr)
+                self.assertFalse(Path(f"/proc/{int(result.stdout)}").exists())
+                self.assertEqual([], list(self.root.iterdir()))
+
     def test_scoped_run_rejects_checkout_and_insufficient_space_before_launch(self) -> None:
         for options, diagnostic in (
             (("--scratch-dir", str(ROOT)), b"outside the checkout"),

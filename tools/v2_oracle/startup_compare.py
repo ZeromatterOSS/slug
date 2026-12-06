@@ -14,7 +14,7 @@ import tempfile
 import time
 
 from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
-from tools.v2_oracle.scoped_run import scratch_directory, scratch_env, terminating_signals
+from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
 from tools.v2_oracle_lib.bounded_process import capture
 
 TOOLS = ("zabel", "bazel", "slug-daemon", "slug-one-shot")
@@ -127,7 +127,7 @@ def main() -> int:
     }
 
     samples = {tool: [] for tool in TOOLS}
-    with terminating_signals(), scratch_directory(options.scratch_dir) as scratch:
+    with supervised_scratch_directory(options.scratch_dir) as scratch:
         for tool in TOOLS:
             _pair(tool, options, scratch)  # Verify the fixture and warm executable pages.
         for start in range(ROUNDS):
