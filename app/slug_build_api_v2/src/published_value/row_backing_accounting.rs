@@ -2,6 +2,7 @@
 use std::mem::size_of;
 use std::num::NonZeroU32;
 
+use super::backing_accounting::ArenaPresence;
 use super::backing_accounting::ImportedRowIndex;
 use super::backing_accounting::RegionClosureIndex;
 use super::backing_accounting::table_storage_bytes;
@@ -89,6 +90,7 @@ pub(in crate::published_value) struct RegionRowBackingIndex {
     pub(super) previous: Option<ImportedRowIndex>,
     coverage: usize,
     presence: RowMembership,
+    pub(super) arena_presence: Option<ArenaPresence>,
 }
 
 // The arena's immutable proof owns some of its imported arenas. Keep the
@@ -189,11 +191,15 @@ impl RegionRowBackingIndex {
     pub(super) fn merge_coverage(&self) -> Option<usize> {
         // A composed membership filter can visit every word. Seed a group
         // only when the borrowed scope can amortize that pass.
-        let merge_work = match self.presence {
+        let row_merge = match self.presence {
             RowMembership::Filter(_) => ROW_PRESENCE_WORDS,
             RowMembership::Empty | RowMembership::Unavailable => 0,
         };
-        (self.coverage > merge_work).then_some(self.coverage)
+        let arena_merge = self
+            .arena_presence
+            .as_ref()
+            .map_or(0, ArenaPresence::merge_work);
+        (self.coverage > row_merge + arena_merge).then_some(self.coverage)
     }
 
     pub(super) fn coverage(&self) -> usize {
@@ -847,12 +853,18 @@ impl PublishedValueArenaBuilder {
             rows.len()
         };
         let presence = self.take_regional_row_presence(previous.as_ref())?;
+        let arena_presence = if complete {
+            self.take_arena_presence(previous.as_ref())?
+        } else {
+            None
+        };
         Ok(Some(Arc::new(RegionRowBackingIndex {
             index,
             closure: None,
             previous,
             coverage,
             presence,
+            arena_presence,
         })))
     }
 

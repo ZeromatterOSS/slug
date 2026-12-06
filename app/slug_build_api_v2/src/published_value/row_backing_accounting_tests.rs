@@ -269,7 +269,7 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
     assert_eq!(seeded.storage.shape.visits, expected.storage.shape.visits);
     assert!(seeded.preparation_cost.0 < expected.preparation_cost.0);
 
-    // A tight seal can omit the filter and retain the inherited exact index.
+    // A tight seal can omit the filters and retain the inherited exact index.
     let mut limited = PublishedValueArenaBuilder::new();
     limited.track_regional_row_overlaps();
     limited.keep_region_row_backing_index = true;
@@ -279,17 +279,15 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .unwrap();
     install(&mut limited);
     let rows = limited.finish_row_backings();
-    limited.visits = NODE_LIMIT - (ROW_PRESENCE_WORDS - 1);
+    limited.visits = NODE_LIMIT;
     let index = limited
         .take_region_row_backing_index(&rows)
         .unwrap()
         .unwrap();
     assert!(matches!(index.presence, RowMembership::Unavailable));
+    assert!(index.arena_presence.is_none());
     assert!(index.previous.is_some());
-    assert_eq!(
-        limited.charged_visits(),
-        NODE_LIMIT - (ROW_PRESENCE_WORDS - 1)
-    );
+    assert_eq!(limited.charged_visits(), NODE_LIMIT);
 }
 
 #[test]
@@ -317,6 +315,7 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
             closure: None,
             coverage: 0,
             presence,
+            arena_presence: None,
             previous,
         }),
         full_closure: true,
@@ -330,6 +329,30 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
     ));
     builder.visits = NODE_LIMIT;
     assert!(!builder.matches_previous_regional_row(&row, false).unwrap());
+    assert_eq!(builder.charged_visits(), NODE_LIMIT);
+    assert!(!builder.failed_budget);
+}
+
+#[test]
+fn inherited_arena_miss_can_exclude_the_rest_of_the_index_chain() {
+    let arena = finish(PublishedValueArenaBuilder::new()).unwrap();
+    let index = |arena_presence, previous| ImportedRowIndex {
+        arena: None,
+        lookup: Arc::new(RegionRowBackingIndex {
+            index: RowBackingIndex::default(),
+            closure: Some(PublishedValueArenaBuilder::new().freeze_region_closure_index()),
+            coverage: 0,
+            presence: RowMembership::Empty,
+            arena_presence,
+            previous,
+        }),
+        full_closure: true,
+    };
+    let tail = index(Some(ArenaPresence::default()), None);
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.retained_backings.first_row_index = Some(index(None, Some(tail)));
+    builder.visits = NODE_LIMIT;
+    assert!(!builder.inherited_arena(&arena.identity()).unwrap());
     assert_eq!(builder.charged_visits(), NODE_LIMIT);
     assert!(!builder.failed_budget);
 }

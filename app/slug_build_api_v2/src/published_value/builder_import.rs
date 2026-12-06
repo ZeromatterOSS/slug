@@ -208,7 +208,7 @@ impl PublishedValueArenaBuilder {
         }
         self.charge_bytes(std::mem::size_of::<PublishedArenaIdentity>() * 3)?;
         self.arena_active.remove(&key);
-        self.closure_seen.insert(key);
+        self.record_admitted_arena(key);
         Ok(())
     }
 }

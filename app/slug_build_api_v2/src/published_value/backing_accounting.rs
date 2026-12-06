@@ -178,6 +178,49 @@ pub(super) struct ImportedRowIndex {
     pub(super) full_closure: bool,
 }
 
+impl ImportedRowIndex {
+    fn anchors_arena(&self, identity: &PublishedArenaIdentity) -> bool {
+        self.arena
+            .as_ref()
+            .is_some_and(|arena| Arc::ptr_eq(&arena.0, &identity.0.0))
+    }
+}
+
+const ARENA_PRESENCE_WORDS: usize = u16::BITS as usize;
+
+// Negative membership only. The exact tables and imported roots still own
+// every allocation and establish every positive match.
+#[derive(Debug, Default, Allocative)]
+pub(super) struct ArenaPresence {
+    words: [u64; ARENA_PRESENCE_WORDS],
+    occupied: u16,
+}
+
+impl ArenaPresence {
+    fn bits(hash: u64) -> [(usize, u64); 2] {
+        [hash, hash >> 32].map(|part| {
+            let bit = part as usize % (ARENA_PRESENCE_WORDS * u64::BITS as usize);
+            (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
+        })
+    }
+
+    fn insert(&mut self, identity: &PublishedArenaIdentity) {
+        for (word, bit) in Self::bits(fxhash::hash64(identity)) {
+            self.words[word] |= bit;
+            self.occupied |= 1 << word;
+        }
+    }
+
+    fn might_contain(&self, bits: [(usize, u64); 2]) -> bool {
+        bits.into_iter()
+            .all(|(word, bit)| self.words[word] & bit != 0)
+    }
+
+    pub(super) fn merge_work(&self) -> usize {
+        self.occupied.count_ones() as usize
+    }
+}
+
 #[derive(Debug, Allocative)]
 pub(super) struct RegionClosureIndex {
     arenas: fxhash::FxHashSet<PublishedArenaIdentity>,
@@ -213,6 +256,7 @@ pub(super) struct RetainedBackings {
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
+    pub(super) local_arenas: ArenaPresence,
     has_row_proofs: bool,
     pub(super) alternate_row_kinds: bool,
     pub(super) regional_row_overlaps: Option<usize>,
@@ -221,6 +265,42 @@ pub(super) struct RetainedBackings {
 }
 
 impl PublishedValueArenaBuilder {
+    pub(super) fn take_arena_presence(
+        &mut self,
+        previous: Option<&ImportedRowIndex>,
+    ) -> Result<Option<ArenaPresence>, PublishedValueError> {
+        let mut presence = std::mem::take(&mut self.retained_backings.local_arenas);
+        if let Some(previous) = previous.filter(|index| index.full_closure) {
+            let Some(prior) = &previous.lookup.arena_presence else {
+                return Ok(None);
+            };
+            let merge_work = prior.merge_work() + usize::from(previous.arena.is_some());
+            if merge_work > NODE_LIMIT - self.charged_visits() {
+                return Ok(None);
+            }
+            let mut remaining = prior.occupied;
+            while remaining != 0 {
+                let word = remaining.trailing_zeros() as usize;
+                remaining &= remaining - 1;
+                self.charge_visit()?;
+                presence.words[word] |= prior.words[word];
+            }
+            presence.occupied |= prior.occupied;
+            if let Some(arena) = &previous.arena {
+                self.charge_visit()?;
+                presence.insert(&arena.identity());
+            }
+        }
+        Ok(Some(presence))
+    }
+
+    pub(super) fn record_admitted_arena(&mut self, identity: PublishedArenaIdentity) {
+        if self.keep_region_row_backing_index {
+            self.retained_backings.local_arenas.insert(&identity);
+        }
+        self.closure_seen.insert(identity);
+    }
+
     pub(super) fn freeze_region_closure_index(&mut self) -> RegionClosureIndex {
         RegionClosureIndex {
             arenas: std::mem::take(&mut self.closure_seen),
@@ -235,59 +315,80 @@ impl PublishedValueArenaBuilder {
         &mut self,
         identity: &PublishedArenaIdentity,
     ) -> Result<bool, PublishedValueError> {
+        if self
+            .retained_backings
+            .first_row_index
+            .as_ref()
+            .is_none_or(|index| !index.full_closure)
+        {
+            return Ok(false);
+        }
+        let bits = ArenaPresence::bits(fxhash::hash64(identity));
         Ok(self
-            .inherited_proof(None, |index| {
-                let closure = index
-                    .lookup
-                    .closure
-                    .as_ref()
-                    .filter(|_| index.full_closure)?;
-                (index
-                    .arena
-                    .as_ref()
-                    .is_some_and(|arena| arena.identity() == *identity)
-                    || closure.arenas.contains(identity))
-                .then_some(())
-            })?
+            .inherited_proof(
+                |index| {
+                    index.full_closure
+                        && (index.anchors_arena(identity)
+                            || index
+                                .lookup
+                                .arena_presence
+                                .as_ref()
+                                .is_none_or(|presence| presence.might_contain(bits)))
+                },
+                |index| {
+                    let closure = index.lookup.closure.as_ref()?;
+                    (index.anchors_arena(identity) || closure.arenas.contains(identity))
+                        .then_some(())
+                },
+            )?
             .is_some())
     }
 
     pub(super) fn inherited_owner(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(None, |index| {
-                let closure = index
-                    .lookup
-                    .closure
-                    .as_ref()
-                    .filter(|_| index.full_closure)?;
-                closure.owners.contains_key(&key).then_some(())
-            })?
+            .inherited_proof(
+                |_| true,
+                |index| {
+                    let closure = index
+                        .lookup
+                        .closure
+                        .as_ref()
+                        .filter(|_| index.full_closure)?;
+                    closure.owners.contains_key(&key).then_some(())
+                },
+            )?
             .is_some())
     }
 
     pub(super) fn inherited_shared(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(None, |index| {
-                let closure = index
-                    .lookup
-                    .closure
-                    .as_ref()
-                    .filter(|_| index.full_closure)?;
-                closure.shared.contains_key(&key).then_some(())
-            })?
+            .inherited_proof(
+                |_| true,
+                |index| {
+                    let closure = index
+                        .lookup
+                        .closure
+                        .as_ref()
+                        .filter(|_| index.full_closure)?;
+                    closure.shared.contains_key(&key).then_some(())
+                },
+            )?
             .is_some())
     }
 
     pub(super) fn inherited_source(&mut self, key: usize) -> Result<bool, PublishedValueError> {
         Ok(self
-            .inherited_proof(None, |index| {
-                let closure = index
-                    .lookup
-                    .closure
-                    .as_ref()
-                    .filter(|_| index.full_closure)?;
-                closure.sources.contains_key(&key).then_some(())
-            })?
+            .inherited_proof(
+                |_| true,
+                |index| {
+                    let closure = index
+                        .lookup
+                        .closure
+                        .as_ref()
+                        .filter(|_| index.full_closure)?;
+                    closure.sources.contains_key(&key).then_some(())
+                },
+            )?
             .is_some())
     }
 
@@ -361,7 +462,10 @@ impl PublishedValueArenaBuilder {
             .first_row_index
             .as_ref()
             .filter(|index| {
-                index.arena.as_ref().is_some_and(|root| root.identity() == arena.identity())
+                index
+                    .arena
+                    .as_ref()
+                    .is_some_and(|root| root.identity() == arena.identity())
                     && Arc::ptr_eq(&index.lookup, lookup)
             })
             .ok_or(PublishedValueError::Invalid("regional closure seed"))?;
@@ -813,14 +917,17 @@ impl PublishedValueArenaBuilder {
                 .as_ref()
                 .is_some_and(|seed| seed.full_closure)
             && !self.retained_backings.seen.contains_key(&backing)
-            && let Some(mut prior) = self.inherited_proof(None, |index| {
-                let closure = index
-                    .lookup
-                    .closure
-                    .as_ref()
-                    .filter(|_| index.full_closure)?;
-                closure.seen.get(&backing).copied()
-            })?
+            && let Some(mut prior) = self.inherited_proof(
+                |_| true,
+                |index| {
+                    let closure = index
+                        .lookup
+                        .closure
+                        .as_ref()
+                        .filter(|_| index.full_closure)?;
+                    closure.seen.get(&backing).copied()
+                },
+            )?
         {
             let store_paid = !prior.mapping_paid && mapping_bytes != 0;
             prior.repeat(shared, backing, facts, mapping_bytes, route)?;
@@ -898,10 +1005,13 @@ impl PublishedValueArenaBuilder {
         let Backing::Row(kind, key) = backing else {
             return Ok(false);
         };
-        let Some(prior) = self.inherited_proof(Some((key, kind)), |index| {
-            let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
-            index.lookup.lookup_row(rows, key, kind, index.full_closure)
-        })?
+        let Some(prior) = self.inherited_proof(
+            |index| index.lookup.might_contain_row(key, kind),
+            |index| {
+                let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
+                index.lookup.lookup_row(rows, key, kind, index.full_closure)
+            },
+        )?
         else {
             return Ok(false);
         };
@@ -914,14 +1024,11 @@ impl PublishedValueArenaBuilder {
 
     fn inherited_proof<T>(
         &mut self,
-        row: Option<(usize, RowBackingKind)>,
+        might_match: impl Fn(&ImportedRowIndex) -> bool,
         mut find: impl FnMut(&ImportedRowIndex) -> Option<T>,
     ) -> Result<Option<T>, PublishedValueError> {
         let Some(mut index) = self.retained_backings.first_row_index.as_ref() else {
             return Ok(None);
-        };
-        let might_match = |index: &ImportedRowIndex| {
-            row.is_none_or(|(key, kind)| index.lookup.might_contain_row(key, kind))
         };
         if !might_match(index) {
             return Ok(None);
