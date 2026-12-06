@@ -460,9 +460,7 @@ impl PublishedValueArenaBuilder {
         edges: &[PublishedEdge],
     ) -> Result<PublishedEdgeRange, PublishedValueError> {
         let Some(packed) = PublishedEdgeRange::pack_inline(edges) else {
-            let range = self.append_edges(edges)?;
-            self.pack_edge_backing |= edges.len() > 1;
-            return Ok(range);
+            return self.append_edge_backing(edges, true);
         };
         self.check_inline_edge_capacity(edges.len())?;
         for edge in edges {
@@ -475,6 +473,14 @@ impl PublishedValueArenaBuilder {
     pub fn append_edges(
         &mut self,
         edges: &[PublishedEdge],
+    ) -> Result<PublishedEdgeRange, PublishedValueError> {
+        self.append_edge_backing(edges, false)
+    }
+
+    fn append_edge_backing(
+        &mut self,
+        edges: &[PublishedEdge],
+        compact: bool,
     ) -> Result<PublishedEdgeRange, PublishedValueError> {
         let end = self
             .edges
@@ -491,9 +497,21 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Limit("edges"));
         }
         let mut ordinals = self.backing_ordinals;
-        for &edge in edges {
+        let mut run = (compact && edges.len() > PublishedEdgeRange::INLINE_MAX)
+            .then(|| ids::EdgeRun::new(edges[0]));
+        for (index, &edge) in edges.iter().enumerate() {
             self.check_edge(edge)?;
             ordinals.observe(edge);
+            if index != 0
+                && let Some(candidate) = &mut run
+                && !candidate.push(edge)
+            {
+                run = None;
+            }
+        }
+        if let Some(run) = run {
+            self.charge_bytes(0)?;
+            return Ok(run.pack());
         }
         self.charge_bytes(
             edges
@@ -507,6 +525,7 @@ impl PublishedValueArenaBuilder {
         };
         self.edges.extend_from_slice(edges);
         self.backing_ordinals = ordinals;
+        self.pack_edge_backing |= compact && edges.len() > 1;
         Ok(range)
     }
 

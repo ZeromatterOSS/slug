@@ -174,6 +174,9 @@ The 55.36 s diagnostic clears the previous producer refusal. The 8,045-row
 capture reaches regional binding at 53,862 work and refuses 131,139 retained
 facts against 131,072. It returns 903 Generate entries, 386 Archives and 433
 finalizations, with 211 peak FD credits.
+Inline stride ranges remove 54 retained facts from the same closure and
+bring the refusal to 131,085 at 53,498 work in the 55.43 s replay. The capture
+backs 8,861 edges, down from 8,902. All 505 selected O3 tests pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

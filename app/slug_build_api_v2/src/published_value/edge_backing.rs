@@ -1,6 +1,7 @@
 //! Compact ordered destinations in one word allocation.
 use std::ops::Range;
 
+use super::ids::EdgeRun;
 use super::*;
 
 const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
@@ -279,6 +280,20 @@ fn inline_ranges_keep_high_imports_and_use_all_short_count_tags() {
 }
 
 #[test]
+fn inline_stride_keeps_the_full_import_ordinal_and_reverse_order() {
+    let arena = PublishedImportId::new(NODE_LIMIT - 1).unwrap();
+    let descending =
+        [u16::MAX, u16::MAX - 64, u16::MAX - 128].map(|node| PublishedEdge::Imported {
+            arena,
+            node: PublishedNodeId(u32::from(node)),
+        });
+    let range = PublishedEdgeRange::pack_inline(&descending).unwrap();
+    let edges = range.inline().unwrap();
+    assert!(edges.iter().rev().eq(descending.into_iter().rev()));
+    assert_eq!(edges.get(descending.len()), None);
+}
+
+#[test]
 fn packed_lanes_preserve_the_full_ids_and_import_rank_across_groups() {
     let node = PublishedNodeId::new(NODE_LIMIT - 1).unwrap();
     let local = PublishedEdge::Local(node);
@@ -381,6 +396,7 @@ pub struct PublishedEdges<'a>(EdgeStorage<'a>);
 #[derive(Debug)]
 enum EdgeStorage<'a> {
     Stored(&'a [PublishedEdge]),
+    Run(EdgeRun),
     Inline {
         range: PublishedEdgeRange,
         len: usize,
@@ -396,6 +412,10 @@ impl<'a> PublishedEdges<'a> {
         Self(EdgeStorage::Stored(edges))
     }
 
+    pub(super) fn run(run: EdgeRun) -> Self {
+        Self(EdgeStorage::Run(run))
+    }
+
     pub(super) fn inline(range: PublishedEdgeRange, len: usize) -> Self {
         Self(EdgeStorage::Inline { range, len })
     }
@@ -403,6 +423,7 @@ impl<'a> PublishedEdges<'a> {
     pub fn len(&self) -> usize {
         match &self.0 {
             EdgeStorage::Stored(edges) => edges.len(),
+            EdgeStorage::Run(run) => run.len(),
             EdgeStorage::Inline { len, .. } => *len,
             EdgeStorage::Packed { span, .. } => span.len(),
         }
@@ -415,6 +436,7 @@ impl<'a> PublishedEdges<'a> {
     pub fn get(&self, index: usize) -> Option<PublishedEdge> {
         match &self.0 {
             EdgeStorage::Stored(edges) => edges.get(index).copied(),
+            EdgeStorage::Run(run) => (index < run.len()).then(|| run.edge(index)),
             EdgeStorage::Inline { range, len } => (index < *len).then(|| range.inline_edge(index)),
             EdgeStorage::Packed { edges, span } => {
                 (index < span.len()).then(|| edges.get(span.start + index))

@@ -118,6 +118,11 @@ struct RegionOutput {
 }
 
 impl RegionOutput {
+    fn store_edge(&mut self, edge: PublishedEdge) {
+        self.edge_ordinals.observe(edge);
+        self.edges.push(edge);
+    }
+
     fn finish(
         self,
         has_regional_users: bool,
@@ -265,16 +270,33 @@ impl Rebase<'_> {
             }
             reserve(&mut self.output.edges, len, EDGE_LIMIT, self.charge)?;
             for &edge in relocated {
-                self.output.edge_ordinals.observe(edge);
+                self.output.store_edge(edge);
             }
-            self.output.edges.extend_from_slice(relocated);
         } else {
-            reserve(&mut self.output.edges, len, EDGE_LIMIT, self.charge)?;
-            for edge in original.iter() {
-                let edge = self.edge(edge)?;
-                self.output.edge_ordinals.observe(edge);
-                self.output.edges.push(edge);
+            let mut edges = original.iter();
+            let mut run = ids::EdgeRun::new(self.edge(edges.next().unwrap())?);
+            for edge in edges.by_ref() {
+                let relocated = self.edge(edge)?;
+                if !run.push(relocated) {
+                    reserve(&mut self.output.edges, len, EDGE_LIMIT, self.charge)?;
+                    // Materialize the checked prefix only after it stops fitting.
+                    for prefix in run.iter() {
+                        self.output.store_edge(prefix);
+                    }
+                    self.output.store_edge(relocated);
+                    for edge in edges {
+                        let relocated = self.edge(edge)?;
+                        self.output.store_edge(relocated);
+                    }
+                    *range = PublishedEdgeRange {
+                        start: start as u32,
+                        len: len as u32,
+                    };
+                    return Ok(());
+                }
             }
+            *range = run.pack();
+            return Ok(());
         }
         *range = PublishedEdgeRange {
             start: start as u32,
@@ -538,6 +560,62 @@ pub(super) fn verify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebased_run_uses_an_import_or_materializes_its_exact_prefix() {
+        let count = 12;
+        let original: Vec<_> = (1..=count)
+            .map(|node| PublishedEdge::Local(PublishedNodeId(node as u32)))
+            .collect();
+        let mut run = ids::EdgeRun::new(original[0]);
+        assert!(original[1..].iter().all(|&edge| run.push(edge)));
+        let range = run.pack();
+        let mut charge = |_, _| Ok(());
+        for split in [false, true] {
+            let mut masks = vec![3; count + 1];
+            masks[0] = 1;
+            if split {
+                masks[count] = 1;
+            }
+            let layout = PublishedValueRegions::assign(&masks, 2, &mut charge).unwrap();
+            let mut rows = vec![Some(PublishedNode::List(range))];
+            rows.extend((0..count).map(|_| Some(PublishedNode::Cell { contents: None })));
+            let mut offsets = vec![count as u32; count + 2];
+            offsets[0] = 0;
+            let regions = emit(
+                &layout,
+                rows,
+                projection::ProjectionOffsets::for_test(offsets),
+                RegionSources {
+                    edges: &[],
+                    depset_inputs: &[],
+                    import_count: 0,
+                },
+                charge,
+                |_, _| Ok(()),
+            )
+            .unwrap();
+            let region = &regions[0];
+            let Some(PublishedNode::List(relocated)) = &region.rows[0] else {
+                panic!("expected rebased list");
+            };
+            let decoded = relocated.resolve(&region.edges).unwrap();
+            let expected = (1..=count).map(|index| {
+                let (group, node) = layout.location(PublishedNodeId(index as u32)).unwrap();
+                if group == 0 {
+                    PublishedEdge::Local(node)
+                } else {
+                    PublishedEdge::Imported {
+                        arena: PublishedImportId(0),
+                        node,
+                    }
+                }
+            });
+            assert!(decoded.iter().eq(expected));
+            assert_eq!(region.edges.len(), if split { count } else { 0 });
+            assert_eq!(region.imports.as_ref(), &[RegionImport::Region(1)]);
+        }
+    }
 
     #[test]
     fn owned_regions_rebase_depset_order_and_distinguish_both_import_domains() {

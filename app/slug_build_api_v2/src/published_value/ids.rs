@@ -48,6 +48,7 @@ impl PublishedEdgeRange {
     const INLINE_LENGTH_SHIFT: u32 = 28;
     const LOCAL_TAG: u32 = 8;
     const INLINE_LOCAL_MAX: usize = 4;
+    const RUN_TAG: u32 = 13;
     const DENSE_NODE_SHIFT: u32 = 50;
     const DENSE_IMPORT_SHIFT: u32 = 55;
     const DENSE_WIDTH_MASK: u64 = 31;
@@ -98,7 +99,9 @@ impl PublishedEdgeRange {
         let (node_bits, import_bits) = ordinals.interleaved_widths();
         let width = usize::from(node_bits + import_bits);
         if width * edges.len() > Self::DENSE_NODE_SHIFT as usize {
-            return None;
+            let (&first, rest) = edges.split_first()?;
+            let mut run = EdgeRun::new(first);
+            return rest.iter().all(|&edge| run.push(edge)).then(|| run.pack());
         }
         let mut bits = (u64::from(node_bits) << Self::DENSE_NODE_SHIFT)
             | (u64::from(import_bits) << Self::DENSE_IMPORT_SHIFT);
@@ -119,6 +122,9 @@ impl PublishedEdgeRange {
 
     pub(super) fn inline_len(self) -> usize {
         let tag = self.len >> Self::INLINE_LENGTH_SHIFT;
+        if tag == Self::RUN_TAG {
+            return EdgeRun::unpack(self.inline_bits()).len();
+        }
         if tag <= Self::LOCAL_TAG {
             return tag as usize;
         }
@@ -131,8 +137,12 @@ impl PublishedEdgeRange {
     }
 
     pub(super) fn inline(self) -> Option<PublishedEdges<'static>> {
-        let len = self.inline_len();
         let tag = self.len >> Self::INLINE_LENGTH_SHIFT;
+        if tag == Self::RUN_TAG {
+            let run = EdgeRun::unpack(self.inline_bits());
+            return run.valid().then(|| PublishedEdges::run(run));
+        }
+        let len = self.inline_len();
         if (1..=Self::LOCAL_TAG).contains(&tag) {
             let bits = self.inline_bits();
             let (node_bits, import_bits) = Self::dense_widths(bits);
@@ -193,3 +203,112 @@ impl PublishedEdgeRange {
 }
 
 const _: () = assert!(super::EDGE_LIMIT < (1 << PublishedEdgeRange::INLINE_LENGTH_SHIFT));
+
+/// A same-arena range whose ordered destinations advance by a small stride.
+/// The row's existing descriptor holds the first destination and all metadata.
+#[derive(Debug)]
+pub(super) struct EdgeRun {
+    first: u32,
+    import: u32,
+    stride: i32,
+    len: u32,
+}
+
+impl EdgeRun {
+    const IMPORT_SHIFT: u32 = u16::BITS;
+    const STRIDE_SHIFT: u32 = Self::IMPORT_SHIFT + 17;
+    const LEN_SHIFT: u32 = Self::STRIDE_SHIFT + 7;
+    const STRIDE_BIAS: i32 = 64;
+    const PAYLOAD_BITS: u32 = 32 + PublishedEdgeRange::INLINE_LENGTH_SHIFT;
+
+    fn coordinates(edge: PublishedEdge) -> (u32, u32) {
+        match edge {
+            PublishedEdge::Local(node) => (node.0, 0),
+            PublishedEdge::Imported { arena, node } => (node.0, arena.0 + 1),
+        }
+    }
+
+    pub(super) fn new(edge: PublishedEdge) -> Self {
+        let (first, import) = Self::coordinates(edge);
+        Self {
+            first,
+            import,
+            stride: 0,
+            len: 1,
+        }
+    }
+
+    pub(super) fn push(&mut self, edge: PublishedEdge) -> bool {
+        let (node, import) = Self::coordinates(edge);
+        if import != self.import {
+            return false;
+        }
+        let distance = node as i32 - self.first as i32;
+        if self.len == 1 {
+            if !(-Self::STRIDE_BIAS..Self::STRIDE_BIAS).contains(&distance) {
+                return false;
+            }
+            self.stride = distance;
+        } else if distance != self.stride * self.len as i32 {
+            return false;
+        }
+        self.len += 1;
+        true
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len as usize
+    }
+
+    pub(super) fn pack(self) -> PublishedEdgeRange {
+        debug_assert!(self.valid());
+        let bits = u64::from(self.first)
+            | (u64::from(self.import) << Self::IMPORT_SHIFT)
+            | (((self.stride + Self::STRIDE_BIAS) as u64) << Self::STRIDE_SHIFT)
+            | ((self.len as u64) << Self::LEN_SHIFT);
+        PublishedEdgeRange {
+            start: bits as u32,
+            len: (bits >> 32) as u32
+                | (PublishedEdgeRange::RUN_TAG << PublishedEdgeRange::INLINE_LENGTH_SHIFT),
+        }
+    }
+
+    fn unpack(bits: u64) -> Self {
+        let payload = bits & ((1 << Self::PAYLOAD_BITS) - 1);
+        Self {
+            first: payload as u16 as u32,
+            import: ((payload >> Self::IMPORT_SHIFT) & ((1 << 17) - 1)) as u32,
+            stride: ((payload >> Self::STRIDE_SHIFT) & 127) as i32 - Self::STRIDE_BIAS,
+            len: (payload >> Self::LEN_SHIFT) as u32,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        (2..=super::EDGE_LIMIT).contains(&self.len())
+            && (self.first as usize) < NODE_LIMIT
+            && self.import as usize <= NODE_LIMIT
+            && (0..NODE_LIMIT as i32).contains(&self.node(self.len() - 1))
+    }
+
+    fn node(&self, index: usize) -> i32 {
+        self.first as i32 + self.stride * index as i32
+    }
+
+    pub(super) fn edge(&self, index: usize) -> PublishedEdge {
+        let node = PublishedNodeId(self.node(index) as u32);
+        match self.import.checked_sub(1) {
+            Some(arena) => PublishedEdge::Imported {
+                arena: PublishedImportId(arena),
+                node,
+            },
+            None => PublishedEdge::Local(node),
+        }
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = PublishedEdge> + '_ {
+        (0..self.len()).map(|index| self.edge(index))
+    }
+}
+
+const _: () = assert!(NODE_LIMIT == 1 << EdgeRun::IMPORT_SHIFT);
+const _: () = assert!(super::EDGE_LIMIT < 1 << (EdgeRun::PAYLOAD_BITS - EdgeRun::LEN_SHIFT));

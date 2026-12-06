@@ -704,11 +704,15 @@ fn prepared_storage_checks_the_frozen_root_layout_and_ordered_imports() {
 
 #[test]
 fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
-    let make = |inline: bool| {
+    let make = |inline: bool, repeated: bool| {
         let mut b = PublishedValueArenaBuilder::new();
         let first = PublishedEdge::Local(cell(&mut b));
         let second = PublishedEdge::Local(cell(&mut b));
-        let edges = [first, second, first, second];
+        let edges = if repeated {
+            vec![first; 33]
+        } else {
+            vec![first, second, first, second]
+        };
         let range = if inline {
             b.compact_edges(&edges).unwrap()
         } else {
@@ -723,26 +727,28 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
         assert!(arena.edges(range).unwrap().iter().eq(edges));
         (arena, row)
     };
-    let (inline, first) = make(true);
-    let (stored, second) = make(false);
-    assert!(
-        inline
-            .value(first)
-            .unwrap()
-            .publication_eq(&stored.value(second).unwrap())
-    );
-    assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.is_empty()));
-    assert_eq!(inline.shape().edges, 4);
-    assert_eq!(stored.shape().edges - inline.shape().edges, 4);
-    assert_eq!(stored.shape().visits - inline.shape().visits, 4);
+    for (repeated, count) in [(false, 4), (true, 33)] {
+        let (inline, first) = make(true, repeated);
+        let (stored, second) = make(false, repeated);
+        assert!(
+            inline
+                .value(first)
+                .unwrap()
+                .publication_eq(&stored.value(second).unwrap())
+        );
+        assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.is_empty()));
+        assert_eq!(inline.shape().edges, count);
+        assert_eq!(stored.shape().edges - inline.shape().edges, count);
+        assert_eq!(stored.shape().visits - inline.shape().visits, count);
+    }
 
     let mut b = builder(0);
     let local = PublishedEdge::Local(PublishedNodeId::new(0).unwrap());
     let high = PublishedEdge::Local(PublishedNodeId::new(1 << 15).unwrap());
     assert!(PublishedEdgeRange::pack_local(&[high]).is_none());
-    let wide = b
-        .compact_edges(&[local; PublishedEdgeRange::INLINE_MAX + 1])
-        .unwrap();
+    let mut edges = [local; PublishedEdgeRange::INLINE_MAX + 1];
+    edges[2] = PublishedEdge::Local(cell(&mut b));
+    let wide = b.compact_edges(&edges).unwrap();
     assert_eq!(wide.inline_len(), 0);
     assert_eq!(b.edges.len(), PublishedEdgeRange::INLINE_MAX + 1);
 }
