@@ -142,47 +142,23 @@ Generate entries and reaches 177 Archives and 223 finalizations at 193 peak FD
 credits, down from 322 with reader pins alone. The configured query still hits
 the work deadline. The 60 s diagnostic reaches 386 Archives and 433
 finalizations with 211 peak FD credits and no FD, backing or retained-byte
-refusal. Ordinary filegroups now accept same-package prerequisites and direct
-package grants. All 21 focused O3 checks pass. The replay clears both catalog
-visibility failures. A trace locates the 65,536-visit refusal in native source
-auditing for Args callbacks at 13,823 rows and 9,165 edges. A draft-wide mapping
-memo passed 393 Build API O3 checks. The 56.24 s replay reached the same refusal
-and charged 9,664 more bytes, so the candidate was discarded. The O3 census
-counts 22,971 record encounters, 7,582 source-file installs and 123 mapping-row
-reads. Ordinary File projection now reuses wrappers by exact native allocation.
-All 51 focused Analysis O3 checks pass. The 55.94 s replay clears the Args source
-audit and exhausts the same cap in import-closure accounting after 11,623 row
-backing encounters. The grouped proof starts at 52,396 visits and covers 38
-prior roots. A second draft reaches the cap while binding a 28-row region
-with 32 imports. Placement now packs slots only at the destination seal.
-Sealed proof reuse, suffix filtering and regional row memoization reduce
-the grouped row ancestor probes from 7,407 to 1,359. The 56.20 s replay
-finishes nine group roots after its sealed seed and hits the same visit cap.
-Capture spends 48,215 visits before placement, including 18,573 record
-encounters for 8,553 rows and 4,761 name-memo visits. A batch overlap trial
-skipped 31 backing reads and was discarded. Memoized arena and body hits use
-already admitted buckets. The 56.33 s replay raises admitted import facts at
-the grouped refusal from 113,701 to 115,456. All 395 Build API O3 checks pass.
-Borrowed provider field ordering avoids temporary owned names. All 96 focused
-Loading and Analysis O3 checks pass. The exact name table index serves 781 hits
-across 15 tables and cuts memo visits from 4,761 to 1,061. All 396 Build API O3
-checks pass. The 56.15 s replay reaches 12 grouped roots after the sealed seed,
-up from nine. In the backing census, 6,869 source records occupy 6,692 groups
-by 512-byte address block and visit count. Only 261 repeated source records
-match a backing in their own import closure. Reusing exact capture import
-ordinals removes 3,299 visits before placement. All 76 focused Analysis O3
-tests pass. The 56.44 s replay finishes 19 grouped roots after the seed.
-Source File capture shares the native backing and original occurrence lookup,
-saving another 3,290 visits before placement. All 396 Build API and 77 focused
-Analysis O3 checks pass. The 56.77 s replay finishes 24 grouped roots after
-the seed and hits the 65,536-visit cap. The caller census splits 3,446 exact
-import encounters from 2,299 container inspections. Capturing the fixed
-container header once passes all 77 focused Analysis O3 checks. The 56.14 s
-replay refuses 131,117 adjusted import facts against 131,072. A second draft
-hits the 65,536-visit cap at 14,197 rows. Inline mixed ranges reduce the
-8,553-row draft's stored edges from 9,170 to 8,902. All 397 Build API and 77
-focused Analysis O3 checks pass. The 55.92 s replay finishes 32 grouped
-roots after the seed before the producer visit cap. The 27 s gate stays open.
+refusal. Same-package prerequisites and direct package grants clear both
+catalog visibility failures. Exact native File wrapper reuse clears the Args
+source refusal and exposes import-closure accounting.
+
+Sealed row proofs cut grouped ancestor probes from 7,407 to 1,359. Before
+placement, the exact name table index cuts memo visits from 4,761 to 1,061.
+Guarded import ordinals, shared source File capture, and single container
+inspections save 3,299, 3,290, and 2,299 visits respectively. A batch overlap
+trial skips 31 reads. The census finds 6,692 address-block and visit-count
+groups for 6,869 source records and only 261 repeats in their own import closure.
+
+At `56e9cf9b1`, inline mixed ranges reduce stored edges from 9,170 to 8,902
+in the 8,553-row draft. All 397 Build API and 77 focused Analysis O3 checks
+pass. The 55.92 s diagnostic finishes 32 of 38 grouped roots after its sealed
+seed before the 65,536 producer visit cap. The prior diagnostic recorded
+131,117 adjusted facts against 131,072 and another producer refusal at 14,197
+rows. The whole-workload 27 s cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
@@ -505,6 +481,9 @@ and [BuildInfo][buildinfo].
 Configured closure chronology is in `current-packet.md` at `09b9a74d6`,
 lines 53–178. It covers source mappings, file stores, provider and depset
 backings, producer refusals, and per-owner replay receipts.
+Configured capture and regional composition receipts are in the same file at
+`56e9cf9b1`, lines 146–185. They cover Args source audit, guarded memoization,
+regional suffix reuse, rejected overlap trials, and the pinned O3 refusals.
 The retained Build chronology is in the same file at `bb8eb8180`, lines 81–117.
 It covers cache recovery, SHA-256 profiles, packed allocation, the transport
 boundary, rooted drains and compact writer receipts.
