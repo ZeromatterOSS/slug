@@ -214,7 +214,8 @@ fn own_aliases(
         std::io::Seek::seek(&mut reader, std::io::SeekFrom::Start(0)).unwrap();
         readers.push(reader);
     }
-    let io = RootIo::new(&root.file, io_limits(root.mode, &reservation)).unwrap();
+    let read = root.read_view();
+    let io = read.io().unwrap();
     for (path, target) in [("file_alias", "body1"), ("dir_alias", "dir1")] {
         io.unlink(Path::new(path)).unwrap();
         let target =
@@ -589,10 +590,11 @@ fn native_source_link_reads_charge_content_only_and_refuse_changed_own_route_bef
     let (command, root) = command
         .seal_root(&reservation, count, &scope, &|| true)
         .unwrap();
-    let io = RootIo::new(&root.file, io_limits(root.mode, &reservation)).unwrap();
+    let read = root.read_view();
+    let io = read.io().unwrap();
     let active = || true;
     let route = routed::RouteRoots::new(
-        &root.file,
+        read.file(),
         root.state(),
         &sources,
         &resources,
@@ -638,7 +640,7 @@ fn native_source_link_reads_charge_content_only_and_refuse_changed_own_route_bef
     };
     assert!(
         routed::RouteRoots::new(
-            &root.file,
+            read.file(),
             root.state(),
             &sources,
             &resources,
@@ -665,7 +667,7 @@ fn native_source_link_reads_charge_content_only_and_refuse_changed_own_route_bef
     let observe_refusal = |_| facts.set(facts.get() + 1);
     assert!(
         routed::RouteRoots::new(
-            &root.file,
+            read.file(),
             root.state(),
             &sources,
             &resources,

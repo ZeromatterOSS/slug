@@ -133,7 +133,7 @@ fn run_body_case(id: u64, archives: &[ArchiveInput; 2], boundary: Boundary) {
     let (command, sealed, view) = runtime
         .block_on(command.finalize_read_view(request, &scope, &|| true))
         .unwrap();
-    assert_eq!(sealed.root().file.as_raw_fd(), fd);
+    assert_eq!(sealed.root().read_view().file().as_raw_fd(), fd);
     assert_eq!(sealed.root().identity, identity);
     assert_eq!(tree_bytes(sealed.root().state()), BODY_LIMIT);
     assert_eq!(

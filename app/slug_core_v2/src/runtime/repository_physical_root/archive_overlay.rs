@@ -197,7 +197,6 @@ pub(in crate::runtime::repository_physical_root) struct SealedArchiveBacking {
     filesystem: ArchiveOverlayFilesystem,
     quota: (u64, u64),
     pub(in crate::runtime::repository_physical_root) read_mount: u64,
-    _credit: Arc<ResourceCredit>,
 }
 
 impl SealedArchiveBacking {
@@ -520,17 +519,19 @@ pub(in crate::runtime::repository_physical_root) async fn seal_bound_archive(
     mount.backing = Some(builder.backing.clone());
     let pending = readonly::ReadOnlyMountClone::from_received_archive_overlay(mount)
         .map_err(PhysicalRootError::mount)?;
-    builder.mount = RepositoryMount::SealedArchiveOverlay(Box::new(SealedArchiveBacking {
-        filesystem,
-        quota: sealed.upper_quota,
-        read_mount: view.mount,
-        _credit: sealed.mount_credit,
-    }));
+    builder.mount = RepositoryMount::SealedArchiveOverlay {
+        backing: Box::new(SealedArchiveBacking {
+            filesystem,
+            quota: sealed.upper_quota,
+            read_mount: view.mount,
+        }),
+        credit: sealed.mount_credit,
+    };
     builder.frozen_archive_quota = sealed.frozen_upper;
-    let RepositoryMount::SealedArchiveOverlay(backing) = &mut builder.mount else {
+    let RepositoryMount::SealedArchiveOverlay { credit, .. } = &mut builder.mount else {
         unreachable!("just installed the sealed backing");
     };
-    let upper_credit = Arc::get_mut(&mut backing._credit)
+    let upper_credit = Arc::get_mut(credit)
         .ok_or(PhysicalRootError::Resource)?
         .split_descriptor_credit(1)?;
     Ok((
@@ -589,8 +590,9 @@ impl ReapedArchiveUpper {
         {
             return Err(PhysicalRootError::Backing);
         }
+        let read = root.read_view();
         for (file, expected) in [
-            (&root.file, root.identity),
+            (read.file(), root.identity),
             (&pending.clone.token, pending.clone.detached),
         ] {
             let (view, upper, filesystem) =

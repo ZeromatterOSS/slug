@@ -137,17 +137,23 @@ pub(super) fn seal(
     } else {
         None
     };
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    let (read_file, archive_overlay) = match builder.mount {
+        RepositoryMount::Tmpfs => (ReadRootFile::Tmpfs(builder.file), None),
+        RepositoryMount::SealedArchiveOverlay { backing, credit } => {
+            (ReadRootFile::archive(builder.file, credit)?, Some(backing))
+        }
+        RepositoryMount::ArchiveOverlay(_)
+        | RepositoryMount::TransitioningArchiveOverlay { .. } => {
+            return Err(PhysicalRootError::Mode);
+        }
+    };
+    #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+    let read_file = ReadRootFile::Tmpfs(builder.file);
     Ok(Arc::new(RepositoryPhysicalRoot {
-        file: builder.file,
+        read_file,
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        archive_overlay: match builder.mount {
-            RepositoryMount::Tmpfs => None,
-            RepositoryMount::SealedArchiveOverlay(backing) => Some(backing),
-            RepositoryMount::ArchiveOverlay(_)
-            | RepositoryMount::TransitioningArchiveOverlay { .. } => {
-                return Err(PhysicalRootError::Mode);
-            }
-        },
+        archive_overlay,
         state: state.clone(),
         reservation: builder.reservation,
         identity: builder.identity,

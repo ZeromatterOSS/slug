@@ -292,8 +292,9 @@ retains a separate successor only after a successful transfer.
 Pack eligible sealed Archive mounts at writer retirement, after DICE and native
 jobs drain. Move the detached tokens into fixed slots on a read-only detached
 parent and verify each original mount identity before publishing any slot.
-Keep the backing charges and existing read leases. New reads cross only their
-verified slot, then use the ordinary rooted reader with a charged descriptor.
+Streaming readers pin their existing charged descriptor. Keep the backing
+charges independently of slot storage. New reads cross only their verified
+slot, then use the ordinary rooted reader with a charged descriptor.
 
 [Request work admission][staged-request-work] carries the six unused work
 allowances across the exact retiring scope. Each successor must satisfy both

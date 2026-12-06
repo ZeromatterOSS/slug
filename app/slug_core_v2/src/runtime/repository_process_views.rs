@@ -279,7 +279,7 @@ impl ViewDataRoot {
             // The full seal and paired upper proof used the original FD.
             // Close it before returning the clone's descriptor debit. The
             // sealed root's existing debit now covers the detached FD.
-            data.file = clone.token;
+            data.read_file.replace_archive_file(clone.token)?;
             archive.read_mount = clone.detached.mount;
             return Ok(FinalizedReadOnlyToken::ReadRoot);
         }
@@ -450,7 +450,7 @@ impl FinalizedRepositoryView {
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             FinalizedReadOnlyToken::ReadRoot => self
                 .data_root()
-                .map(|root| &root.file)
+                .map(|root| root.read_file.file())
                 .ok_or(MountLeaseError::Request),
         }
     }

@@ -115,7 +115,7 @@ impl RepositoryWorkspaceCommand {
                         &mut inventory,
                         ArchiveFamily::General,
                         index,
-                        &root.file,
+                        root.read_view().file(),
                         class,
                     );
                 }

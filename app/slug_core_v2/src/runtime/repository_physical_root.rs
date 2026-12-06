@@ -81,6 +81,9 @@ mod initialize;
 mod materialization;
 pub(in crate::runtime) use materialization::SealedWorkspaceMaterialization;
 mod observation;
+mod read_view;
+use read_view::ReadRootFile;
+use read_view::WorkspaceRead;
 mod reader;
 pub(in crate::runtime) use observation::SealedGeneralObservation;
 mod body_coverage;
@@ -273,7 +276,10 @@ enum RepositoryMount {
         _credit: Arc<ResourceCredit>,
     },
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    SealedArchiveOverlay(Box<SealedArchiveBacking>),
+    SealedArchiveOverlay {
+        backing: Box<SealedArchiveBacking>,
+        credit: Arc<ResourceCredit>,
+    },
 }
 
 /// Mutable native progress owner. Intentionally no Clone, raw FD or arbitrary
@@ -299,7 +305,7 @@ pub(in crate::runtime) struct RepositoryPhysicalRootBuilder {
 /// actual handles/drops final bodies before releasing their lifetime credits.
 #[derive(Debug)]
 pub(in crate::runtime) struct RepositoryPhysicalRoot {
-    file: File,
+    read_file: ReadRootFile,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     archive_overlay: Option<Box<SealedArchiveBacking>>,
     state: Arc<RepositoryWorkspaceState>,
@@ -339,7 +345,7 @@ impl RepositoryPhysicalRootBuilder {
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(_)
             | RepositoryMount::TransitioningArchiveOverlay { .. }
-            | RepositoryMount::SealedArchiveOverlay(_) => Err(PhysicalRootError::Mode),
+            | RepositoryMount::SealedArchiveOverlay { .. } => Err(PhysicalRootError::Mode),
         }
     }
 
@@ -386,7 +392,9 @@ impl RepositoryPhysicalRootBuilder {
                 backing_identity_and_flags_for_quota(&self.file, self.native_quota())
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-            RepositoryMount::SealedArchiveOverlay(pair) => pair.checked_view(&self.file),
+            RepositoryMount::SealedArchiveOverlay { backing, .. } => {
+                backing.checked_view(&self.file)
+            }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             RepositoryMount::ArchiveOverlay(_)
             | RepositoryMount::TransitioningArchiveOverlay { .. } => Err(PhysicalRootError::Mode),
@@ -597,8 +605,8 @@ impl RepositoryPhysicalRoot {
         {
             return Err(PhysicalRootError::Reservation);
         }
-        self.validate_backing()?;
-        mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
+        let flags = self.validated_backing_flags()?;
+        mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         Ok(())
     }
 
@@ -671,22 +679,23 @@ impl RepositoryPhysicalRoot {
     ) -> Result<PathObservationEpoch, PhysicalRootError> {
         self.check_observation_scope(scope, active, stage)?;
         let _credit = self.resources.reserve(IO_SCRATCH, 3, 0)?;
-        self.validate_backing()?;
+        let read = self.read_view();
+        let flags = read.validate()?;
         // The frozen backing is authenticated above. A read-only detached
         // view alone cannot qualify: inspect the original parent FD.
         let tracking = tracking.filter(|_| {
             self.mode == RepositoryWorkspaceMode::Archive
                 && self.frozen_archive_quota.is_some()
-                && mount_lease::readonly::check_readonly(&self.file).is_ok()
+                && mount_lease::readonly::validate_flags(flags).is_ok()
         });
         let tracked = tracking.is_some();
-        let owner = SealedGeneralObservation::new(self, scope, active, stage)?;
+        let owner = SealedGeneralObservation::new(&read, scope, active, stage)?;
         let result =
             super::path_observation::rooted::observe_sealed_general(&owner, demands, tracking)
                 .map_err(PhysicalRootError::Observation)?;
-        self.validate_backing()?;
+        let flags = read.validate()?;
         if tracked {
-            mount_lease::readonly::check_readonly(&self.file).map_err(PhysicalRootError::mount)?;
+            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         }
         self.check_observation_scope(scope, active, stage)?;
         Ok(result)
@@ -702,6 +711,9 @@ impl RepositoryPhysicalRoot {
     fn validate_backing(&self) -> Result<(), PhysicalRootError> {
         self.validated_backing_flags().map(|_| ())
     }
+    fn read_view(&self) -> WorkspaceRead<'_> {
+        WorkspaceRead { root: self }
+    }
     fn file_identity(&self) -> RootIdentity {
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if let Some(archive) = &self.archive_overlay {
@@ -713,7 +725,10 @@ impl RepositoryPhysicalRoot {
         self.identity
     }
     fn validated_backing_flags(&self) -> Result<u64, PhysicalRootError> {
-        let (identity, flags) = self.backing_for_view(&self.file)?;
+        self.read_view().validate()
+    }
+    fn validate_read_file(&self, file: &File) -> Result<u64, PhysicalRootError> {
+        let (identity, flags) = self.backing_for_view(file)?;
         if identity != self.file_identity() {
             return Err(PhysicalRootError::RootIdentity);
         }

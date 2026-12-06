@@ -15,15 +15,15 @@ pub(in crate::runtime) struct SealedGeneralObservation<'a> {
 }
 impl<'a> SealedGeneralObservation<'a> {
     pub(super) fn new(
-        root: &'a RepositoryPhysicalRoot,
+        read: &'a WorkspaceRead<'_>,
         scope: &'a Arc<SourceServiceScope>,
         active: &'a dyn Fn() -> bool,
         stage: Option<crate::runtime::repository_io::physical_roots::StagedWorkspaceRead<'_>>,
     ) -> Result<Self, PhysicalRootError> {
-        root.check_observation_scope(scope, active, stage)?;
+        read.root.check_observation_scope(scope, active, stage)?;
         Ok(Self {
-            io: RootIo::new(&root.file, io_limits(root.mode, &root.reservation))?,
-            root,
+            io: read.io()?,
+            root: read.root,
             scope,
             active,
         })

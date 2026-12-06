@@ -1613,7 +1613,7 @@ impl RepositoryWorkspaceCommand {
                 }
                 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
                 RepositoryMount::TransitioningArchiveOverlay { .. }
-                | RepositoryMount::SealedArchiveOverlay(_) => false,
+                | RepositoryMount::SealedArchiveOverlay { .. } => false,
             } {
             Some(ArchiveWriteOrigin {
                 root: builder.identity,

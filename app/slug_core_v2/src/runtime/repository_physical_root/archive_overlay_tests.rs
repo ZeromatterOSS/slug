@@ -816,7 +816,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     assert!(same_backing(root.file_identity(), root.identity));
     assert_eq!(root.file_identity(), view.attachment_identity());
     assert_eq!(
-        mount_identity(&root.file, MountRootKind::ArchiveOverlay).unwrap(),
+        mount_identity(root.read_view().file(), MountRootKind::ArchiveOverlay).unwrap(),
         root.file_identity()
     );
     let before_image = resources.snapshot().native_fds;

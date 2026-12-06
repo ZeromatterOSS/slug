@@ -18,9 +18,10 @@ impl RepositoryPhysicalRoot {
             .resources
             .reserve(std::mem::size_of::<ScopedImageSource>(), 1, 0)
             .map_err(|_| InputImageCaptureError::LimitExceeded)?;
-        self.validate_backing()
+        let read = self.read_view();
+        read.validate()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
-        let file = self.file.try_clone()?;
+        let file = read.file().try_clone()?;
         self.validate_image_directory(&file, scope, active)?;
         ScopedImageSource::from_physical(file, self.clone(), scope.clone(), credit)
     }

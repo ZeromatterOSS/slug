@@ -21,6 +21,8 @@ pub(in crate::runtime) struct RepositoryRootReader {
     // Handle and retained root/body owners drop before their credit.
     file: Option<File>,
     route: Option<RoutedRead>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    archive_pin: Option<Arc<read_view::ArchiveReadFile>>,
     root: Arc<RepositoryPhysicalRoot>,
     scope: Arc<SourceServiceScope>,
     entry: usize,
@@ -69,8 +71,9 @@ pub(super) fn open(
         3,
         0,
     )?;
-    let before_flags = root.validated_backing_flags()?;
-    let io = RootIo::new(&root.file, io_limits(root.mode, &root.reservation))?;
+    let read = root.read_view();
+    let before_flags = read.validate()?;
+    let io = read.io()?;
     let before = io.lstat(Path::new(relative))?;
     if before.st_mode & libc::S_IFMT != libc::S_IFREG
         || before.st_nlink != 1
@@ -87,7 +90,7 @@ pub(super) fn open(
     {
         return Err(PhysicalRootError::Snapshot);
     }
-    let after_flags = root.validated_backing_flags()?;
+    let after_flags = read.validate()?;
     let verified_archive_frame = selected_digest.is_some_and(|digest| {
         root.mode == RepositoryWorkspaceMode::Archive
             && root.frozen_archive_quota.is_some()
@@ -103,6 +106,8 @@ pub(super) fn open(
     Ok(RepositoryRootReader {
         file: Some(file),
         route: None,
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        archive_pin: read.archive_pin(),
         root: root.clone(),
         scope: scope.clone(),
         entry: index,
@@ -116,13 +121,14 @@ pub(super) fn open(
 impl RepositoryRootReader {
     fn validate(&self) -> Result<(), PhysicalRootError> {
         self.scope.check()?;
-        let flags = self.root.validated_backing_flags()?;
+        let root_file = self.root_file();
+        let flags = self.root.validate_read_file(root_file)?;
         if self.verified_archive_frame {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         }
         if let Some(route) = &self.route {
             route.frames.validate(&routed::RouteRoots::new(
-                &self.root.file,
+                root_file,
                 &self.root.state,
                 &route.sources,
                 &self.root.resources,
@@ -135,16 +141,21 @@ impl RepositoryRootReader {
         }
         let opened = nix::sys::stat::fstat(self.file.as_ref().ok_or(PhysicalRootError::Snapshot)?)
             .map_err(io::Error::from)?;
-        let io = RootIo::new(
-            &self.root.file,
-            io_limits(self.root.mode, &self.root.reservation),
-        )?;
+        let io = RootIo::new(root_file, io_limits(self.root.mode, &self.root.reservation))?;
         let named = io.lstat(Path::new(self.root.state.entries()[self.entry].path()))?;
         if !seal::unchanged(&self.framed, &opened) || !seal::unchanged(&self.framed, &named) {
             return Err(PhysicalRootError::Snapshot);
         }
         self.scope.check()?;
         Ok(())
+    }
+
+    fn root_file(&self) -> &File {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if let Some(pin) = &self.archive_pin {
+            return &pin.file;
+        }
+        self.root.read_file.file()
     }
 }
 
@@ -426,9 +437,10 @@ impl RepositoryPhysicalRoot {
             scope,
             &|| true,
         )?;
-        self.validate_backing()?;
+        let read = self.read_view();
+        read.validate()?;
         let frames = routed::RouteRoots::new(
-            &self.file,
+            read.file(),
             &self.state,
             &sources,
             &self.resources,
@@ -473,6 +485,8 @@ impl RepositoryPhysicalRoot {
                     frames,
                     sources,
                 }),
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                archive_pin: read.archive_pin(),
                 root: self.clone(),
                 scope: scope.clone(),
                 entry: 0,

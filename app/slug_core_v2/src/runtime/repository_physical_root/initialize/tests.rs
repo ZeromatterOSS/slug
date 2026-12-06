@@ -588,9 +588,8 @@ fn native_command_scope_origin_survives_acceptance_without_renewal_by_next_comma
     assert_ne!(a.source.namespace(), b.source.namespace());
     assert_eq!(resources.snapshot().backing_bytes, 2 * ARCHIVE_BYTES);
     let lease_b = b.roots.lease_for(&b.source).unwrap().unwrap();
-    let rooted_b =
-        SealedGeneralObservation::new(lease_b.physical().unwrap(), &scope_b, &|| true, None)
-            .unwrap();
+    let read_b = lease_b.physical().unwrap().read_view();
+    let rooted_b = SealedGeneralObservation::new(&read_b, &scope_b, &|| true, None).unwrap();
     let mut receipts_a = PendingArchiveDigestReceipts::new(&root_a);
     let digest_b = PathObservationDemand::new(
         b.source.namespace(),

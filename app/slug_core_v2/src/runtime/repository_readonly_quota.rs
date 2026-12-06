@@ -399,6 +399,7 @@ impl PendingReadOnlyCompaction {
             crate::runtime::repository_process_wire::RunMode::FinalizeArchive,
             &self.nonce,
         )?;
+        let read = root.read_view();
         if root.mode != RepositoryWorkspaceMode::Archive
             || root.frozen_archive_quota != Some(self.class)
             || root.identity != self.root
@@ -413,13 +414,13 @@ impl PendingReadOnlyCompaction {
                 .backing
                 .as_ref()
                 .is_some_and(|backing| Arc::ptr_eq(backing, &self.backing))
-            || facts_for_quota(&root.file, self.class.quota())? != self.after
+            || facts_for_quota(read.file(), self.class.quota())? != self.after
             || facts_for_quota(&mount.clone.token, self.class.quota())? != self.after
-            || backing_identity_for_quota(&root.file, self.class.quota())? != self.root
+            || backing_identity_for_quota(read.file(), self.class.quota())? != self.root
         {
             return Err(PhysicalRootError::Backing);
         }
-        check_readonly(&root.file).map_err(PhysicalRootError::mount)?;
+        check_readonly(read.file()).map_err(PhysicalRootError::mount)?;
         check_readonly(&mount.clone.token).map_err(PhysicalRootError::mount)?;
         if namespace_identity(&mount.clone.owner).map_err(PhysicalRootError::mount)?
             != self.namespace
