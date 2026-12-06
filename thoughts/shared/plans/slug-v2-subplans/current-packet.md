@@ -207,10 +207,13 @@ Full pre-admission coverage and sparse collection during the existing
 projection walk each pass 490 O3 tests. Their pinned replays reach 903 Generate
 entries, 386 Archives and 433 finalizations in 56.59 s and 54.94 s. Both reach
 the producer visit limit during analysis. The O3 trace finds two drafts that
-spend 17,336 and 20,327 extra visits with zero redirects, leaving 16,768 and
-20,010 visits for binding. Binding then exhausts the cap in backing and owner
-admission. Index demanded coordinates by region before opening shard bodies.
-Join witnesses only for guards that a single region already uses.
+spend 17,336 and 20,327 extra visits with zero redirects before binding exhausts
+the cap in backing and owner admission. Demand-first coverage passes 490 O3
+tests and redirects 188 coordinates in several pinned drafts for 4,083–4,136
+visits. The 56.47 s pinned replay still exhausts producer work. The draft with
+6,406 rows and 233 prior imports spends 17,336 visits with zero redirects.
+Index duplicate frozen File witnesses during the existing capture scan and
+verify native backings only for alternate guards the consumer already holds.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
