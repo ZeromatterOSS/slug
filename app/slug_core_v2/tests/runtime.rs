@@ -7,12 +7,15 @@ use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
 use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::OverrideAttributeValue;
 use slug_bzlmod_v2::RootModuleOverride;
+use slug_configuration_v2::CommandConfigurationOverlay;
 use slug_core_v2::runtime::ProcessHostOwner;
+use slug_core_v2::runtime::TerminalOutput;
 use slug_core_v2::runtime::WorkspaceDirectoryObservation;
 use slug_core_v2::runtime::WorkspaceFileObservation;
 use slug_core_v2::runtime::WorkspaceObservation;
 use slug_core_v2::runtime::WorkspaceRuntime;
 use slug_core_v2::runtime::evaluate_workspace;
+use slug_core_v2::runtime::evaluate_workspace_build_command_with_bzlmod_inputs;
 use slug_core_v2::runtime::evaluate_workspace_query;
 use slug_core_v2::runtime::evaluate_workspace_query_with_policy;
 use slug_core_v2::runtime::evaluate_workspace_targets;
@@ -23,6 +26,9 @@ use slug_loading_v2::keys::WorkspaceDirectoryValue;
 use slug_loading_v2::keys::WorkspaceFileValue;
 use slug_query_v2::QueryOrder;
 use slug_query_v2::QueryPolicy;
+
+#[path = "../../slug_analysis_v2/tests/fixtures/builtin_module_pins.rs"]
+mod builtin_module_pins;
 
 #[test]
 fn query_policy_defaults_and_primary_runtime_path_toggle_without_semantic_state() {
@@ -300,9 +306,23 @@ fn loaded_custom_rule_reaches_analysis_and_declares_an_action() {
     fs::create_dir_all(&package).unwrap();
     fs::write(
         workspace.path().join("MODULE.bazel"),
-        "module(name = \"runtime_test\")\n",
+        "module(name = \"runtime_test\")\nbazel_dep(name = \"platforms\", version = \"1.0.0\")\nlocal_path_override(module_name = \"platforms\", path = \"platforms\")\n",
     )
     .unwrap();
+    let platforms = workspace.path().join("platforms");
+    let host = platforms.join("host");
+    fs::create_dir_all(&host).unwrap();
+    fs::write(
+        platforms.join("MODULE.bazel"),
+        "module(name = \"platforms\", version = \"1.0.0\")\n",
+    )
+    .unwrap();
+    fs::write(
+        host.join("BUILD.bazel"),
+        "exports_files([\"constraints.bzl\"])\nplatform(name = \"host\")\n",
+    )
+    .unwrap();
+    fs::write(host.join("constraints.bzl"), "HOST_CONSTRAINTS = []\n").unwrap();
     fs::write(workspace.path().join("BUILD.bazel"), "").unwrap();
     fs::write(
         package.join("defs.bzl"),
@@ -315,14 +335,56 @@ fn loaded_custom_rule_reaches_analysis_and_declares_an_action() {
     )
     .unwrap();
 
-    let result = evaluate_workspace_targets(
+    let targets = [TargetPattern::parse("//pkg:write_file").unwrap()];
+    let error = evaluate_workspace_targets(workspace.path(), &targets)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("snapshot evaluation of `//pkg:write_file` requires source preparation"),
+        "{error}"
+    );
+
+    // The bundled module graph reads metadata for these pins. The target uses
+    // only the local platforms source and its own package.
+    let registry = workspace.path().join(".registry");
+    for (name, version) in builtin_module_pins::BUILTIN_MODULES {
+        let module = registry.join("modules").join(name).join(version);
+        fs::create_dir_all(&module).unwrap();
+        fs::write(
+            module.join("MODULE.bazel"),
+            format!("module(name = {name:?}, version = {version:?})\n"),
+        )
+        .unwrap();
+        fs::write(
+            module.join("source.json"),
+            format!("{{\"url\":\"https://origin.invalid/{name}.tgz\",\"integrity\":\"sha256-a\"}}"),
+        )
+        .unwrap();
+    }
+    fs::write(registry.join("bazel_registry.json"), "{}").unwrap();
+    let accepted = evaluate_workspace_build_command_with_bzlmod_inputs(
         workspace.path(),
-        &[TargetPattern::parse("//pkg:write_file").unwrap()],
+        &targets,
+        BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+        BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+        LockfileMode::Off,
+        &[format!("file://{}", registry.display())],
+        CommandConfigurationOverlay::default(),
     )
     .unwrap();
-    let analysis = result.packages[0].analysis.as_ref().unwrap();
-    assert_eq!(analysis.declared_outputs(), &["pkg/write_file.txt"]);
-    assert_eq!(analysis.actions().len(), 1);
+    let (terminal, _, _, _) = accepted
+        .project(|_| TerminalOutput::new(0, String::new(), String::new()))
+        .publish()
+        .into_parts();
+    let evaluation = terminal.as_ref().as_ref().unwrap();
+    assert_eq!(evaluation.analyzed_target_count(), 1);
+    assert_eq!(evaluation.declared_action_count(), 1);
+    let writes = evaluation.resolved_file_write_semantic_views().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        writes[0].action().output().root_relative_path(),
+        "pkg/write_file.txt"
+    );
 }
 
 #[test]

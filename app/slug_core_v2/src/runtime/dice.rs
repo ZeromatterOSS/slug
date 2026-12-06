@@ -8415,11 +8415,28 @@ impl WorkspaceRuntime {
                                 )
                                 .await
                                 .context("computing configured-target analysis through DICE")?;
-                            let slug_bzlmod_v2::SourcePreparationOutcome::Complete(value) = outcome
-                            else {
-                                anyhow::bail!(
-                                    "legacy workspace evaluation retained configured-analysis Needs"
-                                );
+                            let value = match outcome {
+                                PreparationOutcome::Complete(value) => value,
+                                PreparationOutcome::Need(need) => {
+                                    if let Some(demand) = need
+                                        .path_observations()
+                                        .and_then(|paths| paths.demands().first())
+                                    {
+                                        anyhow::bail!(
+                                            "snapshot evaluation of `{target}` requires source preparation: {:?} {}",
+                                            demand.operation(),
+                                            demand.path().as_path().display()
+                                        );
+                                    }
+                                    if need.root_module_bootstrap_request().is_some() {
+                                        anyhow::bail!(
+                                            "snapshot evaluation of `{target}` requires source preparation: root module bootstrap"
+                                        );
+                                    }
+                                    anyhow::bail!(
+                                        "snapshot evaluation of `{target}` requires source preparation"
+                                    );
+                                }
                             };
                             Some(
                                 value
@@ -10362,9 +10379,11 @@ pub fn evaluate_workspace(workspace: impl Into<PathBuf>) -> anyhow::Result<Works
 
 /// Evaluate root files and each requested root-repository BUILD package.
 ///
-/// Single custom-rule targets are analyzed through the retained DICE
-/// configured-target graph in the same committed transaction as package
-/// loading. Package-wide and recursive patterns remain loading-only.
+/// When the snapshot supplies all required facts, single custom-rule targets
+/// are analyzed in the same committed transaction as package loading.
+/// Package-wide and recursive patterns remain loading-only. To fulfill live
+/// source preparation requests, use
+/// [`super::evaluate_workspace_build_command_with_bzlmod_inputs`].
 pub fn evaluate_workspace_targets(
     workspace: impl Into<PathBuf>,
     targets: &[TargetPattern],

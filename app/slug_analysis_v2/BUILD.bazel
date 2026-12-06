@@ -4,6 +4,11 @@ load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crat
 package(default_visibility = ["//visibility:public"])
 
 exports_files(
+    ["tests/fixtures/builtin_module_pins.rs"],
+    visibility = ["//app/slug_core_v2:__pkg__"],
+)
+
+exports_files(
     [
         "tests/fixtures/rustc-map-each/rules_cc/cc/cc_toolchain_config_lib.bzl",
         "tests/fixtures/rustc-map-each/rules_cc/cc/private/link/cc_linking_helper.bzl",

@@ -34,12 +34,14 @@ rust_library(
 rust_test(
     name = "runtime_test",
     srcs = ["tests/runtime.rs"],
+    compile_data = ["//app/slug_analysis_v2:tests/fixtures/builtin_module_pins.rs"],
     edition = crate_edition(),
     size = "small",
     visibility = ["//visibility:private"],
     deps = crate_deps(["tempfile"]) + [
         ":slug_core_v2",
         "//app/slug_bzlmod_v2",
+        "//app/slug_configuration_v2",
         "//app/slug_identity_v2",
         "//app/slug_loading_v2",
         "//app/slug_query_v2",
