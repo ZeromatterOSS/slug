@@ -491,8 +491,9 @@ fn installed_archive_projection_publishes_complete_command_successors() {
 
     let directory = tempfile::tempdir().unwrap();
     let workspace = NormalizedAbsolutePath::new(directory.path()).unwrap();
+    const FD_LIMIT: usize = 512;
     let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, 512, (2 << 30) + (768 << 20)).unwrap(),
+        RepositoryRootResourceLimits::new(512 << 20, FD_LIMIT, (2 << 30) + (768 << 20)).unwrap(),
     )
     .unwrap();
     let work = Instant::now() + Duration::from_secs(27);
@@ -808,11 +809,14 @@ fn installed_archive_projection_publishes_complete_command_successors() {
     use slug_workspace_v2::PathOperationResult;
 
     let root = sealed.root();
+    let before_image = resources.snapshot().native_fds;
     let image = root.image_source(&scope, &|| true).unwrap();
+    let idle_image = resources.snapshot().native_fds;
+    assert_eq!(idle_image, before_image + 1);
     let budget = ImageDescriptorBudget::new(1 << 20);
-    let observe_digest = |relative: &Path, max_bytes| {
+    let digest_demand = |relative: &Path, max_bytes| {
         let anchor = root.anchor();
-        let demand = PathObservationDemand::input_image(
+        PathObservationDemand::input_image(
             anchor.namespace(),
             ImageChargedPath::pin_existing(
                 NormalizedAbsolutePath::new(anchor.root().as_path().join(relative)).unwrap(),
@@ -824,7 +828,10 @@ fn installed_archive_projection_publishes_complete_command_successors() {
                 ImageObservationOperation::BoundedDigest { max_bytes },
             ),
         )
-        .unwrap();
+        .unwrap()
+    };
+    let observe_digest = |relative, max_bytes| {
+        let demand = digest_demand(relative, max_bytes);
         let work = crate::runtime::repository_root_io::read_work_for_test::begin();
         let PathObservationResult::InputImage(result) =
             image.observe(&demand, &budget, &|| true).unwrap()
@@ -833,7 +840,18 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         };
         (result, work.image_digest_sha())
     };
+    let blocker = resources.reserve(0, FD_LIMIT - idle_image - 6, 0).unwrap();
+    assert!(matches!(
+        image.observe(&digest_demand(Path::new(entry), 7), &budget, &|| true),
+        Err(crate::runtime::input_image::InputImageCaptureError::LimitExceeded)
+    ));
+    assert_eq!(resources.snapshot().native_fds, FD_LIMIT - 6);
+    drop(blocker);
+    let blocker = resources.reserve(0, FD_LIMIT - idle_image - 7, 0).unwrap();
     let (raw, hashed) = observe_digest(Path::new(entry), 7);
+    assert_eq!(resources.snapshot().native_fds, FD_LIMIT - 7);
+    assert_eq!(resources.snapshot().peak_native_fds, FD_LIMIT);
+    drop(blocker);
     assert_eq!(hashed, 7);
     let raw_expected = FileContentDigest::new(sha2::Sha256::digest(b"private").into(), 7).unwrap();
     assert_eq!(
@@ -914,6 +932,7 @@ fn installed_archive_projection_publishes_complete_command_successors() {
         );
     }
     drop(image);
+    assert_eq!(resources.snapshot().native_fds, before_image);
     let foreign_directory = File::open(directory.path()).unwrap();
     assert!(matches!(
         sealed

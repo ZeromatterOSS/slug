@@ -3,6 +3,7 @@
 use super::*;
 use crate::runtime::input_image::InputImageCaptureError;
 use crate::runtime::input_image::ScopedImageSource;
+
 impl RepositoryPhysicalRoot {
     pub(in crate::runtime) fn image_source(
         self: &Arc<Self>,
@@ -11,17 +12,11 @@ impl RepositoryPhysicalRoot {
     ) -> Result<ScopedImageSource, InputImageCaptureError> {
         self.check_origin(scope, active)
             .map_err(|_| InputImageCaptureError::Cancelled)?;
-        // One retained source duplicate plus conservative bounded component-
-        // walk/dirent/file-copy overlap, kept through all image/ELF work. The
-        // image output's own descriptor/logical budgets remain independent.
+        // The source keeps one duplicate of the attested directory. Component
+        // walks and copy scratch have their own shorter reservation.
         let credit = self
             .resources
-            .reserve(
-                add(std::mem::size_of::<ScopedImageSource>(), IO_SCRATCH)
-                    .map_err(|_| InputImageCaptureError::LimitExceeded)?,
-                8,
-                0,
-            )
+            .reserve(std::mem::size_of::<ScopedImageSource>(), 1, 0)
             .map_err(|_| InputImageCaptureError::LimitExceeded)?;
         self.validate_backing()
             .map_err(|_| InputImageCaptureError::StaleSource)?;
@@ -29,6 +24,17 @@ impl RepositoryPhysicalRoot {
         self.validate_image_directory(&file, scope, active)?;
         ScopedImageSource::from_physical(file, self.clone(), scope.clone(), credit)
     }
+
+    pub(in crate::runtime) fn reserve_image_read(
+        &self,
+    ) -> Result<ResourceCredit, InputImageCaptureError> {
+        // Pay the existing component-walk, dirent and file-copy overlap before
+        // opening any working descriptors. The source pin has its own credit.
+        self.resources
+            .reserve(IO_SCRATCH, 7, 0)
+            .map_err(|_| InputImageCaptureError::LimitExceeded)
+    }
+
     pub(in crate::runtime) fn validate_image_directory(
         &self,
         file: &File,

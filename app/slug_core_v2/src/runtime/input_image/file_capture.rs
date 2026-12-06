@@ -124,6 +124,7 @@ fn capture_prepared_leaf(
     let logical = resources.reserve_logical(certificate.total_file_bytes())?;
     #[cfg(target_os = "linux")]
     {
+        let read = source.admit_read()?;
         let root = match &prepared.state {
             PreparedStageState::Ready(stage) => super::linux::open_anchor(stage.path())?,
             _ => unreachable!(),
@@ -150,7 +151,7 @@ fn capture_prepared_leaf(
                     .descriptor_budget()
                     .try_reserve(64 * 1024 + 8192)?;
                 super::linux::file_copy::copy_regular(
-                    &source,
+                    &read,
                     &owner.root,
                     Path::new("leaf"),
                     entry,
@@ -172,6 +173,7 @@ fn capture_prepared_leaf(
             }
             _ => return Err(InputImageCaptureError::Unauthorized),
         }
+        drop(read);
         super::capture::verify_frontier(&source, &owner.certificate, resources, active)?;
         source.check_current_anchor(active)?;
         if !active() {

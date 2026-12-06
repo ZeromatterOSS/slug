@@ -211,7 +211,34 @@ pub(super) struct ScopedImageSource {
     _pin: ImageSourcePin,
 }
 
+/// Held through one synchronous walk or copy. Every physical reader prepays
+/// its own working descriptors until all files opened by that reader close.
+#[cfg(target_os = "linux")]
+struct ImageRead<'a> {
+    source: &'a ScopedImageSource,
+    _credit: Option<super::repository_physical_root::ResourceCredit>,
+}
+
+#[cfg(target_os = "linux")]
+impl ImageRead<'_> {
+    fn root(&self) -> &File {
+        &self.source.root
+    }
+}
+
 impl ScopedImageSource {
+    #[cfg(target_os = "linux")]
+    fn admit_read(&self) -> Result<ImageRead<'_>, InputImageCaptureError> {
+        let credit = match &self._pin {
+            ImageSourcePin::Physical { root, .. } => Some(root.reserve_image_read()?),
+            _ => None,
+        };
+        Ok(ImageRead {
+            source: self,
+            _credit: credit,
+        })
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn from_physical(
         file: File,
@@ -307,7 +334,8 @@ impl ScopedImageSource {
         #[cfg(target_os = "linux")]
         {
             self.check_current_anchor(active)?;
-            let result = linux::observe(self, demand, request, budget, active)?;
+            let read = self.admit_read()?;
+            let result = linux::observe(&read, demand, request, budget, active)?;
             self.check_current_anchor(active)?;
             Ok(result)
         }

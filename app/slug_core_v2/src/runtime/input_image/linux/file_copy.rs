@@ -17,11 +17,11 @@ use super::fd_stat;
 use super::fs;
 use super::sealed_archive_digest;
 use super::unchanged;
+use crate::runtime::input_image::ImageRead;
 use crate::runtime::input_image::InputImageCaptureError;
-use crate::runtime::input_image::ScopedImageSource;
 
 pub(in crate::runtime::input_image) fn copy_regular(
-    source: &ScopedImageSource,
+    read: &ImageRead<'_>,
     destination: &File,
     name: &Path,
     entry: &InputImageEntry,
@@ -34,10 +34,11 @@ pub(in crate::runtime::input_image) fn copy_regular(
     let relative = entry
         .path()
         .as_path()
-        .strip_prefix(source.anchor.as_path())
+        .strip_prefix(read.source.anchor.as_path())
         .map_err(|_| InputImageCaptureError::Unauthorized)?;
-    let before = fs::lstat(&source.root, relative)?;
-    let mut input = fs::regular(&source.root, relative)?;
+    let root = read.root();
+    let before = fs::lstat(root, relative)?;
+    let mut input = fs::regular(root, relative)?;
     let opened = fd_stat(&input)?;
     if !unchanged(&before, &opened)
         || opened.st_size < 0
@@ -48,7 +49,7 @@ pub(in crate::runtime::input_image) fn copy_regular(
     }
     // Only immutable Archive evidence for this exact opened file can replace
     // a streaming digest. The source bytes still have to reach the stage.
-    let mut hash = match sealed_archive_digest(source, relative, &opened) {
+    let mut hash = match sealed_archive_digest(read.source, relative, &opened) {
         Some(digest) if digest == expected => None,
         Some(_) => return Err(InputImageCaptureError::StaleSource),
         None => Some(Sha256::new()),
@@ -97,7 +98,7 @@ pub(in crate::runtime::input_image) fn copy_regular(
         }
     }
     let after = fd_stat(&input)?;
-    let named = fs::lstat(&source.root, relative)?;
+    let named = fs::lstat(root, relative)?;
     if copied != expected.size_bytes()
         || !unchanged(&before, &after)
         || !unchanged(&after, &named)

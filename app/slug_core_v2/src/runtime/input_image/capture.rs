@@ -238,6 +238,7 @@ pub(in crate::runtime) fn capture_prepared_input_image_retaining(
     let logical = resources.reserve_logical(certificate.total_file_bytes())?;
     #[cfg(target_os = "linux")]
     {
+        let read = source.admit_read()?;
         let root = match &prepared.state {
             PreparedStageState::Ready(stage) => super::linux::open_anchor(stage.path())?,
             _ => unreachable!(),
@@ -257,7 +258,8 @@ pub(in crate::runtime) fn capture_prepared_input_image_retaining(
         let PreparedStageState::PartialDirectory(owner) = &prepared.state else {
             unreachable!()
         };
-        super::linux::copy_image(&source, &owner.root, &owner.certificate, active)?;
+        super::linux::copy_image(&read, &owner.root, &owner.certificate, active)?;
+        drop(read);
         verify_frontier(&source, &owner.certificate, resources, active)?;
         super::linux::finish_directory_modes(&owner.root, &owner.certificate, active)?;
         source.check_current_anchor(active)?;
@@ -332,6 +334,7 @@ fn capture_with_stage(
     let logical = resources.reserve_logical(certificate.total_file_bytes())?;
     #[cfg(target_os = "linux")]
     {
+        let read = source.admit_read()?;
         let stage = match stage {
             Some(stage) => stage,
             None => CaptureStageDirectory::new("slug-input-image-", None)?,
@@ -343,7 +346,8 @@ fn capture_with_stage(
             stage: Some(stage),
             logical: Some(logical),
         };
-        super::linux::copy_image(&source, &owner.root, &owner.certificate, active)?;
+        super::linux::copy_image(&read, &owner.root, &owner.certificate, active)?;
+        drop(read);
         verify_frontier(&source, &owner.certificate, resources, active)?;
         super::linux::finish_directory_modes(&owner.root, &owner.certificate, active)?;
         source.check_current_anchor(active)?;

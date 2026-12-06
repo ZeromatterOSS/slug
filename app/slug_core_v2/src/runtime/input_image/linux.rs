@@ -32,6 +32,7 @@ use slug_workspace_v2::PathObservationError;
 use slug_workspace_v2::PathObservationResult;
 use slug_workspace_v2::PathOperationResult;
 
+use super::ImageRead;
 use super::ImageSourcePin;
 use super::InputImageCaptureError;
 use super::ScopedImageSource;
@@ -145,7 +146,7 @@ pub(super) fn reject_interrupted(
 }
 
 pub(super) fn observe(
-    source: &ScopedImageSource,
+    read: &ImageRead<'_>,
     demand: &PathObservationDemand,
     request: ImageObservationRequest,
     budget: &ImageDescriptorBudget,
@@ -154,7 +155,7 @@ pub(super) fn observe(
     let relative = demand
         .path()
         .as_path()
-        .strip_prefix(source.anchor.as_path())
+        .strip_prefix(read.source.anchor.as_path())
         .map_err(|_| InputImageCaptureError::Unauthorized)?;
     // Reserve the owned request/header before any I/O. The demand's path pin
     // is reused, retaining its original workspace credit.
@@ -170,20 +171,16 @@ pub(super) fn observe(
     active_check(active)?;
     let data = match request.operation() {
         ImageObservationOperation::Lstat => ImageObservationData::Lstat(observed(
-            fs::lstat(&source.root, relative).map(|stat| stat_value(&stat)),
+            fs::lstat(read.root(), relative).map(|stat| stat_value(&stat)),
         )),
         ImageObservationOperation::BoundedDigest { max_bytes } => {
-            digest(source, relative, max_bytes, active)?
+            digest(read, relative, max_bytes, active)?
         }
-        ImageObservationOperation::BoundedReadLink { max_target_bytes } => read_link(
-            &source.root,
-            relative,
-            max_target_bytes,
-            &mut credit,
-            active,
-        )?,
+        ImageObservationOperation::BoundedReadLink { max_target_bytes } => {
+            read_link(read.root(), relative, max_target_bytes, &mut credit, active)?
+        }
         ImageObservationOperation::BoundedDirectory(limits) => {
-            directory(&source.root, relative, limits, &mut credit, active)?
+            directory(read.root(), relative, limits, &mut credit, active)?
         }
         // ELF requires the separately declared exact member/certificate;
         // generic image authority cannot fulfill this operation.
@@ -207,12 +204,12 @@ pub(super) fn observe(
 }
 
 fn digest(
-    source: &ScopedImageSource,
+    read: &ImageRead<'_>,
     relative: &Path,
     max_bytes: u64,
     active: &dyn Fn() -> bool,
 ) -> Result<ImageObservationData, InputImageCaptureError> {
-    let root = &source.root;
+    let root = read.root();
     let before = match fs::lstat(root, relative) {
         Ok(stat) => stat,
         Err(error) => return Ok(ImageObservationData::Digest(observed(Err(error)))),
@@ -238,7 +235,9 @@ fn digest(
             inconsistency(&before, Some(&opened)),
         )));
     }
-    let (sha256, count) = if let Some(digest) = sealed_archive_digest(source, relative, &opened) {
+    let (sha256, count) = if let Some(digest) =
+        sealed_archive_digest(read.source, relative, &opened)
+    {
         (*digest.sha256(), digest.size_bytes())
     } else {
         let mut hash = Sha256::new();

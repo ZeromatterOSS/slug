@@ -18,8 +18,8 @@ use super::active_check;
 use super::fd_stat;
 use super::file_copy::copy_regular;
 use super::fs;
+use crate::runtime::input_image::ImageRead;
 use crate::runtime::input_image::InputImageCaptureError;
-use crate::runtime::input_image::ScopedImageSource;
 
 fn relative<'a>(
     entry: &'a InputImageEntry,
@@ -33,7 +33,7 @@ fn relative<'a>(
 }
 
 pub(in crate::runtime::input_image) fn copy_image(
-    source: &ScopedImageSource,
+    source: &ImageRead<'_>,
     destination: &File,
     certificate: &ObservedInputImage,
     active: &dyn Fn() -> bool,

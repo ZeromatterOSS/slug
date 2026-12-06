@@ -209,13 +209,15 @@ fn observe_in_frontier(
     #[cfg(target_os = "linux")]
     {
         authorized.source.check_current_anchor(active)?;
+        let read = authorized.source.admit_read()?;
+        let root = read.root();
         let relative = authorized
             .file
             .as_path()
             .strip_prefix(authorized.source.anchor.as_path())
             .map_err(|_| InputImageCaptureError::Unauthorized)?;
-        let before = super::linux::fs::lstat(&authorized.source.root, relative)?;
-        let file = super::linux::fs::regular(&authorized.source.root, relative)?;
+        let before = super::linux::fs::lstat(root, relative)?;
+        let file = super::linux::fs::regular(root, relative)?;
         let opened = super::linux::fd_stat(&file)?;
         if !same_stat(&before, &opened)
             || opened.st_size < 0
@@ -232,7 +234,7 @@ fn observe_in_frontier(
             active,
         )?;
         let after = super::linux::fd_stat(&file)?;
-        let named = super::linux::fs::lstat(&authorized.source.root, relative)?;
+        let named = super::linux::fs::lstat(root, relative)?;
         if !same_stat(&before, &after) || !same_stat(&after, &named) {
             return Err(InputImageCaptureError::StaleSource);
         }

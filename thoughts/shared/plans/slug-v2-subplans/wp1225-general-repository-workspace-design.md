@@ -190,7 +190,9 @@ views within a 5.25 GiB bank. The sealed lower uses 1 GiB and the small sealed
 upper uses 8 MiB. [Configured dispatch][archive-dispatch] selects the route for a
 pending pinned first Archive in an established command mount domain. Frontier
 preflight and current Source checks still precede effects. The shared
-[image authority][layered-image] validates sealed overlay descriptors. The
+[image authority][layered-image] validates sealed overlay descriptors. An image
+source retains one directory descriptor. Each walk, copy and ELF read prepays
+its own working descriptors and scratch through completion. The
 [descendant executable proof][layered-descendant] checks the reopened mount by
 its actual sealed backing kind and exact plan identity before opening the
 tool. The pinned O3 route passes locked Query and Generate. [Shared Archive

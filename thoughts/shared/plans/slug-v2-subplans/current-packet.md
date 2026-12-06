@@ -120,8 +120,15 @@ reaches 166 Archives and 213 finalizations at the 27 s deadline. The 60 s O3
 recheck at `1e37821e6` again stops after 350 Archives and 396 finalizations.
 Host mirror admission requests 14 slots with 500 of 512 live. Projected Archive
 mounts account for 327 live slots, tmpfs roots for 71 and runner control for 50.
+The 16-root writer reaches the same cutoff with 24 handoffs instead of 16.
 The last 512 mixed graph retries span 9.94 s. The 19,650 task-clock samples
 include vector growth, future allocation, DICE lookups and label and path hashes.
+Physical image sources retain one FD each. Each walk, copy and ELF read
+reserves seven working slots. All 185 O3 checks pass. The 27 s replay returns
+903 locked Generate entries and reaches 176 Archives with 338 peak FD charges.
+The 60 s replay charges two image FDs instead of 16 and reaches 357 Archives
+and 403 finalizations before the same Host mirror refusal. Seven more roots
+and seven more successor tokens account for the returned slots.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
