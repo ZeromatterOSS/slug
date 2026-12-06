@@ -203,7 +203,11 @@ File references to 197 source-only shard guards, transitive depset siblings
 offer zero alternate owners. Coverage across each region's existing direct
 imports can remove 43 declarations and 31 bodies with 2,082 rows and root
 records. Witnesses match both the exact frozen occurrence and native backing.
-Apply the coverage proof before regional import admission.
+Full pre-admission coverage and sparse collection during the existing
+projection walk each pass 490 O3 tests. Their pinned replays reach 903 Generate
+entries, 386 Archives and 433 finalizations in 56.59 s and 54.94 s. Both reach
+the producer visit limit during analysis. Keep the existing capture path and
+measure the incremental visit cost before expanding File cover.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
