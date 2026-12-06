@@ -177,7 +177,10 @@ Retire the shared package owner and hashed ordinal trial. It passes 1,662 O3
 checks and cuts varied-name lookup in a 64-target package from 18.8 to 9.0 ns.
 Paired 60 s replays add 566–626 ms and reach the same 357 Archives. The 27 s
 deadline cancels two Loading workers through panicking Host glob and package
-inventory DICE checks. Cancellation cleanup remains open.
+inventory DICE checks. Both owners now propagate DICE cancellation through
+package evaluation. All 125 DICE and 1,241 Loading checks pass at O3. Two pinned
+O3 replays return 903 locked Generate entries, reach 175 Archives and 222
+finalizations, and drain at the 27 s work deadline without worker panics.
 Frozen rules share one loaded schema across packages. The inline frozen rule
 shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
 Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both

@@ -85,7 +85,7 @@ impl AsyncEvaluator {
 
                 let value = key_dyn
                     .compute(&mut new_ctx, &handle.cancellation_ctx())
-                    .await;
+                    .await?;
                 let (recorded_deps, evaluation_data, cycles) = new_ctx.0.0.finalize();
 
                 state.finished(

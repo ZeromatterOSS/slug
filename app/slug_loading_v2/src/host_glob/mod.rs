@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -368,11 +368,6 @@ fn union_observation_epochs(
     left.try_union(right).map_err(Into::into)
 }
 
-#[track_caller]
-fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|error| panic!("Host glob segment DICE invariant failed: {error:?}"))
-}
-
 #[cfg(unix)]
 struct SegmentInput<T, E> {
     result: Result<T, E>,
@@ -412,20 +407,20 @@ impl HostGlobSegmentMode {
         ctx: &mut DiceComputations<'_>,
         key: &HostGlobSegmentCandidatesKey,
         component: Option<&[u8]>,
-    ) -> SegmentInputOutcome<ResolvedPath, HostGlobSegmentError> {
+    ) -> CancellableResult<SegmentInputOutcome<ResolvedPath, HostGlobSegmentError>> {
         if let HostGlobSegmentSource::Repository { route, directory } = &key.source {
             let mut relative = directory.as_ref().clone();
             if let Some(component) = component {
                 relative.push(std::ffi::OsStr::from_bytes(component));
             }
-            return match self {
+            return Ok(match self {
                 Self::Legacy => {
                     let child = if relative.as_os_str().is_empty() {
                         HostRepositoryPathKey::for_repository_root(route.as_ref().clone())
                     } else {
                         HostRepositoryPathKey::from_source_route(route.as_ref().clone(), relative)
                     };
-                    dice_invariant(ctx.compute(&child).await).map(|result| {
+                    ctx.compute_cancellable(&child).await?.map(|result| {
                         Ok(SegmentInput {
                             result: result
                                 .as_ref()
@@ -448,7 +443,7 @@ impl HostGlobSegmentMode {
                             relative,
                         )
                     };
-                    dice_invariant(ctx.compute(&child).await).map(|observed| {
+                    ctx.compute_cancellable(&child).await?.map(|observed| {
                         observed.map(|observed| SegmentInput {
                             result: observed
                                 .result()
@@ -462,7 +457,7 @@ impl HostGlobSegmentMode {
                         })
                     })
                 }
-            };
+            });
         }
         let logical_path = component.map_or_else(
             || key.logical_directory.dupe(),
@@ -475,14 +470,14 @@ impl HostGlobSegmentMode {
                 error,
             )
         };
-        match self {
-            Self::Legacy => legacy_segment_input(dice_invariant(
-                ctx.compute(&ResolvedPathKey::new(
+        Ok(match self {
+            Self::Legacy => legacy_segment_input(
+                ctx.compute_cancellable(&ResolvedPathKey::new(
                     PathObservationNamespace::Host,
                     logical_path,
                 ))
-                .await,
-            ))
+                .await?,
+            )
             .map(|result| {
                 result.map(|input| SegmentInput {
                     result: input.result.map_err(project_error),
@@ -490,13 +485,11 @@ impl HostGlobSegmentMode {
                 })
             }),
             Self::Observed => path_segment_input(
-                dice_invariant(
-                    ctx.compute(&ResolvedPathObservationKey::new(
-                        PathObservationNamespace::Host,
-                        logical_path,
-                    ))
-                    .await,
-                )
+                ctx.compute_cancellable(&ResolvedPathObservationKey::new(
+                    PathObservationNamespace::Host,
+                    logical_path,
+                ))
+                .await?
                 .map(|observed| {
                     observed.map(|observed| SegmentInput {
                         result: observed.result().clone().map_err(project_error),
@@ -504,7 +497,7 @@ impl HostGlobSegmentMode {
                     })
                 }),
             ),
-        }
+        })
     }
 
     async fn scoped_list(
@@ -513,8 +506,9 @@ impl HostGlobSegmentMode {
         namespace: PathObservationNamespace,
         logical_path: NormalizedAbsolutePath,
         anchor: Option<MaterializationPathAnchor>,
-    ) -> SegmentInputOutcome<PathDirectoryListing, PathDirectoryListingError> {
-        match self {
+    ) -> CancellableResult<SegmentInputOutcome<PathDirectoryListing, PathDirectoryListingError>>
+    {
+        Ok(match self {
             Self::Legacy => {
                 let listing = match anchor {
                     Some(anchor) => {
@@ -524,19 +518,19 @@ impl HostGlobSegmentMode {
                         ) {
                             Ok(listing) => listing,
                             Err(_) => {
-                                return SourcePreparationOutcome::Complete(Ok(SegmentInput {
+                                return Ok(SourcePreparationOutcome::Complete(Ok(SegmentInput {
                                     result: Err(PathDirectoryListingError::EscapesAnchor {
                                         logical_path,
                                         anchor,
                                     }),
                                     observations: PathObservationEpoch::empty(),
-                                }));
+                                })));
                             }
                         }
                     }
                     None => PathDirectoryListingKey::new(namespace, logical_path),
                 };
-                legacy_segment_input(dice_invariant(ctx.compute(&listing).await))
+                legacy_segment_input(ctx.compute_cancellable(&listing).await?)
             }
             Self::Observed => {
                 let listing = match anchor {
@@ -547,33 +541,33 @@ impl HostGlobSegmentMode {
                         ) {
                             Ok(listing) => listing,
                             Err(_) => {
-                                return SourcePreparationOutcome::Complete(Ok(SegmentInput {
+                                return Ok(SourcePreparationOutcome::Complete(Ok(SegmentInput {
                                     result: Err(PathDirectoryListingError::EscapesAnchor {
                                         logical_path,
                                         anchor,
                                     }),
                                     observations: PathObservationEpoch::empty(),
-                                }));
+                                })));
                             }
                         }
                     }
                     None => PathDirectoryListingObservationKey::new(namespace, logical_path),
                 };
-                path_segment_input(dice_invariant(ctx.compute(&listing).await).map(|observed| {
+                path_segment_input(ctx.compute_cancellable(&listing).await?.map(|observed| {
                     observed.map(|observed| SegmentInput {
                         result: observed.result().clone(),
                         observations: observed.observations().dupe(),
                     })
                 }))
             }
-        }
+        })
     }
 
     async fn list(
         self,
         ctx: &mut DiceComputations<'_>,
         key: &HostGlobSegmentCandidatesKey,
-    ) -> SegmentInputOutcome<PathDirectoryListing, HostGlobSegmentError> {
+    ) -> CancellableResult<SegmentInputOutcome<PathDirectoryListing, HostGlobSegmentError>> {
         let (namespace, logical_path, anchor, resolution_observations) = match &key.source {
             HostGlobSegmentSource::Host => (
                 PathObservationNamespace::Host,
@@ -582,21 +576,21 @@ impl HostGlobSegmentMode {
                 PathObservationEpoch::empty(),
             ),
             HostGlobSegmentSource::Repository { .. } => {
-                let input = match self.resolve(ctx, key, None).await {
+                let input = match self.resolve(ctx, key, None).await? {
                     SourcePreparationOutcome::Need(need) => {
-                        return SourcePreparationOutcome::Need(need);
+                        return Ok(SourcePreparationOutcome::Need(need));
                     }
                     SourcePreparationOutcome::Complete(Err(error)) => {
-                        return SourcePreparationOutcome::Complete(Err(error));
+                        return Ok(SourcePreparationOutcome::Complete(Err(error)));
                     }
                     SourcePreparationOutcome::Complete(Ok(input)) => input,
                 };
                 match input.result {
                     Err(error) => {
-                        return SourcePreparationOutcome::Complete(Ok(SegmentInput {
+                        return Ok(SourcePreparationOutcome::Complete(Ok(SegmentInput {
                             result: Err(error),
                             observations: input.observations,
-                        }));
+                        })));
                     }
                     Ok(resolved) => (
                         resolved.namespace(),
@@ -607,8 +601,9 @@ impl HostGlobSegmentMode {
                 }
             }
         };
-        self.scoped_list(ctx, namespace, logical_path, anchor)
-            .await
+        Ok(self
+            .scoped_list(ctx, namespace, logical_path, anchor)
+            .await?
             .map(|result| {
                 result.and_then(|input| {
                     Ok(SegmentInput {
@@ -619,7 +614,7 @@ impl HostGlobSegmentMode {
                         )?,
                     })
                 })
-            })
+            }))
     }
 }
 
@@ -650,7 +645,7 @@ impl HostGlobSegmentCandidatesKey {
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobSegmentMode,
-    ) -> HostGlobSegmentDriverOutcome {
+    ) -> CancellableResult<HostGlobSegmentDriverOutcome> {
         match self.pattern.kind() {
             HostGlobSegmentPatternKind::Literal => self.compute_literal_unix(ctx, mode).await,
             HostGlobSegmentPatternKind::Wildcard => self.compute_wildcard_unix(ctx, mode).await,
@@ -661,12 +656,12 @@ impl HostGlobSegmentCandidatesKey {
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobSegmentMode,
-    ) -> HostGlobSegmentDriverOutcome {
+    ) -> CancellableResult<HostGlobSegmentDriverOutcome> {
         let component: Arc<[u8]> = Arc::from(self.pattern.bytes());
-        let resolved = match mode.resolve(ctx, self, Some(&component)).await {
-            SourcePreparationOutcome::Need(need) => return segment_need(need),
+        let resolved = match mode.resolve(ctx, self, Some(&component)).await? {
+            SourcePreparationOutcome::Need(need) => return Ok(segment_need(need)),
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(resolved)) => resolved,
         };
@@ -682,33 +677,33 @@ impl HostGlobSegmentCandidatesKey {
                 ])),
             },
         };
-        segment_complete(result, resolved.observations)
+        Ok(segment_complete(result, resolved.observations))
     }
 
     async fn compute_wildcard_unix(
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobSegmentMode,
-    ) -> HostGlobSegmentDriverOutcome {
-        let listing = match mode.list(ctx, self).await {
-            SourcePreparationOutcome::Need(need) => return segment_need(need),
+    ) -> CancellableResult<HostGlobSegmentDriverOutcome> {
+        let listing = match mode.list(ctx, self).await? {
+            SourcePreparationOutcome::Need(need) => return Ok(segment_need(need)),
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(listing)) => listing,
         };
         let mut observations = listing.observations;
         let entries = match listing.result {
             Err(error) => {
-                return segment_complete(Err(error), observations);
+                return Ok(segment_complete(Err(error), observations));
             }
             Ok(PathDirectoryListing::Missing) => {
-                return segment_complete(
+                return Ok(segment_complete(
                     Err(HostGlobSegmentError::DirectoryDisappeared {
                         logical_directory: self.logical_directory.dupe(),
                     }),
                     observations,
-                );
+                ));
             }
             Ok(PathDirectoryListing::Present(entries)) => entries,
         };
@@ -742,27 +737,27 @@ impl HostGlobSegmentCandidatesKey {
             }
         }
         if pending.is_empty() {
-            return segment_complete(
+            return Ok(segment_complete(
                 Ok(HostGlobSegmentCandidates::from_vec(
                     slots.into_iter().flatten().collect(),
                 )),
                 observations,
-            );
+            ));
         }
 
         // The listing already resolved this base. Reuse that completed dependency
         // to identify the physical child recorded by ResolvedPath.
-        let resolved_directory = match mode.resolve(ctx, self, None).await {
-            SourcePreparationOutcome::Need(need) => return segment_need(need),
+        let resolved_directory = match mode.resolve(ctx, self, None).await? {
+            SourcePreparationOutcome::Need(need) => return Ok(segment_need(need)),
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(resolved)) => resolved,
         };
         observations =
             match union_observation_epochs(&observations, &resolved_directory.observations) {
                 Ok(observations) => observations,
-                Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+                Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
             };
         let directory_real_path = match resolved_directory.result {
             Ok(resolved)
@@ -798,19 +793,19 @@ impl HostGlobSegmentCandidatesKey {
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobSegmentMode,
         batch: PendingSymlinkBatch,
-    ) -> HostGlobSegmentDriverOutcome {
+    ) -> CancellableResult<HostGlobSegmentDriverOutcome> {
         let mut batch = batch;
         let pending = std::mem::take(&mut batch.pending);
         let outcomes = ctx
-            .compute_join(pending, |ctx, pending| {
+            .try_compute_join(pending, |ctx, pending| {
                 Box::pin(async move {
-                    let outcome = mode.resolve(ctx, self, Some(&pending.component)).await;
-                    (pending, outcome)
+                    let outcome = mode.resolve(ctx, self, Some(&pending.component)).await?;
+                    Ok((pending, outcome))
                 })
             })
-            .await;
+            .await?;
 
-        self.finish_pending_symlinks(batch, outcomes)
+        Ok(self.finish_pending_symlinks(batch, outcomes))
     }
 
     fn finish_pending_symlinks(
@@ -963,7 +958,7 @@ impl HostGlobSegmentCandidatesKey {
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobSegmentMode,
-    ) -> HostGlobSegmentDriverOutcome {
+    ) -> CancellableResult<HostGlobSegmentDriverOutcome> {
         #[cfg(unix)]
         {
             self.compute_unix(ctx, mode).await
@@ -971,33 +966,37 @@ impl HostGlobSegmentCandidatesKey {
         #[cfg(not(unix))]
         {
             let _ = (ctx, mode);
-            segment_complete(
+            Ok(segment_complete(
                 Err(HostGlobSegmentError::UnsupportedHost),
                 PathObservationEpoch::empty(),
-            )
+            ))
         }
     }
 }
 
-#[async_trait]
 impl Key for HostGlobSegmentCandidatesKey {
     type Value = HostGlobSegmentOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match self.compute_driver(ctx, HostGlobSegmentMode::Legacy).await {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                debug_assert!(observations.observations().is_empty());
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                panic!("legacy Host glob segment produced frontier error: {error}")
-            }
-        }
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match self
+                .compute_driver(ctx, HostGlobSegmentMode::Legacy)
+                .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    debug_assert!(observations.observations().is_empty());
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    panic!("legacy Host glob segment produced frontier error: {error}")
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1009,31 +1008,32 @@ impl Key for HostGlobSegmentCandidatesKey {
     }
 }
 
-#[async_trait]
 impl Key for HostGlobSegmentCandidatesObservationKey {
     type Value = ObservedHostGlobSegmentOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match self
-            .0
-            .compute_driver(ctx, HostGlobSegmentMode::Observed)
-            .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                SourcePreparationOutcome::Complete(Err(error))
-            }
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                SourcePreparationOutcome::Complete(Ok(ObservedHostGlobSegmentCandidates {
-                    result,
-                    observations,
-                }))
-            }
-        }
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match self
+                .0
+                .compute_driver(ctx, HostGlobSegmentMode::Observed)
+                .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    SourcePreparationOutcome::Complete(Err(error))
+                }
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    SourcePreparationOutcome::Complete(Ok(ObservedHostGlobSegmentCandidates {
+                        result,
+                        observations,
+                    }))
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

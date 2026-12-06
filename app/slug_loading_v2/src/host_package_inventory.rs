@@ -14,7 +14,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::CancellationContext;
 use dice::DiceComputations;
 use dice::DiceProjectionComputations;
@@ -289,15 +289,14 @@ async fn root_inventory(
     ctx: &mut DiceComputations<'_>,
     key: &HostPackageInventoryKey,
     mode: InventoryMode,
-) -> DriverOutcome {
-    match mode {
+) -> CancellableResult<DriverOutcome> {
+    Ok(match mode {
         InventoryMode::Legacy => match ctx
-            .compute(&RootPackageLoadKey::new(
+            .compute_cancellable(&RootPackageLoadKey::new(
                 key.workspace.dupe(),
                 key.package.package().clone(),
             ))
-            .await
-            .expect("root package inventory DICE invariant")
+            .await?
         {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(Ok((
@@ -306,12 +305,11 @@ async fn root_inventory(
             ))),
         },
         InventoryMode::Observed => match ctx
-            .compute(&RootPackageLoadObservationKey::new(
+            .compute_cancellable(&RootPackageLoadObservationKey::new(
                 key.workspace.dupe(),
                 key.package.package().clone(),
             ))
-            .await
-            .expect("observed root package inventory DICE invariant")
+            .await?
         {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(
@@ -324,151 +322,144 @@ async fn root_inventory(
                 )))
             }
         },
-    }
-}
-
-async fn canonical_inventory(
-    ctx: &mut DiceComputations<'_>,
-    key: &HostPackageInventoryKey,
-    mode: InventoryMode,
-) -> DriverOutcome {
-    match mode {
-        InventoryMode::Legacy => canonical_legacy(ctx, key).await,
-        InventoryMode::Observed => canonical_observed(ctx, key).await,
-    }
+    })
 }
 
 async fn canonical_legacy(
     ctx: &mut DiceComputations<'_>,
     key: &HostPackageInventoryKey,
-) -> DriverOutcome {
+) -> CancellableResult<DriverOutcome> {
     let route = match ctx
-        .compute(&HostCanonicalRepositoryLoadRouteKey::new(
+        .compute_cancellable(&HostCanonicalRepositoryLoadRouteKey::new(
             key.workspace.dupe(),
             key.package.repo().clone(),
         ))
-        .await
-        .expect("canonical package route DICE invariant")
+        .await?
     {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(route) => route,
     };
     let input = match route.as_ref() {
         Ok(route) => route.input().clone(),
         Err(_) => {
-            return SourcePreparationOutcome::Complete(Ok((
+            return Ok(SourcePreparationOutcome::Complete(Ok((
                 Arc::new(HostPackageInventory::canonical_route(route)),
                 PathObservationEpoch::empty(),
-            )));
+            ))));
         }
     };
-    match ctx
-        .compute(&RepositoryPackageInventoryKey::new(
-            HostRepositorySourceRoute::canonical(input),
-            key.package.package().clone(),
-        ))
-        .await
-        .expect("canonical package inventory DICE invariant")
-    {
-        SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-        SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(Ok((
-            Arc::new(HostPackageInventory::canonical(result)),
-            PathObservationEpoch::empty(),
-        ))),
-    }
+    Ok(
+        match ctx
+            .compute_cancellable(&RepositoryPackageInventoryKey::new(
+                HostRepositorySourceRoute::canonical(input),
+                key.package.package().clone(),
+            ))
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(Ok((
+                Arc::new(HostPackageInventory::canonical(result)),
+                PathObservationEpoch::empty(),
+            ))),
+        },
+    )
 }
 
 async fn canonical_observed(
     ctx: &mut DiceComputations<'_>,
     key: &HostPackageInventoryKey,
-) -> DriverOutcome {
+) -> CancellableResult<DriverOutcome> {
     let observed_route = match ctx
-        .compute(&HostCanonicalRepositoryLoadRouteObservationKey::new(
+        .compute_cancellable(&HostCanonicalRepositoryLoadRouteObservationKey::new(
             key.workspace.dupe(),
             key.package.repo().clone(),
         ))
-        .await
-        .expect("observed canonical package route DICE invariant")
+        .await?
     {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(
+            return Ok(SourcePreparationOutcome::Complete(Err(
                 HostPackageInventoryObservationError::CanonicalRoute(error),
-            ));
+            )));
         }
         SourcePreparationOutcome::Complete(Ok(observed)) => observed,
     };
     let input = match observed_route.result().as_ref() {
         Ok(route) => route.input().clone(),
         Err(_) => {
-            return SourcePreparationOutcome::Complete(Ok((
+            return Ok(SourcePreparationOutcome::Complete(Ok((
                 Arc::new(HostPackageInventory::canonical_route(
                     observed_route.result().dupe(),
                 )),
                 observed_route.observations().dupe(),
-            )));
+            ))));
         }
     };
-    match ctx
-        .compute(&RepositoryPackageInventoryObservationKey::new(
-            HostRepositorySourceRoute::canonical(input),
-            key.package.package().clone(),
-        ))
-        .await
-        .expect("observed canonical package inventory DICE invariant")
-    {
-        SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-        SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(Err(
-            HostPackageInventoryObservationError::Frontier(error),
-        )),
-        SourcePreparationOutcome::Complete(Ok(observed_package)) => {
-            match merge_observations(
-                observed_route.observations(),
-                observed_package.observations(),
-            ) {
-                Ok(observations) => SourcePreparationOutcome::Complete(Ok((
-                    Arc::new(HostPackageInventory::canonical(
-                        observed_package.result().dupe(),
-                    )),
-                    observations,
-                ))),
-                Err(error) => SourcePreparationOutcome::Complete(Err(error)),
+    Ok(
+        match ctx
+            .compute_cancellable(&RepositoryPackageInventoryObservationKey::new(
+                HostRepositorySourceRoute::canonical(input),
+                key.package.package().clone(),
+            ))
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(
+                Err(HostPackageInventoryObservationError::Frontier(error)),
+            ),
+            SourcePreparationOutcome::Complete(Ok(observed_package)) => {
+                match merge_observations(
+                    observed_route.observations(),
+                    observed_package.observations(),
+                ) {
+                    Ok(observations) => SourcePreparationOutcome::Complete(Ok((
+                        Arc::new(HostPackageInventory::canonical(
+                            observed_package.result().dupe(),
+                        )),
+                        observations,
+                    ))),
+                    Err(error) => SourcePreparationOutcome::Complete(Err(error)),
+                }
             }
-        }
-    }
+        },
+    )
 }
 
 async fn drive_inventory(
     ctx: &mut DiceComputations<'_>,
     key: &HostPackageInventoryKey,
     mode: InventoryMode,
-) -> DriverOutcome {
+) -> CancellableResult<DriverOutcome> {
     if key.package.repo().is_root() {
         root_inventory(ctx, key, mode).await
     } else {
-        canonical_inventory(ctx, key, mode).await
+        match mode {
+            InventoryMode::Legacy => canonical_legacy(ctx, key).await,
+            InventoryMode::Observed => canonical_observed(ctx, key).await,
+        }
     }
 }
 
-#[async_trait]
 impl Key for HostPackageInventoryKey {
     type Value = SourcePreparationOutcome<Arc<HostPackageInventory>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match drive_inventory(ctx, self, InventoryMode::Legacy).await {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                debug_assert!(observations.observations().is_empty());
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                panic!("legacy package inventory produced observed outer error: {error}")
-            }
-        }
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_inventory(ctx, self, InventoryMode::Legacy).await? {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    debug_assert!(observations.observations().is_empty());
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    panic!("legacy package inventory produced observed outer error: {error}")
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -480,29 +471,30 @@ impl Key for HostPackageInventoryKey {
     }
 }
 
-#[async_trait]
 impl Key for HostPackageInventoryObservationKey {
     type Value = SourcePreparationOutcome<
         Result<ObservedHostPackageInventory, HostPackageInventoryObservationError>,
     >;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match drive_inventory(ctx, &self.0, InventoryMode::Observed).await {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                SourcePreparationOutcome::Complete(Err(error))
-            }
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                SourcePreparationOutcome::Complete(Ok(ObservedHostPackageInventory {
-                    result,
-                    observations,
-                }))
-            }
-        }
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_inventory(ctx, &self.0, InventoryMode::Observed).await? {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    SourcePreparationOutcome::Complete(Err(error))
+                }
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    SourcePreparationOutcome::Complete(Ok(ObservedHostPackageInventory {
+                        result,
+                        observations,
+                    }))
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

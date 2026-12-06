@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use allocative::Allocative;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dupe::Dupe;
 use slug_bzlmod_v2::SourcePreparationOutcome;
@@ -18,7 +19,6 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
 
-use super::dice_invariant;
 use super::traversal::HostGlobBoundaryScope;
 use super::traversal::HostGlobTraversalError;
 use super::traversal::HostGlobTraversalKey;
@@ -166,19 +166,24 @@ pub(super) async fn compute_host_glob_for_loading(
     package: PackagePath,
     pattern: Arc<str>,
     operation: HostGlobTraversalOperation,
-) -> Result<HostGlobLoadingOutcome, HostGlobLoadingInputError> {
-    let pattern = GlobPattern::include(&pattern).map_err(HostGlobLoadingInputError::Pattern)?;
-    let key = HostGlobTraversalKey::new(
+) -> CancellableResult<Result<HostGlobLoadingOutcome, HostGlobLoadingInputError>> {
+    let pattern = match GlobPattern::include(&pattern) {
+        Ok(pattern) => pattern,
+        Err(error) => return Ok(Err(HostGlobLoadingInputError::Pattern(error))),
+    };
+    let key = match HostGlobTraversalKey::new(
         workspace,
         HostGlobBoundaryScope::Root,
         logical_package_root,
         package,
         pattern,
         operation,
-    )
-    .map_err(HostGlobLoadingInputError::Key)?;
-    Ok(project_traversal_outcome(dice_invariant(
-        ctx.compute(&key).await,
+    ) {
+        Ok(key) => key,
+        Err(error) => return Ok(Err(HostGlobLoadingInputError::Key(error))),
+    };
+    Ok(Ok(project_traversal_outcome(
+        ctx.compute_cancellable(&key).await?,
     )))
 }
 
@@ -191,7 +196,7 @@ pub(crate) async fn compute_host_glob_request(
     package: PackagePath,
     request: HostGlobLoadingRequest,
     observed: bool,
-) -> Result<HostGlobRequestOutcome, HostGlobRequestInputError> {
+) -> CancellableResult<Result<HostGlobRequestOutcome, HostGlobRequestInputError>> {
     compute_host_glob_request_driver(
         ctx,
         workspace,
@@ -216,49 +221,42 @@ async fn compute_host_glob_request_driver(
     package: PackagePath,
     request: HostGlobLoadingRequest,
     mode: HostGlobRequestMode,
-) -> Result<HostGlobRequestOutcome, HostGlobRequestInputError> {
+) -> CancellableResult<Result<HostGlobRequestOutcome, HostGlobRequestInputError>> {
     let operation = match request.operation {
         HostGlobLoadingOperation::Files => HostGlobTraversalOperation::Files,
         HostGlobLoadingOperation::FilesAndDirs => HostGlobTraversalOperation::FilesAndDirs,
     };
-    let pattern = request.pattern;
-    let outcome = match mode {
-        HostGlobRequestMode::Legacy => {
-            let key = HostGlobTraversalKey::new(
-                workspace,
-                boundary_scope,
-                logical_package_root,
-                package,
-                pattern,
-                operation,
-            )
-            .map_err(HostGlobLoadingInputError::Key)
-            .map_err(HostGlobRequestInputError)?;
-            dice_invariant(ctx.compute(&key).await).map(|result| {
-                Ok(ObservedHostGlobTraversalProjection {
-                    result,
-                    observations: PathObservationEpoch::empty(),
-                })
-            })
+    let key = match HostGlobTraversalKey::new(
+        workspace,
+        boundary_scope,
+        logical_package_root,
+        package,
+        request.pattern,
+        operation,
+    ) {
+        Ok(key) => key,
+        Err(error) => {
+            return Ok(Err(HostGlobRequestInputError(
+                HostGlobLoadingInputError::Key(error),
+            )));
         }
-        HostGlobRequestMode::Observed => {
-            let key = HostGlobTraversalObservationKey::new(
-                workspace,
-                boundary_scope,
-                logical_package_root,
-                package,
-                pattern,
-                operation,
-            )
-            .map_err(HostGlobLoadingInputError::Key)
-            .map_err(HostGlobRequestInputError)?;
-            dice_invariant(ctx.compute(&key).await).map(|value| {
+    };
+    let outcome = match mode {
+        HostGlobRequestMode::Legacy => ctx.compute_cancellable(&key).await?.map(|result| {
+            Ok(ObservedHostGlobTraversalProjection {
+                result,
+                observations: PathObservationEpoch::empty(),
+            })
+        }),
+        HostGlobRequestMode::Observed => ctx
+            .compute_cancellable(&HostGlobTraversalObservationKey(key))
+            .await?
+            .map(|value| {
                 value.map(|observed| ObservedHostGlobTraversalProjection {
                     result: observed.result().dupe(),
                     observations: observed.observations().dupe(),
                 })
-            })
-        }
+            }),
     };
     #[cfg(test)]
     if matches!(mode, HostGlobRequestMode::Observed) {
@@ -267,10 +265,12 @@ async fn compute_host_glob_request_driver(
             .data
             .get::<ForceHostGlobRequestOuter>()
         {
-            return Ok(SourcePreparationOutcome::Complete(Err(forced.0.clone())));
+            return Ok(Ok(SourcePreparationOutcome::Complete(Err(forced
+                .0
+                .clone()))));
         }
     }
-    Ok(outcome.map(|value| {
+    Ok(Ok(outcome.map(|value| {
         value.map(|observed| {
             let prepared = Arc::new(match observed.result.as_ref() {
                 Ok(traversal) => Ok(HostGlobRequestMatches(project_traversal_matches(traversal))),
@@ -278,7 +278,7 @@ async fn compute_host_glob_request_driver(
             });
             (prepared, observed.observations)
         })
-    }))
+    })))
 }
 
 struct ObservedHostGlobTraversalProjection {

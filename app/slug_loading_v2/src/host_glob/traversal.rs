@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -54,7 +54,6 @@ use super::HostGlobSegmentCandidatesKey;
 use super::HostGlobSegmentCandidatesObservationKey;
 use super::HostGlobSegmentError;
 use super::HostGlobSegmentPattern;
-use super::dice_invariant;
 use super::logical_child;
 use crate::glob::GlobPattern;
 use crate::glob::glob_segment_matches;
@@ -186,8 +185,9 @@ pub(super) type HostGlobTraversalOutcome =
     SourcePreparationOutcome<Arc<Result<HostGlobTraversal, HostGlobTraversalError>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
-pub(super) struct HostGlobTraversalObservationKey(HostGlobTraversalKey);
+pub(super) struct HostGlobTraversalObservationKey(pub(super) HostGlobTraversalKey);
 
+#[cfg(test)]
 impl HostGlobTraversalObservationKey {
     pub(super) fn new(
         workspace: NormalizedAbsolutePath,
@@ -260,8 +260,9 @@ enum HostGlobBoundary {
     Stop,
 }
 
-type TraversalChildOutcome<T, E> =
-    SourcePreparationOutcome<Result<TraversalChild<T, E>, ObservedPathFrontierError>>;
+type TraversalChildOutcome<T, E> = CancellableResult<
+    SourcePreparationOutcome<Result<TraversalChild<T, E>, ObservedPathFrontierError>>,
+>;
 
 #[derive(Clone)]
 struct TraversalState {
@@ -379,24 +380,23 @@ impl HostGlobTraversalMode {
             }
             _ => HostGlobSegmentCandidatesKey::new(logical_directory, pattern),
         };
-        match self {
-            Self::Legacy => dice_invariant(ctx.compute(&key).await).map(|result| {
+        Ok(match self {
+            Self::Legacy => ctx.compute_cancellable(&key).await?.map(|result| {
                 Ok(TraversalChild {
                     result,
                     observations: PathObservationEpoch::empty(),
                 })
             }),
-            Self::Observed => dice_invariant(
-                ctx.compute(&HostGlobSegmentCandidatesObservationKey(key))
-                    .await,
-            )
-            .map(|observed| {
-                observed.map(|observed| TraversalChild {
-                    result: observed.result,
-                    observations: observed.observations,
-                })
-            }),
-        }
+            Self::Observed => ctx
+                .compute_cancellable(&HostGlobSegmentCandidatesObservationKey(key))
+                .await?
+                .map(|observed| {
+                    observed.map(|observed| TraversalChild {
+                        result: observed.result,
+                        observations: observed.observations,
+                    })
+                }),
+        })
     }
 
     async fn catalog_segment(
@@ -422,8 +422,8 @@ impl HostGlobTraversalMode {
                 HostRepositoryDirectoryListingObservationKey::new_canonical(input.clone(), package)
             }
         };
-        match self {
-            Self::Legacy => match dice_invariant(ctx.compute(&key).await) {
+        Ok(match self {
+            Self::Legacy => match ctx.compute_cancellable(&key).await? {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(result) => {
                     SourcePreparationOutcome::Complete(Ok(TraversalChild {
@@ -432,7 +432,7 @@ impl HostGlobTraversalMode {
                     }))
                 }
             },
-            Self::Observed => match dice_invariant(ctx.compute(&observed_key).await) {
+            Self::Observed => match ctx.compute_cancellable(&observed_key).await? {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(Err(error)) => {
                     SourcePreparationOutcome::Complete(Err(error))
@@ -447,7 +447,7 @@ impl HostGlobTraversalMode {
                     }))
                 }
             },
-        }
+        })
     }
 
     async fn boundary(
@@ -475,35 +475,33 @@ impl HostGlobTraversalMode {
         package: PackagePath,
     ) -> TraversalChildOutcome<HostGlobBoundary, HostGlobBoundaryError> {
         let outcome = match self {
-            Self::Legacy => dice_invariant(
-                ctx.compute(&HostRootPackageBoundaryKey::new(workspace, package))
-                    .await,
-            )
-            .map(|result| {
-                Ok(TraversalChild {
-                    result: Arc::new(project_root_boundary(result.as_ref())),
-                    observations: PathObservationEpoch::empty(),
-                })
-            }),
-            Self::Observed => dice_invariant(
-                ctx.compute(&HostRootPackageBoundaryObservationKey::new(
+            Self::Legacy => ctx
+                .compute_cancellable(&HostRootPackageBoundaryKey::new(workspace, package))
+                .await?
+                .map(|result| {
+                    Ok(TraversalChild {
+                        result: Arc::new(project_root_boundary(result.as_ref())),
+                        observations: PathObservationEpoch::empty(),
+                    })
+                }),
+            Self::Observed => ctx
+                .compute_cancellable(&HostRootPackageBoundaryObservationKey::new(
                     workspace, package,
                 ))
-                .await,
-            )
-            .map(|observed| {
-                observed.map(|observed| TraversalChild {
-                    result: Arc::new(project_root_boundary(observed.result())),
-                    observations: observed.observations().dupe(),
-                })
-            }),
+                .await?
+                .map(|observed| {
+                    observed.map(|observed| TraversalChild {
+                        result: Arc::new(project_root_boundary(observed.result())),
+                        observations: observed.observations().dupe(),
+                    })
+                }),
         };
-        match outcome {
+        Ok(match outcome {
             PathOutcome::Need(need) => {
                 SourcePreparationOutcome::Need(SourcePreparationNeeds::path(need))
             }
             PathOutcome::Complete(value) => SourcePreparationOutcome::Complete(value),
-        }
+        })
     }
 
     async fn external_boundary(
@@ -528,8 +526,8 @@ impl HostGlobTraversalMode {
                 HostExternalPackageBoundaryObservationKey::new_canonical(input.clone(), package)
             }
         };
-        match self {
-            Self::Legacy => match dice_invariant(ctx.compute(&key).await) {
+        Ok(match self {
+            Self::Legacy => match ctx.compute_cancellable(&key).await? {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(result) => {
                     SourcePreparationOutcome::Complete(Ok(TraversalChild {
@@ -538,7 +536,7 @@ impl HostGlobTraversalMode {
                     }))
                 }
             },
-            Self::Observed => match dice_invariant(ctx.compute(&observed_key).await) {
+            Self::Observed => match ctx.compute_cancellable(&observed_key).await? {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(Err(error)) => {
                     SourcePreparationOutcome::Complete(Err(error))
@@ -550,7 +548,7 @@ impl HostGlobTraversalMode {
                     }))
                 }
             },
-        }
+        })
     }
 }
 
@@ -670,7 +668,7 @@ impl HostGlobTraversalKey {
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: HostGlobTraversalMode,
-    ) -> HostGlobTraversalDriverOutcome {
+    ) -> CancellableResult<HostGlobTraversalDriverOutcome> {
         let has_multiple_recursive = self.pattern.recursive_count() > 1;
         let recursive_candidate_pattern = GlobPattern::include("*")
             .expect("a fixed simple wildcard is valid")
@@ -732,7 +730,7 @@ impl HostGlobTraversalKey {
                     &state.relative_path,
                     candidate_pattern,
                 )
-                .await
+                .await?
             {
                 SourcePreparationOutcome::Need(need) => {
                     terminals.add_need(need);
@@ -776,7 +774,7 @@ impl HostGlobTraversalKey {
                         self.workspace.dupe(),
                         candidate_package.clone(),
                     )
-                    .await
+                    .await?
                 {
                     SourcePreparationOutcome::Need(need) => {
                         terminals.add_need(need);
@@ -832,41 +830,42 @@ impl HostGlobTraversalKey {
                 }
             }
         }
-        terminals.finish(paths)
+        Ok(terminals.finish(paths))
     }
 }
 
-#[async_trait]
 impl Key for HostGlobTraversalKey {
     type Value = HostGlobTraversalOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         #[cfg(not(unix))]
         if !matches!(
             self.boundary_scope,
             HostGlobBoundaryScope::BuiltinCatalog(_)
         ) {
-            return SourcePreparationOutcome::Complete(Arc::new(Err(
+            return Ok(SourcePreparationOutcome::Complete(Arc::new(Err(
                 HostGlobTraversalError::UnsupportedHost,
-            )));
+            ))));
         }
-        match self
-            .compute_driver(ctx, HostGlobTraversalMode::Legacy)
-            .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                debug_assert!(observations.observations().is_empty());
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                panic!("legacy Host glob traversal produced frontier error: {error}")
-            }
-        }
+        Ok(
+            match self
+                .compute_driver(ctx, HostGlobTraversalMode::Legacy)
+                .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    debug_assert!(observations.observations().is_empty());
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    panic!("legacy Host glob traversal produced frontier error: {error}")
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -878,30 +877,31 @@ impl Key for HostGlobTraversalKey {
     }
 }
 
-#[async_trait]
 impl Key for HostGlobTraversalObservationKey {
     type Value = ObservedHostGlobTraversalOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         #[cfg(not(unix))]
         if !matches!(
             self.0.boundary_scope,
             HostGlobBoundaryScope::BuiltinCatalog(_)
         ) {
-            return SourcePreparationOutcome::Complete(Ok(ObservedHostGlobTraversal {
-                result: Arc::new(Err(HostGlobTraversalError::UnsupportedHost)),
-                observations: PathObservationEpoch::empty(),
-            }));
+            return Ok(SourcePreparationOutcome::Complete(Ok(
+                ObservedHostGlobTraversal {
+                    result: Arc::new(Err(HostGlobTraversalError::UnsupportedHost)),
+                    observations: PathObservationEpoch::empty(),
+                },
+            )));
         }
         let outcome = self
             .0
             .compute_driver(ctx, HostGlobTraversalMode::Observed)
-            .await;
-        match outcome {
+            .await?;
+        Ok(match outcome {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Err(error)) => {
                 SourcePreparationOutcome::Complete(Err(error))
@@ -912,7 +912,7 @@ impl Key for HostGlobTraversalObservationKey {
                     observations,
                 }))
             }
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

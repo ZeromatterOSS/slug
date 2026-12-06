@@ -67,6 +67,10 @@ before retry, acceptance or restoration. Legacy detector actors belong to the
 retained workspace Tokio runtime; request callers do not own detached cleanup
 tasks. Mixed cycle errors record the existing transient poison dependency, so
 an interrupted wait cannot turn a cycle diagnostic into a permanent cache hit.
+Use `Key::compute_cancellable` when cancellation of a dependency aborts an
+evaluation. `DiceComputations::compute_cancellable` gives the key the original
+cancellation reason. DICE retires the attempt before publishing a value or
+activation.
 
 ## Don't hold a shared mutex across a DICE computation
 

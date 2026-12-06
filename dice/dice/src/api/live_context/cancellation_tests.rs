@@ -11,20 +11,101 @@
 use std::fmt;
 use std::future;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use allocative::Allocative;
 use async_trait::async_trait;
+use derive_more::Display;
+use dice_error::DiceErrorImpl;
+use dice_error::result::CancellationReason;
 use tokio::sync::Semaphore;
 use tokio::sync::oneshot;
 use tokio::task::AbortHandle;
 
+use crate::CancellableResult;
 use crate::CancellationContext;
 use crate::DetectCycles;
 use crate::Dice;
 use crate::DiceComputations;
 use crate::Key;
 use crate::UserComputationData;
+
+#[derive(Allocative, Clone, Debug, Display, Eq, Hash, PartialEq)]
+#[display("{:?}", self)]
+struct CancelFirstAttempt;
+
+impl Key for CancelFirstAttempt {
+    type Value = usize;
+
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _cancellations: &CancellationContext,
+    ) -> CancellableResult<usize> {
+        let attempts = ctx
+            .per_transaction_data()
+            .data
+            .get::<AtomicUsize>()
+            .unwrap();
+        let attempt = attempts.fetch_add(1, Ordering::Relaxed);
+        if attempt == 0 {
+            Err(CancellationReason::ByTest)
+        } else {
+            Ok(attempt)
+        }
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        left == right
+    }
+}
+
+#[derive(Allocative, Clone, Debug, Display, Eq, Hash, PartialEq)]
+#[display("{:?}", self)]
+struct PropagateCancellation;
+
+impl Key for PropagateCancellation {
+    type Value = usize;
+
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _cancellations: &CancellationContext,
+    ) -> CancellableResult<usize> {
+        ctx.compute_cancellable(&CancelFirstAttempt).await
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        left == right
+    }
+}
+
+#[tokio::test]
+async fn dependency_cancellation_does_not_publish_a_value() {
+    let dice = Dice::builder().build(DetectCycles::Disabled);
+    let mut data = UserComputationData::default();
+    data.data.set(AtomicUsize::new(0));
+    let mut transaction = dice.updater_with_data(data).commit().await;
+
+    let cancelled = transaction
+        .compute(&PropagateCancellation)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        *cancelled.0,
+        DiceErrorImpl::Cancelled(CancellationReason::ByTest)
+    ));
+    assert_eq!(
+        transaction.compute(&PropagateCancellation).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        transaction.compute(&PropagateCancellation).await.unwrap(),
+        1
+    );
+}
 
 struct ProbeState {
     entered: Arc<Semaphore>,

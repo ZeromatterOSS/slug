@@ -18,6 +18,7 @@ use allocative::Allocative;
 use async_trait::async_trait;
 use cmp_any::PartialEqAny;
 use derive_more::Display;
+use dice_error::result::CancellableResult;
 use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
 use fxhash::FxHasher;
@@ -281,7 +282,7 @@ pub(crate) trait DiceKeyDyn: Allocative + Display + Send + Sync + 'static {
         &self,
         ctx: &mut DiceComputations,
         cancellations: &CancellationContext,
-    ) -> Arc<dyn DiceValueDyn>;
+    ) -> CancellableResult<Arc<dyn DiceValueDyn>>;
 
     fn cmp_any(&self) -> PartialEqAny<'_>;
 
@@ -311,9 +312,9 @@ where
         &self,
         ctx: &mut DiceComputations,
         cancellations: &CancellationContext,
-    ) -> Arc<dyn DiceValueDyn> {
-        let value = self.compute(ctx, cancellations).await;
-        Arc::new(DiceKeyValue::<K>::new(value))
+    ) -> CancellableResult<Arc<dyn DiceValueDyn>> {
+        let value = self.compute_cancellable(ctx, cancellations).await?;
+        Ok(Arc::new(DiceKeyValue::<K>::new(value)))
     }
 
     fn cmp_any(&self) -> PartialEqAny<'_> {

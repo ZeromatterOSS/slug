@@ -27,6 +27,7 @@ use std::sync::Arc;
 use allocative::Allocative;
 use async_trait::async_trait;
 use compact_str::CompactString;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::DiceTransaction;
 use dice::Key;
@@ -1030,7 +1031,7 @@ async fn evaluate_host_package_attempts_driver(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     boundary_scope: HostGlobBoundaryScope,
     capture_origin: bool,
-) -> HostPackageAttemptDriverOutcome {
+) -> CancellableResult<HostPackageAttemptDriverOutcome> {
     // One immutable input owns this finite table until its driver invocation drops.
     let mut call_sources = None;
     let mut prepared = Arc::new(SmallMap::new());
@@ -1047,7 +1048,7 @@ async fn evaluate_host_package_attempts_driver(
             &mut call_sources,
         ) {
             HostPackageAttemptStep::Terminal(terminal) => {
-                return complete_host_package_attempt(
+                return Ok(complete_host_package_attempt(
                     &input,
                     &repository_mapping,
                     &prepared,
@@ -1055,7 +1056,7 @@ async fn evaluate_host_package_attempts_driver(
                     observations,
                     None,
                     capture_origin,
-                );
+                ));
             }
             HostPackageAttemptStep::Pending {
                 request,
@@ -1070,11 +1071,11 @@ async fn evaluate_host_package_attempts_driver(
                     request.dupe(),
                     matches!(mode, HostPackageLoadMode::Observed),
                 )
-                .await;
+                .await?;
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
                     Err(error) => {
-                        return complete_host_package_attempt(
+                        return Ok(complete_host_package_attempt(
                             &input,
                             &repository_mapping,
                             &prepared,
@@ -1085,22 +1086,22 @@ async fn evaluate_host_package_attempts_driver(
                             observations,
                             Some((&request, &error)),
                             capture_origin,
-                        );
+                        ));
                     }
                 };
                 match outcome {
                     SourcePreparationOutcome::Need(need) => {
-                        return SourcePreparationOutcome::Need(need);
+                        return Ok(SourcePreparationOutcome::Need(need));
                     }
                     SourcePreparationOutcome::Complete(Err(error)) => {
-                        return SourcePreparationOutcome::Complete(Err(error));
+                        return Ok(SourcePreparationOutcome::Complete(Err(error)));
                     }
                     SourcePreparationOutcome::Complete(Ok((value, incoming))) => {
                         observations =
                             match merge_root_package_observations(mode, observations, &incoming) {
                                 Ok(observations) => observations,
                                 Err(error) => {
-                                    return SourcePreparationOutcome::Complete(Err(error));
+                                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                                 }
                             };
                         let replaced = Arc::make_mut(&mut prepared).insert(request, value);
@@ -1143,30 +1144,32 @@ fn complete_host_package_attempt(
 async fn evaluate_host_package_attempts(
     ctx: &mut DiceComputations<'_>,
     input: HostPackageAttemptInput<'_>,
-) -> HostPackageAttemptOutcome {
-    match evaluate_host_package_attempts_driver(
-        ctx,
-        input,
-        HostPackageLoadMode::Legacy,
-        Arc::new(RunfilesRepositoryMapping::empty()),
-        HostGlobBoundaryScope::Root,
-        false,
+) -> CancellableResult<HostPackageAttemptOutcome> {
+    Ok(
+        match evaluate_host_package_attempts_driver(
+            ctx,
+            input,
+            HostPackageLoadMode::Legacy,
+            Arc::new(RunfilesRepositoryMapping::empty()),
+            HostGlobBoundaryScope::Root,
+            false,
+        )
+        .await?
+        {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(Ok(HostPackageAttemptCompletion {
+                terminal,
+                observations,
+                ..
+            })) => {
+                debug_assert!(observations.observations().is_empty());
+                SourcePreparationOutcome::Complete(terminal)
+            }
+            SourcePreparationOutcome::Complete(Err(error)) => {
+                panic!("legacy Host package attempt produced frontier error: {error}")
+            }
+        },
     )
-    .await
-    {
-        SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-        SourcePreparationOutcome::Complete(Ok(HostPackageAttemptCompletion {
-            terminal,
-            observations,
-            ..
-        })) => {
-            debug_assert!(observations.observations().is_empty());
-            SourcePreparationOutcome::Complete(terminal)
-        }
-        SourcePreparationOutcome::Complete(Err(error)) => {
-            panic!("legacy Host package attempt produced frontier error: {error}")
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -6279,74 +6282,70 @@ async fn compute_root_package(
     mode: HostPackageLoadMode,
     capture_events: bool,
     event_batch: &mut package_events::PackageEvents,
-) -> RootPackageLoadDriverOutcome {
+) -> CancellableResult<RootPackageLoadDriverOutcome> {
     let anchor = match mode {
-        HostPackageLoadMode::Legacy => host_dice_invariant(
-            ctx.compute(&RootModuleLoadingAnchorKey::new(key.workspace.dupe()))
-                .await,
-        )
-        .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
-        HostPackageLoadMode::Observed => host_dice_invariant(
-            ctx.compute(&RootModuleLoadingAnchorObservationKey::new(
+        HostPackageLoadMode::Legacy => ctx
+            .compute_cancellable(&RootModuleLoadingAnchorKey::new(key.workspace.dupe()))
+            .await?
+            .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
+        HostPackageLoadMode::Observed => ctx
+            .compute_cancellable(&RootModuleLoadingAnchorObservationKey::new(
                 key.workspace.dupe(),
             ))
-            .await,
-        )
-        .map(|value| {
-            value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
-        }),
+            .await?
+            .map(|value| {
+                value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
+            }),
     };
     let (anchor, mut observations) = match anchor {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(error));
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     let anchor = match anchor {
         Ok(anchor) => anchor,
         Err(error) => {
-            return root_package_driver_complete(
+            return Ok(root_package_driver_complete(
                 Err(RootPackageLoadError::new(
                     RootPackageLoadErrorInner::RootModule(error),
                 )),
                 observations,
-            );
+            ));
         }
     };
     let (module_name, module_version) = anchor.associated_module_metadata();
     let associated_module_metadata = Some((module_name.into(), module_version.into()));
 
     let source = match mode {
-        HostPackageLoadMode::Legacy => host_dice_invariant(
-            ctx.compute(&RootPackageSourceKey::for_build(
+        HostPackageLoadMode::Legacy => ctx
+            .compute_cancellable(&RootPackageSourceKey::for_build(
                 key.workspace.dupe(),
                 key.package.clone(),
             ))
-            .await,
-        )
-        .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
-        HostPackageLoadMode::Observed => host_dice_invariant(
-            ctx.compute(&RootPackageSourceObservationKey::for_build(
+            .await?
+            .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
+        HostPackageLoadMode::Observed => ctx
+            .compute_cancellable(&RootPackageSourceObservationKey::for_build(
                 key.workspace.dupe(),
                 key.package.clone(),
             ))
-            .await,
-        )
-        .map(|value| {
-            value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
-        }),
+            .await?
+            .map(|value| {
+                value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
+            }),
     };
     let (source, incoming) = match source {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(error));
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     observations = match merge_root_package_observations(mode, observations, &incoming) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     #[cfg(test)]
     if matches!(mode, HostPackageLoadMode::Observed) {
@@ -6355,29 +6354,29 @@ async fn compute_root_package(
             .data
             .get::<ForceRootPackageObservationOuter>()
         {
-            return SourcePreparationOutcome::Complete(Err(forced.0.clone()));
+            return Ok(SourcePreparationOutcome::Complete(Err(forced.0.clone())));
         }
     }
     let source = match source {
         Ok(source) => source,
         Err(error) => {
-            return root_package_driver_complete(
+            return Ok(root_package_driver_complete(
                 Err(RootPackageLoadError::new(
                     RootPackageLoadErrorInner::Source(error),
                 )),
                 observations,
-            );
+            ));
         }
     };
-    let syntax = match host_dice_invariant(
-        ctx.compute(&RootPackageSyntaxKey {
+    let syntax = match ctx
+        .compute_cancellable(&RootPackageSyntaxKey {
             package: key.clone(),
             mode,
         })
-        .await,
-    ) {
+        .await?
+    {
         Ok(syntax) => syntax,
-        Err(outcome) => return outcome,
+        Err(outcome) => return Ok(outcome),
     };
     debug_assert!(
         Arc::ptr_eq(&syntax.bytes, source.bytes())
@@ -6387,7 +6386,12 @@ async fn compute_root_package(
     debug_assert_eq!(&syntax.relative_build, source.relative_path());
     let loads = match &syntax.result {
         Ok(loads) => loads,
-        Err(error) => return root_package_driver_complete(Err(error.clone()), observations),
+        Err(error) => {
+            return Ok(root_package_driver_complete(
+                Err(error.clone()),
+                observations,
+            ));
+        }
     };
     let mut loaded_modules = Vec::new();
     let mut build_origin = None;
@@ -6395,7 +6399,7 @@ async fn compute_root_package(
         let resolved = match resolve_root_package_direct_load(&key.package, &load) {
             Ok(label) => label,
             Err(error) => {
-                return root_package_driver_complete(
+                return Ok(root_package_driver_complete(
                     Err(RootPackageLoadError::new(
                         RootPackageLoadErrorInner::LoadLabel {
                             package: key.package.clone(),
@@ -6403,7 +6407,7 @@ async fn compute_root_package(
                         },
                     )),
                     observations,
-                );
+                ));
             }
         };
         let origin =
@@ -6443,14 +6447,14 @@ async fn compute_root_package(
         };
         let module = match module {
             Ok(module) => module,
-            Err(outcome) => return outcome,
+            Err(outcome) => return Ok(outcome),
         };
         loaded_modules.push((load, module));
     }
     let repository_mapping =
         match load_root_runfiles_repository_mapping(key, ctx, mode, &mut observations).await {
             Ok(mapping) => mapping,
-            Err(outcome) => return outcome,
+            Err(outcome) => return Ok(outcome),
         };
     // Independently owned evaluator inputs are needed only after every frontier settles.
     let loaded_modules: Vec<_> = loaded_modules
@@ -6482,45 +6486,44 @@ async fn compute_root_package(
         HostGlobBoundaryScope::Root,
         capture_events,
     )
-    .await;
+    .await?;
     let HostPackageAttemptCompletion {
         terminal,
         observations: incoming,
         events,
     } = match attempts {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(error));
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     observations = match merge_root_package_observations(mode, observations, &incoming) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     *event_batch = events;
-    root_package_driver_complete(
+    Ok(root_package_driver_complete(
         terminal
             .result
             .clone()
             .map_err(|error| RootPackageLoadError::new(RootPackageLoadErrorInner::Attempt(error))),
         observations,
-    )
+    ))
 }
 
 fn stores_root_package_event_batch(value: &RootPackageLoadDriverOutcome) -> bool {
     matches!(value, SourcePreparationOutcome::Complete(Ok(_)))
 }
 
-#[async_trait]
 impl Key for RootPackageLoadKey {
     type Value = SourcePreparationOutcome<RootPackageLoadCarrier>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
@@ -6534,11 +6537,11 @@ impl Key for RootPackageLoadKey {
             capture_events,
             &mut event_batch,
         )
-        .await;
+        .await?;
         if capture_events && stores_root_package_event_batch(&value) {
             store_loading_event_batch(ctx, event_batch);
         }
-        match value {
+        Ok(match value {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Ok((result, observations))) => {
                 debug_assert!(observations.observations().is_empty());
@@ -6547,7 +6550,7 @@ impl Key for RootPackageLoadKey {
             SourcePreparationOutcome::Complete(Err(error)) => {
                 panic!("legacy root package produced frontier error: {error}")
             }
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -6559,16 +6562,15 @@ impl Key for RootPackageLoadKey {
     }
 }
 
-#[async_trait]
 impl Key for RootPackageLoadObservationKey {
     type Value =
         SourcePreparationOutcome<Result<ObservedRootPackageLoad, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
@@ -6582,11 +6584,11 @@ impl Key for RootPackageLoadObservationKey {
             capture_events,
             &mut event_batch,
         )
-        .await;
+        .await?;
         if capture_events && stores_root_package_event_batch(&value) {
             store_loading_event_batch(ctx, event_batch);
         }
-        match value {
+        Ok(match value {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Err(error)) => {
                 SourcePreparationOutcome::Complete(Err(error))
@@ -6597,7 +6599,7 @@ impl Key for RootPackageLoadObservationKey {
                     observations,
                 }))
             }
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -7308,7 +7310,7 @@ async fn evaluate_repository_package(
     observations: PathObservationEpoch,
     capture_events: bool,
     event_batch: &mut package_events::PackageEvents,
-) -> RepositoryPackageInventoryDriverOutcome {
+) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
     let (logical_package_root, boundary_scope) = match &prepared.glob_source {
         RepositoryPackageGlobSource::Host(root) => (
             root.dupe(),
@@ -7354,27 +7356,27 @@ async fn evaluate_repository_package(
         boundary_scope,
         capture_events,
     )
-    .await;
+    .await?;
     let HostPackageAttemptCompletion {
         terminal,
         observations: incoming,
         events,
     } = match attempts {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(error));
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     let observations = match merge_repository_package_observations(&observations, &incoming) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     *event_batch = events;
     let result = terminal.result.clone().map_err(|error| {
         RepositoryPackageLoadError::new(RepositoryPackageLoadErrorInner::Attempt(error))
     });
-    repository_package_driver_complete(result, observations)
+    Ok(repository_package_driver_complete(result, observations))
 }
 
 fn validate_loaded_repository_package(
@@ -7419,15 +7421,15 @@ impl RepositoryPackageInventoryKey {
         mode: RepositoryPackageInventoryMode,
         capture_events: bool,
         event_batch: &mut package_events::PackageEvents,
-    ) -> RepositoryPackageInventoryDriverOutcome {
+    ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
         let (source, observations) = match compute_repository_package_source(ctx, self, mode).await
         {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return value,
+            ControlFlow::Break(value) => return Ok(value),
         };
         let mut prepared = match prepare_repository_package_evaluation(self, source, observations) {
             Ok(prepared) => prepared,
-            Err(outcome) => return outcome,
+            Err(outcome) => return Ok(outcome),
         };
         let child_loads = std::mem::take(&mut prepared.child_loads);
         let (loaded_modules, observations) = match compute_repository_package_children(
@@ -7442,7 +7444,7 @@ impl RepositoryPackageInventoryKey {
         .await
         {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return value,
+            ControlFlow::Break(value) => return Ok(value),
         };
         evaluate_repository_package(
             ctx,
@@ -7473,15 +7475,14 @@ fn project_legacy_repository_package_inventory(
     }
 }
 
-#[async_trait]
 impl Key for RepositoryPackageInventoryKey {
     type Value = SourcePreparationOutcome<RepositoryPackageInventoryCarrier>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
@@ -7495,11 +7496,11 @@ impl Key for RepositoryPackageInventoryKey {
                 capture_events,
                 &mut event_batch,
             )
-            .await;
+            .await?;
         if capture_events && matches!(value, SourcePreparationOutcome::Complete(Ok(_))) {
             store_loading_event_batch(ctx, event_batch);
         }
-        project_legacy_repository_package_inventory(value)
+        Ok(project_legacy_repository_package_inventory(value))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -7511,23 +7512,21 @@ impl Key for RepositoryPackageInventoryKey {
     }
 }
 
-#[async_trait]
 impl Key for RepositoryPackageLoadObservationKey {
     type Value =
         SourcePreparationOutcome<Result<ObservedRepositoryPackageLoad, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let value = ctx
-            .compute(&RepositoryPackageInventoryObservationKey(
+            .compute_cancellable(&RepositoryPackageInventoryObservationKey(
                 self.0.inventory.clone(),
             ))
-            .await
-            .expect("observed repository package inventory DICE invariant");
-        match value {
+            .await?;
+        Ok(match value {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Err(error)) => {
                 SourcePreparationOutcome::Complete(Err(error))
@@ -7538,7 +7537,7 @@ impl Key for RepositoryPackageLoadObservationKey {
                     observations: inventory.observations,
                 }))
             }
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -7550,7 +7549,6 @@ impl Key for RepositoryPackageLoadObservationKey {
     }
 }
 
-#[async_trait]
 impl Key for RepositoryPackageInventoryObservationKey {
     fn allow_batched_verified_match(&self) -> bool {
         true
@@ -7560,11 +7558,11 @@ impl Key for RepositoryPackageInventoryObservationKey {
         Result<ObservedRepositoryPackageInventory, ObservedPathFrontierError>,
     >;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
@@ -7579,11 +7577,11 @@ impl Key for RepositoryPackageInventoryObservationKey {
                 capture_events,
                 &mut event_batch,
             )
-            .await;
+            .await?;
         if capture_events && matches!(value, SourcePreparationOutcome::Complete(Ok(_))) {
             store_loading_event_batch(ctx, event_batch);
         }
-        match value {
+        Ok(match value {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Err(error)) => {
                 SourcePreparationOutcome::Complete(Err(error))
@@ -7594,7 +7592,7 @@ impl Key for RepositoryPackageInventoryObservationKey {
                     observations,
                 }))
             }
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -7618,25 +7616,20 @@ fn project_repository_package_policy(
     policy_error.map_or(result, |error| Arc::new(Err(error)))
 }
 
-#[async_trait]
 impl Key for RepositoryPackageLoadKey {
     type Value = SourcePreparationOutcome<RepositoryPackageInventoryCarrier>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match ctx
-            .compute(&self.inventory)
-            .await
-            .expect("repository package inventory DICE invariant")
-        {
+    ) -> CancellableResult<Self::Value> {
+        Ok(match ctx.compute_cancellable(&self.inventory).await? {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(
                 project_repository_package_policy(&self.inventory, result),
             ),
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -10649,7 +10642,11 @@ mod module_extension_definition_loading_tests {
                 if row.kind == ActivationKind::Reused && row.batch.is_none()),
             "{environment:?}"
         );
-        assert!(!changed_rows.iter().any(|row| row.key.starts_with(builtin_prefix)));
+        assert!(
+            !changed_rows
+                .iter()
+                .any(|row| row.key.starts_with(builtin_prefix))
+        );
 
         tracker.take();
         tracker.take_rows();
@@ -13012,7 +13009,9 @@ mod module_extension_definition_loading_tests {
             .find("async fn compute_external_bzl_module(")
             .unwrap()..];
         let parse = driver.find(".compute(&ExternalBzlSyntaxKey {").unwrap();
-        let promote = driver.find("compute_external_bzl_effective_route(").unwrap();
+        let promote = driver
+            .find("compute_external_bzl_effective_route(")
+            .unwrap();
         assert!(parse < promote);
         let children_start = production
             .find("async fn compute_external_bzl_children")

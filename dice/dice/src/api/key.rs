@@ -10,10 +10,12 @@
 
 use std::fmt::Debug;
 use std::fmt::Display;
+use std::future::Future;
 use std::hash::Hash;
 
 use allocative::Allocative;
 use async_trait::async_trait;
+use dice_error::result::CancellableResult;
 use dice_futures::cancellation::CancellationContext;
 use dupe::Dupe;
 
@@ -40,11 +42,25 @@ pub trait Key: Allocative + Debug + Display + Clone + Eq + Hash + Send + Sync + 
         short_type_name(std::any::type_name::<Self>())
     }
 
+    /// Implement this method for a computation that always produces a value,
+    /// or implement `compute_cancellable` to propagate dependency cancellation.
     async fn compute(
         &self,
-        ctx: &mut DiceComputations,
+        _ctx: &mut DiceComputations,
+        _cancellations: &CancellationContext,
+    ) -> Self::Value {
+        unreachable!("Key must implement compute or compute_cancellable")
+    }
+
+    /// Incomplete evaluation stays outside the key's value and is never cached.
+    /// The default uses the existing boxed compute future without boxing again.
+    fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
         cancellations: &CancellationContext,
-    ) -> Self::Value;
+    ) -> impl Future<Output = CancellableResult<Self::Value>> + Send {
+        async move { Ok(self.compute(ctx, cancellations).await) }
+    }
 
     /// If computed value is equal to previously cached value,
     /// DICE won't invalidate graph nodes depending on this node.

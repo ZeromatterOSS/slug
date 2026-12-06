@@ -14,6 +14,7 @@ use std::sync::Arc;
 use allocative::Allocative;
 use async_trait::async_trait;
 use dice_error::DiceResult;
+use dice_error::result::CancellableResult;
 use dice_futures::cancellation::CancellationContext;
 use futures::future::BoxFuture;
 
@@ -55,6 +56,18 @@ impl DiceComputations<'_> {
         K: Key,
     {
         self.0.compute(key)
+    }
+
+    /// Compute a dependency with its original cancellation reason so a key
+    /// can return it from `Key::compute_cancellable`.
+    pub fn compute_cancellable<'a, K>(
+        &'a mut self,
+        key: &K,
+    ) -> impl Future<Output = CancellableResult<K::Value>> + use<'a, K>
+    where
+        K: Key,
+    {
+        self.0.0.compute_cancellable(key)
     }
 
     /// Compute "opaque" value where the value is only accessible via projections.

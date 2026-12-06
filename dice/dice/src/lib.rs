@@ -189,6 +189,7 @@ mod transaction;
 mod transaction_update;
 mod versions;
 
+pub use dice_error::result::CancellableResult;
 pub use dice_futures::cancellation::CancellationContext; // expose cancellation context as api
 pub use dice_futures::cancellation::CancellationHandle; // expose cancellation handle as api
 pub use dice_futures::spawn::CancellableJoinHandle; // expose cancellation context as api

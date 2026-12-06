@@ -14,9 +14,9 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use allocative::Allocative;
-use async_trait::async_trait;
 use dice::ActivationData;
 use dice::ActivationTracker;
+use dice::CancellableResult;
 use dice::DetectCycles;
 use dice::Dice;
 use dice::DiceComputations;
@@ -65,15 +65,14 @@ impl std::fmt::Display for AdapterConsumerKey {
     }
 }
 
-#[async_trait]
 impl Key for AdapterConsumerKey {
     type Value = Result<HostGlobLoadingOutcome, HostGlobLoadingInputError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         compute_host_glob_for_loading(
             ctx,
             path("/workspace"),
@@ -117,18 +116,22 @@ impl std::fmt::Display for RequestAdapterConsumerKey {
     }
 }
 
-#[async_trait]
 impl Key for RequestAdapterConsumerKey {
     type Value = Result<HostGlobRequestOutcome, HostGlobRequestInputError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let pattern = GlobPattern::include(&self.pattern).map_err(|error| {
-            HostGlobRequestInputError(HostGlobLoadingInputError::Pattern(error))
-        })?;
+    ) -> CancellableResult<Self::Value> {
+        let pattern = match GlobPattern::include(&self.pattern) {
+            Ok(pattern) => pattern,
+            Err(error) => {
+                return Ok(Err(HostGlobRequestInputError(
+                    HostGlobLoadingInputError::Pattern(error),
+                )));
+            }
+        };
         compute_host_glob_request(
             ctx,
             path("/workspace"),

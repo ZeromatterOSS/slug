@@ -23,6 +23,7 @@ pub(crate) mod tests {
     use compact_str::CompactString;
     use dice::ActivationData;
     use dice::ActivationTracker;
+    use dice::CancellableResult;
     use dice::DetectCycles;
     use dice::Dice;
     use dice::DiceComputations;
@@ -394,15 +395,14 @@ compatibility=module_extension(implementation=impl)
         }
     }
 
-    #[async_trait]
     impl Key for CatalogGlobProbeKey {
         type Value = Result<HostGlobRequestOutcome, HostGlobRequestInputError>;
 
-        async fn compute(
+        async fn compute_cancellable(
             &self,
-            ctx: &mut DiceComputations,
+            ctx: &mut DiceComputations<'_>,
             _: &CancellationContext,
-        ) -> Self::Value {
+        ) -> CancellableResult<Self::Value> {
             compute_host_glob_request(
                 ctx,
                 self.workspace.dupe(),

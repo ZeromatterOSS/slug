@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DetectCycles;
 use dice::Dice;
 use dice::DiceComputations;
@@ -65,15 +65,14 @@ impl std::fmt::Display for HostPackageAttemptTestKey {
     }
 }
 
-#[async_trait]
 impl Key for HostPackageAttemptTestKey {
     type Value = HostPackageAttemptOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let loaded_modules = self
             .macro_source
             .as_ref()
@@ -497,7 +496,7 @@ async fn identical_build_print_origin_tracks_consumed_glob_a_b_a() {
             loaded_modules: &[],
             capture_events: true,
         };
-        let SourcePreparationOutcome::Complete(Ok(completed)) =
+        let Ok(SourcePreparationOutcome::Complete(Ok(completed))) =
             evaluate_host_package_attempts_driver(
                 &mut transaction,
                 input,
@@ -1090,6 +1089,7 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
                     false,
                 )
                 .await
+                .unwrap()
                 .unwrap();
                 let SourcePreparationOutcome::Complete(Ok((value, observations))) = outcome else {
                     panic!("fixture must supply the genuine prepared glob result");

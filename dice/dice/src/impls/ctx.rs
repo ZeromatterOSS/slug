@@ -268,16 +268,20 @@ impl ModernComputeCtx<'_> {
     where
         K: Key,
     {
+        self.compute_cancellable(key).map_err(DiceError::cancelled)
+    }
+
+    pub(crate) fn compute_cancellable<'a, K>(
+        &'a mut self,
+        key: &K,
+    ) -> impl Future<Output = CancellableResult<K::Value>> + use<'a, K>
+    where
+        K: Key,
+    {
         let (ctx_data, dep_trackers) = self.unpack();
-        ctx_data.compute_opaque(key).map(move |result| {
-            let (key, computed) = result.map_err(DiceError::cancelled)?;
+        ctx_data.compute_opaque(key).map_ok(move |(key, computed)| {
             let (value, invalidation_paths) = computed.into_parts();
-            Ok(Self::record_value::<K>(
-                dep_trackers,
-                key,
-                value,
-                invalidation_paths,
-            ))
+            Self::record_value::<K>(dep_trackers, key, value, invalidation_paths)
         })
     }
 
