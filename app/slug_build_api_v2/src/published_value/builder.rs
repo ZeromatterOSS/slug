@@ -489,10 +489,7 @@ impl PublishedValueArenaBuilder {
         let layout = self.backing_ordinals.layout(len);
         let records = layout.record_count(len, self.backing_ordinals);
         let bytes = records * std::mem::size_of::<u64>();
-        if records >= len
-            || records > work_available
-            || bytes > BYTE_LIMIT - self.bytes
-        {
+        if records >= len || records > work_available || bytes > BYTE_LIMIT - self.bytes {
             return Ok(None);
         }
         // Both arrays remain covered by the live ledger until validation ends.
@@ -597,24 +594,31 @@ impl PublishedValueArenaBuilder {
                 "depset must use local backing",
             ));
         }
-        let (bytes, edges, name_bytes) =
-            match projection::inspect_row(&row, &self.edges, relocated.is_some(), |edge| {
-                self.check_edge(edge)
-            }) {
-                Ok(cost) => cost,
-                Err(e) => {
-                    if e.is_limit() {
-                        self.failed_budget = true;
-                    }
-                    return Err(e);
-                }
-            };
+        let (bytes, edges) =
+            projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge))
+                .inspect_err(|error| self.failed_budget |= error.is_limit())?;
         self.check_inline_edge_capacity(edges)?;
+        let prepared = if relocated.is_none() {
+            self.prepare_row_names(&row, bytes)
+                .inspect_err(|error| self.failed_budget |= error.is_limit())?
+        } else {
+            None
+        };
+        let name_bytes = if relocated.is_some() {
+            name_tables::relocated_name_bytes(&row)
+        } else {
+            prepared.as_ref().map_or(0, |names| names.bytes())
+        };
+        let total = bytes.saturating_add(name_bytes);
+        if total > BYTE_LIMIT {
+            self.failed_budget = true;
+            return Err(PublishedValueError::Limit("row bytes"));
+        }
         if relocated.is_some() {
-            self.charge_bytes(bytes - name_bytes)?;
+            self.charge_bytes(bytes)?;
             self.retain_relocated_bytes(name_bytes)?;
         } else {
-            self.charge_bytes(bytes)?;
+            self.charge_bytes(total)?;
         }
         self.admit_source_artifact_storage(&row, relocated.is_some())?;
         let inspection = retained_facts::InspectedRow::inspect(&row);
@@ -634,7 +638,7 @@ impl PublishedValueArenaBuilder {
         let named = if relocated.is_some() {
             self.record_relocated_row_names(id, &row, name_bytes)
         } else {
-            self.intern_row_names(id, &mut row, name_bytes)
+            self.commit_row_names(id, &mut row, prepared)
         };
         named.inspect_err(|_| self.failed_budget = true)?;
         self.record_row_facts(id, facts)?;

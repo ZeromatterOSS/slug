@@ -11,60 +11,140 @@ use super::*;
 
 type NameTable = Arc<[CompactString]>;
 const RECENT_NAME_TABLES: usize = 16;
+type NameIndex = SmallMap<NameTable, NameBody>;
+
+#[derive(Debug, Clone, Copy, Dupe)]
+struct NameBody {
+    bytes: u32,
+    ordered: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CheckedNames {
+    names: NameTable,
+    body: NameBody,
+}
+
+pub(super) struct PreparedRowNames {
+    slot: Option<usize>,
+    body: NameBody,
+    table: PreparedNameTable,
+}
+
+enum PreparedNameTable {
+    Shared(NameTable),
+    New(Hashed<NameTable>),
+}
+
+impl PreparedRowNames {
+    pub(super) fn bytes(&self) -> usize {
+        self.body.bytes as usize
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NameUse {
+    Field,
+    SelectedProvider,
+    Constructor,
+}
+
+impl NameUse {
+    fn check_order(self, ordered: bool) -> Result<(), PublishedValueError> {
+        if matches!(self, Self::SelectedProvider) && !ordered {
+            return Err(PublishedValueError::Invalid("provider schema order"));
+        }
+        Ok(())
+    }
+
+    fn duplicate_error(self) -> PublishedValueError {
+        PublishedValueError::Invalid(match self {
+            Self::Constructor => "constructor schema",
+            _ => "duplicate field",
+        })
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct LocalNameTables {
-    entries: SmallMap<NameTable, ()>,
-    recent: [Option<NameTable>; RECENT_NAME_TABLES],
+    entries: NameIndex,
+    // The content index keeps every allocation named by this table alive.
+    canonical: fxhash::FxHashMap<usize, NameBody>,
+    recent: [Option<CheckedNames>; RECENT_NAME_TABLES],
     relocated: Option<Box<fxhash::FxHashSet<usize>>>,
     pub(super) repeated_records: usize,
     pub(super) rows: Vec<PublishedNodeId>,
 }
 
-pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
-    let names = match row {
-        PublishedNode::Struct { names, .. } => names,
-        PublishedNode::Provider(provider) if !provider.has_fixed_names() => &provider.names.backing,
-        PublishedNode::Function(function) => &function.capture_names,
+fn row_names(row: &PublishedNode) -> Option<(&NameTable, NameUse)> {
+    let (names, usage) = match row {
+        PublishedNode::Struct { names, .. } => (names, NameUse::Field),
+        PublishedNode::Provider(provider) if !provider.has_fixed_names() => (
+            &provider.names.backing,
+            if provider.names.has_selection() {
+                NameUse::SelectedProvider
+            } else {
+                NameUse::Field
+            },
+        ),
+        PublishedNode::Function(function) => (&function.capture_names, NameUse::Field),
         PublishedNode::ProviderConstructor(constructor) => match &constructor.schema {
             PublishedProviderSchema::List(names)
             | PublishedProviderSchema::Documented(names)
-            | PublishedProviderSchema::Initialized(names) => names,
+            | PublishedProviderSchema::Initialized(names) => (names, NameUse::Constructor),
             PublishedProviderSchema::Schemaless => return None,
         },
         _ => return None,
     };
-    (!names.is_empty()).then(|| (Arc::as_ptr(names).cast::<()>() as usize, names.len()))
+    (!names.is_empty()).then_some((names, usage))
+}
+
+pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
+    row_names(row).map(|(names, _)| (name_address(names), names.len()))
+}
+
+fn name_address(names: &NameTable) -> usize {
+    Arc::as_ptr(names).cast::<()>() as usize
+}
+
+pub(super) fn relocated_name_bytes(row: &PublishedNode) -> usize {
+    row_names(row).map_or(0, |(names, _)| name_bytes(names))
 }
 
 impl PublishedValueArenaBuilder {
-    pub(super) fn intern_row_names(
+    pub(super) fn prepare_row_names(
+        &mut self,
+        row: &PublishedNode,
+        other_bytes: usize,
+    ) -> Result<Option<PreparedRowNames>, PublishedValueError> {
+        let Some((names, usage)) = row_names(row) else {
+            return Ok(None);
+        };
+        self.prepare_name_table(names, usage, other_bytes).map(Some)
+    }
+
+    pub(super) fn commit_row_names(
         &mut self,
         id: PublishedNodeId,
         row: &mut PublishedNode,
-        name_bytes: usize,
+        prepared: Option<PreparedRowNames>,
     ) -> Result<(), PublishedValueError> {
+        let Some(prepared) = prepared else {
+            return Ok(());
+        };
         let names = match row {
             PublishedNode::Struct { names, .. } => names,
-            PublishedNode::Provider(provider) if !provider.has_fixed_names() => {
-                &mut provider.names.backing
-            }
+            PublishedNode::Provider(provider) => &mut provider.names.backing,
             PublishedNode::Function(function) => &mut function.capture_names,
             PublishedNode::ProviderConstructor(constructor) => match &mut constructor.schema {
                 PublishedProviderSchema::List(names)
                 | PublishedProviderSchema::Documented(names)
                 | PublishedProviderSchema::Initialized(names) => names,
-                PublishedProviderSchema::Schemaless => return Ok(()),
+                PublishedProviderSchema::Schemaless => unreachable!("prepared schema names"),
             },
-            _ => return Ok(()),
+            _ => unreachable!("prepared row names"),
         };
-        if names.is_empty() {
-            return Ok(());
-        }
-        let mut entries = std::mem::take(&mut self.name_tables.entries);
-        let result = self.intern_name_table(&mut entries, names, name_bytes);
-        self.name_tables.entries = entries;
-        if result? {
+        if self.commit_name_table(names, prepared)? {
             self.record_name_row(id)?;
         }
         Ok(())
@@ -123,58 +203,152 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn intern_name_table(
+    fn prepare_name_table(
         &mut self,
-        entries: &mut SmallMap<NameTable, ()>,
-        names: &mut NameTable,
-        name_bytes: usize,
-    ) -> Result<bool, PublishedValueError> {
-        let recent_bytes = if entries.is_empty() {
-            std::mem::size_of_val(&self.name_tables.recent)
-        } else {
-            0
+        names: &NameTable,
+        usage: NameUse,
+        other_bytes: usize,
+    ) -> Result<PreparedRowNames, PublishedValueError> {
+        self.charge_name_memo(1, 0)?;
+        let ready = |prior: CheckedNames, slot| {
+            usage.check_order(prior.body.ordered)?;
+            Ok(PreparedRowNames {
+                slot,
+                body: prior.body,
+                table: PreparedNameTable::Shared(prior.names),
+            })
         };
-        self.charge_name_memo(1, recent_bytes)?;
+        if let Some(&body) = self.name_tables.canonical.get(&name_address(names)) {
+            return ready(
+                CheckedNames {
+                    names: names.clone(),
+                    body,
+                },
+                None,
+            );
+        }
+
+        self.charge_name_memo(1, 0)?;
         let slot = recent_slot(names);
-        if let Some(prior) = self.name_tables.recent[slot].clone() {
-            if self.name_tables_equal(&prior, names)? {
-                self.share_name_table(names, prior, name_bytes);
-                return Ok(false);
-            }
+        if let Some(prior) = self.name_tables.recent[slot].clone()
+            && self.name_tables_equal(&prior.names, names)?
+        {
+            return ready(prior, Some(slot));
         }
 
         self.charge_name_memo(names.len(), 0)?;
+        let bytes = name_bytes(names);
+        if bytes.saturating_add(other_bytes) > BYTE_LIMIT {
+            return Err(PublishedValueError::Limit("row bytes"));
+        }
         let key = Hashed::new(names.clone());
+        let entries = std::mem::take(&mut self.name_tables.entries);
+        let result = self.find_name_table(&entries, key.hash(), names);
+        self.name_tables.entries = entries;
+        if let Some(prior) = result? {
+            return ready(prior, Some(slot));
+        }
+
+        let ordered = names.windows(2).all(|pair| pair[0] < pair[1]);
+        usage.check_order(ordered)?;
+        if !ordered {
+            let mut seen = fxhash::FxHashSet::default();
+            for name in names.iter() {
+                if !seen.insert(name.as_str()) {
+                    return Err(usage.duplicate_error());
+                }
+            }
+        }
+        Ok(PreparedRowNames {
+            slot: Some(slot),
+            body: NameBody {
+                bytes: bytes
+                    .try_into()
+                    .map_err(|_| PublishedValueError::Limit("row bytes"))?,
+                ordered,
+            },
+            table: PreparedNameTable::New(key),
+        })
+    }
+
+    fn find_name_table(
+        &mut self,
+        entries: &NameIndex,
+        hash: starlark_map::StarlarkHashValue,
+        names: &NameTable,
+    ) -> Result<Option<CheckedNames>, PublishedValueError> {
         let mut shared = None;
-        {
-            let builder = RefCell::new(&mut *self);
-            entries
-                .get_hashed_bounded(
-                    key.hash(),
-                    |prior| {
-                        if builder.borrow_mut().name_tables_equal(prior, names)? {
-                            shared = Some(prior.clone());
-                            Ok(true)
-                        } else {
-                            Ok(false)
-                        }
-                    },
-                    |work, bytes| builder.borrow_mut().charge_name_memo(work, bytes),
-                )
-                .map_err(name_memo_error)?;
-        }
-        let inserted = shared.is_none();
-        if let Some(shared) = shared {
-            self.share_name_table(names, shared, name_bytes);
-        } else {
-            entries
-                .try_insert_unique_hashed_bounded(key, (), |work, bytes| {
+        let builder = RefCell::new(self);
+        let body = entries
+            .get_hashed_bounded(
+                hash,
+                |prior| {
+                    if builder.borrow_mut().name_tables_equal(prior, names)? {
+                        shared = Some(prior.clone());
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                },
+                |work, bytes| builder.borrow_mut().charge_name_memo(work, bytes),
+            )
+            .map_err(name_memo_error)?;
+        Ok(shared
+            .zip(body)
+            .map(|(names, body)| CheckedNames { names, body: *body }))
+    }
+
+    fn commit_name_table(
+        &mut self,
+        names: &mut NameTable,
+        prepared: PreparedRowNames,
+    ) -> Result<bool, PublishedValueError> {
+        let PreparedRowNames { slot, body, table } = prepared;
+        let inserted = match table {
+            PreparedNameTable::New(key) => {
+                if self.name_tables.entries.is_empty() {
+                    self.producer_scratch()
+                        .charge_bytes(size_of::<[Option<CheckedNames>; RECENT_NAME_TABLES]>())?;
+                }
+                let mut entries = std::mem::take(&mut self.name_tables.entries);
+                let result = entries.try_insert_unique_hashed_bounded(key, body, |work, bytes| {
                     self.charge_name_memo(work, bytes)
-                })
-                .map_err(name_memo_error)?;
+                });
+                self.name_tables.entries = entries;
+                result.map_err(name_memo_error)?;
+                self.record_canonical_names(names, body)?;
+                true
+            }
+            PreparedNameTable::Shared(shared) => {
+                // Every row pays the full draft body before canonicalization.
+                self.name_tables.repeated_records += names.len();
+                self.producer_scratch_bytes += body.bytes as usize;
+                *names = shared;
+                false
+            }
+        };
+        if let Some(slot) = slot {
+            self.name_tables.recent[slot] = Some(CheckedNames {
+                names: names.clone(),
+                body,
+            });
         }
-        self.name_tables.recent[slot] = Some(names.clone());
         Ok(inserted)
+    }
+
+    fn record_canonical_names(
+        &mut self,
+        names: &NameTable,
+        body: NameBody,
+    ) -> Result<(), PublishedValueError> {
+        let canonical = &self.name_tables.canonical;
+        if canonical.len() == canonical.capacity() {
+            let buckets = ((canonical.len() + 1) * 4).next_power_of_two();
+            self.charge_name_memo(1, buckets * (size_of::<(usize, NameBody)>() + 1))?;
+            self.name_tables.canonical.reserve(1);
+        }
+        self.name_tables.canonical.insert(name_address(names), body);
+        Ok(())
     }
 
     fn name_tables_equal(
@@ -197,13 +371,6 @@ impl PublishedValueArenaBuilder {
         Ok(true)
     }
 
-    fn share_name_table(&mut self, names: &mut NameTable, shared: NameTable, name_bytes: usize) {
-        // Row inspection has paid the full draft body before this swap.
-        self.name_tables.repeated_records += names.len();
-        self.producer_scratch_bytes += name_bytes;
-        *names = shared;
-    }
-
     fn charge_name_memo(&mut self, work: usize, bytes: usize) -> Result<(), PublishedValueError> {
         for _ in 0..work {
             self.charge_visit()?;
@@ -212,8 +379,15 @@ impl PublishedValueArenaBuilder {
     }
 }
 
-// Index a bounded hint using only the header and endpoints of the first name.
-// A hit still compares the complete ordered table before sharing it.
+fn name_bytes(names: &[CompactString]) -> usize {
+    names.iter().fold(0usize, |bytes, name| {
+        bytes
+            .saturating_add(name.len())
+            .saturating_add(size_of::<CompactString>())
+    })
+}
+
+// The content hint uses only the first field. A hit still compares all names.
 fn recent_slot(names: &[CompactString]) -> usize {
     let first = names[0].as_bytes();
     fxhash::hash(&(names.len(), first.len(), first.first(), first.last())) % RECENT_NAME_TABLES
@@ -233,32 +407,79 @@ mod tests {
     #[test]
     fn a_colliding_recent_table_still_uses_exact_ordered_names() {
         let mut builder = PublishedValueArenaBuilder::new();
-        let mut entries = SmallMap::new();
-        let a: NameTable = Arc::from([CompactString::new("field"), CompactString::new("left")]);
-        let b: NameTable = Arc::from([CompactString::new("field"), CompactString::new("right")]);
+        let a: NameTable = Arc::from(["field".into(), "leaf".into()]);
+        let b: NameTable = Arc::from(["field".into(), "loaf".into()]);
+        assert_eq!(recent_slot(&a), recent_slot(&b));
         let mut first = a.clone();
         let mut collision = b.clone();
-        builder
-            .intern_name_table(&mut entries, &mut first, 0)
-            .unwrap();
-        builder
-            .intern_name_table(&mut entries, &mut collision, 0)
-            .unwrap();
-        assert_eq!(entries.len(), 2);
+        let intern = |builder: &mut PublishedValueArenaBuilder, names: &mut NameTable| {
+            let prepared = builder
+                .prepare_name_table(names, NameUse::Field, 0)
+                .unwrap();
+            builder.charge_bytes(prepared.bytes()).unwrap();
+            builder.commit_name_table(names, prepared).unwrap();
+        };
+        intern(&mut builder, &mut first);
+        intern(&mut builder, &mut collision);
+        assert_eq!(builder.name_tables.entries.len(), 2);
         assert!(Arc::ptr_eq(&b, &collision));
 
+        let before = builder.charged_visits();
+        intern(&mut builder, &mut first);
+        assert_eq!(builder.charged_visits() - before, 1);
+
         let mut again: NameTable = Arc::from(a.as_ref());
-        builder
-            .intern_name_table(&mut entries, &mut again, 0)
-            .unwrap();
+        intern(&mut builder, &mut again);
         assert!(Arc::ptr_eq(&first, &again));
         let before = builder.charged_visits();
-        builder
-            .intern_name_table(&mut entries, &mut again, 0)
-            .unwrap();
+        intern(&mut builder, &mut again);
         assert_eq!(builder.charged_visits() - before, 1);
     }
 
+    #[test]
+    fn sharing_name_bytes_preserves_arity_and_selected_schema_order_checks() {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let names: NameTable = Arc::from(["z".into(), "a".into()]);
+        let row = builder.reserve().unwrap();
+        let values = builder
+            .append_edges(&[PublishedEdge::Local(row); 2])
+            .unwrap();
+        builder
+            .set_node(
+                row,
+                PublishedNode::Struct {
+                    names: names.clone(),
+                    values,
+                },
+            )
+            .unwrap();
+
+        let row = builder.reserve().unwrap();
+        assert_eq!(
+            builder.set_node(
+                row,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: PublishedProviderIdentity::Builtin(
+                        PublishedBuiltinProviderId::ToolchainInfo,
+                    ),
+                    names: PublishedProviderNames::from_schema(
+                        names.clone(),
+                        3.try_into().unwrap()
+                    )
+                    .unwrap(),
+                    values,
+                    has_schema: true,
+                    files_to_run: None
+                })
+            ),
+            Err(PublishedValueError::Invalid("provider schema order"))
+        );
+        let values = builder.append_edges(&[PublishedEdge::Local(row)]).unwrap();
+        assert_eq!(
+            builder.set_node(row, PublishedNode::Struct { names, values }),
+            Err(PublishedValueError::Invalid("field count"))
+        );
+    }
     #[test]
     fn ordered_names_share_one_body_and_keep_distinct_values_and_references() {
         let mut builder = PublishedValueArenaBuilder::new();

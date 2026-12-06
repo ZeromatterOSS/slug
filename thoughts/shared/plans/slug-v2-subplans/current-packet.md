@@ -164,8 +164,10 @@ skipped 31 backing reads and was discarded. Memoized arena and body hits use
 already admitted buckets. The 56.33 s replay raises admitted import facts at
 the grouped refusal from 113,701 to 115,456. All 395 Build API O3 checks pass.
 Borrowed provider field ordering avoids temporary owned names. All 96 focused
-Loading and Analysis O3 checks pass. The 56.08 s replay reaches the same two
-visit refusals. The 27 s gate stays open.
+Loading and Analysis O3 checks pass. The exact name table index serves 781 hits
+across 15 tables and cuts memo visits from 4,761 to 1,061. All 396 Build API O3
+checks pass. The 56.15 s replay reaches 12 grouped roots after the sealed seed,
+up from nine, and still hits the 65,536-visit cap. The 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

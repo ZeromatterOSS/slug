@@ -128,7 +128,9 @@ source rows. Canonical local facts preserve full source equality and validate
 incoming manifests exactly; all original client-data metadata remains forecast.
 Captured sets retain original ordered members; outward sets remain unsupported.
 Provider capture orders borrowed field names and copies them only when no
-existing name table exactly matches the fields.
+existing name table exactly matches the fields. Publication reuses validated
+name bytes and order through the owning allocation or an exact content match.
+Each named row still checks field arity and its schema order requirements.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.

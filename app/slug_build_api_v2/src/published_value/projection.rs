@@ -174,9 +174,8 @@ fn parameters(
 pub(super) fn inspect_row(
     row: &PublishedNode,
     edges: &[PublishedEdge],
-    relocated_names: bool,
     mut check: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
-) -> Result<(usize, usize, usize), PublishedValueError> {
+) -> Result<(usize, usize), PublishedValueError> {
     let mut count = 0usize;
     visit_edges(row, edges, &[], false, |e| {
         count = count
@@ -187,55 +186,28 @@ pub(super) fn inspect_row(
         }
         check(e)
     })?;
-    let names = |names: &[compact_str::CompactString],
-                 count: usize,
-                 r: PublishedEdgeRange|
-     -> Result<usize, PublishedValueError> {
-        if names.len() > NODE_LIMIT {
+    let check_arity = |backing_len, count, values| {
+        if backing_len > NODE_LIMIT {
             return Err(PublishedValueError::Limit("names"));
         }
-        if count != range(edges, r)?.len() {
+        if count != range(edges, values)?.len() {
             return Err(PublishedValueError::Invalid("field count"));
         }
-        let mut seen = (!relocated_names).then(fxhash::FxHashSet::default);
-        let mut bytes = 0usize;
-        for name in names {
-            if seen
-                .as_mut()
-                .is_some_and(|seen| !seen.insert(name.as_str()))
-            {
-                return Err(PublishedValueError::Invalid("duplicate field"));
-            }
-            bytes = bytes
-                .checked_add(name.len() + std::mem::size_of::<compact_str::CompactString>())
-                .ok_or(PublishedValueError::Limit("names"))?;
-        }
-        Ok(bytes)
+        Ok(())
     };
     let mut bytes = 0usize;
-    let mut name_bytes = 0usize;
     match row {
         PublishedNode::Dictionary(r) if range(edges, *r)?.len() % 2 != 0 => {
             return Err(PublishedValueError::Invalid("dictionary pairs"));
         }
-        PublishedNode::Struct { names: n, values } => name_bytes = names(n, n.len(), *values)?,
+        PublishedNode::Struct { names, values } => {
+            check_arity(names.len(), names.len(), *values)?;
+        }
         PublishedNode::Provider(p) => {
-            if p.has_fixed_names() {
-                if p.names.len() != range(edges, p.values)?.len() {
-                    return Err(PublishedValueError::Invalid("field count"));
-                }
-            } else {
-                if p.names.has_selection()
-                    && !relocated_names
-                    && p.names.backing.windows(2).any(|pair| pair[0] >= pair[1])
-                {
-                    return Err(PublishedValueError::Invalid("provider schema order"));
-                }
-                name_bytes = names(&p.names.backing, p.names.len(), p.values)?;
-            }
+            check_arity(p.names.backing_len(), p.names.len(), p.values)?;
         }
         PublishedNode::Function(f) => {
-            name_bytes = names(&f.capture_names, f.capture_names.len(), f.captures)?;
+            check_arity(f.capture_names.len(), f.capture_names.len(), f.captures)?;
             bytes = bytes.saturating_add(code_bytes(&f.code));
             bytes = bytes.saturating_add(parameter_bytes(&f.parameters));
         }
@@ -248,21 +220,6 @@ pub(super) fn inspect_row(
         PublishedNode::ProviderConstructor(c) => {
             if matches!(c.schema, PublishedProviderSchema::Initialized(_)) != c.init.is_some() {
                 return Err(PublishedValueError::Invalid("constructor initializer"));
-            }
-            let n = match &c.schema {
-                PublishedProviderSchema::Schemaless => &[][..],
-                PublishedProviderSchema::List(n)
-                | PublishedProviderSchema::Documented(n)
-                | PublishedProviderSchema::Initialized(n) => &**n,
-            };
-            let mut seen = (!relocated_names).then(fxhash::FxHashSet::default);
-            for name in n {
-                if seen.as_mut().is_some_and(|seen| !seen.insert(name)) {
-                    return Err(PublishedValueError::Invalid("constructor schema"));
-                }
-                name_bytes = name_bytes
-                    .saturating_add(name.len())
-                    .saturating_add(std::mem::size_of::<compact_str::CompactString>());
             }
         }
         PublishedNode::CcVariables(v) => {
@@ -285,11 +242,7 @@ pub(super) fn inspect_row(
         }
         _ => {}
     }
-    let bytes = bytes.saturating_add(name_bytes);
-    if bytes > BYTE_LIMIT {
-        return Err(PublishedValueError::Limit("row bytes"));
-    }
-    Ok((bytes, count, name_bytes))
+    Ok((bytes, count))
 }
 fn code_bytes(c: &PublishedCode) -> usize {
     c.globals.iter().fold(c.name.len(), |n, g| {
