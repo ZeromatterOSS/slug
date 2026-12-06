@@ -944,11 +944,11 @@ pub fn starlark_user_provider_fields<'v>(
 /// ordinary borrowed row order is suitable for preflight, not canonical output.
 pub fn visit_starlark_provider_fields<'v>(
     value: Value<'v>,
-    visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+    visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
 ) -> Result<bool, String> {
     fn user<'v, V: ValueLike<'v>>(
-        provider: &LoadingStarlarkUserProviderGen<V>,
-        visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+        provider: &'v LoadingStarlarkUserProviderGen<V>,
+        visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
     ) -> Result<(), String> {
         match &provider.fields {
             LoadingProviderFieldsGen::Schemaful { schema, values, .. } => {
@@ -968,8 +968,8 @@ pub fn visit_starlark_provider_fields<'v>(
         Ok(())
     }
     fn toolchain<'v, V: ValueLike<'v>>(
-        provider: &StarlarkToolchainInfoGen<V>,
-        visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+        provider: &'v StarlarkToolchainInfoGen<V>,
+        visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
     ) -> Result<(), String> {
         for (name, value) in provider.names.iter().zip(&provider.values) {
             visitor(name.as_str(), value.to_value())?;

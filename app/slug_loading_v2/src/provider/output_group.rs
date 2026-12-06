@@ -104,11 +104,11 @@ impl<'v> StarlarkOutputGroupInfo<'v> {
 
     pub(super) fn visit_fields(
         value: Value<'v>,
-        visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+        visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
     ) -> Result<bool, String> {
         fn visit<'v, V: ValueLike<'v>>(
-            value: &StarlarkOutputGroupInfoGen<V>,
-            visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+            value: &'v StarlarkOutputGroupInfoGen<V>,
+            visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
         ) -> Result<(), String> {
             for (name, value) in value.names.iter().zip(&value.values) {
                 visitor(name.as_str(), value.to_value())?;

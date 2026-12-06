@@ -38,7 +38,7 @@ impl EmptyInstrumentedFiles {
 
     pub(super) fn visit_fields<'v>(
         &'v self,
-        visitor: &mut dyn FnMut(&str, Value<'v>) -> Result<(), String>,
+        visitor: &mut dyn FnMut(&'v str, Value<'v>) -> Result<(), String>,
     ) -> Result<(), String> {
         for (name, value) in FIELDS.into_iter().zip(self.fields) {
             visitor(name, value.to_value())?;

@@ -127,6 +127,8 @@ Publication budgets cover declared owner/import DAGs and actual shared immutable
 source rows. Canonical local facts preserve full source equality and validate
 incoming manifests exactly; all original client-data metadata remains forecast.
 Captured sets retain original ordered members; outward sets remain unsupported.
+Provider capture orders borrowed field names and copies them only when no
+existing name table exactly matches the fields.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.

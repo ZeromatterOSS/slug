@@ -624,19 +624,33 @@ impl<'v> PublicationBuilder<'v> {
         }
         if let Some((identity, count, has_schema, hidden, shared_names)) = provider_header(value) {
             self.membership(count)?;
+            self.graph
+                .producer_scratch()
+                .charge_bytes(count * std::mem::size_of::<&str>())
+                .map_err(|error| error.to_string())?;
             let mut fields = Vec::with_capacity(count);
             visit_provider_fields(value, &mut |name, child| {
-                fields.push((self.text(name)?, child));
+                if fields.len() == count {
+                    return Err("provider field count changed during capture".into());
+                }
+                fields.push((name, child));
                 Ok(())
             })?;
-            fields.sort_by(|(a, _), (b, _)| a.cmp(b));
-            let shared_names =
-                shared_names.filter(|names| names.iter().eq(fields.iter().map(|(name, _)| name)));
+            if fields.len() != count {
+                return Err("provider field count changed during capture".into());
+            }
+            fields.sort_unstable_by_key(|(name, _)| *name);
+            let shared_names = shared_names.filter(|names| {
+                names
+                    .iter()
+                    .map(CompactString::as_str)
+                    .eq(fields.iter().map(|(name, _)| *name))
+            });
             let mut names = shared_names.is_none().then(|| Vec::with_capacity(count));
             let mut edges = Vec::with_capacity(count);
             for (name, child) in fields {
                 if let Some(names) = &mut names {
-                    names.push(name);
+                    names.push(self.text(name)?);
                 }
                 edges.push(self.member_edge(
                     Some(carrier),

@@ -595,7 +595,7 @@ pub(crate) fn provider_header(
 }
 pub(crate) fn visit_provider_fields<'v>(
     value: starlark::values::Value<'v>,
-    visitor: &mut dyn FnMut(&str, starlark::values::Value<'v>) -> Result<(), String>,
+    visitor: &mut dyn FnMut(&'v str, starlark::values::Value<'v>) -> Result<(), String>,
 ) -> Result<bool, String> {
     if let Some(value) = super::EmptyInstrumentedFiles::from_value(value) {
         value.visit_fields(visitor)?;
@@ -624,7 +624,7 @@ pub(crate) fn visit_provider_fields<'v>(
 /// The producer and original replay borrow exactly the same physical fields.
 pub(crate) fn visit_original_provider_fields<'v>(
     value: starlark::values::Value<'v>,
-    visitor: &mut dyn FnMut(&str, starlark::values::Value<'v>) -> Result<(), String>,
+    visitor: &mut dyn FnMut(&'v str, starlark::values::Value<'v>) -> Result<(), String>,
 ) -> Result<(), String> {
     if slug_loading_v2::provider::visit_starlark_provider_fields(value, visitor)?
         || visit_provider_fields(value, visitor)?
