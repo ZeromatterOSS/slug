@@ -16,6 +16,16 @@ pub(super) struct ArchiveReadFile {
     _credit: ResourceCredit,
 }
 
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl ArchiveReadFile {
+    pub(super) fn new(file: File, credit: ResourceCredit) -> Arc<Self> {
+        Arc::new(Self {
+            file,
+            _credit: credit,
+        })
+    }
+}
+
 impl ReadRootFile {
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn archive(
@@ -25,10 +35,7 @@ impl ReadRootFile {
         // The builder has finished the layered setup and no longer shares its
         // acquisition debit. Reuse that debit for the published read file.
         let credit = Arc::into_inner(credit).ok_or(PhysicalRootError::Resource)?;
-        Ok(Self::Archive(Arc::new(ArchiveReadFile {
-            file,
-            _credit: credit,
-        })))
+        Ok(Self::Archive(ArchiveReadFile::new(file, credit)))
     }
 
     pub(super) fn file(&self) -> &File {

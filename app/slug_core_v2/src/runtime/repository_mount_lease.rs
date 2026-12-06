@@ -22,6 +22,9 @@ use slug_bzlmod_v2::RepositoryWorkspaceState;
 
 use super::*;
 use crate::runtime::repository_process_wire as wire;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[path = "repository_physical_root/archive_read_group.rs"]
+pub(super) mod archive_read_group;
 #[path = "repository_process_view_batch.rs"]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(super) mod batch;

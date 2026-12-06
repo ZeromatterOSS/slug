@@ -18,6 +18,8 @@ pub(super) const SELECTED_SCRATCH_QUOTA: (u64, u64) = (128 * 1024 * 1024, 4096);
 pub(super) const SELECTED_MAX_FILE_BYTES: u64 = 32 * 1024 * 1024;
 pub(super) const SELECTED_RUNTIME_ROOT: &str = "/__slug_runtime";
 pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 65_536);
+pub(super) const ARCHIVE_READ_GROUP_ROOT: &str = "/__slug_archive_read_group";
+pub(super) const MAX_ARCHIVE_READ_GROUP_MEMBERS: usize = 32;
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MAX_ITEMS: usize = 8192;
 pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
@@ -63,6 +65,7 @@ pub(super) enum RunMode {
     FinalizeProjectedArchiveLower = 20,
     // The retired mode 21 grew a fixed quota without receiving a growth frame.
     GrowArchiveUpper = 22,
+    PackArchiveReadGroup = 23,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
@@ -122,6 +125,7 @@ impl RunMode {
                 | Self::PrepareArchiveOverlayProcess
                 | Self::FinalizeProjectedArchiveLower
                 | Self::GrowArchiveUpper
+                | Self::PackArchiveReadGroup
         )
     }
     pub fn expects_quota(self) -> bool {
@@ -139,6 +143,7 @@ impl RunMode {
     }
     pub fn selected_root(self) -> Option<&'static str> {
         match self {
+            Self::PackArchiveReadGroup => Some(ARCHIVE_READ_GROUP_ROOT),
             Self::InitializeSelectedScratch => Some(SELECTED_SCRATCH_ROOT),
             Self::InitializeSelectedRuntime
             | Self::FinalizeSelectedRuntime
@@ -177,6 +182,7 @@ impl TryFrom<u8> for RunMode {
             19 => Ok(Self::ContinueExecuteLayered),
             20 => Ok(Self::FinalizeProjectedArchiveLower),
             22 => Ok(Self::GrowArchiveUpper),
+            23 => Ok(Self::PackArchiveReadGroup),
             _ => Err(invalid()),
         }
     }
@@ -269,6 +275,7 @@ impl RunPlan {
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
         let selected_exec = self.mode.selected_execution();
+        let pack = self.mode == RunMode::PackArchiveReadGroup;
         let selected = self.mode.selected_root();
         let mut scaffold = if let Some(selected) = selected {
             if display != selected.as_bytes() {
@@ -296,7 +303,8 @@ impl RunPlan {
             || (self.mode.has_payload() && self.argv.is_empty())
             || (!self.mode.has_payload() && self.cwd != self.display)
             || self.views.len() > MAX_VIEWS
-            || (!(self.mode.selected_workspace() || self.mode.has_payload())
+            || (pack && !(2..=MAX_ARCHIVE_READ_GROUP_MEMBERS).contains(&self.views.len()))
+            || (!(pack || self.mode.selected_workspace() || self.mode.has_payload())
                 && !self.views.is_empty())
             || (self.mode.selected_workspace() && self.views.len() > MAX_SELECTED_TOOL_VIEWS)
             || (selected_exec && self.index != 0)

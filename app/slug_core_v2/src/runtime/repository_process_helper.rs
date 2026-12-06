@@ -197,6 +197,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     setup::host_view(plan)?;
     setup::mountpoint(plan)?;
     send(plan, Kind::Ready, [0; 8], &[])?;
+    if plan.mode == RunMode::PackArchiveReadGroup {
+        return pack_archive_read_group(plan, deadline);
+    }
     let composed = plan.mode == RunMode::ComposeSelectedRuntime;
     let layered = plan.mode == RunMode::ExecuteSelectedLayeredWorkspace;
     let root_kind = if plan.mode.archive_overlay() {
@@ -476,15 +479,41 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         }
     }
     if !plan.mode.has_payload() {
-        let mut status = 0;
-        let waited = unsafe { libc::waitpid(-1, &mut status, libc::__WALL | libc::WNOHANG) };
-        if waited != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::ECHILD) {
-            return Err(invalid(12));
-        }
-        send(plan, Kind::Done, [0, 1, 0, 0, 0, 0, 0, 0], &[])?;
-        return Ok(());
+        return finish_without_payload(plan);
     }
     supervisor::execute(plan, deadline)
+}
+
+fn pack_archive_read_group(plan: &RunPlan, deadline: Instant) -> Result<()> {
+    const GROUP_PARENT_STAGE: u64 = 21;
+    const GROUP_MEMBER_STAGE: u64 = 22;
+    let parent = archive_read_group::empty_parent(&plan.display, plan.views.len())
+        .map_err(|error| native(GROUP_PARENT_STAGE, error))?;
+    for (index, view) in plan.views.iter().enumerate() {
+        let mut words = [0; 8];
+        words[0] = index as u64;
+        let [token]: [File; 1] = receive_words(plan, Kind::Incoming, 1, words, deadline)?
+            .try_into()
+            .map_err(|_| invalid(8))?;
+        archive_read_group::attach_member(&parent, index, &token, view)
+            .map_err(|error| native(GROUP_MEMBER_STAGE, error))?;
+    }
+    send(plan, Kind::Successor, [0; 8], &[parent.as_fd()])?;
+    drop(parent);
+    receive(plan, Kind::Ack, 0, deadline)?;
+    setup::finish_mounts(plan)?;
+    setup::retire_privileges()?;
+    setup::limits(plan.timeout_millis, plan.mode)?;
+    finish_without_payload(plan)
+}
+
+fn finish_without_payload(plan: &RunPlan) -> Result<()> {
+    let mut status = 0;
+    let waited = unsafe { libc::waitpid(-1, &mut status, libc::__WALL | libc::WNOHANG) };
+    if waited != -1 || io::Error::last_os_error().raw_os_error() != Some(libc::ECHILD) {
+        return Err(invalid(12));
+    }
+    send(plan, Kind::Done, [0, 1, 0, 0, 0, 0, 0, 0], &[])
 }
 
 fn send_mount_successor(

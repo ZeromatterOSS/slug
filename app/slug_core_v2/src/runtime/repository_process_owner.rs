@@ -132,6 +132,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
         words: [u64; 8],
         quota: Option<[u64; 8]>,
     ) -> Result<(), PhysicalRootError>;
+    fn verify_archive_read_group(&mut self, _parent: File) -> Result<(), PhysicalRootError> {
+        Err(PhysicalRootError::Mode)
+    }
     fn verify_selected_base(
         &mut self,
         _attached: File,
@@ -933,7 +936,22 @@ fn drive<L: ProcessLaunch>(
                         )?;
                     }
                     Kind::Successor
+                        if owner.mode() == RunMode::PackArchiveReadGroup
+                            && phase == Phase::Successor
+                            && rights.len() == 1
+                            && zero(&frame.words) =>
+                    {
+                        owner.verify_archive_read_group(rights.pop().unwrap())?;
+                        wire::send(
+                            child.control.as_fd(),
+                            &Frame::new(Kind::Ack, frame.nonce, frame.index),
+                            &[],
+                        )?;
+                        phase = Phase::Running;
+                    }
+                    Kind::Successor
                         if rights.len() == 3
+                            && owner.mode() != RunMode::PackArchiveReadGroup
                             && ((phase == Phase::AfterQuota && owner.mode().expects_quota())
                                 || (phase == Phase::Successor
                                     && !owner.mode().expects_quota())) =>

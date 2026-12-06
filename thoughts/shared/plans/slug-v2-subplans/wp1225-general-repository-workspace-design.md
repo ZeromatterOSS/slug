@@ -289,12 +289,12 @@ initial Execute token. Reads check its mount identity and frozen filesystem
 facts. Execute transfers the token through the existing linear protocol and
 retains a separate successor only after a successful transfer.
 
-Pack eligible sealed Archive mounts at writer retirement, after DICE and native
-jobs drain. Move the detached tokens into fixed slots on a read-only detached
-parent and verify each original mount identity before publishing any slot.
-Streaming readers pin their existing charged descriptor. Keep the backing
-charges independently of slot storage. New reads cross only their verified
-slot, then use the ordinary rooted reader with a charged descriptor.
+Pack eligible sealed Archive mounts at writer retirement after DICE and native
+jobs drain. The installed runner moves the tokens into fixed slots on a detached
+read-only parent and verifies the original mount identities after helper reap.
+The parent holds all backing charges. Streaming readers pin their existing
+charged descriptor. New reads cross only their verified slot before ordinary
+rooted IO.
 
 [Request work admission][staged-request-work] carries the six unused work
 allowances across the exact retiring scope. Each successor must satisfy both
