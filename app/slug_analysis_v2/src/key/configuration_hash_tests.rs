@@ -246,14 +246,18 @@ fn configuration_bucket_preserves_full_identity_and_layout() {
 fn configured_target_hash_preserves_complete_artifact_identity() {
     for configuration in variants() {
         let label = CanonicalLabel::parse("@@//pkg:target").unwrap();
-        for target in [
-            ConfiguredTargetKey::new(label.clone(), configuration.clone()),
-            ConfiguredTargetKey::without_rule_transition(label.clone(), configuration.clone()),
-            ConfiguredTargetKey::new(label.clone(), configuration.clone())
-                .with_toolchain_execution_platform(Arc::new(
-                    CanonicalLabel::parse("@@//platform:exec").unwrap(),
-                )),
-        ] {
+        let applying = ConfiguredTargetKey::new(label.clone(), configuration.clone());
+        let preferred = applying
+            .clone()
+            .with_toolchain_execution_platform(Arc::new(
+                CanonicalLabel::parse("@@//platform:exec").unwrap(),
+            ));
+        let skipped = preferred.reconfigure(configuration.clone(), false);
+        let rebuilt = skipped.reconfigure(configuration.clone(), true);
+        assert_eq!(rebuilt, applying);
+        assert_eq!(bytes(&rebuilt), bytes(&applying));
+        for target in [applying, skipped, preferred] {
+            assert!(Arc::ptr_eq(target.label_owner(), rebuilt.label_owner()));
             let mut expected = Stream::default();
             StarlarkHashValue::new(&label).hash(&mut expected);
             expected_bucket(target.configuration(), &mut expected);

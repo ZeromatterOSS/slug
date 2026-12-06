@@ -282,28 +282,29 @@ impl ConfiguredTargetKey {
         label: Arc<CanonicalLabel>,
         configuration: ConfigurationKey,
     ) -> Self {
-        Self::new_with_rule_transition(label, configuration, true)
-    }
-
-    pub(crate) fn without_rule_transition(
-        label: CanonicalLabel,
-        configuration: ConfigurationKey,
-    ) -> Self {
-        Self::new_with_rule_transition(Arc::new(label), configuration, false)
-    }
-
-    fn new_with_rule_transition(
-        label: Arc<CanonicalLabel>,
-        configuration: ConfigurationKey,
-        should_apply_rule_transition: bool,
-    ) -> Self {
         let label_hash = StarlarkHashValue::new(label.as_ref());
         Self {
             label,
             configuration,
-            should_apply_rule_transition,
+            should_apply_rule_transition: true,
             toolchain_execution_platform: None,
             label_hash,
+        }
+    }
+
+    /// Build an ordinary target key for the new configuration using this
+    /// target's immutable label and routing hash.
+    pub(crate) fn reconfigure(
+        &self,
+        configuration: ConfigurationKey,
+        should_apply_rule_transition: bool,
+    ) -> Self {
+        Self {
+            label: self.label.clone(),
+            configuration,
+            should_apply_rule_transition,
+            toolchain_execution_platform: None,
+            label_hash: self.label_hash,
         }
     }
 
@@ -460,7 +461,8 @@ mod tests {
         let label = CanonicalLabel::parse("@@//pkg:target").unwrap();
         let configuration = ConfigurationKey::target("cfg").unwrap();
         let applying = ConfiguredTargetKey::new(label.clone(), configuration.clone());
-        let skipped = ConfiguredTargetKey::without_rule_transition(label, configuration);
+        let skipped = applying.reconfigure(configuration, false);
+        assert!(Arc::ptr_eq(applying.label_owner(), skipped.label_owner()));
         assert!(applying.should_apply_rule_transition());
         assert!(!skipped.should_apply_rule_transition());
         assert_ne!(applying, skipped);

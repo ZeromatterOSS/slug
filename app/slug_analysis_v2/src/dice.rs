@@ -871,28 +871,35 @@ fn prepare_configured_node_in_inventory(
     source_admitted: bool,
     inventory: &HostPackageInventory,
 ) -> Result<ConfiguredNodeAnalysisKey, AnalysisError> {
+    let node = if inventory_admits_null_node(&requested, source_admitted, inventory)? {
+        ConfiguredNodeKey::null(requested)
+    } else {
+        ConfiguredNodeKey::configured(ConfiguredTargetKey::new(requested, configuration))
+    };
+    ConfiguredNodeAnalysisKey::new(workspace, node)
+}
+
+fn inventory_admits_null_node(
+    requested: &CanonicalLabel,
+    source_admitted: bool,
+    inventory: &HostPackageInventory,
+) -> Result<bool, AnalysisError> {
     let package = inventory.loaded().map_err(package_inventory_error)?;
     let target = package
         .targets
         .iter()
         .find(|target| target.name == requested.target().as_str());
-    let node = if (target.is_none() && source_admitted)
-        || target.is_some_and(|target| {
-            matches!(
-                target.kind,
-                PackageTargetKind::ExportedFile | PackageTargetKind::PackageGroup { .. }
-            )
-        }) {
-        ConfiguredNodeKey::null(requested)
-    } else if target.is_none() {
-        return Err(AnalysisError::target_not_found(
-            requested,
+    match target {
+        Some(target) => Ok(matches!(
+            target.kind,
+            PackageTargetKind::ExportedFile | PackageTargetKind::PackageGroup { .. }
+        )),
+        None if source_admitted => Ok(true),
+        None => Err(AnalysisError::target_not_found(
+            requested.clone(),
             package.build_file.clone(),
-        ));
-    } else {
-        ConfiguredNodeKey::configured(ConfiguredTargetKey::new(requested, configuration))
-    };
-    ConfiguredNodeAnalysisKey::new(workspace, node)
+        )),
+    }
 }
 
 async fn build_setting_declaration(
@@ -2005,14 +2012,7 @@ async fn rule_transition_delegate(
         )));
     };
     semantic_value!(validate_transition_platform(ctx, workspace, first, second).await);
-    let delegated = if first == second {
-        ConfiguredTargetKey::new(configured_target.label().clone(), first.clone())
-    } else {
-        ConfiguredTargetKey::without_rule_transition(
-            configured_target.label().clone(),
-            first.clone(),
-        )
-    };
+    let delegated = configured_target.reconfigure(first.clone(), first == second);
     let delegated = match configured_target.toolchain_execution_platform() {
         Some(platform) => delegated.with_toolchain_execution_platform(platform.clone()),
         None => delegated,
@@ -2147,13 +2147,18 @@ async fn prepare_declared_dependency_keys(
                     .as_ref()
                     .map_err(Clone::clone)
                     .and_then(|inventory| {
-                        prepare_configured_node_in_inventory(
-                            workspace.dupe(),
-                            target.label().clone(),
-                            target.configuration().clone(),
+                        let node = if inventory_admits_null_node(
+                            target.label(),
                             source_admitted,
                             inventory,
-                        )
+                        )? {
+                            ConfiguredNodeKey::null(target.label().clone())
+                        } else {
+                            ConfiguredNodeKey::configured(
+                                target.reconfigure(target.configuration().clone(), true),
+                            )
+                        };
+                        ConfiguredNodeAnalysisKey::new(workspace.dupe(), node)
                     })
             }
             (ConfiguredNodeKey::Configured(_), None) => Err(AnalysisError::message(
