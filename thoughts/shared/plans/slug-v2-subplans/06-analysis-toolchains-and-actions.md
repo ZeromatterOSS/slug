@@ -133,6 +133,8 @@ name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
+Source Files use the native backing lookup to find the anchor's original slot.
+A different wrapper pays its own occurrence lookup and keeps a separate row.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.

@@ -171,8 +171,11 @@ up from nine. In the backing census, 6,869 source records occupy 6,692 groups
 by 512-byte address block and visit count. Only 261 repeated source records
 match a backing in their own import closure. Reusing exact capture import
 ordinals removes 3,299 visits before placement. All 76 focused Analysis O3
-tests pass. The 56.44 s replay finishes 19 grouped roots after the seed and
-still hits the 65,536-visit cap. The 27 s gate stays open.
+tests pass. The 56.44 s replay finishes 19 grouped roots after the seed.
+Source File capture shares the native backing and original occurrence lookup,
+saving another 3,290 visits before placement. All 396 Build API and 77 focused
+Analysis O3 checks pass. The 56.77 s replay finishes 24 grouped roots after
+the seed and still hits the 65,536-visit cap. The 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

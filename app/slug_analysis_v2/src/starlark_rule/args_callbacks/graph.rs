@@ -2,15 +2,20 @@
 use std::sync::Arc;
 
 use compact_str::CompactString;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_DEPTH_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_EDGE_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
+use slug_build_api_v2::published_value::PublicationRecord;
 use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedFunction;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
+use slug_build_api_v2::published_value::PublishedSourceRecord;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
 use starlark::environment::Module;
 use starlark::eval::inspect_def;
 use starlark::eval::inspect_native_bound_method;
@@ -54,6 +59,20 @@ pub(super) struct PublicationBuilder<'v> {
 enum ValueRecord {
     Existing(PublishedNodeId),
     Reserved(PublishedNodeId),
+}
+
+fn begin_value_record<'a>(
+    graph: &'a mut PublishedValueArenaBuilder,
+    remaining: &mut usize,
+    depth: usize,
+) -> Result<PublicationRecord<'a>, String> {
+    let record = graph.begin_record(depth).map_err(|e| e.to_string())?;
+    let Some(next) = remaining.checked_sub(1) else {
+        record.abort();
+        return Err("Args callable inspection visit limit".into());
+    };
+    *remaining = next;
+    Ok(record)
 }
 
 impl<'v> PublicationBuilder<'v> {
@@ -224,21 +243,13 @@ impl<'v> PublicationBuilder<'v> {
     fn record_value(&mut self, value: Value<'v>, depth: usize) -> Result<ValueRecord, String> {
         // One paid encounter owns at most one new ordinary value row. A memo
         // hit records the active retention group on its existing row.
-        let mut record = self.graph.begin_record(depth).map_err(|e| e.to_string())?;
-        self.remaining = match self.remaining.checked_sub(1) {
-            Some(remaining) => remaining,
-            None => {
-                record.abort();
-                return Err("Args callable inspection visit limit".into());
-            }
-        };
+        let mut record = begin_value_record(&mut self.graph, &mut self.remaining, depth)?;
         if let Some(&id) = self.values.get(&value.identity()) {
             record.retain(id).map_err(|e| e.to_string())?;
             return Ok(ValueRecord::Existing(id));
         }
-        // Preserve both existing aggregate pre-copy credits BEFORE the row and
-        // slot arrays can grow. The token exposes only byte admission, not its
-        // mutable owner or a reusable prepaid reservation.
+        // Admit the identity map and original slots before the row and slot
+        // arrays can grow.
         if let Err(error) = self.value_credit.map::<ValueIdentity<'v>, PublishedNodeId>(
             &mut record.producer_scratch(),
             self.values.len().saturating_add(1),
@@ -258,12 +269,68 @@ impl<'v> PublicationBuilder<'v> {
         Ok(ValueRecord::Reserved(id))
     }
 
+    fn record_source_value(
+        &mut self,
+        value: Value<'v>,
+        source: &AnalysisValue,
+        depth: usize,
+    ) -> Result<PublishedNodeId, String> {
+        let record = begin_value_record(&mut self.graph, &mut self.remaining, depth)?;
+        let result = record.source_artifact(
+            source,
+            depth + 1,
+            |record, anchor| {
+                if let Some((id, slot)) = anchor {
+                    if slot
+                        .and_then(|slot| self.roots.get(slot.index()))
+                        .is_some_and(|original| original.ptr_eq(value))
+                    {
+                        return Ok(Some(id));
+                    }
+                    record.charge_alias_lookup().map_err(|e| e.to_string())?;
+                    if let Some(&id) = self.values.get(&value.identity()) {
+                        return Ok(Some(id));
+                    }
+                    self.value_credit
+                        .map::<ValueIdentity<'v>, PublishedNodeId>(
+                            &mut record.producer_scratch(),
+                            self.values.len() + 1,
+                        )?;
+                }
+                self.remaining = self
+                    .remaining
+                    .checked_sub(1)
+                    .ok_or("Args callable inspection visit limit")?;
+                self.root_credit
+                    .vector::<Value<'v>>(record, self.roots.len() + 1)?;
+                Ok(None)
+            },
+            |e| e.to_string(),
+        )?;
+        match result {
+            PublishedSourceRecord::Existing(id) => Ok(id),
+            PublishedSourceRecord::Anchor(id) => {
+                self.bind_reserved_original(value, id)?;
+                Ok(id)
+            }
+            PublishedSourceRecord::Alias(id) => {
+                self.bind_reserved_value(value, id)?;
+                Ok(id)
+            }
+        }
+    }
+
     fn value(
         &mut self,
         value: Value<'v>,
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
     ) -> Result<PublishedNodeId, String> {
+        if let Some(file) = AnalysisArtifactValue::from_starlark(value)
+            && matches!(file.artifact(), AnalysisArtifact::Source(_))
+        {
+            return self.record_source_value(value, file.analysis_value(), depth);
+        }
         let id = match self.record_value(value, depth)? {
             ValueRecord::Existing(id) => return Ok(id),
             ValueRecord::Reserved(id) => id,
@@ -398,18 +465,6 @@ impl<'v> PublicationBuilder<'v> {
         } else if let Some(value) = value.unpack_str() {
             inspect(self)?;
             self.graph.string_leaf(value)
-        } else if let Some(file) =
-            slug_loading_v2::subrule_invocation::AnalysisArtifactValue::from_starlark(value)
-            && matches!(
-                file.artifact(),
-                slug_build_api_v2::AnalysisArtifact::Source(_)
-            )
-        {
-            inspect(self)?;
-            self.graph
-                .set_source_artifact(id, file.analysis_value())
-                .map_err(|e| e.to_string())?;
-            return Ok(true);
         } else if let Some((runfiles, occurrence)) =
             crate::analysis_value::published::runfiles_value(value)
         {
@@ -519,6 +574,16 @@ impl<'v> PublicationBuilder<'v> {
     }
     /// Bind only after the record has admitted the map/root peaks and reserved a row.
     fn bind_reserved_value(&mut self, value: Value<'v>, id: PublishedNodeId) -> Result<(), String> {
+        self.bind_reserved_original(value, id)?;
+        self.values.insert(value.identity(), id);
+        Ok(())
+    }
+
+    fn bind_reserved_original(
+        &mut self,
+        value: Value<'v>,
+        id: PublishedNodeId,
+    ) -> Result<(), String> {
         let slot = slug_build_api_v2::published_value::PublishedRootSlot::new(self.roots.len())
             .map_err(|e| e.to_string())?;
         if let Some(witnesses) = &mut self.original_witnesses {
@@ -526,7 +591,6 @@ impl<'v> PublicationBuilder<'v> {
                 .vector::<RootWitness>(&mut self.graph.producer_scratch(), witnesses.len() + 1)?;
             witnesses.push(RootWitness::new(id));
         }
-        self.values.insert(value.identity(), id);
         self.roots.push(value);
         self.graph
             .set_original_slot(id, slot)

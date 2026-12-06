@@ -1337,6 +1337,7 @@ mod feature_proof;
 #[path = "record.rs"]
 mod record;
 pub use record::PublicationRecord;
+pub use record::PublishedSourceRecord;
 
 #[path = "scratch.rs"]
 mod scratch;

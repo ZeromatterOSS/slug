@@ -30,6 +30,52 @@ impl PublishedOriginalBinding for Originals {
 }
 
 #[test]
+fn source_records_share_native_backings_and_keep_distinct_originals() {
+    let module = Module::new();
+    let artifact = AnalysisArtifact::Source(
+        slug_identity_v2::CanonicalLabel::parse("@@//pkg:file.rs").unwrap(),
+    );
+    let source = AnalysisValue::artifact(artifact.clone());
+    let alloc = |source: &AnalysisValue| {
+        module
+            .heap()
+            .alloc_simple(AnalysisArtifactValue::from_analysis_value(source).unwrap())
+    };
+    let first = alloc(&source);
+    let alias = alloc(&source);
+    let distinct = alloc(&AnalysisValue::artifact(artifact));
+    let mut b = PublicationBuilder::new(&module);
+    let mut lowerer = AnalysisValueLowerer::default();
+
+    let anchor = b.add_value(first, &mut lowerer).unwrap();
+    let before = b.graph.charged_visits();
+    assert_eq!(b.add_value(first, &mut lowerer).unwrap(), anchor);
+    assert_eq!(b.graph.charged_visits() - before, 1);
+    let alias_row = b.add_value(alias, &mut lowerer).unwrap();
+    let before = b.graph.charged_visits();
+    assert_eq!(b.add_value(alias, &mut lowerer).unwrap(), alias_row);
+    assert_eq!(b.graph.charged_visits() - before, 2);
+    let distinct_row = b.add_value(distinct, &mut lowerer).unwrap();
+    assert_eq!(b.values.len(), 1);
+    assert_ne!(anchor, alias_row);
+    assert_ne!(anchor, distinct_row);
+
+    let (graph, roots) = b.finish();
+    assert!(roots[0].ptr_eq(first));
+    assert!(roots[1].ptr_eq(alias));
+    assert!(roots[2].ptr_eq(distinct));
+    let arena = graph.seal(Arc::new(Originals(roots.len()))).unwrap();
+    let backing = |id| {
+        let PublishedNode::SourceArtifact(source) = arena.node(id).unwrap() else {
+            panic!("expected source File row");
+        };
+        arena.source_artifact(source).unwrap()
+    };
+    assert!(std::ptr::eq(backing(anchor), backing(alias_row)));
+    assert!(!std::ptr::eq(backing(anchor), backing(distinct_row)));
+}
+
+#[test]
 fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     let heap = FrozenHeap::new();
     let depset = |depth, successors| {

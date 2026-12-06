@@ -50,6 +50,7 @@ pub use builder::PublicationRowKind;
 pub use builder::PublicationScratch;
 pub use builder::PublicationSharedCertificateVisitRefusal;
 pub use builder::PublicationSourcePreparation;
+pub use builder::PublishedSourceRecord;
 pub use builder::PublishedValueArenaBuilder;
 pub use builder::RegionRootSlots;
 #[doc(hidden)]

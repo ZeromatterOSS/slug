@@ -1,13 +1,21 @@
 //! One checked record encounter with an optional reservation on its paid owner.
 use super::PublishedNodeId;
+use super::PublishedRootSlot;
 use super::PublishedValueArenaBuilder;
 use super::PublishedValueError;
+use crate::AnalysisValue;
+
+pub enum PublishedSourceRecord {
+    Existing(PublishedNodeId),
+    Anchor(PublishedNodeId),
+    Alias(PublishedNodeId),
+}
 
 /// A borrow-scoped, single-use admission for one publication record.
 ///
-/// The builder remains exclusively borrowed. Only byte admission is exposed;
-/// callers cannot replace the owner or detach its paid admission. Dropping a
-/// record keeps its paid visit and reserves no row.
+/// The builder remains exclusively borrowed through storage admission and any
+/// additional alias lookup. Callers cannot detach the paid admission.
+/// Dropping a record keeps its paid visit and reserves no row.
 #[must_use]
 pub struct PublicationRecord<'a> {
     builder: &'a mut PublishedValueArenaBuilder,
@@ -35,6 +43,68 @@ impl PublicationRecord<'_> {
     /// Borrow byte-only classification for storage dropped before publication.
     pub fn producer_scratch(&mut self) -> super::PublicationScratch<'_> {
         self.builder.producer_scratch()
+    }
+
+    /// Pay a second lookup when an occurrence differs from its native anchor.
+    pub fn charge_alias_lookup(&mut self) -> Result<(), PublishedValueError> {
+        self.builder.charge_visit()
+    }
+
+    /// Share one backing lookup between the original occurrence check and
+    /// any row assignment. The resolver checks the original slot, and may
+    /// admit the caller's arrays before a new row is reserved.
+    pub fn source_artifact<E>(
+        self,
+        value: &AnalysisValue,
+        leaf_depth: usize,
+        resolve: impl FnOnce(
+            &mut PublicationRecord<'_>,
+            Option<(PublishedNodeId, Option<PublishedRootSlot>)>,
+        ) -> Result<Option<PublishedNodeId>, E>,
+        error: impl Fn(PublishedValueError) -> E,
+    ) -> Result<PublishedSourceRecord, E> {
+        self.builder.with_source_entry(
+            value,
+            |builder, entry, label| {
+                use super::PublishedNode;
+                use super::PublishedSourceArtifact;
+                use super::SourceArtifactStorage;
+
+                let anchor = entry.anchor().map(|id| (id, builder.slots[id.index()]));
+                let mut record = PublicationRecord { builder };
+                if let Some(id) = resolve(&mut record, anchor)? {
+                    let matches = anchor.is_some_and(|(anchor, _)| {
+                        id == anchor
+                            || matches!(
+                                record.builder.node(id),
+                                Ok(PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                                    SourceArtifactStorage::Local(id)
+                                ))) if *id == anchor
+                            )
+                    });
+                    if !matches {
+                        return Err(error(PublishedValueError::Invalid(
+                            "source occurrence memo",
+                        )));
+                    }
+                    record.retain(id).map_err(&error)?;
+                    return Ok(PublishedSourceRecord::Existing(id));
+                }
+
+                // Only a newly encountered original needs the leaf admission.
+                record.builder.observe_depth(leaf_depth).map_err(&error)?;
+                let id = record.builder.reserve_impl(false).map_err(&error)?;
+                entry
+                    .install(record.builder, id, value, label)
+                    .map_err(&error)?;
+                Ok(if anchor.is_some() {
+                    PublishedSourceRecord::Alias(id)
+                } else {
+                    PublishedSourceRecord::Anchor(id)
+                })
+            },
+            &error,
+        )
     }
 
     /// Consume this paid encounter to reserve one row on the same builder.

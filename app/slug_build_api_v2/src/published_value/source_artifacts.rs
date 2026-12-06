@@ -1,11 +1,59 @@
 //! Adopt the native source payload in its first row and reference it thereafter.
 use std::collections::hash_map::Entry;
+use std::collections::hash_map::VacantEntry;
 use std::mem::size_of;
+
+use slug_identity_v2::CanonicalLabel;
 
 use super::row_backing_accounting::source_artifact_visits;
 use super::source_alias_rows::SourceAliasPacking;
 use super::*;
 use crate::AnalysisValue;
+
+pub(super) enum SourceEntry<'a> {
+    Present(PublishedNodeId),
+    Vacant(VacantEntry<'a, usize, PublishedNodeId>),
+}
+
+impl SourceEntry<'_> {
+    pub(super) fn anchor(&self) -> Option<PublishedNodeId> {
+        match self {
+            Self::Present(anchor) => Some(*anchor),
+            Self::Vacant(_) => None,
+        }
+    }
+
+    pub(super) fn install(
+        self,
+        builder: &mut PublishedValueArenaBuilder,
+        id: PublishedNodeId,
+        value: &AnalysisValue,
+        label: &CanonicalLabel,
+    ) -> Result<(), PublishedValueError> {
+        match self {
+            Self::Present(anchor) => builder.set_node(
+                id,
+                PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                    SourceArtifactStorage::Local(anchor),
+                )),
+            ),
+            Self::Vacant(entry) => {
+                builder.set_node(
+                    id,
+                    PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                        SourceArtifactStorage::Anchor {
+                            value: value.clone(),
+                            body_facts: source_artifact_visits(label) as u8,
+                            packed_alias: 0,
+                        },
+                    )),
+                )?;
+                entry.insert(id);
+                Ok(())
+            }
+        }
+    }
+}
 
 impl PublishedValueArenaBuilder {
     pub(super) fn admit_source_alias_packing(
@@ -95,59 +143,46 @@ impl PublishedValueArenaBuilder {
         value: &AnalysisValue,
     ) -> Result<(), PublishedValueError> {
         self.charge_visit()?;
-        let result = self.install_source_artifact(id, value);
-        if result.is_err() {
-            self.failed_budget = true;
-        }
-        result
+        self.with_source_entry(
+            value,
+            |builder, entry, label| entry.install(builder, id, value, label),
+            std::convert::identity,
+        )
     }
 
-    fn install_source_artifact(
+    pub(super) fn with_source_entry<T, E>(
         &mut self,
-        id: PublishedNodeId,
         value: &AnalysisValue,
-    ) -> Result<(), PublishedValueError> {
-        let (key, label) = value
-            .source_artifact_backing()
-            .ok_or(PublishedValueError::Invalid("source artifact leaf"))?;
-        let mut index = std::mem::take(&mut self.source_artifact_rows);
-        let alias = |anchor| {
-            PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Local(
-                anchor,
-            )))
+        use_entry: impl FnOnce(&mut Self, SourceEntry<'_>, &CanonicalLabel) -> Result<T, E>,
+        error: impl Fn(PublishedValueError) -> E,
+    ) -> Result<T, E> {
+        let Some((key, label)) = value.source_artifact_backing() else {
+            self.failed_budget = true;
+            return Err(error(PublishedValueError::Invalid("source artifact leaf")));
         };
+        let mut index = std::mem::take(&mut self.source_artifact_rows);
         let result = (|| {
             // HashMap::entry can grow before returning a vacant entry. A
             // full table needs a separate probe and admission before growth.
             if index.len() == index.capacity() {
                 if let Some(&anchor) = index.get(&key) {
-                    return self.set_node(id, alias(anchor));
+                    return use_entry(self, SourceEntry::Present(anchor), label);
                 }
                 let buckets = ((index.len() + 1) * 4).next_power_of_two();
-                self.charge_visit()?;
+                self.charge_visit().map_err(&error)?;
                 self.producer_scratch()
-                    .charge_bytes(buckets * (size_of::<(usize, PublishedNodeId)>() + 1) + 32)?;
+                    .charge_bytes(buckets * (size_of::<(usize, PublishedNodeId)>() + 1) + 32)
+                    .map_err(&error)?;
                 index.reserve(1);
             }
-            match index.entry(key) {
-                Entry::Occupied(entry) => self.set_node(id, alias(*entry.get())),
-                Entry::Vacant(entry) => {
-                    self.set_node(
-                        id,
-                        PublishedNode::SourceArtifact(PublishedSourceArtifact(
-                            SourceArtifactStorage::Anchor {
-                                value: value.clone(),
-                                body_facts: source_artifact_visits(label) as u8,
-                                packed_alias: 0,
-                            },
-                        )),
-                    )?;
-                    entry.insert(id);
-                    Ok(())
-                }
-            }
+            let entry = match index.entry(key) {
+                Entry::Occupied(entry) => SourceEntry::Present(*entry.get()),
+                Entry::Vacant(entry) => SourceEntry::Vacant(entry),
+            };
+            use_entry(self, entry, label)
         })();
         self.source_artifact_rows = index;
+        self.failed_budget |= result.is_err();
         result
     }
 }
