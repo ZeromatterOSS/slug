@@ -73,7 +73,10 @@ impl PublishedValueArenaBuilder {
             result: None,
         };
         let (_, mut placement) = self.plan_region_placement(depth, &mut request)?;
-        self.finish_original_slots(root_count, |index| placement.assign(index))?;
+        // Each destination will seal its own rebased slots. Placement only
+        // needs the original slots validated in row order.
+        self.place_original_slots(root_count, |index| placement.assign(index))?;
+        drop(std::mem::take(&mut self.slots));
         let (layout, offsets) = placement.finish()?;
         for _ in 0..self.owner_roots.len() {
             self.charge_visit()?;
@@ -590,6 +593,31 @@ fn moving_emitted_edge_buffers_reuses_their_admission() {
         .unwrap();
     assert_eq!(child.charged_bytes(), admitted);
     assert_eq!(child.producer_scratch_bytes, expected_scratch);
+}
+
+#[cfg(test)]
+#[test]
+fn region_emission_places_rows_without_packing_the_original_slot_table() {
+    let emit = |gap: usize| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_retention_regions().unwrap();
+        let mut nodes = Vec::new();
+        for index in 0..64 {
+            let node = draft.reserve().unwrap();
+            let leaf = draft.none_leaf().unwrap();
+            draft.set_node(node, leaf).unwrap();
+            let slot = PublishedRootSlot::new(index + gap * (index / 8)).unwrap();
+            draft.set_original_slot(node, slot).unwrap();
+            nodes.push(node);
+        }
+        let emitted = draft.emit_regions_for_originals(71, &[&nodes]).unwrap();
+        let locations = nodes
+            .iter()
+            .map(|node| emitted.layout().location(*node).unwrap())
+            .collect::<Vec<_>>();
+        (emitted.work_left, emitted.bytes_left, locations)
+    };
+    assert_eq!(emit(0), emit(1));
 }
 
 #[cfg(test)]

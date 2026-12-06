@@ -72,6 +72,38 @@ impl OriginalSlots {
 }
 
 impl PublishedValueArenaBuilder {
+    pub(super) fn place_original_slots(
+        &self,
+        root_count: usize,
+        mut place: impl FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        for index in 0..self.slots.len() {
+            self.checked_original_slot(index, root_count)?;
+            place(index)?;
+        }
+        Ok(())
+    }
+
+    fn checked_original_slot(
+        &self,
+        index: usize,
+        root_count: usize,
+    ) -> Result<Option<PublishedRootSlot>, PublishedValueError> {
+        let slot = self.slots[index];
+        if slot.is_some_and(|slot| slot.index() >= root_count) {
+            return Err(PublishedValueError::Invalid("original slot"));
+        }
+        if slot.is_none()
+            && !matches!(
+                self.rows[index],
+                Some(PublishedNode::Code(_) | PublishedNode::Cell { .. })
+            )
+        {
+            return Err(PublishedValueError::Invalid("missing original slot"));
+        }
+        Ok(slot)
+    }
+
     pub(super) fn finish_original_slots(
         &mut self,
         root_count: usize,
@@ -82,18 +114,7 @@ impl PublishedValueArenaBuilder {
         let mut current = None;
         let mut spans = Some(Vec::new());
         for index in 0..self.slots.len() {
-            let slot = self.slots[index];
-            if slot.is_some_and(|slot| slot.index() >= root_count) {
-                return Err(PublishedValueError::Invalid("original slot"));
-            }
-            if slot.is_none()
-                && !matches!(
-                    self.rows[index],
-                    Some(PublishedNode::Code(_) | PublishedNode::Cell { .. })
-                )
-            {
-                return Err(PublishedValueError::Invalid("missing original slot"));
-            }
+            let slot = self.checked_original_slot(index, root_count)?;
             place(index)?;
             if let Some(packed) = &mut spans
                 && let Some(completed) = SlotSpan::push(&mut current, index as u32, slot)

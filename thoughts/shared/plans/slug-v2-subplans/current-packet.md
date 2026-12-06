@@ -152,7 +152,11 @@ counts 22,971 record encounters, 7,582 source-file installs and 123 mapping-row
 reads. Ordinary File projection now reuses wrappers by exact native allocation.
 All 51 focused Analysis O3 checks pass. The 55.94 s replay clears the Args source
 audit and exhausts the same cap in import-closure accounting after 11,623 row
-backing encounters in the failing draft. The 27 s gate stays open.
+backing encounters. The grouped proof starts at 52,396 visits and covers 38
+prior roots. A second draft reaches the cap while binding a 28-row region
+with 32 imports. Placement now packs slots only at the destination seal.
+All 393 Build API O3 checks pass. Both replay refusals persist, and the 27 s
+gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
