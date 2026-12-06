@@ -3,6 +3,8 @@ use std::collections::hash_map::Entry;
 use std::mem::size_of;
 use std::num::NonZeroU32;
 
+use starlark_map::StarlarkHashValue;
+
 use super::backing_accounting::ArenaPresence;
 use super::backing_accounting::ImportedRowIndex;
 use super::backing_accounting::RegionClosureIndex;
@@ -121,23 +123,31 @@ enum RowMembership {
 #[derive(Debug, Allocative)]
 struct RowPresence([u64; ROW_PRESENCE_WORDS]);
 
-impl RowPresence {
-    fn positions(key: usize, kind: RowBackingKind) -> [(usize, u64); 2] {
-        let hash = fxhash::hash64(&(kind, key));
-        [hash, hash >> 32].map(|part| {
+#[derive(Clone, Copy)]
+pub(super) struct RowFingerprint([(usize, u64); 2]);
+
+impl RowFingerprint {
+    pub(super) fn new(key: usize, kind: RowBackingKind) -> Self {
+        // Mix the aligned address bits before selecting the two filter lanes.
+        // FxHash's low bits alone cluster allocations with the same alignment.
+        let hash = StarlarkHashValue::hash_64(fxhash::hash64(&(kind, key))).get();
+        Self([hash, hash >> 16].map(|part| {
             let bit = part as usize % (ROW_PRESENCE_WORDS * u64::BITS as usize);
             (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
-        })
+        }))
     }
+}
 
+impl RowPresence {
     fn add(&mut self, row: &RowBacking) {
-        for (word, bit) in Self::positions(row.key, row.body.kind) {
+        for (word, bit) in RowFingerprint::new(row.key, row.body.kind).0 {
             self.0[word] |= bit;
         }
     }
 
-    fn might_contain(&self, key: usize, kind: RowBackingKind) -> bool {
-        Self::positions(key, kind)
+    fn might_contain(&self, fingerprint: RowFingerprint) -> bool {
+        fingerprint
+            .0
             .into_iter()
             .all(|(word, bit)| self.0[word] & bit != 0)
     }
@@ -202,10 +212,10 @@ impl RegionRowBackingIndex {
         self.coverage
     }
 
-    pub(super) fn might_contain_row(&self, key: usize, kind: RowBackingKind) -> bool {
+    pub(super) fn might_contain_row(&self, fingerprint: RowFingerprint) -> bool {
         match &self.presence {
             RowMembership::Empty => false,
-            RowMembership::Filter(mask) => mask.might_contain(key, kind),
+            RowMembership::Filter(mask) => mask.might_contain(fingerprint),
             RowMembership::Unavailable => true,
         }
     }

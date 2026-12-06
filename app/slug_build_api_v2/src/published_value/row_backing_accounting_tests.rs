@@ -306,6 +306,27 @@ fn regional_membership_allocation_is_optional_scratch() {
 }
 
 #[test]
+fn regional_row_fingerprint_spreads_aligned_allocations() {
+    let mut filter = RowPresence([0; ROW_PRESENCE_WORDS]);
+    let kind = RowBackingKind::SourceArtifact;
+    let address = |index: usize| 0x3712_0000 + index * 64;
+    for index in 0..800 {
+        filter.add(&RowBacking::new(address(index), kind, 1));
+    }
+    for index in 0..800 {
+        assert!(filter.might_contain(RowFingerprint::new(address(index), kind)));
+    }
+    let absent = 800..7200;
+    let rejected = absent
+        .filter(|&index| !filter.might_contain(RowFingerprint::new(address(index), kind)))
+        .count();
+    assert!(
+        rejected > 5400,
+        "the filter rejected {rejected} absent aligned addresses"
+    );
+}
+
+#[test]
 fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
     let row = RowBacking::new(37, RowBackingKind::FileStore, 1);
     let index = |presence, previous| ImportedRowIndex {

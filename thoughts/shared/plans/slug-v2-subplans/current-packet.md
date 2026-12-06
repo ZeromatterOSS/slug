@@ -162,10 +162,11 @@ arena and 69,333 of 69,371 across the 38 common roots. Compact native source
 targets reduce the 8,553-row draft to 8,045 rows. Single-probe row backing
 admission saves 189 visits before the 131,151-fact refusal. Adaptive source
 alias packing passes the previous 870-fact import and reaches a later refusal
-at 131,476 facts against 131,072. The 57.90 s O3 replay reaches
-the separate 65,536 producer cap with 2,381 of 2,794 extra inherited row
-probes ending in misses. All 403 Build API and 77 focused Analysis O3 checks
-pass.
+at 131,476 facts against 131,072. Its census counts 4,748 source labels and 3,391
+distinct target names. Three labels have nonempty package paths. Mixed fingerprints
+reduce extra inherited probes from 2,794 to 1,753, allowing 947 more row checks
+before the separate 65,536 producer cap. All 404 Build API and 77 focused
+Analysis checks pass at O3. The bounded replay takes 57.58 s.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

@@ -175,10 +175,10 @@ destination packs its own rebased slots at seal. Body payments and local row
 backings check and insert with one probe within admitted capacity. Growth pays
 for another probe and new buckets. Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
-the exact occurrence's count. A region may retain
-its paid closure index with exact imported guards. Negative membership
-summaries end row and arena lookup for that suffix. The arena summary merges occupied words
-and includes the prior arena root. Exact guards still establish every match.
+the exact occurrence's count. A region may retain a paid closure index with
+exact imported guards. The row filter mixes aligned addresses once per lookup
+chain. A negative membership summary ends the suffix search. The arena summary
+merges occupied words and includes the prior root. Exact guards establish matches.
 Admitted table capacity can memoize inherited arena and backing hits.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The

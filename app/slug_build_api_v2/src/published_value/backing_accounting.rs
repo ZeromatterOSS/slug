@@ -8,6 +8,7 @@ use super::row_backing_accounting::RegionalImportRow;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
+use super::row_backing_accounting::RowFingerprint;
 use super::source_preparation::SourceUse;
 use super::*;
 
@@ -1005,8 +1006,12 @@ impl PublishedValueArenaBuilder {
         let Backing::Row(kind, key) = backing else {
             return Ok(false);
         };
+        if self.retained_backings.first_row_index.is_none() {
+            return Ok(false);
+        }
+        let fingerprint = RowFingerprint::new(key, kind);
         let Some(prior) = self.inherited_proof(
-            |index| index.lookup.might_contain_row(key, kind),
+            |index| index.lookup.might_contain_row(fingerprint),
             |index| {
                 let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
                 index.lookup.lookup_row(rows, key, kind, index.full_closure)
