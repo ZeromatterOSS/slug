@@ -150,25 +150,48 @@ struct RegionSize {
     index: Option<u16>,
 }
 
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct RegionKey {
+    consumers: u64,
+    source_block: u32,
+}
+
+fn region_key(mask: u64, source_files: u64, component: usize) -> RegionKey {
+    // Keep each source component intact while bounding the range of leaf
+    // anchors a later consumer can borrow from one arena.
+    const SOURCE_BLOCK_ROWS: usize = 256;
+    let source_block = if mask & source_files != 0 {
+        (component / SOURCE_BLOCK_ROWS + 1) as u32
+    } else {
+        0
+    };
+    RegionKey {
+        consumers: mask,
+        source_block,
+    }
+}
+
 fn count_region(
-    sizes: &mut FxHashMap<u64, RegionSize>,
-    mask: u64,
+    sizes: &mut FxHashMap<RegionKey, RegionSize>,
+    key: RegionKey,
     charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
-    if sizes.len() == sizes.capacity() && !sizes.contains_key(&mask) {
+    if sizes.len() == sizes.capacity() && !sizes.contains_key(&key) {
         // Reclassifications can leave tombstones in the presized table.
         // Reserve before insertion if the advertised capacity is exhausted.
         let buckets = ((sizes.len() + 1) * 4).next_power_of_two();
-        charge(0, buckets * (size_of::<(u64, RegionSize)>() + 1))?;
+        charge(0, buckets * (size_of::<(RegionKey, RegionSize)>() + 1))?;
         sizes.reserve(1);
     }
-    sizes.entry(mask).or_default().count += 1;
+    sizes.entry(key).or_default().count += 1;
     Ok(())
 }
 
 pub(super) struct SizedRegions {
     masks: Vec<RowDemand>,
-    sizes: FxHashMap<u64, RegionSize>,
+    sizes: FxHashMap<RegionKey, RegionSize>,
+    source_files: u64,
+    linked: Vec<LinkedRow>,
     offsets: projection::ProjectionOffsets,
 }
 
@@ -198,10 +221,12 @@ impl RegionPlacement {
     /// Called in reservation order by the existing original-slot walk.
     pub(super) fn assign(&mut self, index: usize) -> Result<(), PublishedValueError> {
         let mask = self.sized.masks[index].sent;
+        let component = self.sized.linked[index].leader as usize;
+        let key = region_key(mask, self.sized.source_files, component);
         let size = self
             .sized
             .sizes
-            .get_mut(&mask)
+            .get_mut(&key)
             .ok_or(PublishedValueError::Invalid("retention region size"))?;
         let group = *size.index.get_or_insert_with(|| {
             let index = self.regions.len() as u16;
@@ -615,8 +640,10 @@ impl RegionDraft<'_> {
         } else {
             0
         };
-        let groups = root_groups.len() as u32 + u32::from(file_targets != 0);
-        let max_regions = len.min(1usize.checked_shl(groups).unwrap_or(usize::MAX));
+        let source_files = file_targets << 1;
+        let base_groups = root_groups.len() as u32 + u32::from(file_targets != 0);
+        let groups = base_groups + u32::from(source_files != 0);
+        let max_regions = len.min(1usize.checked_shl(base_groups).unwrap_or(usize::MAX));
         let allowed = 1u64.checked_shl(groups).map_or(u64::MAX, |limit| limit - 1);
         // The in-degrees, heights and ready queue replace the ordinary
         // validator's DFS frames and colors under the existing depth forecast.
@@ -625,11 +652,13 @@ impl RegionDraft<'_> {
             len * size_of::<u32>()
                 + 2 * queue_words * size_of::<u64>()
                 + 3 * size_of::<Vec<u32>>()
-                + 4 * max_regions * (size_of::<(u64, RegionSize)>() + 1)
-                + size_of::<FxHashMap<u64, RegionSize>>(),
+                + 4 * max_regions * (size_of::<(RegionKey, RegionSize)>() + 1)
+                + size_of::<FxHashMap<RegionKey, RegionSize>>(),
         )?;
-        let mut sizes =
-            FxHashMap::<u64, RegionSize>::with_capacity_and_hasher(max_regions, Default::default());
+        let mut sizes = FxHashMap::<RegionKey, RegionSize>::with_capacity_and_hasher(
+            max_regions,
+            Default::default(),
+        );
         let (linked, mut masks) = if let Some(captured) = captured {
             captured.into_parts()
         } else {
@@ -678,11 +707,11 @@ impl RegionDraft<'_> {
                 let mask = if child.is_none() {
                     // A native source target and its checked views can be
                     // borrowed together without importing its enclosing value.
-                    if file_targets != 0
-                        && matches!(self.rows[row.index()], Some(PublishedNode::FileTarget(_)))
-                    {
-                        masks[component].consumers |= file_targets;
-                    }
+                    masks[component].consumers |= match self.rows[row.index()] {
+                        Some(PublishedNode::FileTarget(_)) => file_targets,
+                        Some(PublishedNode::SourceArtifact(_)) => source_files,
+                        _ => 0,
+                    };
                     // A component with any emitted member needs a fixup if
                     // a later ordinary or symbolic edge grows its mask.
                     started[component / u64::BITS as usize] |=
@@ -692,7 +721,11 @@ impl RegionDraft<'_> {
                         return Err(PublishedValueError::Invalid("retention group coverage"));
                     }
                     masks[row.index()].sent = mask;
-                    count_region(&mut sizes, mask, &mut charge)?;
+                    count_region(
+                        &mut sizes,
+                        region_key(mask, source_files, component),
+                        &mut charge,
+                    )?;
                     mask
                 } else {
                     masks[row.index()].sent
@@ -733,14 +766,18 @@ impl RegionDraft<'_> {
                 let row = PublishedNodeId(member);
                 if delta != 0 {
                     let from = sizes
-                        .get_mut(sent)
+                        .get_mut(&region_key(*sent, source_files, root as usize))
                         .ok_or(PublishedValueError::Invalid("retention region size"))?;
                     from.count -= 1;
                     if from.count == 0 {
-                        sizes.remove(sent);
+                        sizes.remove(&region_key(*sent, source_files, root as usize));
                     }
                     *sent |= delta;
-                    count_region(&mut sizes, *sent, &mut charge)?;
+                    count_region(
+                        &mut sizes,
+                        region_key(*sent, source_files, root as usize),
+                        &mut charge,
+                    )?;
                     let mut propagate_delta = |edge| {
                         charge(1, 0)?;
                         if let PublishedEdge::Local(child) = edge {
@@ -767,6 +804,8 @@ impl RegionDraft<'_> {
             SizedRegions {
                 masks,
                 sizes,
+                source_files,
+                linked,
                 offsets: adjacency.into_offsets(),
             },
         ))

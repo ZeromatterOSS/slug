@@ -46,12 +46,19 @@ pub(crate) struct CaptureOrigins {
     bytes: usize,
     arenas: CapturedArenas,
     file_target_scan_rows: usize,
+    source_shards: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct CapturedValue {
     arena: NonZeroU32,
     node: PublishedNodeId,
+}
+
+impl CapturedValue {
+    pub(crate) fn arena_slot(self) -> NonZeroU32 {
+        self.arena
+    }
 }
 
 #[derive(Default)]
@@ -65,6 +72,7 @@ struct CapturedArena {
     guard: PublishedValueArena,
     import: Option<PublishedImportId>,
     file_targets_scanned: bool,
+    source_shard: bool,
 }
 
 impl CapturedArenas {
@@ -95,6 +103,7 @@ impl CapturedArenas {
             guard: arena.clone(),
             import: None,
             file_targets_scanned: false,
+            source_shard: false,
         });
         self.slots.insert(key, slot);
         self.bytes = bytes;
@@ -220,6 +229,44 @@ impl CaptureOrigins {
         replay.reserve_scratch(bytes, || charge(rows + 1, bytes))?;
         self.file_target_scan_rows = total;
         let slot = slot.unwrap_or_else(|| self.arenas.insert(key, arena, next));
+        if arena.imports().is_empty()
+            && arena.owners().is_empty()
+            && arena.sources().is_empty()
+            && arena
+                .local_nodes()
+                .next()
+                .is_some_and(|(_, row)| matches!(row, PublishedNode::SourceArtifact(_)))
+        {
+            charge(rows, 0)?;
+            if arena
+                .local_nodes()
+                .all(|(_, row)| matches!(row, PublishedNode::SourceArtifact(_)))
+                && let Some(binding) = arena
+                    .originals()
+                    .as_any()
+                    .downcast_ref::<StarlarkPublishedOriginals>()
+            {
+                self.arenas.get_mut(slot).source_shard = true;
+                self.source_shards = true;
+                for (id, _) in arena.local_nodes() {
+                    let Some(occurrence) = arena
+                        .original_slot(id)
+                        .and_then(|root| binding.anchored_occurrence(root))
+                    else {
+                        continue;
+                    };
+                    let origin = arena.value(id).map_err(|error| error.to_string())?;
+                    self.record_occurrence(
+                        occurrence,
+                        Some(&origin),
+                        Some(slot),
+                        &mut |work, bytes| replay.reserve_scratch(bytes, || charge(work, bytes)),
+                    )?;
+                }
+                self.arenas.get_mut(slot).file_targets_scanned = true;
+                return Ok(true);
+            }
+        }
         for (id, node) in arena.local_nodes() {
             if !matches!(node, PublishedNode::FileTarget(_)) {
                 continue;
@@ -436,8 +483,17 @@ impl CaptureOrigins {
         slot: Option<NonZeroU32>,
         charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
     ) -> Result<(), ReplayError> {
+        self.record_occurrence(value.occurrence_key(), original, slot, charge)
+    }
+
+    fn record_occurrence(
+        &mut self,
+        key: NonZeroUsize,
+        original: Option<&PublishedValueRef>,
+        slot: Option<NonZeroU32>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
         charge(1, 0)?;
-        let key = value.occurrence_key();
         if let Some(previous) = self.values.get_mut(&key) {
             let Some(original) = original else {
                 *previous = None;
@@ -456,9 +512,13 @@ impl CaptureOrigins {
                         original.node()
                     ),
                     (PublishedNode::FileTarget(_), PublishedNode::FileTarget(_))
+                        | (
+                            PublishedNode::SourceArtifact(_),
+                            PublishedNode::SourceArtifact(_)
+                        )
                 ) {
-                    // The exact frozen target provides the same native file
-                    // view in each occurrence. Prefer its smaller closure.
+                    // Each binding owns this exact original. Prefer the
+                    // smaller closure, including the number of rows to borrow.
                     if original.arena().shape().visits < guard.shape().visits {
                         *previous = Some(self.arenas.capture(original, slot, charge)?);
                     }
@@ -483,6 +543,27 @@ impl CaptureOrigins {
     pub(crate) fn get(&self, value: starlark::values::Value<'_>) -> Option<CapturedValue> {
         let frozen = value.unpack_frozen()?;
         self.values.get(&frozen.occurrence_key()).copied().flatten()
+    }
+
+    pub(crate) fn has_source_shards(&self) -> bool {
+        self.source_shards
+    }
+
+    pub(crate) fn source_in_shard(
+        &self,
+        value: starlark::values::Value<'_>,
+    ) -> Option<CapturedValue> {
+        let captured = self.get(value)?;
+        self.arenas
+            .get(captured.arena)
+            .source_shard
+            .then_some(captured)
+    }
+
+    pub(crate) fn source_shard_rows(&self, slot: NonZeroU32) -> usize {
+        let arena = self.arenas.get(slot);
+        debug_assert!(arena.source_shard);
+        arena.guard.local_nodes().len()
     }
 
     pub(crate) fn node(&self, value: CapturedValue) -> &PublishedNode {

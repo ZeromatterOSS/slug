@@ -1,24 +1,29 @@
 //! Publish typed transitive links using borrowed frames and packed scratch.
+use std::num::NonZeroU32;
+
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::published_value::*;
 use slug_loading_v2::provider::StarlarkDepset;
 use slug_loading_v2::provider::StarlarkDepsetSuccessorGen as Successor;
 use slug_loading_v2::provider::StarlarkDepsetView;
+use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
 
 use super::*;
+use crate::analysis_value::published::CapturedValue;
 
 struct Frame<'v> {
     id: PublishedNodeId,
     view: StarlarkDepsetView<'v>,
     next: usize,
     start: usize,
+    borrow_files: bool,
 }
 
 #[derive(Clone, Copy)]
 enum PendingSuccessor<'v> {
     Direct(Value<'v>),
-    Transitive(PublishedEdge),
+    Resolved(PublishedDepsetInput),
 }
 
 #[derive(Default)]
@@ -26,9 +31,13 @@ struct Draft<'v> {
     frames: Vec<Frame<'v>>,
     successors: Vec<PendingSuccessor<'v>>,
     edges: Vec<PublishedDepsetInput>,
+    source_members: UnorderedMap<CapturedValue, ()>,
+    source_coverage: UnorderedMap<NonZeroU32, usize>,
     frame_credit: storage::PeakCredit,
     successor_credit: storage::PeakCredit,
     edge_credit: storage::PeakCredit,
+    source_members_credit: storage::PeakCredit,
+    source_coverage_credit: storage::PeakCredit,
 }
 
 impl<'v> PublicationBuilder<'v> {
@@ -61,11 +70,15 @@ impl<'v> PublicationBuilder<'v> {
             )?;
             match successor {
                 Successor::Direct(value) => {
+                    frame.borrow_files =
+                        frame.borrow_files && AnalysisArtifactValue::from_starlark(value).is_some();
                     draft.successors.push(PendingSuccessor::Direct(value));
                 }
                 Successor::Transitive(value) => {
                     if let Some(edge) = self.reuse_captured_value(value, depth, false)? {
-                        draft.successors.push(PendingSuccessor::Transitive(edge));
+                        draft.successors.push(PendingSuccessor::Resolved(
+                            PublishedDepsetInput::transitive(edge),
+                        ));
                         continue;
                     }
                     // One paid encounter checks the existing row or reserves
@@ -76,17 +89,17 @@ impl<'v> PublicationBuilder<'v> {
                             self.graph
                                 .node(id)
                                 .map_err(|_| "incomplete or cyclic typed depset successor")?;
-                            draft
-                                .successors
-                                .push(PendingSuccessor::Transitive(PublishedEdge::Local(id)));
+                            draft.successors.push(PendingSuccessor::Resolved(
+                                PublishedDepsetInput::transitive(PublishedEdge::Local(id)),
+                            ));
                         }
                         ValueRecord::Reserved(id) => {
                             let view = StarlarkDepset::borrow_from_value(value)
                                 .ok_or("transitive successor is not an actual depset")?;
                             self.omit_original_anchor(slot, id, carrier)?;
-                            draft
-                                .successors
-                                .push(PendingSuccessor::Transitive(PublishedEdge::Local(id)));
+                            draft.successors.push(PendingSuccessor::Resolved(
+                                PublishedDepsetInput::transitive(PublishedEdge::Local(id)),
+                            ));
                             self.open_depset(&mut draft, id, view)?;
                         }
                     }
@@ -124,6 +137,7 @@ impl<'v> PublicationBuilder<'v> {
             view,
             next: 0,
             start: draft.successors.len(),
+            borrow_files: self.capture_origins.has_source_shards(),
         });
         Ok(())
     }
@@ -143,6 +157,60 @@ impl<'v> PublicationBuilder<'v> {
         edge
     }
 
+    fn resolve_file_members(
+        &mut self,
+        draft: &mut Draft<'v>,
+        id: PublishedNodeId,
+        start: usize,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+    ) -> Result<(), String> {
+        draft.source_members.clear();
+        draft.source_coverage.clear();
+        for index in start..draft.successors.len() {
+            self.host_visit()?;
+            let PendingSuccessor::Direct(value) = draft.successors[index] else {
+                continue;
+            };
+            // A File is a leaf. Lower local members during this walk and
+            // defer candidates until their entire shard's demand is known.
+            let origin = self
+                .capture_origins
+                .source_in_shard(value)
+                .filter(|_| !self.values.contains_key(&value.identity()));
+            let Some(origin) = origin else {
+                let edge = self.depset_member(id, value, lowerer, depth)?;
+                draft.successors[index] =
+                    PendingSuccessor::Resolved(PublishedDepsetInput::direct(edge));
+                continue;
+            };
+            if draft.source_members.contains_key(&origin) {
+                continue;
+            }
+            draft.source_members_credit.map::<CapturedValue, ()>(
+                &mut self.graph.producer_scratch(),
+                draft.source_members.len() + 1,
+            )?;
+            draft.source_members.insert(origin, ());
+            let slot = origin.arena_slot();
+            if let Some(count) = draft.source_coverage.get_mut(&slot) {
+                *count += 1;
+            } else {
+                draft.source_coverage_credit.map::<NonZeroU32, usize>(
+                    &mut self.graph.producer_scratch(),
+                    draft.source_coverage.len() + 1,
+                )?;
+                draft.source_coverage.insert(slot, 1);
+            }
+        }
+        // A new import retains the whole shard. Select it only when every
+        // original row replaces a File that this depset would have retained.
+        draft
+            .source_coverage
+            .retain(|slot, count| *count == self.capture_origins.source_shard_rows(*slot));
+        Ok(())
+    }
+
     fn finish_depset(
         &mut self,
         draft: &mut Draft<'v>,
@@ -152,11 +220,18 @@ impl<'v> PublicationBuilder<'v> {
     ) -> Result<(), String> {
         self.host_visit()?;
         let Frame {
-            id, view, start, ..
+            id,
+            view,
+            start,
+            borrow_files,
+            ..
         } = frame;
         let mut element_type = view
             .retained
             .map_or(AnalysisValueType::Empty, |value| value.element_type());
+        if borrow_files {
+            self.resolve_file_members(draft, id, start, lowerer, depth + 1)?;
+        }
         // Reuse one assembly buffer before appending to the arena's packed storage.
         let successors = &draft.successors[start..];
         draft
@@ -165,40 +240,51 @@ impl<'v> PublicationBuilder<'v> {
         for &successor in successors {
             // The host still accounts for every ordered successor and every
             // lowered direct value. Resolved transitive edges need no lookup.
-            self.host_visit()?;
-            let edge = match successor {
+            if !borrow_files {
+                self.host_visit()?;
+            }
+            let input = match successor {
                 PendingSuccessor::Direct(value) => {
-                    let edge = self.depset_member(id, value, lowerer, depth + 1)?;
-                    if element_type == AnalysisValueType::Empty {
-                        element_type = self
-                            .graph
-                            .edge_value_type(edge)
-                            .map_err(|e| e.to_string())?;
-                    }
+                    let edge = if borrow_files
+                        && let Some(origin) = self.capture_origins.source_in_shard(value)
+                        && draft.source_coverage.contains_key(&origin.arena_slot())
+                    {
+                        self.step(depth + 1)?;
+                        self.capture_origins
+                            .import_edge(origin, &mut self.graph)
+                            .map_err(|error| error.to_string())?
+                    } else {
+                        self.depset_member(id, value, lowerer, depth + 1)?
+                    };
                     PublishedDepsetInput::direct(edge)
                 }
-                PendingSuccessor::Transitive(edge) => {
-                    if element_type == AnalysisValueType::Empty {
-                        let row = match edge {
-                            PublishedEdge::Local(node) => self.graph.node(node),
-                            PublishedEdge::Imported { arena, node } => {
-                                self.graph.imports()[arena.index()].node(node)
-                            }
-                        }
-                        .map_err(|e| e.to_string())?;
-                        element_type = match row {
-                            PublishedNode::Depset(row) => row.element_type,
-                            PublishedNode::Native(atom) => match atom.value().kind() {
-                                AnalysisValueKind::Depset(child) => child.element_type(),
-                                _ => return Err("invalid native transitive depset".into()),
-                            },
-                            _ => return Err("invalid transitive depset".into()),
-                        };
-                    }
-                    PublishedDepsetInput::transitive(edge)
-                }
+                PendingSuccessor::Resolved(input) => input,
             };
-            draft.edges.push(edge);
+            if element_type == AnalysisValueType::Empty {
+                let edge = input.edge();
+                element_type = if input.is_transitive() {
+                    let row = match edge {
+                        PublishedEdge::Local(node) => self.graph.node(node),
+                        PublishedEdge::Imported { arena, node } => {
+                            self.graph.imports()[arena.index()].node(node)
+                        }
+                    }
+                    .map_err(|e| e.to_string())?;
+                    match row {
+                        PublishedNode::Depset(row) => row.element_type,
+                        PublishedNode::Native(atom) => match atom.value().kind() {
+                            AnalysisValueKind::Depset(child) => child.element_type(),
+                            _ => return Err("invalid native transitive depset".into()),
+                        },
+                        _ => return Err("invalid transitive depset".into()),
+                    }
+                } else {
+                    self.graph
+                        .edge_value_type(edge)
+                        .map_err(|e| e.to_string())?
+                };
+            }
+            draft.edges.push(input);
         }
         self.graph
             .set_depset(

@@ -311,6 +311,117 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
     assert!(publish(true).publication_eq(&publish(false)));
 }
 
+#[test]
+fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::provider::StarlarkDepset;
+    use slug_loading_v2::provider::StarlarkDepsetSuccessorGen as Successor;
+    use slug_loading_v2::provider::alloc_starlark_depset_parts;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::values::FrozenValue;
+
+    use crate::analysis_value::AnalysisValueMaterializer;
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    let alloc_depset = |module: &Module, files: &[FrozenValue]| {
+        alloc_starlark_depset_parts(
+            module.frozen_heap(),
+            DepsetOrder::Default,
+            Some("File".into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            1,
+            files.iter().copied().map(Successor::Direct).collect(),
+        )
+    };
+    let source = Module::new();
+    let files = ["@@//pkg:first", "@@//pkg:second"].map(|label| {
+        source
+            .frozen_heap()
+            .alloc(AnalysisArtifactValue::new(AnalysisArtifact::Source(
+                CanonicalLabel::parse(label).unwrap(),
+            )))
+    });
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&source);
+    publisher.track_retention_regions().unwrap();
+    let id = publisher
+        .capture(alloc_depset(&source, &files).to_value(), &mut lowerer)
+        .unwrap();
+    let draft = publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap();
+    drop(lowerer);
+    let source = source.freeze().unwrap();
+    let sealed =
+        super::super::FrozenPublisher::from_draft(draft, source.owned_extra_value().unwrap())
+            .unwrap();
+    let source_root = sealed.published(id).unwrap();
+    let [source_shard] = source_root.arena().imports() else {
+        panic!("the File rows belong to their own region");
+    };
+    assert_eq!(source_shard.local_nodes().len(), 2);
+    assert!(source_shard.imports().is_empty());
+    let original = sealed.value(id).unwrap();
+
+    for (all_files, same_occurrence) in [(true, true), (false, true), (true, false)] {
+        let consumer = Module::new();
+        let mut materializer = AnalysisValueMaterializer::new(consumer.frozen_heap());
+        materializer.track_capture_origins();
+        let restored = materializer.value(&original).unwrap();
+        let view = StarlarkDepset::borrow_from_value(restored.to_value()).unwrap();
+        let [first, second] = [0, 1].map(|index| match view.successor(index).unwrap() {
+            Successor::Direct(value) => value.unpack_frozen().unwrap(),
+            _ => panic!("expected original File"),
+        });
+        let first = if same_occurrence {
+            first
+        } else {
+            let file = AnalysisArtifactValue::from_starlark(first.to_value()).unwrap();
+            consumer
+                .frozen_heap()
+                .alloc(AnalysisArtifactValue::from_analysis_value(file.analysis_value()).unwrap())
+        };
+        let requested = [first, second];
+        let requested = &requested[..if all_files { 2 } else { 1 }];
+        let mut publisher = super::super::Publisher::new(&consumer);
+        publisher
+            .attach_capture_origins(materializer.into_capture_origins())
+            .unwrap();
+        let mut lowerer = AnalysisValueLowerer::default();
+        let id = publisher
+            .capture(alloc_depset(&consumer, requested).to_value(), &mut lowerer)
+            .unwrap();
+        let draft = publisher.seal(&mut lowerer).unwrap();
+        drop(lowerer);
+        let consumer = consumer.freeze().unwrap();
+        let sealed =
+            super::super::FrozenPublisher::from_draft(draft, consumer.owned_extra_value().unwrap())
+                .unwrap();
+        let root = sealed.published(id).unwrap();
+        let PublishedNode::Depset(row) = root.node() else {
+            panic!("expected typed depset");
+        };
+        let inputs = root.arena().depset_inputs(row).unwrap();
+        assert_eq!(inputs.len(), requested.len());
+        assert_eq!(
+            root.arena().imports().len(),
+            usize::from(all_files && same_occurrence)
+        );
+        for (input, expected) in inputs.iter().zip(requested) {
+            let actual = root.arena().resolve(input.edge()).unwrap();
+            if all_files && same_occurrence {
+                assert_eq!(actual.arena().identity(), source_shard.identity());
+            }
+            let actual = OriginalReplay::default()
+                .owned_root(&actual, |_, _| Ok(()))
+                .unwrap();
+            assert!(actual.value().ptr_eq(expected.to_value()));
+        }
+    }
+}
+
 #[tokio::test]
 async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() {
     use slug_build_api_v2::published_value::PublishedOriginalBinding;

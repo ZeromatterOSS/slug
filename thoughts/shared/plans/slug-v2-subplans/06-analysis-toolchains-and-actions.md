@@ -133,6 +133,10 @@ name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
+Source-only regions bound the span of leaf anchors while keeping aliases with
+their anchors. A direct File depset can import such a region when its members
+cover every exact frozen occurrence in it. The import keeps the actual arena
+guard and charges its full closure. Partial coverage lowers locally.
 The native File index cites the anchor and the most recent alias from one
 bucket. Other aliases use the original identity lookup. Each wrapper keeps
 its own row and original slot. A new alias joins its anchor's retention

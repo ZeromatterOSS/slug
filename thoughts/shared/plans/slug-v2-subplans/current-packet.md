@@ -183,6 +183,15 @@ The reached rows and destination exceed the node limit by five. The closure's
 22,146 source File rows represent 6,411 distinct frozen occurrence and native
 backing pairs. Reuse scoped to imported depset siblings passed focused tests
 and left the pinned refusal at 138,771 retained facts.
+File-only regions let a consumer borrow exact frozen occurrences when its
+direct File depset members cover the whole shard. Counting coverage during
+member lowering clears the producer work refusal from the preliminary trial.
+All 508 selected O3 checks pass. The installed qualification image matches
+the four pinned Bazel 9.2 CrateInfo cases on both CLI routes. The 58.17 s
+pinned diagnostic produces
+903 Generate entries, 386 Archives and 433 finalizations with 211 peak FDs.
+It refuses 131,283 retained facts against 131,072. The next step is to reduce
+the extra depset successor words from cross-shard edges under the same caps.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

@@ -536,6 +536,10 @@ impl<'v> PublicationBuilder<'v> {
             return Ok(None);
         };
         if self.values.contains_key(&value.identity())
+            || matches!(
+                self.capture_origins.node(original),
+                PublishedNode::SourceArtifact(_)
+            )
             || (!allow_provider
                 && !matches!(
                     self.capture_origins.node(original),
