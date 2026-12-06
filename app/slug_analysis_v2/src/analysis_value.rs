@@ -785,7 +785,8 @@ pub(crate) struct AnalysisValueMaterializer<'a> {
     capture_origins: Option<published::CaptureOrigins>,
     // Owning keys are phase scratch: aliases survive all roots handled by this
     // materializer, and temporary native allocations cannot cause pointer ABA.
-    containers: SmallMap<slug_build_api_v2::analysis_value::AnalysisContainerIdentity, FrozenValue>,
+    projected_values:
+        SmallMap<slug_build_api_v2::analysis_value::AnalysisProjectionIdentity, FrozenValue>,
     cc_variables: SmallMap<slug_build_api_v2::cc_variables::CcVariablesOccurrence, FrozenValue>,
     depsets: native_depset::RetainedMemo,
     file_depsets: native_depset::Memo<String>,
@@ -807,7 +808,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
             depth: 0,
             originals: published::original_roots::OriginalReplay::default(),
             capture_origins: None,
-            containers: SmallMap::new(),
+            projected_values: SmallMap::new(),
             cc_variables: SmallMap::new(),
             depsets: SmallMap::new(),
             file_depsets: SmallMap::new(),
@@ -1449,10 +1450,10 @@ impl<'a> AnalysisValueMaterializer<'a> {
         if let Some(original) = value.original_origin() {
             return self.project_original(original);
         }
-        let key = value.container_identity().map(Hashed::new);
+        let key = value.projection_identity().map(Hashed::new);
         if let Some(key) = &key {
             let cached = if let Some(budget) = self.budget {
-                self.containers
+                self.projected_values
                     .get_hashed_bounded(
                         key.hash(),
                         |existing| Ok(key.key() == existing),
@@ -1460,7 +1461,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
                     )
                     .map_err(|error| projection_map_error(budget, error))?
             } else {
-                self.containers.get_hashed(key.as_ref())
+                self.projected_values.get_hashed(key.as_ref())
             };
             if let Some(frozen) = cached {
                 return Ok(*frozen);
@@ -1472,13 +1473,14 @@ impl<'a> AnalysisValueMaterializer<'a> {
         let frozen = result?;
         if let Some(key) = key {
             if let Some(budget) = self.budget {
-                self.containers
+                self.projected_values
                     .try_insert_unique_hashed_bounded(key, frozen, |work, bytes| {
                         budget.charge(work, bytes)
                     })
                     .map_err(|error| projection_map_error(budget, error))?;
             } else {
-                self.containers.insert_hashed_unique_unchecked(key, frozen);
+                self.projected_values
+                    .insert_hashed_unique_unchecked(key, frozen);
             }
         }
         Ok(frozen)

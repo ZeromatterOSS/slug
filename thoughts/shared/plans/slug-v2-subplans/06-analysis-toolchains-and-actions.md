@@ -524,7 +524,9 @@ on that provider; missing-default/package-group legacy fields and the unmodeled
 One actual-target node identity
 represents configured and null targets, allowing aliases to preserve source identity
 without a configured-only fallback or panic. Source aliases retain source filename
-admissibility checks. Internal merges, private validation overrides, analysis-test
+admissibility checks. Slug-native File projection shares one Starlark value per
+exact native source allocation within a materializer. Original roots replay
+their own values. Internal merges, private validation overrides, analysis-test
 execution, requested-output scheduling and CLI activation remain deferred.
 
 Registration-error identity is implemented and accepted at `a06f3ddfc`; source

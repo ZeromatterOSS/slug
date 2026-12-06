@@ -1,4 +1,24 @@
+use slug_identity_v2::CanonicalLabel;
+
 use super::*;
+
+#[test]
+fn source_file_projections_share_only_their_actual_native_backing() {
+    let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:file.rs").unwrap());
+    let shared = AnalysisValue::artifact(artifact.clone());
+    let independent = AnalysisValue::artifact(artifact);
+    let budget = ExecutionBudget::new(10_000, 1 << 20, 16);
+    for request_budget in [None, Some(&budget)] {
+        let heap = FrozenHeap::new();
+        let mut materializer = AnalysisValueMaterializer::new_with_budget(&heap, request_budget);
+        let first = materializer.value(&shared).unwrap().to_value();
+        let alias = materializer.value(&shared.dupe()).unwrap().to_value();
+        let distinct = materializer.value(&independent).unwrap().to_value();
+        assert_eq!(first.identity(), alias.identity());
+        assert_ne!(first.identity(), distinct.identity());
+        assert!(first.equals(distinct).unwrap());
+    }
+}
 
 fn ordinary(kind: usize) -> AnalysisValue {
     let value = AnalysisValue::string("retained");

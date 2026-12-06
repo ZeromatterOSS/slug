@@ -147,8 +147,12 @@ package grants. All 21 focused O3 checks pass. The replay clears both catalog
 visibility failures. A trace locates the 65,536-visit refusal in native source
 auditing for Args callbacks at 13,823 rows and 9,165 edges. A draft-wide mapping
 memo passed 393 Build API O3 checks. The 56.24 s replay reached the same refusal
-and charged 9,664 more bytes, so the candidate was discarded. Measure charged
-work by publication stage before changing the audit. The 27 s gate stays open.
+and charged 9,664 more bytes, so the candidate was discarded. The O3 census
+counts 22,971 record encounters, 7,582 source-file installs and 123 mapping-row
+reads. Ordinary File projection now reuses wrappers by exact native allocation.
+All 51 focused Analysis O3 checks pass. The 55.94 s replay clears the Args source
+audit and exhausts the same cap in import-closure accounting after 11,623 row
+backing encounters in the failing draft. The 27 s gate stays open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

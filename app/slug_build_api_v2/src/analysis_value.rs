@@ -1392,21 +1392,21 @@ fn merge_depset_type(
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct AnalysisValue(Arc<AnalysisValueData>);
 
-/// Owning allocation-identity key for transient container rehydration memos.
+/// Owning allocation-identity key for transient Starlark value projection.
 ///
 /// This key retains the native Arc to prevent address reuse while it is in a
 /// phase-local map. Its hash is scratch identity only: never persist it, use it
 /// as semantic result identity, or include it in action/cache fingerprints.
 #[derive(Debug, Clone, Dupe, Allocative)]
-pub struct AnalysisContainerIdentity(AnalysisValue);
+pub struct AnalysisProjectionIdentity(AnalysisValue);
 
-impl PartialEq for AnalysisContainerIdentity {
+impl PartialEq for AnalysisProjectionIdentity {
     fn eq(&self, other: &Self) -> bool {
         self.0.shares_storage_with(&other.0)
     }
 }
-impl Eq for AnalysisContainerIdentity {}
-impl Hash for AnalysisContainerIdentity {
+impl Eq for AnalysisProjectionIdentity {}
+impl Hash for AnalysisProjectionIdentity {
     fn hash<H: Hasher>(&self, state: &mut H) {
         (Arc::as_ptr(&self.0.0) as usize).hash(state);
     }
@@ -1825,7 +1825,7 @@ impl AnalysisValue {
     /// Shared keys allow materializers to restore aliases across publication
     /// roots. FrozenHeap may canonically intern empty lists and tuples; this
     /// key does not promise distinct frozen occurrences for such empty values.
-    pub fn container_identity(&self) -> Option<AnalysisContainerIdentity> {
+    pub fn container_identity(&self) -> Option<AnalysisProjectionIdentity> {
         if let AnalysisValueData::Published { projected, .. } = self.0.as_ref() {
             return projected.container_identity();
         }
@@ -1836,7 +1836,19 @@ impl AnalysisValue {
                 | AnalysisValueData::Dictionary(_)
                 | AnalysisValueData::Struct(_)
         )
-        .then(|| AnalysisContainerIdentity(self.dupe()))
+        .then(|| AnalysisProjectionIdentity(self.dupe()))
+    }
+
+    /// Preserve backing aliases when ordinary native values enter one heap.
+    /// Exact original roots have their own replay path.
+    pub fn projection_identity(&self) -> Option<AnalysisProjectionIdentity> {
+        if matches!(
+            self.0.as_ref(),
+            AnalysisValueData::Artifact(AnalysisArtifact::Source(_))
+        ) {
+            return Some(AnalysisProjectionIdentity(self.dupe()));
+        }
+        self.container_identity()
     }
 
     pub fn is_valid_depset_leaf(&self) -> bool {
