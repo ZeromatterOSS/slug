@@ -14,6 +14,9 @@ use super::*;
 use crate::runtime::repository_physical_root::native_tests::reservation;
 use crate::runtime::repository_root_io::WriteMode;
 
+#[path = "archive_mount_group_tests.rs"]
+mod mount_group;
+
 fn archive_request(
     reservation: Arc<RepositoryWorkspaceReservation>,
     source: &Path,

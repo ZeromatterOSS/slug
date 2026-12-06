@@ -134,7 +134,11 @@ All 151 focused and seven installed O3 tests pass, including a held reader
 across two Execute transfers. The 27 s replay reaches 177 Archives with 324
 peak FD credits. The 60 s diagnostic reaches 374 Archives and 420 finalizations
 before a 14-slot request against 499 live credits. Projected Archive roots
-account for 350 live credits.
+account for 350 live credits. A Slug-native installed fixture moves two sealed
+Archive mounts under one detached read-only parent. Both keep their identities
+and remain readable with the original FDs closed and backing charges held.
+All 22 focused and five installed O3 checks pass. Production packing and its
+pinned query replay remain open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
