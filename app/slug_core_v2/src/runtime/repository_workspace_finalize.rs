@@ -1,6 +1,5 @@
 //! Consuming trusted finalization. The command and its entire immutable history
 //! remain owned until setup is reaped and the existing full seal succeeds.
-use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
 
 use super::super::super::mount_lease::AttachedMountClone;
@@ -15,13 +14,7 @@ use super::*;
 use crate::runtime::repository_process_wire::RunMode;
 
 pub(in crate::runtime::repository_physical_root) struct NativeViewFinalization {
-    request: Arc<RepositoryMaterializationRequest>,
-    command: RepositoryWorkspaceCommand,
-    _bodies: NativeBodyCandidates,
-    slot: usize,
-    // Covers the independent incoming request until full seal has its own
-    // retained request guard. It retires after both semantic owners above.
-    _credit: resources::ResourceCredit,
+    seal_admission: MaterializationSealAdmission,
 }
 impl RepositoryWorkspaceCommand {
     #[cfg(test)]
@@ -39,70 +32,18 @@ impl RepositoryWorkspaceCommand {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<NativeViewFinalization, PhysicalRootError> {
-        self.check_scope(scope, active)?;
-        let RepositoryMaterializationKind::GeneralWorkspace(expected) = &request.kind else {
-            return Err(PhysicalRootError::Reservation);
-        };
-        let reservation = expected.reservation();
-        if &request.id.workspace != reservation.workspace()
-            || &request.id.canonical_repo != reservation.repository()
-        {
-            return Err(PhysicalRootError::Reservation);
-        }
-        let slot = self.root_slot(reservation)?;
-        self.compare_transcript(slot)?;
-        let progress = self.roots[slot]
-            .progress
-            .as_ref()
-            .ok_or(PhysicalRootError::Reservation)?;
-        let bodies = self.materialization_body_candidates(&request, scope, active)?;
-        let storage = request
-            .general_workspace_body_covered_storage_partition()
-            .map_err(PhysicalRootError::Protocol)?;
-        let bytes = if self
-            .source_dependencies
-            .covers_transcript_state_allocations(expected.transcript())
-        {
-            storage.owned_bytes()
-        } else {
-            storage.total_bytes().map_err(PhysicalRootError::Protocol)?
-        };
-        let credit = self.resources.reserve(
-            add(bytes, std::mem::size_of::<NativeViewFinalization>())?,
-            0,
-            0,
-        )?;
         let admission = NativeViewFinalization {
-            request,
-            command: self,
-            _bodies: bodies,
-            slot,
-            _credit: credit,
-        };
-        let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
-            &admission.request.kind
-        else {
-            unreachable!()
-        };
-        let progress = admission.command.roots[slot]
-            .progress
-            .as_ref()
-            .ok_or(PhysicalRootError::Reservation)?;
-        if !ViewComparison::new(&admission.command.resources, scope, active)?
-            .transcript_equal(expected.transcript(), progress.transcript())?
-        {
-            return Err(PhysicalRootError::Protocol(
-                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
-            ));
-        }
-        admission
-            .domain()
-            .check_root(
-                expected.reservation(),
-                &admission.command.resources,
+            seal_admission: self.admit_materialization_seal(
+                request,
                 scope,
                 active,
-            )
+                std::mem::size_of::<NativeViewFinalization>(),
+            )?,
+        };
+        let builder = admission.builder();
+        admission
+            .domain()
+            .check_root(&builder.reservation, &builder.resources, scope, active)
             .map_err(PhysicalRootError::mount)?;
         Ok(admission)
     }
@@ -136,7 +77,7 @@ impl RepositoryWorkspaceCommand {
                 None
             };
             let (pending, upper) = seal_bound_archive(
-                &mut admission.command.roots[admission.slot]
+                &mut admission.seal_admission.command.roots[admission.seal_admission.slot]
                     .progress
                     .as_mut()
                     .ok_or(PhysicalRootError::Reservation)?
@@ -169,27 +110,28 @@ impl NativeViewFinalization {
     pub(in crate::runtime::repository_physical_root) fn process_probe(
         &self,
     ) -> Option<super::RepositoryWorkspaceProcessProbe> {
-        self.command.process_probe()
+        self.seal_admission.command.process_probe()
     }
     pub(in crate::runtime::repository_physical_root) fn retirement_observer(
         &self,
     ) -> super::RepositoryWorkspaceRetirementObserver {
-        self.command.retirement_observer()
+        self.seal_admission.command.retirement_observer()
     }
     pub(in crate::runtime::repository_physical_root) fn builder(
         &self,
     ) -> &RepositoryPhysicalRootBuilder {
-        &self.command.roots[self.slot]
+        &self.seal_admission.command.roots[self.seal_admission.slot]
             .progress
             .as_ref()
             .expect("owned finalization root")
             .builder
     }
     pub(in crate::runtime::repository_physical_root) fn scope(&self) -> &Arc<SourceServiceScope> {
-        &self.command.scope
+        &self.seal_admission.command.scope
     }
     pub(in crate::runtime::repository_physical_root) fn domain(&self) -> &Arc<NativeMountDomain> {
-        self.command
+        self.seal_admission
+            .command
             .mount_domain
             .as_ref()
             .expect("admitted finalization domain")
@@ -198,22 +140,22 @@ impl NativeViewFinalization {
         &mut self,
         active: &dyn Fn() -> bool,
     ) -> Result<AttachedMountClone, PhysicalRootError> {
-        let slot = &mut self.command.roots[self.slot];
+        let command = &mut self.seal_admission.command;
+        let slot = &mut command.roots[self.seal_admission.slot];
         let progress = slot
             .progress
             .as_ref()
             .ok_or(PhysicalRootError::Reservation)?;
-        let domain = self
-            .command
+        let domain = command
             .mount_domain
             .as_ref()
             .ok_or(PhysicalRootError::Reservation)?;
         let result = match (slot.initial.take(), slot.lease.take()) {
             (Some(initial), None) => {
-                initial.into_clone_for_finalize(progress, domain, &self.command.scope, active)
+                initial.into_clone_for_finalize(progress, domain, &command.scope, active)
             }
             (None, Some(lease)) => {
-                lease.into_clone_for_finalize(progress, domain, &self.command.scope, active)
+                lease.into_clone_for_finalize(progress, domain, &command.scope, active)
             }
             _ => return Err(PhysicalRootError::Mode),
         };
@@ -247,7 +189,7 @@ impl NativeViewFinalization {
         }
         match (self.builder().mode, compaction.as_ref()) {
             (RepositoryWorkspaceMode::Archive, Some(proof)) => proof.stage_after_reap(
-                &mut self.command.roots[self.slot]
+                &mut self.seal_admission.command.roots[self.seal_admission.slot]
                     .progress
                     .as_mut()
                     .ok_or(PhysicalRootError::Reservation)?
@@ -289,9 +231,7 @@ impl NativeViewFinalization {
         let scope = self.scope().clone();
         let domain = self.domain().clone();
         let retirement = self.retirement_observer();
-        let (command, sealed) =
-            self.command
-                .seal_for_materialization(self.request, &scope, active)?;
+        let (command, sealed) = self.seal_admission.seal(&scope, active)?;
         commit_backing(&sealed, &pending)?;
         let view = FinalizedRepositoryView::bind(&sealed, pending, domain, &scope, active)
             .map_err(PhysicalRootError::mount)?

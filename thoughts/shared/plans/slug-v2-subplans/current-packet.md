@@ -177,6 +177,11 @@ The opening-frame reuse trial removes one `fstat` per rooted read. All 333
 focused and protected O3 Core checks pass. Archive dispatch rises 40–41 ms
 across the two pinned pairs and completed Archives shift +2 and −1. All four
 return 903 locked Generate entries and reach the 27 s deadline. Retire the trial.
+Finalization carries one admitted request through reap and rechecks live scope
+before the full seal. All 145 focused and nine protected O3 Core checks pass.
+Finalization wall time shifts −11 and +12 ms in paired replays. Candidates
+complete 173–175 Archives versus 174–176 in controls. All four return 903
+locked Generate entries and reach the 27 s work deadline.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
