@@ -406,6 +406,7 @@ fn join(
 
 fn link_local_rows<'a>(
     rows: impl ExactSizeIterator<Item = Result<&'a PublishedNode, PublishedValueError>>,
+    packed_alias: impl Fn(usize) -> Option<PublishedNodeId>,
     charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
 ) -> Result<Vec<LinkedRow>, PublishedValueError> {
     let len = rows.len();
@@ -416,7 +417,12 @@ fn link_local_rows<'a>(
         if let PublishedNode::ConfiguredTarget { providers, .. } = row {
             charge(providers.len(), 0)?;
         }
-        visit_local_ties(row, |id| join(&mut linked, index as u32, id.0, charge))?;
+        let mut link = |id: PublishedNodeId| join(&mut linked, index as u32, id.0, charge);
+        if let Some(anchor) = packed_alias(index) {
+            link(anchor)?;
+        } else {
+            visit_local_ties(row, link)?;
+        }
     }
     // Each component has a ring of its member rows. Later work can inspect a
     // whole changed component without recreating its membership.
@@ -465,8 +471,11 @@ impl PublishedValueArenaStorage {
     pub(super) fn visit_storage_edges(
         &self,
         node: PublishedNodeId,
-        visit: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
+        mut visit: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
+        if let Some(anchor) = self.rows.packed_source_alias(node.index()) {
+            return visit(PublishedEdge::Local(anchor));
+        }
         visit_storage_edges(
             &self.rows[node.index()],
             &self.edges,
@@ -491,7 +500,11 @@ impl PublishedValueArenaStorage {
                 + queue_words * size_of::<u64>()
                 + 4 * size_of::<Vec<u32>>(),
         )?;
-        let linked = link_local_rows(self.rows.iter().map(Ok), &mut charge)?;
+        let linked = link_local_rows(
+            self.rows.iter().map(Ok),
+            |index| self.rows.packed_source_alias(index),
+            &mut charge,
+        )?;
         let mut masks = vec![0; len].into_boxed_slice();
         let mut queued = vec![0; queue_words];
         let mut pending = VecDeque::with_capacity(len);
@@ -629,7 +642,7 @@ impl RegionDraft<'_> {
                     .ok_or(PublishedValueError::Invalid("incomplete row"))
             });
             (
-                link_local_rows(checked, &mut charge)?,
+                link_local_rows(checked, |_| None, &mut charge)?,
                 vec![RowDemand::default(); len],
             )
         };

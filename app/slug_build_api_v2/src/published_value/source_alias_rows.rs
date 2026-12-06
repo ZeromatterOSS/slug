@@ -9,7 +9,6 @@ const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct SourceRowCounts {
-    anchors: usize,
     aliases: usize,
     largest_target: u32,
 }
@@ -18,7 +17,7 @@ impl SourceRowCounts {
     pub(super) fn observe(&mut self, row: &PublishedNode) {
         if let PublishedNode::SourceArtifact(artifact) = row {
             match artifact.0 {
-                SourceArtifactStorage::Anchor { .. } => self.anchors += 1,
+                SourceArtifactStorage::Anchor { .. } => {}
                 SourceArtifactStorage::Local(anchor) => {
                     self.aliases += 1;
                     self.largest_target = self.largest_target.max(anchor.0);
@@ -37,7 +36,7 @@ pub(super) struct SourceAliasPacking {
 
 impl SourceAliasPacking {
     pub(super) fn select(rows: usize, counts: SourceRowCounts) -> Option<Self> {
-        debug_assert!(counts.anchors + counts.aliases <= rows && rows <= NODE_LIMIT);
+        debug_assert!(counts.aliases <= rows && rows <= NODE_LIMIT);
         let target_bits = (u32::BITS - counts.largest_target.leading_zeros()).max(1);
         let packing = Self {
             rows,
@@ -60,7 +59,7 @@ impl SourceAliasPacking {
     }
 
     fn records(self) -> usize {
-        1 + self.counts.anchors + self.block_count() + self.target_words()
+        1 + self.block_count() + self.target_words()
     }
 
     pub(super) fn saved_records(self) -> usize {
@@ -69,7 +68,7 @@ impl SourceAliasPacking {
 
     pub(super) fn bytes(self) -> usize {
         size_of::<PackedSourceRows>()
-            + (self.rows - self.counts.aliases + self.counts.anchors) * size_of::<PublishedNode>()
+            + (self.rows - self.counts.aliases) * size_of::<PublishedNode>()
             + (self.block_count() + self.target_words()) * size_of::<u64>()
     }
 
@@ -81,7 +80,6 @@ impl SourceAliasPacking {
             return Err(PublishedValueError::Invalid("source alias row count"));
         }
         let mut rows = Vec::with_capacity(self.rows - self.counts.aliases);
-        let mut representatives = Vec::with_capacity(self.counts.anchors);
         let mut blocks = Vec::with_capacity(self.block_count());
         let mut targets = Vec::with_capacity(self.target_words());
         let mut aliases = 0;
@@ -114,18 +112,10 @@ impl SourceAliasPacking {
                         return Err(PublishedValueError::Invalid("source alias row count"));
                     }
                     if let PublishedNode::SourceArtifact(PublishedSourceArtifact(
-                        SourceArtifactStorage::Anchor { packed_alias, .. },
+                        SourceArtifactStorage::Anchor { sealed, .. },
                     )) = &mut row
                     {
-                        if representatives.len() == self.counts.anchors {
-                            return Err(PublishedValueError::Invalid("source anchor count"));
-                        }
-                        *packed_alias = representatives.len() as u16;
-                        representatives.push(PublishedNode::SourceArtifact(
-                            PublishedSourceArtifact(SourceArtifactStorage::Local(PublishedNodeId(
-                                index as u32,
-                            ))),
-                        ));
+                        *sealed = true;
                     }
                     rows.push(row);
                 }
@@ -137,14 +127,13 @@ impl SourceAliasPacking {
         if aliases % target_lanes != 0 {
             targets.push(target_word);
         }
-        if aliases != self.counts.aliases || representatives.len() != self.counts.anchors {
+        if aliases != self.counts.aliases || rows.len() != self.rows - aliases {
             return Err(PublishedValueError::Invalid("source alias layout"));
         }
         Ok(Box::new(PackedSourceRows {
             len: self.rows,
             target_bits: self.target_bits,
             rows: rows.into_boxed_slice(),
-            representatives: representatives.into_boxed_slice(),
             blocks: blocks.into_boxed_slice(),
             targets: targets.into_boxed_slice(),
         }))
@@ -156,9 +145,6 @@ pub(super) struct PackedSourceRows {
     len: usize,
     target_bits: u32,
     rows: Box<[PublishedNode]>,
-    // One exact Local descriptor for each anchor. Logical rows can share
-    // this descriptor while retaining their own slots and identities.
-    representatives: Box<[PublishedNode]>,
     // Each block stores its alias mask and the number of preceding aliases.
     blocks: Box<[u64]>,
     targets: Box<[u64]>,
@@ -186,6 +172,11 @@ impl PackedSourceRows {
         ((word >> shift) & ((1 << self.target_bits) - 1)) as usize
     }
 
+    pub(super) fn alias_target(&self, index: usize) -> Option<PublishedNodeId> {
+        let (ordinal, alias) = self.position(index);
+        alias.then(|| PublishedNodeId(self.target(ordinal) as u32))
+    }
+
     pub(super) fn get(&self, index: usize) -> Option<&PublishedNode> {
         if index >= self.len {
             return None;
@@ -200,13 +191,8 @@ impl PackedSourceRows {
             !alias,
             "a source alias directly addresses its checked anchor"
         );
-        let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
-            packed_alias,
-            ..
-        })) = self.rows.get(anchor - preceding)?
-        else {
-            return None;
-        };
-        self.representatives.get(usize::from(*packed_alias))
+        // The logical row still owns its original slot and alias edge. Only
+        // its borrowed value descriptor is shared with the anchor.
+        self.rows.get(anchor - preceding)
     }
 }

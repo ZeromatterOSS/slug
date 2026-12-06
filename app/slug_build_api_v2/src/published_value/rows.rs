@@ -425,7 +425,7 @@ pub(super) enum SourceArtifactStorage {
     Anchor {
         value: AnalysisValue,
         body_facts: u8,
-        packed_alias: u16,
+        sealed: bool,
     },
     Local(PublishedNodeId),
 }

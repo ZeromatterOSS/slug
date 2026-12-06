@@ -203,6 +203,13 @@ impl ArenaRows {
         }
     }
 
+    fn packed_source_alias(&self, index: usize) -> Option<PublishedNodeId> {
+        match self {
+            Self::SourceAliases(rows) => rows.alias_target(index),
+            _ => None,
+        }
+    }
+
     fn iter(&self) -> impl ExactSizeIterator<Item = &PublishedNode> {
         (0..self.len()).map(|index| &self[index])
     }
@@ -338,6 +345,8 @@ impl PublishedValueArena {
             node,
         })
     }
+    /// Borrow the value descriptor. Packed source aliases share their
+    /// anchor's descriptor and keep distinct node IDs and original slots.
     pub fn node(&self, node: PublishedNodeId) -> Result<&PublishedNode, PublishedValueError> {
         self.0
             .rows

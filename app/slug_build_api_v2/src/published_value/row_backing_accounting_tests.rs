@@ -1383,7 +1383,7 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
     assert_eq!(packed.shape().edges, dense.shape().edges);
     assert_eq!(
         dense.shape().visits - packed.shape().visits,
-        107 - (1 + 2 + 3 + 2)
+        107 - (1 + 3 + 2)
     );
     assert!(packed.shape().bytes < dense.shape().bytes);
     for (id, row) in packed.local_nodes() {
@@ -1410,7 +1410,7 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
             assert!(targets.is_empty());
         } else {
             let anchor = PublishedNodeId::new(anchor).unwrap();
-            assert!(matches!(artifact.0, SourceArtifactStorage::Local(id) if id == anchor));
+            assert!(std::ptr::eq(row, packed.node(anchor).unwrap()));
             assert_eq!(targets, [PublishedEdge::Local(anchor)]);
             assert!(!reference.same_original(&packed.value(anchor).unwrap()));
         }
@@ -1428,6 +1428,49 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
     let masks =
         |arena: &PublishedValueArena| arena.0.retention_masks(groups, |_, _| Ok(())).unwrap();
     assert_eq!(masks(&packed), masks(&dense));
+}
+
+#[test]
+fn distinct_source_anchors_with_one_alias_each_share_descriptors() {
+    let values = (0..80)
+        .map(|index| {
+            AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse(&format!("@@//pkg:file{index}")).unwrap(),
+            ))
+        })
+        .collect::<Vec<_>>();
+    let build = |pack: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        for value in &values {
+            for _ in 0..2 {
+                let id = draft.reserve().unwrap();
+                draft.set_source_artifact(id, value).unwrap();
+                draft
+                    .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+                    .unwrap();
+            }
+        }
+        if !pack {
+            draft.source_rows = Default::default();
+        }
+        finish(draft).unwrap()
+    };
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
+    assert_eq!(packed.shape().nodes, dense.shape().nodes);
+    assert_eq!(packed.shape().edges, dense.shape().edges);
+    assert_eq!(packed.0.row_backings.len(), values.len());
+    assert_eq!(dense.shape().visits - packed.shape().visits, 65);
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    for index in 0..values.len() {
+        let anchor = PublishedNodeId::new(index * 2).unwrap();
+        let alias = PublishedNodeId::new(index * 2 + 1).unwrap();
+        let value = packed.value(alias).unwrap();
+        assert!(std::ptr::eq(value.node(), packed.node(anchor).unwrap()));
+        assert!(value.publication_eq(&dense.value(alias).unwrap()));
+        assert!(!value.same_original(&packed.value(anchor).unwrap()));
+    }
 }
 
 #[test]

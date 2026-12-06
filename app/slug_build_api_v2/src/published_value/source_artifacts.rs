@@ -75,7 +75,7 @@ impl SourceEntry<'_> {
                         SourceArtifactStorage::Anchor {
                             value: value.clone(),
                             body_facts: source_artifact_visits(label) as u8,
-                            packed_alias: 0,
+                            sealed: false,
                         },
                     )),
                 )?;
@@ -116,11 +116,18 @@ impl PublishedValueArenaBuilder {
         let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
             value,
             body_facts,
-            ..
+            sealed,
         })) = row
         else {
             return Ok(());
         };
+        // A packed arena lends the same descriptor for an anchor and its
+        // aliases. A new draft must establish its own source occurrence.
+        if *sealed {
+            return Err(PublishedValueError::Invalid(
+                "sealed source artifact descriptor",
+            ));
+        }
         let (_, label) = value
             .source_artifact_backing()
             .ok_or(PublishedValueError::Invalid("source artifact backing"))?;

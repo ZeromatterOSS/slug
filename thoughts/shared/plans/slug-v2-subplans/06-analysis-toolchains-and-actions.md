@@ -136,8 +136,11 @@ reused only when the current draft holds that exact arena at that coordinate.
 The native File index cites the anchor and the most recent alias from one
 bucket. Other aliases use the original identity lookup. Each wrapper keeps
 its own row and original slot. A new alias joins its anchor's retention
-component as its row is reserved. Configured source labels share the loaded
-package's repository text when the canonical names match. Source certificates
+component as its row is reserved. When packing saves records, the sealed arena
+stores aliases as ordinal indexes into the anchor rows. The alias retains its
+own original slot and storage edge and borrows the anchor's descriptor.
+Configured source labels share the loaded package's repository text when the
+canonical names match. Source certificates
 count the exact repository allocation once across the retained closure. An
 exact source target with one native DefaultInfo retains its checked singleton
 file view in one row. Its frozen target remains the original for replay.

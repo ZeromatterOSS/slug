@@ -23,7 +23,7 @@ pub(super) fn first<'a>(
         out.maximum_slots = out.maximum_slots.max(slots);
         out.maximum_local_visits = out.maximum_local_visits.max(arena.local_shape.visits);
         let mut local = PublicationNativeStatistics::default();
-        for row in arena.rows.iter() {
+        for (ordinal, row) in arena.rows.iter().enumerate() {
             cursor.row()?;
             let index = classifier::row(row) as usize;
             out.row_kinds[index] = out.row_kinds[index].checked_add(1)?;
@@ -37,7 +37,10 @@ pub(super) fn first<'a>(
                         candidate.consider(model, visits);
                     }
                 }
-                PublishedNode::SourceArtifact(file) if file.body_facts() != 0 => {
+                PublishedNode::SourceArtifact(file)
+                    if file.body_facts() != 0
+                        && arena.rows.packed_source_alias(ordinal).is_none() =>
+                {
                     cursor.certificate()?;
                     out.record(
                         PublicationNativeChannel::Atom,
