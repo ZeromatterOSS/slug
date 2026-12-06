@@ -184,11 +184,7 @@ async fn prepare(
                 .iter()
                 .map(|k| (InputRole::Condition, k.label())),
         )
-        .chain(
-            visibility_labels
-                .iter()
-                .map(|l| (InputRole::Visibility, l)),
-        )
+        .chain(visibility_labels.iter().map(|l| (InputRole::Visibility, l)))
         .collect::<Vec<_>>();
     let cycle_guard = ctx.cycle_guard::<ConfiguredAnalysisCycleGuard>();
     let future = ctx.compute_join(inputs, |ctx, (role, label)| {
@@ -450,12 +446,21 @@ fn admit_visibility(
             } => package.macro_origin(generating_rule).is_some(),
             _ => false,
         });
-    if visibility.is_private()
-        && !macro_origin
-        && consumer.macro_origin(owner.target().as_str()).is_none()
-        && owner.package() == label.package()
-    {
-        return Ok(());
+    if consumer.macro_origin(owner.target().as_str()).is_none() {
+        // Bazel gives ordinary prerequisites same-package access in addition
+        // to the packages they explicitly name in visibility.
+        if !macro_origin && owner.package() == label.package() {
+            return Ok(());
+        }
+        // Direct package grants already have canonical repository identity.
+        // Resolving package groups requires the configured visibility closure.
+        if visibility.dependency_labels().is_empty()
+            && visibility
+                .direct_packages()
+                .is_some_and(|packages| packages.contains_package(owner.package()))
+        {
+            return Ok(());
+        }
     }
     Err(format!(
         "native filegroup {attribute} visibility is unsupported or private: {owner} -> {label}"

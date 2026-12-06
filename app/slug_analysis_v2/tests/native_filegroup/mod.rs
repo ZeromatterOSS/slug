@@ -42,11 +42,24 @@ impl Workspace {
                 "data.txt",
                 "validation.txt",
                 "implicit.txt",
+                "restricted.txt",
             ] {
                 fs::write(package.join(file), "authored source; not executable\n").unwrap();
             }
             fs::create_dir_all(package.join("other")).unwrap();
-            fs::write(package.join("other/BUILD.bazel"), "filegroup(name='private')\nalias(name='public_alias',actual=':private',visibility=['//visibility:public'])\n").unwrap();
+            fs::write(
+                package.join("other/BUILD.bazel"),
+                "\
+filegroup(name='private')\n\
+alias(name='public_alias',actual=':private',visibility=['//visibility:public'])\n\
+exports_files(['restricted.txt'],visibility=['//elsewhere:__pkg__'])\n\
+exports_files(['granted.txt'],visibility=['//:__pkg__'])\n\
+exports_files(['subtree.txt'],visibility=['//:__subpackages__'])\n",
+            )
+            .unwrap();
+            for name in ["restricted.txt", "granted.txt", "subtree.txt"] {
+                fs::write(package.join("other").join(name), "cross-package source\n").unwrap();
+            }
             fs::create_dir_all(package.join("nested")).unwrap();
             for file in [
                 "nested/data-only.txt",
@@ -431,6 +444,7 @@ async fn native_visibility_cycles_cardinality_and_unsupported_modes_fail_closed(
         for (name, expected) in [
             ("cycle_a", "cycle"),
             ("private_cross", "visibility"),
+            ("restricted_cross", "visibility"),
             ("macro_private", "visibility"),
             ("zero_tool", "executable"),
             ("multi_tool", "executable"),
@@ -450,6 +464,30 @@ async fn native_visibility_cycles_cardinality_and_unsupported_modes_fail_closed(
                 .request(&dice, external, "public_cross", base.clone())
                 .await
                 .is_ok()
+        );
+        let local = workspace
+            .request(&dice, external, "restricted_source", base.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            info(&local).file_artifacts()[0].path().as_ref(),
+            source_paths(external, &["restricted.txt"])[0],
+        );
+        let granted = workspace
+            .request(&dice, external, "granted_cross", base.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            info(&granted).file_artifacts()[0].path().as_ref(),
+            source_paths(external, &["other/granted.txt"])[0],
+        );
+        let subtree = workspace
+            .request(&dice, external, "granted_subtree", base.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            paths(&info(&subtree).data_runfiles().files),
+            source_paths(external, &["other/subtree.txt"])
         );
         let unchecked = configuration(&[(NativeCommandOption::CheckVisibility, "false")]);
         for name in ["private_cross", "macro_private"] {

@@ -140,7 +140,12 @@ proves live reader custody, exact successor reads, and one FD for two Archives.
 All 168 focused and eight installed O3 checks pass. The 27 s replay returns 903
 Generate entries and reaches 177 Archives and 223 finalizations at 193 peak FD
 credits, down from 322 with reader pins alone. The configured query still hits
-the work deadline. The longer diagnostic and full query gate remain open.
+the work deadline. The 60 s diagnostic reaches 386 Archives and 433
+finalizations with 211 peak FD credits and no FD, backing or retained-byte
+refusal. Ordinary filegroups now accept same-package prerequisites and direct
+package grants. All 21 focused O3 checks pass. The repeated diagnostic clears
+both catalog visibility failures and stops at the published-value visit limit.
+The full query gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and
