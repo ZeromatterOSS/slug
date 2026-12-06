@@ -107,8 +107,11 @@ fn configured_key_with_labels(
     key: &crate::AnalysisConfiguredTargetKey,
     audit_label: AuditLabel,
 ) -> Result<(), PublishedValueError> {
-    // The shared primary label adds one handle and two Arc counters.
-    b.charge_bytes(3 * std::mem::size_of::<usize>())?;
+    // Charge the shared label's handle and Arc counters, and the configuration hash.
+    b.charge_bytes(
+        3 * std::mem::size_of::<usize>()
+            + crate::AnalysisConfiguredTargetKey::CONFIGURATION_HASH_STORAGE_BYTES,
+    )?;
     audit_label(b, key.label())?;
     b.audit_configuration_backing(key.configuration_backing(), false)?;
     if let Some(platform) = key.toolchain_execution_platform() {

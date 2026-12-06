@@ -41,6 +41,45 @@ fn root_identity_retains_configuration_and_source_repository_not_display() {
 }
 
 #[test]
+fn derived_artifact_hash_uses_bounded_configuration_projections() {
+    #[derive(Default)]
+    struct HashBytes(usize);
+
+    impl Hasher for HashBytes {
+        fn finish(&self) -> u64 {
+            self.0 as u64
+        }
+
+        fn write(&mut self, bytes: &[u8]) {
+            self.0 += bytes.len();
+        }
+    }
+
+    let root = test_support::root_for(b"hash");
+    let bytes = root.configuration().canonical_bytes();
+    let label = CanonicalLabel::parse("@@//pkg:owner").unwrap();
+    let artifact = |owner| AnalysisArtifact::Derived {
+        owner,
+        output: ActionOutput::new(root.clone(), "pkg/out", ActionOutputKind::File),
+    };
+    let owned = artifact(AnalysisConfiguredTargetKey::new(label.clone(), bytes));
+    let borrowed = artifact(
+        AnalysisConfiguredTargetKey::try_from_borrowed(&label, Arc::from(bytes), None, |_, _| {
+            Ok::<(), ()>(())
+        })
+        .unwrap(),
+    );
+    assert_eq!(owned, borrowed);
+    assert_eq!(
+        AnalysisValue::artifact(owned.clone()).starlark_hash(),
+        AnalysisValue::artifact(borrowed).starlark_hash()
+    );
+    let mut written = HashBytes::default();
+    owned.hash(&mut written);
+    assert!(written.0 < bytes.len(), "hashed {} bytes", written.0);
+}
+
+#[test]
 fn output_roots_are_independent_of_owner_and_preserve_coordinates() {
     let root = test_support::root();
     let output = ActionOutput::new(root.clone(), "external/dep+/pkg/a", ActionOutputKind::File);

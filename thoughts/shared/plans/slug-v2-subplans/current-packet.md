@@ -266,6 +266,14 @@ of first-Build hashing to CAS readback and 586–605 MB to upload. Repeat readba
 hashed 7.8–8.6 MB. Before REAPI, identified SHA-256 callers processed 702–729 MB,
 led by rooted file reads and compressed Archive checks. Earlier decoder counts
 attribute 1.082–1.088 GB to repeat packed comparisons and 4.4 KB to publication.
+The current protected O3 control takes 5.716 s first and 2.931 s on repeat.
+SHA-256 accounts for 83–84% of first-Build user-mode samples after REAPI connects.
+Before the repeat connection, 49–51 of 829–869 samples land in artifact hashing.
+Artifact owners cache the hash of their full configuration bytes. Output roots
+reuse the existing projection. Equality remains structural and publication
+charges the hash storage. All 720 O3 tests and four protected lanes pass.
+First Builds save 117–151 ms and repeats save 121–170 ms in the two pairs.
+Paired peak daemon RSS rises 0.6–1.0 MiB.
 CAS readback fills the second stream with the largest eligible digest in the
 eight-entry window. Results and failures remain in digest order. Four O3 pairs
 save 23–41 ms on first Build.

@@ -15,7 +15,9 @@ Runs remove the temporary workspace and output bases after comparison. Pass
 `slug_cli_v2`. The harness does not assume the V1 `app/slug` binary is the V2
 implementation.
 
-Run the retained Rust Build comparison with an installed O3 Slug image.
+Run the retained Rust Build comparison with the O3
+[`installed_repository_qualification`](../../tests/v2_fixture_support/installed_repository_qualification/README.md)
+example installed in a protected directory.
 
 ```bash
 python3 -B -m tools.v2_oracle.rust_build_compare \

@@ -1,5 +1,7 @@
 //! Structural artifact roots. Display paths are Slug-native, never identity keys.
 
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -9,14 +11,22 @@ use slug_configuration_v2::SlugConfiguration;
 use slug_configuration_v2::SlugConfigurationKind;
 use slug_identity_v2::CanonicalRepoName;
 
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
+#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Allocative)]
 struct DerivedArtifactRootData {
     configuration: SlugConfiguration,
     path: CompactString,
 }
 
-#[derive(Debug, Clone, Dupe, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
+#[derive(Debug, Clone, Dupe, Eq, PartialEq, Ord, PartialOrd, Allocative)]
 pub struct DerivedArtifactRoot(Arc<DerivedArtifactRootData>);
+
+impl Hash for DerivedArtifactRoot {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // Equality and ordering still compare the complete configuration.
+        state.write(self.configuration().projection().as_bytes());
+        self.path().hash(state);
+    }
+}
 
 impl DerivedArtifactRoot {
     pub fn bin(configuration: SlugConfiguration) -> Result<Self, String> {

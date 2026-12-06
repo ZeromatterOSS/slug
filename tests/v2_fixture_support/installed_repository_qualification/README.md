@@ -2,7 +2,9 @@
 
 Run the qualification as the unprivileged CLI user. The host needs a
 root-owned `/usr/bin/bwrap` and `/usr/bin/python3`. Choose a short, protected
-local directory for the executable, evidence and daemon socket.
+local directory for the executable, evidence and daemon socket. Each ancestor
+of the executable must be owned by root or the CLI user and disallow group
+and other writes.
 
 ```bash
 cargo build --locked --profile release-symbols -p slug_cli_v2 \

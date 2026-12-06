@@ -23,6 +23,7 @@ use compact_str::CompactString;
 use dupe::Dupe;
 use fxhash::FxHashMap;
 use slug_identity_v2::CanonicalLabel;
+use starlark_map::Hashed;
 use starlark_map::StarlarkHasher;
 use starlark_map::small_map::SmallMap;
 
@@ -281,11 +282,14 @@ pub struct AnalysisConfiguredTargetKey(Arc<AnalysisConfiguredTargetKeyData>);
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
 struct AnalysisConfiguredTargetKeyData {
     label: Arc<CanonicalLabel>,
-    configuration: Arc<[u8]>,
+    configuration: Hashed<Arc<[u8]>>,
     toolchain_execution_platform: Option<Arc<CanonicalLabel>>,
 }
 
 impl AnalysisConfiguredTargetKey {
+    pub(crate) const CONFIGURATION_HASH_STORAGE_BYTES: usize =
+        std::mem::size_of::<Hashed<Arc<[u8]>>>() - std::mem::size_of::<Arc<[u8]>>();
+
     pub fn new(label: CanonicalLabel, configuration: impl Into<Arc<[u8]>>) -> Self {
         Self::from_label_owner(Arc::new(label), configuration)
     }
@@ -297,7 +301,7 @@ impl AnalysisConfiguredTargetKey {
     ) -> Self {
         Self(Arc::new(AnalysisConfiguredTargetKeyData {
             label,
-            configuration: configuration.into(),
+            configuration: Hashed::new(configuration.into()),
             toolchain_execution_platform: None,
         }))
     }
@@ -325,7 +329,7 @@ impl AnalysisConfiguredTargetKey {
         )?;
         Ok(Self(Arc::new(AnalysisConfiguredTargetKeyData {
             label: Arc::new(label.clone()),
-            configuration,
+            configuration: Hashed::new(configuration),
             toolchain_execution_platform: platform.cloned(),
         })))
     }
@@ -343,7 +347,7 @@ impl AnalysisConfiguredTargetKey {
     }
 
     pub(crate) fn configuration_backing(&self) -> &Arc<[u8]> {
-        &self.0.configuration
+        self.0.configuration.key()
     }
 
     pub fn toolchain_execution_platform(&self) -> Option<&Arc<CanonicalLabel>> {
