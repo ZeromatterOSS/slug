@@ -38,16 +38,35 @@ struct Shard {
 }
 
 impl Shard {
+    // The global key uses six bits for the shard. Within the shard those bits
+    // can filter mismatched hashes before loading the key from the value rows.
+    const SLOT_MASK: u32 = DiceKeyIndex::MAX_INDEX_IN_SHARD;
+
+    #[inline]
+    fn fingerprint(hash: u64) -> u32 {
+        (hash >> u32::BITS) as u32 & !Self::SLOT_MASK
+    }
+
+    #[inline]
+    fn index(entry: NonZeroU32) -> u32 {
+        (entry.get() & Self::SLOT_MASK) - 1
+    }
+
+    #[inline]
+    fn stored_key(&self, entry: NonZeroU32) -> &DiceKeyErased {
+        self.key_by_index
+            .get(Self::index(entry) as usize)
+            .expect("published index must name an initialized key")
+    }
+
     fn get(&self, key: DiceKeyErasedRef, hash: u64) -> Option<u32> {
+        let fingerprint = Self::fingerprint(hash);
         self.table
-            .lookup(hash, |k| {
-                self.key_by_index
-                    .get(k.get() as usize - 1)
-                    .expect("no key in index indicates a bug in the underlying data structures")
-                    .as_ref()
-                    == key
+            .lookup(hash, |entry| {
+                entry.get() & !Self::SLOT_MASK == fingerprint
+                    && self.stored_key(entry).as_ref() == key
             })
-            .map(|k| k.get() - 1)
+            .map(Self::index)
     }
 
     fn insert_unique_unchecked(
@@ -61,17 +80,17 @@ impl Shard {
             "too many dice keys"
         );
         let index = self.key_by_index.len() as u32;
-        let off_by_one = NonZeroU32::new(index + 1).unwrap();
+        let entry = NonZeroU32::new(Self::fingerprint(hash) | (index + 1)).unwrap();
         self.key_by_index.push_at(index as usize, key).ok().unwrap();
         self.table.insert(
             hash,
-            off_by_one,
+            entry,
             |k1, k2| {
                 // We could use something like `insert_unique_unchecked`,
                 // which currently does not exist in `LockFreeRawTable`.
                 k1 == k2
             },
-            |k| self.key_by_index.get(k.get() as usize - 1).unwrap().hash(),
+            |entry| self.stored_key(entry).hash(),
         );
         index
     }
@@ -213,6 +232,9 @@ impl DiceKeyUnpacked {
 #[cfg(test)]
 mod tests {
     use std::cmp;
+    use std::hash::Hash;
+    use std::hash::Hasher;
+    use std::num::NonZeroU32;
 
     use allocative::Allocative;
     use async_trait::async_trait;
@@ -224,6 +246,15 @@ mod tests {
     use crate::api::key::Key;
     use crate::impls::key_index::DiceKeyIndex;
     use crate::impls::key_index::DiceKeyUnpacked;
+    use crate::impls::key_index::Shard;
+
+    #[test]
+    fn fingerprint_preserves_highest_occupied_slot() {
+        let slot = DiceKeyIndex::MAX_INDEX_IN_SHARD;
+        let entry = NonZeroU32::new(Shard::fingerprint(u64::MAX) | slot).unwrap();
+        assert_eq!(entry.get(), u32::MAX);
+        assert_eq!(Shard::index(entry), slot - 1);
+    }
 
     #[test]
     fn test_max_index_in_shard() {
@@ -240,8 +271,15 @@ mod tests {
 
     #[test]
     fn test() {
-        #[derive(Hash, Clone, Copy, Dupe, Eq, PartialEq, Allocative, Display, Debug)]
+        #[derive(Clone, Copy, Dupe, Eq, PartialEq, Allocative, Display, Debug)]
         struct TestKey(u64);
+
+        impl Hash for TestKey {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                // Adjacent distinct keys have the same complete hash.
+                (self.0 / 2).hash(state);
+            }
+        }
 
         #[async_trait]
         impl Key for TestKey {
@@ -298,6 +336,7 @@ mod tests {
         while i < 100000 {
             let key = TestKey(i);
             let coin_key = key_index.index_key(key);
+            assert_eq!(key_index.index_key(key), coin_key);
 
             assert_eq!(
                 i,
@@ -313,6 +352,19 @@ mod tests {
             max_index = cmp::max(max_index, coin_key.index);
             i += 1;
         }
+
+        // Revisit the first entries through the enlarged tables.
+        for key in [TestKey(0), TestKey(1)] {
+            let index = key_index.index_key(key);
+            assert_eq!(
+                *key_index.get(index).dupe().downcast::<TestKey>().unwrap(),
+                key
+            );
+        }
+        assert_ne!(
+            key_index.index_key(TestKey(0)),
+            key_index.index_key(TestKey(1))
+        );
 
         println!(
             "last: {}; min: {}; max: {}; max_index: {}",

@@ -181,6 +181,11 @@ inventory DICE checks. Both owners now propagate DICE cancellation through
 package evaluation. All 125 DICE and 1,241 Loading checks pass at O3. Two pinned
 O3 replays return 903 locked Generate entries, reach 175 Archives and 222
 finalizations, and drain at the 27 s work deadline without worker panics.
+DICE packs a six-bit hash fingerprint into each four-byte key-index entry
+and checks full equality for fingerprint matches. All 126 DICE tests pass at
+O3. Alternating pinned replays save 53–59 ms in mixed graph retries, with 177
+Archives versus 176 and 178. All four drain at the work deadline with 338
+peak native FDs.
 Frozen rules share one loaded schema across packages. The inline frozen rule
 shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
 Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
