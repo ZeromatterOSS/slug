@@ -21,7 +21,7 @@ pub struct PublishedValueArenaBuilder {
     region_body_payments: Option<Box<region_body_accounting::RegionBodyPayments>>,
     regional_compaction_share: usize,
     row_facts: retained_facts::DraftRows,
-    source_artifact_rows: fxhash::FxHashMap<usize, PublishedNodeId>,
+    source_artifact_rows: fxhash::FxHashMap<usize, source_artifacts::SourceOccurrences>,
     source_rows: source_alias_rows::SourceRowCounts,
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,

@@ -2,6 +2,7 @@
 use std::collections::hash_map::Entry;
 use std::collections::hash_map::VacantEntry;
 use std::mem::size_of;
+use std::num::NonZeroU32;
 
 use slug_identity_v2::CanonicalLabel;
 
@@ -10,16 +11,42 @@ use super::source_alias_rows::SourceAliasPacking;
 use super::*;
 use crate::AnalysisValue;
 
+#[derive(Debug)]
+pub(super) struct SourceOccurrences {
+    anchor: PublishedNodeId,
+    // This uses the tail padding of the old (address, node) bucket on 64-bit.
+    recent_alias: Option<NonZeroU32>,
+}
+
+impl SourceOccurrences {
+    fn remember_alias(&mut self, id: PublishedNodeId) {
+        self.recent_alias = NonZeroU32::new(id.0 + 1);
+    }
+}
+
 pub(super) enum SourceEntry<'a> {
-    Present(PublishedNodeId),
-    Vacant(VacantEntry<'a, usize, PublishedNodeId>),
+    Present(&'a mut SourceOccurrences),
+    Vacant(VacantEntry<'a, usize, SourceOccurrences>),
 }
 
 impl SourceEntry<'_> {
     pub(super) fn anchor(&self) -> Option<PublishedNodeId> {
         match self {
-            Self::Present(anchor) => Some(*anchor),
+            Self::Present(entries) => Some(entries.anchor),
             Self::Vacant(_) => None,
+        }
+    }
+
+    pub(super) fn recent_alias(&self) -> Option<PublishedNodeId> {
+        match self {
+            Self::Present(entries) => entries.recent_alias.map(|id| PublishedNodeId(id.get() - 1)),
+            Self::Vacant(_) => None,
+        }
+    }
+
+    pub(super) fn remember_alias(&mut self, id: PublishedNodeId) {
+        if let Self::Present(entries) = self {
+            entries.remember_alias(id);
         }
     }
 
@@ -31,12 +58,16 @@ impl SourceEntry<'_> {
         label: &CanonicalLabel,
     ) -> Result<(), PublishedValueError> {
         match self {
-            Self::Present(anchor) => builder.set_node(
-                id,
-                PublishedNode::SourceArtifact(PublishedSourceArtifact(
-                    SourceArtifactStorage::Local(anchor),
-                )),
-            ),
+            Self::Present(entries) => {
+                builder.set_node(
+                    id,
+                    PublishedNode::SourceArtifact(PublishedSourceArtifact(
+                        SourceArtifactStorage::Local(entries.anchor),
+                    )),
+                )?;
+                entries.remember_alias(id);
+                Ok(())
+            }
             Self::Vacant(entry) => {
                 builder.set_node(
                     id,
@@ -48,7 +79,10 @@ impl SourceEntry<'_> {
                         },
                     )),
                 )?;
-                entry.insert(id);
+                entry.insert(SourceOccurrences {
+                    anchor: id,
+                    recent_alias: None,
+                });
                 Ok(())
             }
         }
@@ -115,14 +149,14 @@ impl PublishedValueArenaBuilder {
             return Ok(false);
         };
         self.charge_closure_visit()?;
-        let Some(&id) = self.source_artifact_rows.get(&key) else {
+        let Some(entries) = self.source_artifact_rows.get(&key) else {
             return Ok(false);
         };
         let PublishedNode::SourceArtifact(PublishedSourceArtifact(SourceArtifactStorage::Anchor {
             value: anchor,
             body_facts,
             ..
-        })) = self.node(id)?
+        })) = self.node(entries.anchor)?
         else {
             return Err(PublishedValueError::Invalid("source file proof anchor"));
         };
@@ -165,18 +199,18 @@ impl PublishedValueArenaBuilder {
             // HashMap::entry can grow before returning a vacant entry. A
             // full table needs a separate probe and admission before growth.
             if index.len() == index.capacity() {
-                if let Some(&anchor) = index.get(&key) {
-                    return use_entry(self, SourceEntry::Present(anchor), label);
+                if let Some(entries) = index.get_mut(&key) {
+                    return use_entry(self, SourceEntry::Present(entries), label);
                 }
                 let buckets = ((index.len() + 1) * 4).next_power_of_two();
                 self.charge_visit().map_err(&error)?;
                 self.producer_scratch()
-                    .charge_bytes(buckets * (size_of::<(usize, PublishedNodeId)>() + 1) + 32)
+                    .charge_bytes(buckets * (size_of::<(usize, SourceOccurrences)>() + 1) + 32)
                     .map_err(&error)?;
                 index.reserve(1);
             }
             let entry = match index.entry(key) {
-                Entry::Occupied(entry) => SourceEntry::Present(*entry.get()),
+                Entry::Occupied(entry) => SourceEntry::Present(entry.into_mut()),
                 Entry::Vacant(entry) => SourceEntry::Vacant(entry),
             };
             use_entry(self, entry, label)

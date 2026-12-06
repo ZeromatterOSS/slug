@@ -50,9 +50,9 @@ impl PublicationRecord<'_> {
         self.builder.charge_visit()
     }
 
-    /// Share one backing lookup between the original occurrence check and
-    /// any row assignment. The resolver checks the original slot, and may
-    /// admit the caller's arrays before a new row is reserved.
+    /// Share one backing lookup between occurrence checks and row assignment.
+    /// The resolver gets the anchor and the most recent alias. It may admit
+    /// the caller's arrays before a new row is reserved.
     pub fn source_artifact<E>(
         self,
         value: &AnalysisValue,
@@ -60,34 +60,41 @@ impl PublicationRecord<'_> {
         resolve: impl FnOnce(
             &mut PublicationRecord<'_>,
             Option<(PublishedNodeId, Option<PublishedRootSlot>)>,
+            Option<(PublishedNodeId, Option<PublishedRootSlot>)>,
         ) -> Result<Option<PublishedNodeId>, E>,
         error: impl Fn(PublishedValueError) -> E,
     ) -> Result<PublishedSourceRecord, E> {
         self.builder.with_source_entry(
             value,
-            |builder, entry, label| {
+            |builder, mut entry, label| {
                 use super::PublishedNode;
                 use super::PublishedSourceArtifact;
                 use super::SourceArtifactStorage;
 
                 let anchor = entry.anchor().map(|id| (id, builder.slots[id.index()]));
+                let alias = entry
+                    .recent_alias()
+                    .map(|id| (id, builder.slots[id.index()]));
                 let mut record = PublicationRecord { builder };
-                if let Some(id) = resolve(&mut record, anchor)? {
-                    let matches = anchor.is_some_and(|(anchor, _)| {
-                        id == anchor
-                            || matches!(
-                                record.builder.node(id),
+                if let Some(id) = resolve(&mut record, anchor, alias)? {
+                    let known = anchor.is_some_and(|(anchor, _)| id == anchor)
+                        || alias.is_some_and(|(alias, _)| id == alias);
+                    if !known
+                        && !anchor.is_some_and(|(anchor, _)| {
+                            matches!(record.builder.node(id),
                                 Ok(PublishedNode::SourceArtifact(PublishedSourceArtifact(
-                                    SourceArtifactStorage::Local(id)
-                                ))) if *id == anchor
-                            )
-                    });
-                    if !matches {
+                                    SourceArtifactStorage::Local(known_anchor)
+                                ))) if *known_anchor == anchor)
+                        })
+                    {
                         return Err(error(PublishedValueError::Invalid(
                             "source occurrence memo",
                         )));
                     }
                     record.retain(id).map_err(&error)?;
+                    if !known {
+                        entry.remember_alias(id);
+                    }
                     return Ok(PublishedSourceRecord::Existing(id));
                 }
 

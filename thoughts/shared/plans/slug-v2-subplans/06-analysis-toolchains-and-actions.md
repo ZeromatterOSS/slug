@@ -133,8 +133,9 @@ name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
-Source Files use the native backing lookup to find the anchor's original slot.
-A different wrapper pays its own occurrence lookup and keeps a separate row.
+The native File index cites the anchor and the most recent alias from one
+bucket. Other aliases use the original identity lookup. Each wrapper keeps
+its own row and original slot.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated

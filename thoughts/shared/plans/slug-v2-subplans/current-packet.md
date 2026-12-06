@@ -161,8 +161,11 @@ seed before the 65,536 producer visit cap. The prior diagnostic recorded
 rows. The whole-workload 27 s cquery gate remains open.
 Arena suffix summaries let the 56.24 s diagnostic reach retained admission
 after 32 grouped roots at 64,838 producer visits. Admission refuses 137,570
-adjusted facts against 131,072. The separate 14,197-row draft still reaches the
-producer cap. All 398 Build API and 77 focused Analysis O3 checks pass.
+adjusted facts against 131,072. Caching the most recent alias in the native
+File bucket saves 752 visits before placement and reaches the same retained
+refusal at 64,018 visits. The wider draft reaches 14,701 rows at the producer
+cap, up from 14,197, with 1,212 alias probes compared to 3,491. All 398 Build
+API and 77 focused Analysis O3 checks pass.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
 normal replay returns 903 locked Generate entries and reaches 163 Archives and

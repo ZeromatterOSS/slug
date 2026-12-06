@@ -279,18 +279,21 @@ impl<'v> PublicationBuilder<'v> {
         let result = record.source_artifact(
             source,
             depth + 1,
-            |record, anchor| {
-                if let Some((id, slot)) = anchor {
-                    if slot
-                        .and_then(|slot| self.roots.get(slot.index()))
+            |record, anchor, alias| {
+                let known = anchor.into_iter().chain(alias).find(|(_, slot)| {
+                    slot.and_then(|slot| self.roots.get(slot.index()))
                         .is_some_and(|original| original.ptr_eq(value))
-                    {
-                        return Ok(Some(id));
-                    }
+                });
+                if let Some((id, _)) = known {
+                    return Ok(Some(id));
+                }
+                if alias.is_some() {
                     record.charge_alias_lookup().map_err(|e| e.to_string())?;
                     if let Some(&id) = self.values.get(&value.identity()) {
                         return Ok(Some(id));
                     }
+                }
+                if anchor.is_some() {
                     self.value_credit
                         .map::<ValueIdentity<'v>, PublishedNodeId>(
                             &mut record.producer_scratch(),
