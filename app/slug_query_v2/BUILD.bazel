@@ -1,5 +1,5 @@
 load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crate_edition")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -44,11 +44,13 @@ rust_test(
     srcs = [
         "tests/loading_query.rs",
         "tests/native_label_flag/mod.rs",
+        "//tests/v2_fixture_support:src/builtin_graph_registry.rs",
         "//tests/v2_fixture_support:src/lib.rs",
     ],
     compile_data = ["//tests/v2_fixture_payload:fixtures.payload"],
     crate_root = "tests/loading_query.rs",
     edition = crate_edition(),
+    proc_macro_deps = crate_deps(["async-trait"]),
     size = "small",
     visibility = ["//visibility:private"],
     deps = [

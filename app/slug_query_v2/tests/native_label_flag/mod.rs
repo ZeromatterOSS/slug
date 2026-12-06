@@ -4,7 +4,8 @@ use super::*;
 
 #[tokio::test]
 async fn label_flag_graph_preserves_nodep_implicit_attributes_and_unfiltered_traversal() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name='root')\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -83,7 +84,7 @@ async fn label_flag_graph_preserves_nodep_implicit_attributes_and_unfiltered_tra
 
 #[tokio::test]
 async fn external_label_flag_query_preserves_owner_and_explicit_main_default() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut epoch = RootQueryEpochBuilder::external_package(91);
     epoch.file(
         "/workspace/dep/BUILD.bazel",

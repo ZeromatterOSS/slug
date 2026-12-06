@@ -1,4 +1,6 @@
-#[cfg(test)]
+#[path = "../../../tests/v2_fixture_support/src/builtin_graph_registry.rs"]
+mod builtin_graph_registry;
+
 pub(super) mod tests {
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -84,6 +86,8 @@ pub(super) mod tests {
     use starlark_map::small_map::SmallMap;
     use starlark_map::sorted_map::SortedMap;
 
+    use super::builtin_graph_registry::BuiltinGraphRegistryIo;
+    pub(crate) use super::builtin_graph_registry::builtin_graph_registry_io;
     use crate::HostValidatedGeneratedRepositorySpecsOutcome;
     use crate::HostValidatedModuleExtensionRepositoriesKey;
     use crate::HostValidatedModuleExtensionRepositoriesObservationKey;
@@ -125,8 +129,6 @@ ext=module_extension(implementation=impl)
 
     struct StaticRegistryIo(BTreeMap<String, Arc<[u8]>>);
 
-    struct BuiltinGraphRegistryIo;
-
     #[async_trait]
     impl RegistryIo for StaticRegistryIo {
         async fn read_exact(
@@ -139,37 +141,6 @@ ext=module_extension(implementation=impl)
                 .cloned()
                 .map_or(RegistryIoOutcome::NotFound, RegistryIoOutcome::Found))
         }
-    }
-
-    #[async_trait]
-    impl RegistryIo for BuiltinGraphRegistryIo {
-        async fn read_exact(
-            &self,
-            url: &RegistryFileUrl,
-        ) -> Result<RegistryIoOutcome, RegistryTransportError> {
-            let parts = url.as_str().split('/').collect::<Vec<_>>();
-            let bytes = match parts.as_slice() {
-                [.., "modules", name, version, "MODULE.bazel"] => Some(
-                    format!("module(name='{name}', version='{version}')\n")
-                        .into_bytes()
-                        .into(),
-                ),
-                [.., "modules", name, _, "source.json"] => Some(
-                    format!(
-                        "{{\"url\":\"https://origin.invalid/{name}.tgz\",\"integrity\":\"sha256-a\"}}"
-                    )
-                    .into_bytes()
-                    .into(),
-                ),
-                [.., "bazel_registry.json"] => Some(Arc::from(b"{}".as_slice())),
-                _ => None,
-            };
-            Ok(bytes.map_or(RegistryIoOutcome::NotFound, RegistryIoOutcome::Found))
-        }
-    }
-
-    pub(crate) fn builtin_graph_registry_io() -> Arc<dyn RegistryIo> {
-        Arc::new(BuiltinGraphRegistryIo)
     }
 
     pub(crate) fn builtin_graph_dice() -> Arc<Dice> {

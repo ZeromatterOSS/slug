@@ -1,1 +1,4 @@
-exports_files(["src/lib.rs"])
+exports_files([
+    "src/builtin_graph_registry.rs",
+    "src/lib.rs",
+])

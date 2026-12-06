@@ -145,12 +145,13 @@ Clone samples fall from 231–238 to 211–218 and peak Core PSS from 941–943 
 932–933 MiB. Both sets return 903 locked Generate entries and reach the deadline.
 First configured and null dependency keys retain individual loaded label
 owners. A key can outlive the list while unreferenced siblings retire.
-216 focused and installed O3 checks pass. Three Query failures reproduce on
-`94d5297a7`: two missing builtin mappings and one stale label diagnostic.
+216 focused and installed O3 checks passed during label-owner qualification.
 Alternating pinned O3 replays reach 163–166 Archives versus 157–161. Label
 clone caller samples fall from 207–215 to 57–85. Paired peak Core PSS falls
 4–6 MiB. All four return 903 locked Generate entries and reach the 27 s work
-deadline. Repair the Query fixtures before broad correctness qualification.
+deadline. The Query fixture uses the shared builtin registry and checks current
+label diagnostics. All 81 Loading Query and 56 shared Loading checks pass at
+O3. The broader owner and direct-dependent correctness sweep remains open.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.

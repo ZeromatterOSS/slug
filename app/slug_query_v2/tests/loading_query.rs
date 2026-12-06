@@ -7,13 +7,15 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
-use std::time::SystemTime;
 
+#[path = "../../../tests/v2_fixture_support/src/builtin_graph_registry.rs"]
+mod builtin_graph_registry;
 #[path = "../../../tests/v2_fixture_support/src/lib.rs"]
 mod fixture_support;
+
+use builtin_graph_registry::builtin_graph_registry_io;
 use dice::ActivationData;
 use dice::ActivationKind as DiceActivationKind;
 use dice::ActivationTracker;
@@ -103,19 +105,8 @@ use starlark_map::small_map::SmallMap;
 
 mod native_label_flag;
 
-fn scratch() -> PathBuf {
-    static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
-    let nanos = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let serial = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!(
-        "slug-query-v2-{}-{nanos}-{serial}",
-        std::process::id()
-    ));
-    fs::create_dir_all(&root).unwrap();
-    root
+fn scratch() -> FixtureWorkspace {
+    FixtureWorkspace::empty("loading-query").unwrap()
 }
 
 fn write(path: impl AsRef<Path>, content: &str) {
@@ -602,7 +593,8 @@ async fn tests_function_matches_all_twenty_one_non_build_oracle_rows() {
 
 #[tokio::test]
 async fn tests_function_keeps_fake_and_top_level_other_targets_outside_strict_lookup() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(workspace.join("pkg/defs.bzl"), "VALUE = 1\n");
     write(
@@ -660,7 +652,8 @@ async fn tests_named_attribute_resolution_records_suite_evaluation_edges() {
 
 #[tokio::test]
 async fn strict_policy_toggle_reuses_the_same_unconfigured_package_graph() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -718,7 +711,8 @@ async fn strict_policy_toggle_reuses_the_same_unconfigured_package_graph() {
 
 #[tokio::test]
 async fn siblings_exposes_only_the_active_build_file_node_and_all_package_nodes() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("BUILD.bazel"),
@@ -809,7 +803,8 @@ async fn siblings_exposes_only_the_active_build_file_node_and_all_package_nodes(
 
 #[tokio::test]
 async fn loading_files_preserve_fake_owners_and_projection_boundaries() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("a/BUILD.bazel"),
@@ -937,7 +932,8 @@ async fn loading_files_preserve_fake_owners_and_projection_boundaries() {
 
 #[tokio::test]
 async fn buildfiles_discovers_a_broken_load_package_companion_without_loading_it() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("app/BUILD.bazel"),
@@ -968,7 +964,8 @@ async fn buildfiles_discovers_a_broken_load_package_companion_without_loading_it
 
 #[tokio::test]
 async fn package_graph_has_one_zero_edge_build_file_node_synthesized_or_coalesced() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("modern/BUILD.bazel"),
@@ -1035,7 +1032,8 @@ async fn package_graph_has_one_zero_edge_build_file_node_synthesized_or_coalesce
 
 #[tokio::test]
 async fn visibility_graph_projects_raw_effective_and_ordered_tagged_edges() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1226,7 +1224,8 @@ emit(name = "generator", out = "generated.txt", visibility = [":default_group"])
 
 #[tokio::test]
 async fn visible_filters_with_request_local_visibility_without_a_query_edge() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("owner/BUILD.bazel"),
@@ -1262,7 +1261,8 @@ async fn visible_filters_with_request_local_visibility_without_a_query_edge() {
 
 #[tokio::test]
 async fn visible_reuses_cross_package_graphs_and_recovers_when_an_included_group_is_recreated() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("viewer/BUILD.bazel"),
@@ -1338,7 +1338,8 @@ async fn visible_reuses_cross_package_graphs_and_recovers_when_an_included_group
 
 #[tokio::test]
 async fn visible_same_package_access_does_not_mask_a_missing_restricted_group() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("owner/BUILD.bazel"),
@@ -1362,7 +1363,8 @@ async fn visible_same_package_access_does_not_mask_a_missing_restricted_group() 
 
 #[tokio::test]
 async fn config_setting_is_a_loading_rule_without_configuration_evaluation() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -1408,7 +1410,8 @@ async fn config_setting_is_a_loading_rule_without_configuration_evaluation() {
 
 #[tokio::test]
 async fn executable_capability_projection_keeps_exported_class_and_non_rule_boundaries() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1468,7 +1471,8 @@ async fn executable_capability_projection_keeps_exported_class_and_non_rule_boun
 
 #[tokio::test]
 async fn executables_capability_transitions_invalidate_or_reuse_the_retained_package_graph() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let defs = workspace.join("pkg/defs.bzl");
     let build = workspace.join("pkg/BUILD.bazel");
@@ -1560,7 +1564,8 @@ async fn executables_capability_transitions_invalidate_or_reuse_the_retained_pac
 
 #[tokio::test]
 async fn active_build_basename_non_export_target_collision_is_a_query_error() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("collision/BUILD.bazel"),
@@ -1584,7 +1589,8 @@ async fn active_build_basename_non_export_target_collision_is_a_query_error() {
 
 #[tokio::test]
 async fn output_targets_are_generated_files_with_only_generator_edges() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1652,7 +1658,8 @@ async fn output_targets_are_generated_files_with_only_generator_edges() {
 
 #[tokio::test]
 async fn label_kind_formats_retained_structural_kinds_in_text_order() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1721,7 +1728,8 @@ async fn label_kind_formats_retained_structural_kinds_in_text_order() {
 // are the accepted Rust-native valid-Unicode contract.
 #[tokio::test]
 async fn rust_native_filter_and_kind_preserve_label_kind_and_delivery_semantics() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1797,7 +1805,8 @@ async fn rust_native_filter_and_kind_preserve_label_kind_and_delivery_semantics(
 
 #[tokio::test]
 async fn package_output_sorts_deduplicates_and_keeps_main_root_empty() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("BUILD.bazel"),
@@ -1825,7 +1834,8 @@ async fn package_output_sorts_deduplicates_and_keeps_main_root_empty() {
 
 #[tokio::test]
 async fn labels_projects_supported_native_filegroup_and_alias_attributes() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -1861,7 +1871,8 @@ async fn labels_projects_supported_native_filegroup_and_alias_attributes() {
 
 #[tokio::test]
 async fn native_filegroup_and_alias_testonly_kwargs_project_effective_value() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = 'root')\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -1935,7 +1946,8 @@ async fn native_filegroup_and_alias_testonly_kwargs_project_effective_value() {
 
 #[tokio::test]
 async fn configurable_alias_projects_branch_and_condition_edges() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = 'root')\n");
     write(
         workspace.join("pkg/BUILD.bazel"),
@@ -2013,7 +2025,8 @@ alias(name = "selected", actual = select({":dbg": ":left.txt", ":opt": ":right.t
 
 #[tokio::test]
 async fn graph_projects_test_suite_membership_scalars_edges_and_total_explicitness() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -2251,7 +2264,8 @@ async fn graph_projects_test_suite_membership_scalars_edges_and_total_explicitne
 
 #[tokio::test]
 async fn test_suite_metadata_reuses_reorders_and_recovers_across_same_dice_lifecycle() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -2351,7 +2365,8 @@ async fn test_suite_metadata_reuses_reorders_and_recovers_across_same_dice_lifec
 
 #[tokio::test]
 async fn native_label_canonicalization_reuses_rejects_duplicates_and_recovers() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let build = workspace.join("pkg/BUILD.bazel");
     let build_for = |srcs: &str, actual: &str| {
@@ -2447,7 +2462,7 @@ async fn native_label_canonicalization_reuses_rejects_duplicates_and_recovers() 
 
 #[tokio::test]
 async fn invalid_relative_package_target_fails_in_loading_label_conversion() {
-    let workspace = scratch();
+    let workspace = FixtureWorkspace::empty("invalid-relative-label").unwrap();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("pkg/defs.bzl"),
@@ -2457,20 +2472,15 @@ async fn invalid_relative_package_target_fails_in_loading_label_conversion() {
     for (raw, expected) in [
         (
             "pkg:target",
-            "invalid label 'pkg:target': absolute label must begin with '@' or '//'",
+            "error: absolute label must begin with '@' or '//'",
         ),
-        (
-            "...",
-            "invalid label '...': package name cannot contain '...'",
-        ),
+        ("...", "error: package name cannot contain '...'"),
         (
             "foo/...:all",
-            "invalid label 'foo/...:all': package name cannot contain '...'",
+            "error: absolute label must begin with '@' or '//'",
         ),
-        (
-            "//foo/...",
-            "invalid label '//foo/...': package name cannot contain '...'",
-        ),
+        ("//foo/...:all", "error: package name cannot contain '...'"),
+        ("//foo/...", "error: package name cannot contain '...'"),
     ] {
         write(
             workspace.join("pkg/BUILD.bazel"),
@@ -2479,19 +2489,21 @@ async fn invalid_relative_package_target_fails_in_loading_label_conversion() {
         let mut transaction = transaction(&dice, &workspace).await;
         let graph = transaction
             .compute(&UnconfiguredPackageGraphKey {
-                workspace: workspace.clone(),
+                workspace: workspace.to_path_buf(),
                 package: PathBuf::from("pkg"),
             })
             .await
             .unwrap();
         let error = graph.as_ref().as_ref().unwrap_err().to_string();
-        assert!(error.contains(expected), "{raw}: {error}");
+        assert!(error.lines().any(|line| line == expected), "{raw}: {error}");
+        assert!(error.contains(&format!(r#"dep = "{raw}""#)), "{error}");
     }
 }
 
 #[tokio::test]
 async fn starlark_package_context_labels_use_build_and_definition_packages() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("definitions/defs.bzl"),
@@ -2544,7 +2556,8 @@ async fn starlark_package_context_labels_use_build_and_definition_packages() {
 
 #[tokio::test]
 async fn labels_metadata_changes_invalidate_and_semantic_formatting_reuses_the_package_graph() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let defs = workspace.join("pkg/defs.bzl");
     let build = workspace.join("pkg/BUILD.bazel");
@@ -2651,7 +2664,8 @@ async fn build_file_zero_edges_and_full_siblings_order_match_bazel_oracle() {
 
 #[tokio::test]
 async fn full_siblings_uses_only_edges_recorded_while_evaluating_the_operand() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("provenance/BUILD.bazel"),
@@ -2691,7 +2705,8 @@ async fn full_siblings_uses_only_edges_recorded_while_evaluating_the_operand() {
 
 #[tokio::test]
 async fn siblings_has_exact_dice_target_and_build_content_lifecycle() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let build = workspace.join("cand/BUILD.bazel");
     write(&build, "filegroup(name = \"one\")\n");
@@ -2759,7 +2774,8 @@ async fn siblings_has_exact_dice_target_and_build_content_lifecycle() {
 
 #[tokio::test]
 async fn siblings_has_exact_dice_build_basename_priority_and_package_lifecycle() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let package_dir = workspace.join("pkg");
     let modern = package_dir.join("BUILD.bazel");
@@ -2935,7 +2951,8 @@ async fn some_selects_once_in_set_order_and_signed_depths_are_empty() {
 
 #[tokio::test]
 async fn some_has_exact_operand_prevalidation_and_signed_depth_key_demand() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("first/BUILD.bazel"),
@@ -3057,7 +3074,8 @@ async fn some_has_exact_operand_prevalidation_and_signed_depth_key_demand() {
 
 #[tokio::test]
 async fn some_all_candidates_tracks_retained_create_rename_delete_recreate() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     let candidates = workspace.join("cand/BUILD.bazel");
     write(&candidates, "filegroup(name = \"one\")\n");
@@ -3129,7 +3147,8 @@ async fn some_all_candidates_tracks_retained_create_rename_delete_recreate() {
 // package graph; traversal must demand the destination graph separately.
 #[tokio::test]
 async fn implicit_sources_remain_package_owned_across_filegroup_edges() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("app/BUILD.bazel"),
@@ -3178,7 +3197,8 @@ async fn implicit_sources_remain_package_owned_across_filegroup_edges() {
 
 #[tokio::test]
 async fn exact_query_key_activation_multisets_cover_retained_transitions() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("app/BUILD.bazel"),
@@ -3553,7 +3573,8 @@ async fn path_queries_share_topology_and_apply_only_root_somepath_auto_exception
 
 #[tokio::test]
 async fn reverse_query_keys_have_prefix_and_operand_local_activation_multisets() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("tree/base/BUILD.bazel"),
@@ -3664,7 +3685,8 @@ async fn reverse_query_keys_have_prefix_and_operand_local_activation_multisets()
         ]
     );
 
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("app/BUILD.bazel"),
@@ -3729,7 +3751,8 @@ async fn reverse_query_keys_have_prefix_and_operand_local_activation_multisets()
         ]
     );
 
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("left/BUILD.bazel"),
@@ -3759,7 +3782,8 @@ async fn reverse_query_keys_have_prefix_and_operand_local_activation_multisets()
 
 #[tokio::test]
 async fn path_queries_reuse_dice_graphs_and_invalidate_only_demanded_closure() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = \"root\")\n");
     write(
         workspace.join("origin/BUILD.bazel"),
@@ -4029,9 +4053,10 @@ impl RootQueryEpochBuilder {
         builder.directory("/workspace", variant);
         builder.file(
             "/workspace/MODULE.bazel",
-            "module(name = \"bazel_tools\")\n",
+            "module(name = \"root\")\n",
             variant,
         );
+        builder.missing("/workspace/MODULE.bazel.lock");
         builder.missing("/workspace/REPO.bazel");
         builder.missing("/workspace/.bazelignore");
         builder
@@ -4041,7 +4066,7 @@ impl RootQueryEpochBuilder {
         let mut builder = Self::base(variant);
         builder.file(
             "/workspace/MODULE.bazel",
-            "module(name = \"bazel_tools\")\nbazel_dep(name = \"dep\", version = \"1.0.0\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n",
+            "module(name = \"root\")\nbazel_dep(name = \"dep\", version = \"1.0.0\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n",
             variant,
         );
         builder.directory("/workspace/dep", variant);
@@ -4088,7 +4113,7 @@ impl RootQueryEpochBuilder {
         builder.file(
             "/workspace/MODULE.bazel",
             &format!(
-                "module(name = \"bazel_tools\")\nbazel_dep(name = \"dep\", version = \"1.0.0\", repo_name = \"{apparent}\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n"
+                "module(name = \"root\")\nbazel_dep(name = \"dep\", version = \"1.0.0\", repo_name = \"{apparent}\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n"
             ),
             variant,
         );
@@ -4298,6 +4323,12 @@ fn legacy_snapshots_from_epoch(
             files: Arc::new(raw.into_iter().collect()),
         }),
     )
+}
+
+fn root_query_dice() -> Arc<Dice> {
+    let mut builder = Dice::builder();
+    slug_bzlmod_v2::install_registry_io(&mut builder, builtin_graph_registry_io());
+    builder.build(DetectCycles::Enabled)
 }
 
 fn root_query_workspace() -> NormalizedAbsolutePath {
@@ -4564,7 +4595,7 @@ const MODULE_FILEGROUPS_BUILD: &str = concat!(
 
 #[tokio::test]
 async fn external_cross_package_filegroups_traverse_both_selector_arms_and_condition() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut transaction = root_query_transaction(
         &dice,
@@ -4619,7 +4650,7 @@ async fn external_cross_package_filegroups_traverse_both_selector_arms_and_condi
 
 #[tokio::test]
 async fn external_cross_package_filegroup_destination_edits_delete_and_restore() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let query = "deps(@dep//:ddi, 2)";
     let independent = "deps(@dep//:independent, 1)";
@@ -4681,7 +4712,7 @@ async fn external_cross_package_filegroup_destination_edits_delete_and_restore()
 
 #[tokio::test]
 async fn external_cross_package_filegroup_missing_and_other_kind_destinations_are_real() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut missing = root_query_transaction(
         &dice,
@@ -4794,7 +4825,7 @@ async fn external_cross_package_filegroup_missing_and_other_kind_destinations_ar
 
 #[tokio::test]
 async fn external_filegroup_foreign_selector_key_fails_only_when_child_is_selected() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut transaction = root_query_transaction(
         &dice,
@@ -4822,7 +4853,7 @@ async fn external_filegroup_foreign_selector_key_fails_only_when_child_is_select
 
 #[tokio::test]
 async fn external_filegroup_cross_package_selector_key_requires_real_destination() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut builder = RootQueryEpochBuilder::external_visibility_package(
         235,
@@ -4873,7 +4904,7 @@ async fn external_filegroup_cross_package_selector_key_requires_real_destination
 
 #[tokio::test]
 async fn external_unselected_nonvisible_alias_is_deferred_per_selected_query_and_restores() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let deferred_build = concat!(
         "filegroup(name = \"independent\")\n",
@@ -4964,7 +4995,7 @@ async fn external_unselected_nonvisible_alias_is_deferred_per_selected_query_and
 
 #[tokio::test]
 async fn root_wildcard_does_not_publish_deferred_alias_as_dependency_free() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut epoch = RootQueryEpochBuilder::base(203);
     epoch.package(
         "latent",
@@ -5020,7 +5051,7 @@ async fn root_wildcard_does_not_publish_deferred_alias_as_dependency_free() {
 
 #[tokio::test]
 async fn external_default_rule_toolchain_is_an_implicit_edge_not_an_attribute_or_source() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let defs = "probe = rule(implementation = lambda ctx: [], attrs = {\"dep\": attr.label()}, toolchains = [\":toolchain_type\"])\n";
     let build = "load(\":defs.bzl\", \"probe\")\npackage(default_visibility = [\"//visibility:public\"])\nfilegroup(name = \"source\")\ntoolchain_type(name = \"toolchain_type\")\nprobe(name = \"subject\", dep = \":source\")\n";
@@ -5120,7 +5151,7 @@ async fn external_wildcard_result(
 
 #[tokio::test]
 async fn external_rules_only_wildcard_preserves_kinds_order_dedup_and_provenance() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut epoch = RootQueryEpochBuilder::external_starlark_package(320);
     epoch.file("/workspace/dep/rule/defs.bzl",
         "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl, attrs = {\"empty\": attr.label_list()})\n", 320);
@@ -5171,7 +5202,7 @@ async fn external_rules_only_wildcard_preserves_kinds_order_dedup_and_provenance
 
 #[tokio::test]
 async fn external_rules_only_wildcard_propagates_deferred_output_attribute() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut epoch = RootQueryEpochBuilder::external_starlark_package(323);
     epoch.file("/workspace/dep/rule/defs.bzl",
         "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl, attrs = {\"outs\": attr.output_list()})\n", 323);
@@ -5200,7 +5231,7 @@ async fn external_rules_only_wildcard_refuses_named_all_rule_and_file_and_other_
         (321, "filegroup(name = \"all\")\n"),
         (322, "exports_files([\"all\"])\n"),
     ] {
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = root_query_dice();
         let mut epoch =
             RootQueryEpochBuilder::external_visibility_package(variant, "friend", build);
         epoch.file("/workspace/dep/all", "source", variant);
@@ -5249,7 +5280,7 @@ async fn external_rules_only_wildcard_refuses_named_all_rule_and_file_and_other_
 
 #[tokio::test]
 async fn external_owner_dispatches_siblings_rdeps_and_loading_files_without_root_fallback() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut transaction = root_query_transaction(
         &dice,
@@ -5290,7 +5321,8 @@ async fn external_owner_dispatches_siblings_rdeps_and_loading_files_without_root
 
 #[tokio::test]
 async fn java_plugins_flag_alias_projects_root_class_empty_edges_and_native_attributes() {
-    let workspace = scratch();
+    let fixture = scratch();
+    let workspace = fixture.to_path_buf();
     write(workspace.join("MODULE.bazel"), "module(name = 'root')\n");
     let build = workspace.join("pkg/BUILD.bazel");
     let source = "package(default_visibility = ['//visibility:public'])\njava_plugins_flag_alias(name = 'plugins')\n";
@@ -5383,7 +5415,7 @@ async fn java_plugins_flag_alias_projects_root_class_empty_edges_and_native_attr
 
 #[tokio::test]
 async fn java_plugins_flag_alias_projects_external_class_attrs_and_source_restoration() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let source = "package(default_visibility = ['//visibility:public'])\njava_plugins_flag_alias(name = 'plugins')\n";
     let mut transaction = root_query_transaction(
         &dice,
@@ -5461,7 +5493,7 @@ async fn java_plugins_flag_alias_projects_external_class_attrs_and_source_restor
 
 #[tokio::test]
 async fn native_toolchain_targets_project_root_and_external_declaration_graphs() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
 
     let mut root_epoch = RootQueryEpochBuilder::base(80);
     root_epoch.package(
@@ -5571,7 +5603,7 @@ async fn native_toolchain_targets_project_root_and_external_declaration_graphs()
 
 #[tokio::test]
 async fn external_module_cycle_is_typed_for_graph_and_loading_file_provenance() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut transaction = root_query_transaction(
         &dice,
         RootQueryEpochBuilder::external_module_cycle(70).build(),
@@ -5613,7 +5645,7 @@ async fn external_restricted_visibility_projects_every_enabled_consumer_and_call
         "package_group(name = \"top\", includes = [\":leaf\"])\n",
         "filegroup(name = \"restricted\", srcs = [\":source.txt\"], visibility = [\":top\"])\n",
     );
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut transaction = root_query_transaction(
         &dice,
         RootQueryEpochBuilder::external_visibility_package(20, "dep", build).build(),
@@ -5793,7 +5825,7 @@ async fn external_restricted_visibility_rejections_precede_competing_synthesis_f
         ),
     ] {
         let build = format!("{source}{sentinel}");
-        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let dice = root_query_dice();
         let mut transaction = root_query_transaction(
             &dice,
             RootQueryEpochBuilder::external_visibility_package(21, "dep", &build).build(),
@@ -5833,7 +5865,7 @@ async fn external_restricted_visibility_tracks_every_edit_and_a_to_b_to_a_lifecy
         "includes = [\":base\", \":reallow\"]",
         "includes = [\":base\", \":alt\"]",
     );
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let visible = "visible(@dep//viewer:caller, @dep//:restricted)";
     let key = root_query_key(visible);
@@ -5923,7 +5955,7 @@ async fn external_restricted_visibility_tracks_every_edit_and_a_to_b_to_a_lifecy
 #[tokio::test]
 async fn external_restricted_visibility_remaps_apparent_route_and_rejects_stale_route() {
     let build = "package_group(name = \"group\", packages = [\"//viewer\"])\nfilegroup(name = \"restricted\", visibility = [\":group\"])\n";
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut original =
         external_visibility_transaction(&dice, tracker.clone(), 40, "dep", build).await;
@@ -5958,7 +5990,7 @@ async fn external_restricted_visibility_remaps_apparent_route_and_rejects_stale_
 
 #[tokio::test]
 async fn external_macro_loading_files_preserve_owner_fake_consumers_and_output_seams() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let mut transaction = root_query_transaction(
         &dice,
@@ -6122,7 +6154,7 @@ async fn external_macro_loading_files_preserve_owner_fake_consumers_and_output_s
 
 #[tokio::test]
 async fn external_dependency_free_starlark_rule_projects_all_enabled_consumers_and_formats() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut transaction = root_query_transaction(
         &dice,
         RootQueryEpochBuilder::external_starlark_package(6).build(),
@@ -6211,7 +6243,7 @@ async fn external_dependency_free_starlark_rule_projects_all_enabled_consumers_a
 
 #[tokio::test]
 async fn external_starlark_rules_project_mixed_ordinary_edges_and_preserve_label_identity() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut transaction = root_query_transaction(
         &dice,
         RootQueryEpochBuilder::external_starlark_edges_package(16).build(),
@@ -6298,7 +6330,7 @@ async fn nonempty_attached_aspect_dependency_has_only_ordinary_query_edge() {
     // Bazel 9.2 XML for protobuf v33.4 BUILD:682 exposes one `deps` label and
     // rule-input on cc_proto_library; label_kind reports cc_proto_library rule.
     // The aspect is attached to that edge, not a separate unconfigured node.
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_package(27);
     builder.file(
         "/workspace/dep/rule/defs.bzl",
@@ -6377,7 +6409,7 @@ async fn nonempty_attached_aspect_dependency_has_only_ordinary_query_edge() {
 
 #[tokio::test]
 async fn external_starlark_dependency_edits_invalidate_and_restore_same_dice_query_graph() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let key = root_query_key("deps(@dep//rule:first)");
     let mut first = root_query_transaction(
@@ -6448,7 +6480,7 @@ async fn external_starlark_dependency_edits_invalidate_and_restore_same_dice_que
 
 #[tokio::test]
 async fn external_starlark_second_rule_invalidity_rejects_the_whole_package() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_edges_package(17);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
@@ -6478,7 +6510,7 @@ async fn external_starlark_second_rule_invalidity_rejects_the_whole_package() {
 
 #[tokio::test]
 async fn external_starlark_literal_hidden_default_is_an_implicit_dependency() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_package(18);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
@@ -6530,7 +6562,7 @@ async fn external_starlark_literal_hidden_default_is_an_implicit_dependency() {
 
 #[tokio::test]
 async fn external_starlark_selector_keys_do_not_become_ordinary_edges() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_package(19);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
@@ -6556,7 +6588,7 @@ async fn external_starlark_selector_keys_do_not_become_ordinary_edges() {
 
 #[tokio::test]
 async fn external_starlark_transitive_configs_are_visible_nodep_edges() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_package(23);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
@@ -6603,7 +6635,7 @@ async fn external_starlark_transitive_configs_are_visible_nodep_edges() {
 
 #[tokio::test]
 async fn external_starlark_configured_hidden_default_is_deferred() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_package(20);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
@@ -6663,7 +6695,7 @@ async fn assert_external_wildcard_lifecycle(
 
 #[tokio::test]
 async fn external_owner_route_lifecycle_reuses_edits_deletes_recreates_and_recovers() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let key = root_query_key("buildfiles(@dep//:rule)");
 
@@ -6742,7 +6774,7 @@ async fn external_owner_route_lifecycle_reuses_edits_deletes_recreates_and_recov
 
 #[tokio::test]
 async fn typed_root_query_anchors_empty_results_and_preserves_lazy_need_control() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     for invalid in ["deps(", "attr(name, value)"] {
         assert!(
@@ -7073,7 +7105,7 @@ fn multi_root_epoch(variant: i64) -> RootQueryEpochBuilder {
 
 #[tokio::test]
 async fn typed_recursive_query_unions_package_roots_and_replays_package_lifecycle() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let roots = || {
         vec![
@@ -7250,7 +7282,7 @@ async fn typed_recursive_query_unions_package_roots_and_replays_package_lifecycl
 #[cfg(unix)]
 #[tokio::test]
 async fn typed_recursive_query_preserves_non_utf8_directory_identity_until_a_marker_exists() {
-    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let key = root_query_key("//...");
     let bad_name = OsString::from_vec(vec![b'b', b'a', b'd', 0xff]);
