@@ -127,9 +127,14 @@ normal replay returns 903 locked Generate entries and reaches 163 Archives and
 Four installed O3 fixtures pass with and without descriptor sampling. Across
 22 launches on Bubblewrap 0.12.0, the largest sampled descendant family holds
 40 FDs with seven mirror bind pins. Sampling can miss short-lived states. Keep
-the pre-spawn allowance. The normal replay spends 5.22 s across 690 mixed graph
-retries. Attribute that time to fresh graph work, dependency validation and
-repeated key construction before changing cquery retry ownership.
+the pre-spawn allowance.
+The normal O3 task-clock replay returns 903 locked Generate entries and reaches
+161 Archives and 207 finalizations. Mixed graph computation takes 5.21 s across
+682 retries. The last 512 windows contain 5,918 samples with zero ring loss.
+Leaf counts include 132 DICE key lookups, 109 canonical-label hashes and 108
+path hashes. Canonical-label clone appears in 204 caller samples. Partial
+unwinding limits attribution of dependency validation. Qualify shared canonical
+label text for configured retries with exact key identity and retention charges.
 Repository adoption shares validated rows across successive catalog projections.
 All 77 focused and seven installed O3 checks pass. In alternating pinned
 replays, candidates reach 154–156 Archives versus 156 in both controls.
