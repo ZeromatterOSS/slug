@@ -211,8 +211,14 @@ redirects 1,823 for 8,925 visits, leaving 20,604 for binding. It cuts the
 188-redirect drafts from 4,083–4,136 visits to 796–831. Both revisions pass
 491 O3 checks. The 56.32 s replay reaches 903 Generate entries, 386 Archives
 and 433 finalizations, then exhausts producer work during per-region owner
-admission. Measure shared and per-region binding work on the same pinned draft
-with and without cover before assigning further producer work to cover.
+admission. Localized O3 controls reproduce the 6,406-row and 233-import draft
+dimensions with differing shape fingerprints. Shared preparation spends
+19,826–19,872 visits, including 18,436–18,501 after its sealed seed. Disabling
+cover on that draft still exhausts work. Using per-region seeding advances the
+6,406- and 6,924-row drafts to 29 of 34 and 32 of 37 completed regions before
+their import audits exhaust work. Neither group has a broader common sealed
+anchor. Reuse complete guarded closure proofs across grouped imports and
+preserve exact body, backing, edge and depth admission for the uncovered set.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
