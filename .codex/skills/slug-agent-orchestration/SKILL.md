@@ -171,8 +171,9 @@ For solo validation, run batches serially in the active checkout. Use one Cargo
 target cache with `CARGO_INCREMENTAL=0` for O3. Use
 `python3 -B -m tools.v2_oracle.scoped_run` or `supervised_scratch_directory`
 with a fixed scratch parent outside the workspace. Reuse the workspace inside
-that slot across lanes. Keep overlays, Bazel output bases, unpacked fixtures and
-bounded logs there. Skip sibling worktrees, clones and standalone `.bp*` roots.
+that slot across lanes. Leave overlays, Bazel output bases, unpacked fixtures
+and bounded logs there for supervised teardown. Skip sibling worktrees, clones
+and standalone `.bp*` roots.
 Check free space before large trials and verify the slot is gone before the next
 batch. After a hard interrupt, stop the daemons, remove the directory named in
 the reservation file and then remove that file.

@@ -1254,33 +1254,38 @@ impl PublishedValueArenaBuilder {
             (Unavailable, _) | (_, Unavailable) => Ok(Unavailable),
             (Empty, previous) => Ok(previous.clone()),
             (local, Empty) => Ok(local),
-            // Borrow one prior bitmap alongside the local one. A deeper
-            // composition folds the old pair to bound exact lookup work.
+            // Keep at most two bitmaps. Deeper composition borrows the denser
+            // prior bitmap and folds only the sparser one into the local mask.
             (Filter(local), Filter(old)) => Ok(Union([local, old.clone()])),
             (Filter(mut local), Union(prior)) => {
-                let merge_work: usize = prior
-                    .iter()
-                    .flat_map(|filter| &filter.occupied)
-                    .map(|word| word.count_ones() as usize)
-                    .sum();
+                let [first_work, second_work] = prior.each_ref().map(|filter| {
+                    filter
+                        .occupied
+                        .iter()
+                        .map(|word| word.count_ones() as usize)
+                        .sum::<usize>()
+                });
+                let (folded, retained, merge_work) = if first_work <= second_work {
+                    (&prior[0], &prior[1], first_work)
+                } else {
+                    (&prior[1], &prior[0], second_work)
+                };
                 // Optional membership data must leave the exact proof usable.
                 if merge_work > NODE_LIMIT - self.charged_visits() {
                     return Ok(Unavailable);
                 }
                 let current = Arc::get_mut(&mut local).expect("unpublished row membership filter");
-                for old in prior {
-                    for (block, &occupied) in old.occupied.iter().enumerate() {
-                        let mut bits = occupied;
-                        while bits != 0 {
-                            self.charge_visit()?;
-                            let word = block * 64 + bits.trailing_zeros() as usize;
-                            current.words[word] |= old.words[word];
-                            bits &= bits - 1;
-                        }
-                        current.occupied[block] |= occupied;
+                for (block, &occupied) in folded.occupied.iter().enumerate() {
+                    let mut bits = occupied;
+                    while bits != 0 {
+                        self.charge_visit()?;
+                        let word = block * 64 + bits.trailing_zeros() as usize;
+                        current.words[word] |= folded.words[word];
+                        bits &= bits - 1;
                     }
+                    current.occupied[block] |= occupied;
                 }
-                Ok(Filter(local))
+                Ok(Union([local, retained.clone()]))
             }
             (Union(_), _) => unreachable!("local proof membership uses one bitmap"),
         }

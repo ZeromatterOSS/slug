@@ -215,10 +215,11 @@ of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with
 exact imported guards. Rows and packed backing words share a membership filter.
 Other backing allocations use a separate filter. A negative ends the suffix
-search. Possible matches go through the exact guarded index. A seal can borrow
-one prior bitmap beside its local bitmap. Deeper composition pays to fold the
-occupied words or omits the optional filter when visits run short. The arena
-summary merges occupied words and includes the prior root.
+search. Possible matches go through the exact guarded index. A seal keeps at
+most two bitmaps. When composing with a prior pair, it borrows the denser bitmap
+and pays to fold the sparser bitmap into its local mask. It omits the optional
+filter when visits run short. The arena summary merges occupied words and
+includes the prior root.
 Admitted table capacity can memoize inherited arena and backing hits.
 Regional seeds can pay guard storage in the shared producer bank. A consumer
 can keep that paid proof in its seal and includes its prefix bytes in the

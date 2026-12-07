@@ -341,6 +341,49 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
 }
 
 #[test]
+fn regional_membership_borrows_the_denser_prior_filter() {
+    let sparse_row = RowFingerprint([(32, 1), (72, 2)]);
+    let dense_rows = [
+        RowFingerprint([(64, 1), (65, 2)]),
+        RowFingerprint([(128, 1), (129, 2)]),
+    ];
+    let local_row = RowFingerprint([(192, 1), (193, 2)]);
+    let mut sparse = ProofPresence::default();
+    sparse.add(sparse_row);
+    let sparse = Arc::new(sparse);
+    let mut dense = ProofPresence::default();
+    for row in dense_rows {
+        dense.add(row);
+    }
+    let dense = Arc::new(dense);
+
+    for prior in [
+        [sparse.clone(), dense.clone()],
+        [dense.clone(), sparse.clone()],
+    ] {
+        let mut local = ProofPresence::default();
+        local.add(local_row);
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.visits = NODE_LIMIT - 2;
+        let previous = ProofMembership::Union(prior);
+        let merged = builder
+            .merge_proof_presence(ProofMembership::Filter(Arc::new(local)), &previous)
+            .unwrap();
+
+        assert_eq!(builder.charged_visits(), NODE_LIMIT);
+        let [folded, retained] = merged.filters() else {
+            panic!("the sparser filter fits the remaining visit budget");
+        };
+        assert!(Arc::ptr_eq(retained, &dense));
+        assert!(folded.might_contain(sparse_row));
+        assert!(folded.might_contain(local_row));
+        for row in dense_rows {
+            assert!(merged.might_contain(row));
+        }
+    }
+}
+
+#[test]
 fn regional_membership_allocation_is_optional_scratch() {
     let mut builder = PublishedValueArenaBuilder::new();
     builder.track_regional_row_overlaps();

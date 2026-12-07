@@ -24,32 +24,17 @@ into 111 words cuts common import work from 10,239 to 8,058 visits. The
 candidate binds all 34 regions of one draft and stops at 37 of 42 in another.
 All 502 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
-The O3 census locates the 42-region refusal in a prior arena with 66 imports,
-183 local facts and 110,469 full facts. Two regions share it and one other
-root, with no eligible sealed seed. The 54.23 s control binds 37 regions.
-The 54.49 s sparse-planning trial reduces the group scan from 1,187 to 765
-visits, then exhausts the budget while constructing the two-root proof.
-It binds zero of 42 and reduces a separate draft from 32 to 14 of 37.
-The trial was removed. The 54.51 s seal trace finds a complete 66-import proof
-discarded because its grouped predecessor had no retained storage charge.
-Paying that prefix keeps the same allocation at seal. In the 54.31 s and
-54.23 s O3 pair, binding advances from 37 to 38 of 42 regions and stops
-during the next region's 232-import audit. Another draft still binds 32 of
-37 regions. Its common proof rises from 8,033 to 9,020 visits with a different
-sealed seed. All 502 focused O3 checks and eight pinned Bazel CrateInfo
+[Earlier seed trials][regional-seed-history] advance binding from 37 to 38
+of 42 regions by retaining a paid prefix at seal. Shared discovery cuts
+planning from 1,732 to 765 visits. The first consumer builds the two-root
+proof on demand. The second skips a repeated 66-import audit.
+
+In matched extended O3 replays, borrowing the denser inherited filter cuts
+index composition from 686 to 329 visits and total two-root proof work from
+1,893 to 1,539. The late consumer clears direct prior 58 and still exhausts
+visits in the 232-import audit. Both lanes bind 38 of 42 and 32 of 37 regions
+in about 54 s. All 505 focused O3 checks and eight pinned Bazel CrateInfo
 comparisons pass.
-The 54.47 s census finds that either large seed covers 206 of the 232 direct
-imports. In the separate 37-region draft, the selected proof has 16 layers
-and covers 22 group roots. The earlier seed has 10 layers and covers 14.
-Sharing the grouped and single-prior discovery pass cuts planning from 1,732
-to 765 visits. The 54.74 s O3 run audits the 66-import arena in the late region
-and still binds 38 of 42 regions. All 503 focused O3 checks and eight pinned
-Bazel CrateInfo comparisons pass.
-On-demand grouping builds the two-root union at its first consumer for
-1,892 visits. The second consumer skips the repeated 66-import walk and
-reaches later declarations. Both O3 lanes take about 54.45 s and bind 38
-of 42 regions. The remaining visit refusal is still in the 232-import audit.
-All 504 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 
@@ -158,6 +143,7 @@ and their source and fixture links.
 [design]: wp1225-general-repository-workspace-design.md
 [configured-frontier]: wp1225-pinned-configured-frontier.json
 [publication-history]: https://github.com/ZeromatterOSS/slug/blob/a1b92b4746afbb8d61415d1150b3fd97c8fcf426/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L69
+[regional-seed-history]: https://github.com/ZeromatterOSS/slug/blob/23ddf9a8951a7667d41db6fb58fc5563f469b125/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L27-L52
 [retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
 [critical-profile]: wp1225-current-critical-profile.json
 [api]: wp1225-repository-api-source-contract.md
