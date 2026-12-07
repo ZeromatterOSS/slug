@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 # Opt-in native diagnostic. Never invokes Slug CLI/Bazel or acquires inputs.
 set -euo pipefail
+probe_driver=${BASH_SOURCE[0]}
+[[ "$probe_driver" == /* ]] || probe_driver="$PWD/$probe_driver"
 cd -- "$(dirname -- "$0")/../.."
 for probe_tool in perl timeout; do
     command -v "$probe_tool" >/dev/null
 done
-if [[ $# != 2 || "$1" != "--portable-limits" ]]; then
-    for probe_tool in unshare prlimit strace; do
-        command -v "$probe_tool" >/dev/null
-    done
-fi
-probe_harness=
+probe_harness= probe_scratch=
 probe_portable=0 probe_limits_only=0 probe_deadline=12
 probe_portable_cpu=15 probe_shell_timeout=15 probe_python_timeout=17
 if [[ ( $# == 4 && "$1" == "--portable-run" ) ||
@@ -22,26 +19,36 @@ if [[ ( $# == 4 && "$1" == "--portable-run" ) ||
     probe_shell_timeout=$((probe_deadline + 3))
     probe_python_timeout=$((probe_deadline + 5))
 fi
-if [[ $# == 4 && "$1" == "--portable-run" ]]; then
+probe_slot=${TMPDIR:-}
+if [[ $# == 2 && "$1" == "--portable-limits" ]]; then
+    probe_limits_only=1
+elif [[ $# == 4 && "$1" == "--portable-run" ]]; then
     probe_portable=1
     probe_scratch=$2
     probe_harness=$3
-    [[ "$probe_scratch" == /tmp/slug-configured-cli-*/fixture ]]
+    [[ "$probe_scratch" == "$probe_slot/fixture" && ! -L "$probe_scratch" ]]
     [[ -d "$probe_scratch/workspace" && -d "$probe_scratch/registry" && -d "$probe_scratch/mirror" ]]
     [[ "$probe_harness" == /* && -x "$probe_harness" ]]
+elif [[ ${1:-} == "--scoped-native" ]]; then
+    shift
+    [[ $# == 0 || ( $# == 1 && ( "$1" == "--self-check" || "$1" == "--compile-only" ) ) ]]
+    probe_scratch=$probe_slot
+elif [[ $# == 0 || ( $# == 1 && ( "$1" == "--self-check" || "$1" == "--compile-only" ) ) ]]; then
+    exec python3 -B -m tools.v2_oracle.scoped_run --timeout 150 -- \
+        /bin/bash "$probe_driver" --scoped-native "$@"
 else
-    [[ $# != 2 || "$1" == "--portable-limits" ]]
-    [[ $# != 2 ]] || probe_limits_only=1
-    probe_scratch=$(mktemp -d /tmp/slug-sentinel-demand.XXXXXX)
+    printf 'usage: %s [--self-check|--compile-only]\n' "$0" >&2
+    exit 2
 fi
-printf 'Diagnostic evidence: %s/logs\n' "$probe_scratch"
-mkdir "$probe_scratch/logs"
-if [[ $probe_portable == 0 ]]; then
-    trap 'for probe_tree in workspace registry mirror; do
-        if [[ -d "$probe_scratch/$probe_tree" ]]; then
-            rm -rf -- "$probe_scratch/$probe_tree"
-        fi
-    done' EXIT
+if [[ $probe_limits_only == 0 ]]; then
+    [[ "$probe_slot" == /*/sv2-* && -d "$probe_slot" && -O "$probe_slot" && ! -L "$probe_slot" ]]
+    for probe_tool in unshare prlimit strace; do
+        command -v "$probe_tool" >/dev/null || {
+            printf 'missing native proof tool: %s\n' "$probe_tool" >&2
+            exit 1
+        }
+    done
+    mkdir "$probe_scratch/logs"
 fi
 probe_perl() {
     local -a probe_guard=()
@@ -75,16 +82,6 @@ if ($portable_mode) {
         $portable_shell_timeout == $portable_deadline + 3 &&
         $portable_python_timeout == $portable_deadline + 5
         or die "portable limit relation\n";
-}
-if ($mode eq 'portable-run') {
-    $scratch =~ m{\A/tmp/slug-configured-cli-[A-Za-z0-9_]+/fixture\z}
-        or die "portable scratch path\n";
-    defined($portable_harness) && $portable_harness =~ m{\A/} && -x $portable_harness
-        or die "portable harness\n";
-    -d "$scratch/workspace" && -d "$scratch/registry" && -d "$scratch/mirror"
-        or die "portable fixture shape\n";
-} else {
-    $scratch =~ m{\A/tmp/slug-sentinel-demand\.[A-Za-z0-9]{6}\z} or die "scratch path\n";
 }
 my $logs = "$scratch/logs";
 my $process_cpu_limit = $portable_mode ? $portable_cpu : 15;
@@ -308,7 +305,8 @@ sub supervise {
 }
 sub isolated {
     my ($observer_fd, @command) = @_;
-    %ENV = (PATH => '/usr/bin:/bin', SLUG_SENTINEL_SCRATCH => $scratch);
+    %ENV = (PATH => '/usr/bin:/bin', SLUG_SENTINEL_SCRATCH => $scratch,
+        TMPDIR => $scratch, TEST_TMPDIR => $scratch);
     $ENV{SLUG_SENTINEL_OBSERVER_FD} = $observer_fd if defined $observer_fd;
     exec 'unshare', '--user', '--map-root-user', '--net',
         'prlimit', '--as=2147483648', "--cpu=$process_cpu_limit", '--fsize=16777216', @command;
@@ -435,11 +433,14 @@ if ($mode eq 'compile') {
             '--features', 'native-probe-observer', '--lib', '--no-run', '--message-format=json';
         die "cargo exec: $!\n";
     }, 0, 0);
-    my ($errors, $finished, @executables) = (0, 0);
+    my ($errors, $finished, $first_error, @executables) = (0, 0);
     for my $line (split /\n/, $buffers->[0]) {
         my $row = eval { decode_json($line) };
         if (!$row) { $r->{stop} //= 'invalid/incomplete compiler JSON'; next; }
-        ++$errors if $row->{reason} eq 'compiler-message' && $row->{message}{level} eq 'error';
+        if ($row->{reason} eq 'compiler-message' && $row->{message}{level} eq 'error') {
+            ++$errors;
+            $first_error //= $row->{message}{rendered} // $row->{message}{message};
+        }
         $finished = $row->{success} if $row->{reason} eq 'build-finished';
         next unless $row->{reason} eq 'compiler-artifact';
         $r->{stop} //= 'unexpected slug binary target' if $row->{target}{name} eq 'slug' &&
@@ -451,8 +452,12 @@ if ($mode eq 'compile') {
         errors => $errors, build_finished_success => $finished,
         executables => \@executables, supervision => $r}) . "\n");
     print encode_json($r), "\n";
-    !$r->{stop} && $r->{raw_status} == 0 && !$errors && $finished && @executables == 1
-        or die "compilation stopped; see $logs/compiler.*; no retry\n";
+    unless (!$r->{stop} && $r->{raw_status} == 0 && !$errors && $finished && @executables == 1) {
+        print STDERR substr($first_error // '', 0, 4096);
+        my $stderr = $buffers->[1];
+        print STDERR length($stderr) > 4096 ? substr($stderr, -4096) : $stderr;
+        die "compilation stopped\n";
+    }
     write_new("$logs/executable.json", encode_json($executables[0]));
     exit 0;
 }
@@ -565,19 +570,19 @@ if [[ $probe_limits_only == 1 ]]; then
     probe_perl portable-limits
     exit 0
 fi
-timeout 5 env -i PATH=/usr/bin:/bin unshare --user --map-root-user --net \
+if ! timeout 5 env -i PATH=/usr/bin:/bin unshare --user --map-root-user --net \
     prlimit --as=2147483648 --cpu=2 --fsize=16777216 \
     strace -f -e trace=openat,openat2 -P /dev/null /usr/bin/true \
-    >"$probe_scratch/logs/preflight.stdout" 2>"$probe_scratch/logs/preflight.stderr"
+    >"$probe_scratch/logs/preflight.stdout" 2>"$probe_scratch/logs/preflight.stderr"; then
+    tail -c 4096 "$probe_scratch/logs/preflight.stderr" >&2
+    exit 1
+fi
 if [[ $probe_portable == 1 ]]; then
     probe_perl portable-run
     exit 0
 fi
 probe_perl self-check
 if [[ $# == 1 ]] && [[ "$1" == "--self-check" ]]; then exit 0; fi
-[[ $# == 0 ]] || { [[ $# == 1 && "$1" == "--compile-only" ]] || {
-    printf 'usage: %s [--self-check|--compile-only]\n' "$0" >&2; exit 2;
-}; }
 probe_perl compile
 if [[ $# == 1 ]] && [[ "$1" == "--compile-only" ]]; then exit 0; fi
 probe_perl run

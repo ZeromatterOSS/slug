@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -29,6 +28,12 @@ except ModuleNotFoundError as error:  # pragma: no cover - Python 3.11 is requir
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if __package__ in (None, ""):
+    sys.path.insert(0, str(REPO_ROOT))
+
+from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
+from tools.v2_oracle_lib.bounded_process import capture
+
 DEFAULT_FIXTURE_ROOT = (
     REPO_ROOT / "tests" / "v2_oracle" / "fixtures" / "configured-cli-authentic"
 )
@@ -40,6 +45,7 @@ MAX_ARCHIVE_OBJECT_BYTES = 32 << 20
 MAX_FIXTURE_BYTES = 32 << 20
 MAX_RETAINED_BYTES = 16 << 20
 ARCHIVE_CHUNK_BYTES = 64 << 10
+MAX_PROOF_DRIVER_OUTPUT = 320 << 10
 
 
 class FixtureError(ValueError):
@@ -582,27 +588,22 @@ def _run_portable_proof(harness: Path, fixture_root: Path, deadline: int) -> int
     harness = harness.resolve()
     if not harness.is_file() or not os.access(harness, os.X_OK):
         raise FixtureError(f"harness is not an executable file: {harness}")
-    with tempfile.TemporaryDirectory(prefix="slug-configured-cli-", dir="/tmp") as scratch:
-        assembled = Path(scratch) / "fixture"
+    with supervised_scratch_directory(Path(tempfile.gettempdir())) as scratch:
+        assembled = scratch / "fixture"
         assembly = assemble(assembled, fixture_root)
         limits = _proof_limits(deadline)
         command = ["/bin/bash", str(DRIVER), "--portable-run", str(assembled),
                    str(harness), str(deadline)]
-        process = subprocess.Popen(
-            command,
-            cwd=REPO_ROOT,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            start_new_session=True,
-        )
         try:
-            stdout, stderr = process.communicate(timeout=limits["python_timeout_seconds"])
-        except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
-            raise FixtureError("portable proof exceeded its Python timeout ceiling")
+            result = capture(
+                command, cwd=REPO_ROOT, env=scratch_env(scratch),
+                timeout=limits["python_timeout_seconds"], max_bytes=MAX_PROOF_DRIVER_OUTPUT,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise FixtureError("portable proof exceeded its Python timeout ceiling") from error
+        stdout = result.stdout.decode(errors="replace")
+        if result.stderr:
+            sys.stderr.write(result.stderr.decode(errors="replace"))
         try:
             driver_limits = _driver_limits(stdout)
         except (IndexError, AttributeError, json.JSONDecodeError) as error:
@@ -611,10 +612,8 @@ def _run_portable_proof(harness: Path, fixture_root: Path, deadline: int) -> int
             raise FixtureError("portable driver limit receipt mismatch")
         if stdout:
             sys.stdout.write(stdout)
-        if stderr:
-            sys.stderr.write(stderr)
-        if process.returncode != 0:
-            return process.returncode
+        if result.returncode != 0:
+            return result.returncode
         print(
             json.dumps(
                 {"assembly": assembly, "limits": limits,
@@ -664,7 +663,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(assemble(args.output, args.fixture_root), sort_keys=True))
             return 0
         return _run_portable_proof(args.harness, args.fixture_root, args.deadline_seconds)
-    except FixtureError as error:
+    except (OSError, ValueError, RuntimeError) as error:
         print(f"configured CLI fixture error: {error}", file=sys.stderr)
         return 2
 

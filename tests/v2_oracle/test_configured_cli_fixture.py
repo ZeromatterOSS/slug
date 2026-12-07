@@ -59,11 +59,16 @@ def test_proof_deadline_default_and_rejections() -> None:
 
 
 @pytest.mark.parametrize("deadline", [1, 12, 30])
-def test_portable_driver_receives_checked_deadline_limits(deadline: int) -> None:
+def test_portable_driver_receives_checked_deadline_limits(deadline: int, tmp_path: Path) -> None:
+    for tool in ("dirname", "perl", "timeout"):
+        executable = shutil.which(tool)
+        assert executable is not None
+        (tmp_path / tool).symlink_to(executable)
     result = subprocess.run(
         ["/bin/bash", str(DRIVER), "--portable-limits", str(deadline)],
         check=True,
         cwd=DRIVER.parents[2],
+        env={**os.environ, "PATH": str(tmp_path)},
         capture_output=True,
         text=True,
     )
@@ -72,6 +77,31 @@ def test_portable_driver_receives_checked_deadline_limits(deadline: int) -> None
     assert 'probe_guard=(timeout --kill-after=2 "$probe_shell_timeout")' in source
     assert '"--cpu=$process_cpu_limit"' in source
     assert "'portable-proof', $portable_deadline" in source
+
+
+@pytest.mark.parametrize("returncode", [0, 2])
+def test_portable_proof_uses_one_supervised_slot(
+    returncode: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fixture_tool.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    def capture(command, *, cwd, env, timeout, max_bytes):
+        fixture = Path(command[3])
+        slot = fixture.parent
+        assert slot.parent == tmp_path
+        reservation, = tmp_path.glob(".sv2-*.active")
+        assert set(tmp_path.iterdir()) == {slot, reservation}
+        assert reservation.read_text().strip() == str(slot)
+        assert env["TMPDIR"] == env["TEST_TMPDIR"] == str(slot)
+        assert (fixture / "workspace/MODULE.bazel").is_file()
+        assert timeout == _proof_limits(1)["python_timeout_seconds"]
+        assert max_bytes == fixture_tool.MAX_PROOF_DRIVER_OUTPUT
+        stdout = json.dumps({"limits": _proof_limits(1)}).encode()
+        return subprocess.CompletedProcess(command, returncode, stdout, b"")
+
+    monkeypatch.setattr(fixture_tool, "capture", capture)
+    assert fixture_tool._run_portable_proof(Path("/bin/true"), DEFAULT_FIXTURE_ROOT, 1) == returncode
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_authentic_fixture_verifies_and_assembles_offline(tmp_path: Path) -> None:
