@@ -241,11 +241,12 @@ visits. Both diagnostics refuse 131,387 retained facts. All 493 O3 checks
 and eight protected Bazel comparisons pass.
 With File cover enabled in the O3 diagnostic, filtering advances the matched
 6,406-row draft from four to ten certified regions. The 6,924-row draft
-admits 22 of 48 grouped roots in 14,237 visits, including 6,527 row backing
-encounters and 2,508 extra inherited metadata probes. Extending the negative
-filter to metadata saves 54 visits in the smaller draft and leaves the larger
-draft at 22 roots in the paired O3 replay. The patch was retired. Break down
-the ordinary row backing encounters before revising grouped proof reuse.
+admits 22 of 48 grouped roots in 14,237 visits. The O3 census finds 2,532 exact
+repeats in 2,689 action-output encounters and 1,722 first admissions in 1,728
+file-store encounters. The 6,406-row draft has 2,847 output repeats in 3,143
+encounters.
+The retired metadata filter saved 54 visits in that smaller draft. Measure
+ordinal packing for exact output allocations, including distinct equal outputs.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
