@@ -97,6 +97,7 @@ pub(in crate::published_value) struct RegionRowBackingIndex {
     pub(super) closure: Option<RegionClosureIndex>,
     pub(super) previous: Option<ImportedRowIndex>,
     coverage: usize,
+    paid_prefix_bytes: usize,
     presence: ProofMembership,
     pub(super) allocation_presence: ProofMembership,
     pub(super) arena_presence: Option<ArenaPresence>,
@@ -222,17 +223,29 @@ impl RegionRowBackingIndex {
         if self.coverage == 0 {
             return None;
         }
-        let previous_index = if let Some(previous) = &self.previous {
-            // A named import owns and pays for its own sealed index. An
-            // ephemeral group or prior seed never escapes this publication.
-            let arena = previous.arena.as_ref()?;
-            let sealed = arena.0.sealed_row_index.as_ref()?.proof();
-            if !previous.full_closure || !std::ptr::eq(sealed, previous.lookup.as_ref()) {
+        let (previous_index, prefix_bytes) = if let Some(previous) = &self.previous {
+            if !previous.full_closure {
                 return None;
             }
-            Some(sealed)
+            // A named arena already pays for its own sealed index. A
+            // pre-audited draft prefix can also move into the retained
+            // certificate after its full storage has been paid.
+            let named = previous
+                .arena
+                .as_ref()
+                .and_then(|arena| arena.0.sealed_row_index.as_ref())
+                .is_some_and(|sealed| std::ptr::eq(sealed.proof(), previous.lookup.as_ref()));
+            let bytes = if named {
+                0
+            } else {
+                previous.lookup.paid_prefix_bytes
+            };
+            if !named && bytes == 0 {
+                return None;
+            }
+            (Some(previous.lookup.as_ref()), bytes)
         } else {
-            None
+            (None, 0)
         };
         let presence_bytes = self
             .presence
@@ -251,7 +264,7 @@ impl RegionRowBackingIndex {
         let (backing_scratch, guards) = closure.storage_bytes();
         let scratch =
             size_of::<Self>() + 2 * size_of::<usize>() + rows + backing_scratch + presence_bytes;
-        Some((scratch, guards))
+        Some((scratch + prefix_bytes, guards))
     }
 
     pub(super) fn merge_coverage(&self) -> Option<usize> {
@@ -1190,6 +1203,7 @@ impl PublishedValueArenaBuilder {
             closure: None,
             previous,
             coverage,
+            paid_prefix_bytes: 0,
             presence,
             allocation_presence,
             arena_presence,
@@ -1204,6 +1218,30 @@ impl PublishedValueArenaBuilder {
                 .expect("unpublished closure index")
                 .closure = Some(self.freeze_region_closure_index());
         }
+    }
+
+    pub(super) fn finish_regional_import_seed(
+        &mut self,
+    ) -> Result<Option<Arc<RegionRowBackingIndex>>, PublishedValueError> {
+        let Some(mut index) = self.take_region_row_backing_index(&RowBackings::default())? else {
+            return Ok(None);
+        };
+        self.bind_region_closure_index(&mut index);
+        if index.closure.is_none() {
+            return Ok(None);
+        }
+        if let Some((scratch, guards)) = index.sealed_storage_bytes()
+            && scratch <= self.producer_scratch_bytes
+            && guards <= BYTE_LIMIT - self.charged_bytes()
+        {
+            // Seed tables have already paid scratch while being filled.
+            // Pay the remaining guard forecast once under the shared bank.
+            self.producer_scratch().charge_bytes(guards)?;
+            Arc::get_mut(&mut index)
+                .expect("unpublished regional import seed")
+                .paid_prefix_bytes = scratch + guards;
+        }
+        Ok(Some(index))
     }
 
     fn merge_proof_presence(

@@ -30,8 +30,14 @@ root, with no eligible sealed seed. The 54.23 s control binds 37 regions.
 The 54.49 s sparse-planning trial reduces the group scan from 1,187 to 765
 visits, then exhausts the budget while constructing the two-root proof.
 It binds zero of 42 and reduces a separate draft from 32 to 14 of 37.
-The trial was removed. Trace where the 66-import arena loses seal-time proof
-reuse before attempting to share the closure again.
+The trial was removed. The 54.51 s seal trace finds a complete 66-import proof
+discarded because its grouped predecessor had no retained storage charge.
+Paying that prefix keeps the same allocation at seal. In the 54.31 s and
+54.23 s O3 pair, binding advances from 37 to 38 of 42 regions and stops
+during the next region's 232-import audit. Another draft still binds 32 of
+37 regions. Its common proof rises from 8,033 to 9,020 visits with a different
+sealed seed. All 502 focused O3 checks and eight pinned Bazel CrateInfo
+comparisons pass.
 
 ### Retained Build and profiling
 

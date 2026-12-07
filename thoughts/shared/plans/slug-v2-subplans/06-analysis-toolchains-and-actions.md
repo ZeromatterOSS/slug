@@ -220,6 +220,9 @@ one prior bitmap beside its local bitmap. Deeper composition pays to fold the
 occupied words or omits the optional filter when visits run short. The arena
 summary merges occupied words and includes the prior root.
 Admitted table capacity can memoize inherited arena and backing hits.
+Regional seeds can pay guard storage in the shared producer bank. A consumer
+can keep that paid proof in its seal and includes its prefix bytes in the
+retained forecast. Named predecessors carry their own charges.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.

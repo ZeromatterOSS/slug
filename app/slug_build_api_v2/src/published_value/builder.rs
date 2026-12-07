@@ -1180,6 +1180,7 @@ impl PublishedValueArenaBuilder {
         let mut sealed_row_index: Option<Arc<dyn row_backing_accounting::SealedRowIndex>> = None;
         if let Some(index) = &region_row_backing_index
             && let Some((scratch, guards)) = index.sealed_storage_bytes()
+            && scratch <= self.producer_scratch_bytes
             && guards <= BYTE_LIMIT - self.charged_bytes()
         {
             // Move the already paid index storage into the sealed body. The

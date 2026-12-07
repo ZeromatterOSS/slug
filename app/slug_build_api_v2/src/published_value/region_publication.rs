@@ -407,11 +407,7 @@ impl EmittedPublishedValueRegions {
             .ok_or(PublishedValueError::Invalid("regional import group facts"))?,
             ..complete
         };
-        let index = proof.take_region_row_backing_index(&Default::default())?;
-        let index = index.and_then(|mut index| {
-            proof.bind_region_closure_index(&mut index);
-            index.closure.is_some().then_some(index)
-        });
+        let index = proof.finish_regional_import_seed()?;
         self.work_left = NODE_LIMIT - proof.charged_visits();
         self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
         self.body_payments = proof.region_body_payments.take();
@@ -488,11 +484,9 @@ impl EmittedPublishedValueRegions {
         };
         proof.track_regional_row_overlaps();
         proof.audit_prepaid_arena_closure(arena)?;
-        let index = proof.take_region_row_backing_index(&Default::default())?;
-        let index = index.and_then(|mut index| {
-            proof.bind_region_closure_index(&mut index);
-            index.closure.is_some().then_some((id, index))
-        });
+        let index = proof
+            .finish_regional_import_seed()?
+            .map(|index| (id, index));
         self.work_left = NODE_LIMIT - proof.charged_visits();
         self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
         self.body_payments = proof.region_body_payments.take();
@@ -756,14 +750,17 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
     assert!(seed.covers(ids[0]));
     assert!(seed.covers(ids[1]));
     assert!(!seed.covers(ids[2]));
+    let (scratch, guards) = seed.index.sealed_storage_bytes().unwrap();
+    let prefix_bytes = scratch + guards;
 
-    let freeze = |seeded| {
+    let freeze = |seeded, retain| {
         let mut builder = PublishedValueArenaBuilder::new();
         builder.track_regional_row_overlaps();
+        builder.keep_region_row_backing_index = retain;
         if seeded {
             builder
                 .producer_scratch()
-                .charge_bytes(seed.shape.bytes)
+                .charge_bytes(seed.shape.bytes + prefix_bytes)
                 .unwrap();
             for arena in &arenas[..2] {
                 builder.register_import(arena).unwrap();
@@ -779,12 +776,22 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
         }
         builder.prepare_for_originals(0, 0).unwrap()
     };
-    let seeded = freeze(true);
-    let regular = freeze(false);
+    let seeded = freeze(true, false);
+    let regular = freeze(false, false);
+    let promoted = freeze(true, true);
+    let retained = promoted.storage.sealed_row_index.as_ref().unwrap();
+    let previous = retained.proof().previous.as_ref().unwrap();
+    assert!(previous.arena.is_none());
+    assert!(Arc::ptr_eq(&previous.lookup, &seed.index));
+    assert!(promoted.storage.local_shape.bytes >= prefix_bytes);
     let dimensions =
         |shape: PublicationShape| (shape.nodes, shape.edges, shape.visits, shape.depth);
     assert_eq!(
         dimensions(seeded.storage.shape),
+        dimensions(regular.storage.shape)
+    );
+    assert_eq!(
+        dimensions(promoted.storage.shape),
         dimensions(regular.storage.shape)
     );
     assert!(seeded.preparation_cost.0 < regular.preparation_cost.0);
