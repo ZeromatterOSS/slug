@@ -66,8 +66,8 @@ def scratch_directory(
         if free < min_free_bytes:
             raise ValueError(f"scratch parent has {free} bytes free, needs {min_free_bytes}")
 
-        # The reservation survives hard interruption and names the single root.
         checkout_tag = hashlib.blake2s(os.fsencode(checkout), digest_size=4).hexdigest()
+        prefix = f"sv2-{checkout_tag}-"
         reservation = parent / f".sv2-{checkout_tag}.active"
         try:
             marker = os.open(reservation, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -76,14 +76,16 @@ def scratch_directory(
 
         scratch = None
         try:
-            with (
-                os.fdopen(marker, "w", encoding="utf-8") as record,
-                tempfile.TemporaryDirectory(prefix="sv2-", dir=parent) as directory,
-            ):
-                scratch = Path(directory)
-                record.write(f"{scratch}\n")
-                record.flush()
-                yield scratch
+            with os.fdopen(marker, "w", encoding="utf-8") as record:
+                # A hard interruption can leave a root before its path is recorded.
+                abandoned = next(parent.glob(f"{prefix}*"), None)
+                if abandoned is not None:
+                    raise RuntimeError(f"validation scratch still exists at {abandoned}")
+                with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as directory:
+                    scratch = Path(directory)
+                    record.write(f"{scratch}\n")
+                    record.flush()
+                    yield scratch
         finally:
             if scratch is None or not scratch.exists():
                 reservation.unlink()

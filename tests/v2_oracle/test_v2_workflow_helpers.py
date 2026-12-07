@@ -164,6 +164,19 @@ class WorkflowHelpersTest(unittest.TestCase):
         self.assertEqual(scratch, self.active_scratch(self.root))
         self.assertTrue((scratch / "evidence").is_file())
 
+    def test_scoped_run_refuses_abandoned_scratch_without_a_reservation(self) -> None:
+        with scratch_directory(self.root) as abandoned:
+            pass
+        abandoned.mkdir()
+        (abandoned / "evidence").touch()
+
+        result = self.scoped("print('should not run')")
+        self.assertEqual(1, result.returncode)
+        self.assertEqual(b"", result.stdout)
+        self.assertIn(os.fsencode(abandoned), result.stderr)
+        self.assertEqual([abandoned], list(self.root.iterdir()))
+        self.assertTrue((abandoned / "evidence").is_file())
+
     def test_scoped_run_cleans_up_on_timeout_overflow_and_signal(self) -> None:
         for source, code, stdout_bytes, diagnostic in (
             ("import time; time.sleep(30)", 1, 0, b"timed out"),
