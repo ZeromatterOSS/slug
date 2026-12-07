@@ -501,7 +501,7 @@ impl PublishedValueArenaBuilder {
     fn adopt_rebased_edges(
         &mut self,
         edges: Vec<PublishedEdge>,
-        edge_ordinals: EdgeOrdinals,
+        edge_ordinals: EdgeBackingOrdinals,
         depset_inputs: Vec<u64>,
     ) -> Result<(), PublishedValueError> {
         // Emission charged both buffers. Ordinary edges eventually lose their
@@ -631,10 +631,12 @@ fn moving_emitted_edge_buffers_reuses_their_admission() {
     let admitted =
         edges.capacity() * size_of::<PublishedEdge>() + depset_inputs.capacity() * size_of::<u64>();
     let expected_scratch = (edges.capacity() - edges.len()) * size_of::<PublishedEdge>();
+    let mut ordinals = EdgeBackingOrdinals::default();
+    ordinals.observe(edges[0], 0);
     let mut child = PublishedValueArenaBuilder::new();
     child.producer_scratch().charge_bytes(admitted).unwrap();
     child
-        .adopt_rebased_edges(edges, EdgeOrdinals::default(), depset_inputs)
+        .adopt_rebased_edges(edges, ordinals, depset_inputs)
         .unwrap();
     assert_eq!(child.charged_bytes(), admitted);
     assert_eq!(child.producer_scratch_bytes, expected_scratch);

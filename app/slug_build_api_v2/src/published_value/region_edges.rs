@@ -3,7 +3,7 @@ use std::mem::size_of;
 use std::mem::size_of_val;
 
 use super::depset_backing::SuccessorSummary;
-use super::edge_backing::EdgeOrdinals;
+use super::edge_backing::EdgeBackingOrdinals;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -15,7 +15,7 @@ pub(in crate::published_value) enum RegionImport {
 pub(in crate::published_value) struct RebasedRegion {
     pub(in crate::published_value) rows: Vec<Option<PublishedNode>>,
     pub(in crate::published_value) edges: Vec<PublishedEdge>,
-    pub(in crate::published_value) edge_ordinals: EdgeOrdinals,
+    pub(in crate::published_value) edge_ordinals: EdgeBackingOrdinals,
     pub(in crate::published_value) depset_inputs: Vec<u64>,
     pub(in crate::published_value) imports: Box<[RegionImport]>,
     pub(in crate::published_value) has_regional_users: bool,
@@ -112,7 +112,7 @@ struct RegionOutput {
     rows: Vec<Option<PublishedNode>>,
     lookup: FxHashMap<RegionImport, PublishedImportId>,
     edges: Vec<PublishedEdge>,
-    edge_ordinals: EdgeOrdinals,
+    edge_ordinals: EdgeBackingOrdinals,
     depsets: Vec<u64>,
     depset_bit_len: usize,
     imports: Vec<RegionImport>,
@@ -120,7 +120,7 @@ struct RegionOutput {
 
 impl RegionOutput {
     fn store_edge(&mut self, edge: PublishedEdge) {
-        self.edge_ordinals.observe(edge);
+        self.edge_ordinals.observe(edge, self.edges.len());
         self.edges.push(edge);
     }
 

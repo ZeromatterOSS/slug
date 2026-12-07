@@ -1,5 +1,5 @@
 use super::depset_backing::SuccessorSummary;
-use super::edge_backing::EdgeOrdinals;
+use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::PackedEdgeWords;
 use super::rows::NativeCertificate;
 use super::*;
@@ -27,7 +27,7 @@ pub struct PublishedValueArenaBuilder {
     edges: Vec<PublishedEdge>,
     pack_edge_backing: bool,
     relocated_edge_backing: bool,
-    backing_ordinals: EdgeOrdinals,
+    backing_ordinals: EdgeBackingOrdinals,
     depset_inputs: Vec<u64>,
     depset_bit_len: usize,
     imports: Vec<PublishedValueArena>,
@@ -502,7 +502,7 @@ impl PublishedValueArenaBuilder {
             .then(|| ids::EdgeRun::new(edges[0]));
         for (index, &edge) in edges.iter().enumerate() {
             self.check_edge(edge)?;
-            ordinals.observe(edge);
+            ordinals.observe(edge, self.edges.len() + index);
             if index != 0
                 && let Some(candidate) = &mut run
                 && !candidate.push(edge)
@@ -538,23 +538,19 @@ impl PublishedValueArenaBuilder {
             return Ok(None);
         }
         let len = self.edges.len();
-        let layout = self.backing_ordinals.layout(len);
-        let records = layout.record_count(len, self.backing_ordinals);
+        let packing = self.backing_ordinals.packing(len, work_available);
+        let records = packing.records;
         let bytes = records * std::mem::size_of::<u64>();
-        if records >= len || records > work_available || bytes > BYTE_LIMIT - self.bytes {
+        if records >= len || packing.work() > work_available || bytes > BYTE_LIMIT - self.bytes {
             return Ok(None);
         }
         // Both arrays remain covered by the live ledger until validation ends.
         self.charge_bytes(bytes)?;
-        for _ in 0..records {
+        for _ in 0..packing.work() {
             self.charge_visit()?;
         }
         self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
-        Ok(Some(PackedEdgeWords::pack_checked(
-            &self.edges,
-            self.backing_ordinals,
-            layout,
-        )))
+        Ok(Some(PackedEdgeWords::pack_checked(&self.edges, packing)))
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {

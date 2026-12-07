@@ -36,14 +36,14 @@ pub enum PublishedEdge {
 }
 
 impl PublishedEdge {
-    fn coordinates(self) -> (u32, u32) {
+    pub(super) fn coordinates(self) -> (u32, u32) {
         match self {
             Self::Local(node) => (node.0, 0),
             Self::Imported { arena, node } => (node.0, arena.0 + 1),
         }
     }
 
-    fn from_coordinates(node: PublishedNodeId, import: u32) -> Self {
+    pub(super) fn from_coordinates(node: PublishedNodeId, import: u32) -> Self {
         match import.checked_sub(1) {
             Some(arena) => Self::Imported {
                 arena: PublishedImportId(arena),
