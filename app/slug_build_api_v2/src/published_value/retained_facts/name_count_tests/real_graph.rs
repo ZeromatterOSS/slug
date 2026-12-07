@@ -28,7 +28,7 @@ fn real_struct(count: usize, changed: bool) -> PublishedValueArenaBuilder {
 fn real_many_name_seal_uses_scalar_work_and_retains_validation_and_equality() {
     let count = 128;
     // View setup, source setup, row summary, backing length, slot length and
-    // root reference lengths. Seal stores one original-slot span.
+    // root reference lengths. Every row uses its own ordinal as its original slot.
     let needed = 10 + 5;
     for (remaining, succeeds) in [(needed, true), (needed - 1, false)] {
         let mut b = real_struct(count, false);
@@ -38,7 +38,7 @@ fn real_many_name_seal_uses_scalar_work_and_retains_validation_and_equality() {
         let result = finish(b);
         assert_eq!(result.is_ok(), succeeds);
         if let Ok(arena) = result {
-            assert_eq!(arena.0.local_shape.visits, 6 + 2 * count);
+            assert_eq!(arena.0.local_shape.visits, 5 + 2 * count);
             assert_eq!(arena.shape().visits, arena.0.local_shape.visits);
             let same = finish(real_struct(count, false)).unwrap();
             let changed = finish(real_struct(count, true)).unwrap();

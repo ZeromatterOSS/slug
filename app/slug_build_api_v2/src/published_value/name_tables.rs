@@ -526,7 +526,7 @@ mod tests {
         .unwrap()
         .0;
         let arena = super::super::import_accounting::tests::finish(builder).unwrap();
-        assert_eq!(arena.shape().visits, raw.total - 4 - 2); // Original slots and names.
+        assert_eq!(arena.shape().visits, raw.total - 5 - 2); // Implicit original slots and shared names.
         let struct_fields = |id| {
             let PublishedNode::Struct { names, values } = arena.node(id).unwrap() else {
                 panic!("fixture struct");

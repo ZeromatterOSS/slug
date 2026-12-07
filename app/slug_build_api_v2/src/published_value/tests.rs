@@ -31,6 +31,37 @@ fn atom(b: &mut PublishedValueArenaBuilder, n: i64) -> PublishedNodeId {
         .unwrap();
     id
 }
+
+#[test]
+fn identity_original_slots_use_logical_row_ids_without_a_mapping_record() {
+    let build = |first| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        for slot in first..first + 3 {
+            let node = builder.reserve().unwrap();
+            let atom = builder.native_atom(AnalysisValue::none()).unwrap();
+            builder.set_node(node, PublishedNode::Native(atom)).unwrap();
+            builder
+                .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+        }
+        seal(builder, 4)
+    };
+    let identity = build(0);
+    let offset = build(1);
+    assert_eq!(identity.0.original_slots.record_count(), 0);
+    assert_eq!(offset.0.original_slots.record_count(), 1);
+    assert_eq!(identity.shape().visits + 1, offset.shape().visits);
+    for index in 0..3 {
+        let row = PublishedNodeId::new(index).unwrap();
+        assert_eq!(identity.original_slot(row).unwrap().index(), index);
+        assert_eq!(offset.original_slot(row).unwrap().index(), index + 1);
+    }
+    assert_eq!(
+        identity.original_slot(PublishedNodeId::new(3).unwrap()),
+        None
+    );
+}
+
 fn cyclic(reverse: bool, split: bool, default: i64) -> PublishedValueRef {
     let mut b = PublishedValueArenaBuilder::new();
     let first = b.reserve().unwrap();

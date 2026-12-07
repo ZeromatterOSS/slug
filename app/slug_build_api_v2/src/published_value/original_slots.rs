@@ -9,6 +9,7 @@ use super::*;
 pub(in crate::published_value) enum OriginalSlots {
     Empty,
     Absent,
+    Identity,
     Span(SlotSpan),
     Spans(Vec<SlotSpan>),
     Dense(Box<[Option<PublishedRootSlot>]>),
@@ -49,9 +50,11 @@ impl OriginalSlots {
     pub(in crate::published_value) fn get(
         &self,
         node: PublishedNodeId,
+        rows: usize,
     ) -> Option<PublishedRootSlot> {
         match self {
             Self::Empty | Self::Absent => None,
+            Self::Identity => (node.index() < rows).then_some(PublishedRootSlot(node.0)),
             Self::Span(span) => span.get(node),
             Self::Spans(spans) => {
                 let split = spans.partition_point(|span| span.first_node <= node.0);
@@ -63,7 +66,7 @@ impl OriginalSlots {
 
     pub(in crate::published_value) fn record_count(&self) -> usize {
         match self {
-            Self::Empty => 0,
+            Self::Empty | Self::Identity => 0,
             Self::Absent | Self::Span(_) => 1,
             Self::Spans(spans) => spans.len(),
             Self::Dense(slots) => slots.len(),
@@ -134,6 +137,15 @@ impl PublishedValueArenaBuilder {
         let packed = match current {
             None if self.slots.is_empty() => OriginalSlots::Empty,
             None => OriginalSlots::Absent,
+            // Every checked row derives its original slot from its own ID.
+            Some(span)
+                if spans.is_empty()
+                    && span.first_node == 0
+                    && span.first_slot.index() == 0
+                    && span.end as usize == self.slots.len() =>
+            {
+                OriginalSlots::Identity
+            }
             Some(span) if spans.is_empty() => OriginalSlots::Span(span),
             Some(span) => {
                 // The preceding append left capacity and work for this tail.

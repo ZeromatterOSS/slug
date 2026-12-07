@@ -43,9 +43,12 @@ pub(in crate::published_value::builder) fn leaf(facts: usize) -> PublishedValueA
     let id = b.reserve().unwrap();
     let atom = b.native_atom(AnalysisValue::none()).unwrap();
     b.set_node(id, PublishedNode::Native(atom)).unwrap();
-    b.set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+    // The smallest fixture uses an implicit slot and two original roots.
+    // Larger fixtures keep their original root count by storing a slot span.
+    let count = facts - 3;
+    b.set_original_slot(id, PublishedRootSlot::new(usize::from(count > 1)).unwrap())
         .unwrap();
-    let originals = originals(&mut b, facts - 3);
+    let originals = originals(&mut b, count.max(2));
     let arena = b.seal(originals).unwrap();
     assert_eq!(arena.0.local_shape.visits, facts);
     assert_eq!(arena.shape().visits, facts);
@@ -261,7 +264,7 @@ fn part(
 #[test]
 fn seal_caps_full_import_owner_shared_and_local_facts_independently_of_work() {
     for extra in [0, 1] {
-        let prior = pair(RETAINED_FACT_LIMIT - 9 + extra);
+        let prior = pair(RETAINED_FACT_LIMIT - 8 + extra);
         let owner = FunctionEvaluationOwner::new(
             FunctionOwnerDomain::ConfiguredRule,
             part(1, vec![], vec![]),

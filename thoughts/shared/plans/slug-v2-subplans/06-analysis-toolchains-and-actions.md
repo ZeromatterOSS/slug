@@ -177,8 +177,11 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Regional placement validates original slots in reservation order. Each
-destination packs its own rebased slots at seal. Body payments and local row
-backings check and insert with one probe within admitted capacity. Growth pays
+destination checks its rebased slots at seal. A complete identity map derives
+each slot from its logical row ID and arena bounds. Offset and sparse maps
+count their stored records, and every original root counts separately.
+Body payments and local row backings check and insert with one probe within
+admitted capacity. Growth pays
 for another probe and new buckets. Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with

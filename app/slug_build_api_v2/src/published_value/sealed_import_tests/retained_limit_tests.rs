@@ -168,7 +168,7 @@ fn larger_canonical_facts_do_not_expand_real_work_or_original_root_limits() {
         let result = b.seal(originals);
         assert_eq!(result.is_ok(), succeeds);
         if let Ok(arena) = result {
-            assert_eq!(arena.shape().visits, NODE_LIMIT + 3);
+            assert_eq!(arena.shape().visits, NODE_LIMIT + 2);
         }
     }
     let mut work = PublishedValueArenaBuilder::new();

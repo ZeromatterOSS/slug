@@ -222,7 +222,10 @@ preserve exact body, backing, edge and depth admission for the uncovered set.
 Borrowing sealed storage indexes passes 490 O3 checks and saves 183 visits
 before binding in the matched 6,533-row draft. Both lanes refuse 131,450
 retained facts. Coalesced cover still exhausts grouped seed work. The runtime
-patch was retired. Check whether original slots can use existing row ordinals.
+patch was retired. Complete identity maps now derive original slots from row
+ordinals. All 490 O3 checks and eight protected Bazel comparisons pass. The
+56.09 s pinned diagnostic refuses 131,075 retained facts against 131,072,
+with 758 incoming facts.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

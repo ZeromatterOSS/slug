@@ -15,8 +15,9 @@ fn large_stored_root_count_keeps_full_facts_and_independent_import_work_limit() 
         }));
         assert_eq!(result.is_ok(), succeeds, "remaining seal work {remaining}");
         if let Ok(prior) = result {
-            assert_eq!(prior.0.local_shape.visits, 7003);
-            assert_eq!(prior.shape().visits, 7003);
+            let stored_facts = 7000 + 2; // All roots, the native row, and its backing.
+            assert_eq!(prior.0.local_shape.visits, stored_facts);
+            assert_eq!(prior.shape().visits, stored_facts);
             assert_eq!(
                 prior
                     .original_slot(PublishedNodeId::new(0).unwrap())
@@ -30,15 +31,18 @@ fn large_stored_root_count_keeps_full_facts_and_independent_import_work_limit() 
             }
             importer.import(prior.clone()).unwrap();
             assert_eq!(importer.charged_visits(), NODE_LIMIT);
-            assert_eq!(importer.import_visits, 7003);
-            assert_eq!(importer.complete_shape().unwrap().visits, NODE_LIMIT + 7003);
+            assert_eq!(importer.import_visits, stored_facts);
+            assert_eq!(
+                importer.complete_shape().unwrap().visits,
+                NODE_LIMIT + stored_facts
+            );
             let mut refused = PublishedValueArenaBuilder::new();
             for _ in 0..NODE_LIMIT - 1 {
                 refused.charge_visit().unwrap();
             }
             assert!(refused.import(prior).is_err());
             assert_eq!(
-                refused.import_visits, 7003,
+                refused.import_visits, stored_facts,
                 "body admitted before registration work fails"
             );
             assert!(refused.charge_bytes(0).is_err());

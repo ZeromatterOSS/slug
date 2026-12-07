@@ -431,7 +431,7 @@ impl PublishedValueArena {
         &*self.0.originals
     }
     pub fn original_slot(&self, node: PublishedNodeId) -> Option<PublishedRootSlot> {
-        self.0.original_slots.get(node)
+        self.0.original_slots.get(node, self.0.rows.len())
     }
     pub fn shape(&self) -> PublicationShape {
         self.0.shape
