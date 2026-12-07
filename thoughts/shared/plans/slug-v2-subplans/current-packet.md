@@ -29,17 +29,14 @@ of 42 regions by retaining a paid prefix at seal. Shared discovery cuts
 planning from 1,732 to 765 visits. The first consumer builds the two-root
 proof on demand. The second skips a repeated 66-import audit.
 
-Borrowing the denser inherited filter cut index composition from 686 to 329
-visits. Checking exact arena admission first cuts sampled inherited audits
-from four to three visits. Recording two repeated ordinals adds two planning
-visits and cuts the late seed scan from 214 to two. Total proof assembly costs
-1,323 visits, down from 1,548 in the preceding O3 replay. The inline row
-proof cache resolves 177 lookups in the 1,059-row region. Its local proof
-work goes from 463 to 282 visits. The census also measures 79 visits for
-27 already covered packed words in one regional import. The 232-import
-audit still exhausts the producer budget, with refusals between regional
-imports 16 and 19 across the traces. The runs take about 54 s and bind 38 of
-42 and 32 of 37 regions. All 506 focused O3 checks and eight pinned Bazel
+The denser borrowed filter and exact arena admission reduce repeated proof
+work. Recording two repeated ordinals cuts the late seed scan from 214 to two.
+The inline row cache resolves 177 lookups in the 1,059-row region. Merging
+packed words into the dense array cuts table lookups from 178 to 57 in a
+168-row region. The late region starts with 2,272 more visits available in
+the matched O3 replay and clears all 232 imports. It now exhausts visits during
+certification of its 3,496 rows. The runs take about 54 s and bind 38 of 42
+and 32 of 37 regions. All 506 focused O3 checks and eight pinned Bazel
 CrateInfo comparisons pass.
 
 ### Retained Build and profiling

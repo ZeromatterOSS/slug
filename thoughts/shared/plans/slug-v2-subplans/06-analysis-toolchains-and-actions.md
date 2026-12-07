@@ -208,9 +208,9 @@ each slot from its logical row ID and arena bounds. Offset and sparse maps
 count their stored records, and every original root counts separately.
 Body payments and local row backings check and insert with one probe within
 admitted capacity. Growth pays for another probe and new buckets. An inline
-cache reuses exact local row proofs through ordinals into the dense array.
-Packed backing masks use a temporary key-to-index table and a dense array.
-Sealing merges pending words and transfers the array at its paid capacity.
+cache reuses exact local row and packed-word proofs through dense ordinals.
+Each word merges at admission. Sealing transfers the paid dense word array
+and releases the temporary key-to-index table.
 Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with

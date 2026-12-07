@@ -55,30 +55,26 @@ fn sealing_packed_backings_transfers_the_dense_words() {
             1,
         )
     };
-    let mut index = |value| {
-        builder
-            .index_backing_words(ArtifactBackingBits {
-                artifact: Some(value),
-                target: None,
-            })
-            .unwrap();
-    };
     for block in 0..9 {
-        index(word(block, 0));
+        builder.index_backing_word(word(block, 0)).unwrap();
     }
-    index(word(0, 0));
-    index(word(0, 1));
+    builder.index_backing_word(word(0, 0)).unwrap();
     let allocation = builder.local_row_backings.proofs.backing_words.as_ptr();
-    builder.visits = NODE_LIMIT - 1;
-    let words = builder.finish_row_backings().unwrap();
+    builder.visits = NODE_LIMIT;
+    builder.index_backing_word(word(7, 1)).unwrap();
+    builder.index_backing_word(word(0, 1)).unwrap();
+    let words = builder.finish_row_backings();
     assert_eq!(builder.charged_visits(), NODE_LIMIT);
     assert!(builder.local_row_backings.backing_word_index.is_empty());
     assert_eq!(words.backing_words.as_ptr(), allocation);
     assert_eq!(words.repeated_visits, 1);
     assert_eq!(words.backing_words.len(), 9);
-    assert_eq!(words.backing_words[0], (word(0, 0).0, 3));
-    for block in 1..9 {
-        assert_eq!(words.backing_words[block], word(block as u32, 0));
+    for block in 0..9 {
+        let expected = if matches!(block, 0 | 7) { 3 } else { 1 };
+        assert_eq!(
+            words.backing_words[block],
+            (word(block as u32, 0).0, expected)
+        );
     }
 }
 
@@ -329,7 +325,7 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .audit_first_regional_import(&sibling, &sibling_index)
         .unwrap();
     install(&mut limited);
-    let rows = limited.finish_row_backings().unwrap();
+    let rows = limited.finish_row_backings();
     limited.visits = NODE_LIMIT;
     let index = limited
         .take_region_row_backing_index(&rows)
@@ -413,7 +409,7 @@ fn reuses_interleaved_local_proofs_with_exact_body_checks() {
             "local row backing certificate"
         ))
     ));
-    let rows = builder.finish_row_backings().unwrap();
+    let rows = builder.finish_row_backings();
     assert_eq!(rows.entries.len(), 3);
     assert_eq!(rows.repeated_visits, 4);
 }
@@ -1039,7 +1035,7 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, separate.clone());
-        let rows = builder.finish_row_backings().unwrap();
+        let rows = builder.finish_row_backings();
         assert_eq!(rows.entries.len(), 2);
         assert_eq!(file_store_backings(&rows), 2);
         assert_eq!(rows.repeated_visits, body);

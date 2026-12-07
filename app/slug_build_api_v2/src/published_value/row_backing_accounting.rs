@@ -24,12 +24,10 @@ pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
     backing_word_index: fxhash::FxHashMap<BackingWordKey, LocalBackingIndex>,
-    pending_backing_words: [Option<BackingWord>; 3],
     presence: ProofMembership,
     inherited_memo_rows: usize,
-    // Ordinals into the guarded dense list. Keep nearby repeats on the
-    // direct lookup path without allocating another table.
-    recent_rows: [[Option<LocalBackingIndex>; 4]; RowBackingKind::COUNT],
+    recent_rows: [RecentBackingIndices; RowBackingKind::COUNT],
+    recent_words: [RecentBackingIndices; BackingWordKind::COUNT],
 }
 
 #[derive(Debug, Clone, Copy, Allocative)]
@@ -46,6 +44,25 @@ impl LocalBackingIndex {
 
     fn index(self) -> usize {
         (self.0.get() - 1) as usize
+    }
+}
+
+// Ordinals into the guarded dense list. Recently admitted proofs share this
+// direct lookup path.
+#[derive(Debug, Default)]
+struct RecentBackingIndices([Option<LocalBackingIndex>; 4]);
+
+impl RecentBackingIndices {
+    fn find(
+        &self,
+        mut matches: impl FnMut(LocalBackingIndex) -> bool,
+    ) -> Option<LocalBackingIndex> {
+        self.0.into_iter().flatten().find(|&entry| matches(entry))
+    }
+
+    fn remember(&mut self, entry: LocalBackingIndex) {
+        self.0.rotate_right(1);
+        self.0[0] = Some(entry);
     }
 }
 
@@ -379,6 +396,10 @@ enum BackingWordKind {
     TargetName,
     ArtifactOutput,
     FileStore,
+}
+
+impl BackingWordKind {
+    const COUNT: usize = Self::FileStore as usize + 1;
 }
 
 pub(super) type BackingWord = (BackingWordKey, u64);
@@ -860,35 +881,25 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn index_backing_word(&mut self, (key, bit): BackingWord) -> Result<(), PublishedValueError> {
-        let lane = match key.kind {
-            BackingWordKind::SourceArtifact | BackingWordKind::ArtifactOutput => 0,
-            BackingWordKind::TargetName => 1,
-            BackingWordKind::FileStore => 2,
-        };
-        if let Some((pending, mask)) = &mut self.local_row_backings.pending_backing_words[lane]
-            && *pending == key
+    fn index_backing_word(&mut self, (key, bits): BackingWord) -> Result<(), PublishedValueError> {
+        let kind = key.kind as usize;
+        let backings = &self.local_row_backings;
+        if !self.failed_budget
+            && let Some(entry) = backings.recent_words[kind].find(|entry| {
+                backings
+                    .proofs
+                    .backing_words
+                    .get(entry.index())
+                    .is_some_and(|(stored, _)| *stored == key)
+            })
         {
-            let repeated = (*mask & bit).count_ones() * key.visits();
-            *mask |= bit;
-            return self.repeat_row_backing_facts(repeated);
+            return self.merge_local_backing_word(entry, bits);
         }
-        self.flush_backing_word(lane)?;
-        self.local_row_backings.pending_backing_words[lane] = Some((key, bit));
-        Ok(())
-    }
-
-    fn flush_backing_word(&mut self, lane: usize) -> Result<(), PublishedValueError> {
-        let Some((key, bits)) = self.local_row_backings.pending_backing_words[lane].take() else {
-            return Ok(());
-        };
         let mut index = std::mem::take(&mut self.local_row_backings.backing_word_index);
         let result = self.update_backing_entry(&mut index, key, |this, entry| {
-            if let Some(entry) = entry {
-                let mask = &mut this.local_row_backings.proofs.backing_words[entry.index()].1;
-                let repeated = (*mask & bits).count_ones() * key.visits();
-                *mask |= bits;
-                this.repeat_row_backing_facts(repeated)?;
+            if let Some(&entry) = entry {
+                this.merge_local_backing_word(entry, bits)?;
+                this.local_row_backings.recent_words[kind].remember(entry);
                 return Ok(None);
             }
             let words = &this.local_row_backings.proofs.backing_words;
@@ -908,10 +919,22 @@ impl PublishedValueArenaBuilder {
                 .proofs
                 .backing_words
                 .push((key, bits));
+            this.local_row_backings.recent_words[kind].remember(entry);
             Ok(Some(entry))
         });
         self.local_row_backings.backing_word_index = index;
         result.map(|_| ())
+    }
+
+    fn merge_local_backing_word(
+        &mut self,
+        entry: LocalBackingIndex,
+        bits: u64,
+    ) -> Result<(), PublishedValueError> {
+        let (key, mask) = self.local_row_backings.proofs.backing_words[entry.index()];
+        self.repeat_row_backing_facts((mask & bits).count_ones() * key.visits())?;
+        self.local_row_backings.proofs.backing_words[entry.index()].1 = mask | bits;
+        Ok(())
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
@@ -937,15 +960,14 @@ impl PublishedValueArenaBuilder {
         let backings = &self.local_row_backings;
         if !self.failed_budget
             && backings.recent_rows[row.body.kind as usize]
-                .iter()
-                .flatten()
-                .any(|entry| {
+                .find(|entry| {
                     backings
                         .proofs
                         .entries
                         .get(entry.index())
                         .is_some_and(|prior| prior.key == row.key && prior.body == row.body)
                 })
+                .is_some()
         {
             self.repeat_row_backing_facts(repeat_visits)?;
             return Ok(false);
@@ -986,7 +1008,7 @@ impl PublishedValueArenaBuilder {
         repeat_visits: u32,
         local: Option<LocalBackingIndex>,
     ) -> Result<Option<LocalBackingIndex>, PublishedValueError> {
-        let kind = row.body.kind;
+        let kind = row.body.kind as usize;
         if let Some(entry) = local {
             if !self
                 .local_row_backings
@@ -1000,19 +1022,13 @@ impl PublishedValueArenaBuilder {
                 ));
             }
             self.repeat_row_backing_facts(repeat_visits)?;
-            self.remember_local_backing(kind, entry);
+            self.local_row_backings.recent_rows[kind].remember(entry);
             return Ok(None);
         }
         self.charge_bytes(bytes)?;
         let entry = self.append_row_backing(row)?;
-        self.remember_local_backing(kind, entry);
+        self.local_row_backings.recent_rows[kind].remember(entry);
         Ok(Some(entry))
-    }
-
-    fn remember_local_backing(&mut self, kind: RowBackingKind, entry: LocalBackingIndex) {
-        let recent = &mut self.local_row_backings.recent_rows[kind as usize];
-        recent.rotate_right(1);
-        recent[0] = Some(entry);
     }
 
     fn index_header_dependencies(
@@ -1162,17 +1178,15 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    pub(super) fn finish_row_backings(&mut self) -> Result<RowBackings, PublishedValueError> {
-        for lane in 0..self.local_row_backings.pending_backing_words.len() {
-            self.flush_backing_word(lane)?;
-        }
+    pub(super) fn finish_row_backings(&mut self) -> RowBackings {
         // The producer materialized occupied records while admitting them.
         // Transfer those arrays and release the backing-word lookup.
         drop(std::mem::take(
             &mut self.local_row_backings.backing_word_index,
         ));
         self.local_row_backings.recent_rows = Default::default();
-        Ok(std::mem::take(&mut self.local_row_backings.proofs))
+        self.local_row_backings.recent_words = Default::default();
+        std::mem::take(&mut self.local_row_backings.proofs)
     }
 
     pub(super) fn take_region_row_backing_index(
