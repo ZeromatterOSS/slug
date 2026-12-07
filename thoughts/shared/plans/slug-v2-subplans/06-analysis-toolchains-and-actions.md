@@ -138,6 +138,8 @@ blocks. Each header shares the payload allocation and locates ordered edges
 without a scan. Checked writes fold the smallest blocks into larger forecasts.
 Mixed blocks can reserve zero for local edges and encode foreign ordinals
 relative to their own base with a flag in the existing header.
+Mixed blocks store separate local and imported node bases when the narrower
+node lane saves words after paying for its descriptor in the same allocation.
 Sealing chooses the fewest words that fit the producer budget, including the
 scan needed to build the blocks.
 Source-only regions bound the span of leaf anchors while keeping aliases with

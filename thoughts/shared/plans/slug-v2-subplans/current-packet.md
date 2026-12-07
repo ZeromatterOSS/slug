@@ -25,10 +25,12 @@ also reach every row of the next 243-row body. One consumer directly imports
 86 source-only arenas, all already held transitively. The other consumer holds
 its source arenas transitively.
 
-The mixed import span cuts stored edge words from 14,416 to 14,355 across
-88 blocks. Publication refuses the same import at 131,158 retained facts,
-86 over the 131,072 limit. Both O3 diagnostics take about 69 s. All 494 focused
-O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+Mixed import spans cut stored edge words from 14,416 to 14,355 across 88
+blocks. Splitting node bases lowers the matched import from 131,158 to
+130,977 facts and admits it. The next 38-row body has 25 original-root
+records and reaches 131,075 retained facts against 131,072. Its closure uses
+101 split blocks. The O3 pair takes 68.74 s and 68.86 s. All 495 focused O3
+checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 
