@@ -46,6 +46,10 @@ pinned payloads at 1 MiB. The paired O3 replay admits the 1,293-row import at
 in its closure and reaches 131,171 facts on a 67-row import. Both consumers
 reach the same two rows. The O3 pair takes 66.26 s and 66.49 s. All 498 focused
 O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+The 66.08 s census finds one six-row parent with five references into the
+67-row body. Both consumers reach the same two native leaves with recoverable
+frozen originals. Bit-addressed blocks forecast 364 fewer words across 47
+allocations after counting shared payloads once.
 
 ### Retained Build and profiling
 
