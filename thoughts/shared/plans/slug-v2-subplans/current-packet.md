@@ -249,7 +249,10 @@ admits 34 of 48 roots, up from 22. The paired O3 diagnostics take 57.07 s and
 The next grouped import refuses 132,815 retained facts against 131,072, with
 2,041 producer visits available. The group sees 1,966 file-store encounters
 across 1,957 address blocks and only three with a weight other than one.
-Measure the exact guarded closure at the refusal before revising its layout.
+The refusal footprint has 821 guarded arenas and 50,026 logical rows. Its
+3,910-fact incoming body holds 391 rows and 391 retained original-root records,
+with zero stored edge words, depset words or imports. Measure exact row demand
+on that body before changing placement.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
