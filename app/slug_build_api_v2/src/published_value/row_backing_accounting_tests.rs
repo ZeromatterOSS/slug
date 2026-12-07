@@ -1103,12 +1103,31 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
         crate::ProviderCollection::new(vec![ProviderValue::DefaultInfo(default)]).unwrap(),
     );
     let borrowed = SourceFileTarget::from_target(&target).unwrap();
+    let expected = target.providers().default_info().unwrap();
+    let full = PublishedValueArenaBuilder::new()
+        .files_to_run_atom_borrowed(expected.files_to_run())
+        .unwrap();
     let mut inline = PublishedValueArenaBuilder::new();
     let native = inline.compact_source_file_target(&borrowed, 0).unwrap();
+    let PublishedNode::FileTarget(source) = &native else {
+        panic!("expected a source target");
+    };
+    let FileTargetDefault::Source(files) = &source.default else {
+        panic!("expected a singleton source store");
+    };
+    assert_eq!(files.retained_visits() + 1, full.retained_visits());
+    assert_eq!(files.ordinary_depth(), full.ordinary_depth());
     let id = row(&mut inline, native);
     let inline = finish(inline).unwrap();
     assert_eq!(inline.local_nodes().len(), 1);
     let native = inline.value(id).unwrap();
+    let PublishedNode::FileTarget(source) = native.node() else {
+        panic!("expected a source target");
+    };
+    let ProviderValue::DefaultInfo(projected) = source.project_default(&inline).unwrap() else {
+        panic!("expected DefaultInfo");
+    };
+    assert!(projected.shares_file_view(expected.files_to_run()));
     assert!(native.publication_eq(&compact));
     assert!(expanded.publication_eq(&native));
     assert!(!native.publication_eq(&other));

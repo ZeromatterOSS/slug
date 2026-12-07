@@ -481,7 +481,7 @@ pub(super) fn features(
     }
     Ok(())
 }
-fn files(
+pub(super) fn files(
     b: &mut PublishedValueArenaBuilder,
     d: &crate::AnalysisDepset,
     depth: usize,

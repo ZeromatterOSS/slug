@@ -532,7 +532,28 @@ pub struct PublishedFileTarget {
 #[derive(Debug, Clone, Allocative)]
 pub(super) enum FileTargetDefault {
     View(PublishedFileDefault),
-    Source(PurePublishedFilesToRun),
+    Source(PurePublishedSourceFiles),
+}
+
+/// The exact singleton store supplies the files and executable of this default.
+#[derive(Debug, Clone, Allocative)]
+pub(super) struct PurePublishedSourceFiles(
+    pub(super) crate::AnalysisDepset,
+    pub(super) NativeCertificate,
+);
+
+impl PurePublishedSourceFiles {
+    pub(super) fn value(&self) -> &crate::AnalysisDepset {
+        &self.0
+    }
+
+    pub(super) fn retained_visits(&self) -> usize {
+        self.1.visits as usize
+    }
+
+    pub(super) fn ordinary_depth(&self) -> usize {
+        self.1.ordinary_depth
+    }
 }
 
 /// A borrowed native source target eligible for a checked file view.
@@ -540,7 +561,6 @@ pub struct SourceFileTarget<'a> {
     pub(super) identity: &'a slug_identity_v2::CanonicalLabel,
     pub(super) source: &'a slug_identity_v2::CanonicalLabel,
     pub(super) files: &'a crate::AnalysisDepset,
-    pub(super) files_to_run: &'a FilesToRunProvider,
 }
 
 impl<'a> SourceFileTarget<'a> {
@@ -562,7 +582,6 @@ impl<'a> SourceFileTarget<'a> {
             identity: identity.label(),
             source,
             files: files.files(),
-            files_to_run: files,
         })
     }
 
@@ -601,21 +620,30 @@ impl PublishedFileTarget {
         &self,
         arena: &PublishedValueArena,
     ) -> Result<crate::ProviderValue, PublishedValueError> {
-        let files = self
-            .files_in(arena)
-            .ok_or(PublishedValueError::Invalid("file target default"))?;
-        Ok(crate::ProviderValue::DefaultInfo(
-            crate::DefaultInfo::from_file_view(files),
-        ))
+        let default = match &self.default {
+            FileTargetDefault::View(default) => default
+                .files_in(arena)
+                .map(crate::DefaultInfo::from_file_view),
+            FileTargetDefault::Source(files) => {
+                crate::DefaultInfo::from_singleton_file(files.value())
+            }
+        };
+        default
+            .map(crate::ProviderValue::DefaultInfo)
+            .ok_or(PublishedValueError::Invalid("file target default"))
     }
 
-    pub(super) fn files_in<'a>(
+    pub(super) fn default_parts<'a>(
         &'a self,
         arena: &'a PublishedValueArena,
-    ) -> Option<&'a FilesToRunProvider> {
+    ) -> Option<crate::providers::DefaultInfoParts<'a>> {
         match &self.default {
-            FileTargetDefault::View(default) => default.files_in(arena),
-            FileTargetDefault::Source(files) => Some(files.value()),
+            FileTargetDefault::View(default) => default
+                .files_in(arena)
+                .map(crate::providers::DefaultInfoParts::from_file_view),
+            FileTargetDefault::Source(files) => {
+                crate::providers::DefaultInfoParts::from_singleton_file(files.value())
+            }
         }
     }
 
@@ -626,8 +654,17 @@ impl PublishedFileTarget {
         if let Some(identity) = &self.identity {
             return Ok(PublishedTargetIdentityRef::Full(identity));
         }
-        self.files_in(arena)
-            .and_then(Self::source_label)
+        let label = match &self.default {
+            FileTargetDefault::View(default) => {
+                default.files_in(arena).and_then(Self::source_label)
+            }
+            FileTargetDefault::Source(files) => files
+                .value()
+                .singleton_value()
+                .and_then(AnalysisValue::source_artifact_backing)
+                .map(|(_, label)| label),
+        };
+        label
             .map(PublishedTargetIdentityRef::SourceFile)
             .ok_or(PublishedValueError::Invalid("file target source identity"))
     }

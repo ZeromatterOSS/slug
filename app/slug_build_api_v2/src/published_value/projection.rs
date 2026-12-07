@@ -381,9 +381,9 @@ pub(crate) fn validate_value(
                 return Err(PublishedValueError::Invalid("target projection"));
             }
             if t.providers().default_info().is_some_and(|actual| {
-                target.files_in(origin.arena()).is_some_and(|files| {
+                target.default_parts(origin.arena()).is_some_and(|default| {
                     actual.publication_parts().publication_eq_with(
-                        crate::providers::DefaultInfoParts::from_file_view(files),
+                        default,
                         &mut crate::analysis_value::PublicationEqState::default(),
                     )
                 })

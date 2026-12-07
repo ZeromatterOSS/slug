@@ -687,7 +687,7 @@ impl PublishedValueArenaBuilder {
                     }
                 }
                 FileTargetDefault::Source(files) if collect => {
-                    self.index_files_to_run(files.value())?;
+                    self.index_file_store(FileStore::Files(files.value()))?;
                 }
                 _ => {}
             },

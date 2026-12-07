@@ -158,8 +158,9 @@ target names. Each inherited word includes the corresponding predecessor bits.
 Action outputs use the same word merge with an ordinal minted in the owning
 allocation. On 64-bit targets the ordinal fits in the record's padding.
 Root, path, kind and metadata determine output equality, ordering and hashing.
-An exact source target with one native DefaultInfo retains its checked
-singleton file view in one row. Its frozen target remains the original for replay.
+An exact source target with one native DefaultInfo retains its audited singleton
+depset in one row. The depset supplies both the file set and executable when
+projecting DefaultInfo. The frozen target owns the original provider occurrence.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated

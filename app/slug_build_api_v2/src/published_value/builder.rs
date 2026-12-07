@@ -254,7 +254,8 @@ impl PublishedValueArenaBuilder {
         )?;
         native::charge_label_storage(self, target.identity)?;
         self.charge_owner_edge()?;
-        let files = self.files_to_run_atom_borrowed(target.files_to_run)?;
+        let certificate = self.strict_pure_certificate(|b| native::files(b, target.files, 1))?;
+        let files = PurePublishedSourceFiles(target.files.clone(), certificate);
         self.observe_depth(
             depth
                 .saturating_add(2)

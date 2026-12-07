@@ -340,9 +340,7 @@ pub struct FilesToRunProvider {
 
 impl PartialEq for FilesToRunProvider {
     fn eq(&self, other: &Self) -> bool {
-        self.files() == other.files()
-            && self.executable() == other.executable()
-            && self.support == other.support
+        self.parts() == other.parts()
     }
 }
 
@@ -501,13 +499,15 @@ impl FilesToRunProvider {
     }
 
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
-        self.files().publication_eq_with(other.files(), state)
-            && self.executable() == other.executable()
-            && match (&self.support, &other.support) {
-                (Some(left), Some(right)) => left.publication_eq_with(right, state),
-                (None, None) => true,
-                _ => false,
-            }
+        self.parts().publication_eq_with(other.parts(), state)
+    }
+
+    fn parts(&self) -> FilesToRunParts<'_> {
+        FilesToRunParts {
+            files: self.files(),
+            executable: self.executable(),
+            support: self.support.as_deref(),
+        }
     }
 
     fn with_support(
@@ -579,6 +579,17 @@ impl DefaultInfo {
             files_to_run: files.clone(),
             details: None,
         }
+    }
+
+    pub(crate) fn from_singleton_file(files: &AnalysisDepset) -> Option<Self> {
+        FilesToRunParts::singleton(files)?;
+        Some(Self {
+            files_to_run: FilesToRunProvider {
+                contents: FilesToRunContents::SingletonExecutable(files.clone()),
+                support: None,
+            },
+            details: None,
+        })
     }
 
     pub fn empty() -> Self {
@@ -802,7 +813,7 @@ impl DefaultInfo {
             default_runfiles: self.default_runfiles(),
             data_runfiles: self.data_runfiles(),
             executable: self.executable(),
-            files_to_run: self.files_to_run(),
+            files_to_run: self.files_to_run().parts(),
         }
     }
 }
@@ -821,17 +832,55 @@ pub(crate) struct DefaultInfoParts<'a> {
     default_runfiles: &'a RetainedRunfiles,
     data_runfiles: &'a RetainedRunfiles,
     executable: Option<&'a AnalysisArtifact>,
-    files_to_run: &'a FilesToRunProvider,
+    files_to_run: FilesToRunParts<'a>,
+}
+
+#[derive(PartialEq, Eq)]
+struct FilesToRunParts<'a> {
+    files: &'a AnalysisDepset,
+    executable: Option<&'a AnalysisArtifact>,
+    support: Option<&'a RunfilesSupport>,
+}
+
+impl<'a> FilesToRunParts<'a> {
+    fn singleton(files: &'a AnalysisDepset) -> Option<Self> {
+        let AnalysisValueKind::Artifact(executable) = files.singleton_value()?.kind() else {
+            return None;
+        };
+        Some(Self {
+            files,
+            executable: Some(executable),
+            support: None,
+        })
+    }
+
+    fn publication_eq_with(&self, other: Self, state: &mut PublicationEqState) -> bool {
+        self.files.publication_eq_with(other.files, state)
+            && self.executable == other.executable
+            && match (self.support, other.support) {
+                (Some(left), Some(right)) => left.publication_eq_with(right, state),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 impl<'a> DefaultInfoParts<'a> {
     pub(crate) fn from_file_view(files: &'a FilesToRunProvider) -> Self {
+        Self::from_file_parts(files.parts())
+    }
+
+    pub(crate) fn from_singleton_file(files: &'a AnalysisDepset) -> Option<Self> {
+        Some(Self::from_file_parts(FilesToRunParts::singleton(files)?))
+    }
+
+    fn from_file_parts(files: FilesToRunParts<'a>) -> Self {
         let empty = RetainedRunfiles::canonical_empty();
         Self {
-            files: files.files(),
+            files: files.files,
             default_runfiles: empty,
             data_runfiles: empty,
-            executable: files.executable(),
+            executable: files.executable,
             files_to_run: files,
         }
     }

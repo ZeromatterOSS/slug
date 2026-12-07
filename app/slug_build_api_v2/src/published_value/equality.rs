@@ -132,7 +132,7 @@ fn single_default_parts(
     match value.node() {
         PublishedNode::FileTarget(target) => Some((
             target.identity(value.arena()).ok()?,
-            crate::providers::DefaultInfoParts::from_file_view(target.files_in(value.arena())?),
+            target.default_parts(value.arena())?,
         )),
         PublishedNode::ConfiguredTarget {
             identity,
