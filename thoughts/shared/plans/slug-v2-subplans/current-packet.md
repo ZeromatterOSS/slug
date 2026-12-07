@@ -60,6 +60,12 @@ retained facts before its first bind. All 510 focused checks and eight
 pinned Bazel comparisons pass. The streaming trial was withdrawn. Further
 work must preserve exact packed backing reuse and reduce producer work.
 
+The 54.209 s O3 trial charged edge-word comparisons only when the pool
+compared a live candidate. It matched the retained facts and both bind
+counts, with 202 visits left at the late seal against 523–609 previously.
+All 509 focused checks and eight pinned comparisons passed. The trial was
+withdrawn. Per-import packed word counts also varied across these replays.
+
 ### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
