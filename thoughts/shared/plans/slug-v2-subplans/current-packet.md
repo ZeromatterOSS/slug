@@ -47,8 +47,15 @@ The 54.344 s tagged O3 replay certifies all 3,496 late rows and counts
 125,860. The command separately reports a 140,139-fact refusal. It binds 38
 of 42 and 32 of 37 regions. The existing layouts could save 6,951 local
 and 1,481 imported edge records, leaving 873 over the cap. The local block
-forecast needs 10,531 producer visits with 523 available. The next
-publication trial needs less encoding work and further exact backing reuse.
+forecast needs 10,531 producer visits with 523 available.
+
+The 54.308 s O3 range census accounts for all 8,741 local raw edges.
+Of those, 7,226 sit in 287 ranges of 17–30 edges. Sharing exact repeated
+ranges would remove 380 edges. A single stride fits none of the raw ranges.
+The short relative encoding trial passed 510 focused O3 checks and eight
+pinned Bazel comparisons. It left the raw-edge count unchanged and was
+withdrawn. Continue with compact writes during checked relocation and
+further exact backing reuse.
 
 ### Retained Build and profiling
 
