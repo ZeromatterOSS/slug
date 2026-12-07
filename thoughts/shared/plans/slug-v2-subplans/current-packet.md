@@ -219,6 +219,10 @@ cover on that draft still exhausts work. Using per-region seeding advances the
 their import audits exhaust work. Neither group has a broader common sealed
 anchor. Reuse complete guarded closure proofs across grouped imports and
 preserve exact body, backing, edge and depth admission for the uncovered set.
+Borrowing sealed storage indexes passes 490 O3 checks and saves 183 visits
+before binding in the matched 6,533-row draft. Both lanes refuse 131,450
+retained facts. Coalesced cover still exhausts grouped seed work. The runtime
+patch was retired. Check whether original slots can use existing row ordinals.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
