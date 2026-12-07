@@ -207,8 +207,10 @@ destination checks its rebased slots at seal. A complete identity map derives
 each slot from its logical row ID and arena bounds. Offset and sparse maps
 count their stored records, and every original root counts separately.
 Body payments and local row backings check and insert with one probe within
-admitted capacity. Growth pays
-for another probe and new buckets. Immutable HeaderInfo nodes cache the count
+admitted capacity. Growth pays for another probe and new buckets. Packed
+backing masks use a temporary key-to-index table and a dense retained array.
+Sealing merges pending words and transfers the array at its paid capacity.
+Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with
 exact imported guards. Rows and packed backing words share a membership filter.

@@ -40,6 +40,43 @@ fn file_store_backings(backings: &RowBackings) -> usize {
 }
 
 #[test]
+fn sealing_packed_backings_transfers_the_dense_words() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    let word = |index, bit| {
+        backing_bit(
+            (0, index * u64::BITS + bit),
+            BackingWordKind::ArtifactOutput,
+            1,
+        )
+    };
+    let mut index = |value| {
+        builder
+            .index_backing_words(ArtifactBackingBits {
+                artifact: Some(value),
+                target: None,
+            })
+            .unwrap();
+    };
+    for block in 0..9 {
+        index(word(block, 0));
+    }
+    index(word(0, 0));
+    index(word(0, 1));
+    let allocation = builder.local_row_backings.proofs.backing_words.as_ptr();
+    builder.visits = NODE_LIMIT - 1;
+    let words = builder.finish_row_backings().unwrap();
+    assert_eq!(builder.charged_visits(), NODE_LIMIT);
+    assert!(builder.local_row_backings.backing_word_index.is_empty());
+    assert_eq!(words.backing_words.as_ptr(), allocation);
+    assert_eq!(words.repeated_visits, 1);
+    assert_eq!(words.backing_words.len(), 9);
+    assert_eq!(words.backing_words[0], (word(0, 0).0, 3));
+    for block in 1..9 {
+        assert_eq!(words.backing_words[block], word(block as u32, 0));
+    }
+}
+
+#[test]
 fn a_sealed_closure_keeps_addressed_imports_and_owner_guards() {
     #[derive(Debug, allocative::Allocative)]
     struct OwnerInput(Vec<PublishedValueArena>);
@@ -512,9 +549,7 @@ fn packed_source_absence_skips_the_inherited_word_chain() {
     assert_ne!(proof.previous.as_ref().unwrap().lookup.coverage(), 0);
     assert!(proof.might_contain_backing(RowFingerprint::backing_word(key)));
     assert_eq!(
-        reader
-            .admit_backing_word(&mut words, key, bits, true)
-            .unwrap(),
+        reader.admit_backing_word(&mut words, key, bits).unwrap(),
         bits.count_ones()
     );
 
@@ -526,12 +561,7 @@ fn packed_source_absence_skips_the_inherited_word_chain() {
         .find(|key| !proof.might_contain_backing(RowFingerprint::backing_word(*key)))
         .unwrap();
     reader.visits = NODE_LIMIT - 1;
-    assert_eq!(
-        reader
-            .admit_backing_word(&mut words, absent, 1, true)
-            .unwrap(),
-        0
-    );
+    assert_eq!(reader.admit_backing_word(&mut words, absent, 1).unwrap(), 0);
     assert_eq!(reader.charged_visits(), NODE_LIMIT);
 }
 

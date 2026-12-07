@@ -23,7 +23,7 @@ use crate::RetainedRunfiles;
 pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
-    backing_words: BackingWords,
+    backing_word_index: fxhash::FxHashMap<BackingWordKey, LocalBackingIndex>,
     pending_backing_words: [Option<BackingWord>; 2],
     presence: ProofMembership,
     inherited_memo_rows: usize,
@@ -34,6 +34,14 @@ pub(super) struct LocalRowBackings {
 struct LocalBackingIndex(NonZeroU32);
 
 impl LocalBackingIndex {
+    fn new(index: usize) -> Result<Self, PublishedValueError> {
+        u32::try_from(index + 1)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .map(Self)
+            .ok_or(PublishedValueError::Limit("local row backing index"))
+    }
+
     fn index(self) -> usize {
         (self.0.get() - 1) as usize
     }
@@ -318,7 +326,7 @@ pub(super) struct RowBacking {
 pub(in crate::published_value) struct RowBackings {
     pub(super) entries: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
-    pub(super) backing_words: Box<[BackingWord]>,
+    pub(super) backing_words: Vec<BackingWord>,
 }
 
 impl RowBackings {
@@ -533,7 +541,7 @@ impl PublishedValueArenaBuilder {
         }
         if needs_growth {
             self.charge_visit()?;
-            self.charge_backing_growth::<RegionalBackingEntry>(
+            self.charge_backing_growth::<usize, RegionalBackingEntry>(
                 self.local_row_backings.index.len(),
             )?;
         }
@@ -841,10 +849,36 @@ impl PublishedValueArenaBuilder {
         let Some((key, bits)) = self.local_row_backings.pending_backing_words[lane].take() else {
             return Ok(());
         };
-        let mut masks = std::mem::take(&mut self.local_row_backings.backing_words);
-        let repeated = self.admit_backing_word(&mut masks, key, bits, false);
-        self.local_row_backings.backing_words = masks;
-        self.repeat_row_backing_facts(repeated? * key.visits())
+        let mut index = std::mem::take(&mut self.local_row_backings.backing_word_index);
+        let result = self.update_backing_entry(&mut index, key, |this, entry| {
+            if let Some(entry) = entry {
+                let mask = &mut this.local_row_backings.proofs.backing_words[entry.index()].1;
+                let repeated = (*mask & bits).count_ones() * key.visits();
+                *mask |= bits;
+                this.repeat_row_backing_facts(repeated)?;
+                return Ok(None);
+            }
+            let words = &this.local_row_backings.proofs.backing_words;
+            let entry = LocalBackingIndex::new(words.len())?;
+            let capacity = words.capacity();
+            if words.len() == capacity {
+                let next = (capacity * 2).max(1);
+                let bytes = size_of::<BackingWord>();
+                this.producer_scratch()
+                    .charge_parts((next - capacity) * bytes, capacity * bytes)?;
+                this.local_row_backings
+                    .proofs
+                    .backing_words
+                    .reserve_exact(next - capacity);
+            }
+            this.local_row_backings
+                .proofs
+                .backing_words
+                .push((key, bits));
+            Ok(Some(entry))
+        });
+        self.local_row_backings.backing_word_index = index;
+        result.map(|_| ())
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
@@ -964,10 +998,10 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn update_backing_entry<V>(
+    fn update_backing_entry<K: Eq + std::hash::Hash, V>(
         &mut self,
-        entries: &mut fxhash::FxHashMap<usize, V>,
-        key: usize,
+        entries: &mut fxhash::FxHashMap<K, V>,
+        key: K,
         update: impl FnOnce(&mut Self, Option<&V>) -> Result<Option<V>, PublishedValueError>,
     ) -> Result<bool, PublishedValueError> {
         self.charge_visit()?;
@@ -983,7 +1017,7 @@ impl PublishedValueArenaBuilder {
                 });
             }
             self.charge_visit()?;
-            self.charge_backing_growth::<V>(entries.len())?;
+            self.charge_backing_growth::<K, V>(entries.len())?;
         }
         Ok(match entries.entry(key) {
             Entry::Occupied(mut entry) => {
@@ -1005,10 +1039,10 @@ impl PublishedValueArenaBuilder {
         })
     }
 
-    fn charge_backing_growth<V>(&mut self, len: usize) -> Result<(), PublishedValueError> {
+    fn charge_backing_growth<K, V>(&mut self, len: usize) -> Result<(), PublishedValueError> {
         let buckets = ((len + 1) * 4).next_power_of_two().max(4);
         self.producer_scratch()
-            .charge_bytes(buckets * (size_of::<(usize, V)>() + 1) + 32)
+            .charge_bytes(buckets * (size_of::<(K, V)>() + 1) + 32)
     }
 
     fn append_row_backing(
@@ -1016,10 +1050,7 @@ impl PublishedValueArenaBuilder {
         row: RowBacking,
     ) -> Result<LocalBackingIndex, PublishedValueError> {
         let list = &self.local_row_backings.proofs.entries;
-        let index = u32::try_from(list.len() + 1)
-            .ok()
-            .and_then(NonZeroU32::new)
-            .ok_or(PublishedValueError::Limit("local row backing index"))?;
+        let index = LocalBackingIndex::new(list.len())?;
         let capacity = list.capacity();
         if list.len() == capacity {
             let next = (capacity * 2).max(2);
@@ -1035,7 +1066,7 @@ impl PublishedValueArenaBuilder {
             self.record_regional_row_presence(&row)?;
         }
         self.local_row_backings.proofs.entries.push(row);
-        Ok(LocalBackingIndex(index))
+        Ok(index)
     }
 
     fn record_regional_row_presence(
@@ -1084,18 +1115,11 @@ impl PublishedValueArenaBuilder {
         for lane in 0..self.local_row_backings.pending_backing_words.len() {
             self.flush_backing_word(lane)?;
         }
-        let masks = std::mem::take(&mut self.local_row_backings.backing_words);
-        if !masks.is_empty() {
-            // The producer pays for scanning the scratch table once. Sealed
-            // consumers iterate its packed, occupied words.
-            for _ in 0..masks.capacity() {
-                self.charge_closure_visit()?;
-            }
-            self.charge_bytes(masks.len() * size_of::<BackingWord>())?;
-            self.local_row_backings.proofs.backing_words = masks.into_iter().collect();
-        }
-        // Dense records were admitted and stored during row installation.
-        // Only the producer's address-to-index lookup drops here.
+        // The producer materialized occupied records while admitting them.
+        // Transfer those arrays and release the backing-word lookup.
+        drop(std::mem::take(
+            &mut self.local_row_backings.backing_word_index,
+        ));
         Ok(std::mem::take(&mut self.local_row_backings.proofs))
     }
 

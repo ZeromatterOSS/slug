@@ -929,7 +929,7 @@ impl PublishedValueArenaBuilder {
         };
         let result = (|| {
             for &(key, bits) in words {
-                let repeated = self.admit_backing_word(&mut admitted, key, bits, true)?;
+                let repeated = self.admit_backing_word(&mut admitted, key, bits)?;
                 *visits = visits
                     .checked_add((repeated * key.visits()) as usize)
                     .ok_or(PublishedValueError::Limit("packed backing facts"))?;
@@ -945,21 +945,20 @@ impl PublishedValueArenaBuilder {
         words: &mut BackingWords,
         key: BackingWordKey,
         bits: u64,
-        inherit: bool,
     ) -> Result<u32, PublishedValueError> {
         self.charge_visit()?;
         if words.len() == words.capacity() {
             if let Some(word) = words.get_mut(&key) {
                 return Ok(merge_backing_word(word, bits));
             }
-            let mut word = self.inherited_backing_word(key, inherit)?;
+            let mut word = self.inherited_backing_word(key)?;
             let new_key = word == 0;
             let repeated = merge_backing_word(&mut word, bits);
             if repeated != bits.count_ones() {
                 self.charge_visit()?;
                 let growth = table_storage_bytes::<BackingWord>((words.len() + 1) * 4);
                 self.producer_scratch().charge_bytes(growth)?;
-                if inherit && new_key {
+                if new_key {
                     self.record_backing_presence(|| RowFingerprint::backing_word(key))?;
                 }
                 words.insert(key, word);
@@ -969,8 +968,8 @@ impl PublishedValueArenaBuilder {
         match words.entry(key) {
             Entry::Occupied(mut entry) => Ok(merge_backing_word(entry.get_mut(), bits)),
             Entry::Vacant(entry) => {
-                let mut word = self.inherited_backing_word(key, inherit)?;
-                if inherit && word == 0 {
+                let mut word = self.inherited_backing_word(key)?;
+                if word == 0 {
                     self.record_backing_presence(|| RowFingerprint::backing_word(key))?;
                 }
                 let repeated = merge_backing_word(&mut word, bits);
@@ -981,17 +980,12 @@ impl PublishedValueArenaBuilder {
         }
     }
 
-    fn inherited_backing_word(
-        &mut self,
-        key: BackingWordKey,
-        inherit: bool,
-    ) -> Result<u64, PublishedValueError> {
-        if !inherit
-            || !self
-                .retained_backings
-                .first_row_index
-                .as_ref()
-                .is_some_and(|index| index.full_closure)
+    fn inherited_backing_word(&mut self, key: BackingWordKey) -> Result<u64, PublishedValueError> {
+        if !self
+            .retained_backings
+            .first_row_index
+            .as_ref()
+            .is_some_and(|index| index.full_closure)
         {
             return Ok(0);
         }

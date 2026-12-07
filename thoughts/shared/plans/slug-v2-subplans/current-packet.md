@@ -59,7 +59,10 @@ import proof. Separate negative membership filters cut its paired O3 work
 from 13,002 to 10,190 visits. Extra row probes on file-store misses fall from
 2,185 to 224. The 55.46 s and 55.60 s replays bind nine and 22 of 37 regions.
 All 500 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-The next refusal exhausts producer visits during region preparation.
+Dense backing-word transfer cuts seal work from 680 to 44 visits. The next
+O3 replays take 54.21 s and 54.31 s and bind 23 and 24 of 37 regions.
+All 501 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+The remaining refusal exhausts producer visits during row certification.
 
 ### Retained Build and profiling
 
