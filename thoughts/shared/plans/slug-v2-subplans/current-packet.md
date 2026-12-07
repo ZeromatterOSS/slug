@@ -259,8 +259,11 @@ target. The 68.40 s O3 replay clears the 391-row body and refuses a later
 contains 7,531 source rows for 6,659 exact frozen occurrence and backing pairs.
 The common seed has zero direct source-only imports. One consumer directly
 imports 86 such arenas and already holds all 86 through other imports. The
-other consumer holds its source arenas transitively.
-All 493 focused O3 checks and eight pinned CrateInfo comparisons pass.
+other consumer holds its source arenas transitively. Packing local and foreign
+ordinals in 88 mixed edge blocks cuts the matched closure from 14,416 to
+14,355 edge words. The same import refuses 131,158 facts, 86 over the limit.
+The paired O3 replays take 69.14 s and 69.31 s. All 494 focused O3 checks and
+eight pinned CrateInfo comparisons pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

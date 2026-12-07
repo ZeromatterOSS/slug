@@ -136,6 +136,8 @@ reused only when the current draft holds that exact arena at that coordinate.
 Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
 blocks. Each header shares the payload allocation and locates ordered edges
 without a scan. Checked writes fold the smallest blocks into larger forecasts.
+Mixed blocks can reserve zero for local edges and encode foreign ordinals
+relative to their own base with a flag in the existing header.
 Sealing chooses the fewest words that fit the producer budget, including the
 scan needed to build the blocks.
 Source-only regions bound the span of leaf anchors while keeping aliases with
