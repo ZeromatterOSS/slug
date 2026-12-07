@@ -251,8 +251,10 @@ The next grouped import refuses 132,815 retained facts against 131,072, with
 across 1,957 address blocks and only three with a weight other than one.
 The refusal footprint has 821 guarded arenas and 50,026 logical rows. Its
 3,910-fact incoming body holds 391 rows and 391 retained original-root records,
-with zero stored edge words, depset words or imports. Measure exact row demand
-on that body before changing placement.
+with zero stored edge words, depset words or imports. Both grouped consumers
+reach all 391 native file targets through storage edges. Shrinking their arena
+boundaries preserves the full row demand. Prototype retaining the exact
+singleton depset in each source-target descriptor and projecting its provider.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
