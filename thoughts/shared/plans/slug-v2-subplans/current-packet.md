@@ -25,17 +25,14 @@ also reach every row of the next 243-row body. One consumer directly imports
 86 source-only arenas, all already held transitively. The other consumer holds
 its source arenas transitively.
 
-Mixed import spans cut stored edge words from 14,416 to 14,355 across 88
-blocks. Splitting node bases lowers the matched import from 131,158 to
-130,977 facts and admits it. The next 38-row body has 25 original-root
-records and reaches 131,075 retained facts against 131,072. Its closure uses
-101 split blocks. The O3 pair takes 68.74 s and 68.86 s. All 495 focused O3
-checks and eight pinned Bazel CrateInfo comparisons pass.
-The 65.31 s O3 census reproduces the refusal across 851 guarded arenas.
-Both consumers reach all 38 rows. On the 81,711 ordinary edges, independently
-sized local and imported lanes forecast 917 fewer words across 85 arenas.
-Exact destination palettes, import palettes and repeated blocks forecast
-14, 21 and 14 words respectively. These counts precede producer admission.
+Mixed import spans and split node bases admit the 243-row import at 130,977
+facts. Both consumers reach every row of the next 38-row body. The O3 census
+forecasts 917 saved words across 85 arenas from independent lane widths.
+Ranked import masks and separate widths admit that body at 128,323 facts,
+down from 131,075. The replay reaches a 1,293-row import at 132,322 against
+131,072. Its closure uses 592 ranked blocks. One consumer reaches all 1,293
+rows and the other reaches 34. The O3 pair takes 66.17 s and 66.24 s.
+All 496 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

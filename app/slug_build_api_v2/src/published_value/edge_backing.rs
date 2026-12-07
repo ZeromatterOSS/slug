@@ -199,12 +199,14 @@ struct BlockBounds {
     local_nodes: OrdinalBounds,
     foreign_nodes: OrdinalBounds,
     imports: OrdinalBounds,
+    local_count: u8,
 }
 
 impl BlockBounds {
     fn observe(&mut self, node: u32, import: u32) {
         if import == 0 {
             self.local_nodes.observe(node);
+            self.local_count += 1;
         } else {
             self.foreign_nodes.observe(node);
             self.imports.observe(import);
@@ -215,6 +217,7 @@ impl BlockBounds {
         self.local_nodes.include(child.local_nodes);
         self.foreign_nodes.include(child.foreign_nodes);
         self.imports.include(child.imports);
+        self.local_count += child.local_count;
     }
 
     fn node_lane(&self, len: usize, import_bits: u8) -> NodeLane {
@@ -258,9 +261,67 @@ impl BlockBounds {
     }
 
     fn records(&self, len: usize) -> usize {
-        let (_, import_bits, _) = self.import_lane();
-        self.node_lane(len, import_bits).records(len, import_bits)
+        self.packing(len).records
     }
+
+    fn packing(&self, len: usize) -> BlockPacking {
+        let (import_base, import_bits, separate_local) = self.import_lane();
+        let nodes = self.node_lane(len, import_bits);
+        let records = nodes.records(len, import_bits);
+        let local_count = usize::from(self.local_count);
+        if local_count != 0 && local_count < len {
+            let ranked = RankedLanes {
+                local_base: self.local_nodes.min,
+                local_bits: self.local_nodes.bits(),
+                foreign_base: self.foreign_nodes.min,
+                foreign_bits: self.foreign_nodes.bits(),
+                import_base: self.imports.min,
+                import_bits: self.imports.bits(),
+            };
+            let payload_bits = local_count * usize::from(ranked.local_bits)
+                + (len - local_count) * usize::from(ranked.foreign_bits + ranked.import_bits);
+            let ranked_records = 2 + len.div_ceil(64) + payload_bits.div_ceil(64);
+            if ranked_records < records {
+                return BlockPacking {
+                    lanes: BlockLanes::Ranked(ranked),
+                    records: ranked_records,
+                };
+            }
+        }
+        BlockPacking {
+            lanes: BlockLanes::Interleaved {
+                nodes,
+                import_base,
+                import_bits,
+                separate_local,
+            },
+            records,
+        }
+    }
+}
+
+struct BlockPacking {
+    lanes: BlockLanes,
+    records: usize,
+}
+
+enum BlockLanes {
+    Interleaved {
+        nodes: NodeLane,
+        import_base: u32,
+        import_bits: u8,
+        separate_local: bool,
+    },
+    Ranked(RankedLanes),
+}
+
+struct RankedLanes {
+    local_base: u32,
+    local_bits: u8,
+    foreign_base: u32,
+    foreign_bits: u8,
+    import_base: u32,
+    import_bits: u8,
 }
 
 fn delta_bits(delta: u32) -> u8 {
@@ -269,6 +330,7 @@ fn delta_bits(delta: u32) -> u8 {
 
 // The header gives the payload offset, ordinal bases and lane widths.
 // A split node lane stores its foreign base and width in the first payload word.
+// Ranked lanes add one or two import masks after the descriptor.
 // A zero-width lane is reconstructed entirely from its base.
 const BLOCK_OFFSET_BITS: u8 = 20;
 const NODE_BASE_BITS: u8 = u16::BITS as u8;
@@ -280,8 +342,12 @@ const NODE_WIDTH_SHIFT: u8 = IMPORT_BASE_SHIFT + IMPORT_BASE_BITS;
 const IMPORT_WIDTH_SHIFT: u8 = NODE_WIDTH_SHIFT + WIDTH_BITS;
 const SEPARATE_LOCAL: u64 = 1 << (u64::BITS - 1);
 const SPLIT_NODE_BITS: u8 = (1 << WIDTH_BITS) - 1;
+const RANKED_NODE_TAG: u8 = SPLIT_NODE_BITS - 1;
+const RANKED_MASK_COUNT_SHIFT: u8 = NODE_BASE_BITS + 2 * WIDTH_BITS;
 const _: () = assert!(IMPORT_WIDTH_SHIFT + WIDTH_BITS < u64::BITS as u8);
-const _: () = assert!(NODE_BASE_BITS < SPLIT_NODE_BITS);
+const _: () = assert!(NODE_BASE_BITS < RANKED_NODE_TAG);
+const _: () = assert!(1usize << BLOCK_SHIFTS[BLOCK_SHIFTS.len() - 1] <= 2 * 64);
+// A ranked block is selected only when it is smaller than its interleaved form.
 const _: () = assert!(
     (EDGE_LIMIT * (NODE_BASE_BITS as usize + IMPORT_BASE_BITS as usize)).div_ceil(64)
         + 2 * EDGE_LIMIT.div_ceil(1 << BLOCK_SHIFTS[0])
@@ -398,48 +464,126 @@ impl PackedEdgeWords {
                         let (node, import) = edge.coordinates();
                         bounds.observe(node, import);
                     }
-                    let (import_base, import_bits, separate_local) = bounds.import_lane();
-                    let nodes = bounds.node_lane(chunk.len(), import_bits);
-                    let node_tag = if nodes.foreign_base.is_some() {
-                        SPLIT_NODE_BITS
-                    } else {
-                        nodes.bits
-                    };
-                    words[index] = offset as u64
-                        | (u64::from(nodes.base) << NODE_BASE_SHIFT)
-                        | (u64::from(import_base) << IMPORT_BASE_SHIFT)
-                        | (u64::from(node_tag) << NODE_WIDTH_SHIFT)
-                        | (u64::from(import_bits) << IMPORT_WIDTH_SHIFT)
-                        | (if separate_local { SEPARATE_LOCAL } else { 0 });
-                    if let Some(base) = nodes.foreign_base {
-                        words[offset] = u64::from(base) | (u64::from(nodes.bits) << NODE_BASE_BITS);
-                        offset += 1;
-                    }
-                    let width = nodes.bits + import_bits;
-                    if width != 0 {
-                        let end = offset + words_for_bits(chunk.len(), width);
-                        for (lane, &edge) in chunk.iter().enumerate() {
-                            let (node, import) = edge.coordinates();
-                            let base = if import == 0 {
-                                nodes.base
-                            } else {
-                                nodes.foreign_base.unwrap_or(nodes.base)
-                            };
-                            let import = if separate_local && import == 0 {
-                                0
-                            } else {
-                                import - import_base + u32::from(separate_local)
-                            };
-                            let bits = u64::from(node - base) | (u64::from(import) << nodes.bits);
-                            Self::write_lane(&mut words[offset..end], lane, width, bits);
+                    let plan = bounds.packing(chunk.len());
+                    let payload_words = plan.records - 1;
+                    let (headers, payload) = words.split_at_mut(offset);
+                    let payload = &mut payload[..payload_words];
+                    headers[index] = match plan.lanes {
+                        BlockLanes::Interleaved {
+                            nodes,
+                            import_base,
+                            import_bits,
+                            separate_local,
+                        } => Self::pack_interleaved_block(
+                            chunk,
+                            payload,
+                            offset,
+                            nodes,
+                            import_base,
+                            import_bits,
+                            separate_local,
+                        ),
+                        BlockLanes::Ranked(lanes) => {
+                            Self::pack_ranked_block(chunk, payload, offset, lanes)
                         }
-                        offset = end;
-                    }
+                    };
+                    offset += payload_words;
                 }
                 debug_assert_eq!(offset, words.len());
             }
         }
         Self { words, len, layout }
+    }
+
+    fn block_header(
+        offset: usize,
+        local_base: u32,
+        import_base: u32,
+        node_tag: u8,
+        import_bits: u8,
+    ) -> u64 {
+        offset as u64
+            | (u64::from(local_base) << NODE_BASE_SHIFT)
+            | (u64::from(import_base) << IMPORT_BASE_SHIFT)
+            | (u64::from(node_tag) << NODE_WIDTH_SHIFT)
+            | (u64::from(import_bits) << IMPORT_WIDTH_SHIFT)
+    }
+
+    fn pack_interleaved_block(
+        edges: &[PublishedEdge],
+        mut payload: &mut [u64],
+        offset: usize,
+        nodes: NodeLane,
+        import_base: u32,
+        import_bits: u8,
+        separate_local: bool,
+    ) -> u64 {
+        let mut node_tag = nodes.bits;
+        if let Some(base) = nodes.foreign_base {
+            payload[0] = u64::from(base) | (u64::from(nodes.bits) << NODE_BASE_BITS);
+            payload = &mut payload[1..];
+            node_tag = SPLIT_NODE_BITS;
+        }
+        let width = nodes.bits + import_bits;
+        if width != 0 {
+            for (lane, &edge) in edges.iter().enumerate() {
+                let (node, import) = edge.coordinates();
+                let base = if import == 0 {
+                    nodes.base
+                } else {
+                    nodes.foreign_base.unwrap_or(nodes.base)
+                };
+                let import = if separate_local && import == 0 {
+                    0
+                } else {
+                    import - import_base + u32::from(separate_local)
+                };
+                let bits = u64::from(node - base) | (u64::from(import) << nodes.bits);
+                Self::write_lane(payload, lane, width, bits);
+            }
+        }
+        Self::block_header(offset, nodes.base, import_base, node_tag, import_bits)
+            | (if separate_local { SEPARATE_LOCAL } else { 0 })
+    }
+
+    fn pack_ranked_block(
+        edges: &[PublishedEdge],
+        payload: &mut [u64],
+        offset: usize,
+        lanes: RankedLanes,
+    ) -> u64 {
+        let mask_words = edges.len().div_ceil(64);
+        payload[0] = u64::from(lanes.foreign_base)
+            | (u64::from(lanes.local_bits) << NODE_BASE_BITS)
+            | (u64::from(lanes.foreign_bits) << (NODE_BASE_BITS + WIDTH_BITS))
+            | (((mask_words - 1) as u64) << RANKED_MASK_COUNT_SHIFT);
+        let (masks, bits) = payload[1..].split_at_mut(mask_words);
+        let mut bit = 0;
+        for (index, &edge) in edges.iter().enumerate() {
+            let (node, import) = edge.coordinates();
+            let (width, value) = if import == 0 {
+                (lanes.local_bits, u64::from(node - lanes.local_base))
+            } else {
+                masks[index / 64] |= 1 << (index % 64);
+                (
+                    lanes.foreign_bits + lanes.import_bits,
+                    u64::from(node - lanes.foreign_base)
+                        | (u64::from(import - lanes.import_base) << lanes.foreign_bits),
+                )
+            };
+            if width != 0 {
+                Self::write_bits(bits, bit, width, value);
+                bit += usize::from(width);
+            }
+        }
+        debug_assert_eq!(bit.div_ceil(64), bits.len());
+        Self::block_header(
+            offset,
+            lanes.local_base,
+            lanes.import_base,
+            RANKED_NODE_TAG,
+            lanes.import_bits,
+        )
     }
 
     fn write_lane(words: &mut [u64], index: usize, bits: u8, value: u64) {
@@ -467,6 +611,48 @@ impl PackedEdgeWords {
             value |= words[word + 1] << (u64::BITS - shift);
         }
         value & ((1 << bits) - 1)
+    }
+
+    fn get_ranked_block(
+        payload: &[u64],
+        index: usize,
+        local_base: u64,
+        import_base: u64,
+        import_bits: u8,
+    ) -> PublishedEdge {
+        let descriptor = payload[0];
+        let foreign_base = descriptor & ((1 << NODE_BASE_BITS) - 1);
+        let local_bits = ((descriptor >> NODE_BASE_BITS) & ((1 << WIDTH_BITS) - 1)) as u8;
+        let foreign_bits =
+            ((descriptor >> (NODE_BASE_BITS + WIDTH_BITS)) & ((1 << WIDTH_BITS) - 1)) as u8;
+        let mask_words = ((descriptor >> RANKED_MASK_COUNT_SHIFT) & 1) as usize + 1;
+        let (masks, bits) = payload[1..].split_at(mask_words);
+        let mask_index = index / 64;
+        let flag = 1 << (index % 64);
+        let mask = masks[mask_index];
+        let prior_foreign = (mask & (flag - 1)).count_ones()
+            + if mask_index == 0 {
+                0
+            } else {
+                masks[0].count_ones()
+            };
+        let foreign_width = foreign_bits + import_bits;
+        // The payload follows edge order. Rank gives the bit offset without a scan.
+        let prior_foreign = prior_foreign as usize;
+        let bit = (index - prior_foreign) * usize::from(local_bits)
+            + prior_foreign * usize::from(foreign_width);
+        let (base, import, node_bits, width) = if mask & flag == 0 {
+            (local_base, 0, local_bits, local_bits)
+        } else {
+            (foreign_base, import_base, foreign_bits, foreign_width)
+        };
+        let lane = if width == 0 {
+            0
+        } else {
+            Self::read_bits(bits, bit, width)
+        };
+        let node = PublishedNodeId((base + (lane & ((1 << node_bits) - 1))) as u32);
+        PublishedEdge::from_coordinates(node, (import + (lane >> node_bits)) as u32)
     }
 
     fn get(&self, index: usize) -> PublishedEdge {
@@ -512,6 +698,16 @@ impl PackedEdgeWords {
                 let node_tag = field(NODE_WIDTH_SHIFT, WIDTH_BITS) as u8;
                 let import_bits = field(IMPORT_WIDTH_SHIFT, WIDTH_BITS) as u8;
                 let offset = field(0, BLOCK_OFFSET_BITS) as usize;
+                let lane_index = index & ((1 << shift) - 1);
+                if node_tag == RANKED_NODE_TAG {
+                    return Self::get_ranked_block(
+                        &self.words[offset..],
+                        lane_index,
+                        local_base,
+                        base_import,
+                        import_bits,
+                    );
+                }
                 let (foreign_base, node_bits, offset) = if node_tag == SPLIT_NODE_BITS {
                     let split = self.words[offset];
                     (
@@ -525,8 +721,7 @@ impl PackedEdgeWords {
                 let width = node_bits + import_bits;
                 let mut lane = 0;
                 if width != 0 {
-                    lane =
-                        Self::read_lane(&self.words[offset..], index & ((1 << shift) - 1), width);
+                    lane = Self::read_lane(&self.words[offset..], lane_index, width);
                 }
                 let code = lane >> node_bits;
                 let separate_local = header & SEPARATE_LOCAL != 0;
@@ -826,6 +1021,62 @@ fn mixed_edge_blocks_split_node_bases_when_the_descriptor_saves_words() {
         );
         // The tail saves one payload word, so the shared base costs the same.
         assert_eq!(node_tag(packed.words[3]), u64::from(NODE_BASE_BITS));
+        assert!(
+            (0..edges.len())
+                .rev()
+                .map(|index| packed.get(index))
+                .eq(edges.iter().rev().copied())
+        );
+    }
+}
+
+#[test]
+fn ranked_edge_blocks_use_independent_widths_across_masks_and_partial_blocks() {
+    let block_len = 128;
+    let len = 2 * block_len + 71;
+    let sparse = [0, 15, 32, 47, 63, 64, 80, 96, 111, 127];
+    for sparse_imports in [true, false] {
+        let edges: Vec<_> = (0..len)
+            .map(|index| {
+                let lane = index % block_len;
+                let wide = sparse.contains(&lane);
+                let widest = u32::from(u16::MAX);
+                let node = PublishedNodeId(if wide {
+                    if lane % 2 == 0 { 0 } else { widest }
+                } else {
+                    60_000 + u32::from(sparse_imports) * (lane % 2) as u32
+                });
+                if wide == sparse_imports {
+                    PublishedEdge::Imported {
+                        arena: PublishedImportId(if sparse_imports && lane % 2 == 0 {
+                            0
+                        } else {
+                            widest
+                        }),
+                        node,
+                    }
+                } else {
+                    PublishedEdge::Local(node)
+                }
+            })
+            .collect();
+        let mut ordinals = EdgeBackingOrdinals::default();
+        for (index, &edge) in edges.iter().enumerate() {
+            ordinals.observe(edge, index);
+        }
+        let records = if sparse_imports {
+            2 * 11 + 9
+        } else {
+            2 * 7 + 6
+        };
+        let plan = ordinals.packing(edges.len(), edges.len() + records);
+        assert!(matches!(plan.layout, EdgeWordLayout::Blocks { shift: 7 }));
+        assert_eq!(plan.records, records);
+        assert_eq!(plan.work(), edges.len() + records);
+        let packed = PackedEdgeWords::pack_checked(&edges, plan);
+        assert!(packed.words[..3].iter().all(|&header| {
+            (header >> NODE_WIDTH_SHIFT) & u64::from(SPLIT_NODE_BITS) == u64::from(RANKED_NODE_TAG)
+        }));
         assert!(
             (0..edges.len())
                 .rev()
