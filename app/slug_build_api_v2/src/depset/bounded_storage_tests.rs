@@ -107,26 +107,23 @@ fn foreign_chain(count: usize) -> Depset<u8> {
     for _ in 0..count {
         root = Depset {
             root: 0,
-            store: Arc::new(DenseDepsetStore {
-                rows: DenseStoreRows::Arrays {
-                    nodes: vec![DenseNode {
-                        order: DepsetOrder::Default,
-                        row: DenseRowRef::Local(DenseRange { start: 0, len: 0 }),
-                        depth: 0,
-                        metadata: (),
-                    }]
-                    .into_boxed_slice(),
-                    successors: DenseSuccessors::new(Vec::new()),
-                    leaves: Box::new([]),
-                    external_depsets: Box::new([]),
-                    external_rows: vec![DenseExternalRow {
-                        store: root.store.clone(),
-                        range: DenseRange { start: 0, len: 0 },
-                    }]
-                    .into_boxed_slice(),
-                },
-                file_body_visits: Default::default(),
-            }),
+            store: Arc::new(DenseDepsetStore::new(DenseStoreRows::Arrays {
+                nodes: vec![DenseNode {
+                    order: DepsetOrder::Default,
+                    row: DenseRowRef::Local(DenseRange { start: 0, len: 0 }),
+                    depth: 0,
+                    metadata: (),
+                }]
+                .into_boxed_slice(),
+                successors: DenseSuccessors::new(Vec::new()),
+                leaves: Box::new([]),
+                external_depsets: Box::new([]),
+                external_rows: vec![DenseExternalRow {
+                    store: root.store.clone(),
+                    range: DenseRange { start: 0, len: 0 },
+                }]
+                .into_boxed_slice(),
+            })),
         };
     }
     root

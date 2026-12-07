@@ -37,6 +37,12 @@ fn file_store_backings(backings: &RowBackings) -> usize {
         .iter()
         .filter(|entry| entry.body.kind == RowBackingKind::FileStore)
         .count()
+        + backings
+            .backing_words
+            .iter()
+            .filter(|(key, _)| key.kind == BackingWordKind::FileStore)
+            .map(|(_, bits)| bits.count_ones() as usize)
+            .sum::<usize>()
 }
 
 #[test]
@@ -954,12 +960,16 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, separate.clone());
         let rows = builder.finish_row_backings().unwrap();
-        assert_eq!(rows.entries.len(), 4);
+        assert_eq!(rows.entries.len(), 2);
         assert_eq!(file_store_backings(&rows), 2);
         assert_eq!(rows.repeated_visits, body);
         // Only the repetition summary and potentially overlapping lookups
         // need work at seal. Unique local rows stay in their original list.
-        let needed = if imported { 5 } else { 1 };
+        let needed = 1 + if imported {
+            rows.entries.len() + rows.backing_words.len()
+        } else {
+            0
+        };
         while builder.charged_visits() < NODE_LIMIT - needed {
             builder.charge_visit().unwrap();
         }
@@ -1530,7 +1540,16 @@ fn packed_source_artifacts_share_only_exact_allocations() {
         };
         let arena = publish(&[first.clone()]);
         if pack {
-            assert_eq!(arena.0.row_backings.backing_words.len(), 1);
+            assert_eq!(
+                arena
+                    .0
+                    .row_backings
+                    .backing_words
+                    .iter()
+                    .filter(|(key, _)| key.kind == BackingWordKind::SourceArtifact)
+                    .count(),
+                1
+            );
             assert!(
                 !arena
                     .0

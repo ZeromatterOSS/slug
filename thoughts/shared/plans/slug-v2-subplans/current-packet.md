@@ -62,7 +62,11 @@ All 500 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 Dense backing-word transfer cuts seal work from 680 to 44 visits. The next
 O3 replays take 54.21 s and 54.31 s and bind 23 and 24 of 37 regions.
 All 501 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-The remaining refusal exhausts producer visits during row certification.
+Packing 2,133 File-store proofs into 111 words cuts common-proof work from
+10,239 to 8,058 visits. The 58.87 s control binds 30 of 34 regions. The
+67.76 s candidate completes that draft and later exhausts visits after binding
+37 of 42 regions in a separate draft. All 502 focused O3 checks and eight
+pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

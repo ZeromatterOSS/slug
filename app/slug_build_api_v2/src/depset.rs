@@ -12,8 +12,11 @@ use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
 use std::hash::Hash;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 
 use allocative::Allocative;
 use dupe::Dupe;
@@ -506,7 +509,34 @@ struct DenseDepsetStore<T, M> {
     rows: DenseStoreRows<T, M>,
     // Complete strict native file audit, independent of the logical root.
     // Zero means this allocation has no shareable body certificate yet.
-    file_body_visits: std::sync::atomic::AtomicU32,
+    file_body_visits: AtomicU32,
+    // Optional packed proof for the body left after separating the File leaf.
+    file_backing: AtomicU32,
+}
+
+pub(crate) enum FileStoreBacking {
+    Address,
+    Packed { ordinal: NonZeroU32, visits: u8 },
+    ConflictingVisits,
+}
+
+const FILE_BACKING_ORDINAL_BITS: u32 = 24;
+const FILE_BACKING_ORDINAL_MASK: u32 = (1 << FILE_BACKING_ORDINAL_BITS) - 1;
+const FILE_BACKING_ADDRESS: u32 = u32::MAX;
+
+fn new_file_backing(visits: u32) -> u32 {
+    if visits == 0 || visits > u32::from(u8::MAX) {
+        return FILE_BACKING_ADDRESS;
+    }
+    // Never recycle an ordinal while a sealed publication can retain the store.
+    static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
+    NEXT_ORDINAL
+        .fetch_update(Relaxed, Relaxed, |next| {
+            (next < FILE_BACKING_ORDINAL_MASK).then_some(next + 1)
+        })
+        .map_or(FILE_BACKING_ADDRESS, |ordinal| {
+            (visits << FILE_BACKING_ORDINAL_BITS) | ordinal
+        })
 }
 
 #[derive(Debug, Allocative)]
@@ -525,6 +555,14 @@ enum DenseStoreRows<T, M> {
 }
 
 impl<T, M> DenseDepsetStore<T, M> {
+    fn new(rows: DenseStoreRows<T, M>) -> Self {
+        Self {
+            rows,
+            file_body_visits: AtomicU32::new(0),
+            file_backing: AtomicU32::new(0),
+        }
+    }
+
     fn nodes(&self) -> &[DenseNode<M>] {
         match &self.rows {
             DenseStoreRows::Singleton { node, .. } => std::slice::from_ref(node),
@@ -791,7 +829,33 @@ impl<T, M> Depset<T, M> {
     }
 
     pub(crate) fn file_body_visits(&self) -> u32 {
-        self.store.file_body_visits.load(std::sync::atomic::Ordering::Relaxed)
+        self.store.file_body_visits.load(Relaxed)
+    }
+
+    pub(crate) fn file_store_backing(&self, visits: u32) -> FileStoreBacking {
+        let mut backing = self.store.file_backing.load(Relaxed);
+        if backing == 0 {
+            let next = new_file_backing(visits);
+            backing = match self
+                .store
+                .file_backing
+                .compare_exchange(0, next, Relaxed, Relaxed)
+            {
+                Ok(_) => next,
+                Err(first) => first,
+            };
+        }
+        if backing == FILE_BACKING_ADDRESS {
+            return FileStoreBacking::Address;
+        }
+        let packed_visits = (backing >> FILE_BACKING_ORDINAL_BITS) as u8;
+        if u32::from(packed_visits) != visits {
+            return FileStoreBacking::ConflictingVisits;
+        }
+        FileStoreBacking::Packed {
+            ordinal: NonZeroU32::new(backing & FILE_BACKING_ORDINAL_MASK).unwrap(),
+            visits: packed_visits,
+        }
     }
 
     /// A leaf of the backing allocation, independent of the chosen root.
@@ -803,8 +867,11 @@ impl<T, M> Depset<T, M> {
     }
 
     pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {
-        use std::sync::atomic::Ordering::Relaxed;
-        match self.store.file_body_visits.compare_exchange(0, visits, Relaxed, Relaxed) {
+        match self
+            .store
+            .file_body_visits
+            .compare_exchange(0, visits, Relaxed, Relaxed)
+        {
             Ok(_) => true,
             Err(prior) => prior == visits,
         }
@@ -884,18 +951,15 @@ impl<T, M> Depset<T, M> {
 
     fn singleton(order: DepsetOrder, depth: usize, metadata: M, leaf: T) -> Self {
         Self {
-            store: Arc::new(DenseDepsetStore {
-                rows: DenseStoreRows::Singleton {
-                    node: DenseNode {
-                        order,
-                        row: DenseRowRef::Local(DenseRange { start: 0, len: 1 }),
-                        depth,
-                        metadata,
-                    },
-                    leaf,
+            store: Arc::new(DenseDepsetStore::new(DenseStoreRows::Singleton {
+                node: DenseNode {
+                    order,
+                    row: DenseRowRef::Local(DenseRange { start: 0, len: 1 }),
+                    depth,
+                    metadata,
                 },
-                file_body_visits: Default::default(),
-            }),
+                leaf,
+            })),
             root: 0,
         }
     }
@@ -1042,16 +1106,13 @@ impl<T, M> Depset<T, M> {
             });
         }
 
-        let store = Arc::new(DenseDepsetStore {
-            rows: DenseStoreRows::Arrays {
-                nodes: nodes.into_boxed_slice(),
-                successors: DenseSuccessors::new(successors),
-                leaves: leaves.into_boxed_slice(),
-                external_depsets: external_depsets.into_boxed_slice(),
-                external_rows: external_rows.into_boxed_slice(),
-            },
-            file_body_visits: Default::default(),
-        });
+        let store = Arc::new(DenseDepsetStore::new(DenseStoreRows::Arrays {
+            nodes: nodes.into_boxed_slice(),
+            successors: DenseSuccessors::new(successors),
+            leaves: leaves.into_boxed_slice(),
+            external_depsets: external_depsets.into_boxed_slice(),
+            external_rows: external_rows.into_boxed_slice(),
+        }));
         Ok((0..store.nodes().len())
             .map(|root| Depset {
                 store: store.clone(),

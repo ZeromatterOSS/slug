@@ -7,6 +7,7 @@ use super::*;
 use crate::AnalysisDepset;
 use crate::DepsetStorageCharge;
 use crate::RunfilesSymlinkDepset;
+use crate::depset::FileStoreBacking;
 use crate::providers::FileDepset;
 
 #[derive(Clone, Copy)]
@@ -50,7 +51,14 @@ impl FileStore<'_> {
     pub(super) fn backings(
         self,
         visits: u32,
-    ) -> Result<(impl Iterator<Item = RowBacking>, ArtifactBackingBits), PublishedValueError> {
+    ) -> Result<
+        (
+            impl Iterator<Item = RowBacking>,
+            ArtifactBackingBits,
+            Option<BackingWord>,
+        ),
+        PublishedValueError,
+    > {
         // The full audit covers physical stores regardless of the logical
         // root. Only partition a leaf selected by the allocation itself.
         let leaf = match self {
@@ -70,10 +78,33 @@ impl FileStore<'_> {
         let body = visits
             .checked_sub(leaf_visits)
             .ok_or(PublishedValueError::Invalid("file store leaf backing"))?;
-        let store = RowBacking::new(self.identity(), RowBackingKind::FileStore, body);
+        let backing = match self {
+            Self::Files(files) => files.file_store_backing(body),
+            Self::Symlinks(symlinks) => symlinks.file_store_backing(body),
+            Self::Names(names) => names.file_store_backing(body),
+        };
+        let (store, word) = match backing {
+            FileStoreBacking::Address => (
+                Some(RowBacking::new(
+                    self.identity(),
+                    RowBackingKind::FileStore,
+                    body,
+                )),
+                None,
+            ),
+            FileStoreBacking::Packed { ordinal, visits } => {
+                (None, Some(RowBacking::file_store_word(ordinal, visits)))
+            }
+            FileStoreBacking::ConflictingVisits => {
+                return Err(PublishedValueError::Invalid(
+                    "native file store backing visits",
+                ));
+            }
+        };
         Ok((
-            std::iter::once(store).chain(artifacts.into_iter().flatten()),
+            store.into_iter().chain(artifacts.into_iter().flatten()),
             bits,
+            word,
         ))
     }
 
@@ -148,13 +179,14 @@ pub(super) struct AuditedFileStore {
 impl AuditedFileStore {
     pub(super) fn backings(
         &self,
-    ) -> Result<(impl Iterator<Item = RowBacking>, Option<BackingWord>), PublishedValueError> {
+    ) -> Result<(impl Iterator<Item = RowBacking>, [Option<BackingWord>; 2]), PublishedValueError>
+    {
         // Owner certificates keep source name facts in their raw audit and
         // compose the allocation word for the File or derived output.
         self.guard
             .store()
             .backings(self.visits)
-            .map(|(rows, bits)| (rows, bits.artifact))
+            .map(|(rows, bits, store)| (rows, [bits.artifact, store]))
     }
 }
 
@@ -358,6 +390,31 @@ mod tests {
             Vec::new(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn packed_file_store_weight_is_fixed_by_the_guarded_allocation() {
+        let shared = files();
+        let separate = files();
+        let FileStoreBacking::Packed { ordinal, visits: 3 } = shared.file_store_backing(3) else {
+            panic!("the first File-store proof should pack");
+        };
+        assert!(matches!(
+            shared.clone().file_store_backing(3),
+            FileStoreBacking::Packed { ordinal: repeated, visits: 3 } if repeated == ordinal
+        ));
+        assert!(matches!(
+            shared.file_store_backing(1),
+            FileStoreBacking::ConflictingVisits
+        ));
+        assert!(matches!(
+            separate.file_store_backing(256),
+            FileStoreBacking::Address
+        ));
+        assert!(matches!(
+            separate.file_store_backing(3),
+            FileStoreBacking::Address
+        ));
     }
 
     #[test]

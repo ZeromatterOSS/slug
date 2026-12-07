@@ -24,7 +24,7 @@ pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
     backing_word_index: fxhash::FxHashMap<BackingWordKey, LocalBackingIndex>,
-    pending_backing_words: [Option<BackingWord>; 2],
+    pending_backing_words: [Option<BackingWord>; 3],
     presence: ProofMembership,
     inherited_memo_rows: usize,
     recent_repository: Option<usize>,
@@ -359,6 +359,7 @@ enum BackingWordKind {
     SourceArtifact,
     TargetName,
     ArtifactOutput,
+    FileStore,
 }
 
 pub(super) type BackingWord = (BackingWordKey, u64);
@@ -398,6 +399,10 @@ impl RowBacking {
             key,
             body: RowBackingBody { kind, visits },
         }
+    }
+
+    pub(super) fn file_store_word(ordinal: NonZeroU32, visits: u8) -> BackingWord {
+        backing_bit((0, ordinal.get()), BackingWordKind::FileStore, visits)
     }
 
     pub(super) fn source_artifact(
@@ -813,11 +818,14 @@ impl PublishedValueArenaBuilder {
         self.charge_visit()?;
         let visits = store.body_visits();
         if visits != 0 {
-            let (backings, bits) = store.backings(visits)?;
+            let (backings, bits, body) = store.backings(visits)?;
             for backing in backings {
                 self.index_row_backing(backing)?;
             }
             self.index_backing_words(bits)?;
+            if let Some(word) = body {
+                self.index_backing_word(word)?;
+            }
         }
         Ok(())
     }
@@ -826,22 +834,27 @@ impl PublishedValueArenaBuilder {
         &mut self,
         bits: ArtifactBackingBits,
     ) -> Result<(), PublishedValueError> {
-        for (lane, word) in [bits.artifact, bits.target].into_iter().enumerate() {
-            let Some((key, bit)) = word else {
-                continue;
-            };
-            if let Some((pending, mask)) = &mut self.local_row_backings.pending_backing_words[lane]
-            {
-                if *pending == key {
-                    let repeated = (*mask & bit).count_ones() * key.visits();
-                    *mask |= bit;
-                    self.repeat_row_backing_facts(repeated)?;
-                    continue;
-                }
-            }
-            self.flush_backing_word(lane)?;
-            self.local_row_backings.pending_backing_words[lane] = Some((key, bit));
+        for word in [bits.artifact, bits.target].into_iter().flatten() {
+            self.index_backing_word(word)?;
         }
+        Ok(())
+    }
+
+    fn index_backing_word(&mut self, (key, bit): BackingWord) -> Result<(), PublishedValueError> {
+        let lane = match key.kind {
+            BackingWordKind::SourceArtifact | BackingWordKind::ArtifactOutput => 0,
+            BackingWordKind::TargetName => 1,
+            BackingWordKind::FileStore => 2,
+        };
+        if let Some((pending, mask)) = &mut self.local_row_backings.pending_backing_words[lane]
+            && *pending == key
+        {
+            let repeated = (*mask & bit).count_ones() * key.visits();
+            *mask |= bit;
+            return self.repeat_row_backing_facts(repeated);
+        }
+        self.flush_backing_word(lane)?;
+        self.local_row_backings.pending_backing_words[lane] = Some((key, bit));
         Ok(())
     }
 

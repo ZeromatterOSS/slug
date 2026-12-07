@@ -1252,6 +1252,10 @@ impl AnalysisDepset {
         self.0.file_body_visits()
     }
 
+    pub(crate) fn file_store_backing(&self, visits: u32) -> crate::depset::FileStoreBacking {
+        self.0.file_store_backing(visits)
+    }
+
     pub(crate) fn sole_local_leaf(&self) -> Option<&AnalysisValue> {
         self.0.sole_local_leaf()
     }

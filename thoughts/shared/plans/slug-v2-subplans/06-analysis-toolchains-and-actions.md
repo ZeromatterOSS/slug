@@ -244,6 +244,9 @@ together and carries their full retained counts. Starlark `File` keeps its
 native artifact handle through materialization and lowering. The first Source
 File row owns each exact native allocation. Later rows address it in one hop.
 Singleton file stores share the complete body and keep their successor records.
+Small closed stores record a non-recycled allocation ordinal and its checked
+body weight. Arena and owner proofs use the same packed word format. Wide
+bodies and exhausted ordinal space use the guarded address proof.
 Strict file-store capture can reuse the source File proof from its exact
 same-draft anchor. The store certificate carries the direct and replayed facts,
 and admission still pays each label, reference and enclosing depth.

@@ -603,7 +603,7 @@ impl PublishedValueArenaBuilder {
                         route,
                     )?;
                 }
-                self.count_backing_word_reuse(source.as_slice(), &mut shared, route)?;
+                self.count_backing_word_reuse(source.into_iter().flatten(), &mut shared, route)?;
             }
             self.retained_backings.imported = shared;
             Ok(())
@@ -668,7 +668,11 @@ impl PublishedValueArenaBuilder {
             } else {
                 self.count_imported_rows(rows, &mut shared)?;
             }
-            self.count_backing_word_reuse(&rows.backing_words, &mut shared, BackingRoute::Arena)?;
+            self.count_backing_word_reuse(
+                rows.backing_words.iter().copied(),
+                &mut shared,
+                BackingRoute::Arena,
+            )?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -884,7 +888,20 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
         self.count_repeated_rows(rows, shared)?;
-        self.count_backing_word_reuse(&rows.backing_words, shared, BackingRoute::Arena)?;
+        if self.keep_region_row_backing_index
+            || !self.retained_backings.backing_words.is_empty()
+            || self
+                .retained_backings
+                .first_row_index
+                .as_ref()
+                .is_some_and(|seed| seed.full_closure)
+        {
+            self.count_backing_word_reuse(
+                rows.backing_words.iter().copied(),
+                shared,
+                BackingRoute::Arena,
+            )?;
+        }
         if let Some(overlaps) = self.retained_backings.regional_row_overlaps {
             shared.row_backing_visits = shared
                 .row_backing_visits
@@ -914,11 +931,12 @@ impl PublishedValueArenaBuilder {
 
     fn count_backing_word_reuse(
         &mut self,
-        words: &[BackingWord],
+        words: impl IntoIterator<Item = BackingWord>,
         shared: &mut SharedBackingReuse,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
-        if words.is_empty() {
+        let mut words = words.into_iter().peekable();
+        if words.peek().is_none() {
             return Ok(());
         }
         let mut admitted = std::mem::take(&mut self.retained_backings.backing_words);
@@ -928,7 +946,7 @@ impl PublishedValueArenaBuilder {
             BackingRoute::RootOwner => &mut shared.root_owner_body_visits,
         };
         let result = (|| {
-            for &(key, bits) in words {
+            for (key, bits) in words {
                 let repeated = self.admit_backing_word(&mut admitted, key, bits)?;
                 *visits = visits
                     .checked_add((repeated * key.visits()) as usize)
