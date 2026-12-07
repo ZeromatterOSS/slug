@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.v2_oracle_lib import nativelink
-from tools.v2_oracle_lib.compare import compare_result, write_failure_artifacts
+from tools.v2_oracle_lib.compare import compare_result, load_expected, write_failure_artifacts
 from tools.v2_oracle_lib.evidence import validate_evidence
 from tools.v2_oracle_lib.fixture import (
     Fixture,
@@ -250,10 +250,13 @@ def test_fixture_parser_reads_commands_and_mutations() -> None:
         "eligible_analysis_failure_prefix",
         "execution_failure_after_semantic_output",
         "warm_message_after_failures_no_replay",
+        "restored_message_v1",
     ]
+    changed = fixture.commands[3]
+    restored = fixture.commands[-1]
     assert [
         (mutation.path, mutation.find, mutation.replace)
-        for mutation in fixture.commands[3].mutations
+        for mutation in changed.mutations
     ] == [
         (
             "pkg/message.bzl",
@@ -265,6 +268,11 @@ def test_fixture_parser_reads_commands_and_mutations() -> None:
             'MESSAGE = "one"',
             'MESSAGE = "two"',
         ),
+    ]
+    assert [
+        (mutation.path, mutation.find, mutation.replace) for mutation in restored.mutations
+    ] == [
+        (mutation.path, mutation.replace, mutation.find) for mutation in changed.mutations
     ]
 
 
@@ -2279,66 +2287,43 @@ def test_remote_fixture_queries_get_neither_flags_nor_evidence_requirement(
     ) == []
 
 
-def test_compare_rejects_missing_evidence_for_remote_fixture() -> None:
+@pytest.mark.parametrize(
+    "missing_evidence",
+    [None, "build_write_file", "build_write_file_b", "build_write_file_restored_a"],
+)
+def test_compare_checks_reapi_evidence_for_each_filewrite_build(
+    missing_evidence: str | None,
+) -> None:
     fixture = load_fixture(FIXTURES / "simple-rule-action")
-    actual = {
-        "tool": "slug",
-        "commands": [
-            {
-                "exit_code": 0,
-                "name": "build_write_file",
-                "normalized_stdout": "",
-                "normalized_stderr": "",
-                "manifest": [],
-            }
-        ],
-    }
-    failures = compare_result(fixture, actual, expected=None)
-    assert any("REAPI evidence" in failure for failure in failures)
-
-
-def test_compare_accepts_valid_reapi_evidence() -> None:
-    fixture = load_fixture(FIXTURES / "simple-rule-action")
-    oracle_manifest = [
-        {
-            "digest": "dc5b456bbed0dafb1a5719d46d4484453b730745b12083e67b240c953e427a49",
-            "mode": "0o555",
-            "path": "write_file.txt",
-            "root": "bazel-bin/pkg",
-            "size": 21,
-            "symlink_target": None,
-            "type": "file",
+    expected = load_expected(fixture.expected_oracle)
+    assert expected is not None
+    assert [command.name for command in fixture.commands] == [
+        row["name"] for row in expected["commands"]
+    ] == ["build_write_file", "build_write_file_b", "build_write_file_restored_a"]
+    commands = []
+    for row in expected["commands"]:
+        record = {
+            "exit_code": row["exit_code"],
+            "name": row["name"],
+            "normalized_stdout": "",
+            "normalized_stderr": "",
+            "manifest": row["manifest"],
         }
-    ]
-    expected = {
-        "commands": [
-            {
-                "exit_code": 0,
-                "manifest": oracle_manifest,
+        if row["name"] != missing_evidence:
+            record["reapi_evidence"] = {
+                "reapi_actions": 1,
+                "direct_local_actions": 0,
+                "action_digests": ["abc/1"],
+                "uploaded_digests": ["def/2"],
+                "materialized_outputs": ["ghi/3"],
+                "platform_properties": {"container-image": "selected:v1"},
             }
-        ]
-    }
-    actual = {
-        "tool": "slug",
-        "commands": [
-            {
-                "exit_code": 0,
-                "name": "build_write_file",
-                "normalized_stdout": "",
-                "normalized_stderr": "",
-                "manifest": oracle_manifest,
-                "reapi_evidence": {
-                    "reapi_actions": 1,
-                    "direct_local_actions": 0,
-                    "action_digests": ["abc/1"],
-                    "uploaded_digests": ["def/2"],
-                    "materialized_outputs": ["ghi/3"],
-                },
-            }
-        ],
-    }
-    failures = compare_result(fixture, actual, expected=expected)
-    assert failures == []
+        commands.append(record)
+    failures = compare_result(fixture, {"tool": "slug", "commands": commands}, expected)
+    if missing_evidence is None:
+        assert failures == []
+    else:
+        assert failures == [f"{missing_evidence}: REAPI evidence was not emitted by Slug"]
 
 
 def test_fixture_parser_reads_platform_exec_properties() -> None:
