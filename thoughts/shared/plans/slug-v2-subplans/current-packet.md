@@ -33,6 +33,11 @@ down from 131,075. The replay reaches a 1,293-row import at 132,322 against
 131,072. Its closure uses 592 ranked blocks. One consumer reaches all 1,293
 rows and the other reaches 34. The O3 pair takes 66.17 s and 66.24 s.
 All 496 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+The 65.71 s guard census reproduces the 1,293-row refusal. Neither consumer
+holds the arena through another route. The sparse consumer already holds its
+nine required child guards and could release 5,506 raw facts before paying for
+a projected body. The full consumer needs every row. Across the refused
+closure, byte-identical packed edge arrays account for 3,665 duplicate words.
 
 ### Retained Build and profiling
 
