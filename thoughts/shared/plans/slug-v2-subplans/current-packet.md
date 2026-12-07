@@ -203,21 +203,16 @@ File references to 197 source-only shard guards, transitive depset siblings
 offer zero alternate owners. Coverage across each region's existing direct
 imports can remove 43 declarations and 31 bodies with 2,082 rows and root
 records. Witnesses match both the exact frozen occurrence and native backing.
-Full pre-admission coverage and sparse collection during the existing
-projection walk each pass 490 O3 tests. Their pinned replays reach 903 Generate
-entries, 386 Archives and 433 finalizations in 56.59 s and 54.94 s. Both reach
-the producer visit limit during analysis. The O3 trace finds two drafts that
-spend 17,336 and 20,327 extra visits with zero redirects before binding exhausts
-the cap in backing and owner admission. Demand-first coverage passes 490 O3
-tests and redirects 188 coordinates in several pinned drafts for 4,083–4,136
-visits. The 56.47 s pinned replay still exhausts producer work. The draft with
-6,406 rows and 233 prior imports spends 17,336 visits with zero redirects.
-Indexing duplicate witnesses during capture passes 491 O3 checks and brings
-the 188-redirect drafts down to 1,382–1,435 cover visits. The 54.61 s replay
-redirects 345 coordinates in the 6,406-row draft, then exhausts producer work in
-backing admission. That draft starts cover with 25,911 visits and spends 12,955.
-Borrow the capture index through regional placement to eliminate the coordinate
-copy and second index. Verify native backing only for an already-held alternate.
+Early cover trials exhaust producer work after up to 20,327 visits without a
+redirect. In the 6,406-row draft with 233 prior imports, capture indexing
+redirects 345 coordinates for 12,955 visits. Borrowing the index redirects
+1,361 for 15,006 visits. Coalescing demands and counting peers during placement
+redirects 1,823 for 8,925 visits, leaving 20,604 for binding. It cuts the
+188-redirect drafts from 4,083–4,136 visits to 796–831. Both revisions pass
+491 O3 checks. The 56.32 s replay reaches 903 Generate entries, 386 Archives
+and 433 finalizations, then exhausts producer work during per-region owner
+admission. Measure shared and per-region binding work on the same pinned draft
+with and without cover before assigning further producer work to cover.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
