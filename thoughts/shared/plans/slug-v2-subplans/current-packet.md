@@ -37,12 +37,18 @@ packed words into the dense array cuts table lookups from 178 to 57 in a
 the matched O3 replay and clears all 232 imports. During certification of
 its rows, the inline name cache avoids 195 of the first 261 name-table
 probes. Packed provider proofs cut table probes from 285 to two for the
-first 449 provider checks. HeaderInfo now shares one Arc for occurrence and
-payload. The matched 96-slice prefix records 46 packed table probes. The
-earlier pointer census recorded 70. The 54.293 s O3 diagnostic certifies
-all 3,496 late rows and stops during seal preparation at 140,139 of 131,072
-retained facts. It binds 38 of 42 and 32 of 37 regions. All 509 focused O3
-checks and eight pinned Bazel CrateInfo comparisons pass.
+first 449 provider checks. HeaderInfo shares one Arc for occurrence and
+payload. The 96-slice census records 46 packed table probes after the earlier
+70 pointer probes. All 509 focused O3 checks and eight pinned Bazel CrateInfo
+comparisons pass.
+
+The 54.344 s tagged O3 replay certifies all 3,496 late rows and counts
+140,377 of 131,072 retained facts at that seal. Cached imports contribute
+125,860. The command separately reports a 140,139-fact refusal. It binds 38
+of 42 and 32 of 37 regions. The existing layouts could save 6,951 local
+and 1,481 imported edge records, leaving 873 over the cap. The local block
+forecast needs 10,531 producer visits with 523 available. The next
+publication trial needs less encoding work and further exact backing reuse.
 
 ### Retained Build and profiling
 

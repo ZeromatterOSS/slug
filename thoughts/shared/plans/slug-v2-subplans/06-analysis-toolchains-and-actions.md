@@ -242,6 +242,9 @@ keeps repeated ordinals in prior order when writing and reading them costs
 less than the dense scan. Both the ordinal buffer and its traversal are paid.
 When a group qualifies through retained coverage, each prior root must have
 a complete sealed proof. The first consumer builds the union for the group.
+The inherited subtotal includes that seed's backing credits. The final seal
+applies only the additional overlaps. A walk that sums each arena's raw
+local facts measures the union before those credits.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.
