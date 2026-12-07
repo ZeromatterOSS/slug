@@ -217,10 +217,13 @@ admitted capacity. Growth pays for another probe and new buckets. An inline
 cache reuses exact local row and packed-word proofs through dense ordinals.
 Each word merges at admission. Sealing transfers the paid dense word array
 and releases the temporary key-to-index table.
-Immutable HeaderInfo nodes cache the count
-of dependency references. First admission checks each child and repeats use
-the exact occurrence's count. A region may retain a paid closure index with
-exact imported guards. Rows and packed backing words share a membership filter.
+An immutable HeaderInfo occurrence shares one Arc with its payload. Its
+allocation ordinal packs nonempty dependency slices of up to 255 references.
+Wider slices and exhausted ordinals use exact allocation keys. First admission
+checks each child. An exact local repeat uses the cached subtree count.
+An imported overlap credits the direct slice references. A region may retain
+a paid closure index with exact imported guards. Rows and packed backing words
+share a membership filter.
 Other backing allocations use a separate filter. A negative ends the suffix
 search. Possible matches go through the exact guarded index. A seal keeps at
 most two bitmaps. When composing with a prior pair, it borrows the denser bitmap
@@ -734,15 +737,16 @@ nested aliases, reject mutation and direct hashing, and survive module freeze
 and GC without changing mutable collection layout. Structural provider hashing
 rejects mutable nested inputs. The unchanged rules_cc public static/PIC library,
 linker-input/linking-context and CcInfo constructors now feed real provider rows
-to Rustc. WP762 extends HeaderInfo to an immutable shared artifact-bearing DAG:
-an Arc token owns native equality/hash; iterative publication comparison checks
-all module/header/dependency payloads and the global alias partition, memoizing
-visited pairs. Loading projects eight immutable attributes; materialization
-reuses the owned model without producer-heap retention. Constructor normalization
+to Rustc. WP762 extends HeaderInfo to an immutable shared artifact-bearing DAG.
+The payload's Arc owns native equality and hashing. Iterative publication
+comparison checks every module, header and dependency payload and the global
+alias partition, memoizing visited pairs. Loading projects eight immutable
+attributes. Materialization reuses the owned model without producer-heap
+retention. Constructor normalization
 uses observed Host for .inc matching, independent of target/exec OS; empty module
 initialization needs no Host. Ordinary dependencies retain graph edges; exported
-dependencies merge ordered public/private/textual lists. No global counter or
-evaluator heap crosses DICE. Native scanning/transitive memoization, complete
+dependencies merge ordered public/private/textual lists. Publication ordinals
+stay process-local. Native scanning/transitive memoization, complete
 toolchain rule production and full Cc compilation remain separate gates.
 
 WP763 publishes the complete unchanged CcToolchainInfo constructor through the

@@ -998,24 +998,28 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
         row(&mut builder, PublishedNode::Native(atom));
         let arena = finish(builder).unwrap();
         assert_eq!(arena.0.local_shape.visits - arena.shape().visits, 3);
-        assert_eq!(arena.0.row_backings.entries.len(), 2);
+        assert!(arena.0.row_backings.entries.is_empty());
         assert_eq!(
             arena
                 .0
                 .row_backings
-                .entries
+                .backing_words
                 .iter()
-                .map(|row| row.body.visits)
+                .map(|(key, bits)| {
+                    assert_eq!(key.kind, BackingWordKind::HeaderDependencies);
+                    key.visits() * bits.count_ones()
+                })
                 .sum::<u32>(),
             5,
         );
         arena
     };
 
-    let shared = header(vec![header(Vec::new()); 3]);
+    let branch = || header(vec![header(vec![header(Vec::new()); 2])]);
+    let shared = branch();
     let first = publish(shared.clone());
     let aliased = publish(shared);
-    let distinct = publish(header(vec![header(Vec::new()); 3]));
+    let distinct = publish(branch());
     for (second, repeated) in [(aliased, 3), (distinct, 0)] {
         let from_imports = first.shape().visits + second.shape().visits;
         let mut b = PublishedValueArenaBuilder::new();
@@ -1026,6 +1030,47 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
             combined.shape().visits - combined.0.local_shape.visits,
             from_imports - repeated,
         );
+    }
+}
+
+#[test]
+fn header_dependency_slices_preserve_the_weight_at_the_packed_boundary() {
+    let create = |deps| {
+        CcHeaderInfo::create(
+            crate::CcHeaderInfoInput {
+                deps,
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .unwrap()
+    };
+    let leaf = create(Box::new([]));
+    for (direct, packed) in [(255, true), (256, false)] {
+        let headers = create(vec![leaf.clone(); direct].into());
+        let mut builder = PublishedValueArenaBuilder::new();
+        for _ in 0..2 {
+            builder.index_header_dependencies(&headers).unwrap();
+        }
+        let proofs = builder.finish_row_backings();
+        assert_eq!(proofs.repeated_visits, direct);
+        if packed {
+            let [(key, bits)] = proofs.backing_words.as_slice() else {
+                panic!("expected one weighted dependency word");
+            };
+            assert_eq!(key.kind, BackingWordKind::HeaderDependencies);
+            assert_eq!(key.visits(), direct as u32);
+            assert_eq!(bits.count_ones(), 1);
+            assert!(proofs.entries.is_empty());
+        } else {
+            let [row] = proofs.entries.as_slice() else {
+                panic!("expected one exact slice proof");
+            };
+            assert_eq!(row.body.kind, RowBackingKind::HeaderDependencies);
+            assert_eq!(row.body.visits, direct as u32);
+            assert!(proofs.backing_words.is_empty());
+        }
     }
 }
 

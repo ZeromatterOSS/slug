@@ -3,7 +3,10 @@
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::mem::size_of;
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 
 use allocative::Allocative;
 use dupe::Dupe;
@@ -31,14 +34,18 @@ pub struct CcHeaderInfoInput {
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct CcHeaderInfo {
     occurrence: CcHeaderInfoOccurrence,
-    data: Arc<CcHeaderInfoData>,
 }
 
 #[derive(Debug, Allocative)]
 struct CcHeaderInfoData {
     model: CcHeaderInfoInput,
     dependency_references: u32,
+    dependency_ordinal: Option<NonZeroU32>,
 }
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<CcHeaderInfoData>() == size_of::<(CcHeaderInfoInput, u32)>());
+const _: () = assert!(size_of::<CcHeaderInfo>() == size_of::<usize>());
 
 impl CcHeaderInfo {
     /// Mirrors Bazel HeaderInfo.create. Host policy is supplied by the observed
@@ -106,12 +113,22 @@ impl CcHeaderInfo {
         let dependency_references = input.deps.iter().fold(direct, |total, dep| {
             total.saturating_add(dep.dependency_references())
         });
+        let dependency_ordinal = if (1..=u32::from(u8::MAX)).contains(&direct) {
+            static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
+            NEXT_ORDINAL
+                .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+                .ok()
+                .and_then(NonZeroU32::new)
+        } else {
+            None
+        };
         Ok(Self {
-            occurrence: CcHeaderInfoOccurrence::new(),
-            data: Arc::new(CcHeaderInfoData {
+            // The same allocation guards both the occurrence and its proof.
+            occurrence: CcHeaderInfoOccurrence(Arc::new(CcHeaderInfoData {
                 model: input,
                 dependency_references,
-            }),
+                dependency_ordinal,
+            })),
         })
     }
 
@@ -140,7 +157,7 @@ impl CcHeaderInfo {
     }
 
     pub fn model(&self) -> &CcHeaderInfoInput {
-        &self.data.model
+        &self.occurrence.0.model
     }
 
     pub(crate) fn model_bytes() -> usize {
@@ -148,7 +165,11 @@ impl CcHeaderInfo {
     }
 
     pub(crate) fn dependency_references(&self) -> u32 {
-        self.data.dependency_references
+        self.occurrence.0.dependency_references
+    }
+
+    pub(crate) fn dependency_ordinal(&self) -> Option<NonZeroU32> {
+        self.occurrence.0.dependency_ordinal
     }
 
     pub fn occurrence(&self) -> &CcHeaderInfoOccurrence {
@@ -198,10 +219,14 @@ impl Hash for CcHeaderInfo {
 }
 
 #[derive(Debug, Clone, Dupe, Allocative)]
-pub struct CcHeaderInfoOccurrence(Arc<()>);
+pub struct CcHeaderInfoOccurrence(Arc<CcHeaderInfoData>);
 impl CcHeaderInfoOccurrence {
     pub fn new() -> Self {
-        Self(Arc::new(()))
+        Self(Arc::new(CcHeaderInfoData {
+            model: CcHeaderInfoInput::default(),
+            dependency_references: 0,
+            dependency_ordinal: None,
+        }))
     }
     pub(crate) fn pointer(&self) -> usize {
         Arc::as_ptr(&self.0) as usize

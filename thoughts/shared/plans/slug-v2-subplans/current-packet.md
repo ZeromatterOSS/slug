@@ -35,12 +35,14 @@ The inline row cache resolves 177 lookups in the 1,059-row region. Merging
 packed words into the dense array cuts table lookups from 178 to 57 in a
 168-row region. The late region starts with 2,272 more visits available in
 the matched O3 replay and clears all 232 imports. During certification of
-its 3,496 rows, the inline name cache avoids 195 of the first 261 name-table
+its rows, the inline name cache avoids 195 of the first 261 name-table
 probes. Packed provider proofs cut table probes from 285 to two for the
-first 449 provider checks. The late region reaches 566 provider rows before
-the visit refusal. The O3 replays take about 54 s and bind 38 of 42 and 32 of
-37 regions. All 508 focused O3 checks and eight pinned Bazel CrateInfo
-comparisons pass.
+first 449 provider checks. HeaderInfo now shares one Arc for occurrence and
+payload. The matched 96-slice prefix records 46 packed table probes. The
+earlier pointer census recorded 70. The 54.293 s O3 diagnostic certifies
+all 3,496 late rows and stops during seal preparation at 140,139 of 131,072
+retained facts. It binds 38 of 42 and 32 of 37 regions. All 509 focused O3
+checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

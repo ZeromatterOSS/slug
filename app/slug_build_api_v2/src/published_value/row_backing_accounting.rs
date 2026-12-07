@@ -397,10 +397,11 @@ enum BackingWordKind {
     ArtifactOutput,
     FileStore,
     ProviderIdentity,
+    HeaderDependencies,
 }
 
 impl BackingWordKind {
-    const COUNT: usize = Self::ProviderIdentity as usize + 1;
+    const COUNT: usize = Self::HeaderDependencies as usize + 1;
 }
 
 pub(super) type BackingWord = (BackingWordKey, u64);
@@ -895,9 +896,19 @@ impl PublishedValueArenaBuilder {
 
     fn index_backing_word_with_bytes(
         &mut self,
-        (key, bits): BackingWord,
+        word: BackingWord,
         bytes_per_bit: usize,
     ) -> Result<(), PublishedValueError> {
+        self.index_backing_word_with_repeat(word, bytes_per_bit, word.0.visits())
+            .map(|_| ())
+    }
+
+    fn index_backing_word_with_repeat(
+        &mut self,
+        (key, bits): BackingWord,
+        bytes_per_bit: usize,
+        repeat_visits_per_bit: u32,
+    ) -> Result<bool, PublishedValueError> {
         let kind = key.kind as usize;
         let backings = &self.local_row_backings;
         if !self.failed_budget
@@ -909,12 +920,23 @@ impl PublishedValueArenaBuilder {
                     .is_some_and(|(stored, _)| *stored == key)
             })
         {
-            return self.merge_local_backing_word(entry, bits, bytes_per_bit);
+            return self.merge_local_backing_word(
+                entry,
+                bits,
+                bytes_per_bit,
+                repeat_visits_per_bit,
+            );
         }
         let mut index = std::mem::take(&mut self.local_row_backings.backing_word_index);
+        let mut new_bits = true;
         let result = self.update_backing_entry(&mut index, key, |this, entry| {
             if let Some(&entry) = entry {
-                this.merge_local_backing_word(entry, bits, bytes_per_bit)?;
+                new_bits = this.merge_local_backing_word(
+                    entry,
+                    bits,
+                    bytes_per_bit,
+                    repeat_visits_per_bit,
+                )?;
                 this.local_row_backings.recent_words[kind].remember(entry);
                 return Ok(None);
             }
@@ -940,7 +962,7 @@ impl PublishedValueArenaBuilder {
             Ok(Some(entry))
         });
         self.local_row_backings.backing_word_index = index;
-        result.map(|_| ())
+        result.map(|_| new_bits)
     }
 
     fn merge_local_backing_word(
@@ -948,12 +970,18 @@ impl PublishedValueArenaBuilder {
         entry: LocalBackingIndex,
         bits: u64,
         bytes_per_bit: usize,
-    ) -> Result<(), PublishedValueError> {
-        let (key, mask) = self.local_row_backings.proofs.backing_words[entry.index()];
-        self.charge_local_backing_bits(bits & !mask, bytes_per_bit)?;
-        self.repeat_row_backing_facts((mask & bits).count_ones() * key.visits())?;
+        repeat_visits_per_bit: u32,
+    ) -> Result<bool, PublishedValueError> {
+        let (_, mask) = self.local_row_backings.proofs.backing_words[entry.index()];
+        let new_bits = bits & !mask;
+        self.charge_local_backing_bits(new_bits, bytes_per_bit)?;
+        let repeated = (mask & bits)
+            .count_ones()
+            .checked_mul(repeat_visits_per_bit)
+            .ok_or(PublishedValueError::Limit("local row backing visits"))?;
+        self.repeat_row_backing_facts(repeated)?;
         self.local_row_backings.proofs.backing_words[entry.index()].1 = mask | bits;
-        Ok(())
+        Ok(new_bits != 0)
     }
 
     fn charge_local_backing_bits(
@@ -1071,15 +1099,28 @@ impl PublishedValueArenaBuilder {
         }
         let direct = u32::try_from(children.len())
             .map_err(|_| PublishedValueError::Limit("header dependency facts"))?;
-        let row = RowBacking::new(
-            headers.occurrence().pointer(),
-            RowBackingKind::HeaderDependencies,
-            direct,
-        );
         // Each occurrence owns an immutable slice of already-constructed
-        // children. An exact hit covers their proofs, while a new occurrence
-        // still visits every child before the arena can be sealed.
-        if self.index_local_backing(row, 0, headers.dependency_references())? {
+        // children. A local hit reuses the subtree, while an imported bit
+        // certifies only the dependency references in this slice.
+        let references = headers.dependency_references();
+        let first = if let (Some(ordinal), Ok(weight)) =
+            (headers.dependency_ordinal(), u8::try_from(direct))
+        {
+            let word = backing_bit(
+                (0, ordinal.get()),
+                BackingWordKind::HeaderDependencies,
+                weight,
+            );
+            self.index_backing_word_with_repeat(word, 0, references)?
+        } else {
+            let row = RowBacking::new(
+                headers.occurrence().pointer(),
+                RowBackingKind::HeaderDependencies,
+                direct,
+            );
+            self.index_local_backing(row, 0, references)?
+        };
+        if first {
             for child in children {
                 self.index_header_dependencies(child)?;
             }
