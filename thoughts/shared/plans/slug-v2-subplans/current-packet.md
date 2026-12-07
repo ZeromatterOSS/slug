@@ -212,8 +212,12 @@ the cap in backing and owner admission. Demand-first coverage passes 490 O3
 tests and redirects 188 coordinates in several pinned drafts for 4,083–4,136
 visits. The 56.47 s pinned replay still exhausts producer work. The draft with
 6,406 rows and 233 prior imports spends 17,336 visits with zero redirects.
-Index duplicate frozen File witnesses during the existing capture scan and
-verify native backings only for alternate guards the consumer already holds.
+Indexing duplicate witnesses during capture passes 491 O3 checks and brings
+the 188-redirect drafts down to 1,382–1,435 cover visits. The 54.61 s replay
+redirects 345 coordinates in the 6,406-row draft, then exhausts producer work in
+backing admission. That draft starts cover with 25,911 visits and spends 12,955.
+Borrow the capture index through regional placement to eliminate the coordinate
+copy and second index. Verify native backing only for an already-held alternate.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
