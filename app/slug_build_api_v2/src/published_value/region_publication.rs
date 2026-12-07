@@ -48,6 +48,7 @@ struct GroupedImportSeed {
 struct ImportGroupPlan {
     regions: u64,
     masks: Vec<u64>,
+    repeated_roots: Option<Vec<PublishedImportId>>,
     sealed_seed: Option<usize>,
 }
 
@@ -356,12 +357,23 @@ impl EmittedPublishedValueRegions {
                 }
             }
         }
-        // Reserve the insertion and bucket scan only for repeated declarations.
+        // A dense scan needs no side storage. A sparse scan pays for writing
+        // and later reading the repeated ordinals in prior import order.
         let buckets = (2 * repeated).next_power_of_two();
-        let group_work = repeated + buckets;
-        let group_bytes = buckets * (size_of::<(u64, PriorImportGroup)>() + 1) + 32;
-        let grouping =
-            repeated >= 2 && group_work + roots <= self.work_left && group_bytes <= self.bytes_left;
+        let sparse_bytes = repeated * size_of::<PublishedImportId>();
+        let mut group_bytes = buckets * (size_of::<(u64, PriorImportGroup)>() + 1) + 32;
+        let sparse = 2 * repeated < roots && group_bytes + sparse_bytes <= self.bytes_left;
+        let mut group_work = repeated + buckets;
+        let scan_work = if sparse {
+            group_work += repeated;
+            group_bytes += sparse_bytes;
+            repeated
+        } else {
+            roots
+        };
+        let grouping = repeated >= 2
+            && group_work + scan_work <= self.work_left
+            && group_bytes <= self.bytes_left;
         let mut groups = if grouping {
             self.charge_originals(group_work, group_bytes)?;
             fxhash::FxHashMap::<u64, PriorImportGroup>::with_capacity_and_hasher(
@@ -371,6 +383,7 @@ impl EmittedPublishedValueRegions {
         } else {
             fxhash::FxHashMap::default()
         };
+        let mut repeated_roots = (grouping && sparse).then(|| Vec::with_capacity(repeated));
         let mut best = None;
         for (position, (&mask, arena)) in masks.iter().zip(&self.prior).enumerate() {
             if mask == 0 {
@@ -380,6 +393,9 @@ impl EmittedPublishedValueRegions {
             rank_prior_seed(&mut best, position, arena, records, prior_threshold);
             if !grouping || mask.count_ones() < 2 {
                 continue;
+            }
+            if let Some(repeated) = &mut repeated_roots {
+                repeated.push(PublishedImportId::new(position)?);
             }
             let group = groups.entry(mask).or_default();
             group.roots += 1;
@@ -423,6 +439,7 @@ impl EmittedPublishedValueRegions {
         let Some((_, regions)) = selected else {
             drop(masks);
             drop(groups);
+            drop(repeated_roots);
             return self.bind_prior_import_seed(best);
         };
         let sealed_seed = groups[&regions].sealed_seed.map(|(position, _)| position);
@@ -430,6 +447,7 @@ impl EmittedPublishedValueRegions {
         let plan = ImportGroupPlan {
             regions,
             masks,
+            repeated_roots,
             sealed_seed,
         };
         if deferred {
@@ -443,13 +461,15 @@ impl EmittedPublishedValueRegions {
         ImportGroupPlan {
             regions,
             masks,
+            repeated_roots,
             sealed_seed,
         }: ImportGroupPlan,
     ) -> Result<Option<ImportSeed>, PublishedValueError> {
-        if masks.len() > self.work_left {
+        let scan_work = repeated_roots.as_ref().map_or(masks.len(), Vec::len);
+        if scan_work > self.work_left {
             return Ok(None);
         }
-        self.charge_originals(masks.len(), 0)?;
+        self.charge_originals(scan_work, 0)?;
         let byte_debt = BYTE_LIMIT - self.bytes_left;
         let mut proof = PublishedValueArenaBuilder {
             visits: NODE_LIMIT - self.work_left,
@@ -472,10 +492,19 @@ impl EmittedPublishedValueRegions {
                 .owned_proof();
             proof.audit_first_regional_import(arena, &index)?;
         }
-        for (index, &mask) in masks.iter().enumerate() {
-            if mask == regions && Some(index) != sealed_seed {
+        let audit = |index| -> Result<(), PublishedValueError> {
+            if masks[index] == regions && Some(index) != sealed_seed {
                 proof.audit_prepaid_arena_closure(&self.prior[index])?;
             }
+            Ok(())
+        };
+        if let Some(roots) = repeated_roots {
+            roots
+                .into_iter()
+                .map(PublishedImportId::index)
+                .try_for_each(audit)?;
+        } else {
+            (0..masks.len()).try_for_each(audit)?;
         }
         let complete = proof.complete_shape()?;
         let shape = PublicationShape {
@@ -844,22 +873,61 @@ fn sparse_consumers_share_one_deferred_proof() {
         list(&mut wrapper, &[prior]);
         finish(wrapper).unwrap()
     });
+    let isolated: Vec<_> = (0..6)
+        .map(|index| source_rows(&format!("isolated{index}"), 1, false))
+        .collect();
     let emit = || {
         let mut draft = PublishedValueArenaBuilder::new();
         draft.track_retention_regions().unwrap();
         let imports = arenas
             .each_ref()
             .map(|arena| draft.import(arena.clone()).unwrap());
-        let roots = [0, 1].map(|_| [list(&mut draft, &imports)]);
+        let mut first = imports.to_vec();
+        first.extend(
+            isolated
+                .iter()
+                .map(|arena| draft.import(arena.clone()).unwrap()),
+        );
+        let roots = [[list(&mut draft, &first)], [list(&mut draft, &imports)]];
         draft
             .emit_regions_for_originals(2, &roots.each_ref().map(|group| group.as_slice()))
             .unwrap()
     };
-    let mut preview = emit();
-    assert!(matches!(
-        preview.prepare_import_seed().unwrap(),
-        Some(ImportSeed::DeferredGroup(_))
-    ));
+    let build = |dense| {
+        let mut preview = emit();
+        let Some(ImportSeed::DeferredGroup(mut plan)) = preview.prepare_import_seed().unwrap()
+        else {
+            panic!("expected a deferred group");
+        };
+        assert_eq!(
+            plan.repeated_roots.as_deref(),
+            Some([PublishedImportId(0), PublishedImportId(1)].as_slice())
+        );
+        if dense {
+            plan.repeated_roots = None;
+        }
+        let before = preview.work_left;
+        let Some(ImportSeed::Group(seed)) = preview.build_grouped_import_seed(plan).unwrap() else {
+            panic!("expected a paid group");
+        };
+        assert!((0..2).all(|index| seed.covers(PublishedImportId(index))));
+        assert!((2..8).all(|index| !seed.covers(PublishedImportId(index))));
+        let shape = seed.shape;
+        (
+            before - preview.work_left,
+            (
+                shape.nodes,
+                shape.edges,
+                shape.bytes,
+                shape.visits,
+                shape.depth,
+            ),
+        )
+    };
+    let (sparse_work, sparse_shape) = build(false);
+    let (dense_work, dense_shape) = build(true);
+    assert_eq!(dense_work - sparse_work, isolated.len());
+    assert_eq!(sparse_shape, dense_shape);
     let roots = [0, 1].map(|_| RegionRootSlots {
         slots: vec![(PublishedNodeId(0), PublishedRootSlot::new(0).unwrap())],
         root_count: 1,

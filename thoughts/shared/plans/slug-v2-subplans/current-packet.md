@@ -30,11 +30,12 @@ planning from 1,732 to 765 visits. The first consumer builds the two-root
 proof on demand. The second skips a repeated 66-import audit.
 
 Borrowing the denser inherited filter cut index composition from 686 to 329
-visits and total two-root proof work from 1,893 to 1,539. Reusing the exact
-arena admission before checking storage payment cuts sampled inherited import
-audits from four to three visits. The late consumer clears prior import 70,
-up from 58, and exhausts visits at regional import 16 in the 232-import audit.
-The matched O3 runs take about 54 s and bind 38 of 42 and 32 of 37 regions.
+visits. Checking exact arena admission first cuts sampled inherited audits
+from four to three visits. Recording two repeated ordinals adds two planning
+visits and cuts the late seed scan from 214 to two. Total proof assembly costs
+1,323 visits, down from 1,548 in the preceding O3 replay. The 232-import audit
+clears prior import 70 and exhausts visits 66 steps into regional import 16.
+The matched runs take about 54 s and bind 38 of 42 and 32 of 37 regions.
 All 505 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
