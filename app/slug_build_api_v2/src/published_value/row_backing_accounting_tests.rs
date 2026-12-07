@@ -286,11 +286,18 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .unwrap();
     let facts = reuse.checked_cached_visits();
     let before = reuse.charged_visits();
-    reuse.audit_arena_closure(&middle, 0).unwrap();
+    reuse.audit_prepaid_arena_closure(&middle).unwrap();
     let found = reuse.charged_visits();
     assert_eq!(found - before, 2);
-    reuse.audit_arena_closure(&middle, 0).unwrap();
+    reuse.audit_prepaid_arena_closure(&middle).unwrap();
     assert_eq!(reuse.charged_visits() - found, 1);
+    let foreign = finish(PublishedValueArenaBuilder::new()).unwrap();
+    let admitted_edges = reuse.owner_edges;
+    assert!(matches!(
+        reuse.audit_prepaid_arena_closure(&foreign),
+        Err(PublishedValueError::Invalid("unpaid regional arena"))
+    ));
+    assert_eq!(reuse.owner_edges, admitted_edges);
     assert_eq!(reuse.checked_cached_visits(), facts);
 
     let build = |seed: bool| {

@@ -221,6 +221,8 @@ and pays to fold the sparser bitmap into its local mask. It omits the optional
 filter when visits run short. The arena summary merges occupied words and
 includes the prior root.
 Admitted table capacity can memoize inherited arena and backing hits.
+An exact arena hit reuses the admitted body, checks depth, and charges the
+reference. A new prepaid root checks its storage payment before admission.
 Regional seeds can pay guard storage in the shared producer bank. A consumer
 can keep that paid proof in its seal and includes its prefix bytes in the
 retained forecast. Named predecessors carry their own charges.

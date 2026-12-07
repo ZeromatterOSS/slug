@@ -88,7 +88,6 @@ impl PublishedValueArenaBuilder {
         &mut self,
         arena: &PublishedValueArena,
     ) -> Result<(), PublishedValueError> {
-        self.check_prepaid_arena(arena)?;
         self.audit_arena_closure_storage(arena, 0, true)
     }
 
@@ -99,13 +98,21 @@ impl PublishedValueArenaBuilder {
         prepaid: bool,
     ) -> Result<(), PublishedValueError> {
         self.charge_closure_visit()?;
+        let key = arena.identity();
+        let seen = self.closure_seen.contains_key(&key);
+        let inherited = !seen && self.inherited_arena(&key)?;
+        // An exact current or inherited hit already accounts for this body.
+        // A new prepaid root must prove its payment before claiming storage.
+        // Its imported descendants follow the root's paid closure.
+        if prepaid && depth == 0 && !seen && !inherited {
+            self.check_prepaid_arena(arena)?;
+        }
         self.charge_owner_edge()?;
         self.observe_closure_depth(depth.saturating_add(arena.shape().depth))?;
-        let key = arena.identity();
-        if self.closure_seen.contains_key(&key) {
+        if seen {
             return Ok(());
         }
-        if self.inherited_arena(&key)? {
+        if inherited {
             // This exact body was included in the admitted seed. Keep the
             // resolved identity only when the current table has paid room.
             if self.closure_seen.len() < self.closure_seen.capacity() {

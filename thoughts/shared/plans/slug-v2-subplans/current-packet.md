@@ -29,12 +29,13 @@ of 42 regions by retaining a paid prefix at seal. Shared discovery cuts
 planning from 1,732 to 765 visits. The first consumer builds the two-root
 proof on demand. The second skips a repeated 66-import audit.
 
-In matched extended O3 replays, borrowing the denser inherited filter cuts
-index composition from 686 to 329 visits and total two-root proof work from
-1,893 to 1,539. The late consumer clears direct prior 58 and still exhausts
-visits in the 232-import audit. Both lanes bind 38 of 42 and 32 of 37 regions
-in about 54 s. All 505 focused O3 checks and eight pinned Bazel CrateInfo
-comparisons pass.
+Borrowing the denser inherited filter cut index composition from 686 to 329
+visits and total two-root proof work from 1,893 to 1,539. Reusing the exact
+arena admission before checking storage payment cuts sampled inherited import
+audits from four to three visits. The late consumer clears prior import 70,
+up from 58, and exhausts visits at regional import 16 in the 232-import audit.
+The matched O3 runs take about 54 s and bind 38 of 42 and 32 of 37 regions.
+All 505 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 
