@@ -1,6 +1,7 @@
 //! Intern exact ordered names in one publication draft.
 use std::cell::RefCell;
 use std::mem::size_of;
+use std::num::NonZeroUsize;
 
 use compact_str::CompactString;
 use starlark_map::Hashed;
@@ -72,6 +73,7 @@ pub(super) struct LocalNameTables {
     canonical: fxhash::FxHashMap<usize, NameBody>,
     recent: [Option<CheckedNames>; RECENT_NAME_TABLES],
     relocated: Option<Box<fxhash::FxHashSet<usize>>>,
+    recent_relocated: [Option<NonZeroUsize>; 8],
     pub(super) repeated_records: usize,
     pub(super) rows: Vec<PublishedNodeId>,
 }
@@ -105,10 +107,6 @@ pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
 
 fn name_address(names: &NameTable) -> usize {
     Arc::as_ptr(names).cast::<()>() as usize
-}
-
-pub(super) fn relocated_name_bytes(row: &PublishedNode) -> usize {
-    row_names(row).map_or(0, |(names, _)| name_bytes(names))
 }
 
 impl PublishedValueArenaBuilder {
@@ -154,17 +152,23 @@ impl PublishedValueArenaBuilder {
         &mut self,
         id: PublishedNodeId,
         row: &PublishedNode,
-        name_bytes: usize,
     ) -> Result<(), PublishedValueError> {
-        let Some((address, facts)) = name_backing(row) else {
+        let Some((names, _)) = row_names(row) else {
             return Ok(());
         };
         // The consuming rewriter leaves ordered name tables untouched. Each
         // address is guarded by an exact row in the relocated storage.
+        let address = name_address(names);
+        let recent = Some(NonZeroUsize::new(address).expect("guarded name allocation"));
+        if !self.failed_budget && self.name_tables.recent_relocated.contains(&recent) {
+            self.name_tables.repeated_records += names.len();
+            return Ok(());
+        }
         self.charge_visit()?;
         if self.name_tables.relocated.is_none() {
-            self.producer_scratch()
-                .charge_bytes(size_of::<fxhash::FxHashSet<usize>>())?;
+            self.producer_scratch().charge_bytes(
+                size_of::<fxhash::FxHashSet<usize>>() + size_of::<[Option<NonZeroUsize>; 8]>(),
+            )?;
             self.name_tables.relocated = Some(Box::default());
         }
         let set = self.name_tables.relocated.as_ref().unwrap();
@@ -181,12 +185,16 @@ impl PublishedValueArenaBuilder {
             self.name_tables.relocated.as_mut().unwrap().insert(address)
         };
         if inserted {
-            self.record_name_row(id)
+            // The draft paid the backing. Transfer the first local copy;
+            // subsequent references leave its draft forecast in scratch.
+            self.retain_relocated_bytes(name_bytes(names))?;
+            self.record_name_row(id)?;
         } else {
-            self.name_tables.repeated_records += facts;
-            self.producer_scratch_bytes += name_bytes;
-            Ok(())
+            self.name_tables.repeated_records += names.len();
         }
+        self.name_tables.recent_relocated.rotate_right(1);
+        self.name_tables.recent_relocated[0] = recent;
+        Ok(())
     }
 
     fn record_name_row(&mut self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
@@ -541,6 +549,45 @@ mod tests {
         assert!(av.iter().eq([first, second]));
         assert!(bv.iter().eq([second, first]));
         assert!(arena.original_slot(ids[0]) != arena.original_slot(ids[1]));
+    }
+
+    #[test]
+    fn relocated_name_hits_use_the_exact_allocation_and_keep_duplicate_bytes_in_scratch() {
+        let names: NameTable = Arc::from(["field".into()]);
+        let bytes = name_bytes(&names);
+        let distinct = Arc::from(names.as_ref());
+        let row = |names| PublishedNode::Struct {
+            names,
+            values: PublishedEdgeRange::pack_inline(&[PublishedEdge::Local(PublishedNodeId(0))])
+                .unwrap(),
+        };
+        let first = row(names.clone());
+        let duplicate = row(names);
+        let separate = row(distinct);
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.producer_scratch().charge_bytes(3 * bytes).unwrap();
+        builder
+            .record_relocated_row_names(PublishedNodeId(1), &first)
+            .unwrap();
+        builder
+            .record_relocated_row_names(PublishedNodeId(2), &separate)
+            .unwrap();
+        assert_eq!(
+            builder.charged_bytes() - builder.producer_scratch_bytes,
+            2 * (bytes + size_of::<PublishedNodeId>())
+        );
+        let scratch = builder.producer_scratch_bytes;
+        builder.visits = NODE_LIMIT;
+        builder
+            .record_relocated_row_names(PublishedNodeId(3), &duplicate)
+            .unwrap();
+        assert_eq!(builder.charged_visits(), NODE_LIMIT);
+        assert_eq!(builder.producer_scratch_bytes, scratch);
+        assert_eq!(builder.name_tables.repeated_records, 1);
+        assert_eq!(
+            builder.name_tables.rows,
+            [PublishedNodeId(1), PublishedNodeId(2)]
+        );
     }
 
     #[test]

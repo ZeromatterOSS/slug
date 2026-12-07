@@ -671,22 +671,13 @@ impl PublishedValueArenaBuilder {
         } else {
             None
         };
-        let name_bytes = if relocated.is_some() {
-            name_tables::relocated_name_bytes(&row)
-        } else {
-            prepared.as_ref().map_or(0, |names| names.bytes())
-        };
+        let name_bytes = prepared.as_ref().map_or(0, |names| names.bytes());
         let total = bytes.saturating_add(name_bytes);
         if total > BYTE_LIMIT {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("row bytes"));
         }
-        if relocated.is_some() {
-            self.charge_bytes(bytes)?;
-            self.retain_relocated_bytes(name_bytes)?;
-        } else {
-            self.charge_bytes(total)?;
-        }
+        self.charge_bytes(total)?;
         self.admit_source_artifact_storage(&row, relocated.is_some())?;
         let inspection = retained_facts::InspectedRow::inspect(&row);
         if let Some(code) = inspection.code() {
@@ -703,7 +694,7 @@ impl PublishedValueArenaBuilder {
             .inspect_err(|_| self.failed_budget = true)?
             .or_else(|| inspection.into_facts());
         let named = if relocated.is_some() {
-            self.record_relocated_row_names(id, &row, name_bytes)
+            self.record_relocated_row_names(id, &row)
         } else {
             self.commit_row_names(id, &mut row, prepared)
         };

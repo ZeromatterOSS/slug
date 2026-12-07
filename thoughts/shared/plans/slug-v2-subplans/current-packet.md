@@ -34,10 +34,11 @@ work. Recording two repeated ordinals cuts the late seed scan from 214 to two.
 The inline row cache resolves 177 lookups in the 1,059-row region. Merging
 packed words into the dense array cuts table lookups from 178 to 57 in a
 168-row region. The late region starts with 2,272 more visits available in
-the matched O3 replay and clears all 232 imports. It now exhausts visits during
-certification of its 3,496 rows. The runs take about 54 s and bind 38 of 42
-and 32 of 37 regions. All 506 focused O3 checks and eight pinned Bazel
-CrateInfo comparisons pass.
+the matched O3 replay and clears all 232 imports. During certification of
+its 3,496 rows, the inline name cache avoids 195 of the first 261 name-table
+probes and reaches 310 named rows before the visit refusal. The O3 replays
+take about 54 s and bind 38 of 42 and 32 of 37 regions. All 507 focused
+O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

@@ -131,6 +131,9 @@ Provider capture orders borrowed field names and copies them only when no
 existing name table exactly matches the fields. Publication reuses validated
 name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
+Relocation preserves the ordered name backings. Each destination transfers
+an exact backing into retained storage once and recognizes recent repeats
+through an inline allocation cache.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
 Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
