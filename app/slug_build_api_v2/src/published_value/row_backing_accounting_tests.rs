@@ -311,7 +311,7 @@ fn regional_row_fingerprint_spreads_aligned_allocations() {
     let kind = RowBackingKind::SourceArtifact;
     let address = |index: usize| 0x3712_0000 + index * 64;
     for index in 0..800 {
-        filter.add(&RowBacking::new(address(index), kind, 1));
+        filter.add(RowFingerprint::new(address(index), kind));
     }
     for index in 0..800 {
         assert!(filter.might_contain(RowFingerprint::new(address(index), kind)));
@@ -342,7 +342,7 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
         full_closure: true,
     };
     let mut head = RowPresence([0; ROW_PRESENCE_WORDS]);
-    head.add(&row);
+    head.add(RowFingerprint::new(row.key, row.body.kind));
     let mut builder = PublishedValueArenaBuilder::new();
     builder.retained_backings.first_row_index = Some(index(
         RowMembership::Filter(Arc::new(head)),
@@ -440,6 +440,90 @@ fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
         Some(RegionalImportRow::Repeated)
     ));
     assert!(!child.failed_budget);
+}
+
+#[test]
+fn packed_source_absence_skips_the_inherited_word_chain() {
+    let first_scope = crate::SourceArtifactOrdinals::default();
+    let second_scope = crate::SourceArtifactOrdinals::default();
+    let make_file = |scope| {
+        AnalysisValue::native_source_artifact(
+            CanonicalLabel::parse("@@//pkg:file").unwrap(),
+            Some(scope),
+        )
+    };
+    let first = make_file(&first_scope);
+    let second = make_file(&second_scope);
+    let install = |draft: &mut PublishedValueArenaBuilder, file| {
+        let node = draft.reserve().unwrap();
+        draft.set_source_artifact(node, file).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+    };
+    let builder = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_regional_row_overlaps();
+        draft.keep_region_row_backing_index = true;
+        draft
+    };
+    let seed = |draft: &mut PublishedValueArenaBuilder, arena: &PublishedValueArena| {
+        let proof = arena
+            .0
+            .sealed_row_index
+            .as_ref()
+            .unwrap()
+            .clone()
+            .owned_proof();
+        draft.register_import(arena).unwrap();
+        draft.audit_first_regional_import(arena, &proof).unwrap();
+        proof
+    };
+
+    let mut base = builder();
+    install(&mut base, &first);
+    let ordinary = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:ordinary").unwrap(),
+    ));
+    install(&mut base, &ordinary);
+    let base = finish(base).unwrap();
+    let mut middle = builder();
+    seed(&mut middle, &base);
+    install(&mut middle, &second);
+    let middle = finish(middle).unwrap();
+    let mut reader = builder();
+    reader.keep_region_row_backing_index = false;
+    let proof = seed(&mut reader, &middle);
+    let mut words = SourceWords::with_capacity_and_hasher(4, Default::default());
+    let (key, bits) = RowBacking::source_artifact(&first)
+        .unwrap()
+        .2
+        .artifact
+        .unwrap();
+    assert_ne!(proof.previous.as_ref().unwrap().lookup.coverage(), 0);
+    assert!(proof.might_contain_backing(RowFingerprint::source_word(key)));
+    assert_eq!(
+        reader
+            .admit_source_word(&mut words, key, bits, true)
+            .unwrap(),
+        bits.count_ones()
+    );
+
+    let absent = (1..64)
+        .map(|offset| SourceWordKey {
+            word: key.word + offset,
+            ..key
+        })
+        .find(|key| !proof.might_contain_backing(RowFingerprint::source_word(*key)))
+        .unwrap();
+    reader.visits = NODE_LIMIT - 1;
+    assert_eq!(
+        reader
+            .admit_source_word(&mut words, absent, 1, true)
+            .unwrap(),
+        0
+    );
+    assert_eq!(reader.charged_visits(), NODE_LIMIT);
 }
 
 #[test]

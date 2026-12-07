@@ -130,9 +130,17 @@ pub(super) struct RowFingerprint([(usize, u64); 2]);
 
 impl RowFingerprint {
     pub(super) fn new(key: usize, kind: RowBackingKind) -> Self {
+        Self::from_hash(fxhash::hash64(&(kind, key)))
+    }
+
+    pub(super) fn source_word(key: SourceWordKey) -> Self {
+        Self::from_hash(fxhash::hash64(&key))
+    }
+
+    fn from_hash(hash: u64) -> Self {
         // Mix the aligned address bits before selecting the two filter lanes.
         // FxHash's low bits alone cluster allocations with the same alignment.
-        let hash = StarlarkHashValue::hash_64(fxhash::hash64(&(kind, key))).get();
+        let hash = StarlarkHashValue::hash_64(hash).get();
         Self([hash, hash >> 16].map(|part| {
             let bit = part as usize % (ROW_PRESENCE_WORDS * u64::BITS as usize);
             (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
@@ -141,8 +149,8 @@ impl RowFingerprint {
 }
 
 impl RowPresence {
-    fn add(&mut self, row: &RowBacking) {
-        for (word, bit) in RowFingerprint::new(row.key, row.body.kind).0 {
+    fn add(&mut self, fingerprint: RowFingerprint) {
+        for (word, bit) in fingerprint.0 {
             self.0[word] |= bit;
         }
     }
@@ -214,7 +222,7 @@ impl RegionRowBackingIndex {
         self.coverage
     }
 
-    pub(super) fn might_contain_row(&self, fingerprint: RowFingerprint) -> bool {
+    pub(super) fn might_contain_backing(&self, fingerprint: RowFingerprint) -> bool {
         match &self.presence {
             RowMembership::Empty => false,
             RowMembership::Filter(mask) => mask.might_contain(fingerprint),
@@ -981,6 +989,13 @@ impl PublishedValueArenaBuilder {
         &mut self,
         row: &RowBacking,
     ) -> Result<(), PublishedValueError> {
+        self.record_backing_presence(|| RowFingerprint::new(row.key, row.body.kind))
+    }
+
+    pub(super) fn record_backing_presence(
+        &mut self,
+        fingerprint: impl FnOnce() -> RowFingerprint,
+    ) -> Result<(), PublishedValueError> {
         if !self.keep_region_row_backing_index {
             return Ok(());
         }
@@ -997,7 +1012,7 @@ impl PublishedValueArenaBuilder {
         if let RowMembership::Filter(filter) = &mut self.local_row_backings.presence {
             Arc::get_mut(filter)
                 .expect("unpublished row membership filter")
-                .add(row);
+                .add(fingerprint());
         }
         Ok(())
     }

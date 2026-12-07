@@ -915,11 +915,15 @@ impl PublishedValueArenaBuilder {
                 return Ok(merge_source_word(word, bits));
             }
             let mut word = self.inherited_source_word(key, inherit)?;
+            let new_key = word == 0;
             let repeated = merge_source_word(&mut word, bits);
             if repeated != bits.count_ones() {
                 self.charge_visit()?;
                 let growth = table_storage_bytes::<SourceWord>((words.len() + 1) * 4);
                 self.producer_scratch().charge_bytes(growth)?;
+                if inherit && new_key {
+                    self.record_backing_presence(|| RowFingerprint::source_word(key))?;
+                }
                 words.insert(key, word);
             }
             return Ok(repeated);
@@ -928,6 +932,9 @@ impl PublishedValueArenaBuilder {
             Entry::Occupied(mut entry) => Ok(merge_source_word(entry.get_mut(), bits)),
             Entry::Vacant(entry) => {
                 let mut word = self.inherited_source_word(key, inherit)?;
+                if inherit && word == 0 {
+                    self.record_backing_presence(|| RowFingerprint::source_word(key))?;
+                }
                 let repeated = merge_source_word(&mut word, bits);
                 // Admitted capacity can memoize the complete inherited word.
                 entry.insert(word);
@@ -941,14 +948,21 @@ impl PublishedValueArenaBuilder {
         key: SourceWordKey,
         inherit: bool,
     ) -> Result<u64, PublishedValueError> {
-        if !inherit {
+        if !inherit
+            || !self
+                .retained_backings
+                .first_row_index
+                .as_ref()
+                .is_some_and(|index| index.full_closure)
+        {
             return Ok(0);
         }
         // Each recorded word includes its inherited bits. The first word in
         // the chain supplies the union even when several predecessors own bits.
+        let fingerprint = RowFingerprint::source_word(key);
         Ok(self
             .inherited_proof(
-                |index| index.full_closure,
+                |index| index.full_closure && index.lookup.might_contain_backing(fingerprint),
                 |index| {
                     index
                         .lookup
@@ -1110,7 +1124,7 @@ impl PublishedValueArenaBuilder {
         }
         let fingerprint = RowFingerprint::new(key, kind);
         let Some(prior) = self.inherited_proof(
-            |index| index.lookup.might_contain_row(fingerprint),
+            |index| index.lookup.might_contain_backing(fingerprint),
             |index| {
                 let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
                 index.lookup.lookup_row(rows, key, kind, index.full_closure)

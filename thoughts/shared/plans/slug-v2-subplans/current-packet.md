@@ -235,6 +235,10 @@ Adaptive edge blocks admit the matched 95-row import at 131,055 facts and
 reach a later 193-row refusal at 131,387. Adaptive sizing saves 105 words
 against the fixed-layout forecasts. The replays take 58.04 s and 56.20 s.
 All 492 O3 checks and eight protected Bazel comparisons pass.
+Packed source-word filtering cuts exact inherited probes from 976 to 191 in
+the matched 42-root group. Group admission falls from 20,069 to 18,943 work
+visits. Both diagnostics refuse 131,387 retained facts. All 493 O3 checks
+and eight protected Bazel comparisons pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
