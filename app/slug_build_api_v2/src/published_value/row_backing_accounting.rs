@@ -27,7 +27,9 @@ pub(super) struct LocalRowBackings {
     pending_backing_words: [Option<BackingWord>; 3],
     presence: ProofMembership,
     inherited_memo_rows: usize,
-    recent_repository: Option<usize>,
+    // Ordinals into the guarded dense list. Keep nearby repeats on the
+    // direct lookup path without allocating another table.
+    recent_rows: [[Option<LocalBackingIndex>; 4]; RowBackingKind::COUNT],
 }
 
 #[derive(Debug, Clone, Copy, Allocative)]
@@ -315,6 +317,10 @@ pub(super) enum RowBackingKind {
     RepositoryName,
 }
 
+impl RowBackingKind {
+    const COUNT: usize = Self::RepositoryName as usize + 1;
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
 pub(super) struct RowBackingBody {
     pub(super) visits: u32,
@@ -516,6 +522,7 @@ enum RowBackingPass {
 impl PublishedValueArenaBuilder {
     pub(super) fn track_regional_row_overlaps(&mut self) {
         self.local_row_backings.index = RowBackingIndex::Regional(fxhash::FxHashMap::default());
+        self.local_row_backings.recent_rows = Default::default();
         self.retained_backings.regional_row_overlaps = Some(0);
     }
 
@@ -908,15 +915,7 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn index_row_backing(&mut self, row: RowBacking) -> Result<(), PublishedValueError> {
-        let repository = (row.body.kind == RowBackingKind::RepositoryName).then_some(row.key);
-        if repository.is_some() && self.local_row_backings.recent_repository == repository {
-            return self.repeat_row_backing_facts(row.body.visits);
-        }
-        self.index_row_backing_and_bytes(row, 0)?;
-        if repository.is_some() {
-            self.local_row_backings.recent_repository = repository;
-        }
-        Ok(())
+        self.index_row_backing_and_bytes(row, 0)
     }
 
     fn index_row_backing_and_bytes(
@@ -935,6 +934,22 @@ impl PublishedValueArenaBuilder {
         bytes: usize,
         repeat_visits: u32,
     ) -> Result<bool, PublishedValueError> {
+        let backings = &self.local_row_backings;
+        if !self.failed_budget
+            && backings.recent_rows[row.body.kind as usize]
+                .iter()
+                .flatten()
+                .any(|entry| {
+                    backings
+                        .proofs
+                        .entries
+                        .get(entry.index())
+                        .is_some_and(|prior| prior.key == row.key && prior.body == row.body)
+                })
+        {
+            self.repeat_row_backing_facts(repeat_visits)?;
+            return Ok(false);
+        }
         // The table lends its slot while admission updates the budget and
         // dense proof list. Those updates never access the local table.
         let mut index = std::mem::take(&mut self.local_row_backings.index);
@@ -971,6 +986,7 @@ impl PublishedValueArenaBuilder {
         repeat_visits: u32,
         local: Option<LocalBackingIndex>,
     ) -> Result<Option<LocalBackingIndex>, PublishedValueError> {
+        let kind = row.body.kind;
         if let Some(entry) = local {
             if !self
                 .local_row_backings
@@ -984,10 +1000,19 @@ impl PublishedValueArenaBuilder {
                 ));
             }
             self.repeat_row_backing_facts(repeat_visits)?;
+            self.remember_local_backing(kind, entry);
             return Ok(None);
         }
         self.charge_bytes(bytes)?;
-        self.append_row_backing(row).map(Some)
+        let entry = self.append_row_backing(row)?;
+        self.remember_local_backing(kind, entry);
+        Ok(Some(entry))
+    }
+
+    fn remember_local_backing(&mut self, kind: RowBackingKind, entry: LocalBackingIndex) {
+        let recent = &mut self.local_row_backings.recent_rows[kind as usize];
+        recent.rotate_right(1);
+        recent[0] = Some(entry);
     }
 
     fn index_header_dependencies(
@@ -1146,6 +1171,7 @@ impl PublishedValueArenaBuilder {
         drop(std::mem::take(
             &mut self.local_row_backings.backing_word_index,
         ));
+        self.local_row_backings.recent_rows = Default::default();
         Ok(std::mem::take(&mut self.local_row_backings.proofs))
     }
 

@@ -391,6 +391,34 @@ fn regional_membership_borrows_the_denser_prior_filter() {
 }
 
 #[test]
+fn reuses_interleaved_local_proofs_with_exact_body_checks() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.track_regional_row_overlaps();
+    let provider = RowBackingKind::ProviderIdentity;
+    for key in [8, 16, 24] {
+        builder
+            .index_row_backing(RowBacking::new(key, provider, 1))
+            .unwrap();
+    }
+    let before = builder.charged_visits();
+    for key in [8, 16, 24, 8] {
+        builder
+            .index_row_backing(RowBacking::new(key, provider, 1))
+            .unwrap();
+    }
+    assert_eq!(builder.charged_visits(), before);
+    assert!(matches!(
+        builder.index_row_backing(RowBacking::new(8, provider, 2)),
+        Err(PublishedValueError::Invalid(
+            "local row backing certificate"
+        ))
+    ));
+    let rows = builder.finish_row_backings().unwrap();
+    assert_eq!(rows.entries.len(), 3);
+    assert_eq!(rows.repeated_visits, 4);
+}
+
+#[test]
 fn regional_membership_allocation_is_optional_scratch() {
     let mut builder = PublishedValueArenaBuilder::new();
     builder.track_regional_row_overlaps();

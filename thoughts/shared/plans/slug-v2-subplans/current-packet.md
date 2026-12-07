@@ -33,10 +33,14 @@ Borrowing the denser inherited filter cut index composition from 686 to 329
 visits. Checking exact arena admission first cuts sampled inherited audits
 from four to three visits. Recording two repeated ordinals adds two planning
 visits and cuts the late seed scan from 214 to two. Total proof assembly costs
-1,323 visits, down from 1,548 in the preceding O3 replay. The 232-import audit
-clears prior import 70 and exhausts visits 66 steps into regional import 16.
-The matched runs take about 54 s and bind 38 of 42 and 32 of 37 regions.
-All 505 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+1,323 visits, down from 1,548 in the preceding O3 replay. The inline row
+proof cache resolves 177 lookups in the 1,059-row region. Its local proof
+work goes from 463 to 282 visits. The census also measures 79 visits for
+27 already covered packed words in one regional import. The 232-import
+audit still exhausts the producer budget, with refusals between regional
+imports 16 and 19 across the traces. The runs take about 54 s and bind 38 of
+42 and 32 of 37 regions. All 506 focused O3 checks and eight pinned Bazel
+CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 
