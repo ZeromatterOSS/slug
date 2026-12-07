@@ -54,6 +54,10 @@ the matched body at 130,792 facts, 379 below the aligned control. It binds 11
 of 37 regions before exhausting producer visits in certification. The pair
 takes 66.30 s and 65.61 s. All 499 focused O3 checks and eight pinned Bazel
 CrateInfo comparisons pass.
+The 66.54 s producer census charges 4,535 row encounters, 2,189 extra
+inherited row probes and 2,008 additional backing probes in the common
+import proof. File-store misses account for 1,948 of the row probes. After
+that proof, regional certification has about 1,570 visits left.
 
 ### Retained Build and profiling
 
