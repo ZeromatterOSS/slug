@@ -49,7 +49,11 @@ O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 The 66.08 s census finds one six-row parent with five references into the
 67-row body. Both consumers reach the same two native leaves with recoverable
 frozen originals. Bit-addressed blocks forecast 364 fewer words across 47
-allocations after counting shared payloads once.
+allocations after counting shared payloads once. The paired O3 replay admits
+the matched body at 130,792 facts, 379 below the aligned control. It binds 11
+of 37 regions before exhausting producer visits in certification. The pair
+takes 66.30 s and 65.61 s. All 499 focused O3 checks and eight pinned Bazel
+CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

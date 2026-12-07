@@ -143,6 +143,9 @@ node lane saves words after paying for its descriptor in the same allocation.
 Blocks can also use independent local and imported widths. An import mask
 gives the number of earlier imported edges and locates each variable-width
 entry in input order. Imported entries rebase their import ordinals.
+Bit-addressed payloads store descriptors, masks and lanes at their exact
+widths in the same allocation. Word offsets cover bodies beyond the header's
+bit-offset range. Both formats keep constant-time lookup by edge ordinal.
 Sealing chooses the fewest words that fit the producer budget, including the
 scan needed to build the blocks.
 The workspace DICE runtime owns a 1 MiB weak lookup for packed edge words.
