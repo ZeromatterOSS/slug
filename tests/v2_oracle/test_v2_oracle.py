@@ -10,8 +10,8 @@ import stat
 import subprocess
 import sys
 import threading
-import uuid
-from collections.abc import Callable
+import tempfile
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -62,10 +62,17 @@ from tools.v2_oracle_lib.runner import (
 FIXTURES = ROOT / "tests" / "v2_oracle" / "fixtures"
 
 
-def scratch_dir(name: str) -> Path:
-    path = ROOT / "target" / "v2_oracle_test_tmp" / f"{name}-{os.getpid()}-{uuid.uuid4().hex}"
-    path.mkdir(parents=True, exist_ok=False)
-    return path
+@pytest.fixture
+def scratch_dir() -> Iterator[Callable[[str], Path]]:
+    with tempfile.TemporaryDirectory(prefix="v2o-") as directory:
+        parent = Path(directory)
+
+        def create(name: str) -> Path:
+            path = parent / name
+            path.mkdir()
+            return path
+
+        yield create
 
 
 def test_fixture_listing_includes_initial_stage1_set() -> None:
@@ -198,7 +205,9 @@ def test_fixture_payload_named_conformance_matrix() -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="packing is deliberately POSIX-only")
-def test_fixture_payload_pack_and_extract_are_no_follow_mode_exact_and_fresh() -> None:
+def test_fixture_payload_pack_and_extract_are_no_follow_mode_exact_and_fresh(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     source = scratch_dir("payload-pack-source")
     source.chmod(0o755)
     (source / "empty").mkdir(mode=0o755)
@@ -212,7 +221,7 @@ def test_fixture_payload_pack_and_extract_are_no_follow_mode_exact_and_fresh() -
         ("sample/file", False),
     ]
 
-    destination = source.parent / f"payload-extract-{uuid.uuid4().hex}"
+    destination = source.parent / "payload-extract"
     extract_payload(payload, "sample", destination)
     assert stat.S_IMODE(destination.stat().st_mode) == 0o755
     assert stat.S_IMODE((destination / "file").stat().st_mode) == 0o644
@@ -307,7 +316,9 @@ def test_fixture_parser_reads_file_operations_and_provenance() -> None:
 
 
 @pytest.mark.parametrize("value", ['""', '"windows"', "true"])
-def test_fixture_parser_rejects_unsupported_required_host_os(value: str) -> None:
+def test_fixture_parser_rejects_unsupported_required_host_os(
+    scratch_dir: Callable[[str], Path], value: str
+) -> None:
     root = scratch_dir("required-host-parser")
     (root / "workspace").mkdir()
     (root / "expected").mkdir()
@@ -325,7 +336,9 @@ def test_fixture_parser_rejects_unsupported_required_host_os(value: str) -> None
         load_fixture(root)
 
 
-def test_fixture_parser_accepts_linux_raw_file_operations() -> None:
+def test_fixture_parser_accepts_linux_raw_file_operations(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("linux-raw-mutation-parser")
     (root / "workspace").mkdir()
     (root / "expected").mkdir()
@@ -368,7 +381,9 @@ name_bytes_hex = "e92e747874"
     ]
 
 
-def test_startup_fixture_parser_and_argv_merge_are_strict() -> None:
+def test_startup_fixture_parser_and_argv_merge_are_strict(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("startup-parser")
     (root / "workspace").mkdir()
     (root / "expected").mkdir()
@@ -431,6 +446,7 @@ PRECEDENCE = "command"
     ],
 )
 def test_startup_fixture_parser_rejects_invalid_fields(
+    scratch_dir: Callable[[str], Path],
     fixture_field: str | None,
     command_field: str | None,
     value: str,
@@ -457,7 +473,9 @@ def test_startup_fixture_parser_rejects_invalid_fields(
         load_fixture(root)
 
 
-def test_server_epoch_observation_requires_daemon_fixture() -> None:
+def test_server_epoch_observation_requires_daemon_fixture(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("startup-parser-daemon")
     (root / "workspace").mkdir()
     (root / "expected").mkdir()
@@ -516,7 +534,9 @@ stdout_contains = ["{{}}"]
     return load_fixture(fixture_root)
 
 
-def test_fixture_http_registry_concurrent_lifecycle_and_request_manifest() -> None:
+def test_fixture_http_registry_concurrent_lifecycle_and_request_manifest(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     roots = [
         scratch_dir("http-registry-runner-a"),
         scratch_dir("http-registry-runner-b"),
@@ -562,7 +582,9 @@ def test_fixture_http_registry_concurrent_lifecycle_and_request_manifest() -> No
     assert len(endpoints) == 2
 
 
-def test_fixture_http_registry_bind_failure_is_bounded_and_reports_stderr() -> None:
+def test_fixture_http_registry_bind_failure_is_bounded_and_reports_stderr(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("http-registry-bind-failure")
     occupied = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     occupied.bind(("127.0.0.1", 0))
@@ -611,7 +633,9 @@ def test_fixture_http_registry_bind_failure_is_bounded_and_reports_stderr() -> N
         ('op = "raw_create"\npath = "pég"\nname_bytes_hex = "e9"\ncontent = "x"', "ASCII"),
     ],
 )
-def test_fixture_parser_rejects_illegal_file_operations(mutation: str, message: str) -> None:
+def test_fixture_parser_rejects_illegal_file_operations(
+    scratch_dir: Callable[[str], Path], mutation: str, message: str
+) -> None:
     root = scratch_dir("mutation-parser")
     (root / "workspace").mkdir()
     (root / "expected").mkdir()
@@ -625,7 +649,9 @@ def test_fixture_parser_rejects_illegal_file_operations(mutation: str, message: 
         load_fixture(root)
 
 
-def test_runner_file_operations_and_rejections_stay_in_workspace() -> None:
+def test_runner_file_operations_and_rejections_stay_in_workspace(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("mutation-runner")
     workspace = root / "workspace"
     workspace.mkdir()
@@ -795,7 +821,9 @@ path = "renamed.txt"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="raw filename mutations are Linux-only")
-def test_runner_raw_file_operations_are_byte_exact_and_bounded() -> None:
+def test_runner_raw_file_operations_are_byte_exact_and_bounded(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("raw-mutation-runner")
     workspace = root / "workspace"
     package = workspace / "pkg"
@@ -935,6 +963,7 @@ def test_runner_raw_file_operations_are_byte_exact_and_bounded() -> None:
 
 
 def test_runner_rejects_raw_file_operations_off_linux(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     workspace = scratch_dir("raw-mutation-non-linux") / "workspace"
@@ -958,6 +987,7 @@ def test_runner_rejects_raw_file_operations_off_linux(
 
 
 def test_required_host_rejection_precedes_workspace_copy(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = Fixture(
@@ -981,6 +1011,7 @@ def test_required_host_rejection_precedes_workspace_copy(
 
 
 def test_linux_required_host_rejection_precedes_workspace_copy(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = Fixture(
@@ -1003,7 +1034,9 @@ def test_linux_required_host_rejection_precedes_workspace_copy(
         )
 
 
-def test_runner_expands_workspace_uri_only_in_copied_utf8_regular_files() -> None:
+def test_runner_expands_workspace_uri_only_in_copied_utf8_regular_files(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("workspace-uri-initial")
     fixture_root = root / "fixture"
     source_workspace = fixture_root / "workspace"
@@ -1048,7 +1081,9 @@ argv = ["-c", "pass"]
     assert outside.read_text(encoding="utf-8") == "{{workspace_uri}}\n"
 
 
-def test_mutations_expand_workspace_uri_operands_but_record_raw_templates() -> None:
+def test_mutations_expand_workspace_uri_operands_but_record_raw_templates(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     workspace = scratch_dir("workspace-uri-mutations") / "workspace"
     workspace.mkdir()
     workspace_uri = workspace.resolve().as_uri()
@@ -1160,7 +1195,9 @@ def _startup_bep(path: Path, combined_forms: list[object], payload_label: str = 
     )
 
 
-def test_startup_diagnostics_preserve_absent_duplicates_and_exact_rc_messages() -> None:
+def test_startup_diagnostics_preserve_absent_duplicates_and_exact_rc_messages(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     root = scratch_dir("startup-diagnostics")
     workspace = root / "workspace"
     run_dir = root / "run"
@@ -1229,6 +1266,7 @@ def test_startup_diagnostics_preserve_absent_duplicates_and_exact_rc_messages() 
     ],
 )
 def test_startup_diagnostics_reject_schema_and_cardinality(
+    scratch_dir: Callable[[str], Path],
     payload: str, message: str
 ) -> None:
     bep = scratch_dir("startup-schema") / "startup.json"
@@ -1238,7 +1276,9 @@ def test_startup_diagnostics_reject_schema_and_cardinality(
 
 
 @pytest.mark.parametrize("value", [1, {"optionName": "synthetic"}])
-def test_startup_diagnostics_reject_nonstring_or_nonempty_missing_combined_form(value: object) -> None:
+def test_startup_diagnostics_reject_nonstring_or_nonempty_missing_combined_form(
+    scratch_dir: Callable[[str], Path], value: object
+) -> None:
     bep = scratch_dir("startup-schema-value") / "startup.json"
     _startup_bep(bep, [value])
     with pytest.raises(RuntimeError, match="combinedForm"):
@@ -1281,6 +1321,7 @@ def test_server_epochs_are_stable_and_reject_endpoint_changes() -> None:
 
 
 def test_bazel_identity_rejects_missing_stale_and_unreachable_metadata(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     output_base = scratch_dir("bazel-identity")
@@ -1307,6 +1348,7 @@ def test_bazel_identity_rejects_missing_stale_and_unreachable_metadata(
 
 
 def test_opted_runner_executes_one_process_per_row_and_observes_every_epoch(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = scratch_dir("startup-runner")
@@ -1410,6 +1452,7 @@ def test_opted_runner_executes_one_process_per_row_and_observes_every_epoch(
 
 
 def test_slug_epoch_observation_refuses_before_workspace_copy(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = Fixture(
@@ -1516,6 +1559,7 @@ def test_bazel_shutdown_exit_and_death_timeout_are_failures(
 
 
 def test_runner_preserves_primary_failure_when_bazel_cleanup_also_fails(
+    scratch_dir: Callable[[str], Path],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = scratch_dir("startup-cleanup-chain")
@@ -1743,7 +1787,9 @@ def test_compare_rejects_incomplete_or_unknown_tool_shape_contract() -> None:
     ]
 
 
-def test_fixture_parser_requires_both_tool_shape_contracts() -> None:
+def test_fixture_parser_requires_both_tool_shape_contracts(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     fixture_root = scratch_dir("tool-shape-parser")
     (fixture_root / "fixture.toml").write_text(
         """
@@ -1768,7 +1814,7 @@ def test_generated_source_fixture_has_distinct_bazel_and_slug_shapes() -> None:
     )
 
 
-def test_normalize_text_strips_host_specific_noise() -> None:
+def test_normalize_text_strips_host_specific_noise(scratch_dir: Callable[[str], Path]) -> None:
     workspace = scratch_dir("normalize") / "workspace"
     workspace.mkdir()
     text = f"\x1b[31m{workspace}\\pkg\\x built in 1.25s id 123e4567-e89b-12d3-a456-426614174000\x1b[0m"
@@ -1779,7 +1825,9 @@ def test_normalize_text_strips_host_specific_noise() -> None:
     assert "<uuid>" in normalized
 
 
-def test_normalize_text_replaces_percent_encoded_workspace_uri() -> None:
+def test_normalize_text_replaces_percent_encoded_workspace_uri(
+    scratch_dir: Callable[[str], Path],
+) -> None:
     workspace = scratch_dir("normalize-uri") / "space café"
     workspace.mkdir()
     workspace_uri = workspace.resolve().as_uri()
@@ -1802,7 +1850,7 @@ def test_normalize_text_strips_prior_run_workspace_paths() -> None:
     assert "target/v2o/runs" not in normalized
 
 
-def test_manifest_records_digest_and_mode() -> None:
+def test_manifest_records_digest_and_mode(scratch_dir: Callable[[str], Path]) -> None:
     root = scratch_dir("manifest")
     output = root / "out.txt"
     output.write_bytes(b"hello\n")
@@ -1813,7 +1861,7 @@ def test_manifest_records_digest_and_mode() -> None:
     assert file_entry["mode"].startswith("0o")
 
 
-def test_compare_writes_compact_failure_artifact() -> None:
+def test_compare_writes_compact_failure_artifact(scratch_dir: Callable[[str], Path]) -> None:
     fixture = load_fixture(FIXTURES / "version-bazel9")
     actual = {
         "commands": [
@@ -1832,7 +1880,7 @@ def test_compare_writes_compact_failure_artifact() -> None:
     assert "Slug V2" in (artifact / "failures.txt").read_text(encoding="utf-8")
 
 
-def test_runner_copies_workspace_and_applies_mutation() -> None:
+def test_runner_copies_workspace_and_applies_mutation(scratch_dir: Callable[[str], Path]) -> None:
     tmp_path = scratch_dir("runner")
     fixture_root = tmp_path / "fixture"
     workspace = fixture_root / "workspace"
@@ -1901,7 +1949,7 @@ def test_expected_oracle_metadata_is_documented() -> None:
         else:
             assert data["oracle_notes"]
 
-def test_validate_evidence_accepts_reapi_rows() -> None:
+def test_validate_evidence_accepts_reapi_rows(scratch_dir: Callable[[str], Path]) -> None:
     evidence = scratch_dir("evidence") / "evidence.jsonl"
     evidence.write_text(
         json.dumps(
@@ -1922,7 +1970,7 @@ def test_validate_evidence_accepts_reapi_rows() -> None:
     assert validate_evidence(evidence) == []
 
 
-def test_validate_evidence_rejects_direct_local_rows() -> None:
+def test_validate_evidence_rejects_direct_local_rows(scratch_dir: Callable[[str], Path]) -> None:
     evidence = scratch_dir("evidence-bad") / "evidence.jsonl"
     evidence.write_text(
         json.dumps(
@@ -1946,7 +1994,7 @@ def test_validate_evidence_rejects_direct_local_rows() -> None:
     assert any("forbidden what_ran" in failure for failure in failures)
 
 
-def test_cli_validate_evidence_outputs_status() -> None:
+def test_cli_validate_evidence_outputs_status(scratch_dir: Callable[[str], Path]) -> None:
     evidence = scratch_dir("evidence-cli") / "evidence.jsonl"
     evidence.write_text(
         json.dumps(

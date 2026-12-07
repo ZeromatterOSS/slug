@@ -2,7 +2,7 @@
 
 Run the qualification as the unprivileged CLI user. The host needs a
 root-owned `/usr/bin/bwrap` and `/usr/bin/python3`. Choose a short, protected
-local directory for the executable, evidence and daemon socket. Each ancestor
+local directory for the executable, scratch and daemon socket. Each ancestor
 of the executable must be owned by root or the CLI user and disallow group
 and other writes.
 
@@ -31,6 +31,7 @@ workspace, and two clients contending for a fresh output base. Successful
 queries must publish the confinement witness and the same target. The runner
 checks the socket peer, retained generation and read-only sealed helper
 against the installed image. Shutdown waits for that generation to retire.
+The runner discards the workspace and output bases on exit.
 
 The first payload checks retired capabilities, no-new-privileges, seccomp,
 and closed setup descriptors. Its Unix socket attempt must return `EPERM`

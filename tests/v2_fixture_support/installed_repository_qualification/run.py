@@ -12,13 +12,13 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 
 FIXTURE = Path(__file__).resolve().parent
 ROOT = FIXTURE.parents[2]
 sys.path.insert(0, str(ROOT))
 
 from tools.v2_oracle.installed_daemon_witness import InstalledDaemon
+from tools.v2_oracle.scoped_run import scratch_env, supervised_scratch_directory
 from tools.v2_oracle_lib.bounded_process import capture
 
 LABEL = re.compile(rb"//:installed_qualification \(slugcfg-v2:[0-9a-f]{64}\)\n")
@@ -74,33 +74,38 @@ def check_host():
 
 def qualify(binary, parent):
     check_host()
-    evidence = Path(tempfile.mkdtemp(prefix="slug-qual-", dir=parent))
-    print(f"Qualification directory {evidence}", flush=True)
+    with supervised_scratch_directory(parent) as evidence:
+        pid, contender_pid = _run_checks(binary, evidence)
+    print(f"Passed one-shot, retained daemon {pid}, and contended daemon {contender_pid}")
 
+
+def _run_checks(binary: Path, evidence: Path) -> tuple[int, int]:
+    env = scratch_env(evidence)
     prerequisites = evidence / "prerequisites"
     assembled = capture(
         [sys.executable, "-B", str(ROOT / "tools/v2_oracle/configured_cli_fixture.py"),
          "assemble", "--output", str(prerequisites)],
-        cwd=ROOT, timeout=20, max_bytes=16384,
+        cwd=ROOT, timeout=20, max_bytes=16384, env=env,
     )
-    (evidence / "assembly.json").write_bytes(assembled.stdout)
-    (evidence / "assembly.stderr").write_bytes(assembled.stderr)
-    assembled.check_returncode()
+    if assembled.returncode:
+        raise RuntimeError(f"offline fixture assembly failed ({assembled.returncode}): {assembled.stderr[-1024:]!r}")
 
     args = ["cquery", "//:installed_qualification",
             f"--registry={(prerequisites / 'registry').as_uri()}",
             "--lockfile_mode=off", "--noshow_progress"]
 
-    def invoke(name, workspace, *, base=None):
+    def invoke(workspace, *, base=None):
         startup = [] if base is None else [f"--output_base={base}"]
         return capture(
             [str(binary), *startup, *args], cwd=workspace,
-            timeout=32 if base is None else 43, max_bytes=16384, log_prefix=evidence / name,
+            timeout=32 if base is None else 43, max_bytes=16384,
+            env=env,
         )
 
     def cquery(name, workspace, *, base=None):
-        result = invoke(name, workspace, base=base)
-        result.check_returncode()
+        result = invoke(workspace, base=base)
+        if result.returncode:
+            raise RuntimeError(f"{name} failed ({result.returncode}): {result.stderr[-1024:]!r}")
         if not LABEL.fullmatch(result.stdout):
             raise RuntimeError(f"{name} did not report the qualification target")
         if result.stderr != b"confinement-ok\n":
@@ -117,7 +122,7 @@ def qualify(binary, parent):
         first = cquery("daemon-first", workspace, base=base)
         pid = daemon.sample()
         helper = bundled_helper(pid, binary)
-        refused = invoke("daemon-foreign", foreign, base=base)
+        refused = invoke(foreign, base=base)
         error = json.loads(refused.stderr)
         if (refused.returncode != 2 or refused.stdout
                 or error.get("runtime_mode") != "daemon"
@@ -140,14 +145,14 @@ def qualify(binary, parent):
             if [request.result() for request in pending] != [first, first]:
                 raise RuntimeError("contended startup changed the qualification target projection")
         contender_pid = daemon.sample()
-    print(f"Passed one-shot, retained daemon {pid}, and contended daemon {contender_pid}")
+    return pid, contender_pid
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("slug", type=Path, help="protected activation-candidate CLI")
     parser.add_argument("--output-parent", type=Path, required=True,
-                        help="short protected local directory for fresh evidence")
+                        help="short protected local parent for disposable qualification files")
     args = parser.parse_args()
     try:
         binary = args.slug.resolve(strict=True)
