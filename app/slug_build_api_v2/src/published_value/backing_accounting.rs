@@ -6,6 +6,7 @@ use super::owner_runfiles::OwnerBackingKey;
 use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::BackingWordKey;
 use super::row_backing_accounting::BackingWords;
+use super::row_backing_accounting::ProofMembership;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::row_backing_accounting::RegionalImportRow;
 use super::row_backing_accounting::RowBacking;
@@ -268,6 +269,7 @@ pub(super) struct RetainedBackings {
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
     pub(super) local_arenas: ArenaPresence,
+    pub(super) allocation_presence: ProofMembership,
     has_row_proofs: bool,
     pub(super) alternate_row_kinds: bool,
     pub(super) regional_row_overlaps: Option<usize>,
@@ -1067,17 +1069,16 @@ impl PublishedValueArenaBuilder {
                 .as_ref()
                 .is_some_and(|seed| seed.full_closure)
             && !self.retained_backings.seen.contains_key(&backing)
-            && let Some(mut prior) = self.inherited_proof(
-                |_| true,
-                |index| {
-                    let closure = index
-                        .lookup
-                        .closure
-                        .as_ref()
-                        .filter(|_| index.full_closure)?;
-                    closure.seen.get(&backing).copied()
-                },
-            )?
+            && let Some(mut prior) = {
+                let fingerprint = RowFingerprint::from_hash(fxhash::hash64(&backing));
+                self.inherited_proof(
+                    |index| {
+                        index.full_closure
+                            && index.lookup.allocation_presence.might_contain(fingerprint)
+                    },
+                    |index| index.lookup.closure.as_ref()?.seen.get(&backing).copied(),
+                )?
+            }
         {
             let store_paid = !prior.bytes_paid && backing_bytes != 0;
             prior.repeat(shared, backing, facts, backing_bytes, route)?;
@@ -1122,6 +1123,14 @@ impl PublishedValueArenaBuilder {
                 });
                 if let Some(row) = other_kind {
                     self.match_regional_local_row(&row)?;
+                }
+                if self.keep_region_row_backing_index && !matches!(backing, Backing::Row(..)) {
+                    let mut presence =
+                        std::mem::take(&mut self.retained_backings.allocation_presence);
+                    self.record_proof_presence(&mut presence, || {
+                        RowFingerprint::from_hash(fxhash::hash64(&backing))
+                    })?;
+                    self.retained_backings.allocation_presence = presence;
                 }
                 self.retained_backings.has_row_proofs |= matches!(backing, Backing::Row(..));
                 Ok(())
@@ -1247,6 +1256,68 @@ fn feature_backing(row: &PublishedNode) -> Result<(Backing, usize), PublishedVal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn allocation_membership_preserves_guarded_hits_across_merged_scopes() {
+        let first = Box::new(1u64);
+        let second = Box::new(2u64);
+        let first = Backing::NameTable(std::ptr::from_ref(first.as_ref()) as usize);
+        let second = Backing::PackedEdges(std::ptr::from_ref(second.as_ref()) as usize);
+        let make_index = |backing, previous| {
+            use super::super::import_accounting::tests::leaf;
+
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.keep_region_row_backing_index = true;
+            draft.track_regional_row_overlaps();
+            draft.retained_backings.first_row_index = previous;
+            for _ in 0..4 {
+                draft.record_admitted_arena(leaf(4).identity());
+            }
+            draft
+                .admit_backing(
+                    &mut SharedBackingReuse::default(),
+                    backing,
+                    2,
+                    16,
+                    BackingRoute::Arena,
+                )
+                .unwrap();
+            let mut lookup = draft
+                .take_region_row_backing_index(&Default::default())
+                .unwrap()
+                .unwrap();
+            draft.bind_region_closure_index(&mut lookup);
+            ImportedRowIndex {
+                arena: None,
+                lookup,
+                full_closure: true,
+            }
+        };
+        let index = make_index(second, Some(make_index(first, None)));
+        assert!(matches!(
+            index.lookup.allocation_presence,
+            ProofMembership::Union(_)
+        ));
+        for backing in [first, second] {
+            assert!(
+                index
+                    .lookup
+                    .allocation_presence
+                    .might_contain(RowFingerprint::from_hash(fxhash::hash64(&backing)))
+            );
+        }
+        let mut child = PublishedValueArenaBuilder::new();
+        child.retained_backings.first_row_index = Some(index);
+        let mut shared = SharedBackingReuse::default();
+        for backing in [first, second] {
+            child
+                .admit_backing(&mut shared, backing, 2, 16, BackingRoute::Arena)
+                .unwrap();
+        }
+        assert_eq!(shared.remove_from(4), Some(0));
+        assert_eq!(shared.backing_bytes, 32);
+        assert!(child.retained_backings.seen.is_empty());
+    }
 
     #[test]
     fn mapping_authority_reuses_repeats_and_checks_the_first_paid_occurrence() {

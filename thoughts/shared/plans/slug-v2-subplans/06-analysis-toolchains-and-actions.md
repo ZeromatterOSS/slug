@@ -211,10 +211,12 @@ admitted capacity. Growth pays
 for another probe and new buckets. Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with
-exact imported guards. The row filter mixes aligned addresses once per lookup
-chain. Packed backing words share that membership summary. A negative ends the
-suffix search and positive probes consult the guarded index. The arena summary
-merges occupied words and includes the prior root. Exact guards establish matches.
+exact imported guards. Rows and packed backing words share a membership filter.
+Other backing allocations use a separate filter. A negative ends the suffix
+search. Possible matches go through the exact guarded index. A seal can borrow
+one prior bitmap beside its local bitmap. Deeper composition pays to fold the
+occupied words or omits the optional filter when visits run short. The arena
+summary merges occupied words and includes the prior root.
 Admitted table capacity can memoize inherited arena and backing hits.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The

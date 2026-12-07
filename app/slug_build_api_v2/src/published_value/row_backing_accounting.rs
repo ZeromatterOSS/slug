@@ -25,7 +25,7 @@ pub(super) struct LocalRowBackings {
     proofs: RowBackings,
     backing_words: BackingWords,
     pending_backing_words: [Option<BackingWord>; 2],
-    presence: RowMembership,
+    presence: ProofMembership,
     inherited_memo_rows: usize,
     recent_repository: Option<usize>,
 }
@@ -89,7 +89,8 @@ pub(in crate::published_value) struct RegionRowBackingIndex {
     pub(super) closure: Option<RegionClosureIndex>,
     pub(super) previous: Option<ImportedRowIndex>,
     coverage: usize,
-    presence: RowMembership,
+    presence: ProofMembership,
+    pub(super) allocation_presence: ProofMembership,
     pub(super) arena_presence: Option<ArenaPresence>,
 }
 
@@ -112,18 +113,61 @@ impl SealedRowIndex for RegionRowBackingIndex {
     }
 }
 
-const ROW_PRESENCE_WORDS: usize = 64;
+const PRESENCE_WORDS: usize = 256;
 
 #[derive(Clone, Debug, Default, Allocative)]
-enum RowMembership {
+pub(super) enum ProofMembership {
     #[default]
     Empty,
-    Filter(Arc<RowPresence>),
+    Filter(Arc<ProofPresence>),
+    Union([Arc<ProofPresence>; 2]),
     Unavailable,
 }
 
 #[derive(Debug, Allocative)]
-struct RowPresence([u64; ROW_PRESENCE_WORDS]);
+pub(super) struct ProofPresence {
+    words: [u64; PRESENCE_WORDS],
+    occupied: [u64; PRESENCE_WORDS / 64],
+}
+
+impl Default for ProofPresence {
+    fn default() -> Self {
+        Self {
+            words: [0; PRESENCE_WORDS],
+            occupied: [0; PRESENCE_WORDS / 64],
+        }
+    }
+}
+
+impl ProofMembership {
+    fn filters(&self) -> &[Arc<ProofPresence>] {
+        match self {
+            Self::Filter(mask) => std::slice::from_ref(mask),
+            Self::Union(masks) => masks,
+            Self::Empty | Self::Unavailable => &[],
+        }
+    }
+
+    fn new_bytes(&self, prior: Option<&Self>) -> usize {
+        let inherited = prior.map_or(&[][..], ProofMembership::filters);
+        let new = self
+            .filters()
+            .iter()
+            .filter(|filter| !inherited.iter().any(|old| Arc::ptr_eq(filter, old)))
+            .count();
+        new * (size_of::<ProofPresence>() + 2 * size_of::<usize>())
+    }
+
+    pub(super) fn might_contain(&self, fingerprint: RowFingerprint) -> bool {
+        match self {
+            Self::Unavailable => true,
+            _ => self
+                .filters()
+                .iter()
+                .any(|mask| mask.might_contain(fingerprint)),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct RowFingerprint([(usize, u64); 2]);
@@ -137,21 +181,22 @@ impl RowFingerprint {
         Self::from_hash(fxhash::hash64(&key))
     }
 
-    fn from_hash(hash: u64) -> Self {
+    pub(super) fn from_hash(hash: u64) -> Self {
         // Mix the aligned address bits before selecting the two filter lanes.
         // FxHash's low bits alone cluster allocations with the same alignment.
         let hash = StarlarkHashValue::hash_64(hash).get();
         Self([hash, hash >> 16].map(|part| {
-            let bit = part as usize % (ROW_PRESENCE_WORDS * u64::BITS as usize);
+            let bit = part as usize % (PRESENCE_WORDS * u64::BITS as usize);
             (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
         }))
     }
 }
 
-impl RowPresence {
+impl ProofPresence {
     fn add(&mut self, fingerprint: RowFingerprint) {
         for (word, bit) in fingerprint.0 {
-            self.0[word] |= bit;
+            self.words[word] |= bit;
+            self.occupied[word / 64] |= 1 << (word % 64);
         }
     }
 
@@ -159,7 +204,7 @@ impl RowPresence {
         fingerprint
             .0
             .into_iter()
-            .all(|(word, bit)| self.0[word] & bit != 0)
+            .all(|(word, bit)| self.words[word] & bit != 0)
     }
 }
 
@@ -169,7 +214,7 @@ impl RegionRowBackingIndex {
         if self.coverage == 0 {
             return None;
         }
-        let previous_presence = if let Some(previous) = &self.previous {
+        let previous_index = if let Some(previous) = &self.previous {
             // A named import owns and pays for its own sealed index. An
             // ephemeral group or prior seed never escapes this publication.
             let arena = previous.arena.as_ref()?;
@@ -177,19 +222,16 @@ impl RegionRowBackingIndex {
             if !previous.full_closure || !std::ptr::eq(sealed, previous.lookup.as_ref()) {
                 return None;
             }
-            Some(&sealed.presence)
+            Some(sealed)
         } else {
             None
         };
-        let presence_bytes = match (&self.presence, previous_presence) {
-            (RowMembership::Filter(local), Some(RowMembership::Filter(prior)))
-                if Arc::ptr_eq(local, prior) =>
-            {
-                0
-            }
-            (RowMembership::Filter(_), _) => size_of::<RowPresence>() + 2 * size_of::<usize>(),
-            _ => 0,
-        };
+        let presence_bytes = self
+            .presence
+            .new_bytes(previous_index.map(|index| &index.presence))
+            + self
+                .allocation_presence
+                .new_bytes(previous_index.map(|index| &index.allocation_presence));
         let rows = match &self.index {
             RowBackingIndex::Local(entries) => {
                 table_storage_bytes::<(usize, LocalBackingIndex)>(entries.capacity())
@@ -205,17 +247,15 @@ impl RegionRowBackingIndex {
     }
 
     pub(super) fn merge_coverage(&self) -> Option<usize> {
-        // A composed membership filter can visit every word. Seed a group
-        // only when the borrowed scope can amortize that pass.
-        let row_merge = match self.presence {
-            RowMembership::Filter(_) => ROW_PRESENCE_WORDS,
-            RowMembership::Empty | RowMembership::Unavailable => 0,
-        };
-        let arena_merge = self
-            .arena_presence
+        // Optional row and allocation filters can be dropped on composition.
+        // Their cost should not prevent borrowing the exact sealed proof.
+        (self.coverage > self.arena_merge_work()).then_some(self.coverage)
+    }
+
+    fn arena_merge_work(&self) -> usize {
+        self.arena_presence
             .as_ref()
-            .map_or(0, ArenaPresence::merge_work);
-        (self.coverage > row_merge + arena_merge).then_some(self.coverage)
+            .map_or(0, ArenaPresence::merge_work)
     }
 
     pub(super) fn coverage(&self) -> usize {
@@ -223,11 +263,7 @@ impl RegionRowBackingIndex {
     }
 
     pub(super) fn might_contain_backing(&self, fingerprint: RowFingerprint) -> bool {
-        match &self.presence {
-            RowMembership::Empty => false,
-            RowMembership::Filter(mask) => mask.might_contain(fingerprint),
-            RowMembership::Unavailable => true,
-        }
+        self.presence.might_contain(fingerprint)
     }
 
     pub(super) fn lookup_row(
@@ -1016,17 +1052,27 @@ impl PublishedValueArenaBuilder {
         if !self.keep_region_row_backing_index {
             return Ok(());
         }
-        if matches!(self.local_row_backings.presence, RowMembership::Empty) {
-            let bytes = size_of::<RowPresence>() + 2 * size_of::<usize>();
+        let mut presence = std::mem::take(&mut self.local_row_backings.presence);
+        self.record_proof_presence(&mut presence, fingerprint)?;
+        self.local_row_backings.presence = presence;
+        Ok(())
+    }
+
+    pub(super) fn record_proof_presence(
+        &mut self,
+        presence: &mut ProofMembership,
+        fingerprint: impl FnOnce() -> RowFingerprint,
+    ) -> Result<(), PublishedValueError> {
+        if matches!(presence, ProofMembership::Empty) {
+            let bytes = size_of::<ProofPresence>() + 2 * size_of::<usize>();
             if bytes > BYTE_LIMIT - self.charged_bytes() {
-                self.local_row_backings.presence = RowMembership::Unavailable;
+                *presence = ProofMembership::Unavailable;
                 return Ok(());
             }
             self.producer_scratch().charge_bytes(bytes)?;
-            self.local_row_backings.presence =
-                RowMembership::Filter(Arc::new(RowPresence([0; ROW_PRESENCE_WORDS])));
+            *presence = ProofMembership::Filter(Arc::new(ProofPresence::default()));
         }
-        if let RowMembership::Filter(filter) = &mut self.local_row_backings.presence {
+        if let ProofMembership::Filter(filter) = presence {
             Arc::get_mut(filter)
                 .expect("unpublished row membership filter")
                 .add(fingerprint());
@@ -1079,7 +1125,24 @@ impl PublishedValueArenaBuilder {
         } else {
             rows.len()
         };
-        let presence = self.take_regional_row_presence(previous.as_ref())?;
+        let presence = if self.retained_backings.regional_row_overlaps.is_some() {
+            let local = std::mem::take(&mut self.local_row_backings.presence);
+            let prior = previous
+                .as_ref()
+                .map_or(&ProofMembership::Empty, |link| &link.lookup.presence);
+            self.merge_proof_presence(local, prior)?
+        } else {
+            ProofMembership::Unavailable
+        };
+        let allocation_presence = if complete {
+            let local = std::mem::take(&mut self.retained_backings.allocation_presence);
+            let prior = previous.as_ref().map_or(&ProofMembership::Empty, |link| {
+                &link.lookup.allocation_presence
+            });
+            self.merge_proof_presence(local, prior)?
+        } else {
+            ProofMembership::Unavailable
+        };
         let arena_presence = if complete {
             self.take_arena_presence(previous.as_ref())?
         } else {
@@ -1091,6 +1154,7 @@ impl PublishedValueArenaBuilder {
             previous,
             coverage,
             presence,
+            allocation_presence,
             arena_presence,
         })))
     }
@@ -1105,33 +1169,45 @@ impl PublishedValueArenaBuilder {
         }
     }
 
-    fn take_regional_row_presence(
+    fn merge_proof_presence(
         &mut self,
-        previous: Option<&ImportedRowIndex>,
-    ) -> Result<RowMembership, PublishedValueError> {
-        use RowMembership::*;
-
-        if self.retained_backings.regional_row_overlaps.is_none() {
-            return Ok(Unavailable);
-        }
-        let local = std::mem::take(&mut self.local_row_backings.presence);
-        let previous = previous.map_or(&Empty, |link| &link.lookup.presence);
+        local: ProofMembership,
+        previous: &ProofMembership,
+    ) -> Result<ProofMembership, PublishedValueError> {
+        use ProofMembership::*;
         match (local, previous) {
             (Unavailable, _) | (_, Unavailable) => Ok(Unavailable),
             (Empty, previous) => Ok(previous.clone()),
             (local, Empty) => Ok(local),
-            (Filter(mut local), Filter(old)) => {
+            // Borrow one prior bitmap alongside the local one. A deeper
+            // composition folds the old pair to bound exact lookup work.
+            (Filter(local), Filter(old)) => Ok(Union([local, old.clone()])),
+            (Filter(mut local), Union(prior)) => {
+                let merge_work: usize = prior
+                    .iter()
+                    .flat_map(|filter| &filter.occupied)
+                    .map(|word| word.count_ones() as usize)
+                    .sum();
                 // Optional membership data must leave the exact proof usable.
-                if ROW_PRESENCE_WORDS > NODE_LIMIT - self.charged_visits() {
+                if merge_work > NODE_LIMIT - self.charged_visits() {
                     return Ok(Unavailable);
                 }
                 let current = Arc::get_mut(&mut local).expect("unpublished row membership filter");
-                for (word, &prior) in current.0.iter_mut().zip(&old.0) {
-                    self.charge_visit()?;
-                    *word |= prior;
+                for old in prior {
+                    for (block, &occupied) in old.occupied.iter().enumerate() {
+                        let mut bits = occupied;
+                        while bits != 0 {
+                            self.charge_visit()?;
+                            let word = block * 64 + bits.trailing_zeros() as usize;
+                            current.words[word] |= old.words[word];
+                            bits &= bits - 1;
+                        }
+                        current.occupied[block] |= occupied;
+                    }
                 }
                 Ok(Filter(local))
             }
+            (Union(_), _) => unreachable!("local proof membership uses one bitmap"),
         }
     }
 }

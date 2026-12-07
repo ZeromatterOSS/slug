@@ -269,7 +269,8 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
     assert_eq!(seeded.storage.shape.visits, expected.storage.shape.visits);
     assert!(seeded.preparation_cost.0 < expected.preparation_cost.0);
 
-    // A tight seal can omit the filters and retain the inherited exact index.
+    // Borrowing the first pair of filters needs no visits. A deeper fold
+    // can omit the filter and still retain the inherited exact index.
     let mut limited = PublishedValueArenaBuilder::new();
     limited.track_regional_row_overlaps();
     limited.keep_region_row_backing_index = true;
@@ -284,9 +285,15 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .take_region_row_backing_index(&rows)
         .unwrap()
         .unwrap();
-    assert!(matches!(index.presence, RowMembership::Unavailable));
+    assert!(matches!(index.presence, ProofMembership::Union(_)));
     assert!(index.arena_presence.is_none());
     assert!(index.previous.is_some());
+    let mut mask = ProofPresence::default();
+    mask.add(RowFingerprint::new(37, RowBackingKind::FileStore));
+    let folded = limited
+        .merge_proof_presence(ProofMembership::Filter(Arc::new(mask)), &index.presence)
+        .unwrap();
+    assert!(matches!(folded, ProofMembership::Unavailable));
     assert_eq!(limited.charged_visits(), NODE_LIMIT);
 }
 
@@ -300,14 +307,14 @@ fn regional_membership_allocation_is_optional_scratch() {
     builder.record_regional_row_presence(&row).unwrap();
     assert!(matches!(
         builder.local_row_backings.presence,
-        RowMembership::Unavailable
+        ProofMembership::Unavailable
     ));
     assert!(!builder.failed_budget);
 }
 
 #[test]
 fn regional_row_fingerprint_spreads_aligned_allocations() {
-    let mut filter = RowPresence([0; ROW_PRESENCE_WORDS]);
+    let mut filter = ProofPresence::default();
     let kind = RowBackingKind::SourceArtifact;
     let address = |index: usize| 0x3712_0000 + index * 64;
     for index in 0..800 {
@@ -336,17 +343,18 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
             closure: None,
             coverage: 0,
             presence,
+            allocation_presence: ProofMembership::Unavailable,
             arena_presence: None,
             previous,
         }),
         full_closure: true,
     };
-    let mut head = RowPresence([0; ROW_PRESENCE_WORDS]);
+    let mut head = ProofPresence::default();
     head.add(RowFingerprint::new(row.key, row.body.kind));
     let mut builder = PublishedValueArenaBuilder::new();
     builder.retained_backings.first_row_index = Some(index(
-        RowMembership::Filter(Arc::new(head)),
-        Some(index(RowMembership::Empty, None)),
+        ProofMembership::Filter(Arc::new(head)),
+        Some(index(ProofMembership::Empty, None)),
     ));
     builder.visits = NODE_LIMIT;
     assert!(!builder.matches_previous_regional_row(&row, false).unwrap());
@@ -363,7 +371,8 @@ fn inherited_arena_miss_can_exclude_the_rest_of_the_index_chain() {
             index: RowBackingIndex::default(),
             closure: Some(PublishedValueArenaBuilder::new().freeze_region_closure_index()),
             coverage: 0,
-            presence: RowMembership::Empty,
+            presence: ProofMembership::Empty,
+            allocation_presence: ProofMembership::Unavailable,
             arena_presence,
             previous,
         }),

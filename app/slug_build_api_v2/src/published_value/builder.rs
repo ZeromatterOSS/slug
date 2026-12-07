@@ -1087,16 +1087,6 @@ impl PublishedValueArenaBuilder {
         let name_rows = std::mem::take(&mut self.name_tables.rows);
         let (mut shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
-        let index_header = std::mem::size_of::<row_backing_accounting::RegionRowBackingIndex>()
-            + 2 * std::mem::size_of::<usize>();
-        let mut region_row_backing_index = if self.keep_region_row_backing_index
-            && index_header <= BYTE_LIMIT - self.charged_bytes()
-        {
-            self.take_region_row_backing_index(&row_backings)?
-        } else {
-            None
-        };
-        drop(std::mem::take(&mut self.local_row_backings));
         let slot_count = self.slots.len();
         let (original_slots, placement) = if let Some(request) = regions.as_deref_mut() {
             let (heights, mut placement) = self.plan_region_placement(depth, request)?;
@@ -1143,6 +1133,17 @@ impl PublishedValueArenaBuilder {
         } else {
             None
         };
+        // Finalize the suffix membership after admitting the local edge allocation.
+        let index_header = std::mem::size_of::<row_backing_accounting::RegionRowBackingIndex>()
+            + 2 * std::mem::size_of::<usize>();
+        let mut region_row_backing_index = if self.keep_region_row_backing_index
+            && index_header <= BYTE_LIMIT - self.charged_bytes()
+        {
+            self.take_region_row_backing_index(&row_backings)?
+        } else {
+            None
+        };
+        drop(std::mem::take(&mut self.local_row_backings));
         // Retain every logical row ID, and count the physical rows, mappings,
         // interned names and imports in the publication certificate.
         let local_facts = retained_facts::LocalRetainedFacts {
