@@ -1,8 +1,8 @@
 //! Share successful closed file-store proofs during one publication draft.
+use super::row_backing_accounting::ArtifactBackingBits;
+use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
-use super::row_backing_accounting::SourceBackingBits;
-use super::row_backing_accounting::SourceWord;
 use super::*;
 use crate::AnalysisDepset;
 use crate::DepsetStorageCharge;
@@ -50,7 +50,7 @@ impl FileStore<'_> {
     pub(super) fn backings(
         self,
         visits: u32,
-    ) -> Result<(impl Iterator<Item = RowBacking>, SourceBackingBits), PublishedValueError> {
+    ) -> Result<(impl Iterator<Item = RowBacking>, ArtifactBackingBits), PublishedValueError> {
         // The full audit covers physical stores regardless of the logical
         // root. Only partition a leaf selected by the allocation itself.
         let leaf = match self {
@@ -59,7 +59,7 @@ impl FileStore<'_> {
         };
         let (artifacts, bits) = match leaf {
             Some(file) => RowBacking::artifact(file)?,
-            None => ([None, None, None], SourceBackingBits::default()),
+            None => ([None, None, None], ArtifactBackingBits::default()),
         };
         let leaf_visits = artifacts
             .iter()
@@ -148,9 +148,9 @@ pub(super) struct AuditedFileStore {
 impl AuditedFileStore {
     pub(super) fn backings(
         &self,
-    ) -> Result<(impl Iterator<Item = RowBacking>, Option<SourceWord>), PublishedValueError> {
+    ) -> Result<(impl Iterator<Item = RowBacking>, Option<BackingWord>), PublishedValueError> {
         // Owner certificates keep source name facts in their raw audit and
-        // compose only the allocation proof for the source File itself.
+        // compose the allocation word for the File or derived output.
         self.guard
             .store()
             .backings(self.visits)

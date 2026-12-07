@@ -23,8 +23,8 @@ use crate::RetainedRunfiles;
 pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
-    source_words: SourceWords,
-    pending_source_words: [Option<SourceWord>; 2],
+    backing_words: BackingWords,
+    pending_backing_words: [Option<BackingWord>; 2],
     presence: RowMembership,
     inherited_memo_rows: usize,
     recent_repository: Option<usize>,
@@ -133,7 +133,7 @@ impl RowFingerprint {
         Self::from_hash(fxhash::hash64(&(kind, key)))
     }
 
-    pub(super) fn source_word(key: SourceWordKey) -> Self {
+    pub(super) fn backing_word(key: BackingWordKey) -> Self {
         Self::from_hash(fxhash::hash64(&key))
     }
 
@@ -282,50 +282,51 @@ pub(super) struct RowBacking {
 pub(in crate::published_value) struct RowBackings {
     pub(super) entries: Vec<RowBacking>,
     pub(super) repeated_visits: usize,
-    pub(super) source_words: Box<[SourceWord]>,
+    pub(super) backing_words: Box<[BackingWord]>,
 }
 
 impl RowBackings {
     pub(in crate::published_value) fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.source_words.is_empty()
+        self.entries.is_empty() && self.backing_words.is_empty()
     }
 
     pub(super) fn len(&self) -> usize {
-        self.entries.len() + self.source_words.len()
+        self.entries.len() + self.backing_words.len()
     }
 }
 
-/// The source value guards the allocation identified by its scope and ordinal.
+/// The owning value guards each backing identified by a scope and ordinal.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Allocative)]
-pub(super) struct SourceWordKey {
+pub(super) struct BackingWordKey {
     scope: usize,
     word: u32,
     visits: u8,
-    kind: SourceWordKind,
+    kind: BackingWordKind,
 }
 
-impl SourceWordKey {
+impl BackingWordKey {
     pub(super) fn visits(self) -> u32 {
         u32::from(self.visits)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Allocative)]
-enum SourceWordKind {
-    Artifact,
+enum BackingWordKind {
+    SourceArtifact,
     TargetName,
+    ArtifactOutput,
 }
 
-pub(super) type SourceWord = (SourceWordKey, u64);
-pub(super) type SourceWords = fxhash::FxHashMap<SourceWordKey, u64>;
+pub(super) type BackingWord = (BackingWordKey, u64);
+pub(super) type BackingWords = fxhash::FxHashMap<BackingWordKey, u64>;
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct SourceBackingBits {
-    pub(super) artifact: Option<SourceWord>,
-    target: Option<SourceWord>,
+pub(super) struct ArtifactBackingBits {
+    pub(super) artifact: Option<BackingWord>,
+    target: Option<BackingWord>,
 }
 
-impl SourceBackingBits {
+impl ArtifactBackingBits {
     pub(super) fn visits(self) -> u32 {
         [self.artifact, self.target]
             .into_iter()
@@ -335,9 +336,9 @@ impl SourceBackingBits {
     }
 }
 
-fn source_bit((scope, ordinal): (usize, u32), kind: SourceWordKind, visits: u8) -> SourceWord {
+fn backing_bit((scope, ordinal): (usize, u32), kind: BackingWordKind, visits: u8) -> BackingWord {
     (
-        SourceWordKey {
+        BackingWordKey {
             scope,
             word: ordinal / u64::BITS,
             visits,
@@ -357,7 +358,7 @@ impl RowBacking {
 
     pub(super) fn source_artifact(
         value: &AnalysisValue,
-    ) -> Option<(Self, Option<Self>, SourceBackingBits)> {
+    ) -> Option<(Self, Option<Self>, ArtifactBackingBits)> {
         let (key, label) = value.source_artifact_backing()?;
         let repository = label
             .package()
@@ -372,36 +373,48 @@ impl RowBacking {
                 - u32::from(repository.is_some())
                 - u32::from(target.is_some()),
         );
-        let bits = SourceBackingBits {
+        let bits = ArtifactBackingBits {
             artifact: value.source_artifact_ordinal().map(|slot| {
                 // A source label has at most four text slots alongside the
                 // artifact and its wrapper.
                 debug_assert!(artifact.body.visits <= 6);
-                source_bit(slot, SourceWordKind::Artifact, artifact.body.visits as u8)
+                backing_bit(
+                    slot,
+                    BackingWordKind::SourceArtifact,
+                    artifact.body.visits as u8,
+                )
             }),
-            target: target.map(|slot| source_bit(slot, SourceWordKind::TargetName, 1)),
+            target: target.map(|slot| backing_bit(slot, BackingWordKind::TargetName, 1)),
         };
         Some((artifact, repository, bits))
     }
 
     pub(super) fn artifact(
         value: &AnalysisValue,
-    ) -> Result<([Option<Self>; 3], SourceBackingBits), PublishedValueError> {
+    ) -> Result<([Option<Self>; 3], ArtifactBackingBits), PublishedValueError> {
         match value.kind() {
-            AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => Ok((
-                [
-                    Some(Self::canonical_label(owner.label_owner())),
-                    owner
-                        .toolchain_execution_platform()
-                        .map(Self::canonical_label),
-                    Some(Self::new(
-                        output.storage_identity(),
-                        RowBackingKind::ArtifactOutput,
-                        1,
-                    )),
-                ],
-                SourceBackingBits::default(),
-            )),
+            AnalysisValueKind::Artifact(AnalysisArtifact::Derived { owner, output }) => {
+                // Output ordinals share one domain for the process. The kind
+                // distinguishes these words from workspace-scoped source Files.
+                let word = output.backing_ordinal().map(|ordinal| {
+                    backing_bit((0, ordinal.get()), BackingWordKind::ArtifactOutput, 1)
+                });
+                Ok((
+                    [
+                        Some(Self::canonical_label(owner.label_owner())),
+                        owner
+                            .toolchain_execution_platform()
+                            .map(Self::canonical_label),
+                        word.is_none().then(|| {
+                            Self::new(output.storage_identity(), RowBackingKind::ArtifactOutput, 1)
+                        }),
+                    ],
+                    ArtifactBackingBits {
+                        artifact: word,
+                        target: None,
+                    },
+                ))
+            }
             AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
                 let (artifact, repository, bits) = Self::source_artifact(value)
                     .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
@@ -414,7 +427,7 @@ impl RowBacking {
                     bits,
                 ))
             }
-            _ => Ok(([None, None, None], SourceBackingBits::default())),
+            _ => Ok(([None, None, None], ArtifactBackingBits::default())),
         }
     }
 
@@ -605,7 +618,7 @@ impl PublishedValueArenaBuilder {
                     if let Some(repository) = repository {
                         self.index_row_backing(repository)?;
                     }
-                    self.index_source_words(bits)?;
+                    self.index_backing_words(bits)?;
                 }
                 SourceArtifactStorage::Local(id) if validate => {
                     if !matches!(
@@ -631,7 +644,7 @@ impl PublishedValueArenaBuilder {
                     for backing in backings.into_iter().flatten() {
                         self.index_row_backing(backing)?;
                     }
-                    self.index_source_words(bits)?;
+                    self.index_backing_words(bits)?;
                 }
                 AnalysisValueKind::CcHeaderInfo(headers) => {
                     // The native wrapper and root inspection are independent
@@ -760,17 +773,21 @@ impl PublishedValueArenaBuilder {
             for backing in backings {
                 self.index_row_backing(backing)?;
             }
-            self.index_source_words(bits)?;
+            self.index_backing_words(bits)?;
         }
         Ok(())
     }
 
-    fn index_source_words(&mut self, bits: SourceBackingBits) -> Result<(), PublishedValueError> {
+    fn index_backing_words(
+        &mut self,
+        bits: ArtifactBackingBits,
+    ) -> Result<(), PublishedValueError> {
         for (lane, word) in [bits.artifact, bits.target].into_iter().enumerate() {
             let Some((key, bit)) = word else {
                 continue;
             };
-            if let Some((pending, mask)) = &mut self.local_row_backings.pending_source_words[lane] {
+            if let Some((pending, mask)) = &mut self.local_row_backings.pending_backing_words[lane]
+            {
                 if *pending == key {
                     let repeated = (*mask & bit).count_ones() * key.visits();
                     *mask |= bit;
@@ -778,19 +795,19 @@ impl PublishedValueArenaBuilder {
                     continue;
                 }
             }
-            self.flush_source_word(lane)?;
-            self.local_row_backings.pending_source_words[lane] = Some((key, bit));
+            self.flush_backing_word(lane)?;
+            self.local_row_backings.pending_backing_words[lane] = Some((key, bit));
         }
         Ok(())
     }
 
-    fn flush_source_word(&mut self, lane: usize) -> Result<(), PublishedValueError> {
-        let Some((key, bits)) = self.local_row_backings.pending_source_words[lane].take() else {
+    fn flush_backing_word(&mut self, lane: usize) -> Result<(), PublishedValueError> {
+        let Some((key, bits)) = self.local_row_backings.pending_backing_words[lane].take() else {
             return Ok(());
         };
-        let mut masks = std::mem::take(&mut self.local_row_backings.source_words);
-        let repeated = self.admit_source_word(&mut masks, key, bits, false);
-        self.local_row_backings.source_words = masks;
+        let mut masks = std::mem::take(&mut self.local_row_backings.backing_words);
+        let repeated = self.admit_backing_word(&mut masks, key, bits, false);
+        self.local_row_backings.backing_words = masks;
         self.repeat_row_backing_facts(repeated? * key.visits())
     }
 
@@ -1018,18 +1035,18 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn finish_row_backings(&mut self) -> Result<RowBackings, PublishedValueError> {
-        for lane in 0..self.local_row_backings.pending_source_words.len() {
-            self.flush_source_word(lane)?;
+        for lane in 0..self.local_row_backings.pending_backing_words.len() {
+            self.flush_backing_word(lane)?;
         }
-        let masks = std::mem::take(&mut self.local_row_backings.source_words);
+        let masks = std::mem::take(&mut self.local_row_backings.backing_words);
         if !masks.is_empty() {
             // The producer pays for scanning the scratch table once. Sealed
             // consumers iterate its packed, occupied words.
             for _ in 0..masks.capacity() {
                 self.charge_closure_visit()?;
             }
-            self.charge_bytes(masks.len() * size_of::<SourceWord>())?;
-            self.local_row_backings.proofs.source_words = masks.into_iter().collect();
+            self.charge_bytes(masks.len() * size_of::<BackingWord>())?;
+            self.local_row_backings.proofs.backing_words = masks.into_iter().collect();
         }
         // Dense records were admitted and stored during row installation.
         // Only the producer's address-to-index lookup drops here.

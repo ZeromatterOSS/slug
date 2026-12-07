@@ -155,6 +155,9 @@ target names from a bounded workspace pool. Native source Files also carry a
 workspace ordinal minted with the actual allocation. Arena certificates count
 exact repository allocations and merge weighted masks for File backings and
 target names. Each inherited word includes the corresponding predecessor bits.
+Action outputs use the same word merge with an ordinal minted in the owning
+allocation. On 64-bit targets the ordinal fits in the record's padding.
+Root, path, kind and metadata determine output equality, ordering and hashing.
 An exact source target with one native DefaultInfo retains its checked
 singleton file view in one row. Its frozen target remains the original for replay.
 Container records borrow the fixed header once. Capture checks depth, host
@@ -191,7 +194,7 @@ for another probe and new buckets. Immutable HeaderInfo nodes cache the count
 of dependency references. First admission checks each child and repeats use
 the exact occurrence's count. A region may retain a paid closure index with
 exact imported guards. The row filter mixes aligned addresses once per lookup
-chain. Packed source words share that membership summary. A negative ends the
+chain. Packed backing words share that membership summary. A negative ends the
 suffix search and positive probes consult the guarded index. The arena summary
 merges occupied words and includes the prior root. Exact guards establish matches.
 Admitted table capacity can memoize inherited arena and backing hits.

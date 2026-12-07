@@ -8,11 +8,17 @@
  * above-listed licenses.
  */
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::error::Error;
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -64,12 +70,64 @@ pub enum ActionOutputMetadata {
     Constant,
 }
 
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
+#[derive(Debug, Allocative)]
 struct ActionOutputData {
     root: crate::DerivedArtifactRoot,
     path: CompactString,
     kind: ActionOutputKind,
     metadata: ActionOutputMetadata,
+    // The Arc guards this allocation's ordinal for publication accounting.
+    backing_ordinal: Option<NonZeroU32>,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(
+    size_of::<ActionOutputData>()
+        == size_of::<(
+            crate::DerivedArtifactRoot,
+            CompactString,
+            ActionOutputKind,
+            ActionOutputMetadata,
+        )>()
+);
+
+impl ActionOutputData {
+    fn fields(
+        &self,
+    ) -> (
+        &crate::DerivedArtifactRoot,
+        &CompactString,
+        ActionOutputKind,
+        ActionOutputMetadata,
+    ) {
+        (&self.root, &self.path, self.kind, self.metadata)
+    }
+}
+
+impl PartialEq for ActionOutputData {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields() == other.fields()
+    }
+}
+
+impl Eq for ActionOutputData {}
+
+impl PartialOrd for ActionOutputData {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ActionOutputData {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.fields().cmp(&other.fields())
+    }
+}
+
+impl Hash for ActionOutputData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.fields().hash(state);
+    }
 }
 
 #[derive(Debug, Clone, Dupe, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
@@ -80,27 +138,46 @@ impl ActionOutput {
         Arc::as_ptr(&self.0) as usize
     }
 
+    pub(crate) fn backing_ordinal(&self) -> Option<NonZeroU32> {
+        self.0.backing_ordinal
+    }
+
     pub fn new(
         root: crate::DerivedArtifactRoot,
         relative: impl Into<String>,
         kind: ActionOutputKind,
     ) -> Self {
+        Self::with_metadata(root, relative, kind, ActionOutputMetadata::Ordinary)
+    }
+
+    pub fn new_constant(root: crate::DerivedArtifactRoot, relative: impl Into<String>) -> Self {
+        Self::with_metadata(
+            root,
+            relative,
+            ActionOutputKind::File,
+            ActionOutputMetadata::Constant,
+        )
+    }
+
+    fn with_metadata(
+        root: crate::DerivedArtifactRoot,
+        relative: impl Into<String>,
+        kind: ActionOutputKind,
+        metadata: ActionOutputMetadata,
+    ) -> Self {
+        // Saturation leaves newer outputs on their ordinary address proof.
+        static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
+        let backing_ordinal = NEXT_ORDINAL
+            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+            .ok()
+            .and_then(NonZeroU32::new);
         let path = format!("{}/{}", root.path(), relative.into()).into();
         Self(Arc::new(ActionOutputData {
             root,
             path,
             kind,
-            metadata: ActionOutputMetadata::Ordinary,
-        }))
-    }
-
-    pub fn new_constant(root: crate::DerivedArtifactRoot, relative: impl Into<String>) -> Self {
-        let path = format!("{}/{}", root.path(), relative.into()).into();
-        Self(Arc::new(ActionOutputData {
-            root,
-            path,
-            kind: ActionOutputKind::File,
-            metadata: ActionOutputMetadata::Constant,
+            metadata,
+            backing_ordinal,
         }))
     }
 

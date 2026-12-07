@@ -494,32 +494,32 @@ fn packed_source_absence_skips_the_inherited_word_chain() {
     let mut reader = builder();
     reader.keep_region_row_backing_index = false;
     let proof = seed(&mut reader, &middle);
-    let mut words = SourceWords::with_capacity_and_hasher(4, Default::default());
+    let mut words = BackingWords::with_capacity_and_hasher(4, Default::default());
     let (key, bits) = RowBacking::source_artifact(&first)
         .unwrap()
         .2
         .artifact
         .unwrap();
     assert_ne!(proof.previous.as_ref().unwrap().lookup.coverage(), 0);
-    assert!(proof.might_contain_backing(RowFingerprint::source_word(key)));
+    assert!(proof.might_contain_backing(RowFingerprint::backing_word(key)));
     assert_eq!(
         reader
-            .admit_source_word(&mut words, key, bits, true)
+            .admit_backing_word(&mut words, key, bits, true)
             .unwrap(),
         bits.count_ones()
     );
 
     let absent = (1..64)
-        .map(|offset| SourceWordKey {
+        .map(|offset| BackingWordKey {
             word: key.word + offset,
             ..key
         })
-        .find(|key| !proof.might_contain_backing(RowFingerprint::source_word(*key)))
+        .find(|key| !proof.might_contain_backing(RowFingerprint::backing_word(*key)))
         .unwrap();
     reader.visits = NODE_LIMIT - 1;
     assert_eq!(
         reader
-            .admit_source_word(&mut words, absent, 1, true)
+            .admit_backing_word(&mut words, absent, 1, true)
             .unwrap(),
         0
     );
@@ -1334,6 +1334,23 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     let separate_output = output();
     assert_eq!(first_owner, separate_owner);
     assert_eq!(first_output, separate_output);
+    assert_eq!(
+        first_output.cmp(&separate_output),
+        std::cmp::Ordering::Equal
+    );
+    assert_eq!(
+        fxhash::hash64(&first_output),
+        fxhash::hash64(&separate_output)
+    );
+    assert!(first_output.backing_ordinal().is_some());
+    assert_eq!(
+        first_output.backing_ordinal(),
+        first_output.clone().backing_ordinal()
+    );
+    assert_ne!(
+        first_output.backing_ordinal(),
+        separate_output.backing_ordinal()
+    );
     let install = |b: &mut PublishedValueArenaBuilder,
                    owner: &crate::AnalysisConfiguredTargetKey,
                    output: &crate::ActionOutput| {
@@ -1351,7 +1368,18 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     install(&mut a, &first_owner, &first_output);
     install(&mut a, &first_owner, &separate_output);
     let a = finish(a).unwrap();
-    assert_eq!(a.0.row_backings.entries.len(), 4);
+    assert_eq!(a.0.row_backings.entries.len(), 2);
+    assert_eq!(
+        a.0.row_backings
+            .backing_words
+            .iter()
+            .map(|(key, bits)| {
+                assert_eq!(key.kind, BackingWordKind::ArtifactOutput);
+                bits.count_ones()
+            })
+            .sum::<u32>(),
+        2,
+    );
     assert_eq!(a.0.row_backings.repeated_visits, 7);
     assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
 
@@ -1369,6 +1397,31 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     assert_eq!(
         imported_facts(separate_owner.label_owner()) - imported_facts(first_owner.label_owner()),
         3
+    );
+
+    let imported_with_file_owner = |output| {
+        let files = AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner: first_owner.clone(),
+                output,
+            })],
+            Vec::new(),
+        )
+        .unwrap();
+        let mut producer = PublishedValueArenaBuilder::new();
+        producer
+            .audit_owner_native(&AnalysisValue::depset(files))
+            .unwrap();
+        let backings = producer.finish_owner_backings().unwrap();
+        let mut importer = PublishedValueArenaBuilder::new();
+        importer.count_root_owner_backing_reuse(&backings).unwrap();
+        importer.import(a.clone()).unwrap();
+        importer.cached_import_visits().unwrap()
+    };
+    assert_eq!(
+        imported_with_file_owner(output()) - imported_with_file_owner(first_output.clone()),
+        1,
     );
 
     let mut b = PublishedValueArenaBuilder::new();
@@ -1419,7 +1472,7 @@ fn packed_source_artifacts_share_only_exact_allocations() {
         };
         let arena = publish(&[first.clone()]);
         if pack {
-            assert_eq!(arena.0.row_backings.source_words.len(), 1);
+            assert_eq!(arena.0.row_backings.backing_words.len(), 1);
             assert!(
                 !arena
                     .0

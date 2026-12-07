@@ -239,14 +239,15 @@ Packed source-word filtering cuts exact inherited probes from 976 to 191 in
 the matched 42-root group. Group admission falls from 20,069 to 18,943 work
 visits. Both diagnostics refuse 131,387 retained facts. All 493 O3 checks
 and eight protected Bazel comparisons pass.
-With File cover enabled in the O3 diagnostic, filtering advances the matched
-6,406-row draft from four to ten certified regions. The 6,924-row draft
-admits 22 of 48 grouped roots in 14,237 visits. The O3 census finds 2,532 exact
-repeats in 2,689 action-output encounters and 1,722 first admissions in 1,728
-file-store encounters. The 6,406-row draft has 2,847 output repeats in 3,143
-encounters.
-The retired metadata filter saved 54 visits in that smaller draft. Measure
-ordinal packing for exact output allocations, including distinct equal outputs.
+The O3 experimental File-cover census finds 2,532 output repeats in 2,689
+encounters and 1,722 first file-store admissions in 1,728 encounters. Packing
+exact output ordinals turns 3,143 output records into 731 word encounters in
+the matched 42-root group. Work falls from 17,871 to 12,365 visits. The
+6,406-row draft certifies 30 of 34 regions, up from 10. The 6,924-row draft
+admits 34 of 48 roots, up from 22, before the visit refusal. It spends 2,089
+visits on inherited row probes and first admits 1,955 file stores. The paired
+O3 diagnostics take 57.07 s and 56.08 s. All 493 focused O3 checks and eight
+pinned CrateInfo comparisons pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

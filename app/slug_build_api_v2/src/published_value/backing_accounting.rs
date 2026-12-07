@@ -3,15 +3,15 @@ use std::collections::hash_map::Entry;
 use std::mem::size_of;
 
 use super::owner_runfiles::OwnerBackingKey;
+use super::row_backing_accounting::BackingWord;
+use super::row_backing_accounting::BackingWordKey;
+use super::row_backing_accounting::BackingWords;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::row_backing_accounting::RegionalImportRow;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::RowBackings;
 use super::row_backing_accounting::RowFingerprint;
-use super::row_backing_accounting::SourceWord;
-use super::row_backing_accounting::SourceWordKey;
-use super::row_backing_accounting::SourceWords;
 use super::source_preparation::SourceUse;
 use super::*;
 
@@ -232,7 +232,7 @@ pub(super) struct RegionClosureIndex {
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     sources: fxhash::FxHashMap<usize, SourceUse>,
     seen: fxhash::FxHashMap<Backing, BackingProof>,
-    source_words: SourceWords,
+    backing_words: BackingWords,
 }
 
 pub(super) fn table_storage_bytes<T>(capacity: usize) -> usize {
@@ -251,7 +251,7 @@ impl RegionClosureIndex {
             + table_storage_bytes::<(usize, SharedPublicationInput)>(self.shared.capacity())
             + table_storage_bytes::<(usize, SourceUse)>(self.sources.capacity());
         let proof_scratch = table_storage_bytes::<(Backing, BackingProof)>(self.seen.capacity())
-            + table_storage_bytes::<SourceWord>(self.source_words.capacity());
+            + table_storage_bytes::<BackingWord>(self.backing_words.capacity());
         (proof_scratch, guards)
     }
 }
@@ -260,7 +260,7 @@ impl RegionClosureIndex {
 pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
-    source_words: SourceWords,
+    backing_words: BackingWords,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
     pub(super) local_arenas: ArenaPresence,
@@ -315,7 +315,7 @@ impl PublishedValueArenaBuilder {
             shared: std::mem::take(&mut self.shared_seen),
             sources: std::mem::take(&mut self.source_seen),
             seen: std::mem::take(&mut self.retained_backings.seen),
-            source_words: std::mem::take(&mut self.retained_backings.source_words),
+            backing_words: std::mem::take(&mut self.retained_backings.backing_words),
         }
     }
 
@@ -597,7 +597,7 @@ impl PublishedValueArenaBuilder {
                         route,
                     )?;
                 }
-                self.count_source_word_reuse(source.as_slice(), &mut shared, route)?;
+                self.count_backing_word_reuse(source.as_slice(), &mut shared, route)?;
             }
             self.retained_backings.imported = shared;
             Ok(())
@@ -659,7 +659,7 @@ impl PublishedValueArenaBuilder {
             } else {
                 self.count_imported_rows(rows, &mut shared)?;
             }
-            self.count_source_word_reuse(&rows.source_words, &mut shared, BackingRoute::Arena)?;
+            self.count_backing_word_reuse(&rows.backing_words, &mut shared, BackingRoute::Arena)?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
                 let (key, facts) = name_tables::name_backing(arena.node(*id)?)
@@ -846,7 +846,7 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
         self.count_repeated_rows(rows, shared)?;
-        self.count_source_word_reuse(&rows.source_words, shared, BackingRoute::Arena)?;
+        self.count_backing_word_reuse(&rows.backing_words, shared, BackingRoute::Arena)?;
         if let Some(overlaps) = self.retained_backings.regional_row_overlaps {
             shared.row_backing_visits = shared
                 .row_backing_visits
@@ -874,16 +874,16 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn count_source_word_reuse(
+    fn count_backing_word_reuse(
         &mut self,
-        words: &[SourceWord],
+        words: &[BackingWord],
         shared: &mut SharedBackingReuse,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
         if words.is_empty() {
             return Ok(());
         }
-        let mut admitted = std::mem::take(&mut self.retained_backings.source_words);
+        let mut admitted = std::mem::take(&mut self.retained_backings.backing_words);
         let visits = match route {
             BackingRoute::Arena => &mut shared.row_backing_visits,
             BackingRoute::Owner => &mut shared.owner_body_visits,
@@ -891,51 +891,51 @@ impl PublishedValueArenaBuilder {
         };
         let result = (|| {
             for &(key, bits) in words {
-                let repeated = self.admit_source_word(&mut admitted, key, bits, true)?;
+                let repeated = self.admit_backing_word(&mut admitted, key, bits, true)?;
                 *visits = visits
                     .checked_add((repeated * key.visits()) as usize)
-                    .ok_or(PublishedValueError::Limit("source backing facts"))?;
+                    .ok_or(PublishedValueError::Limit("packed backing facts"))?;
             }
             Ok(())
         })();
-        self.retained_backings.source_words = admitted;
+        self.retained_backings.backing_words = admitted;
         result
     }
 
-    pub(super) fn admit_source_word(
+    pub(super) fn admit_backing_word(
         &mut self,
-        words: &mut SourceWords,
-        key: SourceWordKey,
+        words: &mut BackingWords,
+        key: BackingWordKey,
         bits: u64,
         inherit: bool,
     ) -> Result<u32, PublishedValueError> {
         self.charge_visit()?;
         if words.len() == words.capacity() {
             if let Some(word) = words.get_mut(&key) {
-                return Ok(merge_source_word(word, bits));
+                return Ok(merge_backing_word(word, bits));
             }
-            let mut word = self.inherited_source_word(key, inherit)?;
+            let mut word = self.inherited_backing_word(key, inherit)?;
             let new_key = word == 0;
-            let repeated = merge_source_word(&mut word, bits);
+            let repeated = merge_backing_word(&mut word, bits);
             if repeated != bits.count_ones() {
                 self.charge_visit()?;
-                let growth = table_storage_bytes::<SourceWord>((words.len() + 1) * 4);
+                let growth = table_storage_bytes::<BackingWord>((words.len() + 1) * 4);
                 self.producer_scratch().charge_bytes(growth)?;
                 if inherit && new_key {
-                    self.record_backing_presence(|| RowFingerprint::source_word(key))?;
+                    self.record_backing_presence(|| RowFingerprint::backing_word(key))?;
                 }
                 words.insert(key, word);
             }
             return Ok(repeated);
         }
         match words.entry(key) {
-            Entry::Occupied(mut entry) => Ok(merge_source_word(entry.get_mut(), bits)),
+            Entry::Occupied(mut entry) => Ok(merge_backing_word(entry.get_mut(), bits)),
             Entry::Vacant(entry) => {
-                let mut word = self.inherited_source_word(key, inherit)?;
+                let mut word = self.inherited_backing_word(key, inherit)?;
                 if inherit && word == 0 {
-                    self.record_backing_presence(|| RowFingerprint::source_word(key))?;
+                    self.record_backing_presence(|| RowFingerprint::backing_word(key))?;
                 }
-                let repeated = merge_source_word(&mut word, bits);
+                let repeated = merge_backing_word(&mut word, bits);
                 // Admitted capacity can memoize the complete inherited word.
                 entry.insert(word);
                 Ok(repeated)
@@ -943,9 +943,9 @@ impl PublishedValueArenaBuilder {
         }
     }
 
-    fn inherited_source_word(
+    fn inherited_backing_word(
         &mut self,
-        key: SourceWordKey,
+        key: BackingWordKey,
         inherit: bool,
     ) -> Result<u64, PublishedValueError> {
         if !inherit
@@ -959,7 +959,7 @@ impl PublishedValueArenaBuilder {
         }
         // Each recorded word includes its inherited bits. The first word in
         // the chain supplies the union even when several predecessors own bits.
-        let fingerprint = RowFingerprint::source_word(key);
+        let fingerprint = RowFingerprint::backing_word(key);
         Ok(self
             .inherited_proof(
                 |index| index.full_closure && index.lookup.might_contain_backing(fingerprint),
@@ -968,7 +968,7 @@ impl PublishedValueArenaBuilder {
                         .lookup
                         .closure
                         .as_ref()?
-                        .source_words
+                        .backing_words
                         .get(&key)
                         .copied()
                 },
@@ -1185,7 +1185,7 @@ impl PublishedValueArenaBuilder {
     }
 }
 
-fn merge_source_word(word: &mut u64, bits: u64) -> u32 {
+fn merge_backing_word(word: &mut u64, bits: u64) -> u32 {
     let repeated = (*word & bits).count_ones();
     *word |= bits;
     repeated
