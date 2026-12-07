@@ -69,6 +69,7 @@ impl PublishedValueArenaBuilder {
         self.retained_root_depth = self
             .retained_root_depth
             .max(arena.shape().depth.saturating_add(1));
+        self.max_import_rows = self.max_import_rows.max(arena.0.rows.len());
         self.imports.push(arena.clone());
         Ok(id)
     }

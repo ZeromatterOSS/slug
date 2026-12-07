@@ -93,7 +93,8 @@ fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     let ArenaEdges::Packed(second_edges) = &second.0.edges else {
         panic!("expected packed edges");
     };
-    assert!(Arc::ptr_eq(&first_edges.words, &second_edges.words));
+    assert_eq!(first_edges.shared_backing(), second_edges.shared_backing());
+    assert!(first_edges.shared_backing().is_some());
     let (_, words, bytes) = first_edges.shared_backing().unwrap();
     let union = |a: &PublishedValueArena, b: &PublishedValueArena| {
         let mut builder = PublishedValueArenaBuilder::new();

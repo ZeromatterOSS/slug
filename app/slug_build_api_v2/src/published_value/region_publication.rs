@@ -3,6 +3,7 @@ use std::mem::size_of;
 
 use super::region_body_accounting::RegionBody;
 use super::region_body_accounting::RegionBodyPayments;
+use super::regions::edges::RebasedEdges;
 use super::regions::edges::RebasedRegion;
 use super::regions::edges::RegionImport;
 use super::regions::edges::RegionSources;
@@ -114,6 +115,7 @@ impl PublishedValueArenaBuilder {
             edges: &self.edges,
             depset_inputs: &self.depset_inputs,
             import_count: self.imports.len(),
+            import_rows: self.max_import_rows,
         };
         let regions = regions::edges::emit(
             &layout,
@@ -294,7 +296,7 @@ impl EmittedPublishedValueRegions {
             for owner in &self.owners {
                 child.audit_owner_shape(owner)?;
             }
-            child.adopt_rebased_edges(region.edges, region.edge_ordinals, region.depset_inputs)?;
+            child.adopt_rebased_edges(region.edges, region.depset_inputs)?;
             child.adopt_rebased_rows(region.rows)?;
             for (row, slot) in roots.slots {
                 child.set_original_slot(row, slot)?;
@@ -632,19 +634,15 @@ fn rank_prior_seed(
 impl PublishedValueArenaBuilder {
     fn adopt_rebased_edges(
         &mut self,
-        edges: Vec<PublishedEdge>,
-        edge_ordinals: EdgeBackingOrdinals,
+        edges: RebasedEdges,
         depset_inputs: Vec<u64>,
     ) -> Result<(), PublishedValueError> {
-        // Emission charged both buffers. Ordinary edges eventually lose their
-        // spare capacity, while the arena keeps the depset buffer as a Vec.
         self.retain_relocated_bytes(
-            edges.len() * size_of::<PublishedEdge>() + depset_inputs.capacity() * size_of::<u64>(),
+            edges.packed.relocated_bytes() + depset_inputs.capacity() * size_of::<u64>(),
         )?;
-        self.edges = edges;
-        self.backing_ordinals = edge_ordinals;
+        self.backing_ordinals = edges.ordinals;
+        self.relocated_edges = Some(edges.packed);
         self.pack_edge_backing = true;
-        self.relocated_edge_backing = true;
         self.depset_bit_len = depset_inputs.len() * u64::BITS as usize;
         self.depset_inputs = depset_inputs;
         Ok(())
@@ -757,21 +755,31 @@ fn dependency_order(layout: &PublishedValueRegions, count: usize) -> Vec<u16> {
 #[cfg(test)]
 #[test]
 fn moving_emitted_edge_buffers_reuses_their_admission() {
-    let mut edges = Vec::with_capacity(8);
-    edges.push(PublishedEdge::Local(PublishedNodeId(0)));
+    let mut writer = crate::published_value::edge_backing::RegionalEdgeWriter::new(1, 0);
+    let mut edge_bytes = 0;
+    writer
+        .reserve_span(8, &mut |_, bytes| {
+            edge_bytes += bytes;
+            Ok(())
+        })
+        .unwrap();
+    for _ in 0..8 {
+        writer
+            .push(PublishedEdge::Local(PublishedNodeId(0)))
+            .unwrap();
+    }
+    let (packed, ordinals) = writer.finish();
     let depset_inputs = Vec::<u64>::with_capacity(4);
-    let admitted =
-        edges.capacity() * size_of::<PublishedEdge>() + depset_inputs.capacity() * size_of::<u64>();
-    let expected_scratch = (edges.capacity() - edges.len()) * size_of::<PublishedEdge>();
-    let mut ordinals = EdgeBackingOrdinals::default();
-    ordinals.observe(edges[0], 0);
+    let admitted = edge_bytes + depset_inputs.capacity() * size_of::<u64>();
     let mut child = PublishedValueArenaBuilder::new();
     child.producer_scratch().charge_bytes(admitted).unwrap();
     child
-        .adopt_rebased_edges(edges, ordinals, depset_inputs)
+        .adopt_rebased_edges(RebasedEdges { packed, ordinals }, depset_inputs)
         .unwrap();
     assert_eq!(child.charged_bytes(), admitted);
-    assert_eq!(child.producer_scratch_bytes, expected_scratch);
+    assert_eq!(child.producer_scratch_bytes, 0);
+    assert_eq!(child.local_shape().edges, 8);
+    assert_eq!(child.complete_shape().unwrap().edges, 8);
 }
 
 #[cfg(test)]

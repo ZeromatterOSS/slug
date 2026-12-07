@@ -4,6 +4,9 @@ use std::mem::size_of_val;
 
 use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeBackingOrdinals;
+use super::edge_backing::EdgeView;
+use super::edge_backing::PackedEdgeWords;
+use super::edge_backing::RegionalEdgeWriter;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -14,11 +17,21 @@ pub(in crate::published_value) enum RegionImport {
 
 pub(in crate::published_value) struct RebasedRegion {
     pub(in crate::published_value) rows: Vec<Option<PublishedNode>>,
-    pub(in crate::published_value) edges: Vec<PublishedEdge>,
-    pub(in crate::published_value) edge_ordinals: EdgeBackingOrdinals,
+    pub(in crate::published_value) edges: RebasedEdges,
     pub(in crate::published_value) depset_inputs: Vec<u64>,
     pub(in crate::published_value) imports: Box<[RegionImport]>,
     pub(in crate::published_value) has_regional_users: bool,
+}
+
+pub(in crate::published_value) struct RebasedEdges {
+    pub(in crate::published_value) packed: PackedEdgeWords,
+    pub(in crate::published_value) ordinals: EdgeBackingOrdinals,
+}
+
+impl RebasedEdges {
+    pub(in crate::published_value) fn view(&self) -> EdgeView<'_> {
+        EdgeView::Packed(&self.packed)
+    }
 }
 
 pub(super) type Charge<'a> = &'a mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>;
@@ -28,6 +41,7 @@ pub(in crate::published_value) struct RegionSources<'a> {
     pub(in crate::published_value) edges: &'a [PublishedEdge],
     pub(in crate::published_value) depset_inputs: &'a [u64],
     pub(in crate::published_value) import_count: usize,
+    pub(in crate::published_value) import_rows: usize,
 }
 
 pub(in crate::published_value) fn emit(
@@ -45,18 +59,32 @@ pub(in crate::published_value) fn emit(
     let regions_per_word = u64::BITS as usize;
     let user_words = count.div_ceil(regions_per_word);
     charge(
-        count + user_words,
+        2 * count + user_words,
         rows.len() * size_of::<Option<PublishedNode>>()
             + count * (size_of::<RegionOutput>() + size_of::<RebasedRegion>())
             + user_words * size_of::<u64>(),
     )?;
+    let node_count = layout
+        .0
+        .regions
+        .iter()
+        .map(|region| region.len as usize)
+        .max()
+        .unwrap_or(0)
+        .max(source.import_rows);
+    // A destination can reference a prior arena or a strict sibling dependency.
+    let import_count = (source.import_count + count.saturating_sub(1)).min(NODE_LIMIT);
     let mut buffers: Vec<_> = layout
         .0
         .regions
         .iter()
         .map(|region| RegionOutput {
             rows: Vec::with_capacity(region.len as usize),
-            ..RegionOutput::default()
+            lookup: FxHashMap::default(),
+            edges: RegionalEdgeWriter::new(node_count, import_count),
+            depsets: Vec::new(),
+            depset_bit_len: 0,
+            imports: Vec::new(),
         })
         .collect();
     let mut successors = Vec::new();
@@ -107,32 +135,25 @@ pub(in crate::published_value) fn emit(
         .collect()
 }
 
-#[derive(Default)]
 struct RegionOutput {
     rows: Vec<Option<PublishedNode>>,
     lookup: FxHashMap<RegionImport, PublishedImportId>,
-    edges: Vec<PublishedEdge>,
-    edge_ordinals: EdgeBackingOrdinals,
+    edges: RegionalEdgeWriter,
     depsets: Vec<u64>,
     depset_bit_len: usize,
     imports: Vec<RegionImport>,
 }
 
 impl RegionOutput {
-    fn store_edge(&mut self, edge: PublishedEdge) {
-        self.edge_ordinals.observe(edge, self.edges.len());
-        self.edges.push(edge);
-    }
-
     fn finish(
         self,
         has_regional_users: bool,
         charge: Charge<'_>,
     ) -> Result<RebasedRegion, PublishedValueError> {
+        let (packed, ordinals) = self.edges.finish();
         Ok(RebasedRegion {
             rows: self.rows,
-            edges: self.edges,
-            edge_ordinals: self.edge_ordinals,
+            edges: RebasedEdges { packed, ordinals },
             depset_inputs: self.depsets,
             imports: finish_buffer(self.imports, charge)?,
             has_regional_users,
@@ -269,9 +290,9 @@ impl Rebase<'_> {
                 *range = inline;
                 return Ok(());
             }
-            reserve(&mut self.output.edges, len, EDGE_LIMIT, self.charge)?;
+            self.output.edges.reserve_span(len, self.charge)?;
             for &edge in relocated {
-                self.output.store_edge(edge);
+                self.output.edges.push(edge)?;
             }
         } else {
             let mut edges = original.iter();
@@ -279,15 +300,15 @@ impl Rebase<'_> {
             for edge in edges.by_ref() {
                 let relocated = self.edge(edge)?;
                 if !run.push(relocated) {
-                    reserve(&mut self.output.edges, len, EDGE_LIMIT, self.charge)?;
+                    self.output.edges.reserve_span(len, self.charge)?;
                     // Materialize the checked prefix only after it stops fitting.
                     for prefix in run.iter() {
-                        self.output.store_edge(prefix);
+                        self.output.edges.push(prefix)?;
                     }
-                    self.output.store_edge(relocated);
+                    self.output.edges.push(relocated)?;
                     for edge in edges {
                         let relocated = self.edge(edge)?;
-                        self.output.store_edge(relocated);
+                        self.output.edges.push(relocated)?;
                     }
                     *range = PublishedEdgeRange {
                         start: start as u32,
@@ -501,7 +522,13 @@ pub(super) fn verify(
         {
             record(PublishedEdge::Local(*anchor))?;
         }
-        projection::visit_edges(old, source.edges, source.depset_inputs, false, record)?;
+        projection::visit_edges(
+            old,
+            EdgeView::Stored(source.edges),
+            source.depset_inputs,
+            false,
+            record,
+        )?;
         references += expected.len();
         let mut expected = expected.iter().copied();
         let mut compare = |edge| {
@@ -529,7 +556,7 @@ pub(super) fn verify(
         }
         projection::visit_edges(
             rebound,
-            &region.edges,
+            region.edges.view(),
             &region.depset_inputs,
             false,
             compare,
@@ -589,6 +616,7 @@ mod tests {
                     edges: &[],
                     depset_inputs: &[],
                     import_count: 0,
+                    import_rows: 0,
                 },
                 charge,
                 |_, _| Ok(()),
@@ -598,7 +626,7 @@ mod tests {
             let Some(PublishedNode::List(relocated)) = &region.rows[0] else {
                 panic!("expected rebased list");
             };
-            let decoded = relocated.resolve(&region.edges).unwrap();
+            let decoded = region.edges.view().resolve(*relocated).unwrap();
             let expected = (1..=count).map(|index| {
                 let (group, node) = layout.location(PublishedNodeId(index as u32)).unwrap();
                 if group == 0 {
@@ -611,7 +639,7 @@ mod tests {
                 }
             });
             assert!(decoded.iter().eq(expected));
-            assert_eq!(region.edges.len(), if split { count } else { 0 });
+            assert_eq!(region.edges.view().len(), if split { count } else { 0 });
             assert_eq!(region.imports.as_ref(), &[RegionImport::Region(1)]);
         }
     }
@@ -650,6 +678,7 @@ mod tests {
             edges: &[],
             depset_inputs: &backing,
             import_count: 4,
+            import_rows: 14,
         };
         let emit_with_count = |count| {
             emit(

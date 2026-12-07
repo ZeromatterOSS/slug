@@ -6,6 +6,7 @@ use fxhash::FxHashMap;
 
 use super::capture_regions::CapturedRegions;
 use super::capture_regions::RowDemand;
+use super::edge_backing::EdgeView;
 use super::*;
 
 #[path = "region_edges.rs"]
@@ -617,7 +618,13 @@ impl RegionDraft<'_> {
             .as_ref()
             .ok_or(PublishedValueError::Invalid("incomplete row"))?;
         if projection::is_symbolic(data) {
-            projection::visit_edges(data, self.edges, self.depset_inputs, false, visit)?;
+            projection::visit_edges(
+                data,
+                EdgeView::Stored(self.edges),
+                self.depset_inputs,
+                false,
+                visit,
+            )?;
         }
         Ok(())
     }
@@ -689,7 +696,7 @@ impl RegionDraft<'_> {
         let adjacency = projection::checked_adjacency(
             layout,
             self.rows,
-            self.edges,
+            EdgeView::Stored(self.edges),
             self.depset_inputs,
             self.imports,
             &mut incoming,

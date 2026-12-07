@@ -8,14 +8,27 @@ fn validate(
 ) -> Result<(usize, usize), PublishedValueError> {
     let mut references = 0;
     for row in rows {
-        visit_edges(present(row)?, edges, depset_inputs, true, |_| {
-            references += 1;
-            Ok(())
-        })?;
+        visit_edges(
+            present(row)?,
+            EdgeView::Stored(edges),
+            depset_inputs,
+            true,
+            |_| {
+                references += 1;
+                Ok(())
+            },
+        )?;
     }
     let layout = ProjectionLayout::new(rows.len(), references);
     let mut incoming = vec![0; rows.len()];
-    let adjacency = adjacency(layout, rows, edges, depset_inputs, imports, &mut incoming)?;
+    let adjacency = adjacency(
+        layout,
+        rows,
+        EdgeView::Stored(edges),
+        depset_inputs,
+        imports,
+        &mut incoming,
+    )?;
     validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
 }
 
@@ -280,7 +293,14 @@ fn compact_adjacency_refuses_growth_beyond_the_counted_layout() {
         references: 1,
     };
     assert!(matches!(
-        adjacency(layout, &rows, &edges, &[], &[], &mut [0; 3]),
+        adjacency(
+            layout,
+            &rows,
+            EdgeView::Stored(&edges),
+            &[],
+            &[],
+            &mut [0; 3]
+        ),
         Err(PublishedValueError::Invalid("projection reference count"))
     ));
 }

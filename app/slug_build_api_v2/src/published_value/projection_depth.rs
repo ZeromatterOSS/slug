@@ -61,7 +61,7 @@ fn resolve<'a>(
 fn weighted_edges(
     row: &PublishedNode,
     rows: &[Option<PublishedNode>],
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
     mut visit: impl FnMut(PublishedDepsetInput) -> Result<(), PublishedValueError>,
@@ -131,7 +131,7 @@ impl ProjectionOffsets {
 pub(super) fn adjacency(
     layout: ProjectionLayout,
     rows: &[Option<PublishedNode>],
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
     incoming: &mut [u32],

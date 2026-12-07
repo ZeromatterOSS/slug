@@ -72,7 +72,10 @@ pub(super) trait Backing {
 pub(super) struct Raw;
 impl Backing for Raw {
     fn count(draft: &Draft<'_>, meter: &mut Meter<'_>) -> Result<(), PublishedValueError> {
-        for edge in draft.edges {
+        let EdgeView::Stored(edges) = draft.edges else {
+            return Err(PublishedValueError::Invalid("raw edge backing"));
+        };
+        for edge in edges {
             draft.edge(*edge, meter)?;
         }
         Ok(())
@@ -109,7 +112,9 @@ impl Backing for Checked {
         // The consumed same-builder view alone admits this path. Append already
         // checked each copied edge; row/import domains only grow. This removes
         // the second index scan, not facts or work that is still performed.
-        meter.count_records(draft.edges)
+        meter.work()?;
+        meter.bytes(std::mem::size_of::<usize>())?;
+        meter.add(draft.edges.records())
     }
     fn paired_edges<T>(
         _draft: &Draft<'_>,

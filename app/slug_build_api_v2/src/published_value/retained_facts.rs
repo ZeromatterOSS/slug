@@ -1,4 +1,5 @@
 //! Canonical retained records, independent of the producer's inspection history.
+use super::edge_backing::EdgeView;
 use super::*;
 
 #[path = "retained_facts/checked_backing.rs"]
@@ -119,7 +120,7 @@ impl Meter<'_> {
 
 pub(super) struct Draft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
-    pub(super) edges: &'a [PublishedEdge],
+    pub(super) edges: EdgeView<'a>,
     pub(super) depset_inputs: &'a [u64],
     pub(super) imports: &'a [PublishedValueArena],
 }
@@ -145,8 +146,9 @@ impl Draft<'_> {
         range: PublishedEdgeRange,
         meter: &mut Meter<'_>,
     ) -> Result<(), PublishedValueError> {
-        let edges = range
-            .resolve(self.edges)
+        let edges = self
+            .edges
+            .resolve(range)
             .ok_or(PublishedValueError::Invalid("retained range"))?;
         // Stored array entries are counted by the backing pass. Inline
         // destinations live in the row record and still need valid node IDs.
@@ -188,7 +190,7 @@ pub(super) fn local_visits(
     raw_local_visits(
         Draft {
             rows,
-            edges,
+            edges: EdgeView::Stored(edges),
             depset_inputs: &[],
             imports,
         },

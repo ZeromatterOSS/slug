@@ -88,7 +88,7 @@ impl PublishedValueArenaBuilder {
                 certified_shared_facts: self.certified_shared_visits,
                 shared_facts: self.shared_payload.visits,
                 rows_len: self.rows.len(),
-                edges_len: self.edges.len(),
+                edges_len: self.edge_view().len(),
                 slots_len: self.slots.len(),
                 owner_roots_len: self.owner_roots.len(),
                 shared_seen_len: self.shared_seen.len(),

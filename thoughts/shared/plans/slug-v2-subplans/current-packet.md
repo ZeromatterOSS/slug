@@ -57,14 +57,21 @@ The selective 54.195 s O3 streaming trial packs the tagged region's 8,741
 edges into 1,941 words. It admits all 232 imports and exhausts producer
 visits during certification. The separate grouped seed refuses at 131,121
 retained facts before its first bind. All 510 focused checks and eight
-pinned Bazel comparisons pass. The streaming trial was withdrawn. Further
-work must preserve exact packed backing reuse and reduce producer work.
+pinned Bazel comparisons pass. The streaming trial was withdrawn. Its
+closure shapes also undercounted logical edges.
 
 The 54.209 s O3 trial charged edge-word comparisons only when the pool
 compared a live candidate. It matched the retained facts and both bind
 counts, with 202 visits left at the late seal against 523–609 previously.
 All 509 focused checks and eight pinned comparisons passed. The trial was
 withdrawn. Per-import packed word counts also varied across these replays.
+
+The 54.151 s O3 replay writes the tagged region's 8,741 edges into 2,732
+words, with full logical edge accounting and canonical pool reuse available.
+Its seal counts 133,232 retained facts, down from 140,377, with 472 visits
+available for additional packing. Bind counts stay at 38 of 42 and 32 of 37.
+The command separately refuses at 133,265 facts. All 510 focused O3 checks
+and eight pinned Bazel CrateInfo comparisons passed.
 
 ### Retained Build and profiling
 

@@ -7,7 +7,7 @@ use super::*;
 /// from the same builder as the rows that supplied them.
 pub(in crate::published_value) struct CheckedDraft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
-    pub(super) edges: &'a [PublishedEdge],
+    pub(super) edges: EdgeView<'a>,
     pub(super) imports: &'a [PublishedValueArena],
     pub(super) row_facts: &'a retained_facts::DraftRows,
 }
@@ -15,7 +15,7 @@ impl<'a> CheckedDraft<'a> {
     pub(in crate::published_value) fn rows(&self) -> &'a [Option<PublishedNode>] {
         self.rows
     }
-    pub(in crate::published_value) fn edges(&self) -> &'a [PublishedEdge] {
+    pub(in crate::published_value) fn edges(&self) -> EdgeView<'a> {
         self.edges
     }
     pub(in crate::published_value) fn imports(&self) -> &'a [PublishedValueArena] {

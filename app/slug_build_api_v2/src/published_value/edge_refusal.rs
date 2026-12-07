@@ -75,9 +75,10 @@ impl PublishedValueArenaBuilder {
         requested: usize,
         prior_poisoned: bool,
     ) -> PublishedValueError {
+        let direct_edges = self.edge_view().len();
         let joint = |owner: usize| {
             owner
-                .checked_add(self.edges.len())
+                .checked_add(direct_edges)
                 .and_then(|n| n.checked_add(self.inline_edges))
                 .and_then(|n| n.checked_add(self.imported_edges))
         };
@@ -88,7 +89,7 @@ impl PublishedValueArenaBuilder {
             requested_edges: requested,
             limit_edges: EDGE_LIMIT,
             checked_owner_total,
-            direct_edges: self.edges.len(),
+            direct_edges,
             inline_edges: self.inline_edges,
             imported_edges: self.imported_edges,
             checked_joint_before: joint(self.owner_edges),

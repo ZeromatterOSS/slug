@@ -17,7 +17,7 @@ fn audit<B: Backing>(
     local_visits_with::<B>(
         Draft {
             rows,
-            edges,
+            edges: EdgeView::Stored(edges),
             depset_inputs: &[],
             imports: &[],
         },

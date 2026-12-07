@@ -185,7 +185,7 @@ fn checked_packed_depset_and_inline_variable_facts_use_constant_seal_work() {
         let (raw, _) = retained_facts::raw_local_visits(
             retained_facts::Draft {
                 rows: &builder.rows,
-                edges: &builder.edges,
+                edges: EdgeView::Stored(&builder.edges),
                 depset_inputs: &builder.depset_inputs,
                 imports: &builder.imports,
             },

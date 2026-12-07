@@ -1,3 +1,4 @@
+use super::edge_backing::EdgeView;
 use super::*;
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
@@ -29,15 +30,16 @@ pub(super) fn value_type(row: &PublishedNode) -> AnalysisValueType {
     }
 }
 pub(super) fn range<'a>(
-    edges: &'a [PublishedEdge],
+    edges: EdgeView<'a>,
     r: PublishedEdgeRange,
 ) -> Result<PublishedEdges<'a>, PublishedValueError> {
-    r.resolve(edges)
+    edges
+        .resolve(r)
         .ok_or(PublishedValueError::Invalid("range"))
 }
 pub(super) fn visit_edges(
     row: &PublishedNode,
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     depset_inputs: &[u64],
     containment: bool,
     visit: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
@@ -177,7 +179,7 @@ fn parameters(
 }
 pub(super) fn inspect_row(
     row: &PublishedNode,
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     mut check: impl FnMut(PublishedEdge) -> Result<(), PublishedValueError>,
 ) -> Result<(usize, usize), PublishedValueError> {
     let mut count = 0usize;
@@ -263,7 +265,7 @@ fn parameter_bytes(p: &[PublishedParameter]) -> usize {
 pub(super) fn validate_complete(
     layout: ProjectionLayout,
     rows: &[Option<PublishedNode>],
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
 ) -> Result<(usize, usize), PublishedValueError> {
@@ -275,7 +277,7 @@ pub(super) fn validate_complete(
 pub(super) fn checked_adjacency(
     layout: ProjectionLayout,
     rows: &[Option<PublishedNode>],
-    edges: &[PublishedEdge],
+    edges: EdgeView<'_>,
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
     incoming: &mut [u32],

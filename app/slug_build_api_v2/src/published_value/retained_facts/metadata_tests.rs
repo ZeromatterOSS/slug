@@ -158,7 +158,7 @@ fn retained_records_cover_ordered_metadata_inline_edges_and_hidden_certificates(
         let (facts, _) = raw_local_visits(
             Draft {
                 rows: &[Some(row)],
-                edges: &[edge],
+                edges: EdgeView::Stored(&[edge]),
                 depset_inputs: &inputs,
                 imports: &[],
             },

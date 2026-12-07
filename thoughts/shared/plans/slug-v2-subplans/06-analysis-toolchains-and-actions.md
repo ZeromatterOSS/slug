@@ -136,6 +136,10 @@ an exact backing into retained storage once and recognizes recent repeats
 through an inline allocation cache.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
+Regional relocation writes directly into one interleaved word buffer. Its
+lane widths cover the guarded destination row and import domains. The arena
+can adopt that buffer or use the existing canonical packing and weak pool.
+Admission and shape accounting keep every logical edge.
 Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
 blocks. Each header shares the payload allocation and locates ordered edges
 without a scan. Checked writes fold the smallest blocks into larger forecasts.

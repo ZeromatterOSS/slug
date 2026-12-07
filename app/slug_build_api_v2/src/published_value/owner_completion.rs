@@ -69,7 +69,7 @@ impl PublishedValueArenaBuilder {
             || !self.shared_active.is_empty()
             || !self.arena_active.is_empty()
             || !self.rows.is_empty()
-            || !self.edges.is_empty()
+            || self.edge_view().len() != 0
             || !self.slots.is_empty()
         {
             self.failed_budget = true;

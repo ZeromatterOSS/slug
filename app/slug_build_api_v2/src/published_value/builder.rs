@@ -1,5 +1,6 @@
 use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeBackingOrdinals;
+use super::edge_backing::EdgeView;
 use super::edge_backing::PackedEdgeWords;
 use super::rows::NativeCertificate;
 use super::*;
@@ -27,11 +28,12 @@ pub struct PublishedValueArenaBuilder {
     edges: Vec<PublishedEdge>,
     edge_storage: Option<Arc<PackedEdgeStorage>>,
     pack_edge_backing: bool,
-    relocated_edge_backing: bool,
+    relocated_edges: Option<PackedEdgeWords>,
     backing_ordinals: EdgeBackingOrdinals,
     depset_inputs: Vec<u64>,
     depset_bit_len: usize,
     imports: Vec<PublishedValueArena>,
+    max_import_rows: usize,
     import_lookup: fxhash::FxHashMap<PublishedArenaIdentity, PublishedImportId>,
     slots: Vec<Option<PublishedRootSlot>>,
     bytes: usize,
@@ -88,6 +90,12 @@ pub struct PublishedValueArenaBuilder {
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
+    fn edge_view(&self) -> EdgeView<'_> {
+        self.relocated_edges
+            .as_ref()
+            .map_or(EdgeView::Stored(&self.edges), EdgeView::Packed)
+    }
+
     #[doc(hidden)]
     pub fn use_packed_edge_storage(&mut self, storage: Option<Arc<PackedEdgeStorage>>) {
         self.edge_storage = storage;
@@ -208,7 +216,7 @@ impl PublishedValueArenaBuilder {
                 PublishedEdge::Local(node) => self.node(node).ok(),
                 PublishedEdge::Imported { .. } => None,
             },
-            |fields| projection::range(&self.edges, fields).ok()?.get(3),
+            |fields| projection::range(self.edge_view(), fields).ok()?.get(3),
         )
     }
 
@@ -223,7 +231,7 @@ impl PublishedValueArenaBuilder {
                     self.imports.get(arena.index())?.node(node).ok()
                 }
             },
-            |fields| projection::range(&self.edges, fields).ok()?.get(3),
+            |fields| projection::range(self.edge_view(), fields).ok()?.get(3),
         )
     }
 
@@ -326,7 +334,7 @@ impl PublishedValueArenaBuilder {
     }
     pub fn charge_owner_edges(&mut self, count: usize) -> Result<(), PublishedValueError> {
         let next = self.owner_edges.checked_add(count).filter(|n| {
-            n.saturating_add(self.edges.len())
+            n.saturating_add(self.edge_view().len())
                 .saturating_add(self.inline_edges)
                 .saturating_add(self.imported_edges)
                 <= EDGE_LIMIT
@@ -544,11 +552,24 @@ impl PublishedValueArenaBuilder {
         if !self.pack_edge_backing {
             return Ok(None);
         }
-        let len = self.edges.len();
+        let len = self.edge_view().len();
+        let current_records = self.edge_view().records();
         let packing = self.backing_ordinals.packing(len, work_available);
         let records = packing.records;
         let bytes = PackedEdgeWords::storage_bytes(records);
-        if records >= len || packing.work() > work_available || bytes > BYTE_LIMIT - self.bytes {
+        if records >= len
+            || records > current_records
+            || packing.work() > work_available
+            || bytes > BYTE_LIMIT - self.bytes
+        {
+            return Ok(None);
+        }
+        let sharing_work = 2 * records + 1;
+        let share = sharing_work <= work_available - packing.work() && self.edge_storage.is_some();
+        if records == current_records
+            && (!share || !self.packed_backing_proof_fits(sharing_work + packing.work()))
+        {
+            // An equally sized backing is only useful as a guarded pool entry.
             return Ok(None);
         }
         // Both arrays remain covered by the live ledger until validation ends.
@@ -556,11 +577,13 @@ impl PublishedValueArenaBuilder {
         for _ in 0..packing.work() {
             self.charge_visit()?;
         }
-        self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
-        let mut edges = PackedEdgeWords::pack_checked(&self.edges, packing);
+        self.producer_scratch_bytes += self.relocated_edges.as_ref().map_or(
+            len * std::mem::size_of::<PublishedEdge>(),
+            PackedEdgeWords::relocated_bytes,
+        );
+        let mut edges = PackedEdgeWords::pack_checked(self.edge_view(), packing);
         // Hash the candidate and allow one full comparison on a pool hit.
-        let sharing_work = 2 * records + 1;
-        if sharing_work <= work_available - packing.work()
+        if share
             && self.packed_backing_proof_fits(sharing_work)
             && let Some(storage) = self.edge_storage.clone()
         {
@@ -582,7 +605,7 @@ impl PublishedValueArenaBuilder {
         if self
             .inline_edges
             .saturating_add(edges)
-            .saturating_add(self.edges.len())
+            .saturating_add(self.edge_view().len())
             .saturating_add(self.imported_edges)
             .saturating_add(self.owner_edges)
             > EDGE_LIMIT
@@ -662,7 +685,7 @@ impl PublishedValueArenaBuilder {
             ));
         }
         let (bytes, edges) =
-            projection::inspect_row(&row, &self.edges, |edge| self.check_edge(edge))
+            projection::inspect_row(&row, self.edge_view(), |edge| self.check_edge(edge))
                 .inspect_err(|error| self.failed_budget |= error.is_limit())?;
         self.check_inline_edge_capacity(edges)?;
         let prepared = if relocated.is_none() {
@@ -1039,7 +1062,7 @@ impl PublishedValueArenaBuilder {
                 .saturating_add(self.owner_nodes)
                 > NODE_LIMIT
             || self
-                .edges
+                .edge_view()
                 .len()
                 .saturating_add(self.inline_edges)
                 .saturating_add(self.imported_edges)
@@ -1109,16 +1132,9 @@ impl PublishedValueArenaBuilder {
         if let Some(edges) = &packed_edges {
             self.admit_packed_edge_backing(edges, &mut shared)?;
         }
-        if packed_edges.is_none()
-            && self.relocated_edge_backing
-            && self.edges.len() < self.edges.capacity()
-        {
-            let bytes = self.edges.len() * std::mem::size_of::<PublishedEdge>();
-            self.producer_scratch().charge_bytes(bytes)?;
-        }
         let replaced_edge_records = packed_edges
             .as_ref()
-            .map_or(0, |edges| edges.len - edges.words.len());
+            .map_or(0, |edges| self.edge_view().records() - edges.words.len());
         let source_aliases = if placement.is_none() {
             self.admit_source_alias_packing()?
         } else {
@@ -1197,6 +1213,7 @@ impl PublishedValueArenaBuilder {
                     edges: &self.edges,
                     depset_inputs: &self.depset_inputs,
                     import_count: self.imports.len(),
+                    import_rows: self.max_import_rows,
                 };
                 let (rows, report) = plan.emit_verified(
                     self.rows,
@@ -1223,7 +1240,7 @@ impl PublishedValueArenaBuilder {
                 let heights = projection::validate_complete(
                     depth,
                     &self.rows,
-                    &self.edges,
+                    self.edge_view(),
                     &self.depset_inputs,
                     &self.imports,
                 )?;
@@ -1270,9 +1287,13 @@ impl PublishedValueArenaBuilder {
         let edges = match packed_edges {
             Some(packed) => {
                 drop(self.edges);
+                drop(self.relocated_edges);
                 ArenaEdges::Packed(packed)
             }
-            None => ArenaEdges::Stored(self.edges.into_boxed_slice()),
+            None => self.relocated_edges.map_or_else(
+                || ArenaEdges::Stored(self.edges.into_boxed_slice()),
+                ArenaEdges::Packed,
+            ),
         };
         Ok(PreparedPublishedValueArena {
             region_body_payments: self.region_body_payments,

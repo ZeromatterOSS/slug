@@ -73,7 +73,7 @@ impl PublishedValueArenaBuilder {
         PublicationShape {
             nodes: self.rows.len().saturating_add(self.owner_nodes),
             edges: self
-                .edges
+                .edge_view()
                 .len()
                 .saturating_add(self.inline_edges)
                 .saturating_add(self.owner_edges),
@@ -182,7 +182,10 @@ impl PublishedValueArenaBuilder {
         })?;
         Ok(PublicationShape {
             nodes: self.rows.len() + self.owner_nodes + self.imported_nodes,
-            edges: self.edges.len() + self.inline_edges + self.owner_edges + self.imported_edges,
+            edges: self.edge_view().len()
+                + self.inline_edges
+                + self.owner_edges
+                + self.imported_edges,
             bytes: self.bytes,
             visits,
             depth: self

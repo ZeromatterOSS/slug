@@ -29,7 +29,10 @@ impl PublishedValueArenaBuilder {
             // during this borrowed loan; no detached proof can be constructed.
             let draft = checked_draft::CheckedDraft {
                 rows: &self.rows,
-                edges: &self.edges,
+                edges: self
+                    .relocated_edges
+                    .as_ref()
+                    .map_or(EdgeView::Stored(&self.edges), EdgeView::Packed),
                 imports: &self.imports,
                 row_facts: &self.row_facts,
             };
