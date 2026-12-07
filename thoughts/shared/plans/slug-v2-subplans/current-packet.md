@@ -52,10 +52,13 @@ forecast needs 10,531 producer visits with 523 available.
 The 54.308 s O3 range census accounts for all 8,741 local raw edges.
 Of those, 7,226 sit in 287 ranges of 17–30 edges. Sharing exact repeated
 ranges would remove 380 edges. A single stride fits none of the raw ranges.
-The short relative encoding trial passed 510 focused O3 checks and eight
-pinned Bazel comparisons. It left the raw-edge count unchanged and was
-withdrawn. Continue with compact writes during checked relocation and
-further exact backing reuse.
+The short relative encoding trial left the raw-edge count unchanged.
+The selective 54.195 s O3 streaming trial packs the tagged region's 8,741
+edges into 1,941 words. It admits all 232 imports and exhausts producer
+visits during certification. The separate grouped seed refuses at 131,121
+retained facts before its first bind. All 510 focused checks and eight
+pinned Bazel comparisons pass. The streaming trial was withdrawn. Further
+work must preserve exact packed backing reuse and reduce producer work.
 
 ### Retained Build and profiling
 
