@@ -133,10 +133,11 @@ name bytes and order through the owning allocation or an exact content match.
 Each named row still checks field arity and its schema order requirements.
 Captured values store arena and node ordinals. A cached import ordinal is
 reused only when the current draft holds that exact arena at that coordinate.
-Ordinary edge arrays can pack ordinal deltas in 64-edge blocks. Each header
-shares the payload allocation and locates the ordered edges without a scan.
-Checked writes forecast the block size. Sealing uses blocks when they save
-words and the additional scan fits the producer budget.
+Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
+blocks. Each header shares the payload allocation and locates ordered edges
+without a scan. Checked writes fold the smallest blocks into larger forecasts.
+Sealing chooses the fewest words that fit the producer budget, including the
+scan needed to build the blocks.
 Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena

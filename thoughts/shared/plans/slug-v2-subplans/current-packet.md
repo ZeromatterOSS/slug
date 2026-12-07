@@ -228,6 +228,13 @@ Packing ordinary edges in blocks admits that import at 130,905 and reaches a
 later 95-row refusal at 131,159 against 131,072. Eight observed arrays save
 43 words outside the inherited seed. The paired diagnostics take 58.13 s and
 58.67 s. All 491 O3 checks and eight protected Bazel comparisons pass.
+The census across nine inherited proof layers finds 914 implicit slot maps.
+Mixed successors gain no words with the eight-segment format. Sharing one
+foreign ordinal in 45 dense depset ranges could save 1,594 payload bits.
+Adaptive edge blocks admit the matched 95-row import at 131,055 facts and
+reach a later 193-row refusal at 131,387. Adaptive sizing saves 105 words
+against the fixed-layout forecasts. The replays take 58.04 s and 56.20 s.
+All 492 O3 checks and eight protected Bazel comparisons pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The

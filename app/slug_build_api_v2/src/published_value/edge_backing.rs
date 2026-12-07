@@ -83,45 +83,67 @@ fn words_for_bits(len: usize, bits: u8) -> usize {
     (len * usize::from(bits)).div_ceil(u64::BITS as usize)
 }
 
-const BLOCK_LEN: usize = u64::BITS as usize;
+const BLOCK_SHIFTS: [u8; 4] = [4, 5, 6, 7];
 
 /// Full-width and block forecasts share the checked append and relocation loops.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct EdgeBackingOrdinals {
     global: EdgeOrdinals,
-    block: BlockBounds,
-    full_block_records: usize,
+    blocks: [BlockForecast; BLOCK_SHIFTS.len()],
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct BlockForecast {
+    open: BlockBounds,
+    records: usize,
 }
 
 impl EdgeBackingOrdinals {
     pub(super) fn observe(&mut self, edge: PublishedEdge, index: usize) {
         let (node, import) = edge.coordinates();
         self.global.observe_coordinates(node, import);
-        self.block.observe(node, import);
-        if (index + 1) % BLOCK_LEN == 0 {
-            self.full_block_records += self.block.records(BLOCK_LEN);
-            self.block = BlockBounds::default();
+        self.blocks[0].open.observe(node, import);
+        // A closed child contributes its bounds once to its parent.
+        for (level, shift) in BLOCK_SHIFTS.into_iter().enumerate() {
+            let block_len = 1 << shift;
+            if !(index + 1).is_multiple_of(block_len) {
+                break;
+            }
+            let block = &mut self.blocks[level];
+            let finished = std::mem::take(&mut block.open);
+            block.records += finished.records(block_len);
+            if let Some(parent) = self.blocks.get_mut(level + 1) {
+                parent.open.include(finished);
+            }
         }
     }
 
     pub(super) fn packing(self, len: usize, work_available: usize) -> EdgePacking {
-        let global = self.global.packing(len);
-        let tail = len % BLOCK_LEN;
-        let records = self.full_block_records
-            + if tail == 0 {
-                0
-            } else {
-                self.block.records(tail)
-            };
-        if records < global.records && len + records <= work_available {
-            EdgePacking {
-                layout: EdgeWordLayout::Blocks,
-                records,
-                scan: len,
-            }
-        } else {
-            global
+        let mut best = self.global.packing(len);
+        if len >= work_available {
+            return best;
         }
+        let mut tail = BlockBounds::default();
+        for (block, shift) in self.blocks.into_iter().zip(BLOCK_SHIFTS) {
+            // The larger open block owns completed children. Combine their
+            // bounds with the unfinished descendants for the exact tail.
+            tail.include(block.open);
+            let tail_len = len % (1 << shift);
+            let records = block.records
+                + if tail_len == 0 {
+                    0
+                } else {
+                    tail.records(tail_len)
+                };
+            if records < best.records && len + records <= work_available {
+                best = EdgePacking {
+                    layout: EdgeWordLayout::Blocks { shift },
+                    records,
+                    scan: len,
+                };
+            }
+        }
+        best
     }
 }
 
@@ -152,6 +174,13 @@ impl BlockBounds {
         self.max_import = self.max_import.max(import);
     }
 
+    fn include(&mut self, child: Self) {
+        self.min_node = self.min_node.min(child.min_node);
+        self.max_node = self.max_node.max(child.max_node);
+        self.min_import = self.min_import.min(child.min_import);
+        self.max_import = self.max_import.max(child.max_import);
+    }
+
     fn widths(&self) -> (u8, u8) {
         let width = |delta: u32| (u32::BITS - delta.leading_zeros()) as u8;
         (
@@ -178,7 +207,8 @@ const NODE_WIDTH_SHIFT: u8 = IMPORT_BASE_SHIFT + IMPORT_BASE_BITS;
 const IMPORT_WIDTH_SHIFT: u8 = NODE_WIDTH_SHIFT + WIDTH_BITS;
 const _: () = assert!(IMPORT_WIDTH_SHIFT + WIDTH_BITS <= u64::BITS as u8);
 const _: () = assert!(
-    EDGE_LIMIT.div_ceil(BLOCK_LEN) * (1 + NODE_BASE_BITS as usize + IMPORT_BASE_BITS as usize)
+    (EDGE_LIMIT * (NODE_BASE_BITS as usize + IMPORT_BASE_BITS as usize)).div_ceil(64)
+        + 2 * EDGE_LIMIT.div_ceil(1 << BLOCK_SHIFTS[0])
         < 1 << BLOCK_OFFSET_BITS
 );
 
@@ -193,7 +223,9 @@ pub(super) enum EdgeWordLayout {
         import_bits: u8,
         group_bits: u8,
     },
-    Blocks,
+    Blocks {
+        shift: u8,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -281,9 +313,10 @@ impl PackedEdgeWords {
                 }
                 debug_assert_eq!(words_for_bits(next_import, import_bits), imports.len());
             }
-            EdgeWordLayout::Blocks => {
-                let mut offset = len.div_ceil(BLOCK_LEN);
-                for (index, chunk) in edges.chunks(BLOCK_LEN).enumerate() {
+            EdgeWordLayout::Blocks { shift } => {
+                let block_len = 1 << shift;
+                let mut offset = len.div_ceil(block_len);
+                for (index, chunk) in edges.chunks(block_len).enumerate() {
                     let mut bounds = BlockBounds::default();
                     for &edge in chunk {
                         let (node, import) = edge.coordinates();
@@ -375,8 +408,8 @@ impl PackedEdgeWords {
                     node,
                 }
             }
-            EdgeWordLayout::Blocks => {
-                let header = self.words[index / BLOCK_LEN];
+            EdgeWordLayout::Blocks { shift } => {
+                let header = self.words[index >> shift];
                 let field = |shift, bits| (header >> shift) & ((1u64 << bits) - 1);
                 let base_node = field(NODE_BASE_SHIFT, NODE_BASE_BITS);
                 let base_import = field(IMPORT_BASE_SHIFT, IMPORT_BASE_BITS);
@@ -386,7 +419,8 @@ impl PackedEdgeWords {
                 let mut lane = 0;
                 if width != 0 {
                     let offset = field(0, BLOCK_OFFSET_BITS) as usize;
-                    lane = Self::read_lane(&self.words[offset..], index % BLOCK_LEN, width);
+                    lane =
+                        Self::read_lane(&self.words[offset..], index & ((1 << shift) - 1), width);
                 }
                 let node = PublishedNodeId((base_node + (lane & ((1 << node_bits) - 1))) as u32);
                 PublishedEdge::from_coordinates(node, (base_import + (lane >> node_bits)) as u32)
@@ -530,10 +564,11 @@ fn odd_edge_widths_cross_words_without_padding_or_losing_order() {
 
 #[test]
 fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
-    let edges: Vec<_> = (0..BLOCK_LEN * 3 + 5)
+    let block_len = 64;
+    let edges: Vec<_> = (0..block_len * 3 + 5)
         .map(|index| {
-            let lane = index % BLOCK_LEN;
-            match index / BLOCK_LEN {
+            let lane = index % block_len;
+            match index / block_len {
                 0 => PublishedEdge::Imported {
                     arena: PublishedImportId(u16::MAX as u32 - (lane % 3) as u32),
                     node: PublishedNodeId(u16::MAX as u32 - (lane % 23) as u32),
@@ -558,11 +593,11 @@ fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
     let records = 4 + 7 + 5 + 7;
     let work = edges.len() + records;
     let packed = ordinals.packing(edges.len(), work);
-    assert!(matches!(packed.layout, EdgeWordLayout::Blocks));
+    assert!(matches!(packed.layout, EdgeWordLayout::Blocks { shift: 6 }));
     assert_eq!(packed.records, records);
     assert_eq!(packed.work(), work);
     let fallback = ordinals.packing(edges.len(), work - 1);
-    assert!(!matches!(fallback.layout, EdgeWordLayout::Blocks));
+    assert!(!matches!(fallback.layout, EdgeWordLayout::Blocks { .. }));
     assert!(fallback.records > records);
     for packing in [packed, fallback] {
         let backing = PackedEdgeWords::pack_checked(&edges, packing);
@@ -573,6 +608,32 @@ fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
                 .map(|i| backing.get(i))
                 .eq(edges.iter().rev().copied())
         );
+    }
+}
+
+#[test]
+fn edge_blocks_choose_the_smallest_backing_for_each_distribution() {
+    for shift in BLOCK_SHIFTS {
+        let edges: Vec<_> = (0..(3 << shift) + 5)
+            .map(|index| {
+                let base = ((index >> shift) & 1) * 40_000;
+                PublishedEdge::Local(PublishedNodeId(base + index % 7))
+            })
+            .collect();
+        let mut ordinals = EdgeBackingOrdinals::default();
+        for (index, &edge) in edges.iter().enumerate() {
+            ordinals.observe(edge, index);
+        }
+        let plan = ordinals.packing(edges.len(), usize::MAX);
+        assert!(
+            matches!(plan.layout, EdgeWordLayout::Blocks { shift: selected } if selected == shift)
+        );
+        let block_len = 1usize << shift;
+        let expected = 3 * (1 + words_for_bits(block_len, 3)) + 2;
+        assert_eq!(plan.records, expected);
+        let packed = PackedEdgeWords::pack_checked(&edges, plan);
+        assert_eq!(packed.words.len(), expected);
+        assert!((0..edges.len()).map(|index| packed.get(index)).eq(edges));
     }
 }
 
