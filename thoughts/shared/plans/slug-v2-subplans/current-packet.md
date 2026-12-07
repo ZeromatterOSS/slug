@@ -244,10 +244,12 @@ encounters and 1,722 first file-store admissions in 1,728 encounters. Packing
 exact output ordinals turns 3,143 output records into 731 word encounters in
 the matched 42-root group. Work falls from 17,871 to 12,365 visits. The
 6,406-row draft certifies 30 of 34 regions, up from 10. The 6,924-row draft
-admits 34 of 48 roots, up from 22, before the visit refusal. It spends 2,089
-visits on inherited row probes and first admits 1,955 file stores. The paired
-O3 diagnostics take 57.07 s and 56.08 s. All 493 focused O3 checks and eight
-pinned CrateInfo comparisons pass.
+admits 34 of 48 roots, up from 22. The paired O3 diagnostics take 57.07 s and
+56.08 s. All 493 focused O3 checks and eight pinned CrateInfo comparisons pass.
+The next grouped import refuses 132,815 retained facts against 131,072, with
+2,041 producer visits available. The group sees 1,966 file-store encounters
+across 1,957 address blocks and only three with a weight other than one.
+Measure the exact guarded closure at the refusal before revising its layout.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
