@@ -257,6 +257,9 @@ singleton depset in each source target removes one stored provider record per
 target. The 68.40 s O3 replay clears the 391-row body and refuses a later
 243-row body at 131,219 retained facts, 147 over the limit. The refused closure
 contains 7,531 source rows for 6,659 exact frozen occurrence and backing pairs.
+The common seed has zero direct source-only imports. One consumer directly
+imports 86 such arenas and already holds all 86 through other imports. The
+other consumer holds its source arenas transitively.
 All 493 focused O3 checks and eight pinned CrateInfo comparisons pass.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
