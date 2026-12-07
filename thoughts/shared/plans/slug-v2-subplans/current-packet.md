@@ -6,436 +6,42 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result
 
-[Layout][compact-layout] covers [frames][compact-frames], [BCR][bcr-paths],
-[SHA][sealed-sha], [File order][ordered-files], [archives][archive-handoff],
-[CrateInfo][earned-digests] and [reuse][native-recurrence]. [TAR][archive-placement],
-[packed copy][packed-read], [restore][source-restore], [startup][bootstrap-launch]
-and [helper][confined-helper] measured. [O3 Core][installed-sweep] and
-[source scratch][source-archive-phases] receipts.
+The pinned O3 `sorted_vector_map` query matches
+[Bazel 9.2 CrateInfo and artifact paths][configured-frontier] in 24.734 s.
+The [protected checks][installed-sweep] cover four pinned Rust CrateInfo and
+action projections on both CLI routes. The stock 27 s Slug self-cquery gate
+remains open. A 27 s replay returns 903 locked Generate entries and reaches
+177 Archives and 223 finalizations at 193 peak FDs. The extended 24-root
+diagnostic reaches 386 Archives and 433 finalizations at 211 peak FDs.
 
-[CrateInfo][rust-oracle], [aquery][stage8] and [proc macro][macro] passed.
-The [earlier installed Rust recheck][public-rust-correctness] passes `CrateInfo`
-and action projection on both CLI routes.
-[Cargo compiler][repo-values], [root BUILD mapping][root-mapping],
-[downloads][selected-distdir] and [payload retention][download-owner] passed.
-[Locked generation][selected-trace], [replay publication][scratch-replay] and
-[pinned hub query][scratch-handoff] passed with the [PID1 wakeup][design].
-The [archive floor][archive-floor] requires staged realization for the cold
-self-query. [Operation-sized Archive uppers][operation-upper-growth] clear the
-Semver backing refusal. [Projected upper composition][writable-inodes] clears
-the later `smallvec` write. The [configured frontier][configured-frontier]
-has a Bazel provider reference. [Physical path batches][physical-demand-roots]
-check requested root associations. [Exact File replay][file-replay] shares the
-recorded body. [Locked Query and Generate][query-preparation] pass.
-[Function-owner admission][function-owner-admission] charges actual rows.
-The [bounded catalog memo][catalog-memo] addresses the intermittent registered
-toolchain refusal under the 64 MiB cap. The [descriptor memo][descriptor-memo]
-grows for distinct allocations. [Reference tables][reference-tables] admit
-scratch on first use of each descriptor and retain every ordinal. The [configured
-census][remaining-frontier] reaches 75 of 76 required crates with 16 diagnostic
-DICE workers. [Focused lifecycle checks][dice-qualification] pass. The
-[configured detector profile][detector-profile] led to [stable slot
-retirement][detector-retirement], with hidden-dependency cycle and repair
-checks passing through both key families. [Host glob traversal][glob-prefix]
-accumulates valid child observations. [Validated epoch merges][validated-epoch-union]
-reuse the shared accumulator and preserve first owners and terminal prefixes.
-A [stopped-prefix trace][source-cutoff]
-locates a later deadline in `rules_rust+` Source TAR population. [Independent
-decoder offsets][archive-offsets] preserve the capture's file position.
-[Launch deadline][launch-deadline] records a typed Source refusal when less
-than one whole wire millisecond remains.
-[Shared scratch payloads][scratch-equality] skip repeated comparisons of an
-identical frozen owner. [Image capture][sealed-image-copy] copies the full
-sealed Archive member using its verified digest.
+### Configured publication
 
-The scoped `sorted_vector_map` query matches the [Bazel 9.2 CrateInfo reference][configured-frontier]
-and both artifact `short_path` values in 24.734 s with normal O3 rule
-publication. Single-allocation depsets, implicit root paths and bounded provider
-regions reduce offered rows. See the [row census][seal-row-counts] and
-[reused import proofs][canonical-import-visits].
-The opt-in full CLI probe on `fb7ee35d3` accepts an explicit repository cache.
-With the pinned Slug and rules_rust Cargo archives, locked Generate returns
-903 entries in 10.637 s. Configuration reaches 64 Source attempts in 20.718 s.
-The bounded `SLUG_GENUINE_QUERY_SOURCE_CHARGE_CENSUS` records 47 distinct archive
-acquisitions, five verifications and 12 other debits before refusing
-`dashmap` 5.5.3. All 45 selected O3 checks pass.
-Pinned Bazel 9.2 reports 1,270 labels in the configured-rule closure for
-`deps(//app/slug_cli_v2:slug)`. The selected Slug crate repositories map to 314
-distinct HTTP archive pins in the lockfile. Cold self-query admission needs
-to account for that input frontier under the existing custody and resource rules.
-The staged writer drains fresh paths while bound roots wait, limits
-reservations by stage capacity, and issues a fresh batch after handoff. Reads
-from published workspaces can share a writer turn. The spare-slot and adoption
-pairing trials triggered zero times. Earlier Source refusals, staged schedules,
-and phase measurements are recorded at `23407668e`, lines 66–103.
-The 64 KiB XZ input window halves liblzma calls (`18d39b9c6`). Earlier rooted
-frame and Archive parent reuse, packed demands, Execute manifest accounting
-and 16-worker preflight trials are recorded at `1afd55f52`, lines 71–96.
-Charging only the staged batch clears the early demand-count refusal and
-reaches 83–84 Archives with 16 workers.
-The 16-worker O3 replay forwards `SLUG_GENUINE_QUERY_GIT_CONFIG` through
-the repository request and uses the isolated [Git oracle][git-mirror]'s
-pinned mirror. `sorted_vector_map` records two successful evaluations and
-zero bound waits. The previous input set reached 85 Archives and waited at
-six records for 389 retries (`b51c3a295`). With the mirror, locked Generate
-returns 903 entries and the replay reaches 157 Archives and 203 finalizations
-at the work deadline. Graph computation takes 8.04 s and Archive dispatch
-8.33 s. Peaks reach 497 native FDs and 937 MiB sampled Core PSS. All 44
-focused O3 Core checks pass. The full self-query still needs verification.
-The early mixed-retry CPU profile is at `f507c255e2`. The observer now retains
-the last 512 windows at the same cap. Two extended O3 replays sample all 512
-late windows at 5 ms of task CPU time with zero lost events and about 22,900
-samples per replay. The second has 539 leaf samples in DICE key lookup, 475
-in canonical label hashing and 423 in configured analysis. Call chains identify
-Slug callers for 5,632 libc samples, including 747 in string clone, 722 in
-vector growth and 362 in canonical label clone. Both replays reach the deadline.
-Event lineage holds one version inline and uses one SmallMap lookup per
-evaluation. All 31 focused and five protected O3 checks pass. At the deadline,
-controls reach 148–153 Archives and candidates reach 149–155. Sampled Core
-PSS is 933–936 MiB in controls and 934–937 MiB with inline lineage.
-After exact monitor admission, alternating O3 replays reach 160 Archives at
-24 roots and 157–158 at 16. Handoffs fall from 12 to eight and peak FD charges
-reach 393 versus 387–391. All four return 903 locked Generate entries and reach
-the deadline. At 24 roots mixed graph retries take 5.19–5.24 s and seven XZ
-decodes take 4.12–4.13 s. Use 24 roots for pinned qualification. The earlier
-eight-root comparison is at `ae0ab813d`.
-Native input staging reuses the canonical workspace path across retries,
-acceptance and restoration. Single-row updates use arrays. All 71 focused and
-nine installed O3 checks pass. Alternating pinned replays spend 99.7–101.3 µs
-per staging attempt versus 98.8–101.2 µs in controls. Candidates reach 160–161
-Archives versus 158 in both controls. All stop at the work deadline.
-Final snapshot verification groups sibling name checks under a freshly opened
-parent and resolves the parent again after checking its children. In O3 pairs,
-filesystem snapshots take 1.32–1.33 s versus 1.39 s and Archive snapshots take
-1.75 s versus 1.77 s. Candidates reach 158–159 Archives versus 156–158.
-All 71 focused and seven installed native checks pass.
-The driver charges inherited copies from the validated mirror plan and returns
-them after reap. Literal Host symlinks cut mirror admission from 36 to 14 slots.
-See `d25438fb0` and `67063895e` for the O3 receipts. Configured dependency rows
-share label ownership with node keys (`7f4243110`). The 60 s diagnostic accounts
-for all 500 live FD charges at a request for 14 against 512 (`f396a84c8`).
-Verified Archive successors share namespace pins (`0cf5cb1cd`). A sealed
-capture returns seven acquisition-only slots (`81fb3568a`). That O3 replay
-reaches 166 Archives and 213 finalizations at the 27 s deadline. The 60 s O3
-recheck at `1e37821e6` again stops after 350 Archives and 396 finalizations.
-Host mirror admission requests 14 slots with 500 of 512 live. Projected Archive
-mounts account for 327 live slots, tmpfs roots for 71 and runner control for 50.
-The 16-root writer reaches the same cutoff with 24 handoffs instead of 16.
-The last 512 mixed graph retries span 9.94 s. The 19,650 task-clock samples
-include vector growth, future allocation, DICE lookups and label and path hashes.
-Physical image sources retain one FD each. Each walk, copy and ELF read
-reserves seven working slots. All 185 O3 checks pass. The 27 s replay returns
-903 locked Generate entries and reaches 176 Archives with 338 peak FD charges.
-The 60 s replay charges two image FDs instead of 16 and reaches 357 Archives
-and 403 finalizations before the same Host mirror refusal. Seven more roots
-and seven more successor tokens account for the returned slots.
-Sealed layered Archives share their data FD with the initial Execute token.
-All 151 focused and seven installed O3 tests pass, including a held reader
-across two Execute transfers. The 27 s replay reaches 177 Archives with 324
-peak FD credits. The 60 s diagnostic reaches 374 Archives and 420 finalizations
-before a 14-slot request against 499 live credits. Projected Archive roots
-account for 350 live credits. Writer retirement now packs eligible layered
-Archives under one detached read-only parent. The installed handoff fixture
-proves live reader custody, exact successor reads, and one FD for two Archives.
-All 168 focused and eight installed O3 checks pass. The 27 s replay returns 903
-Generate entries and reaches 177 Archives and 223 finalizations at 193 peak FD
-credits, down from 322 with reader pins alone. The configured query still hits
-the work deadline. The 60 s diagnostic reaches 386 Archives and 433
-finalizations with 211 peak FD credits and no FD, backing or retained-byte
-refusal. Same-package prerequisites and direct package grants clear both
-catalog visibility failures. Exact native File wrapper reuse clears the Args
-source refusal and exposes import-closure accounting.
+The extended diagnostics use the private File-cover trial to reach the import
+frontier. Output ordinal packing cuts grouped preparation from 17,871 to
+12,365 visits and advances the matched 48-root draft from 22 to 34 admitted
+roots. Both grouped consumers reach every native file target in the 391-row
+refused body. Exact singleton depset storage clears that import. Both consumers
+also reach every row of the next 243-row body. One consumer directly imports
+86 source-only arenas, all already held transitively. The other consumer holds
+its source arenas transitively.
 
-Sealed row proofs cut grouped ancestor probes from 7,407 to 1,359. Before
-placement, the exact name table index cuts memo visits from 4,761 to 1,061.
-Guarded import ordinals, shared source File capture, and single container
-inspections save 3,299, 3,290, and 2,299 visits respectively. A batch overlap
-trial skips 31 reads. The census finds 6,692 address-block and visit-count
-groups for 6,869 source records and only 261 repeats in their own import closure.
+The mixed import span cuts stored edge words from 14,416 to 14,355 across
+88 blocks. Publication refuses the same import at 131,158 retained facts,
+86 over the 131,072 limit. Both O3 diagnostics take about 69 s. All 494 focused
+O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
-Inline mixed ranges reduce stored edges from 9,170 to 8,902. Arena suffix
-summaries, alias links and single-probe body payments move the producer refusal
-into regional binding. The 4,304 source labels share 75 canonical repository
-name allocations, removing 4,229 retained facts. They contain 3,190 distinct
-target names. The census at `e4b1593f6` reaches all 3,379 rows in the refused
-arena and 69,333 of 69,371 across the 38 common roots. Compact native source
-targets reduce the 8,553-row draft to 8,045 rows. Single-probe row backing
-admission saves 189 visits before the 131,151-fact refusal. Adaptive source
-alias packing passes the previous 870-fact import and reaches a later refusal
-at 131,476 facts against 131,072. Its census counts 4,748 source labels and 3,391
-distinct target names. Three labels have nonempty package paths. Mixed
-fingerprints reduce extra inherited probes from 2,794 to 1,753. Packed source
-names move the producer cap to a grouped import with 18,189 source File proof
-reads and to a separate 55-row region. Bazel's offline dependency query accepts
-the refreshed lock.
-Packed File proof words clear the producer refusal. The same 8,045-row
-capture reaches 131,139 retained facts against 131,072. Inline stride ranges
-and shared-arena lanes bring the refusal to 131,078. Packing uniform depset
-relations and regular successors clears that refusal. Captures above 10,000
-rows now reach a later import refusal at 138,771 facts against 131,072. The
-58.92 s O3 replay returns 903 Generate entries, 386 Archives and 433
-finalizations with 211 peak FD credits. All 507 selected O3 tests pass.
-The 24-row destination declares six imports. Its 25 imported value coordinates
-reach all 6,596 rows of the refused body and 65,517 of 65,556 rows in the
-measured closure. The closure stores 14,515 ordinary edge records, 1,707 depset
-words and 9,547 original-root records. The ordinary edge arrays are packed.
-The reached rows and destination exceed the node limit by five. The closure's
-22,146 source File rows represent 6,411 distinct frozen occurrence and native
-backing pairs. Reuse scoped to imported depset siblings passed focused tests
-and left the pinned refusal at 138,771 retained facts.
-File-only regions let a consumer borrow exact frozen occurrences when its
-direct File depset members cover the whole shard. Counting coverage during
-member lowering clears the producer work refusal from the preliminary trial.
-All 508 selected O3 checks pass. The installed qualification image matches
-the four pinned Bazel 9.2 CrateInfo cases on both CLI routes. The 58.17 s
-pinned diagnostic produces
-903 Generate entries, 386 Archives and 433 finalizations with 211 peak FDs.
-It refuses 131,283 retained facts against 131,072 with 421 incoming facts.
-Segmented successors pass 489 O3 checks and match all eight protected Bazel
-CrateInfo results. The 56.50 s pinned replay refuses 131,450 retained facts
-with 686 incoming. Across the same 908 arena bodies and 50,521 nodes, 166
-segmented ranges reduce successor storage from 3,909 to 780 words. The
-refusal is 378 facts over the cap. Rebasing remaining dense import ordinals
-offers only 11 guaranteed whole-word savings in this closure.
-The census finds one original-slot record per arena and models up to 366
-saved ordinary edge words among four fixed block sizes. Among 29,566 exact
-File references to 197 source-only shard guards, transitive depset siblings
-offer zero alternate owners. Coverage across each region's existing direct
-imports can remove 43 declarations and 31 bodies with 2,082 rows and root
-records. Witnesses match both the exact frozen occurrence and native backing.
-Early cover trials exhaust producer work after up to 20,327 visits without a
-redirect. In the 6,406-row draft with 233 prior imports, capture indexing
-redirects 345 coordinates for 12,955 visits. Borrowing the index redirects
-1,361 for 15,006 visits. Coalescing demands and counting peers during placement
-redirects 1,823 for 8,925 visits, leaving 20,604 for binding. It cuts the
-188-redirect drafts from 4,083–4,136 visits to 796–831. Both revisions pass
-491 O3 checks. The 56.32 s replay reaches 903 Generate entries, 386 Archives
-and 433 finalizations, then exhausts producer work during per-region owner
-admission. Localized O3 controls reproduce the 6,406-row and 233-import draft
-dimensions with differing shape fingerprints. Shared preparation spends
-19,826–19,872 visits, including 18,436–18,501 after its sealed seed. Disabling
-cover on that draft still exhausts work. Using per-region seeding advances the
-6,406- and 6,924-row drafts to 29 of 34 and 32 of 37 completed regions before
-their import audits exhaust work. Neither group has a broader common sealed
-anchor. Reuse complete guarded closure proofs across grouped imports and
-preserve exact body, backing, edge and depth admission for the uncovered set.
-Borrowing sealed storage indexes passes 490 O3 checks and saves 183 visits
-before binding in the matched 6,533-row draft. Both lanes refuse 131,450
-retained facts. Coalesced cover still exhausts grouped seed work. The runtime
-patch was retired. Complete identity maps now derive original slots from row
-ordinals. The matched O3 control refuses a 299-row import at 131,075 facts.
-Packing ordinary edges in blocks admits that import at 130,905 and reaches a
-later 95-row refusal at 131,159 against 131,072. Eight observed arrays save
-43 words outside the inherited seed. The paired diagnostics take 58.13 s and
-58.67 s. All 491 O3 checks and eight protected Bazel comparisons pass.
-The census across nine inherited proof layers finds 914 implicit slot maps.
-Mixed successors gain no words with the eight-segment format. Sharing one
-foreign ordinal in 45 dense depset ranges could save 1,594 payload bits.
-Adaptive edge blocks admit the matched 95-row import at 131,055 facts and
-reach a later 193-row refusal at 131,387. Adaptive sizing saves 105 words
-against the fixed-layout forecasts. The replays take 58.04 s and 56.20 s.
-All 492 O3 checks and eight protected Bazel comparisons pass.
-Packed source-word filtering cuts exact inherited probes from 976 to 191 in
-the matched 42-root group. Group admission falls from 20,069 to 18,943 work
-visits. Both diagnostics refuse 131,387 retained facts. All 493 O3 checks
-and eight protected Bazel comparisons pass.
-The O3 experimental File-cover census finds 2,532 output repeats in 2,689
-encounters and 1,722 first file-store admissions in 1,728 encounters. Packing
-exact output ordinals turns 3,143 output records into 731 word encounters in
-the matched 42-root group. Work falls from 17,871 to 12,365 visits. The
-6,406-row draft certifies 30 of 34 regions, up from 10. The 6,924-row draft
-admits 34 of 48 roots, up from 22. The paired O3 diagnostics take 57.07 s and
-56.08 s. All 493 focused O3 checks and eight pinned CrateInfo comparisons pass.
-The next grouped import refuses 132,815 retained facts against 131,072, with
-2,041 producer visits available. The group sees 1,966 file-store encounters
-across 1,957 address blocks and only three with a weight other than one.
-The refusal footprint has 821 guarded arenas and 50,026 logical rows. Its
-3,910-fact incoming body holds 391 rows and 391 retained original-root records,
-with zero stored edge words, depset words or imports. Both grouped consumers
-reach all 391 native file targets through storage edges. Retaining the exact
-singleton depset in each source target removes one stored provider record per
-target. The 68.40 s O3 replay clears the 391-row body and refuses a later
-243-row body at 131,219 retained facts, 147 over the limit. The refused closure
-contains 7,531 source rows for 6,659 exact frozen occurrence and backing pairs.
-The common seed has zero direct source-only imports. One consumer directly
-imports 86 such arenas and already holds all 86 through other imports. The
-other consumer holds its source arenas transitively. Packing local and foreign
-ordinals in 88 mixed edge blocks cuts the matched closure from 14,416 to
-14,355 edge words. The same import refuses 131,158 facts, 86 over the limit.
-The paired O3 replays take 69.14 s and 69.31 s. All 494 focused O3 checks and
-eight pinned CrateInfo comparisons pass.
-The stock 27 s whole-workload cquery gate remains open.
-The runner returns its 50 control FD credits after reap, stream EOF and close,
-before final verification. All 72 focused and 12 installed O3 checks pass. The
-normal replay returns 903 locked Generate entries and reaches 163 Archives and
-210 finalizations in 27.430 s with 340 peak FD charges and no resource refusal.
-Four installed O3 fixtures pass with and without descriptor sampling. Across
-22 launches on Bubblewrap 0.12.0, the largest sampled descendant family holds
-40 FDs with seven mirror bind pins. Sampling can miss short-lived states. Keep
-the pre-spawn allowance.
-The normal O3 task-clock replay returns 903 locked Generate entries and reaches
-161 Archives and 207 finalizations. Mixed graph computation takes 5.21 s across
-682 retries. The last 512 windows contain 5,918 samples with zero ring loss.
-Leaf counts include 132 DICE key lookups, 109 canonical-label hashes and 108
-path hashes. Canonical-label clone appears in 204 caller samples. Partial
-unwinding limits attribution of dependency validation. Rebuilt dependency and
-transition keys share their existing canonical label and routing hash. All
-13 Analysis, 72 Core and 12 installed O3 checks pass. In alternating normal
-replays, canonical-label clone samples fall from 231–246 to 202–216 and
-Archives reach 162 in both candidates versus 158–159 in controls. Configured
-selection now shares the loaded value through analysis and function ownership.
-All 16 Analysis, seven configured-rule, 72 Core and 12 installed O3 checks pass.
-In four alternating replays, candidates and controls reach 160–161 Archives.
-Clone samples fall from 231–238 to 211–218 and peak Core PSS from 941–943 to
-932–933 MiB. Both sets return 903 locked Generate entries and reach the deadline.
-First configured and null dependency keys retain individual loaded label
-owners. A key can outlive the list while unreferenced siblings retire.
-216 focused and installed O3 checks passed during label-owner qualification.
-Alternating pinned O3 replays reach 163–166 Archives versus 157–161. Label
-clone caller samples fall from 207–215 to 57–85. Paired peak Core PSS falls
-4–6 MiB. All four return 903 locked Generate entries and reach the 27 s work
-deadline. The O3 owner sweep builds all 36 targets. All 312 Starlark-rule
-cases and the complete Bzlmod and Query suites pass. Forty-eight Core
-fixture consumers pass.
-All 1,373 ordinary Loading, 13 Core runtime integration and 70 CLI tests pass
-at O3. Structural diagnostics preserve detached rule, transition and aspect
-metadata. The offline custom-rule case declares FileWrite through the accepted
-Build command. Snapshot evaluation reports its unmet source request. CLI query
-fixtures share the pinned local registry writer and reuse each label-kind
-workspace. The 57-row case takes 0.68 s. The complete CLI sweep takes 184.43 s.
-Two pinned O3 self-cquery replays return 903 locked Generate entries in
-10.55–10.67 s and reach the 27 s work deadline. The measured replay completes
-171 Archives and 217 finalizations. Archive dispatch takes 8.36 s, including
-4.10 s in XZ. The 740 mixed-path retries take 5.21 s. Peak native FDs are 352.
-Aligned attribute rows and shared target ordinals pass 405 O3 checks and public
-cquery (`4a664c247`). The O3 pairs reach 170–171 Archives versus 170.
-Retire the shared package owner and hashed ordinal trial. It passes 1,662 O3
-checks and cuts varied-name lookup in a 64-target package from 18.8 to 9.0 ns.
-Paired 60 s replays add 566–626 ms and reach the same 357 Archives. The 27 s
-deadline cancels two Loading workers through panicking Host glob and package
-inventory DICE checks. Both owners now propagate DICE cancellation through
-package evaluation. All 125 DICE and 1,241 Loading checks pass at O3. Two pinned
-O3 replays return 903 locked Generate entries, reach 175 Archives and 222
-finalizations, and drain at the 27 s work deadline without worker panics.
-DICE packs a six-bit hash fingerprint into each four-byte key-index entry
-and checks full equality for fingerprint matches. All 126 DICE tests pass at
-O3. Alternating pinned replays save 53–59 ms in mixed graph retries, with 177
-Archives versus 176 and 178. All four drain at the work deadline with 338
-peak native FDs.
-Frozen rules share one loaded schema across packages. The inline frozen rule
-shrinks from 360 to 336 bytes. All 1,654 O3 tests and a public CLI cquery pass.
-Sampled anonymous peak PSS falls 12.6–16.3 MiB in paired pinned replays. Both
-builds reach 170–171 Archives, return 903 locked Generate entries and reach
-the 27 s work deadline.
-The opening-frame reuse trial passed 333 O3 checks and added 40–41 ms to
-Archive dispatch in paired replays. Retired at `1b8ec1028`.
-Finalization carries one admission through reap and rechecks scope before the
-full seal. All 154 O3 checks pass (`1e37821e6`). Finalization shifts −11 and
-+12 ms in paired 27 s replays, with 173–175 Archives versus 174–176.
-DICE reuses its pinned task allocation and stores the join adapter inline.
-All 162 O3 DICE checks pass. In paired 60 s diagnostics, the same 1,545 mixed
-retries take 246–421 ms less. All four return 903 locked Generate entries and
-stop with a resource refusal after 350 Archives.
-Repository adoption shares validated rows across successive catalog projections.
-All 77 focused and seven installed O3 checks pass. In alternating pinned
-replays, candidates reach 154–156 Archives versus 156 in both controls.
-Sampled Core PSS is 931–933 MiB versus 935–936 MiB. All four return 903 locked
-Generate entries and reach the work deadline.
-The next O3 replay reaches 155 Archives and 201 finalized workspaces. Mixed
-path retries spend 5.24 s in graph computation. Archive dispatch takes 8.30 s,
-including 4.63 s in extraction. Whole-frontier preflight takes 126 ms.
-TAR path validation and normalization borrow the current header bytes. All 21
-focused and seven installed O3 checks pass. Candidates reach 155–156 Archives
-versus 157 in both controls. All four return 903 locked Generate entries and
-reach the work deadline. Seven XZ decodes take 4.11–4.15 s of 4.63–4.70 s
-extraction, with identical compressed and decoded byte totals.
-A standalone O3 decode of the six pinned archives emits the same 820,514,816
-bytes and per-archive hashes at 64 and 256 KiB output windows. The larger
-window cuts calls from 13,757 to 4,199 and saves about 40 ms of mean decode time.
-Keep the 64 KiB payload scratch.
-The 32-row rule stops 474 of 493 writer pairing decisions. The wider trial
-exposes Host demands in 473–475 decisions and still pairs 11 turns per lane
-(`80f2e987a`). The bounded Host census finds 454 sampled batches with paths
-spelled within the workspace, 433 repeated fingerprints and a longest run of
-179 turns. It skips 25 larger batches and reaches 160 Archives
-(`381736d57`).
-A path-only turn after writer progress cuts the longest Host repeat to two
-and raises path turns from 39 to 229. Candidates reach 119–120 Archives and
-controls reach 155–159. All 47 focused and seven installed checks pass, and
-all four O3 runs reach the work deadline with 903 locked Generate entries.
-Pairing up to 32 demanded workspace Host `lstat` rows after validated writer
-progress pairs 49 turns per O3 run. The paired runs reach 155–156 Archives with
-945–947 MiB sampled Core PSS. Controls reach 158–160 and 932–935 MiB. All 30
-focused and nine installed checks pass. Keep published-root pairing and the
-existing writer priority.
-Earlier path, label and execution-configuration reductions are recorded at
-`1afd55f52`, lines 136–143. One merge per package frontier reduces dependency
-preparation from 0.88% to 0.56% of mixed-retry leaf samples.
-The consumer captures local File depset graphs with exact imported successors.
-Completed projection scratch releases its credit. Exact lookup handles
-membership-filter refusal.
-[Owner measurements][configured-owner-receipts] and [publication trials][prior-publication-trials]
-retain the stopped prefixes and rejected layouts. All 1,863 selected O3 Build
-API, Loading, Analysis and Core checks pass. The fresh release CLI passes
-seven provider cqueries.
-The O3 installed image matches all four checksummed Rust `CrateInfo` cases
-and the same-host Bazel 9.2 `Rustc`, `SymlinkTree` and `RunfilesTree` action
-projections on both Slug CLI routes. Each retained action replay keeps its
-daemon, with byte-identical repeat and restoration within each tool. The
-default CLI refuses General execution at `local_config_cc`. Text aquery with
-`--include_file_write_contents` matches Bazel 9.2 for the three checksummed
-recursive writes, a Unicode executable write, a repo mapping manifest and
-literal and deps source manifests on both O3 Slug routes. The source rows
-cover escaped Unicode aliases, rooted source paths and exact configured
-outputs. Retained source edits and restoration preserve the query text.
-All 111 selected O3 checks pass. Unresolved symlink targets still require
-artifact metadata.
-[Analysis failure events][analysis-failure-events] retain their local prefix.
-The default-feature O3 sweeps pass the four Analysis regressions and all
-1,238 ordinary Loading tests.
-[Current O3 profiles][critical-profile] identify single-block XZ preparation,
-sealed-file comparison and workspace realization. [Packed-body digests][packed-seal-digest]
-share SHA-256 on the same immutable allocation and keep full native verification.
-[Native sealing][native-workspace-digest] derives the existing v2 workspace
-digest from its verified file reads using the [matched stream][distinct-workspace-digest].
-[Path observation merges][presorted-path-union] carry stored hashes and publish
-their already ordered rows directly. Native batch handoffs retain a single
-producer's validated map. Mixed batches keep sorted conflict detection and
-first-owner retention. All 70 selected default-feature O3 Core checks pass.
+### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons and verifies pinned CrateInfo, executable and cache records. O3 Slug
-takes 5.57–5.67 s first and 2.93–2.95 s on repeat. Bazel 9.2 takes 2.90–3.10 s
-and 41–45 ms. The first-Build ratio is 1.80–1.96× against the 1.25× gate.
-Slug certifies outputs before staging inputs and recertifies sources on misses.
-Keep full CAS readback before Execute. Bazel's `RemoteExecutionCache` caches
-presence and successful uploads.
-
-[Retained Build profiles][retained-build-history] identify rooted reads and
-Archive verification before REAPI, then SHA-256 in CAS readback and upload.
-Archive seal reuse saves 302–330 ms on first Build with full rooted reads,
-scope/history checks and receipt publication. Artifact-owner configuration
-hashes save 117–151 ms first and 121–170 ms on repeat with structural equality.
-CAS readback uses two responses, 1 MiB requests and an eight-entry window with
-digest-ordered results and failures. Keep packed four-block Archive bodies
-under the 2 MiB construction allowance and full scope, frame and EOF checks.
-
-[Repository lifecycle and source receipts][source-lifecycle-history] cover
-Rust argv (exact), ActionKey (deferred), transport and storage trials, and
-accepted receipt links. Held readers and post-miss Host drift block Execute.
-Close Process before transport, drain on the original clock and keep dormant
-backing charged. Retire readback before cleanup and registry after DICE idle.
-H2 cancellation closes the connection. [NativeLink 1.7.1][native-cancel]
-returns `UNIMPLEMENTED` for `CancelOperation`. Charge launcher FDs until drop
-and attest directory, mount and namespace at admission and dispatch.
-Sealed capture retains both manifests and retires the FD before its credit.
-Preserve publication, readers, quotas, clocks, PID1, rooted IO, codecs and history.
-Exclude private message parsing, blind retries, unproven API repair, diagnostics
-as activation, source-demand pruning, Need cacheability, new routes, unselected
-syntax, global path caches and concurrent Archive batching.
-
-[XZ][xz-design], [six archives][xz-receipt],
-[Archive][frontier], [Registration][registration].
+daemons. Pinned CrateInfo, executable and cache records agree. Slug O3 takes
+5.57–5.67 s on first Build and 2.93–2.95 s on repeat. Bazel 9.2 takes
+2.90–3.10 s and 41–45 ms. First Build remains 1.80–1.96× against the 1.25× gate.
+[Retained Build profiles][retained-build-history] identify rooted Archive
+verification and CAS SHA-256 readback. [O3 query profiles][critical-profile]
+identify single-block XZ preparation, sealed-file comparison and workspace
+realization. At the 27 s deadline, sampled configured work includes DICE
+lookup, label and path hashing, and string/vector allocation. Keep full CAS
+readback before Execute and the rooted scope, frame and EOF checks.
 
 ## Outcome and compatibility
 
@@ -516,116 +122,29 @@ Count shared address spaces once.
 
 ## Evidence and history
 
-Receipts at `7f99dd867`. [Archive writer][archive-writes],
-[attribution][attribution], [Glob][glob], [Links][links], [Source quotas][source-quota],
-[Loading][loading], [Process views][process-views], [Admission][admission]
-and [BuildInfo][buildinfo].
+The pre-compaction packet preserves the measured baselines, rejected trials,
+and their source and fixture links.
 
-Configured closure chronology is in `current-packet.md` at `09b9a74d6`,
-lines 53–178. It covers source mappings, file stores, provider and depset
-backings, producer refusals, and per-owner replay receipts.
-Configured capture and regional composition receipts are in the same file at
-`56e9cf9b1`, lines 146–185. They cover Args source audit, guarded memoization,
-regional suffix reuse, rejected overlap trials, and the pinned O3 refusals.
-The retained Build chronology is in the same file at `bb8eb8180`, lines 81–117.
-It covers cache recovery, SHA-256 profiles, packed allocation, the transport
-boundary, rooted drains and compact writer receipts.
+- [Input custody, CPU profiles and staged Archive realization](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L8-L147).
+- [Configured publication, File cover and guarded closure](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L149-L267).
+- [Deadline profiles, label ownership and allocation trials](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L268-L376).
+- [Installed correctness and retained Build](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L377-L423).
+- [Repository lifecycle, quota receipts and earlier Git anchors](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L424-L541).
 
-Chronology at `1405f5a20c27a9758152edf8f9915d2d49511c67`.
-
-- `current-packet.md`, lines 6–184 for XZ, glob, body representation, archive
-  acquisition and union. Lines 186–300 cover hashing, typed Registration,
-  lookahead, cutoff, Source placement and retention. Lines 301–382 cover native
-  ownership, runner, Source transport, retirement and predecessors.
-- `2026-06-26-slug-v2-clean-restart.md`, lines 39–272 for completed components,
-  stopped prefixes and deferred gates.
-
-[xz-design]: wp1225-general-repository-workspace-design.md#pinned-single-threaded-xz-library-revision
-[xz-receipt]: wp1225-xz-library-revision-acceptance-2026-11-10.json
-[archive-writes]: wp1225-general-repository-workspace-design.md#complete-framed-body-comparison-without-discarded-digest
-[frontier]: wp1225-general-repository-workspace-design.md#authentic-rust-archive-frontier
-[attribution]: wp1225-general-repository-workspace-design.md#bounded-dice-family-attribution
-[registration]: wp1225-general-repository-workspace-design.md#bounded-typed-registration-failure-projection
 [retirement]: wp1225-profile-retirement-acceptance-2026-11-08.json
 [bridge]: wp1225-general-repository-workspace-design.md#selected-source-snapshot-bridge-accepted-inactive-component
 [lease]: wp1225-general-repository-workspace-design.md#physical-root-spelling-and-repeated-attachment
 [design]: wp1225-general-repository-workspace-design.md
-[archive-floor]: wp1225-general-repository-workspace-design.md#cold-repository-realization-across-bounded-stages
-[operation-upper-growth]: wp1225-pinned-operation-upper-growth.json
 [configured-frontier]: wp1225-pinned-configured-frontier.json
-[writable-inodes]: wp1225-projected-archive-writable-inodes.json
-[physical-demand-roots]: wp1225-physical-demand-root-selection.json
-[file-replay]: wp1225-file-replay-body-reuse.json
-[query-preparation]: wp1225-pinned-query-preparation.json
-[git-mirror]: wp1225-pinned-git-mirror-listing.json
-[configured-dependencies]: wp1225-pinned-configured-dependencies.json
-[function-owner-admission]: wp1225-function-owner-physical-admission.json
-[catalog-memo]: wp1225-function-owner-catalog-memo.json
-[descriptor-memo]: wp1225-function-owner-descriptor-memo.json
-[reference-tables]: wp1225-function-owner-reference-tables.json
-[remaining-frontier]: wp1225-configured-remaining-frontier.json
-[dice-qualification]: wp1225-bounded-dice-qualification.json
-[source-cutoff]: wp1225-source-population-cutoff.json
-[archive-offsets]: wp1225-archive-input-offsets.json
-[launch-deadline]: wp1225-native-launch-deadline.json
-[detector-profile]: wp1225-configured-detector-profile.json
-[detector-retirement]: wp1225-configured-detector-retirement.json
-[glob-prefix]: wp1225-host-glob-observation-prefix.json
-[validated-epoch-union]: wp1225-validated-observation-union.json
-[analysis-failure-events]: wp1225-analysis-failure-events.json
-[prior-publication-trials]: https://github.com/ZeromatterOSS/slug/blob/957dd9560/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L48-L111
-[configured-owner-receipts]: https://github.com/ZeromatterOSS/slug/blob/4f07803ee/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L62-L92
 [retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
-[source-lifecycle-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L377-L413
-[canonical-import-visits]: wp1225-canonical-import-visits.json
-[seal-row-counts]: wp1225-seal-row-counts.json
 [critical-profile]: wp1225-current-critical-profile.json
-[packed-seal-digest]: wp1225-packed-seal-digest.json
-[distinct-workspace-digest]: wp1225-distinct-workspace-digest.json
-[native-workspace-digest]: wp1225-native-workspace-digest.json
-[presorted-path-union]: wp1225-presorted-path-union.json
-[scratch-equality]: wp1225-selected-scratch-equality.json
-[sealed-image-copy]: wp1225-selected-image-copy-digest.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
-[stage8]: wp1225-current-public-rust-analysis-2026-11-29.json
-[macro]: wp1225-rust-proc-macro-replay-2026-11-30.json
-[repo-values]: wp1225-generated-route-diagnostic-2026-11-30.json
-[root-mapping]: wp1225-root-load-correctness-2026-11-30.json
-[selected-distdir]: wp1225-selected-download-distdir-2026-11-30.json
-[download-owner]: wp1225-selected-download-retention-2026-11-30.json
-[selected-trace]: wp1225-selected-generator-stat-2026-11-30.json
-[scratch-replay]: wp1225-selected-terminal-publication-2026-11-30.json
-[scratch-handoff]: wp1225-generated-alias-query-2026-11-30.json
 [stage9]: 09-v1-extraction-ledger.md
 [dice]: ../../../../docs/developers/dice.md
 [readiness]: bootstrap-readiness.md
 [prequeue-current]: wp1225-retained-gate-after-upload-body-sha-2026-11-30.json
-[ordered-files]: wp1225-ordered-file-frontier-trial-2026-11-29.json
-[sealed-sha]: wp1225-sealed-candidate-sha-2026-11-29.json
-[compact-frames]: wp1225-compact-source-frames-2026-11-29.json
-[native-recurrence]: wp1225-retained-native-operation-repeat-2026-11-29.json
-[earned-digests]: wp1225-archive-earned-digests-2026-11-29.json
-[archive-placement]: wp1225-archive-placement-2026-11-29.json
-[bcr-paths]: wp1225-bcr-borrowed-paths-2026-11-29.json
-[source-restore]: wp1225-source-restore-budget-2026-11-29.json
-[packed-read]: wp1225-packed-read-layout-2026-11-29.json
-[archive-handoff]: wp1225-earned-archive-digest-handoff-2026-11-29.json
-[bootstrap-launch]: wp1225-workspace-bootstrap-launch-2026-11-29.json
-[confined-helper]: wp1225-confined-bundled-helper-2026-11-29.json
 [installed-sweep]: wp1225-current-protected-correctness-2026-11-29.json
 [installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
-[compact-layout]: wp1225-compact-source-layout-2026-11-29.json
-[source-archive-phases]: wp1225-source-manifest-buffer-2026-11-30.json
-[rust-oracle]: ../../../../tests/v2_oracle/fixtures/rules-rust-073-toolchain-owner/fixture.toml
-[public-rust-correctness]: wp1225-public-rust-correctness-refresh.json
-[glob]: wp1225-repository-glob-anchor-acceptance-2026-11-10.json
-[links]: wp1225-source-links-acceptance-2026-11-08.json
-[source-quota]: wp1225-source-quota-acceptance-2026-11-08.json
-[loading]: wp1225-original-loading-acceptance-2026-11-08.json
-[process-views]: wp1225-native-process-views-acceptance-2026-11-08.json
-[admission]: wp1225-selected-view-admission-acceptance-2026-11-08.json
-[buildinfo]: wp1224-general-build-info-transform-acceptance-2026-10-18.json
-[native-cancel]: https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-service/src/execution_server.rs#L518-L523
