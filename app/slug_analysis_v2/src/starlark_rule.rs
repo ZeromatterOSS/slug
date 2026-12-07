@@ -2165,6 +2165,7 @@ pub(crate) fn evaluate_loaded_rule(
     workspace_status: Arc<slug_build_api_v2::WorkspaceStatusArtifacts>,
     target: &slug_loading_v2::PackageTarget,
     key: ConfiguredTargetKey,
+    edge_storage: Option<Arc<slug_build_api_v2::published_value::PackedEdgeStorage>>,
     package_path: &str,
     dependencies: Vec<PreparedDependency>,
     resolved_attributes: Vec<ResolvedRuleAttribute>,
@@ -2560,6 +2561,7 @@ pub(crate) fn evaluate_loaded_rule(
     .map_err(LoadedRuleError::from_starlark_error)?;
 
     let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)?;
+    publisher.use_packed_edge_storage(edge_storage);
     publisher.attach_capture_origins(capture_origins)?;
     let returned = build_info_transform::returned_providers(returned);
     let track_provider_regions = (1..=u64::BITS as usize).contains(&returned.len());

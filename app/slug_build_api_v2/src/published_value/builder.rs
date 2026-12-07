@@ -25,6 +25,7 @@ pub struct PublishedValueArenaBuilder {
     source_artifact_rows: fxhash::FxHashMap<usize, source_artifacts::SourceOccurrences>,
     source_rows: source_alias_rows::SourceRowCounts,
     edges: Vec<PublishedEdge>,
+    edge_storage: Option<Arc<PackedEdgeStorage>>,
     pack_edge_backing: bool,
     relocated_edge_backing: bool,
     backing_ordinals: EdgeBackingOrdinals,
@@ -87,6 +88,11 @@ pub struct PublishedValueArenaBuilder {
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
+    #[doc(hidden)]
+    pub fn use_packed_edge_storage(&mut self, storage: Option<Arc<PackedEdgeStorage>>) {
+        self.edge_storage = storage;
+    }
+
     #[doc(hidden)]
     pub const fn source_reference_storage_bytes() -> usize {
         SOURCE_REFERENCE_BYTES
@@ -541,7 +547,7 @@ impl PublishedValueArenaBuilder {
         let len = self.edges.len();
         let packing = self.backing_ordinals.packing(len, work_available);
         let records = packing.records;
-        let bytes = records * std::mem::size_of::<u64>();
+        let bytes = PackedEdgeWords::storage_bytes(records);
         if records >= len || packing.work() > work_available || bytes > BYTE_LIMIT - self.bytes {
             return Ok(None);
         }
@@ -551,7 +557,19 @@ impl PublishedValueArenaBuilder {
             self.charge_visit()?;
         }
         self.producer_scratch_bytes += len * std::mem::size_of::<PublishedEdge>();
-        Ok(Some(PackedEdgeWords::pack_checked(&self.edges, packing)))
+        let mut edges = PackedEdgeWords::pack_checked(&self.edges, packing);
+        // Hash the candidate and allow one full comparison on a pool hit.
+        let sharing_work = 2 * records + 1;
+        if sharing_work <= work_available - packing.work()
+            && self.packed_backing_proof_fits(sharing_work)
+            && let Some(storage) = self.edge_storage.clone()
+        {
+            for _ in 0..sharing_work {
+                self.charge_visit()?;
+            }
+            edges.share_in(&storage);
+        }
+        Ok(Some(edges))
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
@@ -1067,7 +1085,7 @@ impl PublishedValueArenaBuilder {
             })?;
         let row_backings = self.finish_row_backings()?;
         let name_rows = std::mem::take(&mut self.name_tables.rows);
-        let (shared, source_body_paid) =
+        let (mut shared, source_body_paid) =
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
         let index_header = std::mem::size_of::<row_backing_accounting::RegionRowBackingIndex>()
             + 2 * std::mem::size_of::<usize>();
@@ -1107,6 +1125,9 @@ impl PublishedValueArenaBuilder {
             optional_work /= self.regional_compaction_share.max(1);
         }
         let packed_edges = self.pack_edge_words(optional_work)?;
+        if let Some(edges) = &packed_edges {
+            self.admit_packed_edge_backing(edges, &mut shared)?;
+        }
         if packed_edges.is_none()
             && self.relocated_edge_backing
             && self.edges.len() < self.edges.capacity()
@@ -1229,8 +1250,8 @@ impl PublishedValueArenaBuilder {
         // Host maps dropped at producer finish, and validators above returned
         // only scalar heights. Keep their full charges in live B, excluding only
         // the proven local scratch subset from these immutable certificates.
-        let local_mapping_reuse =
-            shared.additional_mapping_bytes(self.retained_backings.imported)?;
+        let local_backing_reuse =
+            shared.additional_backing_bytes(self.retained_backings.imported)?;
         let retained_bytes = intrinsic_shape
             .bytes
             .checked_sub(self.producer_scratch_bytes)
@@ -1238,7 +1259,7 @@ impl PublishedValueArenaBuilder {
                 complete_shape
                     .bytes
                     .checked_sub(self.producer_scratch_bytes)
-                    .and_then(|bytes| bytes.checked_sub(local_mapping_reuse)),
+                    .and_then(|bytes| bytes.checked_sub(local_backing_reuse)),
             )
             .ok_or_else(|| {
                 self.failed_budget = true;

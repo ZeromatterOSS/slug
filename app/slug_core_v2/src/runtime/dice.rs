@@ -6689,6 +6689,9 @@ impl WorkspaceRuntime {
         };
         let mut dice_builder = Dice::builder();
         dice_builder.set(slug_build_api_v2::SourceArtifactOrdinals::default());
+        dice_builder.set(Arc::new(
+            slug_build_api_v2::published_value::PackedEdgeStorage::default(),
+        ));
         dice_builder.set(slug_identity_v2::SourceTargetNames::new(
             slug_build_api_v2::published_value::NODE_LIMIT,
             slug_build_api_v2::published_value::BYTE_LIMIT,

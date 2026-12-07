@@ -24,6 +24,7 @@ enum Backing {
     FeatureModel(usize),
     Row(RowBackingKind, usize),
     NameTable(usize),
+    PackedEdges(usize),
     RunfilesEntries(usize),
     RunfilesPackage(usize),
     OwnerProviders(usize),
@@ -52,7 +53,8 @@ pub(super) struct SharedBackingReuse {
     feature_visits: usize,
     row_backing_visits: usize,
     name_visits: usize,
-    mapping_bytes: usize,
+    edge_words: usize,
+    backing_bytes: usize,
     owner_body_visits: usize,
     root_owner_body_visits: usize,
 }
@@ -63,7 +65,8 @@ impl SharedBackingReuse {
             .checked_sub(self.source_body_facts)?
             .checked_sub(self.feature_visits)?
             .checked_sub(self.row_backing_visits)?
-            .checked_sub(self.name_visits)
+            .checked_sub(self.name_visits)?
+            .checked_sub(self.edge_words)
     }
 
     pub(super) fn remove_owner_visits(self, raw: usize) -> Option<usize> {
@@ -74,13 +77,13 @@ impl SharedBackingReuse {
         raw.checked_sub(self.root_owner_body_visits)
     }
 
-    pub(super) fn additional_mapping_bytes(
+    pub(super) fn additional_backing_bytes(
         self,
         prior: Self,
     ) -> Result<usize, PublishedValueError> {
-        self.mapping_bytes
-            .checked_sub(prior.mapping_bytes)
-            .ok_or(PublishedValueError::Invalid("shared mapping byte proof"))
+        self.backing_bytes
+            .checked_sub(prior.backing_bytes)
+            .ok_or(PublishedValueError::Invalid("shared backing byte proof"))
     }
 
     fn repeat(
@@ -102,6 +105,7 @@ impl SharedBackingReuse {
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
+            (_, Backing::PackedEdges(_)) => &mut self.edge_words,
             (
                 _,
                 Backing::RunfilesEntries(_)
@@ -131,8 +135,8 @@ impl SharedBackingReuse {
             .checked_add(rows)
             .ok_or(PublishedValueError::Limit("shared backing visits"))?;
         if paid {
-            self.mapping_bytes = self
-                .mapping_bytes
+            self.backing_bytes = self
+                .backing_bytes
                 .checked_add(
                     rows * std::mem::size_of::<(
                         slug_identity_v2::ApparentRepoName,
@@ -148,7 +152,7 @@ impl SharedBackingReuse {
 #[derive(Clone, Copy, Debug, Allocative)]
 struct BackingProof {
     visits: u32,
-    mapping_paid: bool,
+    bytes_paid: bool,
 }
 
 impl BackingProof {
@@ -157,19 +161,19 @@ impl BackingProof {
         shared: &mut SharedBackingReuse,
         backing: Backing,
         facts: usize,
-        mapping_bytes: usize,
+        backing_bytes: usize,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
         if self.visits as usize != facts {
             return Err(PublishedValueError::Invalid("shared backing visit proof"));
         }
-        if self.mapping_paid {
-            shared.mapping_bytes = shared
-                .mapping_bytes
-                .checked_add(mapping_bytes)
+        if self.bytes_paid {
+            shared.backing_bytes = shared
+                .backing_bytes
+                .checked_add(backing_bytes)
                 .ok_or(PublishedValueError::Limit("shared mapping bytes"))?;
         } else {
-            self.mapping_paid = mapping_bytes != 0;
+            self.bytes_paid = backing_bytes != 0;
         }
         shared.repeat(backing, facts, route)
     }
@@ -630,6 +634,9 @@ impl PublishedValueArenaBuilder {
         let before = self.visits;
         let result = (|| {
             let mut shared = self.retained_backings.imported;
+            if let ArenaEdges::Packed(edges) = &arena.0.edges {
+                self.admit_packed_edge_backing(edges, &mut shared)?;
+            }
             for (index, source) in arena.sources().iter().enumerate() {
                 self.charge_visit()?;
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
@@ -684,6 +691,35 @@ impl PublishedValueArenaBuilder {
         // still pays every certificate read, lookup and insertion above.
         self.closure_walk_visits += self.visits - before;
         result
+    }
+
+    pub(super) fn packed_backing_proof_fits(&self, lookup_work: usize) -> bool {
+        let inherited = self
+            .retained_backings
+            .first_row_index
+            .as_ref()
+            .is_some_and(|index| index.full_closure);
+        let probes = 2 + if inherited { DEPTH_LIMIT } else { 0 };
+        lookup_work + probes <= NODE_LIMIT - self.charged_visits()
+            && backing_table_growth_bytes(&self.retained_backings.seen) <= BYTE_LIMIT - self.bytes
+    }
+
+    pub(super) fn admit_packed_edge_backing(
+        &mut self,
+        edges: &PackedEdgeWords,
+        shared: &mut SharedBackingReuse,
+    ) -> Result<(), PublishedValueError> {
+        if let Some((allocation, words, bytes)) = edges.shared_backing() {
+            self.charge_visit()?;
+            self.admit_backing(
+                shared,
+                Backing::PackedEdges(allocation),
+                words,
+                bytes,
+                BackingRoute::Arena,
+            )?;
+        }
+        Ok(())
     }
 
     pub(super) fn count_local_backing_reuse(
@@ -996,7 +1032,7 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
         backing: Backing,
         facts: usize,
-        mapping_bytes: usize,
+        backing_bytes: usize,
         route: BackingRoute,
     ) -> Result<(), PublishedValueError> {
         if facts == 0 {
@@ -1043,8 +1079,8 @@ impl PublishedValueArenaBuilder {
                 },
             )?
         {
-            let store_paid = !prior.mapping_paid && mapping_bytes != 0;
-            prior.repeat(shared, backing, facts, mapping_bytes, route)?;
+            let store_paid = !prior.bytes_paid && backing_bytes != 0;
+            prior.repeat(shared, backing, facts, backing_bytes, route)?;
             if !store_paid {
                 let seen = &mut self.retained_backings.seen;
                 // Reuse the paid bucket only. The inherited scope owns the
@@ -1060,12 +1096,11 @@ impl PublishedValueArenaBuilder {
         let map = &mut self.retained_backings.seen;
         if map.len() == map.capacity() {
             if let Some(prior) = map.get_mut(&backing) {
-                return prior.repeat(shared, backing, facts, mapping_bytes, route);
+                return prior.repeat(shared, backing, facts, backing_bytes, route);
             }
             // A full table needs an extra probe and a metered reservation
             // before asking for an entry. Hits must never grow the table.
-            let buckets = ((map.len() + 1) * 4).next_power_of_two().max(4);
-            let scratch = buckets * (std::mem::size_of::<(Backing, BackingProof)>() + 1) + 32;
+            let scratch = backing_table_growth_bytes(map);
             self.charge_visit()?;
             self.producer_scratch().charge_bytes(scratch)?;
             self.retained_backings.scratch_bytes += scratch;
@@ -1077,13 +1112,13 @@ impl PublishedValueArenaBuilder {
             Entry::Occupied(mut prior) => {
                 prior
                     .get_mut()
-                    .repeat(shared, backing, facts, mapping_bytes, route)
+                    .repeat(shared, backing, facts, backing_bytes, route)
             }
             Entry::Vacant(slot) => {
                 slot.insert(BackingProof {
                     visits: u32::try_from(facts)
                         .map_err(|_| PublishedValueError::Limit("shared backing visits"))?,
-                    mapping_paid: mapping_bytes != 0,
+                    bytes_paid: backing_bytes != 0,
                 });
                 if let Some(row) = other_kind {
                     self.match_regional_local_row(&row)?;
@@ -1099,13 +1134,13 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
         backing: Backing,
         facts: usize,
-        mapping_bytes: usize,
+        backing_bytes: usize,
         route: BackingRoute,
     ) -> Result<bool, PublishedValueError> {
         let Some(prior) = self.retained_backings.seen.get_mut(&backing) else {
             return self.reuse_borrowed_row(shared, backing, facts, route);
         };
-        prior.repeat(shared, backing, facts, mapping_bytes, route)?;
+        prior.repeat(shared, backing, facts, backing_bytes, route)?;
         Ok(true)
     }
 
@@ -1191,6 +1226,14 @@ fn merge_backing_word(word: &mut u64, bits: u64) -> u32 {
     repeated
 }
 
+fn backing_table_growth_bytes(map: &fxhash::FxHashMap<Backing, BackingProof>) -> usize {
+    if map.len() < map.capacity() {
+        return 0;
+    }
+    let buckets = ((map.len() + 1) * 4).next_power_of_two().max(4);
+    buckets * (size_of::<(Backing, BackingProof)>() + 1) + 32
+}
+
 fn feature_backing(row: &PublishedNode) -> Result<(Backing, usize), PublishedValueError> {
     let PublishedNode::Native(atom) = row else {
         return Err(PublishedValueError::Invalid("feature atom index"));
@@ -1209,7 +1252,7 @@ mod tests {
     fn mapping_authority_reuses_repeats_and_checks_the_first_paid_occurrence() {
         let source = retained_facts::tests::source(16);
         let mapping = &source.data().root.repository_mapping;
-        let mapping_bytes = std::mem::size_of_val(mapping.as_ref());
+        let backing_bytes = std::mem::size_of_val(mapping.as_ref());
         let mut draft = PublishedValueArenaBuilder::new();
         retained_facts::tests::code(&mut draft, source.clone());
         let mut shared = SharedBackingReuse::default();
@@ -1217,24 +1260,24 @@ mod tests {
             |draft: &mut PublishedValueArenaBuilder, shared: &mut SharedBackingReuse, paid| {
                 let visits = draft.charged_visits();
                 let rows = shared.mapping_rows;
-                let bytes = shared.mapping_bytes;
+                let bytes = shared.backing_bytes;
                 draft
                     .count_source_backing_reuse(&source, paid, shared)
                     .unwrap();
                 (
                     draft.charged_visits() - visits,
                     shared.mapping_rows - rows,
-                    shared.mapping_bytes - bytes,
+                    shared.backing_bytes - bytes,
                 )
             };
         let (initial, rows, bytes) = count(&mut draft, &mut shared, false);
         assert!(initial >= 2);
         assert_eq!((rows, bytes), (16, 0));
         assert_eq!(count(&mut draft, &mut shared, false), (0, 32, 0));
-        assert_eq!(count(&mut draft, &mut shared, true), (1, 32, mapping_bytes));
+        assert_eq!(count(&mut draft, &mut shared, true), (1, 32, backing_bytes));
         assert_eq!(
             count(&mut draft, &mut shared, true),
-            (0, 32, 2 * mapping_bytes)
+            (0, 32, 2 * backing_bytes)
         );
 
         let distinct = CallableSourceAuthority::new(source.data().clone()).unwrap();

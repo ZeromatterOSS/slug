@@ -39,9 +39,13 @@ nine required child guards and could release 5,506 raw facts before paying for
 a projected body. The full consumer needs every row. Across the refused
 closure, byte-identical packed edge arrays account for 3,665 duplicate words.
 The 65.60 s follow-up finds zero matches through existing import guards and
-130 words across two matches within paid publication scopes. The remaining
-duplicates cross publication scopes. A sharing design needs an explicit owner
-and byte budget for the lookup and actual shared allocations.
+130 words across two matches within paid publication scopes. The workspace
+DICE lookup shares the exact packed arrays and caps its retained index and
+pinned payloads at 1 MiB. The paired O3 replay admits the 1,293-row import at
+128,657 facts, down from 132,322. The later refusal has 3,757 shared words
+in its closure and reaches 131,171 facts on a 67-row import. Both consumers
+reach the same two rows. The O3 pair takes 66.26 s and 66.49 s. All 498 focused
+O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

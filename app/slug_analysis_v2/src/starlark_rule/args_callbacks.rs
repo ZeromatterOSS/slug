@@ -91,6 +91,12 @@ impl<'v> Publisher<'v> {
     pub(super) fn track_retention_regions(&mut self) -> Result<(), String> {
         self.graph.track_retention_regions()
     }
+    pub(super) fn use_packed_edge_storage(
+        &mut self,
+        storage: Option<Arc<slug_build_api_v2::published_value::PackedEdgeStorage>>,
+    ) {
+        self.graph.use_packed_edge_storage(storage);
+    }
     pub(super) fn capture_provider(
         &mut self,
         value: Value<'v>,

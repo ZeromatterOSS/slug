@@ -59,6 +59,8 @@ pub use depset_backing::PublishedDepsetInput;
 pub use depset_backing::PublishedDepsetInputs;
 use depset_backing::PublishedDepsetRange;
 use edge_backing::ArenaEdges;
+#[doc(hidden)]
+pub use edge_backing::PackedEdgeStorage;
 pub use edge_backing::PublishedEdges;
 pub(crate) use equality::OriginalComparison;
 pub use ids::*;

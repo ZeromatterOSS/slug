@@ -148,7 +148,8 @@ impl PublishedValueArenaBuilder {
         let has_backings = !arena.sources().is_empty()
             || !arena.0.feature_atoms.is_empty()
             || !arena.0.row_backings.is_empty()
-            || !arena.0.name_rows.is_empty();
+            || !arena.0.name_rows.is_empty()
+            || matches!(&arena.0.edges, ArenaEdges::Packed(edges) if edges.shared_backing().is_some());
         let mut shared = self.retained_backings.imported;
         if !has_backings {
             check_visits(self, shared)?;
@@ -165,11 +166,11 @@ impl PublishedValueArenaBuilder {
         }
         // Keep raw local bytes in the sealed arena so every later closure can
         // charge the first guard independently of its import order.
-        let reused = shared.additional_mapping_bytes(self.retained_backings.imported)?;
+        let reused = shared.additional_backing_bytes(self.retained_backings.imported)?;
         let retained_bytes = shape
             .bytes
             .checked_sub(reused)
-            .ok_or(PublishedValueError::Invalid("import mapping byte proof"))?;
+            .ok_or(PublishedValueError::Invalid("import backing byte proof"))?;
         let storage = crate::DepsetStorageCharge {
             nodes: shape.nodes,
             edges: shape.edges,

@@ -1,5 +1,7 @@
 //! Compact ordered destinations in one word allocation.
 use std::ops::Range;
+use std::sync::Mutex;
+use std::sync::Weak;
 
 use super::ids::EdgeRun;
 use super::ids::SharedArenaEdges;
@@ -385,17 +387,42 @@ impl EdgePacking {
 
 #[derive(Debug, Allocative)]
 pub(super) struct PackedEdgeWords {
-    pub(super) words: Box<[u64]>,
+    pub(super) words: Arc<[u64]>,
     pub(super) len: usize,
     pub(super) layout: EdgeWordLayout,
+    shared: bool,
 }
 
 impl PackedEdgeWords {
+    pub(super) fn storage_bytes(records: usize) -> usize {
+        records * size_of::<u64>() + 2 * size_of::<usize>()
+    }
+
+    pub(super) fn shared_backing(&self) -> Option<(usize, usize, usize)> {
+        self.shared.then(|| {
+            let records = self.words.len();
+            (
+                self.words.as_ptr() as usize,
+                records,
+                Self::storage_bytes(records),
+            )
+        })
+    }
+
+    pub(super) fn share_in(&mut self, storage: &PackedEdgeStorage) {
+        if let Some(shared) = storage.share(&self.words, fxhash::hash64(&*self.words)) {
+            self.words = shared;
+            self.shared = true;
+        }
+    }
+
     pub(super) fn pack_checked(edges: &[PublishedEdge], packing: EdgePacking) -> Self {
         const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
         let len = edges.len();
         let layout = packing.layout;
-        let mut words = vec![0; packing.records].into_boxed_slice();
+        // RepeatN has an exact length, allowing Arc to allocate the slice directly.
+        let mut storage: Arc<[u64]> = std::iter::repeat_n(0, packing.records).collect();
+        let mut words = Arc::get_mut(&mut storage).expect("newly allocated edge words");
         match layout {
             EdgeWordLayout::Interleaved {
                 node_bits,
@@ -492,7 +519,12 @@ impl PackedEdgeWords {
                 debug_assert_eq!(offset, words.len());
             }
         }
-        Self { words, len, layout }
+        Self {
+            words: storage,
+            len,
+            layout,
+            shared: false,
+        }
     }
 
     fn block_header(
@@ -740,6 +772,124 @@ impl PackedEdgeWords {
             }
         }
     }
+}
+
+/// Workspace-local reuse of packed words. An arena keeps its own layout and
+/// coordinate space even when the numerical payload is shared.
+#[derive(Debug)]
+pub struct PackedEdgeStorage {
+    state: Mutex<PackedEdgeStorageState>,
+    byte_limit: usize,
+}
+
+impl Default for PackedEdgeStorage {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            // Includes both retained hash storage and words pinned by dead weak entries.
+            byte_limit: 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct PackedEdgeStorageState {
+    entries: fxhash::FxHashMap<u64, EdgeStorageEntry>,
+    words_bytes: usize,
+    table_bytes: usize,
+    until_prune: usize,
+}
+
+#[derive(Debug)]
+struct EdgeStorageEntry {
+    words: Weak<[u64]>,
+    bytes: usize,
+}
+
+impl PackedEdgeStorageState {
+    fn growth_bytes(&self) -> usize {
+        if self.entries.len() < self.entries.capacity() {
+            return 0;
+        }
+        let buckets = ((self.entries.len() + 1) * 4).next_power_of_two();
+        buckets * (size_of::<(u64, EdgeStorageEntry)>() + 1) + 32
+    }
+
+    fn fits(&self, bytes: usize, limit: usize) -> bool {
+        self.words_bytes + self.table_bytes + self.growth_bytes() + bytes <= limit
+    }
+
+    fn prune(&mut self) {
+        self.entries.retain(|_, entry| {
+            if entry.words.strong_count() == 0 {
+                self.words_bytes -= entry.bytes;
+                false
+            } else {
+                true
+            }
+        });
+        // Amortize a full sweep across later misses when all entries are live.
+        self.until_prune = self.entries.len();
+    }
+}
+
+impl PackedEdgeStorage {
+    fn share(&self, words: &Arc<[u64]>, hash: u64) -> Option<Arc<[u64]>> {
+        if words.is_empty() {
+            return None;
+        }
+        let mut state = self.state.lock().expect("packed edge storage");
+        if let Some(entry) = state.entries.get(&hash) {
+            if let Some(prior) = entry.words.upgrade() {
+                return (*prior == **words).then_some(prior);
+            }
+            state.words_bytes -= state.entries.remove(&hash).expect("present entry").bytes;
+        }
+        let bytes = PackedEdgeWords::storage_bytes(words.len());
+        if !state.fits(bytes, self.byte_limit) {
+            if state.until_prune != 0 {
+                state.until_prune -= 1;
+                return None;
+            }
+            state.prune();
+            if !state.fits(bytes, self.byte_limit) {
+                return None;
+            }
+        }
+        let growth = state.growth_bytes();
+        if growth != 0 {
+            state.entries.try_reserve(1).ok()?;
+            state.table_bytes = state.table_bytes.max(growth);
+        }
+        state.entries.insert(
+            hash,
+            EdgeStorageEntry {
+                words: Arc::downgrade(words),
+                bytes,
+            },
+        );
+        state.words_bytes += bytes;
+        Some(words.clone())
+    }
+}
+
+#[test]
+fn packed_edge_pool_refuses_collisions_and_reclaims_expired_storage_under_pressure() {
+    let first: Arc<[u64]> = Arc::from([1; 8]);
+    let other: Arc<[u64]> = Arc::from([2; 8]);
+    let storage = PackedEdgeStorage {
+        byte_limit: PackedEdgeStorageState::default().growth_bytes()
+            + PackedEdgeWords::storage_bytes(first.len()),
+        state: Mutex::default(),
+    };
+    assert!(Arc::ptr_eq(&storage.share(&first, 1).unwrap(), &first));
+    assert!(storage.share(&other, 1).is_none());
+    assert!(storage.share(&other, 2).is_none());
+    drop(first);
+    // The preceding miss may have delayed the next bounded prune.
+    let recovered = (0..2).find_map(|_| storage.share(&other, 2)).unwrap();
+    assert!(Arc::ptr_eq(&recovered, &other));
+    assert_eq!(storage.state.lock().unwrap().entries.len(), 1);
 }
 
 #[test]

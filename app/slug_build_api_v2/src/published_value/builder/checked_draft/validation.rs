@@ -792,7 +792,7 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     assert_eq!(stored.shape().visits - packed.shape().visits, 8);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
-        10 * std::mem::size_of::<PublishedEdge>() - 2 * std::mem::size_of::<u64>()
+        10 * size_of::<PublishedEdge>() - 2 * size_of::<u64>() - 2 * size_of::<usize>()
     );
     assert_eq!(
         packed.edges(packed_range).unwrap(),
@@ -881,7 +881,7 @@ fn mixed_ranges_preserve_order_and_import_domains() {
     assert_eq!(stored.shape().visits - packed.shape().visits, 9);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
-        10 * std::mem::size_of::<PublishedEdge>() - std::mem::size_of::<u64>()
+        10 * size_of::<PublishedEdge>() - size_of::<u64>() - 2 * size_of::<usize>()
     );
     assert!(
         packed

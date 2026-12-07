@@ -76,6 +76,13 @@ fn begin_value_record<'a>(
 }
 
 impl<'v> PublicationBuilder<'v> {
+    pub(super) fn use_packed_edge_storage(
+        &mut self,
+        storage: Option<std::sync::Arc<slug_build_api_v2::published_value::PackedEdgeStorage>>,
+    ) {
+        self.graph.use_packed_edge_storage(storage);
+    }
+
     pub(super) fn new(module: &'v Module) -> Self {
         Self {
             module,

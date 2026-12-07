@@ -61,6 +61,66 @@ pub(in crate::published_value::builder) fn finish(
     let originals = originals(&mut b, roots);
     b.seal(originals)
 }
+
+#[test]
+fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
+    let storage = Arc::new(PackedEdgeStorage::default());
+    let first_leaf = leaf(4);
+    let second_leaf = leaf(5);
+    let make = |leaf: &PublishedValueArena, storage| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.pack_edge_backing = true;
+        builder.use_packed_edge_storage(storage);
+        let import = builder.import(leaf.clone()).unwrap();
+        let edge = PublishedEdge::Imported {
+            arena: import,
+            node: PublishedNodeId::new(0).unwrap(),
+        };
+        let edges = builder.append_edges(&[edge; 120]).unwrap();
+        let root = builder.reserve().unwrap();
+        builder.set_node(root, PublishedNode::List(edges)).unwrap();
+        builder
+            .set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        finish(builder).unwrap()
+    };
+    let first = make(&first_leaf, Some(storage.clone()));
+    let second = make(&second_leaf, Some(storage));
+    let independent = make(&second_leaf, None);
+    let ArenaEdges::Packed(first_edges) = &first.0.edges else {
+        panic!("expected packed edges");
+    };
+    let ArenaEdges::Packed(second_edges) = &second.0.edges else {
+        panic!("expected packed edges");
+    };
+    assert!(Arc::ptr_eq(&first_edges.words, &second_edges.words));
+    let (_, words, bytes) = first_edges.shared_backing().unwrap();
+    let union = |a: &PublishedValueArena, b: &PublishedValueArena| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.import(a.clone()).unwrap();
+        builder.import(b.clone()).unwrap();
+        (
+            builder.cached_import_visits().unwrap(),
+            builder.import_bytes,
+        )
+    };
+    let distinct = union(&first, &independent);
+    assert_eq!(
+        union(&first, &second),
+        (distinct.0 - words, distinct.1 - bytes)
+    );
+    drop(first);
+    let PublishedNode::List(range) = second.node(PublishedNodeId::new(0).unwrap()).unwrap() else {
+        panic!("expected list root");
+    };
+    for edge in second.edges(*range).unwrap().iter() {
+        assert_eq!(
+            second.resolve(edge).unwrap().arena().identity(),
+            second_leaf.identity()
+        );
+    }
+}
+
 fn branch(prior: &PublishedValueArena) -> PublishedValueArena {
     let mut b = PublishedValueArenaBuilder::new();
     let imported = b.import(prior.clone()).unwrap();

@@ -2377,6 +2377,7 @@ fn finish_analysis<T>(
     target: &slug_loading_v2::PackageTarget,
     workspace_status: Arc<slug_build_api_v2::WorkspaceStatusArtifacts>,
     configured_target: &ConfiguredTargetKey,
+    edge_storage: Option<Arc<slug_build_api_v2::published_value::PackedEdgeStorage>>,
     resolved_attributes: Vec<ResolvedRuleAttribute>,
     declared_dependency_keys: &[DeclaredDependencyKey],
     configured_rows: &[crate::subrule::ConfiguredDependencyRow],
@@ -2615,6 +2616,7 @@ where
         workspace_status,
         target,
         configured_target.clone(),
+        edge_storage,
         label.package().package().as_str(),
         dependencies,
         resolved_attributes,
@@ -6867,6 +6869,10 @@ impl ConfiguredNodeAnalysisKey {
             target,
             workspace_status,
             configured_target,
+            ctx.global_data()
+                .get::<Arc<slug_build_api_v2::published_value::PackedEdgeStorage>>()
+                .ok()
+                .cloned(),
             resolved_attributes,
             &declared_dependency_keys,
             &configured_rows,

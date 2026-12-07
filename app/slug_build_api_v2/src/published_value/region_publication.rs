@@ -22,6 +22,7 @@ pub struct EmittedPublishedValueRegions {
     prior: Vec<PublishedValueArena>,
     owners: Vec<FunctionEvaluationOwner>,
     sources: RelocatedSources,
+    edge_storage: Option<Arc<PackedEdgeStorage>>,
     body_payments: Option<Box<RegionBodyPayments>>,
     work_left: usize,
     bytes_left: usize,
@@ -115,6 +116,7 @@ impl PublishedValueArenaBuilder {
             // rows admit their own owners as each region is certified.
             owners: self.owner_roots,
             sources,
+            edge_storage: self.edge_storage,
             body_payments: Some(body_payments),
             work_left,
             bytes_left,
@@ -207,6 +209,7 @@ impl EmittedPublishedValueRegions {
                 bytes: byte_debt,
                 producer_scratch_bytes: byte_debt,
                 region_body_payments: Some(body_payments),
+                edge_storage: self.edge_storage.clone(),
                 regional_compaction_share: count - position,
                 // Shared siblings and closures assembled from several imports
                 // can supply a completed proof to another publication.

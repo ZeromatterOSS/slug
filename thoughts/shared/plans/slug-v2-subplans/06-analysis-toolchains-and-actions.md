@@ -145,6 +145,13 @@ gives the number of earlier imported edges and locates each variable-width
 entry in input order. Imported entries rebase their import ordinals.
 Sealing chooses the fewest words that fit the producer budget, including the
 scan needed to build the blocks.
+The workspace DICE runtime owns a 1 MiB weak lookup for packed edge words.
+The limit covers the table and payloads pinned by weak entries. A candidate
+pays for hashing and exact slice comparison. Each arena keeps its own layout
+and import coordinates while holding the matched allocation. Retained closure
+proofs count that allocation's words and bytes once by its guarded identity.
+The lookup reclaims expired entries under pressure and releases them at
+workspace shutdown. Cache admission is optional.
 Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena
