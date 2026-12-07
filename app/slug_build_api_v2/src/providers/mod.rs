@@ -8,12 +8,16 @@
  * above-listed licenses.
  */
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::num::NonZeroU32;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering::Relaxed;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -162,10 +166,53 @@ impl Error for ProviderError {}
 #[derive(Debug, Clone, Dupe, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
 pub struct ProviderId(Arc<ProviderIdData>);
 
-#[derive(Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Allocative)]
+#[derive(Allocative)]
 struct ProviderIdData {
     source_label: CompactString,
     exported_name: CompactString,
+    // The Arc guards this allocation's publication ordinal.
+    backing_ordinal: Option<NonZeroU32>,
+}
+
+impl fmt::Debug for ProviderIdData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProviderIdData")
+            .field("source_label", &self.source_label)
+            .field("exported_name", &self.exported_name)
+            .finish()
+    }
+}
+
+impl ProviderIdData {
+    fn fields(&self) -> (&CompactString, &CompactString) {
+        (&self.source_label, &self.exported_name)
+    }
+}
+
+impl PartialEq for ProviderIdData {
+    fn eq(&self, other: &Self) -> bool {
+        self.fields() == other.fields()
+    }
+}
+
+impl Eq for ProviderIdData {}
+
+impl PartialOrd for ProviderIdData {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for ProviderIdData {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.fields().cmp(&other.fields())
+    }
+}
+
+impl Hash for ProviderIdData {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.fields().hash(state);
+    }
 }
 
 impl ProviderId {
@@ -178,9 +225,15 @@ impl ProviderId {
         if exported_name.is_empty() {
             return Err(ProviderError::EmptyProviderName);
         }
+        static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
+        let backing_ordinal = NEXT_ORDINAL
+            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+            .ok()
+            .and_then(NonZeroU32::new);
         Ok(Self(Arc::new(ProviderIdData {
             source_label,
             exported_name,
+            backing_ordinal,
         })))
     }
 
@@ -205,6 +258,10 @@ impl ProviderId {
 
     pub(crate) fn storage_identity(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+
+    pub(crate) fn backing_ordinal(&self) -> Option<NonZeroU32> {
+        self.0.backing_ordinal
     }
 
     /// Text components of the canonical name with its source.

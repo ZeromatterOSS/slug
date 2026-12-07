@@ -79,6 +79,22 @@ fn sealing_packed_backings_transfers_the_dense_words() {
 }
 
 #[test]
+fn packed_identity_word_charges_bytes_for_each_new_bit() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    let first = backing_bit((0, 1), BackingWordKind::ProviderIdentity, 1);
+    let second = backing_bit((0, 2), BackingWordKind::ProviderIdentity, 1);
+    builder.index_backing_word_with_bytes(first, 17).unwrap();
+    let before = builder.charged_bytes();
+    builder.index_backing_word_with_bytes(first, 17).unwrap();
+    assert_eq!(builder.charged_bytes(), before);
+    builder.index_backing_word_with_bytes(second, 53).unwrap();
+    assert_eq!(builder.charged_bytes(), before + 53);
+    let rows = builder.finish_row_backings();
+    assert_eq!(rows.backing_words, [(first.0, first.1 | second.1)]);
+    assert_eq!(rows.repeated_visits, 1);
+}
+
+#[test]
 fn a_sealed_closure_keeps_addressed_imports_and_owner_guards() {
     #[derive(Debug, allocative::Allocative)]
     struct OwnerInput(Vec<PublishedValueArena>);
@@ -781,8 +797,25 @@ fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
     assert_eq!(first.identity, second.identity);
     assert_eq!(first.identity, other.identity);
     assert_ne!(first.has_schema, second.has_schema);
+    let [first_id, second_id, other_id] =
+        [first, second, other].map(|row| row.identity.as_ref().user_id().unwrap());
+    assert_eq!(first_id.cmp(other_id), std::cmp::Ordering::Equal);
+    assert_eq!(fxhash::hash64(first_id), fxhash::hash64(other_id));
+    assert_eq!(first_id.backing_ordinal(), second_id.backing_ordinal());
+    assert_ne!(first_id.backing_ordinal(), other_id.backing_ordinal());
     assert_eq!(arena.0.local_shape.visits - arena.shape().visits, 1);
-    assert_eq!(arena.0.row_backings.entries.len(), 2);
+    assert!(arena.0.row_backings.entries.is_empty());
+    let count = arena
+        .0
+        .row_backings
+        .backing_words
+        .iter()
+        .map(|(key, mask)| {
+            assert_eq!(key.kind, BackingWordKind::ProviderIdentity);
+            mask.count_ones()
+        })
+        .sum::<u32>();
+    assert_eq!(count, 2);
 }
 
 #[test]

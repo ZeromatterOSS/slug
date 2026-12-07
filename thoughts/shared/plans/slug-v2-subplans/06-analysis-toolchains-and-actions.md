@@ -178,6 +178,9 @@ target names. Each inherited word includes the corresponding predecessor bits.
 Action outputs use the same word merge with an ordinal minted in the owning
 allocation. On 64-bit targets the ordinal fits in the record's padding.
 Root, path, kind and metadata determine output equality, ordering and hashing.
+User providers use guarded allocation ordinals for packed publication proofs.
+The source label and exported name define the semantic identity. The first
+local bit pays the provider allocation's bytes.
 An exact source target with one native DefaultInfo retains its audited singleton
 depset in one row. The depset supplies both the file set and executable when
 projecting DefaultInfo. The frozen target owns the original provider occurrence.

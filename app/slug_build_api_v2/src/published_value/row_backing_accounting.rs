@@ -396,10 +396,11 @@ enum BackingWordKind {
     TargetName,
     ArtifactOutput,
     FileStore,
+    ProviderIdentity,
 }
 
 impl BackingWordKind {
-    const COUNT: usize = Self::FileStore as usize + 1;
+    const COUNT: usize = Self::ProviderIdentity as usize + 1;
 }
 
 pub(super) type BackingWord = (BackingWordKey, u64);
@@ -751,14 +752,21 @@ impl PublishedValueArenaBuilder {
             },
             PublishedNode::Provider(provider) if collect => {
                 if let Some(identity) = provider.identity.as_ref().user_id() {
-                    self.index_row_backing_and_bytes(
-                        RowBacking::new(
-                            identity.storage_identity(),
-                            RowBackingKind::ProviderIdentity,
-                            1,
-                        ),
-                        identity.retained_identity_bytes(),
-                    )?;
+                    let bytes = identity.retained_identity_bytes();
+                    if let Some(ordinal) = identity.backing_ordinal() {
+                        let word =
+                            backing_bit((0, ordinal.get()), BackingWordKind::ProviderIdentity, 1);
+                        self.index_backing_word_with_bytes(word, bytes)?;
+                    } else {
+                        self.index_row_backing_and_bytes(
+                            RowBacking::new(
+                                identity.storage_identity(),
+                                RowBackingKind::ProviderIdentity,
+                                1,
+                            ),
+                            bytes,
+                        )?;
+                    }
                 }
                 if let Some(files) = &provider.files_to_run {
                     self.index_files_to_run(&files.0)?;
@@ -881,7 +889,15 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
-    fn index_backing_word(&mut self, (key, bits): BackingWord) -> Result<(), PublishedValueError> {
+    fn index_backing_word(&mut self, word: BackingWord) -> Result<(), PublishedValueError> {
+        self.index_backing_word_with_bytes(word, 0)
+    }
+
+    fn index_backing_word_with_bytes(
+        &mut self,
+        (key, bits): BackingWord,
+        bytes_per_bit: usize,
+    ) -> Result<(), PublishedValueError> {
         let kind = key.kind as usize;
         let backings = &self.local_row_backings;
         if !self.failed_budget
@@ -893,15 +909,16 @@ impl PublishedValueArenaBuilder {
                     .is_some_and(|(stored, _)| *stored == key)
             })
         {
-            return self.merge_local_backing_word(entry, bits);
+            return self.merge_local_backing_word(entry, bits, bytes_per_bit);
         }
         let mut index = std::mem::take(&mut self.local_row_backings.backing_word_index);
         let result = self.update_backing_entry(&mut index, key, |this, entry| {
             if let Some(&entry) = entry {
-                this.merge_local_backing_word(entry, bits)?;
+                this.merge_local_backing_word(entry, bits, bytes_per_bit)?;
                 this.local_row_backings.recent_words[kind].remember(entry);
                 return Ok(None);
             }
+            this.charge_local_backing_bits(bits, bytes_per_bit)?;
             let words = &this.local_row_backings.proofs.backing_words;
             let entry = LocalBackingIndex::new(words.len())?;
             let capacity = words.capacity();
@@ -930,10 +947,23 @@ impl PublishedValueArenaBuilder {
         &mut self,
         entry: LocalBackingIndex,
         bits: u64,
+        bytes_per_bit: usize,
     ) -> Result<(), PublishedValueError> {
         let (key, mask) = self.local_row_backings.proofs.backing_words[entry.index()];
+        self.charge_local_backing_bits(bits & !mask, bytes_per_bit)?;
         self.repeat_row_backing_facts((mask & bits).count_ones() * key.visits())?;
         self.local_row_backings.proofs.backing_words[entry.index()].1 = mask | bits;
+        Ok(())
+    }
+
+    fn charge_local_backing_bits(
+        &mut self,
+        new_bits: u64,
+        bytes_per_bit: usize,
+    ) -> Result<(), PublishedValueError> {
+        if new_bits != 0 && bytes_per_bit != 0 {
+            self.charge_bytes(bytes_per_bit.saturating_mul(new_bits.count_ones() as usize))?;
+        }
         Ok(())
     }
 

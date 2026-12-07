@@ -36,9 +36,11 @@ packed words into the dense array cuts table lookups from 178 to 57 in a
 168-row region. The late region starts with 2,272 more visits available in
 the matched O3 replay and clears all 232 imports. During certification of
 its 3,496 rows, the inline name cache avoids 195 of the first 261 name-table
-probes and reaches 310 named rows before the visit refusal. The O3 replays
-take about 54 s and bind 38 of 42 and 32 of 37 regions. All 507 focused
-O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+probes. Packed provider proofs cut table probes from 285 to two for the
+first 449 provider checks. The late region reaches 566 provider rows before
+the visit refusal. The O3 replays take about 54 s and bind 38 of 42 and 32 of
+37 regions. All 508 focused O3 checks and eight pinned Bazel CrateInfo
+comparisons pass.
 
 ### Retained Build and profiling
 
