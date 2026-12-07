@@ -31,6 +31,11 @@ blocks. Splitting node bases lowers the matched import from 131,158 to
 records and reaches 131,075 retained facts against 131,072. Its closure uses
 101 split blocks. The O3 pair takes 68.74 s and 68.86 s. All 495 focused O3
 checks and eight pinned Bazel CrateInfo comparisons pass.
+The 65.31 s O3 census reproduces the refusal across 851 guarded arenas.
+Both consumers reach all 38 rows. On the 81,711 ordinary edges, independently
+sized local and imported lanes forecast 917 fewer words across 85 arenas.
+Exact destination palettes, import palettes and repeated blocks forecast
+14, 21 and 14 words respectively. These counts precede producer admission.
 
 ### Retained Build and profiling
 
