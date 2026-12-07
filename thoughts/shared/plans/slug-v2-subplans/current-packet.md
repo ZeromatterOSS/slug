@@ -16,57 +16,22 @@ diagnostic reaches 386 Archives and 433 finalizations at 211 peak FDs.
 
 ### Configured publication
 
-The extended diagnostics use the private File-cover trial to reach the import
-frontier. Output ordinal packing cuts grouped preparation from 17,871 to
-12,365 visits and advances the matched 48-root draft from 22 to 34 admitted
-roots. Both grouped consumers reach every native file target in the 391-row
-refused body. Exact singleton depset storage clears that import. Both consumers
-also reach every row of the next 243-row body. One consumer directly imports
-86 source-only arenas, all already held transitively. The other consumer holds
-its source arenas transitively.
+Extended diagnostics use the private File-cover trial. [Publication
+evidence][publication-history] covers the import chain, compact edge blocks,
+negative proof filters and dense word transfer. The matched 67-row body
+admits at 130,792 of 131,072 retained facts. Packing 2,133 File-store proofs
+into 111 words cuts common import work from 10,239 to 8,058 visits. The
+candidate binds all 34 regions of one draft and stops at 37 of 42 in another.
+All 502 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
-Mixed import spans and split node bases admit the 243-row import at 130,977
-facts. Both consumers reach every row of the next 38-row body. The O3 census
-forecasts 917 saved words across 85 arenas from independent lane widths.
-Ranked import masks and separate widths admit that body at 128,323 facts,
-down from 131,075. The replay reaches a 1,293-row import at 132,322 against
-131,072. Its closure uses 592 ranked blocks. One consumer reaches all 1,293
-rows and the other reaches 34. The O3 pair takes 66.17 s and 66.24 s.
-All 496 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-The 65.71 s guard census reproduces the 1,293-row refusal. Neither consumer
-holds the arena through another route. The sparse consumer already holds its
-nine required child guards and could release 5,506 raw facts before paying for
-a projected body. The full consumer needs every row. Across the refused
-closure, byte-identical packed edge arrays account for 3,665 duplicate words.
-The 65.60 s follow-up finds zero matches through existing import guards and
-130 words across two matches within paid publication scopes. The workspace
-DICE lookup shares the exact packed arrays and caps its retained index and
-pinned payloads at 1 MiB. The paired O3 replay admits the 1,293-row import at
-128,657 facts, down from 132,322. The later refusal has 3,757 shared words
-in its closure and reaches 131,171 facts on a 67-row import. Both consumers
-reach the same two rows. The O3 pair takes 66.26 s and 66.49 s. All 498 focused
-O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-The 66.08 s census finds one six-row parent with five references into the
-67-row body. Both consumers reach the same two native leaves with recoverable
-frozen originals. Bit-addressed blocks forecast 364 fewer words across 47
-allocations after counting shared payloads once. The paired O3 replay admits
-the matched body at 130,792 facts, 379 below the aligned control. It binds 11
-of 37 regions before exhausting producer visits in certification. The pair
-takes 66.30 s and 65.61 s. All 499 focused O3 checks and eight pinned Bazel
-CrateInfo comparisons pass.
-The producer census finds about 4,200 extra inherited probes in the common
-import proof. Separate negative membership filters cut its paired O3 work
-from 13,002 to 10,190 visits. Extra row probes on file-store misses fall from
-2,185 to 224. The 55.46 s and 55.60 s replays bind nine and 22 of 37 regions.
-All 500 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-Dense backing-word transfer cuts seal work from 680 to 44 visits. The next
-O3 replays take 54.21 s and 54.31 s and bind 23 and 24 of 37 regions.
-All 501 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
-Packing 2,133 File-store proofs into 111 words cuts common-proof work from
-10,239 to 8,058 visits. The 58.87 s control binds 30 of 34 regions. The
-67.76 s candidate completes that draft and later exhausts visits after binding
-37 of 42 regions in a separate draft. All 502 focused O3 checks and eight
-pinned Bazel CrateInfo comparisons pass.
+The O3 census locates the 42-region refusal in a prior arena with 66 imports,
+183 local facts and 110,469 full facts. Two regions share it and one other
+root, with no eligible sealed seed. The 54.23 s control binds 37 regions.
+The 54.49 s sparse-planning trial reduces the group scan from 1,187 to 765
+visits, then exhausts the budget while constructing the two-root proof.
+It binds zero of 42 and reduces a separate draft from 32 to 14 of 37.
+The trial was removed. Trace where the 66-import arena loses seal-time proof
+reuse before attempting to share the closure again.
 
 ### Retained Build and profiling
 
@@ -174,6 +139,7 @@ and their source and fixture links.
 [lease]: wp1225-general-repository-workspace-design.md#physical-root-spelling-and-repeated-attachment
 [design]: wp1225-general-repository-workspace-design.md
 [configured-frontier]: wp1225-pinned-configured-frontier.json
+[publication-history]: https://github.com/ZeromatterOSS/slug/blob/a1b92b4746afbb8d61415d1150b3fd97c8fcf426/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L69
 [retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
 [critical-profile]: wp1225-current-critical-profile.json
 [api]: wp1225-repository-api-source-contract.md
