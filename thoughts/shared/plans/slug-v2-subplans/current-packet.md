@@ -45,6 +45,11 @@ Sharing the grouped and single-prior discovery pass cuts planning from 1,732
 to 765 visits. The 54.74 s O3 run audits the 66-import arena in the late region
 and still binds 38 of 42 regions. All 503 focused O3 checks and eight pinned
 Bazel CrateInfo comparisons pass.
+On-demand grouping builds the two-root union at its first consumer for
+1,892 visits. The second consumer skips the repeated 66-import walk and
+reaches later declarations. Both O3 lanes take about 54.45 s and bind 38
+of 42 regions. The remaining visit refusal is still in the 232-import audit.
+All 504 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

@@ -225,6 +225,8 @@ can keep that paid proof in its seal and includes its prefix bytes in the
 retained forecast. Named predecessors carry their own charges.
 Grouped and single-prior seed selection share the import-mask scan. The
 producer pays the group table only for repeated prior roots.
+When a group qualifies through retained coverage, each prior root must have
+a complete sealed proof. The first consumer builds the union for the group.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.

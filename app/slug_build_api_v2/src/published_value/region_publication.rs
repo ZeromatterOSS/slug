@@ -45,8 +45,15 @@ struct GroupedImportSeed {
     index: Arc<RegionRowBackingIndex>,
 }
 
+struct ImportGroupPlan {
+    regions: u64,
+    masks: Vec<u64>,
+    sealed_seed: Option<usize>,
+}
+
 enum ImportSeed {
     Group(GroupedImportSeed),
+    DeferredGroup(ImportGroupPlan),
     Prior(PublishedImportId, Arc<RegionRowBackingIndex>),
 }
 
@@ -55,6 +62,8 @@ struct PriorImportGroup {
     roots: usize,
     records: usize,
     sealed_seed: Option<(usize, usize)>,
+    sealed_roots: usize,
+    sealed_coverage: usize,
 }
 
 impl GroupedImportSeed {
@@ -189,17 +198,8 @@ impl EmittedPublishedValueRegions {
                     + size_of::<PublishedValueArena>()),
         )?;
         let order = dependency_order(&self.layout, count);
-        let seed = self.prepare_import_seed()?;
-        let (grouped_seed, prior_seed) = match &seed {
-            Some(ImportSeed::Group(group)) => (Some(group), None),
-            Some(ImportSeed::Prior(id, index)) => (None, Some((*id, index))),
-            None => (None, None),
-        };
-        let mut body_payments = self
-            .body_payments
-            .take()
-            .expect("regional draft owns payments");
-        let mut pending: Vec<_> = IntoIterator::into_iter(self.regions)
+        let mut seed = self.prepare_import_seed()?;
+        let mut pending: Vec<_> = IntoIterator::into_iter(std::mem::take(&mut self.regions))
             .zip(IntoIterator::into_iter(roots))
             .map(Some)
             .collect();
@@ -207,13 +207,24 @@ impl EmittedPublishedValueRegions {
         for (position, index) in order.into_iter().enumerate() {
             let index = usize::from(index);
             let (region, roots) = pending[index].take().expect("each region appears once");
+            seed = match seed {
+                Some(ImportSeed::DeferredGroup(plan)) if plan.regions & (1 << index) != 0 => {
+                    self.build_grouped_import_seed(plan)?
+                }
+                pending => pending,
+            };
+            let (grouped_seed, prior_seed) = match &seed {
+                Some(ImportSeed::Group(group)) => (Some(group), None),
+                Some(ImportSeed::Prior(id, index)) => (None, Some((*id, index))),
+                _ => (None, None),
+            };
             let work_debt = NODE_LIMIT - self.work_left;
             let byte_debt = BYTE_LIMIT - self.bytes_left;
             let mut child = PublishedValueArenaBuilder {
                 visits: work_debt,
                 bytes: byte_debt,
                 producer_scratch_bytes: byte_debt,
-                region_body_payments: Some(body_payments),
+                region_body_payments: self.body_payments.take(),
                 edge_storage: self.edge_storage.clone(),
                 regional_compaction_share: count - position,
                 // Shared siblings and closures assembled from several imports
@@ -295,14 +306,14 @@ impl EmittedPublishedValueRegions {
             self.bytes_left = BYTE_LIMIT - bytes;
             let originals = binding(index, prepared.imported_arenas())?;
             let row_index = prepared.region_row_backing_index.clone();
-            body_payments = prepared
-                .region_body_payments
-                .take()
-                .expect("regional certificate owns payments");
+            self.body_payments = prepared.region_body_payments.take();
             let arena = prepared.bind(originals)?;
-            body_payments.record_new_arena(&arena, |work, bytes| {
-                debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
-            })?;
+            self.body_payments
+                .as_mut()
+                .expect("regional certificate owns payments")
+                .record_new_arena(&arena, |work, bytes| {
+                    debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
+                })?;
             bound[index] = Some(RegionBinding { arena, row_index });
         }
         Ok(BoundPublishedValueRegions {
@@ -378,24 +389,67 @@ impl EmittedPublishedValueRegions {
                 .sealed_row_index
                 .as_ref()
                 .and_then(|index| index.proof().merge_coverage())
-                && group.sealed_seed.is_none_or(|(_, prior)| coverage > prior)
             {
-                group.sealed_seed = Some((position, coverage));
+                group.sealed_roots += 1;
+                group.sealed_coverage += coverage;
+                if group.sealed_seed.is_none_or(|(_, prior)| coverage > prior) {
+                    group.sealed_seed = Some((position, coverage));
+                }
             }
         }
-        let exact = groups
-            .iter()
-            .filter(|(_, group)| group.roots > 1 && group.records > group_threshold)
-            .map(|(&mask, group)| (group.records * (mask.count_ones() as usize - 1), mask))
-            .max();
-        let Some((_, regions)) = exact else {
+        let mut exact = None;
+        let mut deferred_plan = None;
+        for (&mask, group) in &groups {
+            if group.roots < 2 {
+                continue;
+            }
+            let repeats = mask.count_ones() as usize - 1;
+            if group.records > group_threshold {
+                exact = exact.max(Some((group.records * repeats, mask)));
+            } else if group.sealed_roots == group.roots
+                && let Some((_, first)) = group.sealed_seed
+            {
+                // Retained coverage exposes transitive audits that the
+                // direct record count cannot price. Require exact proofs
+                // for every root and wait until their first consumer.
+                let repeated_work = (group.sealed_coverage - first) * repeats;
+                if repeated_work > group_threshold {
+                    deferred_plan = deferred_plan.max(Some((repeated_work, mask)));
+                }
+            }
+        }
+        let deferred = exact.is_none();
+        let selected = exact.or(deferred_plan);
+        let Some((_, regions)) = selected else {
             drop(masks);
             drop(groups);
             return self.bind_prior_import_seed(best);
         };
-        self.charge_originals(roots, 0)?;
         let sealed_seed = groups[&regions].sealed_seed.map(|(position, _)| position);
         drop(groups);
+        let plan = ImportGroupPlan {
+            regions,
+            masks,
+            sealed_seed,
+        };
+        if deferred {
+            return Ok(Some(ImportSeed::DeferredGroup(plan)));
+        }
+        self.build_grouped_import_seed(plan)
+    }
+
+    fn build_grouped_import_seed(
+        &mut self,
+        ImportGroupPlan {
+            regions,
+            masks,
+            sealed_seed,
+        }: ImportGroupPlan,
+    ) -> Result<Option<ImportSeed>, PublishedValueError> {
+        if masks.len() > self.work_left {
+            return Ok(None);
+        }
+        self.charge_originals(masks.len(), 0)?;
         let byte_debt = BYTE_LIMIT - self.bytes_left;
         let mut proof = PublishedValueArenaBuilder {
             visits: NODE_LIMIT - self.work_left,
@@ -745,6 +799,95 @@ fn grouped_import_seed_reuses_only_the_common_roots() {
     let fresh_work = grouped_import_seed_work(false);
     let sealed_work = grouped_import_seed_work(true);
     assert!(sealed_work < fresh_work);
+}
+
+#[cfg(test)]
+#[test]
+fn sparse_consumers_share_one_deferred_proof() {
+    use super::import_accounting::tests::finish;
+
+    #[derive(Debug)]
+    struct Original(Arc<[PublishedValueArena]>);
+    impl PublishedOriginalBinding for Original {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            1
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &self.0
+        }
+    }
+
+    let list = |draft: &mut PublishedValueArenaBuilder, imports: &[PublishedImportId]| {
+        let edges: Vec<_> = imports
+            .iter()
+            .map(|&arena| PublishedEdge::Imported {
+                arena,
+                node: PublishedNodeId(0),
+            })
+            .collect();
+        let edges = draft.append_edges(&edges).unwrap();
+        let node = draft.reserve().unwrap();
+        draft.set_node(node, PublishedNode::List(edges)).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+            .unwrap();
+        node
+    };
+    let arenas = ["first", "second"].map(|prefix| {
+        let mut wrapper = PublishedValueArenaBuilder::new();
+        wrapper.track_regional_row_overlaps();
+        wrapper.keep_region_row_backing_index = true;
+        let prior = wrapper.import(source_rows(prefix, 48, false)).unwrap();
+        list(&mut wrapper, &[prior]);
+        finish(wrapper).unwrap()
+    });
+    let emit = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_retention_regions().unwrap();
+        let imports = arenas
+            .each_ref()
+            .map(|arena| draft.import(arena.clone()).unwrap());
+        let roots = [0, 1].map(|_| [list(&mut draft, &imports)]);
+        draft
+            .emit_regions_for_originals(2, &roots.each_ref().map(|group| group.as_slice()))
+            .unwrap()
+    };
+    let mut preview = emit();
+    assert!(matches!(
+        preview.prepare_import_seed().unwrap(),
+        Some(ImportSeed::DeferredGroup(_))
+    ));
+    let roots = [0, 1].map(|_| RegionRootSlots {
+        slots: vec![(PublishedNodeId(0), PublishedRootSlot::new(0).unwrap())],
+        root_count: 1,
+        retained_root_records: 1,
+    });
+    let bound = emit()
+        .bind(Box::new(roots), |_, imports| {
+            Ok(Arc::new(Original(imports)))
+        })
+        .unwrap();
+    let prefix = |arena: &PublishedValueArena| {
+        arena
+            .0
+            .sealed_row_index
+            .as_ref()
+            .unwrap()
+            .proof()
+            .previous
+            .as_ref()
+            .unwrap()
+            .lookup
+            .clone()
+    };
+    assert_eq!(bound.arenas.len(), 2);
+    assert!(Arc::ptr_eq(
+        &prefix(&bound.arenas[0]),
+        &prefix(&bound.arenas[1])
+    ));
 }
 
 #[cfg(test)]
