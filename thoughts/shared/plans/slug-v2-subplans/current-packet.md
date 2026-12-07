@@ -38,6 +38,13 @@ during the next region's 232-import audit. Another draft still binds 32 of
 37 regions. Its common proof rises from 8,033 to 9,020 visits with a different
 sealed seed. All 502 focused O3 checks and eight pinned Bazel CrateInfo
 comparisons pass.
+The 54.47 s census finds that either large seed covers 206 of the 232 direct
+imports. In the separate 37-region draft, the selected proof has 16 layers
+and covers 22 group roots. The earlier seed has 10 layers and covers 14.
+Sharing the grouped and single-prior discovery pass cuts planning from 1,732
+to 765 visits. The 54.74 s O3 run audits the 66-import arena in the late region
+and still binds 38 of 42 regions. All 503 focused O3 checks and eight pinned
+Bazel CrateInfo comparisons pass.
 
 ### Retained Build and profiling
 

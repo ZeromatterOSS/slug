@@ -223,6 +223,8 @@ Admitted table capacity can memoize inherited arena and backing hits.
 Regional seeds can pay guard storage in the shared producer bank. A consumer
 can keep that paid proof in its seal and includes its prefix bytes in the
 retained forecast. Named predecessors carry their own charges.
+Grouped and single-prior seed selection share the import-mask scan. The
+producer pays the group table only for repeated prior roots.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.
