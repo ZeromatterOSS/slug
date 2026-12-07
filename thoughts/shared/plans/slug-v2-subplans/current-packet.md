@@ -38,6 +38,10 @@ holds the arena through another route. The sparse consumer already holds its
 nine required child guards and could release 5,506 raw facts before paying for
 a projected body. The full consumer needs every row. Across the refused
 closure, byte-identical packed edge arrays account for 3,665 duplicate words.
+The 65.60 s follow-up finds zero matches through existing import guards and
+130 words across two matches within paid publication scopes. The remaining
+duplicates cross publication scopes. A sharing design needs an explicit owner
+and byte budget for the lookup and actual shared allocations.
 
 ### Retained Build and profiling
 
