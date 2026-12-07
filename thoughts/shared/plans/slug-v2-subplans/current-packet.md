@@ -239,6 +239,9 @@ Packed source-word filtering cuts exact inherited probes from 976 to 191 in
 the matched 42-root group. Group admission falls from 20,069 to 18,943 work
 visits. Both diagnostics refuse 131,387 retained facts. All 493 O3 checks
 and eight protected Bazel comparisons pass.
+With File cover enabled in the O3 diagnostic, filtering advances the matched
+6,406-row draft from four to ten certified regions. The 6,924-row draft
+still exhausts work while preparing its grouped seed.
 The stock 27 s whole-workload cquery gate remains open.
 The runner returns its 50 control FD credits after reap, stream EOF and close,
 before final verification. All 72 focused and 12 installed O3 checks pass. The
