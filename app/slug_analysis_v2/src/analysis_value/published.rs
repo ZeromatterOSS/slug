@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use compact_str::CompactString;
 use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::published_value::ArenaFileRows;
 use slug_build_api_v2::published_value::PublishedArenaIdentity;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::published_value::PublishedDepset;
@@ -468,60 +469,61 @@ impl CaptureOrigins {
             self.arenas.growth_bytes()?
         };
         let bytes = next - self.arenas.bytes;
-        replay.reserve_scratch(bytes, || charge(rows + 1, bytes))?;
-        self.file_target_scan_rows = total;
-        let slot = slot.unwrap_or_else(|| self.arenas.insert(key, arena, next));
-        if arena.imports().is_empty()
+        let file_rows = arena.file_rows();
+        let source_binding = if file_rows == ArenaFileRows::SourceArtifactsOnly
+            && arena.imports().is_empty()
             && arena.owners().is_empty()
             && arena.sources().is_empty()
-            && arena
-                .local_nodes()
-                .next()
-                .is_some_and(|(_, row)| matches!(row, PublishedNode::SourceArtifact(_)))
         {
-            charge(rows, 0)?;
-            if arena
-                .local_nodes()
-                .all(|(_, row)| matches!(row, PublishedNode::SourceArtifact(_)))
-                && let Some(binding) = arena
-                    .originals()
-                    .as_any()
-                    .downcast_ref::<StarlarkPublishedOriginals>()
-            {
-                self.arenas.get_mut(slot).source_shard = true;
-                self.source_shards = true;
-                for (id, _) in arena.local_nodes() {
-                    let Some(occurrence) = arena
-                        .original_slot(id)
-                        .and_then(|root| binding.anchored_occurrence(root))
-                    else {
-                        continue;
-                    };
-                    let origin = arena.value(id).map_err(|error| error.to_string())?;
-                    self.record_occurrence(
-                        occurrence,
-                        Some(&origin),
-                        Some(slot),
-                        &mut |work, bytes| replay.reserve_scratch(bytes, || charge(work, bytes)),
-                    )?;
+            arena
+                .originals()
+                .as_any()
+                .downcast_ref::<StarlarkPublishedOriginals>()
+        } else {
+            None
+        };
+        let has_file_targets = file_rows == ArenaFileRows::FileTargets;
+        let visits = if source_binding.is_some() || has_file_targets {
+            rows + 1
+        } else {
+            1
+        };
+        replay.reserve_scratch(bytes, || charge(visits, bytes))?;
+        self.file_target_scan_rows = total;
+        let slot = slot.unwrap_or_else(|| self.arenas.insert(key, arena, next));
+        if let Some(binding) = source_binding {
+            self.arenas.get_mut(slot).source_shard = true;
+            self.source_shards = true;
+            for (id, _) in arena.local_nodes() {
+                let Some(occurrence) = arena
+                    .original_slot(id)
+                    .and_then(|root| binding.anchored_occurrence(root))
+                else {
+                    continue;
+                };
+                let origin = arena.value(id).map_err(|error| error.to_string())?;
+                self.record_occurrence(
+                    occurrence,
+                    Some(&origin),
+                    Some(slot),
+                    &mut |work, bytes| replay.reserve_scratch(bytes, || charge(work, bytes)),
+                )?;
+            }
+        } else if has_file_targets {
+            for (id, node) in arena.local_nodes() {
+                if !matches!(node, PublishedNode::FileTarget(_)) {
+                    continue;
                 }
-                self.arenas.get_mut(slot).file_targets_scanned = true;
-                return Ok(true);
+                let origin = arena.value(id).map_err(|error| error.to_string())?;
+                let owned = replay.owned_root(&origin, &mut charge)?;
+                let value = owned
+                    .value()
+                    .unpack_frozen()
+                    .ok_or_else(|| "mutable file target origin".to_owned())?;
+                self.record_in(value, Some(&origin), Some(slot), &mut |work, bytes| {
+                    replay.reserve_scratch(bytes, || charge(work, bytes))
+                })?;
             }
-        }
-        for (id, node) in arena.local_nodes() {
-            if !matches!(node, PublishedNode::FileTarget(_)) {
-                continue;
-            }
-            let origin = arena.value(id).map_err(|error| error.to_string())?;
-            let owned = replay.owned_root(&origin, &mut charge)?;
-            let value = owned
-                .value()
-                .unpack_frozen()
-                .ok_or_else(|| "mutable file target origin".to_owned())?;
-            self.record_in(value, Some(&origin), Some(slot), &mut |work, bytes| {
-                replay.reserve_scratch(bytes, || charge(work, bytes))
-            })?;
         }
         self.arenas.get_mut(slot).file_targets_scanned = true;
         Ok(true)
@@ -1228,6 +1230,7 @@ fn captured_file_aliases_only_emit_registered_guards() {
     let mut replay = original_roots::OriginalReplay::default();
     let mut draft = PublishedValueArenaBuilder::new();
     for shard in &shards {
+        assert_eq!(shard.file_rows(), ArenaFileRows::SourceArtifactsOnly);
         captures
             .remember_file_targets(shard, &mut replay, |_, _| Ok(()))
             .unwrap();
@@ -1276,4 +1279,43 @@ fn captured_file_aliases_only_emit_registered_guards() {
         })
         .unwrap();
     assert_eq!(found, [Some(first), Some(second), Some(anchor_edge)]);
+
+    // A source-first mixed arena must not offer a complete source shard.
+    // Unrelated rows do not cost a second scan, even with a valid binding.
+    let scan_work = |cells| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let node = builder.reserve().unwrap();
+        builder.set_source_artifact(node, &native).unwrap();
+        builder
+            .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        for _ in 0..cells {
+            let node = builder.reserve().unwrap();
+            builder
+                .set_node(node, PublishedNode::Cell { contents: None })
+                .unwrap();
+        }
+        let originals =
+            StarlarkPublishedOriginals::new(module.owned_extra_value().unwrap(), Arc::from([]))
+                .unwrap();
+        let arena = builder.seal(Arc::new(originals)).unwrap();
+        assert_eq!(arena.file_rows(), ArenaFileRows::Other);
+        let mut captures = CaptureOrigins::default();
+        let mut work = 0;
+        captures
+            .remember_file_targets(
+                &arena,
+                &mut original_roots::OriginalReplay::default(),
+                |visits, _| {
+                    work += visits;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(captures.file_target_scan_rows, 1 + cells);
+        assert!(!captures.has_source_shards());
+        assert!(captures.values.is_empty());
+        work
+    };
+    assert_eq!(scan_work(1), scan_work(64));
 }

@@ -234,9 +234,19 @@ impl std::ops::Index<usize> for ArenaRows {
     }
 }
 
+/// File row kinds recorded while building one arena's local rows.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Allocative)]
+pub enum ArenaFileRows {
+    SourceArtifactsOnly,
+    FileTargets,
+    Other,
+}
+
 #[derive(Debug, Allocative)]
 struct PublishedValueArenaStorage {
     rows: ArenaRows,
+    file_rows: ArenaFileRows,
     edges: ArenaEdges,
     depset_inputs: Vec<u64>,
     imports: Arc<[PublishedValueArena]>,
@@ -381,6 +391,11 @@ impl PublishedValueArena {
             .iter()
             .enumerate()
             .map(|(index, row)| (PublishedNodeId(index as u32), row))
+    }
+    /// Classify this arena's own sealed rows without walking them.
+    #[doc(hidden)]
+    pub fn file_rows(&self) -> ArenaFileRows {
+        self.0.file_rows
     }
     pub fn edges(
         &self,

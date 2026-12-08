@@ -1216,6 +1216,7 @@ impl PublishedValueArenaBuilder {
             complete_shape.bytes += guards;
             sealed_row_index = Some(index.clone());
         }
+        let file_rows = self.row_counts.file_rows(self.rows.len());
         let ((intrinsic_depth, complete_depth), rows) =
             if let Some((heights, (plan, offsets))) = placement {
                 let request = regions.expect("requested region placement");
@@ -1321,6 +1322,7 @@ impl PublishedValueArenaBuilder {
             storage: PublishedValueArenaStorage {
                 shape: complete_shape,
                 local_shape: intrinsic_shape,
+                file_rows,
                 owners: self.owner_roots.into(),
                 rows,
                 edges,

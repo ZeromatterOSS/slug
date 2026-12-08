@@ -130,25 +130,39 @@ fn bit_width(value: u32) -> u8 {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RowCounts {
-    aliases: usize,
+    aliases: u32,
     absolute: TargetBounds,
     relative: TargetBounds,
-    empty_count: usize,
+    empty_count: u32,
     empty_kinds: TargetBounds,
+    source_artifacts: u32,
+    file_targets: bool,
 }
 
 impl RowCounts {
     pub(super) fn observe(&mut self, id: PublishedNodeId, row: &PublishedNode) {
-        if let PublishedNode::SourceArtifact(PublishedSourceArtifact(
-            SourceArtifactStorage::Local(anchor),
-        )) = row
-        {
-            self.aliases += 1;
-            self.absolute.observe(anchor.0 as i32);
-            self.relative.observe(anchor.0 as i32 - id.0 as i32);
+        if let PublishedNode::SourceArtifact(PublishedSourceArtifact(storage)) = row {
+            self.source_artifacts += 1;
+            if let SourceArtifactStorage::Local(anchor) = storage {
+                self.aliases += 1;
+                self.absolute.observe(anchor.0 as i32);
+                self.relative.observe(anchor.0 as i32 - id.0 as i32);
+            }
+        } else if matches!(row, PublishedNode::FileTarget(_)) {
+            self.file_targets = true;
         } else if let Some(kind) = EmptyContainer::of(row) {
             self.empty_count += 1;
             self.empty_kinds.observe(kind as i32);
+        }
+    }
+
+    pub(super) fn file_rows(&self, rows: usize) -> ArenaFileRows {
+        if self.file_targets {
+            ArenaFileRows::FileTargets
+        } else if rows != 0 && self.source_artifacts as usize == rows {
+            ArenaFileRows::SourceArtifactsOnly
+        } else {
+            ArenaFileRows::Other
         }
     }
 }
@@ -172,8 +186,10 @@ impl RowPacking {
     }
 
     pub(super) fn select(rows: usize, counts: RowCounts, bytes_left: usize) -> Option<Self> {
-        debug_assert!(counts.aliases + counts.empty_count <= rows && rows <= NODE_LIMIT);
-        let aliases = |empty| {
+        let aliases = counts.aliases as usize;
+        let empty_count = counts.empty_count as usize;
+        debug_assert!(aliases + empty_count <= rows && rows <= NODE_LIMIT);
+        let alias_encoding = |empty| {
             let absolute = RowEncoding::new(Some(counts.absolute), false, empty);
             let relative = RowEncoding::new(Some(counts.relative), true, empty);
             if relative.bits < absolute.bits {
@@ -186,16 +202,11 @@ impl RowPacking {
         // Both families share one rank index when the combined lane pays for
         // itself. A sparse family can otherwise stay in the dense row array.
         [
-            (counts.aliases != 0).then(|| Self::new(rows, counts.aliases, aliases(None))),
-            (counts.empty_count != 0).then(|| {
-                Self::new(
-                    rows,
-                    counts.empty_count,
-                    RowEncoding::new(None, false, empty),
-                )
-            }),
-            (counts.aliases != 0 && counts.empty_count != 0)
-                .then(|| Self::new(rows, counts.aliases + counts.empty_count, aliases(empty))),
+            (aliases != 0).then(|| Self::new(rows, aliases, alias_encoding(None))),
+            (empty_count != 0)
+                .then(|| Self::new(rows, empty_count, RowEncoding::new(None, false, empty))),
+            (aliases != 0 && empty_count != 0)
+                .then(|| Self::new(rows, aliases + empty_count, alias_encoding(empty))),
         ]
         .into_iter()
         .flatten()

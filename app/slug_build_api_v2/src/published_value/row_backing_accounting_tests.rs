@@ -1279,6 +1279,7 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     let other = row(&mut b, other);
     let expanded = row(&mut b, target(native));
     let arena = finish(b).unwrap();
+    assert_eq!(arena.file_rows(), ArenaFileRows::FileTargets);
     let ProviderValue::DefaultInfo(projected) = descriptor.project(&arena).unwrap() else {
         panic!("expected DefaultInfo");
     };

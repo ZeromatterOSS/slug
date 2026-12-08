@@ -37,6 +37,11 @@ guarded slots, routes 2,061 File edges and admits the tagged seal at
 117,667 facts. Both tracked drafts bind all 42 and 37 regions. The full
 extended replay reaches the producer visit limit.
 
+The arena seal records local File row kinds. Capture walks each eligible
+source shard once and skips row scans in arenas without File targets or
+eligible shards. All 435 Build API and 238 Analysis tests pass at O3, along
+with eight pinned Bazel CrateInfo and action comparisons.
+
 ### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both

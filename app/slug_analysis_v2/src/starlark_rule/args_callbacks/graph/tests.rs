@@ -362,6 +362,10 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
         panic!("the File rows belong to their own region");
     };
     assert_eq!(source_shard.local_nodes().len(), 2);
+    assert_eq!(
+        source_shard.file_rows(),
+        slug_build_api_v2::published_value::ArenaFileRows::SourceArtifactsOnly,
+    );
     assert!(source_shard.imports().is_empty());
     let original = sealed.value(id).unwrap();
 
