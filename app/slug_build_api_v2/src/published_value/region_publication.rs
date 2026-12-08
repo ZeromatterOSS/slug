@@ -208,6 +208,7 @@ impl PublishedValueArenaBuilder {
         {
             Some(PriorImportUses {
                 masks: vec![0; roots],
+                repeated_consumers: 0,
                 repeated: 0,
                 declarations: 0,
             })
@@ -302,7 +303,15 @@ impl EmittedPublishedValueRegions {
                     + size_of::<PublishedValueArena>()),
         )?;
         let order = dependency_order(&self.layout, count);
-        let mut seed = self.prepare_import_seed()?;
+        let mut seed_consumers = self
+            .prior_uses
+            .as_ref()
+            .map_or(0, |uses| uses.repeated_consumers);
+        let mut seed = if self.prior_uses.is_none() {
+            self.prepare_prior_import_seed()?
+        } else {
+            None
+        };
         let mut pending: Vec<_> = IntoIterator::into_iter(std::mem::take(&mut self.regions))
             .zip(IntoIterator::into_iter(roots))
             .map(Some)
@@ -311,6 +320,12 @@ impl EmittedPublishedValueRegions {
         for (position, index) in order.into_iter().enumerate() {
             let index = usize::from(index);
             let (region, roots) = pending[index].take().expect("each region appears once");
+            // The rebased masks identify every consumer of a repeat. Earlier
+            // regions can bind before paying to plan those shared proofs.
+            if seed_consumers != 0 && seed_consumers & (1 << index) != 0 {
+                seed = self.prepare_import_seed()?;
+                seed_consumers = 0;
+            }
             seed = match seed {
                 Some(ImportSeed::DeferredGroup(plan)) if plan.regions & (1 << index) != 0 => {
                     self.build_grouped_import_seed(plan)?
@@ -434,12 +449,16 @@ impl EmittedPublishedValueRegions {
             masks,
             repeated,
             declarations,
+            ..
         }) = self.prior_uses.take()
         else {
             return self.prepare_prior_import_seed();
         };
+        if repeated == 0 {
+            return Ok(None);
+        }
         let roots = self.prior.len();
-        let prior_threshold = 2 * self.regions.len() + roots + declarations;
+        let prior_threshold = 2 * self.layout.regions().len() + roots + declarations;
         let group_threshold = prior_threshold + 3 * roots;
         if roots > self.work_left {
             return Ok(None);
@@ -482,7 +501,10 @@ impl EmittedPublishedValueRegions {
                 continue;
             }
             let records = direct_import_records(arena);
-            rank_prior_seed(&mut best, position, arena, records, prior_threshold);
+            let is_repeated = mask.count_ones() >= 2;
+            if is_repeated {
+                rank_prior_seed(&mut best, position, arena, records, prior_threshold);
+            }
             if !grouping {
                 continue;
             }
@@ -501,7 +523,7 @@ impl EmittedPublishedValueRegions {
                     consumers &= consumers - 1;
                 }
             }
-            if mask.count_ones() < 2 {
+            if !is_repeated {
                 continue;
             }
             if let Some(repeated) = &mut repeated_roots {
@@ -1303,7 +1325,7 @@ fn repeated_prior_import_seeds_the_exact_regional_closure() {
 
 #[cfg(test)]
 #[test]
-fn declining_grouped_imports_does_not_repeat_the_declaration_scan() {
+fn single_use_priors_need_no_seed_scan() {
     let mut draft = PublishedValueArenaBuilder::new();
     draft.track_retention_regions().unwrap();
     let roots = ["first", "second"].map(|prefix| {
@@ -1326,7 +1348,73 @@ fn declining_grouped_imports_does_not_repeat_the_declaration_scan() {
     let work = emitted.work_left;
     let bytes = emitted.bytes_left;
     assert!(emitted.prepare_import_seed().unwrap().is_none());
-    // The seed inspects the two prior entries using the paid relocation masks.
-    assert_eq!(work - emitted.work_left, 2);
+    assert_eq!(emitted.work_left, work);
     assert_eq!(bytes, emitted.bytes_left);
+}
+
+#[cfg(test)]
+#[test]
+fn independent_region_binds_before_repeated_prior_seed_planning() {
+    let mut draft = PublishedValueArenaBuilder::new();
+    draft.track_retention_regions().unwrap();
+    let empty = draft.append_edges(&[]).unwrap();
+    let shared = draft.reserve().unwrap();
+    draft.set_node(shared, PublishedNode::List(empty)).unwrap();
+    draft
+        .set_original_slot(shared, PublishedRootSlot(0))
+        .unwrap();
+
+    let priors =
+        ["first", "second"].map(|prefix| draft.import(source_rows(prefix, 128, false)).unwrap());
+    let roots = [1, 2].map(|slot| {
+        let edges = draft
+            .append_edges(&[
+                PublishedEdge::Local(shared),
+                PublishedEdge::Imported {
+                    arena: priors[0],
+                    node: PublishedNodeId(0),
+                },
+                PublishedEdge::Imported {
+                    arena: priors[1],
+                    node: PublishedNodeId(0),
+                },
+            ])
+            .unwrap();
+        let root = draft.reserve().unwrap();
+        draft.set_node(root, PublishedNode::List(edges)).unwrap();
+        draft
+            .set_original_slot(root, PublishedRootSlot(slot))
+            .unwrap();
+        root
+    });
+    let groups = roots.each_ref().map(std::slice::from_ref);
+    let mut emitted = draft.emit_regions_for_originals(3, &groups).unwrap();
+    let (shared_group, _) = emitted.layout().location(shared).unwrap();
+    let uses = emitted.prior_uses.as_ref().unwrap();
+    assert_eq!(uses.repeated, 2);
+    assert_eq!(uses.repeated_consumers.count_ones(), 2);
+    assert_eq!(uses.repeated_consumers & (1 << shared_group), 0);
+
+    let slots: Box<_> = emitted
+        .layout()
+        .regions()
+        .map(|(_, rows)| {
+            assert_eq!(rows, 1);
+            RegionRootSlots {
+                slots: vec![(PublishedNodeId(0), PublishedRootSlot(0))],
+                root_count: 1,
+                retained_root_records: 1,
+            }
+        })
+        .collect();
+    // Fit the independent bind with only 40 visits after binder setup.
+    // Even one of the 128-row prior proofs cannot fit that allowance.
+    emitted.work_left = 3 * slots.len() + 2 * (u64::BITS as usize + 1) + 40;
+    let stop = PublishedValueError::Invalid("independent region bound");
+    let result = emitted.bind(slots, |index, imports| {
+        assert_eq!(index, shared_group);
+        assert!(imports.is_empty());
+        Err(stop.clone())
+    });
+    assert_eq!(result.err(), Some(stop));
 }

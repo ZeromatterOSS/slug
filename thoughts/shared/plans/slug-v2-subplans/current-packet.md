@@ -103,9 +103,11 @@ sealed import spans and checks every ordered coordinate. The largest draft
 enters its second source audit at 60,869 visits, down from 65,520, and
 reaches regional publication at 12,662 rows. File cover declines when the
 complete observation scan cannot fit, saving 1,747 visits in that draft.
-All 441 Build API, 233 Analysis and eight pinned Bazel checks pass at O3.
-The 54.020 s extended replay binds 11 regions and hits the cap during the
-twelfth region's backing audit. The 27 s self-query gate remains open.
+Repeated prior-import masks defer proof planning until a consumer can use it.
+The largest draft saves 723 initial visits and binds 20 regions, up from 11.
+All 442 Build API, 233 Analysis and eight pinned Bazel checks pass at O3.
+The 53.873 s extended replay still hits the cap during region backing
+accounting. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

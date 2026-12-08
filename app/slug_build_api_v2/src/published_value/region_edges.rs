@@ -28,6 +28,7 @@ pub(in crate::published_value) struct RebasedRegion {
 /// assigned. A mask describes the routed imports, including any File cover.
 pub(in crate::published_value) struct PriorImportUses {
     pub(in crate::published_value) masks: Vec<u64>,
+    pub(in crate::published_value) repeated_consumers: u64,
     pub(in crate::published_value) repeated: usize,
     pub(in crate::published_value) declarations: usize,
 }
@@ -233,8 +234,12 @@ impl Rebase<'_> {
                 let mask = &mut uses.masks[prior.index()];
                 // Each region registers a coordinate once. A second user
                 // makes this prior eligible for a grouped seed.
+                let previous = *mask;
                 uses.repeated += usize::from(mask.is_power_of_two());
                 *mask |= 1 << self.group;
+                if previous != 0 {
+                    uses.repeated_consumers |= *mask;
+                }
             }
         }
         self.output.lookup.insert(key, id);
