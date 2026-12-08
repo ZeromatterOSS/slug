@@ -277,6 +277,8 @@ and pays to fold the sparser bitmap into its local mask. It omits the optional
 filter when visits run short. One closure bitmap covers typed keys for arenas,
 owners, shared inputs and callable sources. It merges occupied words and
 includes the prior root. Every possible match checks the exact guard.
+Guard lookup can follow one predecessor across an empty table of the queried
+kind. An arena anchor remains a candidate even when its table is empty.
 Admitted table capacity can memoize inherited arena and backing hits.
 An exact arena hit reuses the admitted body, checks depth, and charges the
 reference. A new prepaid root checks its storage payment before admission.

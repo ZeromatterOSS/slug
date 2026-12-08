@@ -222,6 +222,29 @@ impl ClosureKey<'_> {
             Self::Source(identity) => closure.sources.contains_key(&identity),
         }
     }
+
+    fn probe_scope(self, index: &ImportedRowIndex) -> Option<&ImportedRowIndex> {
+        if !index.full_closure {
+            return None;
+        }
+        let has_candidates = index
+            .lookup
+            .closure
+            .as_ref()
+            .is_some_and(|closure| match self {
+                Self::Arena(_) => !closure.arenas.is_empty() || self.is_anchor(index),
+                Self::Owner(_) => !closure.owners.is_empty(),
+                Self::Shared(_) => !closure.shared.is_empty(),
+                Self::Source(_) => !closure.sources.is_empty(),
+            });
+        if has_candidates {
+            Some(index)
+        } else {
+            // Route across one empty table while selecting the probe. The
+            // ordinary metered search handles any further predecessors.
+            index.lookup.previous.as_ref()
+        }
+    }
 }
 
 const CLOSURE_PRESENCE_WORDS: usize = u16::BITS as usize;
@@ -486,7 +509,7 @@ impl PublishedValueArenaBuilder {
         }
         let bits = ClosurePresence::bits(key);
         self.inherited_proof(
-            |index| Some(index),
+            |index| key.probe_scope(index),
             |index| {
                 index.full_closure
                     && (key.is_anchor(index)

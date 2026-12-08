@@ -311,11 +311,16 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .unwrap();
     let facts = reuse.checked_cached_visits();
     let before = reuse.charged_visits();
+    let before_memos = reuse.retained_backings.inherited_arena_memos;
     reuse.audit_prepaid_arena_closure(&middle).unwrap();
     let found = reuse.charged_visits();
-    assert_eq!(found - before, 2);
+    assert_eq!(found - before, 1);
     reuse.audit_prepaid_arena_closure(&middle).unwrap();
     assert_eq!(reuse.charged_visits() - found, 1);
+    assert_eq!(
+        reuse.retained_backings.inherited_arena_memos - before_memos,
+        1
+    );
     let foreign = finish(PublishedValueArenaBuilder::new()).unwrap();
     let admitted_edges = reuse.owner_edges;
     assert!(matches!(
@@ -583,7 +588,9 @@ fn merged_guard_membership_keeps_shared_and_source_proofs_reachable() {
     head.audit_arena_closure(&arena, 0).unwrap();
     let mut reader = PublishedValueArenaBuilder::new();
     reader.retained_backings.first_row_index = Some(seal(head));
-    reader.visits = NODE_LIMIT - 2;
+    // The head has an arena guard and no guards of either queried kind.
+    // Each encounter can use the inherited table with no extra probe.
+    reader.visits = NODE_LIMIT;
     for key in [
         ClosureKey::Shared(shared.storage_identity()),
         ClosureKey::Source(source.storage_identity()),

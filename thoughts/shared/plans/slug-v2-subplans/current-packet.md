@@ -129,13 +129,13 @@ Grouped relocation packs 277 of 281 groups and removes 687 edge backing
 records. Seed ranking cuts the largest dispatch from 697 to 572 visits.
 Direct ranks save 60–66 words. Name-array proofs credit shared descriptors.
 Metered edge sharing spends 124,661 visits across 497 attempts against a
-340,311-visit forecast. At O3, 464 Build API, 233 Analysis and eight pinned
-Bazel cases pass. DICE refuses at 131,296 facts and configuration at 131,156.
-The traced 54.316 s O3 replay returns 903 Generate entries, 386 Archives and
-433 finalizations. The 12,662-row draft starts region 1 imports at 63,424
-visits. At slot 19 it exhausts 65,536 visits admitting imported row backing.
-Those imports paid 495 packed word encounters and 380–384 inherited guard probes
-before adopting any local rows. The single supervised scratch slot was retired.
+340,311-visit forecast. DICE refuses at 131,296 facts and configuration at
+131,156. A guard query can bypass an empty table via its predecessor link.
+Both traced O3 replays return 903 Generate entries, 386 Archives and 433
+finalizations. The 12,662-row draft exhausts 65,536 visits at region 1 slot 19
+in 54.316 s and 54.189 s. The candidate completes slot 18 with 41 visits left.
+Additional inherited guard probes before refusal drop from 380–384 to 319.
+O3 passes 464 Build API, 233 Analysis and eight pinned Bazel comparisons.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
