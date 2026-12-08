@@ -143,6 +143,16 @@ fn a_sealed_closure_keeps_addressed_imports_and_owner_guards() {
         child.register_import(&sibling).unwrap();
         if seed {
             child.audit_first_regional_import(&sibling, &index).unwrap();
+            assert!(
+                child
+                    .inherited_guard(ClosureKey::Arena(&hidden.identity()))
+                    .unwrap()
+            );
+            assert!(
+                child
+                    .inherited_guard(ClosureKey::Owner(owner.storage_identity()))
+                    .unwrap()
+            );
         } else {
             child.audit_arena_closure(&sibling, 0).unwrap();
         }
@@ -348,7 +358,7 @@ fn a_sealed_sibling_row_union_matches_aliases_through_an_inherited_proof() {
         .unwrap()
         .unwrap();
     assert!(matches!(index.presence, ProofMembership::Union(_)));
-    assert!(index.arena_presence.is_none());
+    assert!(index.closure_presence.is_none());
     assert!(index.previous.is_some());
     let mut mask = ProofPresence::default();
     mask.add(RowFingerprint::new(37, RowBackingKind::FileStore));
@@ -478,7 +488,7 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
             paid_prefix_bytes: 0,
             presence,
             allocation_presence: ProofMembership::Unavailable,
-            arena_presence: None,
+            closure_presence: None,
             previous,
         }),
         full_closure: true,
@@ -497,9 +507,9 @@ fn inherited_row_miss_can_exclude_the_rest_of_the_index_chain() {
 }
 
 #[test]
-fn inherited_arena_miss_can_exclude_the_rest_of_the_index_chain() {
+fn inherited_guard_misses_can_exclude_the_rest_of_the_index_chain() {
     let arena = finish(PublishedValueArenaBuilder::new()).unwrap();
-    let index = |arena_presence, previous| ImportedRowIndex {
+    let index = |closure_presence, previous| ImportedRowIndex {
         arena: None,
         lookup: Arc::new(RegionRowBackingIndex {
             index: RowBackingIndex::default(),
@@ -508,18 +518,76 @@ fn inherited_arena_miss_can_exclude_the_rest_of_the_index_chain() {
             paid_prefix_bytes: 0,
             presence: ProofMembership::Empty,
             allocation_presence: ProofMembership::Unavailable,
-            arena_presence,
+            closure_presence,
             previous,
         }),
         full_closure: true,
     };
-    let tail = index(Some(ArenaPresence::default()), None);
+    let tail = index(Some(ClosurePresence::default()), None);
     let mut builder = PublishedValueArenaBuilder::new();
     builder.retained_backings.first_row_index = Some(index(None, Some(tail)));
     builder.visits = NODE_LIMIT;
-    assert!(!builder.inherited_arena(&arena.identity()).unwrap());
+    for key in [
+        ClosureKey::Arena(&arena.identity()),
+        ClosureKey::Owner(1),
+        ClosureKey::Shared(1),
+        ClosureKey::Source(1),
+    ] {
+        assert!(!builder.inherited_guard(key).unwrap());
+    }
     assert_eq!(builder.charged_visits(), NODE_LIMIT);
     assert!(!builder.failed_budget);
+}
+
+#[test]
+fn merged_guard_membership_keeps_shared_and_source_proofs_reachable() {
+    #[derive(Debug, Allocative)]
+    struct Shared;
+    impl ImmutablePublicationInput for Shared {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn retained_shape(&self) -> PublicationShape {
+            PublicationShape {
+                bytes: 1,
+                visits: 1,
+                ..PublicationShape::default()
+            }
+        }
+    }
+
+    let shared = SharedPublicationInput::new(Arc::new(Shared));
+    let source = retained_facts::tests::source(1);
+    let new_draft = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.keep_region_row_backing_index = true;
+        draft.track_regional_row_overlaps();
+        draft
+    };
+    let seal = |mut draft: PublishedValueArenaBuilder| ImportedRowIndex {
+        arena: None,
+        lookup: draft.finish_regional_import_seed().unwrap().unwrap(),
+        full_closure: true,
+    };
+
+    let mut tail = new_draft();
+    tail.audit_shared_input(&shared, 0).unwrap();
+    tail.admit_row_source(&source, None).unwrap();
+    let mut head = new_draft();
+    head.retained_backings.first_row_index = Some(seal(tail));
+    let arena = finish(PublishedValueArenaBuilder::new()).unwrap();
+    head.audit_arena_closure(&arena, 0).unwrap();
+    let mut reader = PublishedValueArenaBuilder::new();
+    reader.retained_backings.first_row_index = Some(seal(head));
+    reader.visits = NODE_LIMIT - 2;
+    for key in [
+        ClosureKey::Shared(shared.storage_identity()),
+        ClosureKey::Source(source.storage_identity()),
+    ] {
+        assert!(reader.inherited_guard(key).unwrap());
+    }
+    assert_eq!(reader.charged_visits(), NODE_LIMIT);
 }
 
 #[test]

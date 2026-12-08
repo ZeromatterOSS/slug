@@ -103,9 +103,10 @@ impl PublishedValueArenaBuilder {
         if self.source_seen.contains_key(&identity) {
             return Ok(());
         }
-        if self.inherited_source(identity)? {
+        if self.inherited_guard(ClosureKey::Source(identity))? {
             self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
             self.source_seen.insert(identity, SourceUse::default());
+            self.record_closure_key(ClosureKey::Source(identity));
             self.sources.push(source.clone());
             return Ok(());
         }
@@ -139,6 +140,7 @@ impl PublishedValueArenaBuilder {
             }
         }
         self.source_seen.insert(identity, SourceUse::local());
+        self.record_closure_key(ClosureKey::Source(identity));
         self.sources.push(source.clone());
         Ok(())
     }

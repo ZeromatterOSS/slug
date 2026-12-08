@@ -249,8 +249,9 @@ Other backing allocations use a separate filter. A negative ends the suffix
 search. Possible matches go through the exact guarded index. A seal keeps at
 most two bitmaps. When composing with a prior pair, it borrows the denser bitmap
 and pays to fold the sparser bitmap into its local mask. It omits the optional
-filter when visits run short. The arena summary merges occupied words and
-includes the prior root.
+filter when visits run short. One closure bitmap covers typed keys for arenas,
+owners, shared inputs and callable sources. It merges occupied words and
+includes the prior root. Every possible match checks the exact guarded table.
 Admitted table capacity can memoize inherited arena and backing hits.
 An exact arena hit reuses the admitted body, checks depth, and charges the
 reference. A new prepaid root checks its storage payment before admission.

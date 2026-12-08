@@ -277,10 +277,11 @@ impl PublishedValueArenaBuilder {
                     .retained_root_depth
                     .max(owner.retained_shape().depth.saturating_add(1));
                 self.owner_roots.push(owner.clone());
-                if !self.owner_seen.contains_key(&owner.storage_identity()) {
+                let key = owner.storage_identity();
+                if !self.owner_seen.contains_key(&key) {
                     self.charge_bytes(std::mem::size_of::<(usize, SeenOwner)>() * 3)?;
-                    self.owner_seen
-                        .insert(owner.storage_identity(), SeenOwner::new(owner));
+                    self.owner_seen.insert(key, SeenOwner::new(owner));
+                    self.record_closure_key(ClosureKey::Owner(key));
                 }
             }
             if explicit || !rooted {
@@ -308,7 +309,7 @@ impl PublishedValueArenaBuilder {
         if let Some(seen) = self.owner_seen.get(&key) {
             return Ok(seen.rooted);
         }
-        if self.inherited_owner(key)? {
+        if self.inherited_guard(ClosureKey::Owner(key))? {
             return Ok(false);
         }
         if self.owner_active.contains(&key) {
@@ -391,6 +392,7 @@ impl PublishedValueArenaBuilder {
         self.charge_bytes(std::mem::size_of::<(usize, SeenOwner)>() * 3)?;
         self.owner_active.remove(&key);
         self.owner_seen.insert(key, SeenOwner::new(owner));
+        self.record_closure_key(ClosureKey::Owner(key));
         Ok(false)
     }
 }

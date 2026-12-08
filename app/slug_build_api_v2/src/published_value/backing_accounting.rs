@@ -2,6 +2,8 @@
 use std::collections::hash_map::Entry;
 use std::mem::size_of;
 
+use starlark_map::StarlarkHashValue;
+
 use super::owner_runfiles::OwnerBackingKey;
 use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::BackingWordKey;
@@ -196,26 +198,50 @@ impl ImportedRowIndex {
     }
 }
 
-const ARENA_PRESENCE_WORDS: usize = u16::BITS as usize;
+#[derive(Clone, Copy, Hash)]
+pub(super) enum ClosureKey<'a> {
+    Arena(&'a PublishedArenaIdentity),
+    Owner(usize),
+    Shared(usize),
+    Source(usize),
+}
+
+impl ClosureKey<'_> {
+    fn is_anchor(self, index: &ImportedRowIndex) -> bool {
+        matches!(self, Self::Arena(identity) if index.anchors_arena(identity))
+    }
+
+    fn is_guarded_by(self, closure: &RegionClosureIndex) -> bool {
+        match self {
+            Self::Arena(identity) => closure.arenas.contains_key(identity),
+            Self::Owner(identity) => closure.owners.contains_key(&identity),
+            Self::Shared(identity) => closure.shared.contains_key(&identity),
+            Self::Source(identity) => closure.sources.contains_key(&identity),
+        }
+    }
+}
+
+const CLOSURE_PRESENCE_WORDS: usize = u16::BITS as usize;
 
 // Negative membership only. The exact tables and imported roots still own
 // every allocation and establish every positive match.
 #[derive(Debug, Default, Allocative)]
-pub(super) struct ArenaPresence {
-    words: [u64; ARENA_PRESENCE_WORDS],
+pub(super) struct ClosurePresence {
+    words: [u64; CLOSURE_PRESENCE_WORDS],
     occupied: u16,
 }
 
-impl ArenaPresence {
-    fn bits(hash: u64) -> [(usize, u64); 2] {
-        [hash, hash >> 32].map(|part| {
-            let bit = part as usize % (ARENA_PRESENCE_WORDS * u64::BITS as usize);
+impl ClosurePresence {
+    fn bits(key: ClosureKey<'_>) -> [(usize, u64); 2] {
+        let hash = StarlarkHashValue::hash_64(fxhash::hash64(&key)).get();
+        [hash, hash >> 16].map(|part| {
+            let bit = part as usize % (CLOSURE_PRESENCE_WORDS * u64::BITS as usize);
             (bit / u64::BITS as usize, 1 << (bit % u64::BITS as usize))
         })
     }
 
-    fn insert(&mut self, identity: &PublishedArenaIdentity) {
-        for (word, bit) in Self::bits(fxhash::hash64(identity)) {
+    fn insert(&mut self, key: ClosureKey<'_>) {
+        for (word, bit) in Self::bits(key) {
             self.words[word] |= bit;
             self.occupied |= 1 << word;
         }
@@ -293,7 +319,7 @@ pub(super) struct RetainedBackings {
     local_backing_words: Option<LocalBackingWordIndex>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
-    pub(super) local_arenas: ArenaPresence,
+    local_guards: ClosurePresence,
     pub(super) allocation_presence: ProofMembership,
     has_row_proofs: bool,
     pub(super) alternate_row_kinds: bool,
@@ -303,13 +329,13 @@ pub(super) struct RetainedBackings {
 }
 
 impl PublishedValueArenaBuilder {
-    pub(super) fn take_arena_presence(
+    pub(super) fn take_closure_presence(
         &mut self,
         previous: Option<&ImportedRowIndex>,
-    ) -> Result<Option<ArenaPresence>, PublishedValueError> {
-        let mut presence = std::mem::take(&mut self.retained_backings.local_arenas);
+    ) -> Result<Option<ClosurePresence>, PublishedValueError> {
+        let mut presence = std::mem::take(&mut self.retained_backings.local_guards);
         if let Some(previous) = previous.filter(|index| index.full_closure) {
-            let Some(prior) = &previous.lookup.arena_presence else {
+            let Some(prior) = &previous.lookup.closure_presence else {
                 return Ok(None);
             };
             let merge_work = prior.merge_work() + usize::from(previous.arena.is_some());
@@ -326,16 +352,20 @@ impl PublishedValueArenaBuilder {
             presence.occupied |= prior.occupied;
             if let Some(arena) = &previous.arena {
                 self.charge_visit()?;
-                presence.insert(&arena.identity());
+                presence.insert(ClosureKey::Arena(&arena.identity()));
             }
         }
         Ok(Some(presence))
     }
 
-    pub(super) fn record_admitted_arena(&mut self, identity: PublishedArenaIdentity) {
+    pub(super) fn record_closure_key(&mut self, key: ClosureKey<'_>) {
         if self.keep_region_row_backing_index {
-            self.retained_backings.local_arenas.insert(&identity);
+            self.retained_backings.local_guards.insert(key);
         }
+    }
+
+    pub(super) fn record_admitted_arena(&mut self, identity: PublishedArenaIdentity) {
+        self.record_closure_key(ClosureKey::Arena(&identity));
         self.closure_seen.insert(identity, ());
     }
 
@@ -364,9 +394,9 @@ impl PublishedValueArenaBuilder {
             && self.retained_backings.backing_words.is_empty()
     }
 
-    pub(super) fn inherited_arena(
+    pub(super) fn inherited_guard(
         &mut self,
-        identity: &PublishedArenaIdentity,
+        key: ClosureKey<'_>,
     ) -> Result<bool, PublishedValueError> {
         if self
             .retained_backings
@@ -376,70 +406,21 @@ impl PublishedValueArenaBuilder {
         {
             return Ok(false);
         }
-        let bits = ArenaPresence::bits(fxhash::hash64(identity));
+        let bits = ClosurePresence::bits(key);
         Ok(self
             .inherited_proof(
                 |index| {
                     index.full_closure
-                        && (index.anchors_arena(identity)
+                        && (key.is_anchor(index)
                             || index
                                 .lookup
-                                .arena_presence
+                                .closure_presence
                                 .as_ref()
                                 .is_none_or(|presence| presence.might_contain(bits)))
                 },
                 |index| {
                     let closure = index.lookup.closure.as_ref()?;
-                    (index.anchors_arena(identity) || closure.arenas.contains_key(identity))
-                        .then_some(())
-                },
-            )?
-            .is_some())
-    }
-
-    pub(super) fn inherited_owner(&mut self, key: usize) -> Result<bool, PublishedValueError> {
-        Ok(self
-            .inherited_proof(
-                |_| true,
-                |index| {
-                    let closure = index
-                        .lookup
-                        .closure
-                        .as_ref()
-                        .filter(|_| index.full_closure)?;
-                    closure.owners.contains_key(&key).then_some(())
-                },
-            )?
-            .is_some())
-    }
-
-    pub(super) fn inherited_shared(&mut self, key: usize) -> Result<bool, PublishedValueError> {
-        Ok(self
-            .inherited_proof(
-                |_| true,
-                |index| {
-                    let closure = index
-                        .lookup
-                        .closure
-                        .as_ref()
-                        .filter(|_| index.full_closure)?;
-                    closure.shared.contains_key(&key).then_some(())
-                },
-            )?
-            .is_some())
-    }
-
-    pub(super) fn inherited_source(&mut self, key: usize) -> Result<bool, PublishedValueError> {
-        Ok(self
-            .inherited_proof(
-                |_| true,
-                |index| {
-                    let closure = index
-                        .lookup
-                        .closure
-                        .as_ref()
-                        .filter(|_| index.full_closure)?;
-                    closure.sources.contains_key(&key).then_some(())
+                    (key.is_anchor(index) || key.is_guarded_by(closure)).then_some(())
                 },
             )?
             .is_some())
@@ -687,6 +668,7 @@ impl PublishedValueArenaBuilder {
                 if !self.source_seen.contains_key(&identity) {
                     self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
                     self.source_seen.insert(identity, SourceUse::default());
+                    self.record_closure_key(ClosureKey::Source(identity));
                     self.sources.push(source.clone());
                 }
                 self.count_source_backing_reuse(source, paid, &mut shared)?;

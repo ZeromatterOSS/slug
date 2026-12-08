@@ -5,7 +5,7 @@ use std::num::NonZeroU32;
 
 use starlark_map::StarlarkHashValue;
 
-use super::backing_accounting::ArenaPresence;
+use super::backing_accounting::ClosurePresence;
 use super::backing_accounting::ImportedRowIndex;
 use super::backing_accounting::RegionClosureIndex;
 use super::backing_accounting::table_storage_bytes;
@@ -139,7 +139,7 @@ pub(in crate::published_value) struct RegionRowBackingIndex {
     paid_prefix_bytes: usize,
     presence: ProofMembership,
     pub(super) allocation_presence: ProofMembership,
-    pub(super) arena_presence: Option<ArenaPresence>,
+    pub(super) closure_presence: Option<ClosurePresence>,
 }
 
 // The arena's immutable proof owns some of its imported arenas. Keep the
@@ -309,13 +309,13 @@ impl RegionRowBackingIndex {
     pub(super) fn merge_coverage(&self) -> Option<usize> {
         // Optional row and allocation filters can be dropped on composition.
         // Their cost should not prevent borrowing the exact sealed proof.
-        (self.coverage > self.arena_merge_work()).then_some(self.coverage)
+        (self.coverage > self.closure_merge_work()).then_some(self.coverage)
     }
 
-    fn arena_merge_work(&self) -> usize {
-        self.arena_presence
+    fn closure_merge_work(&self) -> usize {
+        self.closure_presence
             .as_ref()
-            .map_or(0, ArenaPresence::merge_work)
+            .map_or(0, ClosurePresence::merge_work)
     }
 
     pub(super) fn coverage(&self) -> usize {
@@ -1377,8 +1377,8 @@ impl PublishedValueArenaBuilder {
         } else {
             ProofMembership::Unavailable
         };
-        let arena_presence = if complete {
-            self.take_arena_presence(previous.as_ref())?
+        let closure_presence = if complete {
+            self.take_closure_presence(previous.as_ref())?
         } else {
             None
         };
@@ -1390,7 +1390,7 @@ impl PublishedValueArenaBuilder {
             paid_prefix_bytes: 0,
             presence,
             allocation_presence,
-            arena_presence,
+            closure_presence,
         })))
     }
 

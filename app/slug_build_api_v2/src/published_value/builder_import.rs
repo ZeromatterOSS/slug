@@ -109,7 +109,7 @@ impl PublishedValueArenaBuilder {
         self.charge_closure_visit()?;
         let key = arena.identity();
         let seen = self.closure_seen.contains_key(&key);
-        let inherited = !seen && self.inherited_arena(&key)?;
+        let inherited = !seen && self.inherited_guard(ClosureKey::Arena(&key))?;
         // An exact current or inherited hit already accounts for this body.
         // A new prepaid root must prove its payment before claiming storage.
         // Its imported descendants follow the root's paid closure.

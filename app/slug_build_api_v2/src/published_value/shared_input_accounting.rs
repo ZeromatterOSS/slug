@@ -64,7 +64,7 @@ impl PublishedValueArenaBuilder {
                 .ok_or(PublishedValueError::Limit("closure depth"))?,
         )?;
         let key = input.storage_identity();
-        if self.shared_seen.contains_key(&key) || self.inherited_shared(key)? {
+        if self.shared_seen.contains_key(&key) || self.inherited_guard(ClosureKey::Shared(key))? {
             // A paid raw body is never promoted/refunded by a later owner path.
             return Ok(());
         }
@@ -174,6 +174,7 @@ impl PublishedValueArenaBuilder {
                 index += 1;
             }
             self.shared_seen.insert(key, input.clone());
+            self.record_closure_key(ClosureKey::Shared(key));
             Ok(())
         })();
         if !certified {

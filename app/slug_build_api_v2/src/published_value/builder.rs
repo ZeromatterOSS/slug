@@ -1,3 +1,4 @@
+use self::backing_accounting::ClosureKey;
 use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
