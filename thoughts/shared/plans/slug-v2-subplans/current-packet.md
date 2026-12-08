@@ -73,9 +73,13 @@ guard needs one reference visit plus any inherited proof searches. All
 The 8,504-row O3 draft spends 44,625 visits before placement, including 18,511
 record admissions and 11,129 graph steps. File cover spends 10,422 visits.
 Direct lookup of the other witness in a pair cuts File cover to 9,798 visits
-and routes 2,552 edges instead of 1,577. The 54.247 s extended O3 replay
-reaches 386 Archives and 433 finalizations. Its final refusal moves to
-`combined native projection byte limit`. The 27 s self-query gate remains open.
+and routes 2,552 edges instead of 1,577. The projected depset ledger now
+releases construction credit and retains the completed dense store bytes.
+One O3 projector completes 3,580 batches with 0.92 MB of stores across
+62.63 MB of construction forecasts. All 436 Build API, 239 Analysis and eight
+pinned Bazel checks pass. The 53.957 s extended replay reaches 386 Archives
+and 433 finalizations and clears the projection byte refusal. It still hits
+65,536 publication visits. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

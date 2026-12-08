@@ -5,6 +5,7 @@ use super::*;
 struct DepsetProjectionCredit {
     temporary: usize,
     retained: usize,
+    construction: usize,
 }
 
 impl Projector {
@@ -17,18 +18,14 @@ impl Projector {
         self.budget.reserve_temporary(&mut credit.temporary, || {
             budget::caller_temporary_peak(nodes, edges)
         })?;
-        self.budget.reserve_forecast(&mut credit.retained, || {
-            let native = AnalysisDepset::local_graph_storage_upper_bound(nodes, edges)
-                .ok_or("typed projection native peak overflow")?;
-            budget::caller_retained_peak(nodes)?
-                .checked_add(native)
-                .ok_or_else(|| "typed projection combined peak overflow".into())
-        })
+        self.budget
+            .reserve_forecast(&mut credit.retained, || budget::caller_retained_peak(nodes))
     }
     pub(super) fn depset(&mut self, root: &PublishedValueRef) -> Result<AnalysisValue, String> {
         let mut credit = DepsetProjectionCredit::default();
         let result = self.depset_inner(root, &mut credit);
-        self.budget.release_temporary(credit.temporary);
+        self.budget
+            .release_temporary(credit.temporary + credit.construction);
         if result.is_err() {
             self.budget.poison();
         }
@@ -159,7 +156,17 @@ impl Projector {
             active.remove(&identity);
         }
         self.reserve_depset_batch(credit, nodes, edges)?;
+        // Only the native store survives conversion. Reserve the construction
+        // arrays while they are live, including the returned root vector.
+        self.budget
+            .reserve_temporary(&mut credit.construction, || {
+                AnalysisDepset::local_graph_storage_upper_bound(nodes, edges)
+                    .ok_or_else(|| "typed projection native peak overflow".into())
+            })?;
         let values = AnalysisDepset::from_local_graph(graph).map_err(err)?;
+        let retained = values.first().map_or(0, AnalysisDepset::local_store_bytes);
+        self.budget
+            .retain_temporary(&mut credit.construction, retained)?;
         for (original, value) in originals.into_iter().zip(values) {
             self.depsets.insert(original.identity(), value);
         }

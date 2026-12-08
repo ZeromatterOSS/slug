@@ -881,6 +881,12 @@ impl<T, M> Depset<T, M> {
         &self.node().metadata
     }
 
+    pub(crate) fn local_store_bytes(&self) -> usize {
+        let header = (2 * std::mem::size_of::<usize>())
+            .next_multiple_of(std::mem::align_of::<DenseDepsetStore<T, M>>());
+        header + std::mem::size_of::<DenseDepsetStore<T, M>>() + self.store.backing_allocations().1
+    }
+
     pub fn storage_stats(&self) -> DepsetStorageStats {
         let mut result = DepsetStorageStats::default();
         let mut seen = FxHashSet::default();

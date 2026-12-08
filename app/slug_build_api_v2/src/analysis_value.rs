@@ -1240,6 +1240,12 @@ impl AnalysisDepset {
         self.0.shares_store_with(&other.0)
     }
 
+    /// Bytes owned by this node's immutable store. All roots of a local
+    /// graph share that store. Referenced stores and leaf payloads are separate.
+    pub fn local_store_bytes(&self) -> usize {
+        self.0.local_store_bytes()
+    }
+
     pub(crate) fn shares_node_with(&self, other: &Self) -> bool {
         self.0.shares_node_with(&other.0)
     }

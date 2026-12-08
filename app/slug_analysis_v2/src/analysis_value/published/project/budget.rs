@@ -98,6 +98,23 @@ impl ProjectionBudget {
     pub(super) fn release_temporary(&mut self, credit: usize) {
         self.temporary -= credit;
     }
+
+    /// Transfer the completed allocation out of its construction reservation.
+    /// Unused credit remains temporary until the construction scope ends.
+    pub(super) fn retain_temporary(
+        &mut self,
+        credit: &mut usize,
+        bytes: usize,
+    ) -> Result<(), String> {
+        self.admission(|budget| {
+            *credit = credit
+                .checked_sub(bytes)
+                .ok_or("native projection construction forecast undercount")?;
+            budget.release_temporary(bytes);
+            budget.used += bytes;
+            Ok(())
+        })
+    }
 }
 
 /// Pinned hashbrown0.14.5: load/rounding use <4*N buckets (minimum4);
@@ -157,13 +174,13 @@ mod tests {
 
     use super::*;
     #[derive(Debug)]
-    struct Originals;
+    struct Originals(usize);
     impl PublishedOriginalBinding for Originals {
         fn as_any(&self) -> &dyn std::any::Any {
             self
         }
         fn root_count(&self) -> usize {
-            1
+            self.0
         }
         fn imported_arenas(&self) -> &[PublishedValueArena] {
             &[]
@@ -176,7 +193,7 @@ mod tests {
         b.set_node(node, PublishedNode::Native(atom)).unwrap();
         b.set_original_slot(node, PublishedRootSlot::new(0).unwrap())
             .unwrap();
-        b.seal(Arc::new(Originals)).unwrap()
+        b.seal(Arc::new(Originals(1))).unwrap()
     }
     #[test]
     fn phase_budget_counts_arena_once_and_distinct_equal_arena_again() {
@@ -263,6 +280,54 @@ mod tests {
         budget.release_temporary(outer);
         assert_eq!(budget.temporary, 0);
         assert_eq!(budget.used, BYTE_LIMIT - 896);
+    }
+
+    #[test]
+    fn independent_depsets_share_construction_headroom() {
+        let mut builder = PublishedValueArenaBuilder::new();
+        let roots = [0, 1].map(|slot| {
+            let node = builder.reserve().unwrap();
+            builder
+                .set_depset(
+                    node,
+                    DepsetOrder::Default,
+                    AnalysisValueType::Empty,
+                    1,
+                    AnalysisDepsetOccurrence::new(),
+                    &[],
+                )
+                .unwrap();
+            builder
+                .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+            node
+        });
+        let arena = builder.seal(Arc::new(Originals(roots.len()))).unwrap();
+        let mut projector = Projector::default();
+        projector.budget.admit_arena(&arena).unwrap();
+        let initial = projector.budget.used;
+        let first = projector.value(&arena.value(roots[0]).unwrap()).unwrap();
+        let AnalysisValueKind::Depset(native) = first.kind() else {
+            panic!("expected an empty depset");
+        };
+        let retained = caller_retained_peak(1).unwrap() + native.local_store_bytes();
+        assert_eq!(projector.budget.used, initial + retained);
+        assert_eq!(projector.budget.temporary, 0);
+
+        let construction = AnalysisDepset::local_graph_storage_upper_bound(1, 0).unwrap();
+        let second_peak =
+            caller_temporary_peak(1, 0).unwrap() + caller_retained_peak(1).unwrap() + construction;
+        projector
+            .budget
+            .charge(BYTE_LIMIT - projector.budget.used - second_peak)
+            .unwrap();
+        let second = projector.value(&arena.value(roots[1]).unwrap()).unwrap();
+        let AnalysisValueKind::Depset(other) = second.kind() else {
+            panic!("expected another empty depset");
+        };
+        assert!(!native.shares_store_with(other));
+        assert_eq!(projector.budget.used, BYTE_LIMIT - second_peak + retained);
+        assert_eq!(projector.budget.temporary, 0);
     }
     #[test]
     fn failed_forecast_poison_refuses_cached_value_and_prior_arena() {
