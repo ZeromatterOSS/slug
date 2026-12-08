@@ -141,11 +141,13 @@ lane starts one bit below the guarded domain width. A checked import that
 needs the top bit widens subsequent writes and records the prefix length.
 Checked writes stage one group of up to 64 edges at the payload tail and
 record its import mask. If eliding local import lanes pays for two index
-words and saves a full word, emit the group in place. Groups spanning a
-width change keep their split lanes. The sparse index stores cumulative
-bit savings in the same buffer. Lookup searches the index and uses the mask
-rank to recover each destination in order. The arena can adopt the buffer
-or use the existing canonical packing and pool.
+words and saves a full word, emit the group in place. The writer also
+considers the canonical block plan from the checked ordinal forecast and
+uses it when its bases and lanes save more space. Groups spanning a width
+change keep their split lanes. The index stores cumulative bit savings in
+the same buffer. Lookup uses the mask rank or the canonical block decoder
+to recover destinations in order. The arena can adopt the buffer or use
+the existing canonical packing and pool.
 Admission and shape accounting keep every logical edge.
 Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
 blocks. Each header shares the payload allocation and locates ordered edges
