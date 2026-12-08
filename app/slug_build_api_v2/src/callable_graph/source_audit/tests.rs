@@ -4,7 +4,9 @@ fn data() -> CallableSourceAuthorityData {
     let mapping: Mapping = (0..8)
         .map(|n| {
             (
-                ApparentRepoName::new(format!("alias{n}")).unwrap(),
+                // Cloning the rows must preserve their capacity for the
+                // equal-volume, foreign-mapping case below.
+                ApparentRepoName::new(format!("alias{n}").into_boxed_str()).unwrap(),
                 CanonicalRepoName::new(format!("selected{n}+")).unwrap(),
             )
         })
@@ -68,9 +70,9 @@ fn actual_mapping_reuse_keeps_full_count_bytes_and_final_fields() {
     assert_eq!(foreign.repeated_mapping_rows(), 0);
 
     let mut rows = shared.root.repository_mapping.to_vec();
-    let old = rows[7].1.as_str().len();
+    let old = rows[7].1.retained_capacity_bytes();
     rows[7].1 = CanonicalRepoName::new("changed_last_repository+").unwrap();
-    let delta = rows[7].1.as_str().len() - old;
+    let delta = rows[7].1.retained_capacity_bytes() - old;
     let mapping: Mapping = rows.into();
     let mut changed = shared;
     changed.root.repository_mapping = mapping.clone();

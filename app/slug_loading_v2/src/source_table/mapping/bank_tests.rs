@@ -49,14 +49,14 @@ fn complete_copy_pair(raw: &Raw) -> SharedPublicationInput {
         .unwrap();
     bank.finish().unwrap().pop().unwrap()
 }
-fn legacy_copy_volume(raw: &Raw) -> (usize, usize) {
+fn retained_copy_volume(raw: &Raw) -> (usize, usize) {
     (
         raw.len(),
         raw.iter()
             .map(|(a, c)| {
                 std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>()
-                    + a.as_str().len()
-                    + c.as_str().len()
+                    + a.retained_capacity_bytes()
+                    + c.retained_capacity_bytes()
             })
             .sum(),
     )
@@ -125,7 +125,7 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
         let foreign: Raw = raw.iter().cloned().collect::<Vec<_>>().into();
         let foreign_pair = complete_copy_pair(&foreign);
         assert!(!Arc::ptr_eq(&raw, &foreign));
-        let expected = legacy_copy_volume(&raw);
+        let expected = retained_copy_volume(&raw);
         let guards = Arc::strong_count(&raw);
         let mut work = Budget::default();
         let mut bank = Bank::new(2, 1, &mut work).unwrap();
@@ -142,7 +142,7 @@ fn completed_copy_volume_is_positive_legacy_volume_and_only_actual_inherited_aut
         bank.inherit(&foreign_pair, &mut work).unwrap();
         assert_eq!(
             bank.copy_volume(&foreign, &mut work).unwrap(),
-            Some(legacy_copy_volume(&foreign))
+            Some(retained_copy_volume(&foreign))
         );
         assert_eq!(Arc::strong_count(&raw), guards);
         let mut fresh = Bank::new(1, 1, &mut work).unwrap();
@@ -189,7 +189,7 @@ fn inherited_copy_lookup_uses_one_cumulative_preparation_ledger_at_exact_limits(
     let prefix = measured;
     assert_eq!(
         bank.copy_volume(&raw, &mut measured).unwrap(),
-        Some(legacy_copy_volume(&raw))
+        Some(retained_copy_volume(&raw))
     );
     assert_eq!(measured.records, prefix.records + 8);
     assert_eq!(measured.bytes, prefix.bytes + copy_lookup_bytes());
@@ -212,7 +212,7 @@ fn inherited_copy_lookup_uses_one_cumulative_preparation_ledger_at_exact_limits(
             let result = bank.copy_volume(&raw, &mut work);
             assert_eq!(result.is_ok(), extra == 0);
             if extra == 0 {
-                assert_eq!(result.unwrap(), Some(legacy_copy_volume(&raw)));
+                assert_eq!(result.unwrap(), Some(retained_copy_volume(&raw)));
             }
             assert_eq!(
                 work.records,

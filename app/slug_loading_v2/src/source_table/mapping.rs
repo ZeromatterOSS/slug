@@ -30,7 +30,7 @@ impl ImmutablePublicationInput for Body {
         self.shape
     }
 }
-// Private positive legacy COPY volume, sealed only with the exact raw guard.
+// Positive retained COPY volume, sealed only with the exact raw guard.
 #[derive(Debug, Clone, Copy, Allocative)]
 struct CopyVolume {
     records: usize,
@@ -83,13 +83,13 @@ impl Prepared {
         work: &mut Budget,
     ) -> Result<(), String> {
         work.charge(4, 0)?;
-        // Prepay the new two length reads and checked positive accumulation
+        // Prepay the two capacity reads and checked positive accumulation
         // before the old remaining/native operations; no cache is committed on
         // any refused or incomplete entry.
         work.charge(4, std::mem::size_of::<(CopyVolume, usize)>())?;
         let entry_bytes = std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>()
-            .checked_add(a.as_str().len())
-            .and_then(|n| n.checked_add(c.as_str().len()))
+            .checked_add(a.retained_capacity_bytes())
+            .and_then(|n| n.checked_add(c.retained_capacity_bytes()))
             .ok_or("mapping COPY volume overflow")?;
         let next = CopyVolume {
             records: self

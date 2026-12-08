@@ -195,7 +195,10 @@ fn feature_model_replay_excludes_prior_configuration_payments() {
 fn configured_keys_forecast_full_platform_mapping_id_for_artifacts_and_targets() {
     let plain_key = key(platform(false));
     let mapped_key = key(platform(true));
-    let length = platform(true).mapping_id().unwrap().as_str().len();
+    let length = platform(true)
+        .mapping_id()
+        .unwrap()
+        .retained_capacity_bytes();
     let plain = target(plain_key.clone(), vec![]);
     let mapped = target(mapped_key.clone(), vec![]);
     let before = target_shape(&plain, 0);

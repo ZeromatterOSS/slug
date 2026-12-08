@@ -106,10 +106,7 @@ fn identity_charges(
 ) -> Result<(), String> {
     let label = &identity.label;
     let raw = std::mem::size_of::<BzlModuleIdentity>()
-        .saturating_add(label.package().repo().as_str().len())
-        .saturating_add(label.package().package().retained_capacity_bytes())
-        .saturating_add(label.target().as_str().len())
-        .saturating_add(label.mapping_id().map_or(0, |id| id.as_str().len()))
+        .saturating_add(label.retained_text_bytes())
         .saturating_add(identity.source.retained_text_bytes().unwrap_or(usize::MAX))
         .saturating_add(HEADER);
     charge(1, raw)?;
@@ -120,8 +117,8 @@ fn identity_charges(
                 slug_identity_v2::ApparentRepoName,
                 slug_identity_v2::CanonicalRepoName,
             )>()
-            .saturating_add(apparent.as_str().len())
-            .saturating_add(canonical.as_str().len()),
+            .saturating_add(apparent.retained_capacity_bytes())
+            .saturating_add(canonical.retained_capacity_bytes()),
         )?;
     }
     Ok(())

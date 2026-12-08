@@ -4,7 +4,9 @@ fn mapping(entries: usize) -> Mapping {
     (0..entries)
         .map(|n| {
             (
-                slug_identity_v2::ApparentRepoName::new(format!("apparent{n}")).unwrap(),
+                // Equal mappings keep the same capacity when cloned into separate slices.
+                slug_identity_v2::ApparentRepoName::new(format!("apparent{n}").into_boxed_str())
+                    .unwrap(),
                 slug_identity_v2::CanonicalRepoName::new(format!("canonical{n}+")).unwrap(),
             )
         })
@@ -68,11 +70,11 @@ fn actual_mapping_guards_reuse_complete_bytes_and_release_with_the_session() {
         let before_bytes = plan.output_bytes;
         drop((plan, independent));
         let mut pairs = shared.to_vec();
-        let previous = pairs[7].1.as_str().len();
+        let previous = pairs[7].1.retained_capacity_bytes();
         pairs[7].1 =
             slug_identity_v2::CanonicalRepoName::new("changed_final_canonical_repository+")
                 .unwrap();
-        let delta = pairs[7].1.as_str().len() - previous;
+        let delta = pairs[7].1.retained_capacity_bytes() - previous;
         let changed = manifest(&pairs.into());
         let changed_plan = forecast(&changed, &audits, &mut builder, &mut 65536).unwrap();
         assert_eq!(changed_plan.output_bytes - before_bytes, 3 * delta);

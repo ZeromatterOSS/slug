@@ -13,13 +13,13 @@ use super::pure_candidate;
 
 fn labels() -> (CanonicalLabel, CanonicalLabel, usize) {
     let id = "complete-copy-provenance".repeat(64);
-    let mapping = RepositoryMapping::new(RepositoryMappingId::new(id.clone()).unwrap());
+    let mapping = RepositoryMapping::new(RepositoryMappingId::new(&id).unwrap());
     (
         CanonicalLabel::parse("@@//pkg:leaf").unwrap(),
         ApparentLabel::parse("//pkg:leaf")
             .unwrap()
             .resolve(&mapping),
-        id.len(),
+        mapping.id().retained_capacity_bytes(),
     )
 }
 fn value<'v>(module: &'v Module, label: CanonicalLabel, route: usize, path: &str) -> Value<'v> {
@@ -60,30 +60,6 @@ fn bytes<'v>(module: &'v Module, value: Value<'v>) -> usize {
     assert!(pure_candidate(module, &mut builder, &mut remaining, value, 0).unwrap());
     builder.charged_bytes()
 }
-fn refuses_before_lowering<'v>(
-    module: &'v Module,
-    plain: Value<'v>,
-    expanded: Value<'v>,
-    added: usize,
-) {
-    let baseline = bytes(module, plain);
-    assert_eq!(bytes(module, expanded) - baseline, added);
-    for (value, succeeds) in [(plain, true), (expanded, false)] {
-        let mut builder = PublishedValueArenaBuilder::new();
-        builder
-            .charge_bytes(slug_build_api_v2::published_value::BYTE_LIMIT - baseline - added / 2)
-            .unwrap();
-        let mut remaining = 65536;
-        let result = pure_candidate(module, &mut builder, &mut remaining, value, 0);
-        if succeeds {
-            assert!(result.unwrap());
-        } else {
-            assert!(result.unwrap_err().contains("bytes"));
-            assert!(builder.charge_visit().is_err());
-        }
-    }
-}
-
 fn file_retention_pays_label_and_output_bytes<'v>(
     module: &'v Module,
     plain: Value<'v>,
@@ -99,6 +75,14 @@ fn file_retention_pays_label_and_output_bytes<'v>(
     let expanded = AnalysisArtifactValue::from_starlark(expanded)
         .unwrap()
         .analysis_value();
+    pays_at_retention(plain, expanded, added);
+}
+
+fn pays_at_retention(
+    plain: &slug_build_api_v2::AnalysisValue,
+    expanded: &slug_build_api_v2::AnalysisValue,
+    added: usize,
+) {
     let retained_bytes = |value| {
         let mut builder = PublishedValueArenaBuilder::new();
         builder.native_atom_borrowed(value).unwrap();
@@ -116,16 +100,19 @@ fn file_retention_pays_label_and_output_bytes<'v>(
 }
 
 #[test]
-fn labels_pay_text_copies_and_files_pay_complete_mapping_ids_at_retention() {
+fn labels_and_files_pay_complete_mapping_ids_at_retention() {
     let module = Module::new();
     let (plain, mapped, added) = labels();
-    refuses_before_lowering(
-        &module,
-        value(&module, plain.clone(), 0, "pkg/output"),
-        value(&module, mapped.clone(), 0, "pkg/output"),
-        added,
+    assert_eq!(
+        bytes(&module, value(&module, plain.clone(), 0, "pkg/output")),
+        bytes(&module, value(&module, mapped.clone(), 0, "pkg/output"))
     );
     let mapping_record = added + std::mem::size_of::<compact_str::CompactString>();
+    pays_at_retention(
+        &slug_build_api_v2::AnalysisValue::label(plain.clone()),
+        &slug_build_api_v2::AnalysisValue::label(mapped.clone()),
+        mapping_record,
+    );
     for route in 1..4 {
         file_retention_pays_label_and_output_bytes(
             &module,

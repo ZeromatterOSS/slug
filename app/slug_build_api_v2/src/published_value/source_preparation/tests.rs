@@ -141,7 +141,7 @@ fn retained_source_and_transfer_scratch_preserve_full_facts_seal_import_and_rese
             data.reachable = Arc::from([tail]);
             assert_eq!(
                 peak(&data) - transfer(&data) - q,
-                mapping.id().as_str().len()
+                mapping.id().retained_capacity_bytes()
             );
         } else {
             data.direct_children = Arc::from([]);

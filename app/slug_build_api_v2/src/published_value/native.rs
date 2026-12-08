@@ -33,17 +33,6 @@ fn strings<'a>(
     }
     Ok(())
 }
-pub(super) fn label_texts(l: &slug_identity_v2::CanonicalLabel) -> impl Iterator<Item = &str> {
-    let package = l.package().package().as_str();
-    [
-        Some(l.package().repo().as_str()),
-        (!package.is_empty()).then_some(package),
-        Some(l.target().as_str()),
-        l.mapping_id().map(|id| id.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-}
 /// Full storage for the slots of an already typed label.
 pub(super) fn charge_label_storage(
     b: &mut PublishedValueArenaBuilder,
@@ -57,35 +46,21 @@ pub(super) fn charge_label_storage(
 
 pub(super) fn label_storage(label: &slug_identity_v2::CanonicalLabel) -> (usize, usize) {
     let edges = 3 + usize::from(label.mapping_id().is_some());
-    let bytes = label_texts(label).fold(0usize, |bytes, text| {
-        bytes
-            .saturating_add(text.len())
-            .saturating_add(std::mem::size_of::<compact_str::CompactString>())
-    });
-    let package = label.package().package();
-    (
-        edges,
-        bytes
-            .saturating_add(package.retained_capacity_bytes() - package.as_str().len())
-            .saturating_add(label_target_allocation_overhead(label)),
-    )
-}
-
-fn label_target_allocation_overhead(label: &slug_identity_v2::CanonicalLabel) -> usize {
-    let target = label.target();
-    target.retained_capacity_bytes() - target.as_str().len()
+    let bytes = label.retained_text_bytes().saturating_add(
+        label_visits(label) as usize * std::mem::size_of::<compact_str::CompactString>(),
+    );
+    (edges, bytes)
 }
 
 fn label(
     b: &mut PublishedValueArenaBuilder,
     l: &slug_identity_v2::CanonicalLabel,
 ) -> Result<(), PublishedValueError> {
-    text(b, l.package().repo().as_str())?;
+    text_storage(b, l.package().repo().retained_capacity_bytes())?;
     package_path(b, l.package().package())?;
-    text(b, l.target().as_str())?;
-    b.charge_bytes(label_target_allocation_overhead(l))?;
+    text_storage(b, l.target().retained_capacity_bytes())?;
     if let Some(mapping) = l.mapping_id() {
-        text(b, mapping.as_str())?;
+        text_storage(b, mapping.retained_capacity_bytes())?;
     }
     Ok(())
 }
@@ -140,7 +115,8 @@ fn configured_key_with_labels(
     Ok(())
 }
 pub(super) fn label_visits(label: &slug_identity_v2::CanonicalLabel) -> u32 {
-    label_texts(label).count() as u32
+    2 + u32::from(!label.package().package().as_str().is_empty())
+        + u32::from(label.mapping_id().is_some())
 }
 fn artifact(
     b: &mut PublishedValueArenaBuilder,

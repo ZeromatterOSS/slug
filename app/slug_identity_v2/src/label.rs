@@ -517,15 +517,23 @@ impl CanonicalLabel {
         }
     }
 
-    /// Lengths of the owned strings copied when cloning this label.
-    pub fn cloned_text_lengths(&self) -> [usize; 4] {
-        [
-            0,
-            0,
-            self.target.clone_text_bytes(),
-            self.mapping_id()
-                .map_or(0, |mapping| mapping.as_str().len()),
-        ]
+    /// Full storage behind the label's text handles. Callers with an exact
+    /// retained-owner proof can account for repeated allocations together.
+    pub fn retained_text_bytes(&self) -> usize {
+        self.package
+            .repo()
+            .retained_capacity_bytes()
+            .saturating_add(self.package.package().retained_capacity_bytes())
+            .saturating_add(self.target.retained_capacity_bytes())
+            .saturating_add(
+                self.mapping_id()
+                    .map_or(0, RepositoryMappingId::retained_capacity_bytes),
+            )
+    }
+
+    /// Copied bytes per text field. A clone keeps each immutable text owner.
+    pub const fn cloned_text_lengths(&self) -> [usize; 4] {
+        [0; 4]
     }
 
     pub fn rebind_provisional_root_repository(

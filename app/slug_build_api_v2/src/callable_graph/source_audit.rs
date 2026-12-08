@@ -83,10 +83,8 @@ impl<'a> Memo<'a> {
                 charge()?;
                 add(
                     &mut volume,
-                    size_of::<(ApparentRepoName, CanonicalRepoName)>(),
+                    CallableSourceAuthority::mapping_entry_storage_bytes(apparent, canonical),
                 )?;
-                add(&mut volume, apparent.as_str().len())?;
-                add(&mut volume, canonical.as_str().len())?;
             }
             charge()?;
             // with_capacity(bound) guarantees room for every admitted unique

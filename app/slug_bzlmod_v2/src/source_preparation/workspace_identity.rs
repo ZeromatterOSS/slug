@@ -124,17 +124,6 @@ fn arc<T>(count: usize) -> Result<usize, RepositoryWorkspaceError> {
         .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
     Ok(layout.pad_to_align().size())
 }
-fn label(value: &CanonicalLabel) -> Result<usize, RepositoryWorkspaceError> {
-    let mut n = value.package().repo().retained_capacity_bytes();
-    n = add(n, value.package().package().retained_capacity_bytes())?;
-    n = add(n, value.target().retained_capacity_bytes())?;
-    add(
-        n,
-        value
-            .mapping_id()
-            .map_or(0, |v| v.retained_capacity_bytes()),
-    )
-}
 #[derive(Default)]
 pub(crate) struct WorkspaceSpecStorageWalk {
     nodes: usize,
@@ -159,7 +148,7 @@ impl WorkspaceSpecStorageWalk {
         self.step(depth)?;
         match key {
             crate::OverrideAttributeKey::String(s) => Ok(s.capacity()),
-            crate::OverrideAttributeKey::Label(l) => label(l),
+            crate::OverrideAttributeKey::Label(l) => Ok(l.retained_text_bytes()),
         }
     }
     fn value(
@@ -173,7 +162,7 @@ impl WorkspaceSpecStorageWalk {
             | OverrideAttributeValue::Bool(_)
             | OverrideAttributeValue::Int(_) => Ok(0),
             OverrideAttributeValue::String(v) => Ok(v.capacity()),
-            OverrideAttributeValue::Label(v) => label(v),
+            OverrideAttributeValue::Label(v) => Ok(v.retained_text_bytes()),
             OverrideAttributeValue::Iterable(values) => {
                 let mut n = arc::<OverrideAttributeValue>(values.len())?;
                 for value in values.iter() {
@@ -326,7 +315,7 @@ impl RepoSpec {
         walk: &mut WorkspaceSpecStorageWalk,
     ) -> Result<usize, RepositoryWorkspaceError> {
         let mut n = arc::<Self>(1)?;
-        n = add(n, label(&self.rule_id.bzl_file)?)?;
+        n = add(n, self.rule_id.bzl_file.retained_text_bytes())?;
         n = add(n, self.rule_id.rule_name.capacity())?;
         n = add(n, map_bytes(self.attributes.as_ref())?)?;
         for (name, value) in self.attributes.iter() {

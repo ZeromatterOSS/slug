@@ -178,13 +178,14 @@ absolute or relative range. Empty container codes borrow a descriptor of
 the exact kind. Selection counts the dense rows, header and words, and
 admission charges both live buffers. Every row keeps its ID and original
 slot, and source aliases keep their storage edges to anchors.
-Configured source labels share the loaded package's repository and package
-text and draw target names from a bounded workspace pool. Package paths own
-thin Arc slices and preserve text equality, ordering and hashing. Native source
-Files carry a workspace ordinal minted with the actual allocation. Arena
-certificates count exact repository and package allocations and merge weighted
-masks for File backings and target names. Each inherited word includes the
-corresponding predecessor bits.
+Canonical labels hold immutable thin Arc text for repository, package, target
+and mapping provenance. Clones share those allocations and preserve text
+equality, ordering and hashing. Configured source targets obtain names and
+guarded ordinals from a bounded workspace pool. Native source Files carry a
+workspace ordinal minted with the actual allocation. Arena certificates count
+exact repository and package allocations and merge weighted masks for File
+backings and target names. Each inherited word includes the corresponding
+predecessor bits. Source forecasts include full backing capacity.
 Action outputs use the same word merge with an ordinal minted in the owning
 allocation. On 64-bit targets the ordinal fits in the record's padding.
 Root, path, kind and metadata determine output equality, ordering and hashing.

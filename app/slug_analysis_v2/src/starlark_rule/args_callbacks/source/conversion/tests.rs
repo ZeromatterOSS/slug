@@ -71,7 +71,10 @@ fn mapping_ids_in_each_source_position_refuse_before_conversion_clones() {
                 changed.reachable = Arc::from([source]);
             }
         }
-        assert_eq!(cost(&changed) - plain_cost, mapping.id().as_str().len());
+        assert_eq!(
+            cost(&changed) - plain_cost,
+            mapping.id().retained_capacity_bytes()
+        );
         let mut relation_builder = PublishedValueArenaBuilder::new();
         let mut relation_audits = MappingAudits::default();
         let plan = forecast(

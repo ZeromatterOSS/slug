@@ -41,8 +41,53 @@ fn canonical_label_can_share_its_verified_repository_text() {
         label.package().package().storage_identity(),
         expected.package().package().storage_identity()
     );
-    assert_eq!(label.cloned_text_lengths(), [0, 0, 4, 0]);
+    assert_eq!(
+        label.target().as_str().as_ptr(),
+        expected.target().as_str().as_ptr()
+    );
+    assert_eq!(label.cloned_text_lengths(), [0; 4]);
     assert_eq!(CanonicalRepoName::root().storage_identity(), None);
+}
+
+#[test]
+fn mapped_label_clones_share_text_and_keep_exact_mapping_identity() {
+    let apparent = ApparentLabel::parse("@visible//pkg:ordinary").unwrap();
+    let mapping = RepositoryMapping::new(RepositoryMappingId::new("same-mapping").unwrap());
+    let label = apparent.resolve(&mapping);
+    let clone = label.clone();
+    let original_mapping = label.mapping_id().unwrap();
+    assert_eq!(
+        clone.mapping_id().unwrap().as_str().as_ptr(),
+        original_mapping.as_str().as_ptr()
+    );
+    assert_eq!(
+        clone.target().as_str().as_ptr(),
+        label.target().as_str().as_ptr()
+    );
+    assert_eq!(clone.cloned_text_lengths(), [0; 4]);
+
+    let foreign = RepositoryMapping::new(RepositoryMappingId::new("same-mapping").unwrap());
+    let equal = ApparentLabel::parse("@visible//pkg:ordinary")
+        .unwrap()
+        .resolve(&foreign);
+    assert_ne!(
+        equal.mapping_id().unwrap().as_str().as_ptr(),
+        original_mapping.as_str().as_ptr()
+    );
+    assert_eq!(label, equal);
+    assert_eq!(label.cmp(&equal), Ordering::Equal);
+    let hash = |label: &CanonicalLabel| {
+        let mut hasher = DefaultHasher::new();
+        label.hash(&mut hasher);
+        hasher.finish()
+    };
+    assert_eq!(hash(&label), hash(&equal));
+    assert_ne!(
+        label,
+        apparent.resolve(&RepositoryMapping::new(
+            RepositoryMappingId::new("other-mapping").unwrap()
+        ))
+    );
 }
 
 #[test]

@@ -11,12 +11,13 @@
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
-use std::sync::Arc;
 
 use allocative::Allocative;
 
+use crate::shared_text::SharedText;
+
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative)]
-pub struct CanonicalRepoName(Option<Arc<str>>);
+pub struct CanonicalRepoName(Option<SharedText>);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub struct ApparentRepoName(String);
@@ -29,7 +30,7 @@ impl CanonicalRepoName {
     pub fn new(name: impl AsRef<str>) -> Result<Self, String> {
         let name = name.as_ref();
         validate_repo_name(name)?;
-        Ok(Self(Some(Arc::from(name))))
+        Ok(Self(Some(SharedText::new((), name))))
     }
 
     pub fn parse(value: &str) -> Result<Self, String> {
@@ -43,19 +44,19 @@ impl CanonicalRepoName {
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_deref().unwrap_or("")
+        self.0.as_ref().map_or("", SharedText::as_str)
     }
 
     /// Bytes held by the name allocation, including its reference counts.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.0.as_ref().map_or(0, |name| {
-            name.len().next_multiple_of(size_of::<usize>()) + 2 * size_of::<usize>()
-        })
+        self.0
+            .as_ref()
+            .map_or(0, SharedText::retained_capacity_bytes)
     }
 
     /// Address of the shared text, usable only while a name keeps it live.
     pub fn storage_identity(&self) -> Option<usize> {
-        self.0.as_ref().map(|name| name.as_ptr() as usize)
+        self.0.as_ref().map(|name| name.as_str().as_ptr() as usize)
     }
 
     pub fn is_root(&self) -> bool {
@@ -79,7 +80,7 @@ impl CanonicalRepoName {
                 "invalid repository name {name:?}: repo names may contain only A-Z, a-z, 0-9, '-', '_', '.' and '+'"
             ));
         }
-        Ok(Self(Some(Arc::from(name))))
+        Ok(Self(Some(SharedText::new((), name))))
     }
 }
 

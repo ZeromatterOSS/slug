@@ -141,12 +141,15 @@ fn native_retention_covers_full_envelope_and_nested_arc_allocations() {
         + std::mem::size_of_val(mapping.as_ref())
         + mapping
             .iter()
-            .map(|(a, c)| a.as_str().len() + c.as_str().len())
+            .map(|(a, c)| a.retained_capacity_bytes() + c.retained_capacity_bytes())
             .sum::<usize>();
-    let prefix_bytes = root.label.package().repo().as_str().len()
+    let prefix_bytes = root.label.package().repo().retained_capacity_bytes()
         + root.label.package().package().retained_capacity_bytes()
-        + root.label.target().as_str().len()
-        + root.label.mapping_id().map_or(0, |id| id.as_str().len())
+        + root.label.target().retained_capacity_bytes()
+        + root
+            .label
+            .mapping_id()
+            .map_or(0, |id| id.retained_capacity_bytes())
         + root.source.retained_text_bytes().unwrap();
     let allocation = std::mem::size_of::<CallableSourceAuthorityData>()
         + CallableSourceAuthority::storage_overhead_bytes();

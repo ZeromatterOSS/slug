@@ -27,7 +27,8 @@ fn identity(entries: usize, mapped_label: bool) -> BzlModuleIdentity {
     }
 }
 
-// Literal pre-amendment field forecast protects storage/depth, not old visits.
+// Independent per-field forecast covers the full text owners and original
+// edge and depth counts.
 fn previous_shape(identity: &BzlModuleIdentity) -> PublicationShape {
     let mut shape = fact(
         std::mem::size_of::<BzlModuleIdentity>() + 2 * std::mem::size_of::<usize>(),
@@ -35,14 +36,14 @@ fn previous_shape(identity: &BzlModuleIdentity) -> PublicationShape {
         2,
     );
     for bytes in [
-        identity.label.package().repo().as_str().len(),
+        identity.label.package().repo().retained_capacity_bytes(),
         identity.label.package().package().retained_capacity_bytes(),
-        identity.label.target().as_str().len(),
+        identity.label.target().retained_capacity_bytes(),
     ] {
         add_shape(&mut shape, fact(bytes, 0, 0), 2).unwrap();
     }
     if let Some(mapping) = identity.label.mapping_id() {
-        add_shape(&mut shape, fact(mapping.as_str().len(), 1, 0), 2).unwrap();
+        add_shape(&mut shape, fact(mapping.retained_capacity_bytes(), 1, 0), 2).unwrap();
     }
     add_shape(
         &mut shape,
@@ -65,8 +66,18 @@ fn previous_shape(identity: &BzlModuleIdentity) -> PublicationShape {
             1,
         )
         .unwrap();
-        add_shape(&mut shape, fact(apparent.as_str().len(), 0, 0), 3).unwrap();
-        add_shape(&mut shape, fact(canonical.as_str().len(), 0, 0), 3).unwrap();
+        add_shape(
+            &mut shape,
+            fact(apparent.retained_capacity_bytes(), 0, 0),
+            3,
+        )
+        .unwrap();
+        add_shape(
+            &mut shape,
+            fact(canonical.retained_capacity_bytes(), 0, 0),
+            3,
+        )
+        .unwrap();
     }
     shape
 }

@@ -8,14 +8,14 @@ use super::*;
 
 fn labels() -> (CanonicalLabel, CanonicalLabel, usize) {
     let id = "retained-mapping-identity-".repeat(64);
-    let mapping = RepositoryMapping::new(RepositoryMappingId::new(id.clone()).unwrap());
+    let mapping = RepositoryMapping::new(RepositoryMappingId::new(id).unwrap());
     let mapped = ApparentLabel::parse("//pkg:leaf")
         .unwrap()
         .resolve(&mapping);
     let plain = CanonicalLabel::parse("@@//pkg:leaf").unwrap();
     assert_eq!(mapped.package(), plain.package());
     assert_eq!(mapped.target(), plain.target());
-    (plain, mapped, id.len())
+    (plain, mapped, mapping.id().retained_capacity_bytes())
 }
 
 fn shape(value: &AnalysisValue) -> PublicationShape {

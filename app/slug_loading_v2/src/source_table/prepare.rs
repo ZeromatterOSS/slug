@@ -31,7 +31,6 @@ pub(crate) struct Plan<'a> {
     rows: usize,
     names: usize,
     finish_prepaid: bool,
-    extra_bytes: usize,
     metadata_storage: PublicationShape,
 }
 impl<'a> Plan<'a> {
@@ -105,7 +104,6 @@ impl<'a> Plan<'a> {
             rows: 0,
             names: 0,
             finish_prepaid: false,
-            extra_bytes: 0,
             metadata_storage: PublicationShape {
                 nodes: 0,
                 edges: 0,
@@ -228,7 +226,7 @@ impl<'a> Plan<'a> {
     pub(crate) fn needs_mapping_preparation(&self, work: &mut Budget) -> Result<bool, String> {
         self.bank.needs_preparation(work)
     }
-    /// Complete legacy mapping forecast; completed rows perform no bank lookup.
+    /// Complete mapping forecast; completed rows perform no bank lookup.
     pub(crate) fn mapping_completed(
         &mut self,
         apparent: &ApparentRepoName,
@@ -252,7 +250,10 @@ impl<'a> Plan<'a> {
         self.extra_mapping(extra, work)
     }
     fn extra_mapping(&mut self, bytes: usize, work: &mut Budget) -> Result<(), String> {
-        work.charge(0, bytes)?;
+        // A projected row already admits its full identity in the enclosing output.
+        if self.layout == Layout::Explicit {
+            work.charge(0, bytes)?;
+        }
         self.native
             .charge_storage(DepsetStorageCharge {
                 nodes: 0,
@@ -260,15 +261,13 @@ impl<'a> Plan<'a> {
                 visits: 0,
                 bytes,
             })
-            .map_err(|e| e.to_string())?;
-        self.extra_bytes = self
-            .extra_bytes
-            .checked_add(bytes)
-            .ok_or("source table capacity overflow")?;
-        Ok(())
+            .map_err(|e| e.to_string())
     }
     fn extra(&mut self, bytes: usize, work: &mut Budget) -> Result<(), String> {
-        work.charge(0, bytes)?;
+        // A projected row already admits its full identity in the enclosing output.
+        if self.layout == Layout::Explicit {
+            work.charge(0, bytes)?;
+        }
         self.native
             .charge_storage(DepsetStorageCharge {
                 nodes: 0,
@@ -285,15 +284,7 @@ impl<'a> Plan<'a> {
                 visits: 0,
                 bytes,
             })
-            .map_err(|e| e.to_string())?;
-        self.extra_bytes = self
-            .extra_bytes
-            .checked_add(bytes)
-            .ok_or("source table capacity overflow")?;
-        Ok(())
-    }
-    pub(crate) fn extra_bytes(&self) -> usize {
-        self.extra_bytes
+            .map_err(|e| e.to_string())
     }
     pub(crate) fn copy_volume(
         &self,

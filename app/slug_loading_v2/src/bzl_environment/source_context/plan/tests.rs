@@ -482,13 +482,17 @@ fn split_identity_walk_keeps_independent_full_callback_tape_and_error_order() {
     for source in [row("empty", 0), row("ordinary", 3), mapped, builtin] {
         let id = &source.identity;
         let label = &id.label;
-        // Literal original prefix/entry expressions, independent of BOTH new
-        // walkers and the wrapper that now composes those walkers.
+        // Full prefix and entry storage, independent of the two
+        // walkers and their wrapper.
         let prefix = size_of::<BzlModuleIdentity>()
-            .saturating_add(label.package().repo().as_str().len())
+            .saturating_add(label.package().repo().retained_capacity_bytes())
             .saturating_add(label.package().package().retained_capacity_bytes())
-            .saturating_add(label.target().as_str().len())
-            .saturating_add(label.mapping_id().map_or(0, |v| v.as_str().len()))
+            .saturating_add(label.target().retained_capacity_bytes())
+            .saturating_add(
+                label
+                    .mapping_id()
+                    .map_or(0, RepositoryMappingId::retained_capacity_bytes),
+            )
             .saturating_add(id.source.retained_text_bytes().unwrap())
             .saturating_add(2 * size_of::<usize>());
         let mut expected = vec![(1, prefix)];
@@ -496,8 +500,8 @@ fn split_identity_walk_keeps_independent_full_callback_tape_and_error_order() {
             expected.push((
                 1,
                 size_of::<(ApparentRepoName, CanonicalRepoName)>()
-                    .saturating_add(a.as_str().len())
-                    .saturating_add(c.as_str().len()),
+                    .saturating_add(a.retained_capacity_bytes())
+                    .saturating_add(c.retained_capacity_bytes()),
             ));
         }
         let run = |split: bool, stop: Option<usize>| {
@@ -649,15 +653,15 @@ fn copy_fixture() -> (
     let child = BzlModuleSourceContext::new(&raw, &env, std::iter::empty()).unwrap();
     (raw, child, env)
 }
-fn original_mapping_volume(id: &BzlModuleIdentity) -> (usize, usize) {
+fn retained_mapping_volume(id: &BzlModuleIdentity) -> (usize, usize) {
     (
         id.repository_mapping.len(),
         id.repository_mapping
             .iter()
             .map(|(a, c)| {
                 std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>()
-                    + a.as_str().len()
-                    + c.as_str().len()
+                    + a.retained_capacity_bytes()
+                    + c.retained_capacity_bytes()
             })
             .sum(),
     )
@@ -673,7 +677,7 @@ fn inherited_copy_forecast_preserves_full_retained_volume_and_genuine_context_fi
     let volume = bank
         .copy_volume(&raw.root.repository_mapping, &mut work)
         .unwrap();
-    assert_eq!(volume, Some(original_mapping_volume(&raw.root)));
+    assert_eq!(volume, Some(retained_mapping_volume(&raw.root)));
     assert_eq!(work.records, before.records + 8);
     let mut old = output::Output::new(Budget::default());
     old.mapping_copy(&raw.root, None).unwrap();
@@ -683,7 +687,7 @@ fn inherited_copy_forecast_preserves_full_retained_volume_and_genuine_context_fi
         (old.retained.records, old.retained.bytes, old.retained.depth),
         (hit.retained.records, hit.retained.bytes, hit.retained.depth)
     );
-    let (records, bytes) = original_mapping_volume(&raw.root);
+    let (records, bytes) = retained_mapping_volume(&raw.root);
     assert_eq!((old.work.records, old.work.bytes), (records, bytes));
     assert_eq!(
         (hit.work.records, hit.work.bytes),
@@ -820,7 +824,7 @@ fn copy_forecast_full_constructor_uses_cumulative_work_and_retained_boundaries()
     }
     // Explicit retained-first aggregate: old header1 then root prefix1 fit;
     // the completed root mapping volume is the next actual admission.
-    let (m, b) = original_mapping_volume(&raw.root);
+    let (m, b) = retained_mapping_volume(&raw.root);
     let mut prefix = Budget::default();
     accounting::identity_prefix(&raw.root, |r, b| prefix.charge(r, b)).unwrap();
     let headers = std::mem::size_of::<BzlModuleSourceContext>()

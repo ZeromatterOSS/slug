@@ -152,8 +152,14 @@ fn a_relocated_source_anchor_keeps_its_label_storage_and_edges() {
     let regional = publish(&longer, true);
     assert_eq!(regional.edges, dense.edges);
     assert_eq!(regional.visits, dense.visits);
-    assert_eq!(dense.bytes - publish("x", false).bytes, longer.len() - 1);
-    assert_eq!(regional.bytes - publish("x", true).bytes, longer.len() - 1);
+    let target_bytes = |name: &str| {
+        slug_identity_v2::TargetName::parse(name)
+            .unwrap()
+            .retained_capacity_bytes()
+    };
+    let delta = target_bytes(&longer) - target_bytes("x");
+    assert_eq!(dense.bytes - publish("x", false).bytes, delta);
+    assert_eq!(regional.bytes - publish("x", true).bytes, delta);
 }
 
 #[test]

@@ -128,16 +128,6 @@ pub(super) fn pure_candidate<'v>(
                 .charge_bytes(count.saturating_mul(std::mem::size_of::<Value<'v>>()))
                 .map_err(|e| e.to_string())
         }
-        fn label(&mut self, label: &slug_identity_v2::CanonicalLabel) -> Result<(), String> {
-            self.graph
-                .charge_bytes(
-                    label
-                        .cloned_text_lengths()
-                        .into_iter()
-                        .fold(0usize, usize::saturating_add),
-                )
-                .map_err(|e| e.to_string())
-        }
         fn value(&mut self, value: Value<'v>, depth: usize) -> Result<bool, String> {
             self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
             *self.remaining = self
@@ -193,16 +183,9 @@ pub(super) fn pure_candidate<'v>(
                 self.graph.charge_bytes(bound).map_err(|e| e.to_string())?;
             }
 
-            let label = slug_loading_v2::provider::starlark_label_ref(value);
-            if let Some(label) = label {
-                self.label(label)?;
-            }
             let root = slug_loading_v2::artifact_root_value_ref(value);
-            if let Some(slug_build_api_v2::AnalysisArtifactRoot::Source(repository)) = root {
-                self.graph
-                    .charge_bytes(repository.as_str().len())
-                    .map_err(|e| e.to_string())?;
-            }
+            // Labels and roots keep their immutable names when copied. The
+            // retained row pays for the backing before publication.
             let mut pure = value.is_none()
                 || value.unpack_bool().is_some()
                 || value.unpack_i32().is_some()
@@ -212,7 +195,7 @@ pub(super) fn pure_candidate<'v>(
                 || value
                     .downcast_ref::<starlark::values::float::StarlarkFloat>()
                     .is_some()
-                || label.is_some()
+                || slug_loading_v2::provider::starlark_label_ref(value).is_some()
                 || root.is_some();
             if let Some(text) = value.unpack_str() {
                 pure = true;

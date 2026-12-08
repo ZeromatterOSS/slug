@@ -63,9 +63,14 @@ DICE shard lookup and 51 in path hashing. Mixed intervals take 7.76 s.
 The observer records 309 path pairing attempts and 11 paired rounds.
 The sampled replay reaches the same 100 Archives and 147 finalizations.
 
-The full O3 suites pass 35 Identity, 435 Build API, 889 Bzlmod and 1,241
-Loading tests. Three protected Loading fixtures use a separate harness.
-The shared-name fixtures check actual capacity and exact frozen allocation.
+Canonical labels retain four immutable text handles. In the O3 checkout
+sample, the inline label shrinks from 64 to 40 bytes and 47,280 clones
+drop from 70,920 text allocations to zero with the same combined hash.
+O3 suites pass 36 Identity, 435 Build API, 889 Bzlmod, 1,241 Loading and
+238 Analysis tests. All 23 selected Core checks and eight pinned Bazel
+CrateInfo and action comparisons pass. Three protected Loading fixtures use
+a separate harness. The O3 default-worker replay reaches 101 Archives and
+147 finalizations before the 27 s work deadline.
 
 ## Outcome and compatibility
 

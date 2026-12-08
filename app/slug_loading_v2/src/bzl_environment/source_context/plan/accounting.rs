@@ -30,10 +30,7 @@ pub(in crate::bzl_environment::source_context) fn identity_prefix(
     charge(
         1,
         size_of::<BzlModuleIdentity>()
-            .saturating_add(label.package().repo().as_str().len())
-            .saturating_add(label.package().package().retained_capacity_bytes())
-            .saturating_add(label.target().as_str().len())
-            .saturating_add(label.mapping_id().map_or(0, |v| v.as_str().len()))
+            .saturating_add(label.retained_text_bytes())
             .saturating_add(id.source.retained_text_bytes().ok_or_else(limit)?)
             .saturating_add(2 * size_of::<usize>()),
     )
@@ -46,8 +43,8 @@ pub(in crate::bzl_environment::source_context) fn mapping_entries(
         charge(
             1,
             size_of::<(ApparentRepoName, CanonicalRepoName)>()
-                .saturating_add(a.as_str().len())
-                .saturating_add(c.as_str().len()),
+                .saturating_add(a.retained_capacity_bytes())
+                .saturating_add(c.retained_capacity_bytes()),
             a,
             c,
         )?;

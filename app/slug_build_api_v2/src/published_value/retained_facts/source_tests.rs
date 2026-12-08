@@ -141,7 +141,10 @@ fn source_byte_forecast_includes_optional_mapping_id_in_every_identity_slot() {
         let a = CallableSourceAuthority::new(a).unwrap();
         let b = CallableSourceAuthority::new(b).unwrap();
         assert_ne!(a, b);
-        assert_eq!(b.byte_cost() - a.byte_cost(), mapping.id().as_str().len());
+        assert_eq!(
+            b.byte_cost() - a.byte_cost(),
+            mapping.id().retained_capacity_bytes()
+        );
         let remaining = a.byte_cost() + SOURCE_REFERENCE_BYTES;
         for (authority, expected_success) in [(a, true), (b, false)] {
             let mut builder = PublishedValueArenaBuilder::new();

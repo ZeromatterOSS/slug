@@ -259,11 +259,15 @@ impl CallableSourceAuthority {
     }
     fn module_prefix_bytes(m: &CallableModuleIdentity) -> usize {
         std::mem::size_of::<CallableModuleIdentity>()
-            .saturating_add(m.label.package().repo().as_str().len())
-            .saturating_add(m.label.package().package().retained_capacity_bytes())
-            .saturating_add(m.label.target().as_str().len())
-            .saturating_add(m.label.mapping_id().map_or(0, |id| id.as_str().len()))
+            .saturating_add(m.label.retained_text_bytes())
             .saturating_add(m.source.retained_text_bytes().unwrap_or(usize::MAX))
+    }
+    /// Complete per-entry storage bound used by borrowed source forecasts.
+    #[doc(hidden)]
+    pub fn mapping_entry_storage_bytes(a: &ApparentRepoName, c: &CanonicalRepoName) -> usize {
+        std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>()
+            .saturating_add(a.retained_capacity_bytes())
+            .saturating_add(c.retained_capacity_bytes())
     }
     fn data_byte_cost(data: &CallableSourceAuthorityData) -> usize {
         fn module(m: &CallableModuleIdentity) -> usize {
@@ -271,9 +275,7 @@ impl CallableSourceAuthority {
                 CallableSourceAuthority::module_prefix_bytes(m)
                     .saturating_add(2 * std::mem::size_of::<usize>()),
                 |n, (a, c)| {
-                    n.saturating_add(std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>())
-                        .saturating_add(a.as_str().len())
-                        .saturating_add(c.as_str().len())
+                    n.saturating_add(CallableSourceAuthority::mapping_entry_storage_bytes(a, c))
                 },
             )
         }

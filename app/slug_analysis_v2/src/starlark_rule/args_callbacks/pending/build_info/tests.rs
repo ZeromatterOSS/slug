@@ -1,4 +1,4 @@
-//! Source-owned string copy and repeated Header validation quota controls.
+//! Shared template ownership and repeated header validation quota controls.
 use std::mem::size_of;
 
 use slug_build_api_v2::published_value::BYTE_LIMIT;
@@ -6,7 +6,7 @@ use slug_build_api_v2::published_value::NODE_LIMIT;
 
 use super::*;
 #[test]
-fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy() {
+fn shared_templates_and_new_header_validation_pay_same_ledger_before_copy() {
     use slug_build_api_v2::ActionOutput;
     use slug_build_api_v2::ActionOutputKind;
     use slug_build_api_v2::AnalysisArtifact;
@@ -28,21 +28,16 @@ fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy
     let label = ApparentLabel::parse("@repository//long/package:long_target")
         .unwrap()
         .resolve(&mapping);
-    // The template clone holds guards for repository and package text.
-    let bytes = "long_target".len() + "actual-mapping-id".len();
-    for (template, copy_bytes) in [
-        (AnalysisArtifact::Source(label.clone()), bytes),
-        (
-            AnalysisArtifact::Derived {
-                owner: key.artifact_owner(),
-                output: ActionOutput::new(
-                    sink.root.clone(),
-                    "derived.template",
-                    ActionOutputKind::File,
-                ),
-            },
-            0,
-        ),
+    for template in [
+        AnalysisArtifact::Source(label),
+        AnalysisArtifact::Derived {
+            owner: key.artifact_owner(),
+            output: ActionOutput::new(
+                sink.root.clone(),
+                "derived.template",
+                ActionOutputKind::File,
+            ),
+        },
     ] {
         let header = BuildInfoTransformHeader::new(
             BuildInfoTransformKind::Info,
@@ -52,7 +47,7 @@ fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy
         )
         .unwrap();
         let work = 4 + 6 * "output.h".len() + 16;
-        let storage = 8 * size_of::<usize>() + copy_bytes;
+        let storage = 8 * size_of::<usize>();
         let mut tape = Vec::new();
         prepare_header_copy(&header, &mut |r, b| {
             tape.push((r, b));
@@ -61,10 +56,7 @@ fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy
         .unwrap();
         assert_eq!(
             tape,
-            [
-                (4, 8 * size_of::<usize>()),
-                (6 * "output.h".len() + 16, copy_bytes)
-            ]
+            [(4, 8 * size_of::<usize>()), (6 * "output.h".len() + 16, 0)]
         );
         for (w, b, ok) in [
             (NODE_LIMIT - work, BYTE_LIMIT - storage, true),
@@ -96,6 +88,18 @@ fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy
                 let copy = header.template().clone();
                 copies += 1;
                 assert_eq!(&copy, header.template());
+                if let (AnalysisArtifact::Source(original), AnalysisArtifact::Source(cloned)) =
+                    (header.template(), &copy)
+                {
+                    assert_eq!(
+                        original.target().as_str().as_ptr(),
+                        cloned.target().as_str().as_ptr()
+                    );
+                    assert_eq!(
+                        original.mapping_id().unwrap().as_str().as_ptr(),
+                        cloned.mapping_id().unwrap().as_str().as_ptr(),
+                    );
+                }
                 assert_eq!(graph.charged_visits(), NODE_LIMIT);
                 assert_eq!(graph.charged_bytes(), BYTE_LIMIT);
             } else {

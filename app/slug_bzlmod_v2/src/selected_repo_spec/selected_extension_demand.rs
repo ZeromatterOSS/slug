@@ -50,14 +50,7 @@ impl HostSelectedExtensionOwner {
         let mut bytes = (2 * std::mem::size_of::<usize>())
             .checked_add(std::mem::size_of::<Self>())?
             .checked_add(self.unique_name.retained_capacity_bytes())?
-            .checked_add(label.package().repo().retained_capacity_bytes())?
-            .checked_add(label.package().package().retained_capacity_bytes())?
-            .checked_add(label.target().retained_capacity_bytes())?
-            .checked_add(
-                label
-                    .mapping_id()
-                    .map_or(0, |id| id.retained_capacity_bytes()),
-            )?
+            .checked_add(label.retained_text_bytes())?
             .checked_add(self.id.extension_name.capacity())?;
         match &self.id.isolation {
             None => {}

@@ -15,6 +15,7 @@ use allocative::Allocative;
 
 use crate::repo::ApparentRepoName;
 use crate::repo::CanonicalRepoName;
+use crate::shared_text::SharedText;
 
 impl Borrow<str> for ApparentRepoName {
     fn borrow(&self) -> &str {
@@ -23,7 +24,7 @@ impl Borrow<str> for ApparentRepoName {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
-pub struct RepositoryMappingId(String);
+pub struct RepositoryMappingId(SharedText);
 
 #[derive(Debug, Clone, Allocative)]
 pub struct RepositoryMapping {
@@ -46,21 +47,21 @@ impl PartialEq for RepositoryMapping {
 impl Eq for RepositoryMapping {}
 
 impl RepositoryMappingId {
-    pub fn new(value: impl Into<String>) -> Result<Self, String> {
-        let value = value.into();
+    pub fn new(value: impl AsRef<str>) -> Result<Self, String> {
+        let value = value.as_ref();
         if value.is_empty() {
             return Err("repository mapping id must not be empty".to_owned());
         }
-        Ok(Self(value))
+        Ok(Self(SharedText::new((), value)))
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        self.0.as_str()
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.0.capacity()
+        self.0.retained_capacity_bytes()
     }
 }
 

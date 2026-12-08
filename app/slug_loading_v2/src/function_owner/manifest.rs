@@ -131,16 +131,15 @@ pub(super) fn scratch_insertion(
 
 fn label_shape(label: &CanonicalLabel) -> anyhow::Result<PublicationShape> {
     let mut shape = fact(std::mem::size_of::<CanonicalLabel>(), 0, 0);
-    for text in [
-        label.package().repo().as_str(),
-        label.package().package().as_str(),
-        label.target().as_str(),
-    ] {
-        add_shape(&mut shape, fact(text.len(), 0, 0), 0)?;
-    }
-    if let Some(mapping) = label.mapping_id() {
-        add_shape(&mut shape, fact(mapping.as_str().len(), 1, 0), 0)?;
-    }
+    add_shape(
+        &mut shape,
+        fact(
+            label.retained_text_bytes(),
+            usize::from(label.mapping_id().is_some()),
+            0,
+        ),
+        0,
+    )?;
     Ok(shape)
 }
 /// Hashes only index candidates. Complete label equality is charged explicitly

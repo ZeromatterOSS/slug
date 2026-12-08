@@ -7,10 +7,7 @@ use super::*;
 fn prefix(identity: &BzlModuleIdentity) -> anyhow::Result<PublicationShape> {
     let mapping_id = identity.label.mapping_id();
     let bytes = (std::mem::size_of::<BzlModuleIdentity>() + 2 * std::mem::size_of::<usize>())
-        .saturating_add(identity.label.package().repo().as_str().len())
-        .saturating_add(identity.label.package().package().retained_capacity_bytes())
-        .saturating_add(identity.label.target().as_str().len())
-        .saturating_add(mapping_id.map_or(0, |mapping| mapping.as_str().len()))
+        .saturating_add(identity.label.retained_text_bytes())
         .saturating_add(
             identity
                 .source
@@ -18,8 +15,8 @@ fn prefix(identity: &BzlModuleIdentity) -> anyhow::Result<PublicationShape> {
                 .unwrap_or(usize::MAX)
                 .saturating_mul(2),
         );
-    // Preserve every former field's storage/edge/depth forecast. Only the paid
-    // work unit changes: the bounded fixed prefix is inspected as one record.
+    // The fixed prefix is one work record and keeps each label text owner
+    // and the complete physical origin in its storage forecast.
     let shape = fact(bytes, 5 + usize::from(mapping_id.is_some()), 2);
     check_shape(shape)?;
     Ok(shape)
@@ -31,8 +28,8 @@ fn append_entry(
     canonical: &CanonicalRepoName,
 ) -> anyhow::Result<()> {
     let bytes = std::mem::size_of::<(ApparentRepoName, CanonicalRepoName)>()
-        .saturating_add(apparent.as_str().len())
-        .saturating_add(canonical.as_str().len());
+        .saturating_add(apparent.retained_capacity_bytes())
+        .saturating_add(canonical.retained_capacity_bytes());
     // A dynamic entry is separately checked before the next entry is touched.
     // The pair and both strings remain complete; the relative depth is three.
     add_shape(shape, fact(bytes, 2, 3), 0)

@@ -123,7 +123,7 @@ fn complete_storage_and_last_tool_mapping_survive_proof_hits_and_precopy_refusal
     let crate::AnalysisArtifact::Source(label) = mapping_length else {
         panic!("source tool")
     };
-    let length = label.mapping_id().unwrap().as_str().len();
+    let length = label.mapping_id().unwrap().retained_capacity_bytes();
     let value = AnalysisValue::cc_toolchain_features(mapped.clone());
     let mut reference = PublishedValueArenaBuilder::new();
     native::audit(&mut reference, &value, 0).unwrap();

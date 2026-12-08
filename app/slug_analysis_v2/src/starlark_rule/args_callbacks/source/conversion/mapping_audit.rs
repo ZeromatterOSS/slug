@@ -97,13 +97,10 @@ impl<'a> MappingPlan<'a> {
             step(builder, remaining)?;
             add(
                 &mut bytes,
-                size_of::<(
-                    slug_identity_v2::ApparentRepoName,
-                    slug_identity_v2::CanonicalRepoName,
-                )>(),
+                slug_build_api_v2::callable_graph::CallableSourceAuthority::mapping_entry_storage_bytes(
+                    apparent, canonical,
+                ),
             )?;
-            add(&mut bytes, apparent.as_str().len())?;
-            add(&mut bytes, canonical.as_str().len())?;
         }
         step(builder, remaining)?;
         let count = count(self.pending.len(), 1)?;

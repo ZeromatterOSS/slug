@@ -41,14 +41,12 @@ impl Sources {
             .source
             .retained_text_bytes()
             .ok_or("source authority origin byte overflow")?
-            .saturating_add(identity.label.package().repo().as_str().len())
-            .saturating_add(identity.label.package().package().retained_capacity_bytes())
-            .saturating_add(identity.label.target().as_str().len());
+            .saturating_add(identity.label.retained_text_bytes());
         for (a, c) in &*identity.repository_mapping {
             self.step()?;
             bytes = bytes
-                .saturating_add(a.as_str().len())
-                .saturating_add(c.as_str().len());
+                .saturating_add(a.retained_capacity_bytes())
+                .saturating_add(c.retained_capacity_bytes());
         }
         self.charge(
             bytes

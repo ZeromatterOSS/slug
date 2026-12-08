@@ -178,7 +178,6 @@ impl<'a> Output<'a> {
                     .context("effective source depth retained", error),
             )
         })?;
-        self.retained_charge("effective source capacity retained", 0, table.extra_bytes())?;
         let metadata = table.metadata_storage();
         self.retained_charge(
             "effective source metadata retained",

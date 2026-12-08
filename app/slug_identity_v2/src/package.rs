@@ -19,20 +19,20 @@ use std::sync::Mutex;
 
 use allocative::Allocative;
 use starlark_map::small_set::SmallSet;
-use triomphe::ThinArc;
 
 use crate::repo::CanonicalRepoName;
+use crate::shared_text::SharedText;
 
 #[derive(Clone, Allocative)]
-pub struct PackagePath(Option<ThinArc<(), u8>>);
+pub struct PackagePath(Option<SharedText>);
 
 #[derive(Clone, Allocative)]
 pub struct TargetName(TargetNameStorage);
 
 #[derive(Clone, Allocative)]
 enum TargetNameStorage {
-    Owned(Box<str>),
-    Shared(ThinArc<SourceTargetOrdinal, u8>),
+    Plain(SharedText),
+    Scoped(SharedText<SourceTargetOrdinal>),
 }
 
 #[derive(Allocative)]
@@ -72,7 +72,7 @@ impl SourceTargetNames {
             return Some(found.clone());
         }
         let ordinal = state.names.len();
-        let storage = TargetName::shared_capacity_bytes(text.len());
+        let storage = SharedText::<SourceTargetOrdinal>::allocation_bytes(text.len());
         // Include both the dense entry and hash table with room for growth.
         let bytes = state
             .bytes
@@ -84,10 +84,7 @@ impl SourceTargetNames {
             scope: self.scope.clone(),
             ordinal: ordinal as u32,
         };
-        let shared = TargetName(TargetNameStorage::Shared(ThinArc::from_header_and_slice(
-            ordinal,
-            text.as_bytes(),
-        )));
+        let shared = TargetName(TargetNameStorage::Scoped(SharedText::new(ordinal, text)));
         state.names.insert_unique_unchecked(shared.clone());
         state.bytes = bytes;
         Some(shared)
@@ -123,27 +120,23 @@ impl PackagePath {
     }
 
     fn from_validated(value: &str) -> Self {
-        Self(Some(ThinArc::from_header_and_slice((), value.as_bytes())))
+        Self(Some(SharedText::new((), value)))
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_ref().map_or("", |text| {
-            // SAFETY: both parsers store bytes from a str in this immutable slice.
-            unsafe { std::str::from_utf8_unchecked(&text.slice) }
-        })
+        self.0.as_ref().map_or("", SharedText::as_str)
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
-        let align = size_of::<usize>();
-        self.0.as_ref().map_or(0, |text| {
-            (text.slice.len() + 2 * align).next_multiple_of(align)
-        })
+        self.0
+            .as_ref()
+            .map_or(0, SharedText::retained_capacity_bytes)
     }
 
     /// Address of the shared text while the owning path remains live.
     pub fn storage_identity(&self) -> Option<usize> {
-        self.0.as_ref().map(|text| text.slice.as_ptr() as usize)
+        self.0.as_ref().map(|text| text.as_str().as_ptr() as usize)
     }
 
     pub fn default_target_name(&self) -> Result<TargetName, String> {
@@ -203,7 +196,7 @@ impl TargetName {
             return Err("target names may not contain up-level references '..'".to_owned());
         }
         if value == "." {
-            return Ok(Self(TargetNameStorage::Owned(value.into())));
+            return Ok(Self(TargetNameStorage::Plain(SharedText::new((), value))));
         }
         if value.starts_with("./") {
             return Err("target names may not contain '.' as a path segment".to_owned());
@@ -252,48 +245,31 @@ impl TargetName {
             return Err("target names may not end with '/'".to_owned());
         }
 
-        Ok(Self(TargetNameStorage::Owned(
-            value.strip_suffix("/.").unwrap_or(value).into(),
-        )))
+        let text = value.strip_suffix("/.").unwrap_or(value);
+        Ok(Self(TargetNameStorage::Plain(SharedText::new((), text))))
     }
 
     pub fn as_str(&self) -> &str {
         match &self.0 {
-            TargetNameStorage::Owned(name) => name,
-            // SAFETY: the private shared constructor copies bytes from str
-            // into an immutable ThinArc slice.
-            TargetNameStorage::Shared(name) => unsafe {
-                std::str::from_utf8_unchecked(&name.slice)
-            },
+            TargetNameStorage::Plain(name) => name.as_str(),
+            TargetNameStorage::Scoped(name) => name.as_str(),
         }
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
         match &self.0 {
-            TargetNameStorage::Owned(name) => name.len(),
-            TargetNameStorage::Shared(name) => Self::shared_capacity_bytes(name.slice.len()),
-        }
-    }
-
-    fn shared_capacity_bytes(len: usize) -> usize {
-        let align = size_of::<usize>();
-        (len + size_of::<SourceTargetOrdinal>() + 2 * align).next_multiple_of(align)
-    }
-
-    pub(crate) fn clone_text_bytes(&self) -> usize {
-        match &self.0 {
-            TargetNameStorage::Owned(name) => name.len(),
-            TargetNameStorage::Shared(_) => 0,
+            TargetNameStorage::Plain(name) => name.retained_capacity_bytes(),
+            TargetNameStorage::Scoped(name) => name.retained_capacity_bytes(),
         }
     }
 
     /// Identifies an exact text allocation while the owning name is retained.
     pub fn source_name_slot(&self) -> Option<(usize, u32)> {
-        let TargetNameStorage::Shared(name) = &self.0 else {
+        let TargetNameStorage::Scoped(name) = &self.0 else {
             return None;
         };
-        let ordinal = &name.header.header;
+        let ordinal = name.header();
         Some((Arc::as_ptr(&ordinal.scope) as usize, ordinal.ordinal))
     }
 }

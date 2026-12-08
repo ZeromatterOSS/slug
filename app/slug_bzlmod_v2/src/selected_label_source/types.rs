@@ -183,9 +183,8 @@ impl SelectedLabelSourceRecipe {
         let label_bytes = label_bytes(label)?;
         let descriptor_bytes = add(workspace_text.len(), add(label_bytes, 32)?)?;
         check_descriptors(descriptor_bytes, &policy)?;
-        // String::clone copies live length; source spare capacity is not copied.
-        // Mapping-id is an owned String too. Reserve before any owned clone.
-        let reservation = budget.try_reserve(add(label_bytes, 4 * 64)?)?;
+        // The origin keeps each immutable name allocation alive.
+        let reservation = budget.try_reserve(add(label.retained_text_bytes(), 4 * 64)?)?;
         let origin = reservation.freeze(Origin {
             workspace,
             label: label.clone(),

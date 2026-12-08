@@ -15,6 +15,7 @@ pub mod pattern;
 pub mod repo;
 pub mod repo_mapping;
 pub mod serialization;
+mod shared_text;
 
 pub use label::ApparentLabel;
 pub use label::CanonicalLabel;

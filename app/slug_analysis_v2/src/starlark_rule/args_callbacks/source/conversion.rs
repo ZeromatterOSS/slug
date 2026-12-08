@@ -43,14 +43,7 @@ fn identity_bytes<'a>(
         .source
         .retained_text_bytes()
         .ok_or("Args source origin byte overflow")?;
-    for length in [
-        label.package().repo().as_str().len(),
-        label.package().package().retained_capacity_bytes(),
-        label.target().as_str().len(),
-        label.mapping_id().map_or(0, |id| id.as_str().len()),
-    ] {
-        add(&mut bytes, length)?;
-    }
+    add(&mut bytes, label.retained_text_bytes())?;
     // The complete old bound remains in EVERY identity's output forecast.
     add(
         &mut bytes,
