@@ -27,8 +27,8 @@ pub(super) struct LocalRowBackings {
     backing_word_fingerprints: usize,
     presence: ProofMembership,
     inherited_memo_rows: usize,
-    recent_rows: [RecentBackingIndices; RowBackingKind::COUNT],
-    recent_words: [RecentBackingIndices; BackingWordKind::COUNT],
+    recent_rows: [RecentBackingIndices<4>; RowBackingKind::COUNT],
+    recent_words: [RecentBackingIndices<8>; BackingWordKind::COUNT],
 }
 
 #[derive(Debug, Clone, Copy, Allocative)]
@@ -69,15 +69,37 @@ impl LocalBackingWordIndex {
 
 // Ordinals into the guarded dense list. Recently admitted proofs share this
 // direct lookup path.
-#[derive(Debug, Default)]
-struct RecentBackingIndices([Option<LocalBackingIndex>; 4]);
+#[derive(Debug)]
+struct RecentBackingIndices<const CAPACITY: usize>([Option<LocalBackingIndex>; CAPACITY]);
 
-impl RecentBackingIndices {
+impl<const CAPACITY: usize> Default for RecentBackingIndices<CAPACITY> {
+    fn default() -> Self {
+        Self([None; CAPACITY])
+    }
+}
+
+impl<const CAPACITY: usize> RecentBackingIndices<CAPACITY> {
     fn find(
         &self,
         mut matches: impl FnMut(LocalBackingIndex) -> bool,
+    ) -> Option<(usize, LocalBackingIndex)> {
+        self.0
+            .iter()
+            .copied()
+            .enumerate()
+            .find_map(|(position, entry)| {
+                let entry = entry?;
+                matches(entry).then_some((position, entry))
+            })
+    }
+
+    fn use_recent(
+        &mut self,
+        matches: impl FnMut(LocalBackingIndex) -> bool,
     ) -> Option<LocalBackingIndex> {
-        self.0.into_iter().flatten().find(|&entry| matches(entry))
+        let (position, entry) = self.find(matches)?;
+        self.0[..=position].rotate_right(1);
+        Some(entry)
     }
 
     fn remember(&mut self, entry: LocalBackingIndex) {
@@ -953,12 +975,11 @@ impl PublishedValueArenaBuilder {
         repeat_visits_per_bit: u32,
     ) -> Result<bool, PublishedValueError> {
         let kind = key.kind as usize;
-        let backings = &self.local_row_backings;
+        let backings = &mut self.local_row_backings;
+        let words = &backings.proofs.backing_words;
         if !self.failed_budget
-            && let Some(entry) = backings.recent_words[kind].find(|entry| {
-                backings
-                    .proofs
-                    .backing_words
+            && let Some(entry) = backings.recent_words[kind].use_recent(|entry| {
+                words
                     .get(entry.index())
                     .is_some_and(|(stored, _)| *stored == key)
             })

@@ -233,8 +233,9 @@ and arena bounds. Offset and sparse maps count their stored records, and
 every original root counts separately.
 Body payments and local row backings check and insert with one probe within
 admitted capacity. Backing tables prepay their first buckets directly.
-A miss in a populated full table pays an extra probe before growth. An inline
-cache reuses exact local row and packed-word proofs through dense ordinals.
+A miss in a populated full table pays an extra probe before growth. Inline
+caches reuse exact local row and packed-word proofs through dense ordinals.
+Each packed-word kind keeps eight ordinals and promotes an exact hit.
 Each word merges at admission. Sealing transfers the paid dense word array
 into the arena. A region with only local backing words keeps its paid
 key-to-ordinal table and records membership during admission. A region

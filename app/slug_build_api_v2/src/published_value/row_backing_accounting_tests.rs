@@ -55,10 +55,13 @@ fn sealing_packed_backings_transfers_the_dense_words() {
             1,
         )
     };
-    for block in 0..9 {
+    for block in 0..8 {
         builder.index_backing_word(word(block, 0)).unwrap();
     }
+    let work = builder.charged_visits();
     builder.index_backing_word(word(0, 0)).unwrap();
+    assert_eq!(builder.charged_visits(), work);
+    builder.index_backing_word(word(8, 0)).unwrap();
     let allocation = builder.local_row_backings.proofs.backing_words.as_ptr();
     builder.visits = NODE_LIMIT;
     builder.index_backing_word(word(7, 1)).unwrap();

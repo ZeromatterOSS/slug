@@ -120,7 +120,11 @@ probes. Audit entry rises from 539 to 793 visits. Both extended replays bind
 In two replay orders, a local guard mask cuts slot 5 guard probes from 15–16
 to 9–11. Candidate lanes spend 161–306 more visits certifying rebased rows.
 Both stop at slot 11. One suffix-only control completes slot 11. Retire the
-mask and profile the earlier row certification work.
+mask. The 1,251-row region spends 1,251 visits on File-store inspections
+and 479 on backing-table probes. In the paired O3 replay, eight inline word
+slots with hit promotion cut that region's certification from 1,774 to
+1,528 visits and the draft's rebased row certification from 3,587 to 2,835.
+Audit entry rises from 580 to 666 visits. Both lanes stop at slot 11.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
 Exact name-table reuse across allocations could save two DICE facts and
 three configuration facts. Their totals are 131,311 and 131,159 against
