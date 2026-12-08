@@ -84,10 +84,13 @@ Certified owner and shared-body admission now preserves the visits paid for
 regional payment lookups. A completed 55-row bind counts 656 visits, including
 137 omitted by the earlier ledger. Certified shared replay reuses strict
 constructor cycle validation. Raw cycle tables count toward peak scratch.
-All 438 Build API, 239 Analysis and eight pinned Bazel checks pass at O3.
-The 53.822 s extended replay reaches 386 Archives and 433 finalizations.
-Sampled late regions allocate no cycle table and still exhaust 65,536 visits.
-The 27 s self-query gate remains open.
+Deferred import groups share only sealed members and preserve stronger
+exact anchors. One group removes a repeated 785–810-visit closure audit.
+Preserving a larger anchor avoids a separate 2,184-visit audit. All 438 Build
+API, 239 Analysis and eight pinned Bazel checks pass at O3. The 53.905 s
+extended replay reaches 386 Archives and 433 finalizations. Both sampled
+55-row regions reach certification. Seal work, retained import facts, and
+Args container membership still refuse. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 
