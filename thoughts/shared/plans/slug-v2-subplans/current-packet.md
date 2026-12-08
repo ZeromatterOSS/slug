@@ -125,17 +125,17 @@ next refusal. The retired dense source layout cuts DICE to 131,085 facts
 and drops completed binds to 20 as File coverage changes.
 
 Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 words.
-Grouped relocation packs 277 of 281 groups, removing 687 edge records.
-Seed ranking cuts dispatch from 697 to 572 visits. Name tables credit reuse.
-Metered edge sharing spends 124,661 visits across 497 attempts against a
-340,311-visit forecast. DICE refuses at 131,296 facts and configuration at
-131,156. Empty-table routing cuts additional guard probes from 380–384 to 319.
+Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
+572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
+Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Scalar reservation cuts pre-binding visits from 60,645 to 59,638. In the
 54.205 s O3 replay, configuration would reach 65,542 nodes by adding 26
 new File occurrences. Its admitted 9,427 File rows include 2,361 exact
 repeats. Each of 31 source shards is covered by other held shards, totaling
 3,213 rows across those candidates. DICE separately refuses at 131,266 facts.
+The 54.120 s O3 trial routes zero Files through already registered descendant
+coordinates. Retire it and verify reachability when registering new aliases.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
