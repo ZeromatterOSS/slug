@@ -112,15 +112,16 @@ that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
 visits. Rebased imports and sparse dependency ordering raise the next audit's
 allowance from 427 to 515 visits. Typed closure membership raises it to 635.
 A seeded repeat source import matches the walked route's facts, bytes and work.
-The caller census attributes 107 visits at slot 5 and 204 at slot 11 to
-predecessor probes. Empty-scope links cut slot 5 from 210 to 189 visits and
-107 to 85 probes. A draft memo saves one probe across slots 5 and 11. Full
-partition routes lower slot 5 to 172 visits and leave 629 at audit entry.
-The partition mask and existing predecessor link lower slot 5 to 160
-visits and 58 probes. The latest draft has 692 visits at audit entry, binds
-53 regions and still stops at slot 11. DICE and configuration reach 131,311
-and 131,159 import facts. All 452 Build API, 233 Analysis and eight pinned
-Bazel checks pass at O3. The 53.810 s replay returns all 903 Generate entries.
+Empty-scope links cut slot 5 from 210 to 189 visits. A single partition
+skip lowers it to 156–160 visits and 58 predecessor probes. Two adjacent
+skips take 185 visits and 80 probes. Keep the single skip. The extended O3
+replays take 53.810–54.013 s, bind 53 regions, exhaust work at slot 11 and
+return all 903 Generate entries. Audit entry varies from 568 to 692 visits.
+The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
+Exact name-table reuse across allocations could save two DICE facts and
+three configuration facts. Their totals are 131,311 and 131,159 against
+the 131,072 cap. All 452 Build API, 233 Analysis and eight pinned Bazel checks
+pass at O3.
 The dense source-shard trial cuts the source regions from 46 to 15 and DICE
 facts from 131,311 to 131,085 against the 131,072 cap. Changed File coverage
 grows the draft from 12,662 to 12,764 rows and reduces completed binds from
