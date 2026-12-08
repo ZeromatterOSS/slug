@@ -37,6 +37,12 @@ versus 110–111 in the controls. Retire the scheduling change. Directory
 listings account for 1,588–1,590 of the remaining sampled checkout demands
 and file bytes for 590 in each trial. One control and one candidate expose
 `HandleDropped` as a Bzlmod Host package-lookup panic at the deadline.
+Bzlmod Host lookups, BUILD source selection, REPO evaluation, ignore parsing
+and file reads now propagate DICE cancellation. The dropped-dependency test
+proves retry and reuse in the same transaction. All 890 Bzlmod tests, 49 Core
+checks and eight pinned Bazel comparisons pass at O3. The one- and eight-worker
+replays reach 111 and 184 Archives at `WorkDeadline` with no worker panic.
+The Bzlmod Windows test target also type-checks at O3.
 
 ### Configured publication
 

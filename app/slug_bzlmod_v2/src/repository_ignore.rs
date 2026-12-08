@@ -15,8 +15,8 @@ use std::path::Component;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
 use compact_str::CompactString;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -826,7 +826,7 @@ async fn parse_ignore_file_observed(
     _ctx: &mut DiceComputations<'_>,
     logical_path: &NormalizedAbsolutePath,
     bytes: &[u8],
-) -> PathOutcome<Result<ObservedIgnoreParse, ObservedPathFrontierError>> {
+) -> CancellableResult<PathOutcome<Result<ObservedIgnoreParse, ObservedPathFrontierError>>> {
     let flavor = IgnorePathFlavor::native();
     let observations = PathObservationEpoch::empty();
     #[cfg(windows)]
@@ -834,10 +834,10 @@ async fn parse_ignore_file_observed(
     let prepared = match prepare_ignore_file(bytes, flavor, logical_path) {
         Ok(prepared) => prepared,
         Err(error) => {
-            return PathOutcome::Complete(Ok(ObservedIgnoreParse {
+            return Ok(PathOutcome::Complete(Ok(ObservedIgnoreParse {
                 result: Err(error),
                 observations,
-            }));
+            })));
         }
     };
     let mut prefixes = Vec::new();
@@ -850,14 +850,17 @@ async fn parse_ignore_file_observed(
                 windows_long_path_identity(&line.original),
                 line.original.dupe(),
             );
-            match dice_invariant(_ctx.compute(&PathObservationKey::new(demand.dupe())).await) {
-                PathOutcome::Need(need) => return PathOutcome::Need(need),
+            match _ctx
+                .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+                .await?
+            {
+                PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
                 PathOutcome::Complete(result) => match result.as_ref() {
                     PathObservationResult::WindowsLongPath(value) => {
                         observations =
                             match append_observation(&observations, demand, result.dupe()) {
                                 Ok(observations) => observations,
-                                Err(error) => return PathOutcome::Complete(Err(error)),
+                                Err(error) => return Ok(PathOutcome::Complete(Err(error))),
                             };
                         value.dupe()
                     }
@@ -869,12 +872,12 @@ async fn parse_ignore_file_observed(
                     | PathObservationResult::DirectoryEntries(_)
                     | PathObservationResult::FileDigest(_)
                     | PathObservationResult::WindowsOptionPathLongName(_) => {
-                        return PathOutcome::Complete(Err(ObservedPathFrontierError::from(
+                        return Ok(PathOutcome::Complete(Err(ObservedPathFrontierError::from(
                             PathObservationEpochError::OperationMismatch {
                                 demand,
                                 result_operation: result.operation(),
                             },
-                        )));
+                        ))));
                     }
                 },
             }
@@ -890,32 +893,35 @@ async fn parse_ignore_file_observed(
         }
     }
     if let Some(normalized) = first_absolute {
-        return PathOutcome::Complete(Ok(ObservedIgnoreParse {
+        return Ok(PathOutcome::Complete(Ok(ObservedIgnoreParse {
             result: Err(HostRepositoryIgnoreError::InvalidAbsolute {
                 logical_path: logical_path.dupe(),
                 normalized,
             }),
             observations,
-        }));
+        })));
     }
-    PathOutcome::Complete(Ok(ObservedIgnoreParse {
+    Ok(PathOutcome::Complete(Ok(ObservedIgnoreParse {
         result: Ok(prefixes),
         observations,
-    }))
+    })))
 }
 
 async fn parse_ignore_file(
     ctx: &mut DiceComputations<'_>,
     logical_path: &NormalizedAbsolutePath,
     bytes: &[u8],
-) -> PathOutcome<Result<Vec<RepositoryIgnorePrefix>, HostRepositoryIgnoreError>> {
-    match parse_ignore_file_observed(ctx, logical_path, bytes).await {
-        PathOutcome::Need(need) => PathOutcome::Need(need),
-        PathOutcome::Complete(Ok(parsed)) => PathOutcome::Complete(parsed.result),
-        PathOutcome::Complete(Err(error)) => {
-            panic!("legacy repository-ignore parser received frontier error: {error}")
-        }
-    }
+) -> CancellableResult<PathOutcome<Result<Vec<RepositoryIgnorePrefix>, HostRepositoryIgnoreError>>>
+{
+    Ok(
+        match parse_ignore_file_observed(ctx, logical_path, bytes).await? {
+            PathOutcome::Need(need) => PathOutcome::Need(need),
+            PathOutcome::Complete(Ok(parsed)) => PathOutcome::Complete(parsed.result),
+            PathOutcome::Complete(Err(error)) => {
+                panic!("legacy repository-ignore parser received frontier error: {error}")
+            }
+        },
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative, Dupe)]
@@ -935,45 +941,39 @@ impl fmt::Display for HostRepositoryIgnoreKey {
     }
 }
 
-#[track_caller]
-fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|error| panic!("Host repository-ignore DICE invariant failed: {error:?}"))
-}
-
-#[async_trait]
 impl Key for HostRepositoryIgnoreKey {
     type Value = PathOutcome<Arc<Result<RepositoryIgnoreMatcher, HostRepositoryIgnoreError>>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let repo = match dice_invariant(
-            ctx.compute(&HostRepoFileKey::new(self.workspace.dupe()))
-                .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+    ) -> CancellableResult<Self::Value> {
+        let repo = match ctx
+            .compute_cancellable(&HostRepoFileKey::new(self.workspace.dupe()))
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(value) => match value.as_ref() {
                 Ok(value) => value.dupe(),
                 Err(error) => {
-                    return PathOutcome::Complete(Arc::new(Err(
+                    return Ok(PathOutcome::Complete(Arc::new(Err(
                         HostRepositoryIgnoreError::RepoFile(error.clone()),
-                    )));
+                    ))));
                 }
             },
         };
-        let inputs = match dice_invariant(
-            ctx.compute(&RootRepositoryIgnoreInputsProjectionKey::new(
+        let inputs = match ctx
+            .compute_cancellable(&RootRepositoryIgnoreInputsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(inputs) => inputs,
             Err(error) => {
-                return PathOutcome::Complete(Arc::new(Err(
+                return Ok(PathOutcome::Complete(Arc::new(Err(
                     HostRepositoryIgnoreError::PolicyProjection(error),
-                )));
+                ))));
             }
         };
 
@@ -986,11 +986,11 @@ impl Key for HostRepositoryIgnoreKey {
             }
             let logical_path = NormalizedAbsolutePath::new(root.as_path().join(".bazelignore"))
                 .expect("joining a normalized package root remains absolute");
-            let bytes = match dice_invariant(
-                ctx.compute(&HostFileBytesKey::new(logical_path.dupe()))
-                    .await,
-            ) {
-                PathOutcome::Need(need) => return PathOutcome::Need(need),
+            let bytes = match ctx
+                .compute_cancellable(&HostFileBytesKey::new(logical_path.dupe()))
+                .await?
+            {
+                PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
                 PathOutcome::Complete(Ok(HostFileBytes::Missing)) => continue,
                 PathOutcome::Complete(Ok(HostFileBytes::Present(bytes))) => bytes,
                 PathOutcome::Complete(Err(HostFileError::WrongKind {
@@ -998,15 +998,15 @@ impl Key for HostRepositoryIgnoreKey {
                     ..
                 })) => continue,
                 PathOutcome::Complete(Err(error)) => {
-                    return PathOutcome::Complete(Arc::new(Err(
+                    return Ok(PathOutcome::Complete(Arc::new(Err(
                         HostRepositoryIgnoreError::HostFile(error),
-                    )));
+                    ))));
                 }
             };
-            match parse_ignore_file(ctx, &logical_path, &bytes).await {
-                PathOutcome::Need(need) => return PathOutcome::Need(need),
+            match parse_ignore_file(ctx, &logical_path, &bytes).await? {
+                PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
                 PathOutcome::Complete(Err(error)) => {
-                    return PathOutcome::Complete(Arc::new(Err(error)));
+                    return Ok(PathOutcome::Complete(Arc::new(Err(error))));
                 }
                 PathOutcome::Complete(Ok(file_prefixes)) => {
                     prefixes.extend(file_prefixes);
@@ -1015,9 +1015,8 @@ impl Key for HostRepositoryIgnoreKey {
             }
         }
 
-        PathOutcome::Complete(Arc::new(Ok(RepositoryIgnoreMatcher::new(
-            prefixes,
-            repo.ignored_directories().iter().cloned(),
+        Ok(PathOutcome::Complete(Arc::new(Ok(
+            RepositoryIgnoreMatcher::new(prefixes, repo.ignored_directories().iter().cloned()),
         ))))
     }
 
@@ -1077,45 +1076,44 @@ fn complete_observed_ignore(
     }))
 }
 
-#[async_trait]
 impl Key for HostRepositoryIgnoreObservationKey {
     type Value = PathOutcome<Result<ObservedHostRepositoryIgnore, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let repo = match dice_invariant(
-            ctx.compute(&HostRepoFileObservationKey::new(self.workspace.dupe()))
-                .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+    ) -> CancellableResult<Self::Value> {
+        let repo = match ctx
+            .compute_cancellable(&HostRepoFileObservationKey::new(self.workspace.dupe()))
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(repo)) => repo,
         };
         let mut observations = repo.observations().dupe();
         let repo = match repo.result() {
             Ok(repo) => repo.dupe(),
             Err(error) => {
-                return complete_observed_ignore(
+                return Ok(complete_observed_ignore(
                     Err(HostRepositoryIgnoreError::RepoFile(error.clone())),
                     observations,
-                );
+                ));
             }
         };
-        let inputs = match dice_invariant(
-            ctx.compute(&RootRepositoryIgnoreInputsProjectionKey::new(
+        let inputs = match ctx
+            .compute_cancellable(&RootRepositoryIgnoreInputsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(inputs) => inputs,
             Err(error) => {
-                return complete_observed_ignore(
+                return Ok(complete_observed_ignore(
                     Err(HostRepositoryIgnoreError::PolicyProjection(error)),
                     observations,
-                );
+                ));
             }
         };
 
@@ -1128,17 +1126,17 @@ impl Key for HostRepositoryIgnoreObservationKey {
             }
             let logical_path = NormalizedAbsolutePath::new(root.as_path().join(".bazelignore"))
                 .expect("joining a normalized package root remains absolute");
-            let file = match dice_invariant(
-                ctx.compute(&HostFileBytesObservationKey::new(logical_path.dupe()))
-                    .await,
-            ) {
-                PathOutcome::Need(need) => return PathOutcome::Need(need),
-                PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            let file = match ctx
+                .compute_cancellable(&HostFileBytesObservationKey::new(logical_path.dupe()))
+                .await?
+            {
+                PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+                PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
                 PathOutcome::Complete(Ok(file)) => file,
             };
             observations = match union_observations(&observations, file.observations()) {
                 Ok(observations) => observations,
-                Err(error) => return PathOutcome::Complete(Err(error)),
+                Err(error) => return Ok(PathOutcome::Complete(Err(error))),
             };
             let bytes = match file.result() {
                 Ok(HostFileBytes::Missing) => continue,
@@ -1148,23 +1146,23 @@ impl Key for HostRepositoryIgnoreObservationKey {
                     ..
                 }) => continue,
                 Err(error) => {
-                    return complete_observed_ignore(
+                    return Ok(complete_observed_ignore(
                         Err(HostRepositoryIgnoreError::HostFile(error.clone())),
                         observations,
-                    );
+                    ));
                 }
             };
-            let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await {
-                PathOutcome::Need(need) => return PathOutcome::Need(need),
-                PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await? {
+                PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+                PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
                 PathOutcome::Complete(Ok(parsed)) => parsed,
             };
             observations = match union_observations(&observations, &parsed.observations) {
                 Ok(observations) => observations,
-                Err(error) => return PathOutcome::Complete(Err(error)),
+                Err(error) => return Ok(PathOutcome::Complete(Err(error))),
             };
             match parsed.result {
-                Err(error) => return complete_observed_ignore(Err(error), observations),
+                Err(error) => return Ok(complete_observed_ignore(Err(error), observations)),
                 Ok(file_prefixes) => {
                     prefixes.extend(file_prefixes);
                     break;
@@ -1172,13 +1170,13 @@ impl Key for HostRepositoryIgnoreObservationKey {
             }
         }
 
-        complete_observed_ignore(
+        Ok(complete_observed_ignore(
             Ok(RepositoryIgnoreMatcher::new(
                 prefixes,
                 repo.ignored_directories().iter().cloned(),
             )),
             observations,
-        )
+        ))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1278,29 +1276,29 @@ async fn drive_host_nonregistry_repository_ignore(
     ctx: &mut DiceComputations<'_>,
     key: &HostNonregistryRepositoryIgnoreKey,
     mode: HostNonregistryRepositoryIgnoreMode,
-) -> HostNonregistryRepositoryIgnoreDriverOutcome {
+) -> CancellableResult<HostNonregistryRepositoryIgnoreDriverOutcome> {
     let repo_key = HostNonregistryRepoFileKey::new(key.workspace.dupe(), key.module.clone());
     let (repo, mut observations) = match mode {
         HostNonregistryRepositoryIgnoreMode::Legacy => {
-            match dice_invariant(ctx.compute(&repo_key).await) {
+            match ctx.compute_cancellable(&repo_key).await? {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(repo) => (repo, PathObservationEpoch::empty()),
             }
         }
         HostNonregistryRepositoryIgnoreMode::Observed => {
-            match dice_invariant(
-                ctx.compute(&HostNonregistryRepoFileObservationKey(repo_key))
-                    .await,
-            ) {
+            match ctx
+                .compute_cancellable(&HostNonregistryRepoFileObservationKey(repo_key))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(result) => {
                     match finish_observed_nonregistry_ignore_complete(result) {
                         Ok(repo) => (repo.result().dupe(), repo.observations().dupe()),
-                        Err(outcome) => return outcome,
+                        Err(outcome) => return Ok(outcome),
                     }
                 }
             }
@@ -1309,12 +1307,12 @@ async fn drive_host_nonregistry_repository_ignore(
     let repo = match repo.as_ref() {
         Ok(repo) => repo.dupe(),
         Err(error) => {
-            return nonregistry_ignore_complete(
+            return Ok(nonregistry_ignore_complete(
                 Err(HostRepositoryIgnoreError::NonregistryRepoFile(
                     error.clone(),
                 )),
                 observations,
-            );
+            ));
         }
     };
     let source_key = RepositorySourceFileKey {
@@ -1324,9 +1322,9 @@ async fn drive_host_nonregistry_repository_ignore(
     };
     let (source, source_observations) = match mode {
         HostNonregistryRepositoryIgnoreMode::Legacy => {
-            match dice_invariant(ctx.compute(&source_key).await) {
+            match ctx.compute_cancellable(&source_key).await? {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(source) => {
                     let source = source.as_ref().map(Dupe::dupe).map_err(Dupe::dupe);
@@ -1335,12 +1333,12 @@ async fn drive_host_nonregistry_repository_ignore(
             }
         }
         HostNonregistryRepositoryIgnoreMode::Observed => {
-            match dice_invariant(
-                ctx.compute(&RepositorySourceFileObservationKey(source_key))
-                    .await,
-            ) {
+            match ctx
+                .compute_cancellable(&RepositorySourceFileObservationKey(source_key))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(result) => {
                     match finish_observed_nonregistry_ignore_complete(result) {
@@ -1348,7 +1346,7 @@ async fn drive_host_nonregistry_repository_ignore(
                             source.result().as_ref().clone(),
                             source.observations().dupe(),
                         ),
-                        Err(outcome) => return outcome,
+                        Err(outcome) => return Ok(outcome),
                     }
                 }
             }
@@ -1356,7 +1354,7 @@ async fn drive_host_nonregistry_repository_ignore(
     };
     observations = match union_observations(&observations, &source_observations) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     let source = match source {
         Ok(RepositorySourceFileValue::Absent) => None,
@@ -1376,57 +1374,62 @@ async fn drive_host_nonregistry_repository_ignore(
             ..
         }) => None,
         Err(error) => {
-            return nonregistry_ignore_complete(
+            return Ok(nonregistry_ignore_complete(
                 Err(HostRepositoryIgnoreError::RepositorySource(error)),
                 observations,
-            );
+            ));
         }
     };
     let mut prefixes = Vec::new();
     if let Some((bytes, logical_path)) = source {
-        let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await {
+        let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await? {
             PathOutcome::Need(need) => {
-                return SourcePreparationOutcome::Need(SourcePreparationNeeds::path(need));
+                return Ok(SourcePreparationOutcome::Need(
+                    SourcePreparationNeeds::path(need),
+                ));
             }
             PathOutcome::Complete(result) => {
                 match finish_observed_nonregistry_ignore_complete(result) {
                     Ok(parsed) => parsed,
-                    Err(outcome) => return outcome,
+                    Err(outcome) => return Ok(outcome),
                 }
             }
         };
         observations = match union_observations(&observations, &parsed.observations) {
             Ok(observations) => observations,
-            Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+            Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
         };
         match parsed.result {
             Ok(parsed) => prefixes = parsed,
-            Err(error) => return nonregistry_ignore_complete(Err(error), observations),
+            Err(error) => return Ok(nonregistry_ignore_complete(Err(error), observations)),
         }
     }
-    nonregistry_ignore_complete(
+    Ok(nonregistry_ignore_complete(
         Ok(RepositoryIgnoreMatcher::new(
             prefixes,
             repo.ignored_directories().iter().cloned(),
         )),
         observations,
-    )
+    ))
 }
 
-#[async_trait]
 impl Key for HostNonregistryRepositoryIgnoreKey {
     type Value =
         SourcePreparationOutcome<Arc<Result<RepositoryIgnoreMatcher, HostRepositoryIgnoreError>>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        project_nonregistry_ignore_legacy(
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(project_nonregistry_ignore_legacy(
             drive_host_nonregistry_repository_ignore(
                 ctx,
                 self,
                 HostNonregistryRepositoryIgnoreMode::Legacy,
             )
-            .await,
-        )
+            .await?,
+        ))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1438,19 +1441,22 @@ impl Key for HostNonregistryRepositoryIgnoreKey {
     }
 }
 
-#[async_trait]
 impl Key for HostNonregistryRepositoryIgnoreObservationKey {
     type Value = SourcePreparationOutcome<
         Result<ObservedHostNonregistryRepositoryIgnore, ObservedPathFrontierError>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_host_nonregistry_repository_ignore(
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(drive_host_nonregistry_repository_ignore(
             ctx,
             &self.0,
             HostNonregistryRepositoryIgnoreMode::Observed,
         )
-        .await
+        .await?
         .map(|outcome| {
             outcome.map(
                 |(result, observations)| ObservedHostNonregistryRepositoryIgnore {
@@ -1458,7 +1464,7 @@ impl Key for HostNonregistryRepositoryIgnoreObservationKey {
                     observations,
                 },
             )
-        })
+        }))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1558,16 +1564,16 @@ async fn drive_route_ignore_source(
     ctx: &mut DiceComputations<'_>,
     route: &HostRepositorySourceRoute,
     observed_mode: bool,
-) -> HostRouteIgnoreSourceOutcome {
+) -> CancellableResult<HostRouteIgnoreSourceOutcome> {
     if let Some(root) = route.root_route() {
-        return if !observed_mode {
-            match dice_invariant(
-                ctx.compute(&HostRepositorySourceFileKey::new(
+        return Ok(if !observed_mode {
+            match ctx
+                .compute_cancellable(&HostRepositorySourceFileKey::new(
                     root.clone(),
                     ".bazelignore".into(),
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(source) => {
                     SourcePreparationOutcome::Complete(Ok((
@@ -1577,13 +1583,13 @@ async fn drive_route_ignore_source(
                 }
             }
         } else {
-            match dice_invariant(
-                ctx.compute(&HostRepositorySourceFileObservationKey::new(
+            match ctx
+                .compute_cancellable(&HostRepositorySourceFileObservationKey::new(
                     root.clone(),
                     ".bazelignore".into(),
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(Err(error)) => {
                     SourcePreparationOutcome::Complete(Err(error))
@@ -1599,24 +1605,31 @@ async fn drive_route_ignore_source(
                     )))
                 }
             }
-        };
+        });
     }
 
     let relative = crate::host_repository_relative_path(".bazelignore".into())
         .expect(".bazelignore is a valid repository-relative path");
     let (result, observations) = if !observed_mode {
-        match dice_invariant(ctx.compute(&route.source_observation_key(relative)).await) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        match ctx
+            .compute_cancellable(&route.source_observation_key(relative))
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(result) => (result, PathObservationEpoch::empty()),
         }
     } else {
-        let observed = match dice_invariant(
-            ctx.compute(&route.source_observation_epoch_key(relative))
-                .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        let observed = match ctx
+            .compute_cancellable(&route.source_observation_epoch_key(relative))
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(observed)) => observed,
         };
@@ -1634,7 +1647,10 @@ async fn drive_route_ignore_source(
             }
         },
     };
-    SourcePreparationOutcome::Complete(Ok((source, observations)))
+    Ok(SourcePreparationOutcome::Complete(Ok((
+        source,
+        observations,
+    ))))
 }
 
 async fn finish_builtin_route_repository_ignore(
@@ -1643,33 +1659,35 @@ async fn finish_builtin_route_repository_ignore(
     observed_mode: bool,
     repo: &HostRepoFileValue,
     mut observations: PathObservationEpoch,
-) -> HostRouteRepositoryIgnoreDriverOutcome {
+) -> CancellableResult<HostRouteRepositoryIgnoreDriverOutcome> {
     let (listing, listing_observations) = match observed_mode {
-        false => match dice_invariant(
-            ctx.compute(&HostRepositoryDirectoryListingKey::from_source_route(
+        false => match ctx
+            .compute_cancellable(&HostRepositoryDirectoryListingKey::from_source_route(
                 key.route.clone(),
                 PackagePath::root(),
             ))
-            .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(listing) => (listing, PathObservationEpoch::empty()),
         },
         true => {
-            let observed = match dice_invariant(
-                ctx.compute(
+            let observed = match ctx
+                .compute_cancellable(
                     &HostRepositoryDirectoryListingObservationKey::from_source_route(
                         key.route.clone(),
                         PackagePath::root(),
                     ),
                 )
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(observed)) => observed,
             };
@@ -1681,14 +1699,14 @@ async fn finish_builtin_route_repository_ignore(
     };
     observations = match union_observations(&observations, &listing_observations) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     match listing {
         Err(error) => {
-            return route_ignore_complete(
+            return Ok(route_ignore_complete(
                 Err(HostRepositoryIgnoreError::RepositoryListing(error)),
                 observations,
-            );
+            ));
         }
         Ok(PathDirectoryListing::Present(entries)) => {
             if let Some(entry) = entries
@@ -1697,38 +1715,38 @@ async fn finish_builtin_route_repository_ignore(
                 .find(|entry| entry.name().as_os_str() == ".bazelignore")
                 && entry.kind() != PathDirectoryEntryKind::Directory
             {
-                return route_ignore_complete(
+                return Ok(route_ignore_complete(
                     Err(HostRepositoryIgnoreError::BuiltinMetadata {
                         actual: entry.kind(),
                     }),
                     observations,
-                );
+                ));
             }
         }
         Ok(PathDirectoryListing::Missing) => {}
     }
-    route_ignore_complete(
+    Ok(route_ignore_complete(
         Ok(RepositoryIgnoreMatcher::new(
             Vec::new(),
             repo.ignored_directories().iter().cloned(),
         )),
         observations,
-    )
+    ))
 }
 
 async fn drive_host_route_repository_ignore(
     ctx: &mut DiceComputations<'_>,
     key: &HostRouteRepositoryIgnoreKey,
     observed_mode: bool,
-) -> HostRouteRepositoryIgnoreDriverOutcome {
+) -> CancellableResult<HostRouteRepositoryIgnoreDriverOutcome> {
     let (repo, mut observations) = match observed_mode {
         false => {
-            match dice_invariant(
-                ctx.compute(&HostRouteRepoFileKey::from_source_route(key.route.clone()))
-                    .await,
-            ) {
+            match ctx
+                .compute_cancellable(&HostRouteRepoFileKey::from_source_route(key.route.clone()))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(repo) => {
                     (repo.as_ref().clone(), PathObservationEpoch::empty())
@@ -1736,17 +1754,17 @@ async fn drive_host_route_repository_ignore(
             }
         }
         true => {
-            let observed = match dice_invariant(
-                ctx.compute(&HostRouteRepoFileObservationKey(
+            let observed = match ctx
+                .compute_cancellable(&HostRouteRepoFileObservationKey(
                     HostRouteRepoFileKey::from_source_route(key.route.clone()),
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(observed)) => observed,
             };
@@ -1759,10 +1777,10 @@ async fn drive_host_route_repository_ignore(
     let repo = match repo {
         Ok(repo) => repo,
         Err(error) => {
-            return route_ignore_complete(
+            return Ok(route_ignore_complete(
                 Err(HostRepositoryIgnoreError::RouteRepoFile(error)),
                 observations,
-            );
+            ));
         }
     };
     if key.route.is_builtin_bazel_tools() {
@@ -1776,16 +1794,18 @@ async fn drive_host_route_repository_ignore(
         .await;
     }
     let (source, source_observations) =
-        match drive_route_ignore_source(ctx, &key.route, observed_mode).await {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        match drive_route_ignore_source(ctx, &key.route, observed_mode).await? {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(source)) => source,
         };
     observations = match union_observations(&observations, &source_observations) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     let source = match source {
         Ok(HostRepositorySourceFileValue::Absent) => None,
@@ -1799,52 +1819,59 @@ async fn drive_host_route_repository_ignore(
                 ..
             },
         )) => None,
-        Err(error) => return route_ignore_complete(Err(error), observations),
+        Err(error) => return Ok(route_ignore_complete(Err(error), observations)),
     };
     let mut prefixes = Vec::new();
     if let Some((bytes, logical_path)) = source {
-        let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await {
+        let parsed = match parse_ignore_file_observed(ctx, &logical_path, &bytes).await? {
             PathOutcome::Need(need) => {
-                return SourcePreparationOutcome::Need(SourcePreparationNeeds::path(need));
+                return Ok(SourcePreparationOutcome::Need(
+                    SourcePreparationNeeds::path(need),
+                ));
             }
             PathOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             PathOutcome::Complete(Ok(parsed)) => parsed,
         };
         observations = match union_observations(&observations, &parsed.observations) {
             Ok(observations) => observations,
-            Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+            Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
         };
         match parsed.result {
             Ok(parsed) => prefixes = parsed,
-            Err(error) => return route_ignore_complete(Err(error), observations),
+            Err(error) => return Ok(route_ignore_complete(Err(error), observations)),
         }
     }
-    route_ignore_complete(
+    Ok(route_ignore_complete(
         Ok(RepositoryIgnoreMatcher::new(
             prefixes,
             repo.ignored_directories().iter().cloned(),
         )),
         observations,
-    )
+    ))
 }
 
-#[async_trait]
 impl Key for HostRouteRepositoryIgnoreKey {
     type Value =
         SourcePreparationOutcome<Arc<Result<RepositoryIgnoreMatcher, HostRepositoryIgnoreError>>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_host_route_repository_ignore(ctx, self, false).await {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, _))) => {
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(_)) => {
-                unreachable!("legacy routed ignore cannot produce an observed outer error")
-            }
-        }
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_host_route_repository_ignore(ctx, self, false).await? {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, _))) => {
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(_)) => {
+                    unreachable!("legacy routed ignore cannot produce an observed outer error")
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1856,21 +1883,24 @@ impl Key for HostRouteRepositoryIgnoreKey {
     }
 }
 
-#[async_trait]
 impl Key for HostRouteRepositoryIgnoreObservationKey {
     type Value = SourcePreparationOutcome<
         Result<ObservedHostRouteRepositoryIgnore, ObservedPathFrontierError>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_host_route_repository_ignore(ctx, &self.0, true)
-            .await
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(drive_host_route_repository_ignore(ctx, &self.0, true)
+            .await?
             .map(|outcome| {
                 outcome.map(|(result, observations)| ObservedHostRouteRepositoryIgnore {
                     result,
                     observations,
                 })
-            })
+            }))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -3645,22 +3675,21 @@ mod tests {
     }
 
     #[cfg(windows)]
-    #[async_trait::async_trait]
     impl dice::Key for ObservedWindowsParserNeedKey {
         type Value = slug_workspace_v2::PathOutcome<()>;
 
-        async fn compute(
+        async fn compute_cancellable(
             &self,
-            ctx: &mut dice::DiceComputations,
+            ctx: &mut dice::DiceComputations<'_>,
             _: &dice::CancellationContext,
-        ) -> Self::Value {
+        ) -> dice::CancellableResult<Self::Value> {
             super::parse_ignore_file_observed(
                 ctx,
                 &NormalizedAbsolutePath::new(r"C:\workspace\.bazelignore").unwrap(),
                 br"C:\PROGRA~1",
             )
             .await
-            .map(|_| ())
+            .map(|outcome| outcome.map(|_| ()))
         }
 
         fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -3671,7 +3700,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn observed_windows_parser_requests_long_path_before_completion() {
-        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
         let mut updater = dice.updater();
         updater
             .changed_to(vec![(

@@ -22,8 +22,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
 use compact_str::CompactString;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -199,64 +199,64 @@ pub(crate) fn invalid_package_name(package: &PackagePath) -> Option<Arc<str>> {
     None
 }
 
-#[track_caller]
-fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|error| panic!("Host package-lookup DICE invariant failed: {error:?}"))
-}
-
-#[async_trait]
 impl Key for HostRootPackageLookupKey {
     type Value = PathOutcome<Arc<Result<HostRootPackageLookup, HostRootPackageLookupError>>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let inputs = match dice_invariant(
-            ctx.compute(&RootPackageLookupInputsProjectionKey::new(
+    ) -> CancellableResult<Self::Value> {
+        let inputs = match ctx
+            .compute_cancellable(&RootPackageLookupInputsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(inputs) => inputs,
             Err(error) => {
-                return PathOutcome::Complete(Arc::new(Err(
+                return Ok(PathOutcome::Complete(Arc::new(Err(
                     HostRootPackageLookupError::PolicyInput(error),
-                )));
+                ))));
             }
         };
 
         if let Some(message) = invalid_package_name(&self.package) {
-            return PathOutcome::Complete(Arc::new(Ok(
+            return Ok(PathOutcome::Complete(Arc::new(Ok(
                 HostRootPackageLookup::InvalidPackageName { message },
-            )));
+            ))));
         }
 
         let package_id = PackageIdentifier::new(CanonicalRepoName::root(), self.package.clone());
         if inputs.deleted_packages().contains(&package_id) {
-            return PathOutcome::Complete(Arc::new(Ok(HostRootPackageLookup::Deleted)));
+            return Ok(PathOutcome::Complete(Arc::new(Ok(
+                HostRootPackageLookup::Deleted,
+            ))));
         }
         if self.package.as_str() == "external" {
-            return PathOutcome::Complete(Arc::new(Ok(HostRootPackageLookup::NoBuildFile)));
+            return Ok(PathOutcome::Complete(Arc::new(Ok(
+                HostRootPackageLookup::NoBuildFile,
+            ))));
         }
 
-        let repository_ignore = match dice_invariant(
-            ctx.compute(&HostRepositoryIgnoreKey::new(self.workspace.dupe()))
-                .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+        let repository_ignore = match ctx
+            .compute_cancellable(&HostRepositoryIgnoreKey::new(self.workspace.dupe()))
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(value) => match value.as_ref() {
                 Ok(value) => value.dupe(),
                 Err(error) => {
-                    return PathOutcome::Complete(Arc::new(Err(
+                    return Ok(PathOutcome::Complete(Arc::new(Err(
                         HostRootPackageLookupError::RepositoryIgnore(error.clone()),
-                    )));
+                    ))));
                 }
             },
         };
         if repository_ignore.matching_entry(&self.package).is_some() {
-            return PathOutcome::Complete(Arc::new(Ok(HostRootPackageLookup::Deleted)));
+            return Ok(PathOutcome::Complete(Arc::new(Ok(
+                HostRootPackageLookup::Deleted,
+            ))));
         }
 
         for root in inputs.package_roots() {
@@ -267,22 +267,22 @@ impl Key for HostRootPackageLookupKey {
                         .join(build_file_name.as_str()),
                 )
                 .expect("joining package and marker to a normalized root remains absolute");
-                let resolved = match dice_invariant(
-                    ctx.compute(&ResolvedPathKey::new(
+                let resolved = match ctx
+                    .compute_cancellable(&ResolvedPathKey::new(
                         PathObservationNamespace::Host,
                         logical_path.dupe(),
                     ))
-                    .await,
-                ) {
-                    PathOutcome::Need(need) => return PathOutcome::Need(need),
+                    .await?
+                {
+                    PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
                     PathOutcome::Complete(Ok(resolved)) => resolved,
                     PathOutcome::Complete(Err(error)) => {
-                        return PathOutcome::Complete(Arc::new(Err(
+                        return Ok(PathOutcome::Complete(Arc::new(Err(
                             HostRootPackageLookupError::Resolution {
                                 logical_path,
                                 error,
                             },
-                        )));
+                        ))));
                     }
                 };
                 match resolved.state() {
@@ -292,12 +292,12 @@ impl Key for HostRootPackageLookupKey {
                             PathNodeKind::RegularFile | PathNodeKind::SpecialFile
                         ) =>
                     {
-                        return PathOutcome::Complete(Arc::new(Ok(
+                        return Ok(PathOutcome::Complete(Arc::new(Ok(
                             HostRootPackageLookup::Package(HostPackage {
                                 package_root: root.dupe(),
                                 build_file_name,
                             }),
-                        )));
+                        ))));
                     }
                     ResolvedPathState::Present(lstat) if lstat.kind() == PathNodeKind::Symlink => {
                         unreachable!("ResolvedPathKey returns the terminal symlink kind")
@@ -307,7 +307,9 @@ impl Key for HostRootPackageLookupKey {
             }
         }
 
-        PathOutcome::Complete(Arc::new(Ok(HostRootPackageLookup::NoBuildFile)))
+        Ok(PathOutcome::Complete(Arc::new(Ok(
+            HostRootPackageLookup::NoBuildFile,
+        ))))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -374,73 +376,75 @@ fn union_observations(
     left.try_union(right).map_err(Into::into)
 }
 
-#[async_trait]
 impl Key for HostRootPackageLookupObservationKey {
     type Value = PathOutcome<Result<ObservedHostRootPackageLookup, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let inputs = match dice_invariant(
-            ctx.compute(&RootPackageLookupInputsProjectionKey::new(
+    ) -> CancellableResult<Self::Value> {
+        let inputs = match ctx
+            .compute_cancellable(&RootPackageLookupInputsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(inputs) => inputs,
             Err(error) => {
-                return complete_observed_lookup(
+                return Ok(complete_observed_lookup(
                     Err(HostRootPackageLookupError::PolicyInput(error)),
                     PathObservationEpoch::empty(),
-                );
+                ));
             }
         };
 
         if let Some(message) = invalid_package_name(&self.package) {
-            return complete_observed_lookup(
+            return Ok(complete_observed_lookup(
                 Ok(HostRootPackageLookup::InvalidPackageName { message }),
                 PathObservationEpoch::empty(),
-            );
+            ));
         }
 
         let package_id = PackageIdentifier::new(CanonicalRepoName::root(), self.package.clone());
         if inputs.deleted_packages().contains(&package_id) {
-            return complete_observed_lookup(
+            return Ok(complete_observed_lookup(
                 Ok(HostRootPackageLookup::Deleted),
                 PathObservationEpoch::empty(),
-            );
+            ));
         }
         if self.package.as_str() == "external" {
-            return complete_observed_lookup(
+            return Ok(complete_observed_lookup(
                 Ok(HostRootPackageLookup::NoBuildFile),
                 PathObservationEpoch::empty(),
-            );
+            ));
         }
 
-        let repository_ignore = match dice_invariant(
-            ctx.compute(&HostRepositoryIgnoreObservationKey::new(
+        let repository_ignore = match ctx
+            .compute_cancellable(&HostRepositoryIgnoreObservationKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(value)) => value,
         };
         let mut observations = repository_ignore.observations().dupe();
         let repository_ignore = match repository_ignore.result() {
             Ok(value) => value,
             Err(error) => {
-                return complete_observed_lookup(
+                return Ok(complete_observed_lookup(
                     Err(HostRootPackageLookupError::RepositoryIgnore(error.clone())),
                     observations,
-                );
+                ));
             }
         };
         if repository_ignore.matching_entry(&self.package).is_some() {
-            return complete_observed_lookup(Ok(HostRootPackageLookup::Deleted), observations);
+            return Ok(complete_observed_lookup(
+                Ok(HostRootPackageLookup::Deleted),
+                observations,
+            ));
         }
 
         for root in inputs.package_roots() {
@@ -451,33 +455,33 @@ impl Key for HostRootPackageLookupObservationKey {
                         .join(build_file_name.as_str()),
                 )
                 .expect("joining package and marker to a normalized root remains absolute");
-                let resolved = match dice_invariant(
-                    ctx.compute(&ResolvedPathObservationKey::new(
+                let resolved = match ctx
+                    .compute_cancellable(&ResolvedPathObservationKey::new(
                         PathObservationNamespace::Host,
                         logical_path.dupe(),
                     ))
-                    .await,
-                ) {
-                    PathOutcome::Need(need) => return PathOutcome::Need(need),
+                    .await?
+                {
+                    PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
                     PathOutcome::Complete(Err(error)) => {
-                        return PathOutcome::Complete(Err(error));
+                        return Ok(PathOutcome::Complete(Err(error)));
                     }
                     PathOutcome::Complete(Ok(value)) => value,
                 };
                 observations = match union_observations(&observations, resolved.observations()) {
                     Ok(observations) => observations,
-                    Err(error) => return PathOutcome::Complete(Err(error)),
+                    Err(error) => return Ok(PathOutcome::Complete(Err(error))),
                 };
                 let resolved = match resolved.result() {
                     Ok(resolved) => resolved,
                     Err(error) => {
-                        return complete_observed_lookup(
+                        return Ok(complete_observed_lookup(
                             Err(HostRootPackageLookupError::Resolution {
                                 logical_path,
                                 error: error.clone(),
                             }),
                             observations,
-                        );
+                        ));
                     }
                 };
                 match resolved.state() {
@@ -487,13 +491,13 @@ impl Key for HostRootPackageLookupObservationKey {
                             PathNodeKind::RegularFile | PathNodeKind::SpecialFile
                         ) =>
                     {
-                        return complete_observed_lookup(
+                        return Ok(complete_observed_lookup(
                             Ok(HostRootPackageLookup::Package(HostPackage {
                                 package_root: root.dupe(),
                                 build_file_name,
                             })),
                             observations,
-                        );
+                        ));
                     }
                     ResolvedPathState::Present(lstat) if lstat.kind() == PathNodeKind::Symlink => {
                         unreachable!("ResolvedPathObservationKey returns the terminal symlink kind")
@@ -503,7 +507,10 @@ impl Key for HostRootPackageLookupObservationKey {
             }
         }
 
-        complete_observed_lookup(Ok(HostRootPackageLookup::NoBuildFile), observations)
+        Ok(complete_observed_lookup(
+            Ok(HostRootPackageLookup::NoBuildFile),
+            observations,
+        ))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -680,33 +687,35 @@ async fn drive_builtin_external_repository_package_lookup(
     key: &ExternalRepositoryPackageLookupKey,
     mode: ExternalRepositoryPackageLookupMode,
     mut observations: PathObservationEpoch,
-) -> ExternalRepositoryPackageLookupDriverOutcome {
+) -> CancellableResult<ExternalRepositoryPackageLookupDriverOutcome> {
     let (listing, listing_observations) = match mode {
-        ExternalRepositoryPackageLookupMode::Legacy => match dice_invariant(
-            ctx.compute(&HostRepositoryDirectoryListingKey::from_source_route(
+        ExternalRepositoryPackageLookupMode::Legacy => match ctx
+            .compute_cancellable(&HostRepositoryDirectoryListingKey::from_source_route(
                 key.route.clone(),
                 key.package.package().clone(),
             ))
-            .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(listing) => (listing, PathObservationEpoch::empty()),
         },
         ExternalRepositoryPackageLookupMode::Observed => {
-            let observed = match dice_invariant(
-                ctx.compute(
+            let observed = match ctx
+                .compute_cancellable(
                     &HostRepositoryDirectoryListingObservationKey::from_source_route(
                         key.route.clone(),
                         key.package.package().clone(),
                     ),
                 )
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(observed)) => observed,
             };
@@ -718,9 +727,9 @@ async fn drive_builtin_external_repository_package_lookup(
     };
     observations = match union_observations(&observations, &listing_observations) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
-    match listing {
+    Ok(match listing {
         Ok(PathDirectoryListing::Present(entries)) => external_lookup_complete(
             Ok(builtin_build_file(&entries).map_or(
                 ExternalRepositoryPackageLookup::NoBuildFile,
@@ -738,7 +747,7 @@ async fn drive_builtin_external_repository_package_lookup(
             )),
             observations,
         ),
-    }
+    })
 }
 
 async fn drive_external_repository_package_marker_lookup(
@@ -746,39 +755,39 @@ async fn drive_external_repository_package_marker_lookup(
     key: &ExternalRepositoryPackageLookupKey,
     mode: ExternalRepositoryPackageLookupMode,
     mut observations: PathObservationEpoch,
-) -> ExternalRepositoryPackageLookupDriverOutcome {
+) -> CancellableResult<ExternalRepositoryPackageLookupDriverOutcome> {
     for build_file_name in [HostBuildFileName::BuildDotBazel, HostBuildFileName::Build] {
         let marker = PathBuf::from(key.package.package().as_str()).join(build_file_name.as_str());
         let path = match mode {
-            ExternalRepositoryPackageLookupMode::Legacy => match dice_invariant(
-                ctx.compute(&HostRepositoryPathKey::from_source_route(
+            ExternalRepositoryPackageLookupMode::Legacy => match ctx
+                .compute_cancellable(&HostRepositoryPathKey::from_source_route(
                     key.route.clone(),
                     marker,
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(result) => result,
             },
-            ExternalRepositoryPackageLookupMode::Observed => match dice_invariant(
-                ctx.compute(&HostRepositoryPathObservationKey::from_source_route(
+            ExternalRepositoryPackageLookupMode::Observed => match ctx
+                .compute_cancellable(&HostRepositoryPathObservationKey::from_source_route(
                     key.route.clone(),
                     marker,
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(value)) => {
                     observations = match union_observations(&observations, &value.observations) {
                         Ok(observations) => observations,
-                        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
                     };
                     value.result.as_ref().clone()
                 }
@@ -787,10 +796,10 @@ async fn drive_external_repository_package_marker_lookup(
         let path = match path {
             Ok(path) => path,
             Err(error) => {
-                return external_lookup_complete(
+                return Ok(external_lookup_complete(
                     Err(ExternalRepositoryPackageLookupError::Path(error)),
                     observations,
-                );
+                ));
             }
         };
         match path.resolved().state() {
@@ -800,71 +809,75 @@ async fn drive_external_repository_package_marker_lookup(
                     PathNodeKind::RegularFile | PathNodeKind::SpecialFile
                 ) =>
             {
-                return external_lookup_complete(
+                return Ok(external_lookup_complete(
                     Ok(ExternalRepositoryPackageLookup::Package(build_file_name)),
                     observations,
-                );
+                ));
             }
             ResolvedPathState::Missing | ResolvedPathState::Present(_) => {}
         }
     }
-    external_lookup_complete(
+    Ok(external_lookup_complete(
         Ok(ExternalRepositoryPackageLookup::NoBuildFile),
         observations,
-    )
+    ))
 }
 
 async fn drive_external_repository_package_lookup(
     ctx: &mut DiceComputations<'_>,
     key: &ExternalRepositoryPackageLookupKey,
     mode: ExternalRepositoryPackageLookupMode,
-) -> ExternalRepositoryPackageLookupDriverOutcome {
+) -> CancellableResult<ExternalRepositoryPackageLookupDriverOutcome> {
     if let Some(message) = invalid_package_name(key.package.package()) {
-        return external_lookup_complete(
+        return Ok(external_lookup_complete(
             Ok(ExternalRepositoryPackageLookup::InvalidPackageName { message }),
             PathObservationEpoch::empty(),
-        );
+        ));
     }
-    let deleted = match dice_invariant(
-        ctx.compute(&CanonicalDeletedPackagesProjectionKey::new(
+    let deleted = match ctx
+        .compute_cancellable(&CanonicalDeletedPackagesProjectionKey::new(
             key.route.workspace().dupe(),
         ))
-        .await,
-    ) {
+        .await?
+    {
         Ok(deleted) => deleted,
         Err(error) => {
-            return external_lookup_complete(
+            return Ok(external_lookup_complete(
                 Err(ExternalRepositoryPackageLookupError::PolicyInput(error)),
                 PathObservationEpoch::empty(),
-            );
+            ));
         }
     };
     if deleted.contains(&key.package) {
-        return external_lookup_complete(
+        return Ok(external_lookup_complete(
             Ok(ExternalRepositoryPackageLookup::Deleted),
             PathObservationEpoch::empty(),
-        );
+        ));
     }
 
     let (repository_ignore, observations) = match mode {
-        ExternalRepositoryPackageLookupMode::Legacy => match dice_invariant(
-            ctx.compute(&HostRouteRepositoryIgnoreKey::from_source_route(
+        ExternalRepositoryPackageLookupMode::Legacy => match ctx
+            .compute_cancellable(&HostRouteRepositoryIgnoreKey::from_source_route(
                 key.route.clone(),
             ))
-            .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(value) => (value, PathObservationEpoch::empty()),
         },
-        ExternalRepositoryPackageLookupMode::Observed => match dice_invariant(
-            ctx.compute(&HostRouteRepositoryIgnoreObservationKey(
+        ExternalRepositoryPackageLookupMode::Observed => match ctx
+            .compute_cancellable(&HostRouteRepositoryIgnoreObservationKey(
                 HostRouteRepositoryIgnoreKey::from_source_route(key.route.clone()),
             ))
-            .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
             }
             SourcePreparationOutcome::Complete(Ok(value)) => {
                 (value.result().clone(), value.observations().dupe())
@@ -874,22 +887,22 @@ async fn drive_external_repository_package_lookup(
     let repository_ignore = match repository_ignore.as_ref() {
         Ok(value) => value,
         Err(error) => {
-            return external_lookup_complete(
+            return Ok(external_lookup_complete(
                 Err(ExternalRepositoryPackageLookupError::RepositoryIgnore(
                     error.clone(),
                 )),
                 observations,
-            );
+            ));
         }
     };
     if repository_ignore
         .matching_entry(key.package.package())
         .is_some()
     {
-        return external_lookup_complete(
+        return Ok(external_lookup_complete(
             Ok(ExternalRepositoryPackageLookup::IgnoredDirectory),
             observations,
-        );
+        ));
     }
 
     if key.route.is_builtin_bazel_tools() {
@@ -899,28 +912,33 @@ async fn drive_external_repository_package_lookup(
     }
 }
 
-#[async_trait]
 impl Key for ExternalRepositoryPackageLookupKey {
     type Value = SourcePreparationOutcome<
         Arc<Result<ExternalRepositoryPackageLookup, ExternalRepositoryPackageLookupError>>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_external_repository_package_lookup(
-            ctx,
-            self,
-            ExternalRepositoryPackageLookupMode::Legacy,
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_external_repository_package_lookup(
+                ctx,
+                self,
+                ExternalRepositoryPackageLookupMode::Legacy,
+            )
+            .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, _))) => {
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    panic!("legacy external package lookup produced observed outer error: {error}")
+                }
+            },
         )
-        .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, _))) => {
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                panic!("legacy external package lookup produced observed outer error: {error}")
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -932,31 +950,38 @@ impl Key for ExternalRepositoryPackageLookupKey {
     }
 }
 
-#[async_trait]
 impl Key for ExternalRepositoryPackageLookupObservationKey {
     type Value = SourcePreparationOutcome<
         Result<ObservedExternalRepositoryPackageLookup, ObservedPathFrontierError>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_external_repository_package_lookup(
-            ctx,
-            &self.0,
-            ExternalRepositoryPackageLookupMode::Observed,
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_external_repository_package_lookup(
+                ctx,
+                &self.0,
+                ExternalRepositoryPackageLookupMode::Observed,
+            )
+            .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    SourcePreparationOutcome::Complete(Err(error))
+                }
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    SourcePreparationOutcome::Complete(Ok(
+                        ObservedExternalRepositoryPackageLookup {
+                            result,
+                            observations,
+                        },
+                    ))
+                }
+            },
         )
-        .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                SourcePreparationOutcome::Complete(Err(error))
-            }
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                SourcePreparationOutcome::Complete(Ok(ObservedExternalRepositoryPackageLookup {
-                    result,
-                    observations,
-                }))
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1109,10 +1134,6 @@ enum RepositoryPackageSourceErrorInner {
         package: PackageIdentifier,
         error: ExternalRepositoryPackageLookupError,
     },
-    LookupCompute {
-        package: PackageIdentifier,
-        message: Arc<str>,
-    },
     Source {
         logical_path: Arc<PathBuf>,
         error: RepositorySourceFileError,
@@ -1120,10 +1141,6 @@ enum RepositoryPackageSourceErrorInner {
     SourceObservation {
         logical_path: Arc<PathBuf>,
         error: HostRepositorySourceObservationError,
-    },
-    SourceCompute {
-        logical_path: Arc<PathBuf>,
-        message: Arc<str>,
     },
     SelectedSourceAbsent {
         logical_path: Arc<PathBuf>,
@@ -1172,9 +1189,6 @@ impl fmt::Display for RepositoryPackageSourceError {
             RepositoryPackageSourceErrorInner::Lookup { package, error } => {
                 write!(f, "selecting BUILD source for {package}: {error}")
             }
-            RepositoryPackageSourceErrorInner::LookupCompute { package, message } => {
-                write!(f, "computing BUILD selection for {package}: {message}")
-            }
             RepositoryPackageSourceErrorInner::Source {
                 logical_path,
                 error,
@@ -1189,14 +1203,6 @@ impl fmt::Display for RepositoryPackageSourceError {
             } => write!(
                 f,
                 "reading selected canonical BUILD source {}: {error:?}",
-                logical_path.display()
-            ),
-            RepositoryPackageSourceErrorInner::SourceCompute {
-                logical_path,
-                message,
-            } => write!(
-                f,
-                "computing selected BUILD source {}: {message}",
                 logical_path.display()
             ),
             RepositoryPackageSourceErrorInner::SelectedSourceAbsent { logical_path } => write!(
@@ -1337,10 +1343,10 @@ async fn drive_repository_package_source(
     key: &RepositoryPackageSourceKey,
     ctx: &mut DiceComputations<'_>,
     mode: RepositoryPackageSourceMode,
-) -> RepositoryPackageSourceDriverOutcome {
+) -> CancellableResult<RepositoryPackageSourceDriverOutcome> {
     let mut observations =
         match drive_repository_package_source_support(&key.route, ctx, mode).await {
-            ControlFlow::Break(outcome) => return outcome,
+            ControlFlow::Break(outcome) => return Ok(outcome),
             ControlFlow::Continue(observations) => observations,
         };
 
@@ -1350,47 +1356,25 @@ async fn drive_repository_package_source(
     )
     .expect("public source key enforces route/package identity");
     let lookup = match mode {
-        RepositoryPackageSourceMode::Legacy => match ctx.compute(&lookup_key).await {
-            Ok(SourcePreparationOutcome::Need(need)) => {
-                return SourcePreparationOutcome::Need(need);
+        RepositoryPackageSourceMode::Legacy => match ctx.compute_cancellable(&lookup_key).await? {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
             }
-            Ok(SourcePreparationOutcome::Complete(result)) => result,
-            Err(error) => {
-                return repository_package_source_error_complete(
-                    RepositoryPackageSourceErrorInner::LookupCompute {
-                        package: key.package.clone(),
-                        message: Arc::from(error.to_string()),
-                    },
-                    observations,
-                );
-            }
+            SourcePreparationOutcome::Complete(result) => result,
         },
         RepositoryPackageSourceMode::Observed => {
-            match ctx
-                .compute(&ExternalRepositoryPackageLookupObservationKey(lookup_key))
-                .await
-            {
-                Ok(outcome) => match repository_package_source_observed_child(outcome) {
-                    ControlFlow::Break(outcome) => return outcome,
-                    ControlFlow::Continue(observed) => {
-                        observations =
-                            match union_observations(&observations, observed.observations()) {
-                                Ok(observations) => observations,
-                                Err(error) => {
-                                    return SourcePreparationOutcome::Complete(Err(error));
-                                }
-                            };
-                        observed.result().dupe()
-                    }
-                },
-                Err(error) => {
-                    return repository_package_source_error_complete(
-                        RepositoryPackageSourceErrorInner::LookupCompute {
-                            package: key.package.clone(),
-                            message: Arc::from(error.to_string()),
-                        },
-                        observations,
-                    );
+            let outcome = ctx
+                .compute_cancellable(&ExternalRepositoryPackageLookupObservationKey(lookup_key))
+                .await?;
+            match repository_package_source_observed_child(outcome) {
+                ControlFlow::Break(outcome) => return Ok(outcome),
+                ControlFlow::Continue(observed) => {
+                    observations = match union_observations(&observations, observed.observations())
+                    {
+                        Ok(observations) => observations,
+                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
+                    };
+                    observed.result().dupe()
                 }
             }
         }
@@ -1398,41 +1382,41 @@ async fn drive_repository_package_source(
     let build_file_name = match lookup.as_ref() {
         Ok(ExternalRepositoryPackageLookup::Package(name)) => *name,
         Ok(ExternalRepositoryPackageLookup::InvalidPackageName { message }) => {
-            return repository_package_source_error_complete(
+            return Ok(repository_package_source_error_complete(
                 RepositoryPackageSourceErrorInner::InvalidPackageName {
                     package: key.package.clone(),
                     message: message.clone(),
                 },
                 observations,
-            );
+            ));
         }
         Ok(
             ExternalRepositoryPackageLookup::Deleted
             | ExternalRepositoryPackageLookup::IgnoredDirectory,
         ) => {
-            return repository_package_source_error_complete(
+            return Ok(repository_package_source_error_complete(
                 RepositoryPackageSourceErrorInner::Deleted {
                     package: key.package.clone(),
                 },
                 observations,
-            );
+            ));
         }
         Ok(ExternalRepositoryPackageLookup::NoBuildFile) => {
-            return repository_package_source_error_complete(
+            return Ok(repository_package_source_error_complete(
                 RepositoryPackageSourceErrorInner::NoBuildFile {
                     package: key.package.clone(),
                 },
                 observations,
-            );
+            ));
         }
         Err(error) => {
-            return repository_package_source_error_complete(
+            return Ok(repository_package_source_error_complete(
                 RepositoryPackageSourceErrorInner::Lookup {
                     package: key.package.clone(),
                     error: error.clone(),
                 },
                 observations,
-            );
+            ));
         }
     };
     finish_repository_package_source(key, ctx, mode, build_file_name, observations).await
@@ -1444,26 +1428,28 @@ async fn finish_repository_package_source(
     mode: RepositoryPackageSourceMode,
     build_file_name: HostBuildFileName,
     mut observations: PathObservationEpoch,
-) -> RepositoryPackageSourceDriverOutcome {
+) -> CancellableResult<RepositoryPackageSourceDriverOutcome> {
     // Package lookup already validates this REPO producer through ignore policy.
     // Keep a direct dependency here: feature-only edits must not be cut off by
     // the intentionally narrower IgnoreMatcher equality projection.
     let repo_key = HostRouteRepoFileKey::from_source_route(key.route.clone());
     let repo = match mode {
-        RepositoryPackageSourceMode::Legacy => match dice_invariant(ctx.compute(&repo_key).await) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        RepositoryPackageSourceMode::Legacy => match ctx.compute_cancellable(&repo_key).await? {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(value) => value,
         },
         RepositoryPackageSourceMode::Observed => {
-            match repository_package_source_observed_child(dice_invariant(
-                ctx.compute(&HostRouteRepoFileObservationKey(repo_key))
-                    .await,
-            )) {
-                ControlFlow::Break(outcome) => return outcome,
+            match repository_package_source_observed_child(
+                ctx.compute_cancellable(&HostRouteRepoFileObservationKey(repo_key))
+                    .await?,
+            ) {
+                ControlFlow::Break(outcome) => return Ok(outcome),
                 ControlFlow::Continue(value) => {
                     observations = match union_observations(&observations, value.observations()) {
                         Ok(value) => value,
-                        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
                     };
                     value.result().dupe()
                 }
@@ -1473,7 +1459,7 @@ async fn finish_repository_package_source(
     let features = match repo.as_ref() {
         Ok(value) => value.features().dupe(),
         Err(error) => {
-            return repository_package_source_error_complete(
+            return Ok(repository_package_source_error_complete(
                 RepositoryPackageSourceErrorInner::Lookup {
                     package: key.package.clone(),
                     error: ExternalRepositoryPackageLookupError::RepositoryIgnore(
@@ -1481,7 +1467,7 @@ async fn finish_repository_package_source(
                     ),
                 },
                 observations,
-            );
+            ));
         }
     };
     let outcome = match key.route.root_route() {
@@ -1506,15 +1492,15 @@ async fn finish_repository_package_source(
             )
             .await
         }
-    };
-    outcome.map(|result| {
+    }?;
+    Ok(outcome.map(|result| {
         result.map(|mut observed| {
             if let Ok(source) = Arc::make_mut(&mut observed.result) {
                 source.repository_features = features;
             }
             observed
         })
-    })
+    }))
 }
 
 async fn finish_root_repository_package_source(
@@ -1524,61 +1510,48 @@ async fn finish_root_repository_package_source(
     mode: RepositoryPackageSourceMode,
     build_file_name: HostBuildFileName,
     mut observations: PathObservationEpoch,
-) -> RepositoryPackageSourceDriverOutcome {
+) -> CancellableResult<RepositoryPackageSourceDriverOutcome> {
     let logical_path =
         Arc::new(PathBuf::from(key.package.package().as_str()).join(build_file_name.as_str()));
     let source = match mode {
         RepositoryPackageSourceMode::Legacy => match ctx
-            .compute(&HostRepositorySourceFileKey::new(
+            .compute_cancellable(&HostRepositorySourceFileKey::new(
                 route.clone(),
                 logical_path.as_ref().clone(),
             ))
-            .await
+            .await?
         {
-            Ok(SourcePreparationOutcome::Need(need)) => {
-                return SourcePreparationOutcome::Need(need);
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
             }
-            Ok(SourcePreparationOutcome::Complete(result)) => result,
-            Err(error) => {
-                return repository_package_source_error_complete(
-                    RepositoryPackageSourceErrorInner::SourceCompute {
-                        logical_path,
-                        message: Arc::from(error.to_string()),
-                    },
-                    observations,
-                );
-            }
+            SourcePreparationOutcome::Complete(result) => result,
         },
-        RepositoryPackageSourceMode::Observed => match ctx
-            .compute(&HostRepositorySourceFileObservationKey::new(
-                route.clone(),
-                logical_path.as_ref().clone(),
-            ))
-            .await
-        {
-            Ok(outcome) => match repository_package_source_observed_child(outcome) {
-                ControlFlow::Break(outcome) => return outcome,
+        RepositoryPackageSourceMode::Observed => {
+            let outcome = ctx
+                .compute_cancellable(&HostRepositorySourceFileObservationKey::new(
+                    route.clone(),
+                    logical_path.as_ref().clone(),
+                ))
+                .await?;
+            match repository_package_source_observed_child(outcome) {
+                ControlFlow::Break(outcome) => return Ok(outcome),
                 ControlFlow::Continue(observed) => {
                     observations = match union_observations(&observations, observed.observations())
                     {
                         Ok(observations) => observations,
-                        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
                     };
                     observed.result().as_ref().clone()
                 }
-            },
-            Err(error) => {
-                return repository_package_source_error_complete(
-                    RepositoryPackageSourceErrorInner::SourceCompute {
-                        logical_path,
-                        message: Arc::from(error.to_string()),
-                    },
-                    observations,
-                );
             }
-        },
+        }
     };
-    finish_repository_package_source_value(build_file_name, logical_path, &source, observations)
+    Ok(finish_repository_package_source_value(
+        build_file_name,
+        logical_path,
+        &source,
+        observations,
+    ))
 }
 
 async fn finish_canonical_repository_package_source(
@@ -1587,7 +1560,7 @@ async fn finish_canonical_repository_package_source(
     mode: RepositoryPackageSourceMode,
     build_file_name: HostBuildFileName,
     mut observations: PathObservationEpoch,
-) -> RepositoryPackageSourceDriverOutcome {
+) -> CancellableResult<RepositoryPackageSourceDriverOutcome> {
     let logical_path =
         Arc::new(PathBuf::from(key.package.package().as_str()).join(build_file_name.as_str()));
     let relative = crate::host_repository_relative_path(logical_path.as_ref().clone())
@@ -1595,55 +1568,33 @@ async fn finish_canonical_repository_package_source(
     let result = match mode {
         RepositoryPackageSourceMode::Legacy => {
             match ctx
-                .compute(&key.route.source_observation_key(relative.clone()))
-                .await
+                .compute_cancellable(&key.route.source_observation_key(relative.clone()))
+                .await?
             {
-                Ok(SourcePreparationOutcome::Need(need)) => {
-                    return SourcePreparationOutcome::Need(need);
+                SourcePreparationOutcome::Need(need) => {
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
-                Ok(SourcePreparationOutcome::Complete(result)) => result,
-                Err(error) => {
-                    return repository_package_source_error_complete(
-                        RepositoryPackageSourceErrorInner::SourceCompute {
-                            logical_path,
-                            message: Arc::from(error.to_string()),
-                        },
-                        observations,
-                    );
-                }
+                SourcePreparationOutcome::Complete(result) => result,
             }
         }
         RepositoryPackageSourceMode::Observed => {
-            match ctx
-                .compute(&key.route.source_observation_epoch_key(relative.clone()))
-                .await
-            {
-                Ok(outcome) => match repository_package_source_observed_child(outcome) {
-                    ControlFlow::Break(outcome) => return outcome,
-                    ControlFlow::Continue(observed) => {
-                        observations =
-                            match union_observations(&observations, observed.observations()) {
-                                Ok(observations) => observations,
-                                Err(error) => {
-                                    return SourcePreparationOutcome::Complete(Err(error));
-                                }
-                            };
-                        observed.result().dupe()
-                    }
-                },
-                Err(error) => {
-                    return repository_package_source_error_complete(
-                        RepositoryPackageSourceErrorInner::SourceCompute {
-                            logical_path,
-                            message: Arc::from(error.to_string()),
-                        },
-                        observations,
-                    );
+            let outcome = ctx
+                .compute_cancellable(&key.route.source_observation_epoch_key(relative.clone()))
+                .await?;
+            match repository_package_source_observed_child(outcome) {
+                ControlFlow::Break(outcome) => return Ok(outcome),
+                ControlFlow::Continue(observed) => {
+                    observations = match union_observations(&observations, observed.observations())
+                    {
+                        Ok(observations) => observations,
+                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
+                    };
+                    observed.result().dupe()
                 }
             }
         }
     };
-    match result.as_ref() {
+    Ok(match result.as_ref() {
         Ok(HostRepositorySourceObservation::Request(value)) => {
             finish_repository_package_source_value(
                 build_file_name,
@@ -1678,7 +1629,7 @@ async fn finish_canonical_repository_package_source(
             },
             observations,
         ),
-    }
+    })
 }
 
 fn finish_repository_package_source_value(
@@ -1724,16 +1675,19 @@ fn project_legacy_repository_package_source(
     })
 }
 
-#[async_trait]
 impl Key for RepositoryPackageSourceKey {
     type Value = SourcePreparationOutcome<
         Arc<Result<RepositoryPackageSource, RepositoryPackageSourceError>>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        project_legacy_repository_package_source(
-            drive_repository_package_source(self, ctx, RepositoryPackageSourceMode::Legacy).await,
-        )
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(project_legacy_repository_package_source(
+            drive_repository_package_source(self, ctx, RepositoryPackageSourceMode::Legacy).await?,
+        ))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1745,11 +1699,14 @@ impl Key for RepositoryPackageSourceKey {
     }
 }
 
-#[async_trait]
 impl Key for RepositoryPackageSourceObservationKey {
     type Value = RepositoryPackageSourceDriverOutcome;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
         drive_repository_package_source(&self.0, ctx, RepositoryPackageSourceMode::Observed).await
     }
 
@@ -2154,59 +2111,65 @@ async fn source_lookup(
     workspace: NormalizedAbsolutePath,
     package: PackagePath,
     mode: RootPackageSourceMode,
-) -> PathOutcome<
-    Result<
-        (
-            Arc<Result<HostRootPackageLookup, HostRootPackageLookupError>>,
-            PathObservationEpoch,
-        ),
-        ObservedPathFrontierError,
+) -> CancellableResult<
+    PathOutcome<
+        Result<
+            (
+                Arc<Result<HostRootPackageLookup, HostRootPackageLookupError>>,
+                PathObservationEpoch,
+            ),
+            ObservedPathFrontierError,
+        >,
     >,
 > {
-    match mode {
-        RootPackageSourceMode::Legacy => dice_invariant(
-            ctx.compute(&HostRootPackageLookupKey::new(workspace, package))
-                .await,
-        )
-        .map(|result| Ok((result, PathObservationEpoch::empty()))),
-        RootPackageSourceMode::Observed => match dice_invariant(
-            ctx.compute(&HostRootPackageLookupObservationKey::new(
+    Ok(match mode {
+        RootPackageSourceMode::Legacy => ctx
+            .compute_cancellable(&HostRootPackageLookupKey::new(workspace, package))
+            .await?
+            .map(|result| Ok((result, PathObservationEpoch::empty()))),
+        RootPackageSourceMode::Observed => match ctx
+            .compute_cancellable(&HostRootPackageLookupObservationKey::new(
                 workspace, package,
             ))
-            .await,
-        ) {
+            .await?
+        {
             PathOutcome::Need(need) => PathOutcome::Need(need),
             PathOutcome::Complete(Err(error)) => PathOutcome::Complete(Err(error)),
             PathOutcome::Complete(Ok(value)) => {
                 PathOutcome::Complete(Ok((value.result.clone(), value.observations().dupe())))
             }
         },
-    }
+    })
 }
 
 async fn source_file(
     ctx: &mut DiceComputations<'_>,
     logical_path: NormalizedAbsolutePath,
     mode: RootPackageSourceMode,
-) -> PathOutcome<
-    Result<(Result<HostFileBytes, HostFileError>, PathObservationEpoch), ObservedPathFrontierError>,
+) -> CancellableResult<
+    PathOutcome<
+        Result<
+            (Result<HostFileBytes, HostFileError>, PathObservationEpoch),
+            ObservedPathFrontierError,
+        >,
+    >,
 > {
-    match mode {
-        RootPackageSourceMode::Legacy => {
-            dice_invariant(ctx.compute(&HostFileBytesKey::new(logical_path)).await)
-                .map(|result| Ok((result, PathObservationEpoch::empty())))
-        }
-        RootPackageSourceMode::Observed => match dice_invariant(
-            ctx.compute(&HostFileBytesObservationKey::new(logical_path))
-                .await,
-        ) {
+    Ok(match mode {
+        RootPackageSourceMode::Legacy => ctx
+            .compute_cancellable(&HostFileBytesKey::new(logical_path))
+            .await?
+            .map(|result| Ok((result, PathObservationEpoch::empty()))),
+        RootPackageSourceMode::Observed => match ctx
+            .compute_cancellable(&HostFileBytesObservationKey::new(logical_path))
+            .await?
+        {
             PathOutcome::Need(need) => PathOutcome::Need(need),
             PathOutcome::Complete(Err(error)) => PathOutcome::Complete(Err(error)),
             PathOutcome::Complete(Ok(value)) => {
                 PathOutcome::Complete(Ok((value.result().clone(), value.observations().dupe())))
             }
         },
-    }
+    })
 }
 
 async fn compute_root_package_source(
@@ -2214,7 +2177,7 @@ async fn compute_root_package_source(
     workspace: &NormalizedAbsolutePath,
     request: &RootPackageSourceRequest,
     mode: RootPackageSourceMode,
-) -> RootPackageSourceDriverOutcome {
+) -> CancellableResult<RootPackageSourceDriverOutcome> {
     let declared_package = request.package();
     let candidates = match request {
         RootPackageSourceRequest::Build(package) => vec![package.clone()],
@@ -2226,62 +2189,62 @@ async fn compute_root_package_source(
     let mut selected = None;
     for candidate in candidates {
         let (lookup, next) =
-            match source_lookup(ctx, workspace.dupe(), candidate.clone(), mode).await {
-                PathOutcome::Need(need) => return source_need(need),
+            match source_lookup(ctx, workspace.dupe(), candidate.clone(), mode).await? {
+                PathOutcome::Need(need) => return Ok(source_need(need)),
                 PathOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 PathOutcome::Complete(Ok(value)) => value,
             };
         observations = match merge_source_epoch(mode, observations, &next) {
             Ok(observations) => observations,
-            Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+            Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
         };
         match lookup.as_ref() {
             Err(error) => {
-                return source_error(
+                return Ok(source_error(
                     RootPackageSourceErrorInner::PackageLookup {
                         package: candidate,
                         error: error.clone(),
                     },
                     observations,
-                );
+                ));
             }
             Ok(HostRootPackageLookup::Package(package)) => {
                 if &candidate != declared_package {
-                    return source_error(
+                    return Ok(source_error(
                         RootPackageSourceErrorInner::LabelCrossesPackageBoundary {
                             package: declared_package.clone(),
                             containing_package: candidate,
                         },
                         observations,
-                    );
+                    ));
                 }
                 selected = Some(package.dupe());
                 break;
             }
             Ok(HostRootPackageLookup::NoBuildFile) if &candidate == declared_package => {
-                return source_error(
+                return Ok(source_error(
                     RootPackageSourceErrorInner::NoBuildFile { package: candidate },
                     observations,
-                );
+                ));
             }
             Ok(HostRootPackageLookup::Deleted) if &candidate == declared_package => {
-                return source_error(
+                return Ok(source_error(
                     RootPackageSourceErrorInner::DeletedPackage { package: candidate },
                     observations,
-                );
+                ));
             }
             Ok(HostRootPackageLookup::InvalidPackageName { message })
                 if &candidate == declared_package =>
             {
-                return source_error(
+                return Ok(source_error(
                     RootPackageSourceErrorInner::InvalidPackageName {
                         package: candidate,
                         message: message.clone(),
                     },
                     observations,
-                );
+                ));
             }
             Ok(HostRootPackageLookup::NoBuildFile)
             | Ok(HostRootPackageLookup::Deleted)
@@ -2292,20 +2255,23 @@ async fn compute_root_package_source(
     let repository_features = if matches!(request, RootPackageSourceRequest::Build(_)) {
         let (repo, incoming) = match mode {
             RootPackageSourceMode::Legacy => {
-                match dice_invariant(ctx.compute(&HostRepoFileKey::new(workspace.dupe())).await) {
-                    PathOutcome::Need(need) => return source_need(need),
+                match ctx
+                    .compute_cancellable(&HostRepoFileKey::new(workspace.dupe()))
+                    .await?
+                {
+                    PathOutcome::Need(need) => return Ok(source_need(need)),
                     PathOutcome::Complete(value) => {
                         (value.as_ref().clone(), PathObservationEpoch::empty())
                     }
                 }
             }
-            RootPackageSourceMode::Observed => match dice_invariant(
-                ctx.compute(&HostRepoFileObservationKey::new(workspace.dupe()))
-                    .await,
-            ) {
-                PathOutcome::Need(need) => return source_need(need),
+            RootPackageSourceMode::Observed => match ctx
+                .compute_cancellable(&HostRepoFileObservationKey::new(workspace.dupe()))
+                .await?
+            {
+                PathOutcome::Need(need) => return Ok(source_need(need)),
                 PathOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 PathOutcome::Complete(Ok(value)) => {
                     (value.result().clone(), value.observations().dupe())
@@ -2314,12 +2280,12 @@ async fn compute_root_package_source(
         };
         observations = match merge_source_epoch(mode, observations, &incoming) {
             Ok(value) => value,
-            Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+            Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
         };
         match repo {
             Ok(value) => value.features().dupe(),
             Err(error) => {
-                return source_error(
+                return Ok(source_error(
                     RootPackageSourceErrorInner::PackageLookup {
                         package: declared_package.clone(),
                         error: HostRootPackageLookupError::RepositoryIgnore(
@@ -2327,7 +2293,7 @@ async fn compute_root_package_source(
                         ),
                     },
                     observations,
-                );
+                ));
             }
         }
     } else {
@@ -2346,23 +2312,25 @@ async fn compute_root_package_source(
         RootPackageSourceRequest::Bzl { target, .. } => (
             match append_bzl_target(package_dir, target) {
                 Ok(path) => path,
-                Err(error) => return source_complete(Err(error), observations),
+                Err(error) => return Ok(source_complete(Err(error), observations)),
             },
             target.raw.clone(),
         ),
     };
     let logical_path = NormalizedAbsolutePath::new(logical_path)
         .expect("selected package roots and validated target remain normalized absolute");
-    let (source, next) = match source_file(ctx, logical_path.dupe(), mode).await {
-        PathOutcome::Need(need) => return source_need(need),
-        PathOutcome::Complete(Err(error)) => return SourcePreparationOutcome::Complete(Err(error)),
+    let (source, next) = match source_file(ctx, logical_path.dupe(), mode).await? {
+        PathOutcome::Need(need) => return Ok(source_need(need)),
+        PathOutcome::Complete(Err(error)) => {
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
+        }
         PathOutcome::Complete(Ok(value)) => value,
     };
     observations = match merge_source_epoch(mode, observations, &next) {
         Ok(observations) => observations,
-        Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
+        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
-    match source {
+    Ok(match source {
         Err(error) => source_error(
             RootPackageSourceErrorInner::Source {
                 logical_path,
@@ -2384,34 +2352,35 @@ async fn compute_root_package_source(
             }),
             observations,
         ),
-    }
+    })
 }
 
-#[async_trait]
 impl Key for RootPackageSourceKey {
     type Value = SourcePreparationOutcome<Arc<Result<RootPackageSource, RootPackageSourceError>>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match compute_root_package_source(
-            ctx,
-            &self.workspace,
-            &self.request,
-            RootPackageSourceMode::Legacy,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match compute_root_package_source(
+                ctx,
+                &self.workspace,
+                &self.request,
+                RootPackageSourceMode::Legacy,
+            )
+            .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, _))) => {
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    panic!("legacy root package source produced frontier error: {error}")
+                }
+            },
         )
-        .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, _))) => {
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                panic!("legacy root package source produced frontier error: {error}")
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -2480,35 +2449,36 @@ impl fmt::Display for RootPackageSourceObservationKey {
     }
 }
 
-#[async_trait]
 impl Key for RootPackageSourceObservationKey {
     type Value =
         SourcePreparationOutcome<Result<ObservedRootPackageSource, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match compute_root_package_source(
-            ctx,
-            &self.workspace,
-            &self.request,
-            RootPackageSourceMode::Observed,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match compute_root_package_source(
+                ctx,
+                &self.workspace,
+                &self.request,
+                RootPackageSourceMode::Observed,
+            )
+            .await?
+            {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                    SourcePreparationOutcome::Complete(Ok(ObservedRootPackageSource {
+                        result,
+                        observations,
+                    }))
+                }
+                SourcePreparationOutcome::Complete(Err(error)) => {
+                    SourcePreparationOutcome::Complete(Err(error))
+                }
+            },
         )
-        .await
-        {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
-                SourcePreparationOutcome::Complete(Ok(ObservedRootPackageSource {
-                    result,
-                    observations,
-                }))
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                SourcePreparationOutcome::Complete(Err(error))
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -4130,19 +4100,11 @@ mod tests {
             RepositoryPackageSourceError::new(RepositoryPackageSourceErrorInner::NoBuildFile {
                 package: package.clone(),
             }),
-            RepositoryPackageSourceError::new(RepositoryPackageSourceErrorInner::LookupCompute {
-                package,
-                message: Arc::from("lookup compute"),
-            }),
             RepositoryPackageSourceError::new(RepositoryPackageSourceErrorInner::Source {
                 logical_path: marker.clone(),
                 error: RepositorySourceFileError::InvalidRepoRelativePath {
                     requested_path: marker.clone(),
                 },
-            }),
-            RepositoryPackageSourceError::new(RepositoryPackageSourceErrorInner::SourceCompute {
-                logical_path: marker.clone(),
-                message: Arc::from("source compute"),
             }),
             RepositoryPackageSourceError::new(
                 RepositoryPackageSourceErrorInner::SelectedSourceAbsent {
@@ -4780,6 +4742,99 @@ mod tests {
         let need = updater.commit().await.compute(&key).await.unwrap();
         assert!(!RootPackageSourceKey::validity(&need));
         assert!(!RootPackageSourceKey::equality(&need, &need));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelled_package_lookup_retries_in_the_same_transaction() {
+        use std::any::Any;
+        use std::future::Future;
+        use std::future::poll_fn;
+        use std::panic::AssertUnwindSafe;
+        use std::panic::catch_unwind;
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        use dice_futures::spawner::Spawner;
+        use tokio::task::JoinHandle;
+
+        type TaskResult = Box<dyn Any + Send>;
+
+        #[derive(Default)]
+        struct DropLookupDependency {
+            spawns: AtomicUsize,
+            panics: Arc<AtomicUsize>,
+        }
+
+        impl Spawner<UserComputationData> for DropLookupDependency {
+            fn spawn(
+                &self,
+                _: &UserComputationData,
+                mut task: Pin<Box<dyn Future<Output = TaskResult> + Send>>,
+            ) -> JoinHandle<TaskResult> {
+                // On the cold transaction, the source starts its lookup,
+                // which starts the policy projection as the third worker.
+                let drop_dependency = self.spawns.fetch_add(1, Ordering::Relaxed) == 2;
+                let panics = self.panics.dupe();
+                tokio::spawn(async move {
+                    if drop_dependency {
+                        drop(task);
+                        return Box::new(()) as TaskResult;
+                    }
+                    poll_fn(
+                        |cx| match catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(cx))) {
+                            Ok(polled) => polled,
+                            Err(_) => {
+                                panics.fetch_add(1, Ordering::Relaxed);
+                                Poll::Ready(Box::new(()) as TaskResult)
+                            }
+                        },
+                    )
+                    .await
+                })
+            }
+        }
+
+        let roots = ["/root-a"];
+        let mut entries = repository_prelude(&roots, 1);
+        entries.extend([
+            present("/root-a/pkg", PathNodeKind::Directory, 1),
+            present("/root-a/pkg/BUILD.bazel", PathNodeKind::RegularFile, 1),
+            bytes("/root-a/pkg/BUILD.bazel", b"recovered-build"),
+        ]);
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let spawner = Arc::new(DropLookupDependency::default());
+        let mut updater = dice.updater_with_data(UserComputationData {
+            spawner: spawner.dupe(),
+            ..UserComputationData::default()
+        });
+        inject_root_package_policy_inputs(&mut updater, inputs(&roots, &[], None)).unwrap();
+        updater
+            .changed_to([(PathObservationEpochKey, epoch(&entries))])
+            .unwrap();
+        let mut transaction = updater.commit().await;
+        let key = RootPackageSourceObservationKey::for_build(
+            path("/workspace"),
+            PackagePath::parse("pkg").unwrap(),
+        );
+
+        let error = transaction.compute(&key).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The evaluation of this key was cancelled: HandleDropped"
+        );
+        assert_eq!(spawner.panics.load(Ordering::Relaxed), 0);
+
+        let recovered = transaction.compute(&key).await.unwrap();
+        let source = observed_source_complete(&recovered);
+        assert_eq!(
+            source.result().as_ref().unwrap().bytes().as_ref(),
+            b"recovered-build"
+        );
+        let reused = transaction.compute(&key).await.unwrap();
+        assert!(RootPackageSourceObservationKey::equality(
+            &recovered, &reused
+        ));
     }
 
     #[cfg(unix)]

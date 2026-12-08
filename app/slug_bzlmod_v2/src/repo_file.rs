@@ -17,8 +17,8 @@ use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
 use compact_str::CompactString;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -756,11 +756,6 @@ impl fmt::Display for HostRepoFileKey {
     }
 }
 
-#[track_caller]
-fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|error| panic!("Host REPO-file DICE invariant failed: {error:?}"))
-}
-
 enum HostRepoFileTerminal<'a> {
     Complete(Result<HostRepoFileValue, HostRepoFileError>),
     Evaluate {
@@ -824,59 +819,58 @@ fn observed_host_repo_terminal<'a>(
     Ok((observations, terminal))
 }
 
-#[async_trait]
 impl Key for HostRepoFileKey {
     type Value = PathOutcome<Arc<Result<HostRepoFileValue, HostRepoFileError>>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
             .get::<CaptureEvaluationEvents>()
             .is_ok();
-        let semantics = match dice_invariant(
-            ctx.compute(&RootRepoFileSemanticsProjectionKey::new(
+        let semantics = match ctx
+            .compute_cancellable(&RootRepoFileSemanticsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(semantics) => semantics,
             Err(error) => {
-                return PathOutcome::Complete(finalize_host_repo_file(
+                return Ok(PathOutcome::Complete(finalize_host_repo_file(
                     ctx,
                     capture_events,
                     HostRepoFileTerminal::Complete(Err(HostRepoFileError::PolicyProjection(error))),
-                ));
+                )));
             }
         };
         let logical_path = NormalizedAbsolutePath::new(self.workspace.as_path().join("REPO.bazel"))
             .expect("joining a normalized absolute workspace remains absolute");
-        let bytes = match dice_invariant(
-            ctx.compute(&HostFileBytesKey::new(logical_path.dupe()))
-                .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+        let bytes = match ctx
+            .compute_cancellable(&HostFileBytesKey::new(logical_path.dupe()))
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(Err(error)) => {
-                return PathOutcome::Complete(finalize_host_repo_file(
+                return Ok(PathOutcome::Complete(finalize_host_repo_file(
                     ctx,
                     capture_events,
                     HostRepoFileTerminal::Complete(Err(HostRepoFileError::HostFile(error))),
-                ));
+                )));
             }
             PathOutcome::Complete(Ok(HostFileBytes::Missing)) => {
-                return PathOutcome::Complete(finalize_host_repo_file(
+                return Ok(PathOutcome::Complete(finalize_host_repo_file(
                     ctx,
                     capture_events,
                     HostRepoFileTerminal::Complete(Ok(HostRepoFileValue::empty())),
-                ));
+                )));
             }
             PathOutcome::Complete(Ok(HostFileBytes::Present(bytes))) => bytes,
         };
-        PathOutcome::Complete(finalize_host_repo_file(
+        Ok(PathOutcome::Complete(finalize_host_repo_file(
             ctx,
             capture_events,
             HostRepoFileTerminal::Evaluate {
@@ -884,7 +878,7 @@ impl Key for HostRepoFileKey {
                 bytes: &bytes,
                 utf8_mode: semantics.utf8_mode,
             },
-        ))
+        )))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -929,29 +923,28 @@ impl fmt::Display for HostRepoFileObservationKey {
     }
 }
 
-#[async_trait]
 impl Key for HostRepoFileObservationKey {
     type Value = PathOutcome<Result<ObservedHostRepoFile, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let capture_events = ctx
             .per_transaction_data()
             .data
             .get::<CaptureEvaluationEvents>()
             .is_ok();
-        let semantics = match dice_invariant(
-            ctx.compute(&RootRepoFileSemanticsProjectionKey::new(
+        let semantics = match ctx
+            .compute_cancellable(&RootRepoFileSemanticsProjectionKey::new(
                 self.workspace.dupe(),
             ))
-            .await,
-        ) {
+            .await?
+        {
             Ok(semantics) => semantics,
             Err(error) => {
-                return PathOutcome::Complete(Ok(ObservedHostRepoFile {
+                return Ok(PathOutcome::Complete(Ok(ObservedHostRepoFile {
                     result: finalize_host_repo_file(
                         ctx,
                         capture_events,
@@ -960,28 +953,27 @@ impl Key for HostRepoFileObservationKey {
                         ))),
                     ),
                     observations: PathObservationEpoch::empty(),
-                }));
+                })));
             }
         };
         let logical_path = NormalizedAbsolutePath::new(self.workspace.as_path().join("REPO.bazel"))
             .expect("joining a normalized absolute workspace remains absolute");
-        let observed = dice_invariant(
-            ctx.compute(&HostFileBytesObservationKey::new(logical_path.dupe()))
-                .await,
-        );
+        let observed = ctx
+            .compute_cancellable(&HostFileBytesObservationKey::new(logical_path.dupe()))
+            .await?;
         let observed = match observed {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(observed) => observed,
         };
         let (observations, terminal) =
             match observed_host_repo_terminal(&logical_path, semantics.utf8_mode, &observed) {
                 Ok(value) => value,
-                Err(error) => return PathOutcome::Complete(Err(error)),
+                Err(error) => return Ok(PathOutcome::Complete(Err(error))),
             };
-        PathOutcome::Complete(Ok(ObservedHostRepoFile {
+        Ok(PathOutcome::Complete(Ok(ObservedHostRepoFile {
             result: finalize_host_repo_file(ctx, capture_events, terminal),
             observations,
-        }))
+        })))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1145,7 +1137,7 @@ async fn drive_host_nonregistry_repo_file(
     ctx: &mut DiceComputations<'_>,
     key: &HostNonregistryRepoFileKey,
     mode: HostNonregistryRepoFileMode,
-) -> HostNonregistryRepoFileDriverOutcome {
+) -> CancellableResult<HostNonregistryRepoFileDriverOutcome> {
     let capture_events = ctx
         .per_transaction_data()
         .data
@@ -1157,9 +1149,10 @@ async fn drive_host_nonregistry_repo_file(
         repo_relative_path: "REPO.bazel".into(),
     };
     let (source, observations) = match mode {
-        HostNonregistryRepoFileMode::Legacy => match dice_invariant(ctx.compute(&source_key).await)
-        {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+        HostNonregistryRepoFileMode::Legacy => match ctx.compute_cancellable(&source_key).await? {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(source) => (
                 match source.as_ref() {
                     Ok(value) => Ok(value.dupe()),
@@ -1169,10 +1162,10 @@ async fn drive_host_nonregistry_repo_file(
             ),
         },
         HostNonregistryRepoFileMode::Observed => {
-            let outcome = match dice_invariant(
-                ctx.compute(&RepositorySourceFileObservationKey(source_key))
-                    .await,
-            ) {
+            let outcome = match ctx
+                .compute_cancellable(&RepositorySourceFileObservationKey(source_key))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(Err(error)) => {
                     SourcePreparationOutcome::Complete(Err(error))
@@ -1186,46 +1179,46 @@ async fn drive_host_nonregistry_repo_file(
             };
             match finish_nonregistry_repo_source(outcome) {
                 ControlFlow::Continue(source) => source,
-                ControlFlow::Break(outcome) => return outcome,
+                ControlFlow::Break(outcome) => return Ok(outcome),
             }
         }
     };
     let source = match source {
         Ok(RepositorySourceFileValue::Absent) => {
-            return nonregistry_repo_complete(
+            return Ok(nonregistry_repo_complete(
                 ctx,
                 capture_events,
                 Ok(HostRepoFileValue::empty()),
                 observations,
                 EventBatch::empty(),
-            );
+            ));
         }
         Ok(RepositorySourceFileValue::Present(bytes)) => bytes,
         Err(error) => {
-            return nonregistry_repo_complete(
+            return Ok(nonregistry_repo_complete(
                 ctx,
                 capture_events,
                 Err(HostRouteRepoFileError::Source(error)),
                 observations,
                 EventBatch::empty(),
-            );
+            ));
         }
     };
-    let semantics = match dice_invariant(
-        ctx.compute(&RootRepoFileSemanticsProjectionKey::new(
+    let semantics = match ctx
+        .compute_cancellable(&RootRepoFileSemanticsProjectionKey::new(
             key.workspace.dupe(),
         ))
-        .await,
-    ) {
+        .await?
+    {
         Ok(semantics) => semantics,
         Err(error) => {
-            return nonregistry_repo_complete(
+            return Ok(nonregistry_repo_complete(
                 ctx,
                 capture_events,
                 Err(HostRouteRepoFileError::PolicyProjection(error)),
                 observations,
                 EventBatch::empty(),
-            );
+            ));
         }
     };
     let logical_path = NormalizedAbsolutePath::new(
@@ -1243,23 +1236,27 @@ async fn drive_host_nonregistry_repo_file(
         .map_or(&direct, |recording| recording as &dyn RepoEventReporter);
     let result = evaluate_repo_file(&logical_path, &source, semantics.utf8_mode, reporter)
         .map_err(HostRouteRepoFileError::Evaluation);
-    nonregistry_repo_complete(
+    Ok(nonregistry_repo_complete(
         ctx,
         capture_events,
         result,
         observations,
         recording.map_or_else(EventBatch::empty, RecordingRepoEventReporter::into_batch),
-    )
+    ))
 }
 
-#[async_trait]
 impl Key for HostNonregistryRepoFileKey {
     type Value = SourcePreparationOutcome<Arc<Result<HostRepoFileValue, HostRouteRepoFileError>>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        project_nonregistry_repo_legacy(
-            drive_host_nonregistry_repo_file(ctx, self, HostNonregistryRepoFileMode::Legacy).await,
-        )
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(project_nonregistry_repo_legacy(
+            drive_host_nonregistry_repo_file(ctx, self, HostNonregistryRepoFileMode::Legacy)
+                .await?,
+        ))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1271,21 +1268,26 @@ impl Key for HostNonregistryRepoFileKey {
     }
 }
 
-#[async_trait]
 impl Key for HostNonregistryRepoFileObservationKey {
     type Value = SourcePreparationOutcome<
         Result<ObservedHostNonregistryRepoFile, ObservedPathFrontierError>,
     >;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_host_nonregistry_repo_file(ctx, &self.0, HostNonregistryRepoFileMode::Observed)
-            .await
-            .map(|outcome| {
-                outcome.map(|(result, observations)| ObservedHostNonregistryRepoFile {
-                    result,
-                    observations,
-                })
-            })
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            drive_host_nonregistry_repo_file(ctx, &self.0, HostNonregistryRepoFileMode::Observed)
+                .await?
+                .map(|outcome| {
+                    outcome.map(|(result, observations)| ObservedHostNonregistryRepoFile {
+                        result,
+                        observations,
+                    })
+                }),
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1399,33 +1401,35 @@ async fn drive_builtin_route_repo_file(
     key: &HostRouteRepoFileKey,
     mode: HostRouteRepoFileMode,
     capture_events: bool,
-) -> HostRouteRepoFileDriverOutcome {
+) -> CancellableResult<HostRouteRepoFileDriverOutcome> {
     let (listing, observations) = match mode {
-        HostRouteRepoFileMode::Legacy => match dice_invariant(
-            ctx.compute(&HostRepositoryDirectoryListingKey::from_source_route(
+        HostRouteRepoFileMode::Legacy => match ctx
+            .compute_cancellable(&HostRepositoryDirectoryListingKey::from_source_route(
                 key.route.clone(),
                 PackagePath::root(),
             ))
-            .await,
-        ) {
-            SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+            .await?
+        {
+            SourcePreparationOutcome::Need(need) => {
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
             SourcePreparationOutcome::Complete(listing) => (listing, PathObservationEpoch::empty()),
         },
         HostRouteRepoFileMode::Observed => {
-            let observed = match dice_invariant(
-                ctx.compute(
+            let observed = match ctx
+                .compute_cancellable(
                     &HostRepositoryDirectoryListingObservationKey::from_source_route(
                         key.route.clone(),
                         PackagePath::root(),
                     ),
                 )
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(observed)) => observed,
             };
@@ -1451,30 +1455,30 @@ async fn drive_builtin_route_repo_file(
             ),
         Err(error) => Err(HostRouteRepoFileError::BuiltinListing(error)),
     };
-    route_repo_complete(
+    Ok(route_repo_complete(
         ctx,
         capture_events,
         result,
         observations,
         EventBatch::empty(),
-    )
+    ))
 }
 
 async fn drive_route_repo_source(
     ctx: &mut DiceComputations<'_>,
     route: &HostRepositorySourceRoute,
     mode: HostRouteRepoFileMode,
-) -> HostRouteRepoSourceOutcome {
+) -> CancellableResult<HostRouteRepoSourceOutcome> {
     if let Some(root) = route.root_route() {
-        return match mode {
+        return Ok(match mode {
             HostRouteRepoFileMode::Legacy => {
-                match dice_invariant(
-                    ctx.compute(&HostRepositorySourceFileKey::new(
+                match ctx
+                    .compute_cancellable(&HostRepositorySourceFileKey::new(
                         root.clone(),
                         "REPO.bazel".into(),
                     ))
-                    .await,
-                ) {
+                    .await?
+                {
                     SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                     SourcePreparationOutcome::Complete(source) => {
                         SourcePreparationOutcome::Complete(Ok((
@@ -1484,13 +1488,13 @@ async fn drive_route_repo_source(
                     }
                 }
             }
-            HostRouteRepoFileMode::Observed => match dice_invariant(
-                ctx.compute(&HostRepositorySourceFileObservationKey::new(
+            HostRouteRepoFileMode::Observed => match ctx
+                .compute_cancellable(&HostRepositorySourceFileObservationKey::new(
                     root.clone(),
                     "REPO.bazel".into(),
                 ))
-                .await,
-            ) {
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
                 SourcePreparationOutcome::Complete(Err(error)) => {
                     SourcePreparationOutcome::Complete(Err(error))
@@ -1506,16 +1510,19 @@ async fn drive_route_repo_source(
                     )))
                 }
             },
-        };
+        });
     }
 
     let relative = crate::host_repository_relative_path("REPO.bazel".into())
         .expect("REPO.bazel is a valid repository-relative path");
     let (result, observations) = match mode {
         HostRouteRepoFileMode::Legacy => {
-            match dice_invariant(ctx.compute(&route.source_observation_key(relative)).await) {
+            match ctx
+                .compute_cancellable(&route.source_observation_key(relative))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(result) => {
                     (result, PathObservationEpoch::empty())
@@ -1523,15 +1530,15 @@ async fn drive_route_repo_source(
             }
         }
         HostRouteRepoFileMode::Observed => {
-            let observed = match dice_invariant(
-                ctx.compute(&route.source_observation_epoch_key(relative))
-                    .await,
-            ) {
+            let observed = match ctx
+                .compute_cancellable(&route.source_observation_epoch_key(relative))
+                .await?
+            {
                 SourcePreparationOutcome::Need(need) => {
-                    return SourcePreparationOutcome::Need(need);
+                    return Ok(SourcePreparationOutcome::Need(need));
                 }
                 SourcePreparationOutcome::Complete(Err(error)) => {
-                    return SourcePreparationOutcome::Complete(Err(error));
+                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
                 }
                 SourcePreparationOutcome::Complete(Ok(observed)) => observed,
             };
@@ -1547,14 +1554,17 @@ async fn drive_route_repo_source(
             }
         },
     };
-    SourcePreparationOutcome::Complete(Ok((source, observations)))
+    Ok(SourcePreparationOutcome::Complete(Ok((
+        source,
+        observations,
+    ))))
 }
 
 async fn drive_host_route_repo_file(
     ctx: &mut DiceComputations<'_>,
     key: &HostRouteRepoFileKey,
     mode: HostRouteRepoFileMode,
-) -> HostRouteRepoFileDriverOutcome {
+) -> CancellableResult<HostRouteRepoFileDriverOutcome> {
     let capture_events = ctx
         .per_transaction_data()
         .data
@@ -1563,52 +1573,52 @@ async fn drive_host_route_repo_file(
     if key.route.is_builtin_bazel_tools() {
         return drive_builtin_route_repo_file(ctx, key, mode, capture_events).await;
     }
-    let semantics = match dice_invariant(
-        ctx.compute(&RootRepoFileSemanticsProjectionKey::new(
+    let semantics = match ctx
+        .compute_cancellable(&RootRepoFileSemanticsProjectionKey::new(
             key.route.workspace().dupe(),
         ))
-        .await,
-    ) {
+        .await?
+    {
         Ok(semantics) => semantics,
         Err(error) => {
-            return route_repo_complete(
+            return Ok(route_repo_complete(
                 ctx,
                 capture_events,
                 Err(HostRouteRepoFileError::PolicyProjection(error)),
                 PathObservationEpoch::empty(),
                 EventBatch::empty(),
-            );
+            ));
         }
     };
-    let (source, observations) = match drive_route_repo_source(ctx, &key.route, mode).await {
-        SourcePreparationOutcome::Need(need) => return SourcePreparationOutcome::Need(need),
+    let (source, observations) = match drive_route_repo_source(ctx, &key.route, mode).await? {
+        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return SourcePreparationOutcome::Complete(Err(error));
+            return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }
         SourcePreparationOutcome::Complete(Ok(source)) => source,
     };
     let (bytes, logical_path) = match source {
         Ok(HostRepositorySourceFileValue::Absent) => {
-            return route_repo_complete(
+            return Ok(route_repo_complete(
                 ctx,
                 capture_events,
                 Ok(HostRepoFileValue::empty()),
                 observations,
                 EventBatch::empty(),
-            );
+            ));
         }
         Ok(HostRepositorySourceFileValue::Present {
             bytes,
             logical_path,
         }) => (bytes, logical_path),
         Err(error) => {
-            return route_repo_complete(
+            return Ok(route_repo_complete(
                 ctx,
                 capture_events,
                 Err(error),
                 observations,
                 EventBatch::empty(),
-            );
+            ));
         }
     };
     let recording = capture_events.then(RecordingRepoEventReporter::default);
@@ -1618,29 +1628,34 @@ async fn drive_host_route_repo_file(
         .map_or(&direct, |recording| recording as &dyn RepoEventReporter);
     let result = evaluate_repo_file(&logical_path, &bytes, semantics.utf8_mode, reporter)
         .map_err(HostRouteRepoFileError::Evaluation);
-    route_repo_complete(
+    Ok(route_repo_complete(
         ctx,
         capture_events,
         result,
         observations,
         recording.map_or_else(EventBatch::empty, RecordingRepoEventReporter::into_batch),
-    )
+    ))
 }
 
-#[async_trait]
 impl Key for HostRouteRepoFileKey {
     type Value = SourcePreparationOutcome<Arc<Result<HostRepoFileValue, HostRouteRepoFileError>>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_host_route_repo_file(ctx, self, HostRouteRepoFileMode::Legacy).await {
-            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(Ok((result, _))) => {
-                SourcePreparationOutcome::Complete(result)
-            }
-            SourcePreparationOutcome::Complete(Err(_)) => {
-                unreachable!("legacy routed REPO cannot produce an observed outer error")
-            }
-        }
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match drive_host_route_repo_file(ctx, self, HostRouteRepoFileMode::Legacy).await? {
+                SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+                SourcePreparationOutcome::Complete(Ok((result, _))) => {
+                    SourcePreparationOutcome::Complete(result)
+                }
+                SourcePreparationOutcome::Complete(Err(_)) => {
+                    unreachable!("legacy routed REPO cannot produce an observed outer error")
+                }
+            },
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1652,20 +1667,25 @@ impl Key for HostRouteRepoFileKey {
     }
 }
 
-#[async_trait]
 impl Key for HostRouteRepoFileObservationKey {
     type Value =
         SourcePreparationOutcome<Result<ObservedHostRouteRepoFile, ObservedPathFrontierError>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_host_route_repo_file(ctx, &self.0, HostRouteRepoFileMode::Observed)
-            .await
-            .map(|outcome| {
-                outcome.map(|(result, observations)| ObservedHostRouteRepoFile {
-                    result,
-                    observations,
-                })
-            })
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            drive_host_route_repo_file(ctx, &self.0, HostRouteRepoFileMode::Observed)
+                .await?
+                .map(|outcome| {
+                    outcome.map(|(result, observations)| ObservedHostRouteRepoFile {
+                        result,
+                        observations,
+                    })
+                }),
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

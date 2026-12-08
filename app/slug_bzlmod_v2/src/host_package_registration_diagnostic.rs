@@ -26,9 +26,6 @@ impl RepositoryPackageSourceError {
                 write!(out, "Lookup package={package} error=")?;
                 lookup(out, error)
             }
-            E::LookupCompute { package, .. } => {
-                write!(out, "LookupCompute package={package}")
-            }
             E::Source {
                 logical_path,
                 error,
@@ -46,10 +43,6 @@ impl RepositoryPackageSourceError {
                 path(out, logical_path)?;
                 out.write_str(" error=")?;
                 error.write_registration_diagnostic(out)
-            }
-            E::SourceCompute { logical_path, .. } => {
-                out.write_str("SourceCompute path=")?;
-                path(out, logical_path)
             }
             E::SelectedSourceAbsent { logical_path } => {
                 out.write_str("SelectedSourceAbsent path=")?;

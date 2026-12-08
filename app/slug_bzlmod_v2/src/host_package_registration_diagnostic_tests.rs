@@ -27,16 +27,9 @@ fn repository_package_source_diagnostic_projects_safe_leaf_identity() {
     );
     assert_eq!(
         render(RepositoryPackageSourceErrorInner::NoBuildFile {
-            package: package.clone(),
+            package,
         }),
         "NoBuildFile package=@@dep+//pkg"
-    );
-    assert_eq!(
-        render(RepositoryPackageSourceErrorInner::LookupCompute {
-            package,
-            message: "POISON".into(),
-        }),
-        "LookupCompute package=@@dep+//pkg"
     );
 }
 

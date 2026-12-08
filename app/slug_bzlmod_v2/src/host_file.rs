@@ -14,7 +14,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -122,40 +122,39 @@ impl fmt::Display for HostFileBytesKey {
     }
 }
 
+#[cfg(test)]
 #[track_caller]
 fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| panic!("bzlmod Host-file DICE invariant failed: {error:?}"))
 }
 
-#[async_trait]
 impl Key for HostFileBytesKey {
     type Value = PathResult<HostFileBytes, HostFileError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let resolved = dice_invariant(
-            ctx.compute(&ResolvedPathKey::new(
+    ) -> CancellableResult<Self::Value> {
+        let resolved = ctx
+            .compute_cancellable(&ResolvedPathKey::new(
                 PathObservationNamespace::Host,
                 self.logical_path.dupe(),
             ))
-            .await,
-        );
+            .await?;
         let resolved = match resolved {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(Err(error)) => {
-                return PathOutcome::Complete(Err(HostFileError::from_resolution(
+                return Ok(PathOutcome::Complete(Err(HostFileError::from_resolution(
                     self.logical_path.dupe(),
                     error,
-                )));
+                ))));
             }
             PathOutcome::Complete(Ok(resolved)) => resolved,
         };
         let lstat = match resolved.state() {
             ResolvedPathState::Missing => {
-                return PathOutcome::Complete(Ok(HostFileBytes::Missing));
+                return Ok(PathOutcome::Complete(Ok(HostFileBytes::Missing)));
             }
             ResolvedPathState::Present(lstat)
                 if matches!(
@@ -166,10 +165,10 @@ impl Key for HostFileBytesKey {
                 lstat
             }
             ResolvedPathState::Present(lstat) => {
-                return PathOutcome::Complete(Err(HostFileError::WrongKind {
+                return Ok(PathOutcome::Complete(Err(HostFileError::WrongKind {
                     logical_path: self.logical_path.dupe(),
                     actual: lstat.kind(),
-                }));
+                })));
             }
         };
 
@@ -178,8 +177,10 @@ impl Key for HostFileBytesKey {
             resolved.real_path().dupe(),
             PathObservationOperation::FileBytes,
         );
-        let observed = dice_invariant(ctx.compute(&PathObservationKey::new(demand.dupe())).await);
-        match observed {
+        let observed = ctx
+            .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+            .await?;
+        Ok(match observed {
             PathOutcome::Need(need) => PathOutcome::Need(need),
             PathOutcome::Complete(result) => match result.as_ref() {
                 PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) => {
@@ -211,7 +212,7 @@ impl Key for HostFileBytesKey {
                     unreachable!("FileBytes demand must return a FileBytes observation")
                 }
             },
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -275,46 +276,44 @@ fn append_host_file_observation(
     .map_err(ObservedPathFrontierError::from)
 }
 
-#[async_trait]
 impl Key for HostFileBytesObservationKey {
     type Value = PathOutcome<Result<ObservedHostFileBytes, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let resolved = dice_invariant(
-            ctx.compute(&ResolvedPathObservationKey::new(
+    ) -> CancellableResult<Self::Value> {
+        let resolved = ctx
+            .compute_cancellable(&ResolvedPathObservationKey::new(
                 PathObservationNamespace::Host,
                 self.logical_path.dupe(),
             ))
-            .await,
-        );
+            .await?;
         let resolved = match resolved {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(resolved)) => resolved,
         };
         let observations = resolved.observations().dupe();
         let resolved_path = match resolved.result() {
             Err(error) => {
-                return PathOutcome::Complete(Ok(ObservedHostFileBytes {
+                return Ok(PathOutcome::Complete(Ok(ObservedHostFileBytes {
                     result: Err(HostFileError::from_resolution(
                         self.logical_path.dupe(),
                         error.dupe(),
                     )),
                     observations,
-                }));
+                })));
             }
             Ok(resolved) => resolved,
         };
         let lstat = match resolved_path.state() {
             ResolvedPathState::Missing => {
-                return PathOutcome::Complete(Ok(ObservedHostFileBytes {
+                return Ok(PathOutcome::Complete(Ok(ObservedHostFileBytes {
                     result: Ok(HostFileBytes::Missing),
                     observations,
-                }));
+                })));
             }
             ResolvedPathState::Present(lstat)
                 if matches!(
@@ -325,13 +324,13 @@ impl Key for HostFileBytesObservationKey {
                 lstat
             }
             ResolvedPathState::Present(lstat) => {
-                return PathOutcome::Complete(Ok(ObservedHostFileBytes {
+                return Ok(PathOutcome::Complete(Ok(ObservedHostFileBytes {
                     result: Err(HostFileError::WrongKind {
                         logical_path: self.logical_path.dupe(),
                         actual: lstat.kind(),
                     }),
                     observations,
-                }));
+                })));
             }
         };
 
@@ -340,15 +339,17 @@ impl Key for HostFileBytesObservationKey {
             resolved_path.real_path().dupe(),
             PathObservationOperation::FileBytes,
         );
-        let observed = dice_invariant(ctx.compute(&PathObservationKey::new(demand.dupe())).await);
+        let observed = ctx
+            .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+            .await?;
         let observed = match observed {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(result) => result,
         };
         let observations =
             match append_host_file_observation(&observations, demand.dupe(), observed.dupe()) {
                 Ok(observations) => observations,
-                Err(error) => return PathOutcome::Complete(Err(error)),
+                Err(error) => return Ok(PathOutcome::Complete(Err(error))),
             };
         let result = match observed.as_ref() {
             PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) => {
@@ -370,18 +371,18 @@ impl Key for HostFileBytesObservationKey {
                 })
             }
             other => {
-                return PathOutcome::Complete(Err(ObservedPathFrontierError::from(
+                return Ok(PathOutcome::Complete(Err(ObservedPathFrontierError::from(
                     PathObservationEpochError::OperationMismatch {
                         demand,
                         result_operation: other.operation(),
                     },
-                )));
+                ))));
             }
         };
-        PathOutcome::Complete(Ok(ObservedHostFileBytes {
+        Ok(PathOutcome::Complete(Ok(ObservedHostFileBytes {
             result,
             observations,
-        }))
+        })))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
