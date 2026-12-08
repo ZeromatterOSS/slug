@@ -8,6 +8,7 @@ use super::ids::SharedArenaEdges;
 use super::*;
 
 const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
+const _: () = assert!(EDGE_LIMIT <= u32::MAX as usize);
 
 /// Observed in the checked append and relocation loops that write the backing.
 #[derive(Clone, Copy, Debug, Default)]
@@ -395,6 +396,10 @@ pub(super) enum EdgeWordLayout {
         node_bits: u8,
         import_bits: u8,
     },
+    WidenedImports {
+        node_bits: u8,
+        import_bits: u8,
+    },
     IndexedImports {
         node_bits: u8,
         import_bits: u8,
@@ -424,7 +429,9 @@ impl EdgePacking {
 #[derive(Debug, Allocative)]
 pub(super) struct PackedEdgeWords {
     pub(super) words: EdgeWords,
-    pub(super) len: usize,
+    len: u32,
+    // Only the widened layout uses a shorter lane for its prefix.
+    narrow_prefix: u32,
     pub(super) layout: EdgeWordLayout,
     shared: bool,
 }
@@ -447,11 +454,14 @@ impl std::ops::Deref for EdgeWords {
 }
 
 /// Emits checked coordinates directly into the same interleaved layout
-/// used by the sealed codec. The destination domains provide both widths.
+/// used by the sealed codec. Start the import lane one bit below its domain
+/// bound and widen future writes if a checked coordinate needs the top bit.
 pub(super) struct RegionalEdgeWriter {
     len: usize,
     node_bits: u8,
     import_bits: u8,
+    max_import_bits: u8,
+    narrow_prefix: usize,
     words: Vec<u64>,
     ordinals: EdgeBackingOrdinals,
 }
@@ -459,14 +469,17 @@ pub(super) struct RegionalEdgeWriter {
 impl RegionalEdgeWriter {
     pub(super) fn new(node_count: usize, import_count: usize) -> Self {
         assert!(node_count <= NODE_LIMIT && import_count <= NODE_LIMIT);
+        let max_import_bits = if import_count == 0 {
+            0
+        } else {
+            ordinal_bits(import_count as u32)
+        };
         Self {
             len: 0,
             node_bits: ordinal_bits(node_count.saturating_sub(1) as u32),
-            import_bits: if import_count == 0 {
-                0
-            } else {
-                ordinal_bits(import_count as u32)
-            },
+            import_bits: max_import_bits.saturating_sub(1),
+            max_import_bits,
+            narrow_prefix: 0,
             words: Vec::new(),
             ordinals: EdgeBackingOrdinals::default(),
         }
@@ -485,12 +498,19 @@ impl RegionalEdgeWriter {
         if end > EDGE_LIMIT {
             return Err(PublishedValueError::Limit("region reference storage"));
         }
-        let bits = self.node_bits + self.import_bits;
-        let needed = words_for_bits(end, bits);
+        let max_bits = self.node_bits + self.max_import_bits;
+        let narrow = if self.import_bits < self.max_import_bits {
+            self.len
+        } else {
+            self.narrow_prefix
+        };
+        // A promotion can happen at the next edge. The existing prefix
+        // retains its narrower width even when the rest needs the top bit.
+        let needed = (end * usize::from(max_bits) - narrow).div_ceil(64);
         if needed > self.words.capacity() {
             let capacity = needed
                 .max(self.words.capacity() * 2)
-                .min(words_for_bits(EDGE_LIMIT, bits));
+                .min(words_for_bits(EDGE_LIMIT, max_bits));
             charge(0, capacity * size_of::<u64>())?;
             self.words.reserve_exact(capacity - self.words.len());
         }
@@ -500,31 +520,44 @@ impl RegionalEdgeWriter {
 
     pub(super) fn push(&mut self, edge: PublishedEdge) -> Result<(), PublishedValueError> {
         let (node, import) = edge.coordinates();
-        if node >= 1 << self.node_bits || import >= 1 << self.import_bits {
+        if node >= 1 << self.node_bits || import >= 1 << self.max_import_bits {
             return Err(PublishedValueError::Invalid("region edge coordinates"));
         }
+        if import >= 1 << self.import_bits {
+            self.narrow_prefix = self.len;
+            self.import_bits = self.max_import_bits;
+        }
         let bits = self.node_bits + self.import_bits;
-        debug_assert!(words_for_bits(self.len + 1, bits) <= self.words.len());
+        let offset = self.len * usize::from(bits) - self.narrow_prefix;
+        debug_assert!((offset + usize::from(bits)).div_ceil(64) <= self.words.len());
         let value = u64::from(node) | (u64::from(import) << self.node_bits);
         // This replaces the raw edge write in the checked relocation loop.
-        PackedEdgeWords::write_lane(&mut self.words, self.len, bits, value);
+        PackedEdgeWords::write_bits(&mut self.words, offset, bits, value);
         self.ordinals.observe(edge, self.len);
         self.len += 1;
         Ok(())
     }
 
-    pub(super) fn finish(self) -> (PackedEdgeWords, EdgeBackingOrdinals) {
-        debug_assert_eq!(
-            self.words.len(),
-            words_for_bits(self.len, self.node_bits + self.import_bits)
-        );
-        let packed = PackedEdgeWords {
-            words: EdgeWords::Owned(self.words),
-            len: self.len,
-            layout: EdgeWordLayout::Interleaved {
+    pub(super) fn finish(mut self) -> (PackedEdgeWords, EdgeBackingOrdinals) {
+        let used_bits =
+            self.len * usize::from(self.node_bits + self.import_bits) - self.narrow_prefix;
+        self.words.truncate(used_bits.div_ceil(64));
+        let layout = if self.narrow_prefix == 0 {
+            EdgeWordLayout::Interleaved {
                 node_bits: self.node_bits,
                 import_bits: self.import_bits,
-            },
+            }
+        } else {
+            EdgeWordLayout::WidenedImports {
+                node_bits: self.node_bits,
+                import_bits: self.import_bits,
+            }
+        };
+        let packed = PackedEdgeWords {
+            words: EdgeWords::Owned(self.words),
+            len: self.len as u32,
+            narrow_prefix: self.narrow_prefix as u32,
+            layout,
             shared: false,
         };
         (packed, self.ordinals)
@@ -532,6 +565,10 @@ impl RegionalEdgeWriter {
 }
 
 impl PackedEdgeWords {
+    pub(super) fn len(&self) -> usize {
+        self.len as usize
+    }
+
     pub(super) fn storage_bytes(records: usize) -> usize {
         records * size_of::<u64>() + 2 * size_of::<usize>()
     }
@@ -564,7 +601,6 @@ impl PackedEdgeWords {
     }
 
     pub(super) fn pack_checked(edges: EdgeView<'_>, packing: EdgePacking) -> Self {
-        const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
         let len = edges.len();
         let layout = packing.layout;
         if let EdgeView::Packed(prior) = edges
@@ -573,7 +609,8 @@ impl PackedEdgeWords {
             assert_eq!(prior.words.len(), packing.records);
             return Self {
                 words: EdgeWords::Shared(Arc::from(&*prior.words)),
-                len,
+                len: prior.len,
+                narrow_prefix: prior.narrow_prefix,
                 layout,
                 shared: false,
             };
@@ -597,6 +634,9 @@ impl PackedEdgeWords {
                     };
                     Self::write_lane(&mut words, index, bits, value);
                 }
+            }
+            EdgeWordLayout::WidenedImports { .. } => {
+                unreachable!("an ordinal forecast uses a uniform or blocked layout")
             }
             EdgeWordLayout::IndexedImports {
                 node_bits,
@@ -693,7 +733,8 @@ impl PackedEdgeWords {
         }
         Self {
             words: EdgeWords::Shared(storage),
-            len,
+            len: len as u32,
+            narrow_prefix: 0,
             layout,
             shared: false,
         }
@@ -891,15 +932,29 @@ impl PackedEdgeWords {
         PublishedEdge::from_coordinates(node, (import + (lane >> node_bits)) as u32)
     }
 
+    fn interleaved_at(&self, offset: usize, node_bits: u8, width: u8) -> PublishedEdge {
+        let lane = Self::read_bits(&self.words, offset, width);
+        let node = PublishedNodeId((lane & ((1 << node_bits) - 1)) as u32);
+        PublishedEdge::from_coordinates(node, (lane >> node_bits) as u32)
+    }
+
     fn get(&self, index: usize) -> PublishedEdge {
         match self.layout {
             EdgeWordLayout::Interleaved {
                 node_bits,
                 import_bits,
             } => {
-                let lane = Self::read_lane(&self.words, index, node_bits + import_bits);
-                let node = PublishedNodeId((lane & ((1 << node_bits) - 1)) as u32);
-                PublishedEdge::from_coordinates(node, (lane >> node_bits) as u32)
+                let width = node_bits + import_bits;
+                self.interleaved_at(index * usize::from(width), node_bits, width)
+            }
+            EdgeWordLayout::WidenedImports {
+                node_bits,
+                import_bits,
+            } => {
+                let prefix = self.narrow_prefix as usize;
+                let width = node_bits + import_bits;
+                let offset = index * usize::from(width) - index.min(prefix);
+                self.interleaved_at(offset, node_bits, width - u8::from(index < prefix))
             }
             EdgeWordLayout::IndexedImports {
                 node_bits,
@@ -908,7 +963,7 @@ impl PackedEdgeWords {
             } => {
                 let group_len = usize::from(group_bits);
                 let node = PublishedNodeId(Self::read_lane(&self.words, index, node_bits) as u32);
-                let group_start = words_for_bits(self.len, node_bits);
+                let group_start = words_for_bits(self.len(), node_bits);
                 let group = self.words[group_start + index / group_len];
                 let bit = 1u64 << (index % group_len);
                 if group & bit == 0 {
@@ -916,7 +971,7 @@ impl PackedEdgeWords {
                 }
                 let first_import = (group >> group_bits) as usize;
                 let rank = (group & (bit - 1)).count_ones() as usize;
-                let imports = &self.words[group_start + self.len.div_ceil(group_len)..];
+                let imports = &self.words[group_start + self.len().div_ceil(group_len)..];
                 PublishedEdge::Imported {
                     arena: PublishedImportId(Self::read_lane(
                         imports,
@@ -937,8 +992,8 @@ impl PackedEdgeWords {
                 let block_len = 1usize << shift;
                 let lane_index = index & (block_len - 1);
                 let (payload, bit_offset, dense_len) = if dense {
-                    let headers = self.len.div_ceil(block_len);
-                    let len = (self.len - (index - lane_index)).min(block_len);
+                    let headers = self.len().div_ceil(block_len);
+                    let len = (self.len() - (index - lane_index)).min(block_len);
                     (&self.words[headers..], header_offset, Some(len))
                 } else {
                     (&self.words[..], header_offset * 64, None)
@@ -1162,6 +1217,38 @@ fn same_arena_lanes_keep_absolute_and_relative_nodes_in_input_order() {
         assert_eq!(view.get(edges.len()), None);
     }
     assert!(PublishedEdgeRange::pack_inline(&[0, 32768, 65535].map(foreign)).is_none());
+}
+
+#[test]
+fn regional_import_lane_preserves_the_narrow_prefix_across_reserves() {
+    let len = 193usize;
+    let narrow = PublishedImportId(254);
+    let wide = PublishedImportId(255);
+    for narrow_prefix in [0, 35, len] {
+        let edges = (0..len)
+            .map(|index| {
+                let node = PublishedNodeId((3 * index) as u32);
+                if index % 5 == 4 {
+                    PublishedEdge::Local(node)
+                } else {
+                    let arena = if index < narrow_prefix { narrow } else { wide };
+                    PublishedEdge::Imported { arena, node }
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut writer = RegionalEdgeWriter::new(4096, 300);
+        for span in edges.chunks(19) {
+            writer.reserve_span(span.len(), &mut |_, _| Ok(())).unwrap();
+            for &edge in span {
+                writer.push(edge).unwrap();
+            }
+        }
+        let (packed, _) = writer.finish();
+        assert_eq!(packed.words.len(), (len * 21 - narrow_prefix).div_ceil(64));
+        let range = EdgeView::Packed(&packed).span(0..len);
+        assert!(range.iter().eq(edges.iter().copied()));
+        assert!(range.iter().rev().eq(edges.iter().rev().copied()));
+    }
 }
 
 #[test]
@@ -1574,7 +1661,7 @@ impl<'a> EdgeView<'a> {
     pub(super) fn len(self) -> usize {
         match self {
             Self::Stored(edges) => edges.len(),
-            Self::Packed(edges) => edges.len,
+            Self::Packed(edges) => edges.len(),
         }
     }
 
@@ -1600,7 +1687,8 @@ impl<'a> EdgeView<'a> {
                     return Some(inline);
                 }
                 let span = range.bounds()?;
-                (span.end <= edges.len).then(|| PublishedEdges(EdgeStorage::Packed { edges, span }))
+                (span.end <= edges.len())
+                    .then(|| PublishedEdges(EdgeStorage::Packed { edges, span }))
             }
         }
     }

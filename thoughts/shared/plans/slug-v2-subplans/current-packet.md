@@ -125,14 +125,16 @@ refuses `starlark_syntax` at 131,115 facts against 131,072. DICE and configurati
 need 131,311 and 131,159. The retired dense source layout cuts DICE to 131,085
 and reduces completed binds from 53 to 20 as File coverage changes.
 
-The slot 17 census finds zero eligible two-run spans across 102,547 backed
-edges. Unrestricted packing forecasts 1,042 fewer owned edge records in that
-closure, 1,141 in DICE and 1,127 in configuration. Reusing the checked partial
-block bounds packs 63 edges into three words with three work visits. All 453
-Build API, 233 Analysis and eight pinned Bazel cases pass at O3. The O3
-diagnostic returns all 903 Generate entries in both runs. It takes 53.667 s
-before the change and 53.854 s after it. Both runs refuse at 131,115 facts.
-The 27 s gate is open.
+The O3 census finds one wide owned backing in each blocked closure and zero
+eligible two-run spans at slot 17. Its 8,780 edges occupy 2,881 words. The
+flat forecast needs 2,296 words and the block forecast needs 1,839 words
+with 10,543 work visits. Checked tail bounds remove a second scan of the
+partial block. Narrow import lanes during emission cut the three owned
+backings by 137–145 words. At slot 17 the 81-fact import now passes and a
+later 484-fact import refuses at 131,197. DICE and configuration refuse at
+131,166 and 131,144. The 54.292 s O3 diagnostic returns all 903 Generate
+entries. All 454 Build API, 233 Analysis and eight pinned Bazel cases pass
+at O3. The 27 s gate is open.
 
 ### Retained Build and profiling
 

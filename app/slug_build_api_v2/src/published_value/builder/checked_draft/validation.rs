@@ -794,7 +794,7 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
     let ArenaEdges::Packed(words) = &packed.0.edges else {
         panic!("packed backing");
     };
-    assert_eq!((words.len, words.words.len()), (10, 2));
+    assert_eq!((words.len(), words.words.len()), (10, 2));
     assert_eq!(packed.shape().edges, stored.shape().edges);
     assert_eq!(stored.shape().visits - packed.shape().visits, 8);
     assert_eq!(
@@ -883,7 +883,7 @@ fn mixed_ranges_preserve_order_and_import_domains() {
             import_bits: 2,
         }
     ));
-    assert_eq!((words.len, words.words.len()), (10, 1));
+    assert_eq!((words.len(), words.words.len()), (10, 1));
     assert_eq!(packed.shape().edges, stored.shape().edges);
     assert_eq!(stored.shape().visits - packed.shape().visits, 9);
     assert_eq!(
