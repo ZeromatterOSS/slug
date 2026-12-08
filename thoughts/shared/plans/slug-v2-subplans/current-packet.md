@@ -70,11 +70,12 @@ references account for the full count. The 255- and 256-child cases retain
 all references with at most two producer visits. A completed shared-input
 guard needs one reference visit plus any inherited proof searches. All
 436 Build API, 238 Analysis and eight pinned Bazel checks pass at O3.
-The 53.891 s extended replay reaches 386 Archives and 433 finalizations.
-The replay still hits 65,536 producer visits. A follow-up O3 census records
-about 3,350 of those visits inside the failing 3,716-row draft. Track the
-cumulative work at capture, File cover, relocation and regional binding to
-attribute the earlier spend. The 27 s self-query gate remains open.
+The 8,504-row O3 draft spends 44,625 visits before placement, including 18,511
+record admissions and 11,129 graph steps. File cover spends 10,422 visits.
+Direct lookup of the other witness in a pair cuts File cover to 9,798 visits
+and routes 2,552 edges instead of 1,577. The 54.247 s extended O3 replay
+reaches 386 Archives and 433 finalizations. Its final refusal moves to
+`combined native projection byte limit`. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

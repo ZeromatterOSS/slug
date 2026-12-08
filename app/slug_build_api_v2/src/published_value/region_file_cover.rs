@@ -84,14 +84,16 @@ enum Use {
     Candidate(PublishedEdge, NonZeroUsize),
 }
 
-/// Frozen original witnesses borrowed from one publication capture. Returning
-/// an unregistered coordinate occupies a visit without supplying a candidate.
+/// Frozen original witnesses borrowed from one publication capture.
 pub trait PublishedFileCoverIndex {
     fn has_prior(&self, import: PublishedImportId) -> bool;
     fn has_peers(&self) -> bool;
     fn occurrence(&self, edge: PublishedEdge) -> Option<NonZeroUsize>;
-    fn visit_occurrence(
+    /// Visits the possible replacement witnesses. An unregistered coordinate
+    /// or the source itself can occupy a visit without supplying a replacement.
+    fn visit_alternates(
         &self,
+        source: PublishedEdge,
         occurrence: NonZeroUsize,
         visit: &mut dyn FnMut(Option<PublishedEdge>) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError>;
@@ -382,7 +384,7 @@ impl Inputs<'_> {
         let mut alternate = None;
         observed
             .index
-            .visit_occurrence(occurrence, &mut |candidate| {
+            .visit_alternates(edge, occurrence, &mut |candidate| {
                 scratch.charge(1, 0)?;
                 let Some((candidate, owner)) =
                     candidate.and_then(|edge| self.owner(edge).map(|owner| (edge, owner)))
@@ -497,8 +499,9 @@ mod tests {
                 .find_map(|&(key, candidate)| (edge == candidate).then_some(key))
         }
 
-        fn visit_occurrence(
+        fn visit_alternates(
             &self,
+            _source: PublishedEdge,
             occurrence: NonZeroUsize,
             visit: &mut dyn FnMut(Option<PublishedEdge>) -> Result<bool, PublishedValueError>,
         ) -> Result<(), PublishedValueError> {

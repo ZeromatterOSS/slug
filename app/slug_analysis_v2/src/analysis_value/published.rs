@@ -239,6 +239,18 @@ pub(crate) struct RegisteredFileCover<'a> {
 }
 
 impl RegisteredFileCover<'_> {
+    fn coordinate(&self, edge: PublishedEdge) -> Option<FileCoordinate> {
+        match edge {
+            PublishedEdge::Local(node) => Some(FileCoordinate::Local(node)),
+            PublishedEdge::Imported { arena, node } => {
+                Some(FileCoordinate::Capture(CapturedValue {
+                    arena: self.by_import.get(arena.index()).copied().flatten()?,
+                    node,
+                }))
+            }
+        }
+    }
+
     fn resolve(&self, coordinate: FileCoordinate) -> Option<PublishedEdge> {
         match coordinate {
             FileCoordinate::Local(node) => Some(PublishedEdge::Local(node)),
@@ -268,20 +280,14 @@ impl PublishedFileCoverIndex for RegisteredFileCover<'_> {
     }
 
     fn occurrence(&self, edge: PublishedEdge) -> Option<NonZeroUsize> {
-        let coordinate = match edge {
-            PublishedEdge::Local(node) => FileCoordinate::Local(node),
-            PublishedEdge::Imported { arena, node } => FileCoordinate::Capture(CapturedValue {
-                arena: self.by_import.get(arena.index()).copied().flatten()?,
-                node,
-            }),
-        };
         let aliases = &self.captures.file_aliases;
-        let index = aliases.link_at(coordinate, &self.captures.arenas)?;
+        let index = aliases.link_at(self.coordinate(edge)?, &self.captures.arenas)?;
         Some(aliases.link(index).occurrence)
     }
 
-    fn visit_occurrence(
+    fn visit_alternates(
         &self,
+        source: PublishedEdge,
         occurrence: NonZeroUsize,
         visit: &mut dyn FnMut(Option<PublishedEdge>) -> Result<bool, PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
@@ -289,6 +295,25 @@ impl PublishedFileCoverIndex for RegisteredFileCover<'_> {
         let Some(head) = aliases.heads.get(&occurrence) else {
             return Ok(());
         };
+        let first = FileCoordinate::Capture(head.first);
+        let last = aliases.link(head.last);
+        if last.next.is_none()
+            && let Some(source) = self.coordinate(source)
+        {
+            // A pair has exactly one other coordinate. Resolve only that
+            // coordinate, even when its arena is outside this publication.
+            let alternate = if source == first {
+                Some(last.coordinate)
+            } else if source == last.coordinate {
+                Some(first)
+            } else {
+                None
+            };
+            if let Some(alternate) = alternate {
+                visit(self.resolve(alternate))?;
+                return Ok(());
+            }
+        }
         let mut current = Some(head.last);
         while let Some(index) = current {
             let link = aliases.link(index);
@@ -297,7 +322,7 @@ impl PublishedFileCoverIndex for RegisteredFileCover<'_> {
             }
             current = link.next;
         }
-        visit(self.resolve(FileCoordinate::Capture(head.first)))?;
+        visit(self.resolve(first))?;
         Ok(())
     }
 }
@@ -1229,7 +1254,7 @@ fn captured_file_aliases_only_emit_registered_guards() {
     let mut captures = CaptureOrigins::default();
     let mut replay = original_roots::OriginalReplay::default();
     let mut draft = PublishedValueArenaBuilder::new();
-    for shard in &shards {
+    for shard in &shards[..2] {
         assert_eq!(shard.file_rows(), ArenaFileRows::SourceArtifactsOnly);
         captures
             .remember_file_targets(shard, &mut replay, |_, _| Ok(()))
@@ -1239,6 +1264,32 @@ fn captured_file_aliases_only_emit_registered_guards() {
     let occurrence = shards[0]
         .originals()
         .anchored_occurrence(PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    {
+        let mut pair = PublishedValueArenaBuilder::new();
+        let first = PublishedEdge::Imported {
+            arena: pair.import(shards[0].clone()).unwrap(),
+            node,
+        };
+        let second = PublishedEdge::Imported {
+            arena: pair.import(shards[1].clone()).unwrap(),
+            node,
+        };
+        let cover = captures.registered_file_cover(&mut pair).unwrap().unwrap();
+        for (source, alternate) in [(first, second), (second, first)] {
+            let mut found = Vec::new();
+            cover
+                .visit_alternates(source, occurrence, &mut |edge| {
+                    found.push(edge);
+                    Ok(true)
+                })
+                .unwrap();
+            assert_eq!(found, [Some(alternate)]);
+        }
+    }
+    assert_eq!(shards[2].file_rows(), ArenaFileRows::SourceArtifactsOnly);
+    captures
+        .remember_file_targets(&shards[2], &mut replay, |_, _| Ok(()))
         .unwrap();
     let first = draft.import(shards[2].clone()).unwrap();
     let second = draft.import(shards[1].clone()).unwrap();
@@ -1252,7 +1303,7 @@ fn captured_file_aliases_only_emit_registered_guards() {
     assert_eq!(cover.occurrence(second), Some(occurrence));
     let mut found = Vec::new();
     cover
-        .visit_occurrence(occurrence, &mut |edge| {
+        .visit_alternates(first, occurrence, &mut |edge| {
             found.push(edge);
             Ok(true)
         })
@@ -1273,7 +1324,7 @@ fn captured_file_aliases_only_emit_registered_guards() {
     assert_eq!(cover.occurrence(outside_shard), None);
     found.clear();
     cover
-        .visit_occurrence(occurrence, &mut |edge| {
+        .visit_alternates(first, occurrence, &mut |edge| {
             found.push(edge);
             Ok(true)
         })
