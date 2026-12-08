@@ -72,11 +72,11 @@ The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
 bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
 Bazel CrateInfo comparisons passed.
 
-The 54.525 s O3 trace spends 45,569 producer visits before placement in the
-42-region draft, 65 on placement, 9,951 on File-cover discovery and 495 on
-emission. The next region clears import audits in 16 visits and exhausts
-the remaining budget during row certification. The 37-region draft spends
-9,679 on seed preparation. Attribute pre-placement work by capture stage.
+The 54.662 s O3 census accounts for all 45,569 pre-placement visits in the
+42-region draft. Record encounters cost 17,652, fully covered File-shard
+members 6,233, and the private File-cover alias index 6,033. File-cover
+discovery costs 9,951. The 37-region draft spends 4,550 of 39,595 before
+placement on its alias index. Reuse exact original witnesses in File-cover.
 
 ### Retained Build and profiling
 
