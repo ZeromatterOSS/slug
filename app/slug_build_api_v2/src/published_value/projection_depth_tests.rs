@@ -239,6 +239,49 @@ fn weighted_complete_height_preserves_imported_closure_and_scratch_overflow() {
 }
 
 #[test]
+fn depset_import_span_checks_repeated_and_alternating_arena_coordinates() {
+    let mut draft = PublishedValueArenaBuilder::new();
+    let short = draft.import(imported_chain(0).0).unwrap();
+    let long = draft.import(imported_chain(2).0).unwrap();
+    let root = draft.reserve().unwrap();
+    let input = |arena, index| {
+        PublishedDepsetInput::direct(PublishedEdge::Imported {
+            arena,
+            node: PublishedNodeId::new(index).unwrap(),
+        })
+    };
+    let missing = PublishedImportId::new(2).unwrap();
+    for (bad, expected) in [
+        ([input(short, 0), input(short, 1)], "node"),
+        ([input(long, 2), input(short, 1)], "node"),
+        ([input(long, 2), input(missing, 0)], "import"),
+    ] {
+        assert_eq!(
+            draft.set_depset(
+                root,
+                crate::DepsetOrder::Default,
+                AnalysisValueType::Struct,
+                1,
+                crate::AnalysisDepsetOccurrence::new(),
+                &bad,
+            ),
+            Err(PublishedValueError::Invalid(expected)),
+        );
+    }
+    draft
+        .set_depset(
+            root,
+            crate::DepsetOrder::Default,
+            AnalysisValueType::Struct,
+            1,
+            crate::AnalysisDepsetOccurrence::new(),
+            &[input(short, 0), input(long, 2), input(short, 0)],
+        )
+        .unwrap();
+    assert!(matches!(draft.node(root), Ok(PublishedNode::Depset(_))));
+}
+
+#[test]
 fn admission_counts_shared_ranges_and_typed_inputs_and_excludes_symbolic_edges() {
     let mut draft = PublishedValueArenaBuilder::new();
     let leaf = draft.reserve().unwrap();

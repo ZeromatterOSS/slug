@@ -97,10 +97,13 @@ Args source conversion now uses a single native audit before cloning its
 borrowed tables. The shared-mapping conversion takes 24 visits, down from
 41 on first admission. Three sampled drafts use 378 fewer pre-placement
 visits each. Reusing exact mapping volumes across authorities saves another
-21 pre-placement visits in those drafts. All 439 Build API, 233 Analysis and
-eight pinned Bazel checks pass at O3. In the 53.906 s extended replay the
-12,609-row draft enters its second authority audit with 16 visits left and
-reaches the cap. The 27 s self-query gate remains open.
+21 pre-placement visits in those drafts. File capture now admits enclosing
+depth and the import once per complete shard. Depset installation reuses
+sealed import spans and checks every ordered coordinate. The largest draft
+enters its second source audit at 60,869 visits, down from 65,520, and
+reaches regional publication at 12,662 rows. All 440 Build API, 233 Analysis
+and eight pinned Bazel checks pass at O3. The 53.971 s extended replay still
+hits the regional visit cap. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

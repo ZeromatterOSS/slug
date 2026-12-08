@@ -266,16 +266,13 @@ impl<'v> PublicationBuilder<'v> {
                 PendingSuccessor::Source(origin) => {
                     let slot = origin.arena_slot();
                     let edge = if let Some(demand) = draft.source_coverage.get_mut(&slot) {
-                        // The earlier host visit checked this exact occurrence.
-                        // Pay for its edge and bind each complete shard once.
-                        self.graph
-                            .observe_depth(depth + 1)
-                            .map_err(|e| e.to_string())?;
-                        self.graph.charge_visit().map_err(|e| e.to_string())?;
+                        // Coverage already inspected this exact occurrence.
+                        // The enclosing depth and lookup belong to the shard
+                        // binding. Installation checks and counts each edge.
                         let import = match demand.import {
                             Some(import) => import,
                             None => {
-                                self.host_visit()?;
+                                self.step(depth + 1)?;
                                 let import = self
                                     .capture_origins
                                     .import_source_shard(slot, &mut self.graph)

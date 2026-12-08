@@ -651,9 +651,32 @@ impl PublishedValueArenaBuilder {
         self.check_inline_edge_capacity(inputs.len())?;
         self.charge_bytes(0)?;
         let mut summary = SuccessorSummary::default();
+        let mut import_span = None;
         for input in inputs {
             let edge = input.edge();
-            self.check_edge(edge)?;
+            if let PublishedEdge::Imported { arena, node } = edge {
+                let rows = match import_span {
+                    Some((previous, rows)) if arena == previous => rows,
+                    _ => {
+                        let rows = self
+                            .imports
+                            .get(arena.index())
+                            .ok_or(PublishedValueError::Invalid("import"))?
+                            .0
+                            .rows
+                            .len();
+                        import_span = Some((arena, rows));
+                        rows
+                    }
+                };
+                // Sealed arenas have a complete row span. Reusing its bound
+                // avoids resolving descriptors during successor installation.
+                if node.index() >= rows {
+                    return Err(PublishedValueError::Invalid("node"));
+                }
+            } else {
+                self.check_edge(edge)?;
+            }
             summary.observe(edge, input.is_transitive());
         }
         let start = self.depset_inputs.len();

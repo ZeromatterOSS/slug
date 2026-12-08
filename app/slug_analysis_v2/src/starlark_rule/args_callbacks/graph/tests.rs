@@ -368,6 +368,7 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     );
     assert!(source_shard.imports().is_empty());
     let original = sealed.value(id).unwrap();
+    let mut complete_shard_work = None;
 
     for (all_files, same_occurrence, repeated) in [
         (true, true, false),
@@ -406,6 +407,7 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
             .unwrap();
         let mut lowerer = AnalysisValueLowerer::default();
         let remaining = publisher.graph.remaining;
+        let graph_before = publisher.graph.graph.charged_visits();
         let id = publisher
             .capture(alloc_depset(&consumer, &requested).to_value(), &mut lowerer)
             .unwrap();
@@ -413,6 +415,11 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
             // One header, frame entry, frame completion, and shard binding,
             // plus one examination for each original successor.
             assert_eq!(remaining - publisher.graph.remaining, 4 + requested.len());
+            let graph_work = publisher.graph.graph.charged_visits() - graph_before;
+            if let Some(previous) = complete_shard_work {
+                assert_eq!(graph_work, previous, "another File uses the admitted shard");
+            }
+            complete_shard_work = Some(graph_work);
         }
         let draft = publisher.seal(&mut lowerer).unwrap();
         drop(lowerer);
