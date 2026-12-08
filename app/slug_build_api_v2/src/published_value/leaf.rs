@@ -18,23 +18,45 @@ enum Leaf {
     EmptyRunfiles(RunfilesOccurrence),
 }
 
+/// Closed scalar inputs that can be installed during row reservation.
+pub enum PublishedScalar<'a> {
+    None,
+    Boolean(bool),
+    String(&'a str),
+}
+
+impl PublishedScalar<'_> {
+    pub(super) fn bytes(&self) -> usize {
+        match self {
+            Self::String(text) => text.len(),
+            Self::None | Self::Boolean(_) => 0,
+        }
+    }
+
+    pub(super) fn into_node(self) -> PublishedNode {
+        PublishedNode::Leaf(PublishedLeaf(match self {
+            Self::None => Leaf::None,
+            Self::Boolean(value) => Leaf::Boolean(value),
+            Self::String(text) => Leaf::String(text.into()),
+        }))
+    }
+}
+
 impl PublishedValueArenaBuilder {
     pub fn none_leaf(&mut self) -> Result<PublishedNode, PublishedValueError> {
         self.charge_visit()?;
-        Ok(PublishedNode::Leaf(PublishedLeaf(Leaf::None)))
+        Ok(PublishedScalar::None.into_node())
     }
 
     pub fn boolean_leaf(&mut self, value: bool) -> Result<PublishedNode, PublishedValueError> {
         self.charge_visit()?;
-        Ok(PublishedNode::Leaf(PublishedLeaf(Leaf::Boolean(value))))
+        Ok(PublishedScalar::Boolean(value).into_node())
     }
 
     pub fn string_leaf(&mut self, value: &str) -> Result<PublishedNode, PublishedValueError> {
         self.charge_visit()?;
         self.charge_bytes(value.len())?;
-        Ok(PublishedNode::Leaf(PublishedLeaf(Leaf::String(
-            value.into(),
-        ))))
+        Ok(PublishedScalar::String(value).into_node())
     }
 
     pub fn empty_runfiles_leaf(

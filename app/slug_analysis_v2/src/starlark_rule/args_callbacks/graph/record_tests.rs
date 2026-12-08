@@ -115,7 +115,7 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     let mut lowerer = AnalysisValueLowerer::default();
     let mut builder = PublicationBuilder::new(&module);
     let root_id = builder.add_value(root.to_value(), &mut lowerer).unwrap();
-    assert_eq!(builder.graph.charged_visits(), 11);
+    assert_eq!(builder.graph.charged_visits(), 8);
     assert_eq!(builder.remaining, CALLABLE_GRAPH_NODE_LIMIT - 23);
     assert_eq!(builder.roots.len(), 7);
     let id = |value: starlark::values::FrozenValue| builder.values[&value.to_value().identity()];
@@ -148,7 +148,7 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     assert_eq!(successors(right_id), [(true, shared_id.index())]);
     assert_eq!(successors(shared_id), [(false, 3)]);
 
-    for (remaining, allowed) in [(11, true), (10, false)] {
+    for (remaining, allowed) in [(8, true), (7, false)] {
         let mut builder = PublicationBuilder::new(&module);
         while builder.graph.charged_visits() < NODE_LIMIT - remaining {
             builder.graph.charge_visit().unwrap();
@@ -168,12 +168,16 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
     let mut lowerer = AnalysisValueLowerer::default();
     let mut b = PublicationBuilder::new(&module);
     let id = b.add_value(Value::new_none(), &mut lowerer).unwrap();
-    assert_eq!(b.graph.charged_visits(), 2, "encounter plus leaf admission");
+    assert_eq!(
+        b.graph.charged_visits(),
+        1,
+        "the encounter installs the scalar"
+    );
     assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 2);
     let bytes = b.graph.charged_bytes();
     let roots = b.roots.len();
     assert_eq!(b.add_value(Value::new_none(), &mut lowerer).unwrap(), id);
-    assert_eq!(b.graph.charged_visits(), 3, "memo encounter is still paid");
+    assert_eq!(b.graph.charged_visits(), 2, "memo encounter is still paid");
     assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 3);
     assert_eq!(b.graph.charged_bytes(), bytes);
     assert_eq!(b.roots.len(), roots);
@@ -211,7 +215,7 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
             .unwrap()
             .publication_eq(&reference.value(row).unwrap())
     );
-    for (remaining, allowed) in [(2, true), (1, false)] {
+    for (remaining, allowed) in [(1, true), (0, false)] {
         let mut b = PublicationBuilder::new(&module);
         while b.graph.charged_visits() < NODE_LIMIT - remaining {
             b.graph.charge_visit().unwrap();

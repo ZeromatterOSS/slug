@@ -68,6 +68,7 @@ pub use edge_backing::PublishedEdges;
 pub(crate) use equality::OriginalComparison;
 pub use ids::*;
 pub use leaf::PublishedLeaf;
+pub use leaf::PublishedScalar;
 pub use owner::*;
 pub use regions::PublishedValueRegions;
 pub use regions::RegionRebaseReport;

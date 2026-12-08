@@ -81,6 +81,51 @@ fn record_paid_unit_preserves_last_visit_and_sealed_import_certificate() {
 }
 
 #[test]
+fn scalar_record_prepays_long_text_and_retains_the_same_row() {
+    let text = "a string long enough to require its own backing allocation";
+    let mut ordinary = PublishedValueArenaBuilder::new();
+    let row = ordinary.reserve().unwrap();
+    let leaf = ordinary.string_leaf(text).unwrap();
+    ordinary.set_node(row, leaf).unwrap();
+    ordinary
+        .set_original_slot(row, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let bytes = ordinary.charged_bytes();
+
+    let mut exact = PublishedValueArenaBuilder::new();
+    let id = exact
+        .begin_record(0)
+        .unwrap()
+        .reserve_scalar(PublishedScalar::String(text), 0)
+        .unwrap();
+    exact
+        .set_original_slot(id, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    assert_eq!((exact.charged_visits(), exact.charged_bytes()), (1, bytes));
+    let ordinary = seal(ordinary).unwrap();
+    let actual = seal(exact).unwrap();
+    assert_eq!(shape(actual.shape()), shape(ordinary.shape()));
+    assert!(
+        actual
+            .value(id)
+            .unwrap()
+            .publication_eq(&ordinary.value(row).unwrap())
+    );
+
+    let mut short = PublishedValueArenaBuilder::new();
+    short.charge_bytes(BYTE_LIMIT - bytes + 1).unwrap();
+    assert!(matches!(
+        short
+            .begin_record(0)
+            .unwrap()
+            .reserve_scalar(PublishedScalar::String(text), 0),
+        Err(PublishedValueError::ByteBudget(_))
+    ));
+    assert_eq!((short.rows.capacity(), short.slots.capacity()), (0, 0));
+    assert!(short.reserve().is_err());
+}
+
+#[test]
 fn public_reserve_order_and_record_depth_abort_keep_failed_state_closed() {
     let mut ordinary = PublishedValueArenaBuilder::new();
     ordinary.owner_nodes = NODE_LIMIT;

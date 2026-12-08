@@ -91,8 +91,8 @@ impl<'v> PublicationBuilder<'v> {
                     // One paid encounter checks the existing row or reserves
                     // its slot. Its parent keeps the exact resolved edge.
                     let slot = self.roots.len();
-                    match self.record_value(value, depth)? {
-                        ValueRecord::Existing(id) => {
+                    match self.record_value(value, depth, |_| None)? {
+                        ValueRecord::Ready(id) => {
                             self.graph
                                 .node(id)
                                 .map_err(|_| "incomplete or cyclic typed depset successor")?;

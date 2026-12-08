@@ -502,12 +502,13 @@ impl PublishedValueArenaBuilder {
     }
 
     pub fn reserve(&mut self) -> Result<PublishedNodeId, PublishedValueError> {
-        self.reserve_impl(true, None)
+        self.reserve_impl(true, None, None)
     }
     fn reserve_impl(
         &mut self,
         pay_visit: bool,
         tied_to: Option<PublishedNodeId>,
+        scalar: Option<PublishedScalar<'_>>,
     ) -> Result<PublishedNodeId, PublishedValueError> {
         if self
             .rows
@@ -526,7 +527,8 @@ impl PublishedValueArenaBuilder {
         self.charge_bytes(
             std::mem::size_of::<PublishedNode>()
                 + std::mem::size_of::<Option<PublishedRootSlot>>()
-                + crate::analysis_value::published_projection_forecast(),
+                + crate::analysis_value::published_projection_forecast()
+                + scalar.as_ref().map_or(0, PublishedScalar::bytes),
         )?;
         if let Some(mut captured) = self.capture_regions.take() {
             let result = captured.reserve_next(id, tied_to, |retained, overlap| {
@@ -535,7 +537,14 @@ impl PublishedValueArenaBuilder {
             self.capture_regions = Some(captured);
             result?;
         }
-        self.rows.push(None);
+        let row = scalar.map(PublishedScalar::into_node);
+        if let Some(row) = &row {
+            // Scalars have no successors or native guard to validate. Record
+            // their contribution as the reservation writes the finished row.
+            self.record_row_facts(id, retained_facts::InspectedRow::inspect(row).into_facts())?;
+            self.row_counts.observe(id, row);
+        }
+        self.rows.push(row);
         self.slots.push(None);
         Ok(id)
     }

@@ -1,6 +1,7 @@
 //! One checked record encounter with an optional reservation on its paid owner.
 use super::PublishedNodeId;
 use super::PublishedRootSlot;
+use super::PublishedScalar;
 use super::PublishedValueArenaBuilder;
 use super::PublishedValueError;
 use crate::AnalysisValue;
@@ -102,7 +103,7 @@ impl PublicationRecord<'_> {
                 record.builder.observe_depth(leaf_depth).map_err(&error)?;
                 let id = record
                     .builder
-                    .reserve_impl(false, anchor.map(|(node, _)| node))
+                    .reserve_impl(false, anchor.map(|(node, _)| node), None)
                     .map_err(&error)?;
                 entry
                     .install(record.builder, id, value, label)
@@ -120,7 +121,22 @@ impl PublicationRecord<'_> {
     /// Consume this paid encounter to reserve one row on the same builder.
     /// A failed reservation poisons the unpublished builder, without a refund.
     pub fn reserve(self) -> Result<PublishedNodeId, PublishedValueError> {
-        let result = self.builder.reserve_impl(false, None);
+        let result = self.builder.reserve_impl(false, None, None);
+        if result.is_err() {
+            self.builder.failed_budget = true;
+        }
+        result
+    }
+
+    /// Write a closed scalar in the paid row reservation after admitting its
+    /// depth and storage, including all string bytes before the copy.
+    pub fn reserve_scalar(
+        self,
+        scalar: PublishedScalar<'_>,
+        depth: usize,
+    ) -> Result<PublishedNodeId, PublishedValueError> {
+        self.builder.observe_depth(depth)?;
+        let result = self.builder.reserve_impl(false, None, Some(scalar));
         if result.is_err() {
             self.builder.failed_budget = true;
         }

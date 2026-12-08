@@ -12,6 +12,7 @@ use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedFunction;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
+use slug_build_api_v2::published_value::PublishedScalar;
 use slug_build_api_v2::published_value::PublishedSourceRecord;
 use slug_build_api_v2::published_value::PublishedValueArena;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
@@ -57,7 +58,7 @@ pub(super) struct PublicationBuilder<'v> {
     witness_credit: storage::PeakCredit,
 }
 enum ValueRecord {
-    Existing(PublishedNodeId),
+    Ready(PublishedNodeId),
     Reserved(PublishedNodeId),
 }
 
@@ -257,13 +258,18 @@ impl<'v> PublicationBuilder<'v> {
     fn set(&mut self, id: PublishedNodeId, node: PublishedNode) -> Result<(), String> {
         self.graph.set_node(id, node).map_err(|e| e.to_string())
     }
-    fn record_value(&mut self, value: Value<'v>, depth: usize) -> Result<ValueRecord, String> {
+    fn record_value(
+        &mut self,
+        value: Value<'v>,
+        depth: usize,
+        scalar: impl FnOnce(Value<'v>) -> Option<PublishedScalar<'v>>,
+    ) -> Result<ValueRecord, String> {
         // One paid encounter owns at most one new ordinary value row. A memo
         // hit records the active retention group on its existing row.
         let mut record = begin_value_record(&mut self.graph, &mut self.remaining, depth)?;
         if let Some(&id) = self.values.get(&value.identity()) {
             record.retain(id).map_err(|e| e.to_string())?;
-            return Ok(ValueRecord::Existing(id));
+            return Ok(ValueRecord::Ready(id));
         }
         // Admit the identity map and original slots before the row and slot
         // arrays can grow.
@@ -281,9 +287,29 @@ impl<'v> PublicationBuilder<'v> {
             record.abort();
             return Err(error);
         }
-        let id = record.reserve().map_err(|e| e.to_string())?;
+        let (id, ready) = if let Some(scalar) = scalar(value) {
+            // Scalar storage shares the native record encounter. The host
+            // still pays to inspect the leaf beyond the original lookup.
+            let Some(next) = self.remaining.checked_sub(1) else {
+                record.abort();
+                return Err("Args callable inspection visit limit".into());
+            };
+            self.remaining = next;
+            (
+                record
+                    .reserve_scalar(scalar, depth + 1)
+                    .map_err(|e| e.to_string())?,
+                true,
+            )
+        } else {
+            (record.reserve().map_err(|e| e.to_string())?, false)
+        };
         self.bind_reserved_value(value, id)?;
-        Ok(ValueRecord::Reserved(id))
+        Ok(if ready {
+            ValueRecord::Ready(id)
+        } else {
+            ValueRecord::Reserved(id)
+        })
     }
 
     fn record_source_value(
@@ -352,11 +378,19 @@ impl<'v> PublicationBuilder<'v> {
         {
             return self.record_source_value(value, file.analysis_value(), depth);
         }
-        let id = match self.record_value(value, depth)? {
-            ValueRecord::Existing(id) => return Ok(id),
+        let id = match self.record_value(value, depth, |value| {
+            if value.is_none() {
+                Some(PublishedScalar::None)
+            } else if let Some(boolean) = value.unpack_bool() {
+                Some(PublishedScalar::Boolean(boolean))
+            } else {
+                value.unpack_str().map(PublishedScalar::String)
+            }
+        })? {
+            ValueRecord::Ready(id) => return Ok(id),
             ValueRecord::Reserved(id) => id,
         };
-        if self.install_leaf(id, value, depth + 1)? {
+        if self.install_empty_runfiles(id, value, depth + 1)? {
             return Ok(id);
         }
         if self.depset(value, id, lowerer, depth)? {
@@ -461,43 +495,26 @@ impl<'v> PublicationBuilder<'v> {
         Ok(id)
     }
 
-    fn install_leaf(
+    fn install_empty_runfiles(
         &mut self,
         id: PublishedNodeId,
         value: Value<'v>,
         depth: usize,
     ) -> Result<bool, String> {
-        // The native factory pays its own admission in addition to the
-        // incoming record. Here we only consume the borrowed inspection.
-        let inspect = |this: &mut Self| {
-            this.graph.observe_depth(depth).map_err(|e| e.to_string())?;
-            this.host_visit()
-        };
-        let leaf = if value.is_none() {
-            inspect(self)?;
-            self.graph.none_leaf()
-        } else if let Some(value) = value.unpack_bool() {
-            inspect(self)?;
-            self.graph.boolean_leaf(value)
-        } else if let Some(value) = value.unpack_str() {
-            inspect(self)?;
-            self.graph.string_leaf(value)
-        } else if let Some((runfiles, occurrence)) =
-            crate::analysis_value::published::runfiles_value(value)
-        {
-            let leaf = self
-                .graph
-                .empty_runfiles_leaf(runfiles, occurrence)
-                .map_err(|e| e.to_string())?;
-            let Some(leaf) = leaf else {
-                return Ok(false);
-            };
-            inspect(self)?;
-            Ok(leaf)
-        } else {
+        let Some((runfiles, occurrence)) = crate::analysis_value::published::runfiles_value(value)
+        else {
             return Ok(false);
         };
-        self.set(id, leaf.map_err(|e| e.to_string())?)?;
+        let Some(leaf) = self
+            .graph
+            .empty_runfiles_leaf(runfiles, occurrence)
+            .map_err(|e| e.to_string())?
+        else {
+            return Ok(false);
+        };
+        self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
+        self.host_visit()?;
+        self.set(id, leaf)?;
         Ok(true)
     }
 
