@@ -2,6 +2,7 @@
 use std::mem::size_of;
 
 use super::region_body_accounting::RegionBodyPayments;
+use super::regions::edges::PriorImportUses;
 use super::regions::edges::RebasedEdges;
 use super::regions::edges::RebasedRegion;
 use super::regions::edges::RegionImport;
@@ -20,6 +21,7 @@ pub struct EmittedPublishedValueRegions {
     layout: PublishedValueRegions,
     regions: Box<[RebasedRegion]>,
     prior: Vec<PublishedValueArena>,
+    prior_uses: Option<PriorImportUses>,
     owners: Vec<FunctionEvaluationOwner>,
     sources: RelocatedSources,
     edge_storage: Option<Arc<PackedEdgeStorage>>,
@@ -187,6 +189,27 @@ impl PublishedValueArenaBuilder {
         } else {
             regions::file_cover::Routes::default()
         };
+        let roots = self.imports.len();
+        let region_count = layout.regions().len();
+        let mut prior_uses = if roots >= 2
+            && (2..=u64::BITS as usize).contains(&region_count)
+            && roots * 2 <= work_left
+            && debit(
+                &mut work_left,
+                &mut bytes_left,
+                roots,
+                roots * size_of::<u64>(),
+            )
+            .is_ok()
+        {
+            Some(PriorImportUses {
+                masks: vec![0; roots],
+                repeated: 0,
+                declarations: 0,
+            })
+        } else {
+            None
+        };
         drop(std::mem::take(&mut self.slots));
         let regions = regions::edges::emit(
             &layout,
@@ -194,6 +217,7 @@ impl PublishedValueArenaBuilder {
             offsets,
             source,
             &routes,
+            prior_uses.as_mut(),
             |work, bytes| debit(&mut work_left, &mut bytes_left, work, bytes),
             |_, _| Ok(()),
         )?;
@@ -201,6 +225,7 @@ impl PublishedValueArenaBuilder {
             layout,
             regions,
             prior: self.imports,
+            prior_uses,
             // An explicit owner can apply without a descriptor row. Function
             // rows admit their own owners as each region is certified.
             owners: self.owner_roots,
@@ -401,36 +426,22 @@ impl EmittedPublishedValueRegions {
     }
 
     fn prepare_import_seed(&mut self) -> Result<Option<ImportSeed>, PublishedValueError> {
-        if self.prior.len() < 2 || !(2..=u64::BITS as usize).contains(&self.regions.len()) {
+        let Some(PriorImportUses {
+            masks,
+            repeated,
+            declarations,
+        }) = self.prior_uses.take()
+        else {
             return self.prepare_prior_import_seed();
-        }
-        let edges = self
-            .regions
-            .iter()
-            .map(|region| region.imports.len())
-            .sum::<usize>();
+        };
         let roots = self.prior.len();
-        let prior_threshold = 2 * self.regions.len() + roots + edges;
+        let prior_threshold = 2 * self.regions.len() + roots + declarations;
         let group_threshold = prior_threshold + 3 * roots;
-        // Initialize the masks, visit each declaration, and inspect each prior once.
-        let work = prior_threshold + roots;
-        let bytes = roots * size_of::<u64>();
-        if work > self.work_left || bytes > self.bytes_left {
-            return self.prepare_prior_import_seed();
+        if roots > self.work_left {
+            return Ok(None);
         }
-        self.charge_originals(work, bytes)?;
-        let mut masks = vec![0u64; roots];
-        let mut repeated = 0;
-        for (index, region) in self.regions.iter().enumerate() {
-            for import in &*region.imports {
-                if let RegionImport::Prior(id) = import {
-                    let mask = &mut masks[id.index()];
-                    let next = *mask | 1 << index;
-                    repeated += usize::from(mask.count_ones() == 1 && next != *mask);
-                    *mask = next;
-                }
-            }
-        }
+        // Rebase has already recorded and paid for the declaration summary.
+        self.charge_originals(roots, 0)?;
         // A dense scan needs no side storage. A sparse scan pays for writing
         // and later reading the repeated ordinals in prior import order.
         let buckets = (2 * repeated).next_power_of_two();
@@ -1241,8 +1252,7 @@ fn declining_grouped_imports_does_not_repeat_the_declaration_scan() {
     let work = emitted.work_left;
     let bytes = emitted.bytes_left;
     assert!(emitted.prepare_import_seed().unwrap().is_none());
-    // Two regions, two prior entries, and two declarations. No group table
-    // or separate fallback scan is needed.
-    assert_eq!(work - emitted.work_left, 2 * 2 + 2 * 2 + 2);
-    assert_eq!(bytes - emitted.bytes_left, 2 * size_of::<u64>());
+    // The seed inspects the two prior entries using the paid relocation masks.
+    assert_eq!(work - emitted.work_left, 2);
+    assert_eq!(bytes, emitted.bytes_left);
 }

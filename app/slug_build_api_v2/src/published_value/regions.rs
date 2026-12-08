@@ -320,6 +320,7 @@ impl PublishedValueRegions {
             offsets,
             source,
             &file_cover::Routes::default(),
+            None,
             |work, bytes| {
                 charge(work, bytes)?;
                 report.work += work;

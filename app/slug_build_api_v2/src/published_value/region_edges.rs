@@ -24,6 +24,14 @@ pub(in crate::published_value) struct RebasedRegion {
     pub(in crate::published_value) has_regional_users: bool,
 }
 
+/// Final prior-import users, recorded once when their rebased coordinates are
+/// assigned. A mask describes the routed imports, including any File cover.
+pub(in crate::published_value) struct PriorImportUses {
+    pub(in crate::published_value) masks: Vec<u64>,
+    pub(in crate::published_value) repeated: usize,
+    pub(in crate::published_value) declarations: usize,
+}
+
 pub(in crate::published_value) struct RebasedEdges {
     pub(in crate::published_value) packed: PackedEdgeWords,
     pub(in crate::published_value) ordinals: EdgeBackingOrdinals,
@@ -51,6 +59,7 @@ pub(in crate::published_value) fn emit(
     offsets: projection::ProjectionOffsets,
     source: RegionSources<'_>,
     file_routes: &Routes,
+    mut prior_uses: Option<&mut PriorImportUses>,
     mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
     mut observe: impl FnMut(usize, &PublishedNode) -> Result<(), PublishedValueError>,
 ) -> Result<Box<[RebasedRegion]>, PublishedValueError> {
@@ -119,6 +128,7 @@ pub(in crate::published_value) fn emit(
             successors: &mut successors,
             output,
             regional_users: &mut regional_users,
+            prior_uses: prior_uses.as_deref_mut(),
             pending,
         };
         context.row(&mut row)?;
@@ -180,6 +190,7 @@ struct Rebase<'a> {
     successors: &'a mut Vec<PublishedDepsetInput>,
     output: &'a mut RegionOutput,
     regional_users: &'a mut [u64],
+    prior_uses: Option<&'a mut PriorImportUses>,
     // The removed containment recount is replaced here, in the admitted row
     // move. Each adjacency count pays just the corresponding row's edges.
     pending: Option<usize>,
@@ -215,6 +226,16 @@ impl Rebase<'_> {
             let region = usize::from(region);
             let regions_per_word = u64::BITS as usize;
             self.regional_users[region / regions_per_word] |= 1 << (region % regions_per_word);
+        }
+        if let Some(uses) = &mut self.prior_uses {
+            uses.declarations += 1;
+            if let RegionImport::Prior(prior) = key {
+                let mask = &mut uses.masks[prior.index()];
+                // Each region registers a coordinate once. A second user
+                // makes this prior eligible for a grouped seed.
+                uses.repeated += usize::from(mask.is_power_of_two());
+                *mask |= 1 << self.group;
+            }
         }
         self.output.lookup.insert(key, id);
         self.output.imports.push(key);
@@ -624,6 +645,7 @@ mod tests {
                     import_rows: 0,
                 },
                 &Routes::default(),
+                None,
                 charge,
                 |_, _| Ok(()),
             )
@@ -697,6 +719,7 @@ mod tests {
                 projection::ProjectionOffsets::for_test(vec![0, count, count, count]),
                 source,
                 &Routes::default(),
+                None,
                 charge,
                 |_, _| Ok(()),
             )
