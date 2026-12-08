@@ -197,15 +197,25 @@ impl<'v> PublicationBuilder<'v> {
     ) -> Result<RegionalOriginalsDraft, String> {
         let Self {
             module,
-            graph,
+            mut graph,
+            mut capture_origins,
             roots,
             original_witnesses,
             ..
         } = self;
         let witnesses = original_witnesses.ok_or("missing original carrier witnesses")?;
-        let emitted = graph
-            .emit_regions_for_originals(roots.len(), groups)
-            .map_err(|error| error.to_string())?;
+        let index = capture_origins.registered_file_cover(&mut graph)?;
+        let emitted = if let Some(index) = &index {
+            graph.emit_regions_with_file_cover(roots.len(), groups, index, &|slot| {
+                roots
+                    .get(slot.index())?
+                    .unpack_frozen()
+                    .map(|value| value.occurrence_key())
+            })
+        } else {
+            graph.emit_regions_for_originals(roots.len(), groups)
+        }
+        .map_err(|error| error.to_string())?;
         RegionalOriginalsDraft::prepare(module, emitted, roots, witnesses)
     }
     fn edges(
@@ -317,17 +327,25 @@ impl<'v> PublicationBuilder<'v> {
             },
             |e| e.to_string(),
         )?;
-        match result {
-            PublishedSourceRecord::Existing(id) => Ok(id),
+        let id = match result {
+            PublishedSourceRecord::Existing(id) => return Ok(id),
             PublishedSourceRecord::Anchor(id) => {
                 self.bind_reserved_original(value, id)?;
-                Ok(id)
+                id
             }
             PublishedSourceRecord::Alias(id) => {
                 self.bind_reserved_value(value, id)?;
-                Ok(id)
+                id
             }
+        };
+        if self.original_witnesses.is_some()
+            && self.capture_origins.has_source_shards()
+            && let Some(frozen) = value.unpack_frozen()
+        {
+            self.capture_origins
+                .record_local_file(frozen.occurrence_key(), id, &mut self.graph)?;
         }
+        Ok(id)
     }
 
     fn value(

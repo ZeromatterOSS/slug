@@ -28,6 +28,7 @@ fn validate(
         depset_inputs,
         imports,
         &mut incoming,
+        |_, _| {},
     )?;
     validate_ordered(rows, &adjacency, imports, incoming, |_, _| Ok(()))
 }
@@ -299,7 +300,8 @@ fn compact_adjacency_refuses_growth_beyond_the_counted_layout() {
             EdgeView::Stored(&edges),
             &[],
             &[],
-            &mut [0; 3]
+            &mut [0; 3],
+            |_, _| {},
         ),
         Err(PublishedValueError::Invalid("projection reference count"))
     ));

@@ -15,6 +15,7 @@ use slug_build_api_v2::published_value::PublishedArenaIdentity;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
 use slug_build_api_v2::published_value::PublishedDepset;
 use slug_build_api_v2::published_value::PublishedEdge;
+use slug_build_api_v2::published_value::PublishedFileCoverIndex;
 use slug_build_api_v2::published_value::PublishedImportId;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
@@ -47,6 +48,7 @@ pub(crate) struct CaptureOrigins {
     arenas: CapturedArenas,
     file_target_scan_rows: usize,
     source_shards: bool,
+    file_aliases: CapturedFileAliases,
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -58,6 +60,244 @@ pub(crate) struct CapturedValue {
 impl CapturedValue {
     pub(crate) fn arena_slot(self) -> NonZeroU32 {
         self.arena
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+enum FileCoordinate {
+    Capture(CapturedValue),
+    Local(PublishedNodeId),
+}
+
+#[derive(Default)]
+struct CapturedFileAliases {
+    heads: UnorderedMap<NonZeroUsize, FileAliasHead>,
+    local_links: UnorderedMap<PublishedNodeId, NonZeroU32>,
+    links: Vec<FileAlias>,
+    row_links: Vec<Option<NonZeroU32>>,
+    bytes: usize,
+    has_peers: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FileAliasHead {
+    first: CapturedValue,
+    last: NonZeroU32,
+}
+
+struct FileAlias {
+    occurrence: NonZeroUsize,
+    coordinate: FileCoordinate,
+    next: Option<NonZeroU32>,
+}
+
+impl CapturedFileAliases {
+    fn record(
+        &mut self,
+        occurrence: NonZeroUsize,
+        first: Option<CapturedValue>,
+        new: FileCoordinate,
+        arenas: &mut CapturedArenas,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        if self.link_at(new, arenas).is_some() {
+            return Ok(());
+        }
+        let head = self.heads.get(&occurrence).copied();
+        let first = head
+            .map(|head| head.first)
+            .or(first)
+            .ok_or_else(|| "a repeated File needs an initial captured witness".to_owned())?;
+        let primary = FileCoordinate::Capture(first);
+        if new == primary {
+            return Ok(());
+        }
+        let primary_rows = if head.is_none() {
+            if self.link_at(primary, arenas).is_some() {
+                return Err("File coordinate has a different witness group"
+                    .to_owned()
+                    .into());
+            }
+            Self::row_index_growth(arenas, primary)?
+        } else {
+            0
+        };
+        let alternate_rows = if primary_rows > 0
+            && matches!(new, FileCoordinate::Capture(value) if value.arena == first.arena)
+        {
+            0
+        } else {
+            Self::row_index_growth(arenas, new)?
+        };
+        let indexed_rows = self.row_links.len() + primary_rows + alternate_rows;
+        if indexed_rows > slug_build_api_v2::published_value::NODE_LIMIT {
+            return Err("File witness coordinates exceed the publication limit"
+                .to_owned()
+                .into());
+        }
+        let keys = self.heads.len() + usize::from(head.is_none());
+        let local_count =
+            self.local_links.len() + usize::from(matches!(new, FileCoordinate::Local(_)));
+        let links = self.links.len() + 1;
+        let bytes = project::budget::vec_peak::<Option<NonZeroU32>>(indexed_rows)?
+            + project::budget::map_peak::<NonZeroUsize, FileAliasHead>(keys)?
+            + project::budget::map_peak::<PublishedNodeId, NonZeroU32>(local_count)?
+            + project::budget::vec_peak::<FileAlias>(links)?;
+        let grow = indexed_rows > self.row_links.capacity();
+        charge(1 + usize::from(grow), bytes - self.bytes)?;
+        if grow {
+            self.row_links.reserve(indexed_rows - self.row_links.len());
+        }
+        let last = u32::try_from(links)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| "File alias index".to_owned())?;
+        self.links.push(FileAlias {
+            occurrence,
+            coordinate: new,
+            next: head.map(|head| head.last),
+        });
+        self.index_link(new, last, arenas);
+        if head.is_none() {
+            // The direct slot borrows this link's exact occurrence. The
+            // primary itself is only stored in the owning group.
+            self.index_link(primary, last, arenas);
+        }
+        self.heads.insert(occurrence, FileAliasHead { first, last });
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    fn row_index_growth(
+        arenas: &CapturedArenas,
+        coordinate: FileCoordinate,
+    ) -> Result<usize, ReplayError> {
+        let FileCoordinate::Capture(value) = coordinate else {
+            return Ok(0);
+        };
+        let arena = arenas.get(value.arena);
+        let rows = arena.guard.local_nodes().len();
+        if !arena.source_shard || value.node.index() >= rows {
+            return Err("invalid guarded File coordinate".to_owned().into());
+        }
+        Ok(if arena.file_alias_rows.is_none() {
+            rows
+        } else {
+            0
+        })
+    }
+
+    fn index_link(
+        &mut self,
+        coordinate: FileCoordinate,
+        link: NonZeroU32,
+        arenas: &mut CapturedArenas,
+    ) {
+        match coordinate {
+            FileCoordinate::Capture(value) => {
+                let arena = arenas.get_mut(value.arena);
+                let count = arena.guard.local_nodes().len();
+                let offset = *arena.file_alias_rows.get_or_insert_with(|| {
+                    let start = self.row_links.len();
+                    self.row_links.resize(start + count, None);
+                    NonZeroU32::new((start + 1) as u32).expect("checked File witness pool")
+                });
+                let slot = offset.get() as usize - 1 + value.node.index();
+                debug_assert!(self.row_links[slot].is_none());
+                self.row_links[slot] = Some(link);
+            }
+            FileCoordinate::Local(node) => {
+                self.local_links.insert(node, link);
+                self.has_peers = true;
+            }
+        }
+    }
+
+    fn link_at(&self, coordinate: FileCoordinate, arenas: &CapturedArenas) -> Option<NonZeroU32> {
+        match coordinate {
+            FileCoordinate::Capture(value) => {
+                let arena = arenas.get(value.arena);
+                let start = arena.file_alias_rows?.get() as usize - 1;
+                let rows = self
+                    .row_links
+                    .get(start..start + arena.guard.local_nodes().len())?;
+                rows.get(value.node.index()).copied().flatten()
+            }
+            FileCoordinate::Local(node) => self.local_links.get(&node).copied(),
+        }
+    }
+
+    fn link(&self, index: NonZeroU32) -> &FileAlias {
+        &self.links[index.get() as usize - 1]
+    }
+}
+
+pub(crate) struct RegisteredFileCover<'a> {
+    captures: &'a CaptureOrigins,
+    by_import: Vec<Option<NonZeroU32>>,
+}
+
+impl RegisteredFileCover<'_> {
+    fn resolve(&self, coordinate: FileCoordinate) -> Option<PublishedEdge> {
+        match coordinate {
+            FileCoordinate::Local(node) => Some(PublishedEdge::Local(node)),
+            FileCoordinate::Capture(value) => self
+                .captures
+                .arenas
+                .get(value.arena)
+                .import
+                .filter(|id| self.by_import.get(id.index()) == Some(&Some(value.arena)))
+                .map(|arena| PublishedEdge::Imported {
+                    arena,
+                    node: value.node,
+                }),
+        }
+    }
+}
+
+impl PublishedFileCoverIndex for RegisteredFileCover<'_> {
+    fn has_prior(&self, import: PublishedImportId) -> bool {
+        self.by_import
+            .get(import.index())
+            .is_some_and(Option::is_some)
+    }
+
+    fn has_peers(&self) -> bool {
+        self.captures.file_aliases.has_peers
+    }
+
+    fn occurrence(&self, edge: PublishedEdge) -> Option<NonZeroUsize> {
+        let coordinate = match edge {
+            PublishedEdge::Local(node) => FileCoordinate::Local(node),
+            PublishedEdge::Imported { arena, node } => FileCoordinate::Capture(CapturedValue {
+                arena: self.by_import.get(arena.index()).copied().flatten()?,
+                node,
+            }),
+        };
+        let aliases = &self.captures.file_aliases;
+        let index = aliases.link_at(coordinate, &self.captures.arenas)?;
+        Some(aliases.link(index).occurrence)
+    }
+
+    fn visit_occurrence(
+        &self,
+        occurrence: NonZeroUsize,
+        visit: &mut dyn FnMut(Option<PublishedEdge>) -> Result<bool, PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        let aliases = &self.captures.file_aliases;
+        let Some(head) = aliases.heads.get(&occurrence) else {
+            return Ok(());
+        };
+        let mut current = Some(head.last);
+        while let Some(index) = current {
+            let link = aliases.link(index);
+            if !visit(self.resolve(link.coordinate))? {
+                return Ok(());
+            }
+            current = link.next;
+        }
+        visit(self.resolve(FileCoordinate::Capture(head.first)))?;
+        Ok(())
     }
 }
 
@@ -73,6 +313,7 @@ struct CapturedArena {
     import: Option<PublishedImportId>,
     file_targets_scanned: bool,
     source_shard: bool,
+    file_alias_rows: Option<NonZeroU32>,
 }
 
 impl CapturedArenas {
@@ -104,6 +345,7 @@ impl CapturedArenas {
             import: None,
             file_targets_scanned: false,
             source_shard: false,
+            file_alias_rows: None,
         });
         self.slots.insert(key, slot);
         self.bytes = bytes;
@@ -525,6 +767,22 @@ impl CaptureOrigins {
                 } else {
                     *previous = None;
                 }
+                if let Some(arena) = slot
+                    && arena != prior.arena
+                    && self.arenas.get(arena).source_shard
+                    && self.arenas.get(prior.arena).source_shard
+                {
+                    self.file_aliases.record(
+                        key,
+                        Some(prior),
+                        FileCoordinate::Capture(CapturedValue {
+                            arena,
+                            node: original.node_id(),
+                        }),
+                        &mut self.arenas,
+                        charge,
+                    )?;
+                }
             }
         } else if self.values.len() < slug_build_api_v2::published_value::NODE_LIMIT {
             let bytes = project::budget::map_peak::<NonZeroUsize, Option<CapturedValue>>(
@@ -566,6 +824,82 @@ impl CaptureOrigins {
         arena.guard.local_nodes().len()
     }
 
+    pub(crate) fn record_local_file(
+        &mut self,
+        occurrence: NonZeroUsize,
+        node: PublishedNodeId,
+        graph: &mut PublishedValueArenaBuilder,
+    ) -> Result<(), String> {
+        let first = self
+            .values
+            .get(&occurrence)
+            .copied()
+            .flatten()
+            .filter(|value| self.arenas.get(value.arena).source_shard);
+        if first.is_none() && !self.file_aliases.heads.contains_key(&occurrence) {
+            return Ok(());
+        }
+        self.file_aliases
+            .record(
+                occurrence,
+                first,
+                FileCoordinate::Local(node),
+                &mut self.arenas,
+                &mut |work, bytes| {
+                    let mut scratch = graph.producer_scratch();
+                    for _ in 0..work {
+                        scratch.charge_visit().map_err(|e| e.to_string())?;
+                    }
+                    scratch.charge_bytes(bytes).map_err(|e| e.to_string())?;
+                    Ok(())
+                },
+            )
+            .map_err(ReplayError::message)
+    }
+
+    pub(crate) fn registered_file_cover(
+        &mut self,
+        graph: &mut PublishedValueArenaBuilder,
+    ) -> Result<Option<RegisteredFileCover<'_>>, String> {
+        if self.file_aliases.heads.is_empty() || graph.imports().is_empty() {
+            return Ok(None);
+        }
+        let count = graph.imports().len();
+        let bytes = project::budget::vec_peak::<Option<NonZeroU32>>(count)?;
+        graph
+            .producer_scratch()
+            .charge_bytes(bytes)
+            .map_err(|e| e.to_string())?;
+        let mut by_import = Vec::with_capacity(count);
+        let mut registered = 0;
+        for index in 0..count {
+            graph
+                .producer_scratch()
+                .charge_visit()
+                .map_err(|e| e.to_string())?;
+            let key = graph.imports()[index].identity();
+            let slot = self
+                .arenas
+                .slots
+                .get(&key)
+                .copied()
+                .filter(|&slot| self.arenas.get(slot).file_alias_rows.is_some());
+            if let Some(slot) = slot {
+                self.arenas.get_mut(slot).import =
+                    Some(PublishedImportId::new(index).map_err(|e| e.to_string())?);
+                registered += 1;
+            }
+            by_import.push(slot);
+        }
+        if registered == 0 || (registered == 1 && !self.file_aliases.has_peers) {
+            return Ok(None);
+        }
+        Ok(Some(RegisteredFileCover {
+            captures: self,
+            by_import,
+        }))
+    }
+
     pub(crate) fn node(&self, value: CapturedValue) -> &PublishedNode {
         self.arenas
             .get(value.arena)
@@ -599,7 +933,7 @@ impl CaptureOrigins {
     }
 
     pub(crate) fn scratch_bytes(&self) -> usize {
-        self.bytes + self.arenas.bytes
+        self.bytes + self.arenas.bytes + self.file_aliases.bytes
     }
 }
 
@@ -859,3 +1193,87 @@ pub(crate) fn visit_original_provider_fields<'v>(
 
 #[cfg(test)]
 mod runfiles_tests;
+
+#[cfg(test)]
+#[test]
+fn captured_file_aliases_only_emit_registered_guards() {
+    use slug_build_api_v2::AnalysisArtifact;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    let module = Module::new();
+    let file = AnalysisArtifactValue::new(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:a").unwrap(),
+    ));
+    let native = file.analysis_value().clone();
+    let file = module.heap().alloc_simple(file);
+    module.set_extra_value(module.heap().alloc(AllocTuple([file])));
+    let module = module.freeze().unwrap();
+    let shards: [_; 3] = std::array::from_fn(|_| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let node = draft.reserve().unwrap();
+        draft.set_source_artifact(node, &native).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let originals =
+            StarlarkPublishedOriginals::new(module.owned_extra_value().unwrap(), Arc::from([]))
+                .unwrap();
+        draft.seal(Arc::new(originals)).unwrap()
+    });
+
+    let mut captures = CaptureOrigins::default();
+    let mut replay = original_roots::OriginalReplay::default();
+    let mut draft = PublishedValueArenaBuilder::new();
+    for shard in &shards {
+        captures
+            .remember_file_targets(shard, &mut replay, |_, _| Ok(()))
+            .unwrap();
+    }
+    let node = PublishedNodeId::new(0).unwrap();
+    let occurrence = shards[0]
+        .originals()
+        .anchored_occurrence(PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let first = draft.import(shards[2].clone()).unwrap();
+    let second = draft.import(shards[1].clone()).unwrap();
+    let cover = captures.registered_file_cover(&mut draft).unwrap().unwrap();
+    let first = PublishedEdge::Imported { arena: first, node };
+    let second = PublishedEdge::Imported {
+        arena: second,
+        node,
+    };
+    assert_eq!(cover.occurrence(first), Some(occurrence));
+    assert_eq!(cover.occurrence(second), Some(occurrence));
+    let mut found = Vec::new();
+    cover
+        .visit_occurrence(occurrence, &mut |edge| {
+            found.push(edge);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(found, [Some(first), Some(second), None]);
+
+    let anchor = draft.import(shards[0].clone()).unwrap();
+    let cover = captures.registered_file_cover(&mut draft).unwrap().unwrap();
+    let anchor_edge = PublishedEdge::Imported {
+        arena: anchor,
+        node,
+    };
+    assert_eq!(cover.occurrence(anchor_edge), Some(occurrence));
+    let outside_shard = PublishedEdge::Imported {
+        arena: anchor,
+        node: PublishedNodeId::new(1).unwrap(),
+    };
+    assert_eq!(cover.occurrence(outside_shard), None);
+    found.clear();
+    cover
+        .visit_occurrence(occurrence, &mut |edge| {
+            found.push(edge);
+            Ok(true)
+        })
+        .unwrap();
+    assert_eq!(found, [Some(first), Some(second), Some(anchor_edge)]);
+}

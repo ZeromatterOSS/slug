@@ -9,74 +9,31 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 The pinned O3 `sorted_vector_map` query matches
 [Bazel 9.2 CrateInfo and artifact paths][configured-frontier] in 24.734 s.
 The [protected checks][installed-sweep] cover four pinned Rust CrateInfo and
-action projections on both CLI routes. The stock 27 s Slug self-cquery gate
-remains open. A 27 s replay returns 903 locked Generate entries and reaches
-177 Archives and 223 finalizations at 193 peak FDs. The extended 24-root
-diagnostic reaches 386 Archives and 433 finalizations at 211 peak FDs.
+action projections on both CLI routes. The 27 s Slug self-cquery gate remains
+open. The single-scope O3 probe with 16 test workers returns all 903 locked
+Generate entries. It reaches 40 Archives and 82 finalizations before
+`SourceAttempts` refusal at 18.4–18.5 s. The [command-owned][cold-stages]
+24-root probe reaches 185 Archives and 232 finalizations at the 27 s deadline,
+with nine handoffs and a peak of 193 FDs. The extended 24-root replay reached
+386 Archives and 433 finalizations.
 
 ### Configured publication
 
-Extended diagnostics use the private File-cover trial. [Publication
-evidence][publication-history] covers the import chain, compact edge blocks,
-negative proof filters and dense word transfer. The matched 67-row body
-admits at 130,792 of 131,072 retained facts. Packing 2,133 File-store proofs
-into 111 words cuts common import work from 10,239 to 8,058 visits. The
-candidate binds all 34 regions of one draft and stops at 37 of 42 in another.
-All 502 focused O3 checks and eight pinned Bazel CrateInfo comparisons pass.
+The pooled witness index passes 514 focused O3 tests. The normal O3 CLI
+passes eight pinned Bazel CrateInfo and action comparisons across one-shot
+and daemon. Regional File coverage reuses already-held guards only on exact
+frozen occurrence and native backing equality. The index shares one paid row
+pool across exact arena spans. Every edge to a removable guard requires an
+admitted replacement.
 
-[Earlier seed trials][regional-seed-history] advance binding from 37 to 38
-of 42 regions by retaining a paid prefix at seal. Shared discovery cuts
-planning from 1,732 to 765 visits. The first consumer builds the two-root
-proof on demand. The second skips a repeated 66-import audit.
-
-The denser borrowed filter and exact arena admission reduce repeated proof
-work. Recording two repeated ordinals cuts the late seed scan from 214 to two.
-The inline row cache resolves 177 lookups in the 1,059-row region. Merging
-packed words into the dense array cuts table lookups from 178 to 57 in a
-168-row region. The late region starts with 2,272 more visits available in
-the matched O3 replay and clears all 232 imports. During certification of
-its rows, the inline name cache avoids 195 of the first 261 name-table
-probes. Packed provider proofs cut table probes from 285 to two for the
-first 449 provider checks. HeaderInfo shares one Arc for occurrence and
-payload. The 96-slice census records 46 packed table probes after the earlier
-70 pointer probes. All 509 focused O3 checks and eight pinned Bazel CrateInfo
-comparisons pass.
-
-The 54.344 s tagged O3 replay certifies all 3,496 late rows and counts
-140,377 of 131,072 retained facts at that seal. Cached imports contribute
-125,860. The command separately reports a 140,139-fact refusal. It binds 38
-of 42 and 32 of 37 regions. The existing layouts could save 6,951 local
-and 1,481 imported edge records, leaving 873 over the cap. The local block
-forecast needs 10,531 producer visits with 523 available.
-
-The O3 range census finds 7,226 of 8,741 raw edges in ranges of 17–30.
-Exact repeats could remove 380 edges. The withdrawn streaming trial writes
-1,941 words but exhausts producer visits and undercounts logical edges.
-The withdrawn edge-pool trial leaves 202 visits at seal and preserves both
-bind counts. The earlier runs are recorded in `c06bd80a6` and `2f38b2ce2`.
-
-The 54.151 s O3 replay writes the tagged region's 8,741 edges into 2,732
-words, with full logical edge accounting and canonical pool reuse available.
-Its seal counts 133,232 retained facts, down from 140,377, with 472 visits
-available for additional packing. Bind counts stay at 38 of 42 and 32 of 37.
-The command separately refuses at 133,265 facts. All 510 focused O3 checks
-and eight pinned Bazel CrateInfo comparisons passed.
-
-Sharing package text cuts the tagged closure to 133,180 facts in a 54.533 s
-O3 replay. There are 402 packing visits left and both bind counts hold. The
-tagged region has zero local package backings. All 550 focused O3 checks and
-eight pinned Bazel CrateInfo comparisons passed.
-
-Packing empty containers saves 459 local records on the 54.696 s O3 replay.
-The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
-bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
-Bazel CrateInfo comparisons passed.
-
-The pooled File-witness index uses seven growths for 5,313 guarded slots
-and routes 2,061 File edges in the 54.713 s O3 replay. The tagged seal admits
-at 117,667 facts. Both tracked drafts bind all 42 and 37 regions. The full
-replay still hits the producer visit limit. The focused O3 witness test
-passes. Qualify the pooled index on the normal command path.
+[Extended replay history][file-cover-history] records import proof,
+edge packing and File-cover measurements. Packing 8,741 edges into 2,732
+words, sharing package text and packing empty containers moved the tagged
+seal from 140,377 down to 119,079 of 131,072 retained facts. The pooled
+File-witness trial takes 54.713 s at O3. It uses seven growths for 5,313
+guarded slots, routes 2,061 File edges and admits the tagged seal at
+117,667 facts. Both tracked drafts bind all 42 and 37 regions. The full
+extended replay reaches the producer visit limit.
 
 ### Retained Build and profiling
 
@@ -183,9 +140,9 @@ and their source and fixture links.
 [bridge]: wp1225-general-repository-workspace-design.md#selected-source-snapshot-bridge-accepted-inactive-component
 [lease]: wp1225-general-repository-workspace-design.md#physical-root-spelling-and-repeated-attachment
 [design]: wp1225-general-repository-workspace-design.md
+[cold-stages]: wp1225-general-repository-workspace-design.md#cold-repository-realization-across-bounded-stages
 [configured-frontier]: wp1225-pinned-configured-frontier.json
-[publication-history]: https://github.com/ZeromatterOSS/slug/blob/a1b92b4746afbb8d61415d1150b3fd97c8fcf426/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L69
-[regional-seed-history]: https://github.com/ZeromatterOSS/slug/blob/23ddf9a8951a7667d41db6fb58fc5563f469b125/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L27-L52
+[file-cover-history]: https://github.com/ZeromatterOSS/slug/blob/e8c155698641b48c55d4fd8818a18d7c74c5e293/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L80
 [retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
 [critical-profile]: wp1225-current-critical-profile.json
 [api]: wp1225-repository-api-source-contract.md

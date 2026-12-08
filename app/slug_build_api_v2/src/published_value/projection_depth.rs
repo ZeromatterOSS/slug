@@ -135,6 +135,7 @@ pub(super) fn adjacency(
     depset_inputs: &[u64],
     imports: &[PublishedValueArena],
     incoming: &mut [u32],
+    mut observe: impl FnMut(PublishedNodeId, PublishedEdge),
 ) -> Result<ProjectionAdjacency, PublishedValueError> {
     const { assert!(EDGE_LIMIT <= u32::MAX as usize) };
     if rows.len() != layout.rows || incoming.len() != layout.rows {
@@ -143,7 +144,7 @@ pub(super) fn adjacency(
     let mut adjacency = Vec::with_capacity(layout.references);
     let mut offsets = Vec::with_capacity(rows.len() + 1);
     offsets.push(0);
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
         weighted_edges(present(row)?, rows, edges, depset_inputs, imports, |edge| {
             if adjacency.len() == layout.references {
                 return Err(PublishedValueError::Invalid("projection reference count"));
@@ -153,6 +154,7 @@ pub(super) fn adjacency(
                     .get_mut(node.index())
                     .ok_or(PublishedValueError::Invalid("node"))? += 1;
             }
+            observe(PublishedNodeId(index as u32), edge.edge());
             adjacency.push(edge);
             Ok(())
         })?;

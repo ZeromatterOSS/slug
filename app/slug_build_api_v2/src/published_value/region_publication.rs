@@ -1,7 +1,6 @@
 //! Own a regional draft through exact certification and original binding.
 use std::mem::size_of;
 
-use super::region_body_accounting::RegionBody;
 use super::region_body_accounting::RegionBodyPayments;
 use super::regions::edges::RebasedEdges;
 use super::regions::edges::RebasedRegion;
@@ -79,9 +78,34 @@ impl GroupedImportSeed {
 impl PublishedValueArenaBuilder {
     /// Consume the checked draft without constructing an aggregate arena.
     pub fn emit_regions_for_originals(
+        self,
+        root_count: usize,
+        groups: &[&[PublishedNodeId]],
+    ) -> Result<EmittedPublishedValueRegions, PublishedValueError> {
+        self.emit_regions(root_count, groups, None)
+    }
+
+    /// The producer lends identities for originals that were already frozen
+    /// when captured. Only exact File occurrences and native backings can
+    /// share an import; unidentified originals keep their own guard.
+    pub fn emit_regions_with_file_cover(
+        self,
+        root_count: usize,
+        groups: &[&[PublishedNodeId]],
+        index: &dyn PublishedFileCoverIndex,
+        frozen_occurrence: &dyn Fn(PublishedRootSlot) -> Option<NonZeroUsize>,
+    ) -> Result<EmittedPublishedValueRegions, PublishedValueError> {
+        self.emit_regions(root_count, groups, Some((index, frozen_occurrence)))
+    }
+
+    fn emit_regions(
         mut self,
         root_count: usize,
         groups: &[&[PublishedNodeId]],
+        file_cover: Option<(
+            &dyn PublishedFileCoverIndex,
+            &dyn Fn(PublishedRootSlot) -> Option<NonZeroUsize>,
+        )>,
     ) -> Result<EmittedPublishedValueRegions, PublishedValueError> {
         self.admit_seal()?;
         if root_count > NODE_LIMIT {
@@ -96,11 +120,39 @@ impl PublishedValueArenaBuilder {
             charge: &mut |_, _| Ok(()),
             result: None,
         };
-        let (_, mut placement) = self.plan_region_placement(depth, &mut request)?;
+        let mut file_coverage = file_cover
+            .filter(|_| {
+                !self
+                    .owner_roots
+                    .iter()
+                    .any(|owner| self.owner_seen[&owner.storage_identity()].explicit_root)
+            })
+            .map(|(index, _)| {
+                regions::file_cover::Observations::new(
+                    index,
+                    (BYTE_LIMIT - self.charged_bytes()) / 8,
+                )
+            });
+        let (_, mut placement) =
+            self.plan_region_placement(depth, &mut request, file_coverage.as_mut())?;
+        if let Some(coverage) = &mut file_coverage {
+            coverage.begin_placement(placement.len());
+        }
         // Each destination will seal its own rebased slots. Placement only
         // needs the original slots validated in row order.
-        self.place_original_slots(root_count, |index| placement.assign(index))?;
-        drop(std::mem::take(&mut self.slots));
+        self.place_original_slots(root_count, |index| {
+            let region = placement.assign(index)?;
+            if let Some(coverage) = &mut file_coverage
+                && matches!(self.rows[index], Some(PublishedNode::SourceArtifact(_)))
+            {
+                coverage.place_file(region);
+            }
+            Ok(())
+        })?;
+        if let Some(coverage) = &file_coverage {
+            self.producer_scratch()
+                .charge_bytes(coverage.allocated_bytes())?;
+        }
         let (layout, offsets) = placement.finish()?;
         for _ in 0..self.owner_roots.len() {
             self.charge_visit()?;
@@ -117,11 +169,31 @@ impl PublishedValueArenaBuilder {
             import_count: self.imports.len(),
             import_rows: self.max_import_rows,
         };
+        let routes = if let (Some((_, frozen_occurrence)), Some(observations)) =
+            (file_cover, file_coverage)
+        {
+            regions::file_cover::plan(
+                regions::file_cover::Inputs {
+                    layout: &layout,
+                    rows: &self.rows,
+                    slots: &self.slots,
+                    imports: &self.imports,
+                    frozen_occurrence,
+                },
+                observations,
+                &mut work_left,
+                &mut bytes_left,
+            )?
+        } else {
+            regions::file_cover::Routes::default()
+        };
+        drop(std::mem::take(&mut self.slots));
         let regions = regions::edges::emit(
             &layout,
             self.rows,
             offsets,
             source,
+            &routes,
             |work, bytes| debit(&mut work_left, &mut bytes_left, work, bytes),
             |_, _| Ok(()),
         )?;

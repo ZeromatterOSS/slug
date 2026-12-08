@@ -68,6 +68,7 @@ pub use leaf::PublishedLeaf;
 pub use owner::*;
 pub use regions::PublishedValueRegions;
 pub use regions::RegionRebaseReport;
+pub use regions::file_cover::PublishedFileCoverIndex;
 pub use rows::*;
 pub use runfiles::*;
 pub use shared_input::ImmutablePublicationInput;

@@ -282,6 +282,26 @@ pub(super) fn checked_adjacency(
     imports: &[PublishedValueArena],
     incoming: &mut [u32],
 ) -> Result<ProjectionAdjacency, PublishedValueError> {
+    observed_adjacency(
+        layout,
+        rows,
+        edges,
+        depset_inputs,
+        imports,
+        incoming,
+        |_, _| {},
+    )
+}
+
+pub(super) fn observed_adjacency(
+    layout: ProjectionLayout,
+    rows: &[Option<PublishedNode>],
+    edges: EdgeView<'_>,
+    depset_inputs: &[u64],
+    imports: &[PublishedValueArena],
+    incoming: &mut [u32],
+    observe: impl FnMut(PublishedNodeId, PublishedEdge),
+) -> Result<ProjectionAdjacency, PublishedValueError> {
     let resolve = |e: PublishedEdge| -> Result<&PublishedNode, PublishedValueError> {
         match e {
             PublishedEdge::Local(n) => rows
@@ -302,7 +322,15 @@ pub(super) fn checked_adjacency(
             }
         }
     }
-    depth::adjacency(layout, rows, edges, depset_inputs, imports, incoming)
+    depth::adjacency(
+        layout,
+        rows,
+        edges,
+        depset_inputs,
+        imports,
+        incoming,
+        observe,
+    )
 }
 
 pub(crate) fn validate_value(

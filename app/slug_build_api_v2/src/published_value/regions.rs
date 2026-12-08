@@ -11,6 +11,8 @@ use super::*;
 
 #[path = "region_edges.rs"]
 pub(super) mod edges;
+#[path = "region_file_cover.rs"]
+pub(super) mod file_cover;
 
 const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
 
@@ -219,8 +221,12 @@ pub(super) struct RegionPlacement {
 }
 
 impl RegionPlacement {
+    pub(super) fn len(&self) -> usize {
+        self.sized.sizes.len()
+    }
+
     /// Called in reservation order by the existing original-slot walk.
-    pub(super) fn assign(&mut self, index: usize) -> Result<(), PublishedValueError> {
+    pub(super) fn assign(&mut self, index: usize) -> Result<usize, PublishedValueError> {
         let mask = self.sized.masks[index].sent;
         let component = self.sized.linked[index].leader as usize;
         let key = region_key(mask, self.sized.source_files, component);
@@ -244,7 +250,7 @@ impl RegionPlacement {
         self.locations
             .push((u32::from(group) << u16::BITS) | region.len);
         region.len += 1;
-        Ok(())
+        Ok(usize::from(group))
     }
 
     pub(super) fn finish(
@@ -313,6 +319,7 @@ impl PublishedValueRegions {
             rows,
             offsets,
             source,
+            &file_cover::Routes::default(),
             |work, bytes| {
                 charge(work, bytes)?;
                 report.work += work;
@@ -635,6 +642,7 @@ impl RegionDraft<'_> {
         root_groups: &[&[PublishedNodeId]],
         isolate_file_targets: bool,
         captured: Option<CapturedRegions>,
+        mut file_coverage: Option<&mut file_cover::Observations<'_>>,
         mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<((usize, usize), SizedRegions), PublishedValueError> {
         if root_groups.len() > u64::BITS as usize {
@@ -693,14 +701,26 @@ impl RegionDraft<'_> {
             }
         }
         let mut incoming = vec![0; len];
-        let adjacency = projection::checked_adjacency(
-            layout,
-            self.rows,
-            EdgeView::Stored(self.edges),
-            self.depset_inputs,
-            self.imports,
-            &mut incoming,
-        )?;
+        let adjacency = if let Some(coverage) = &mut file_coverage {
+            projection::observed_adjacency(
+                layout,
+                self.rows,
+                EdgeView::Stored(self.edges),
+                self.depset_inputs,
+                self.imports,
+                &mut incoming,
+                |row, edge| coverage.edge(self.rows, row, edge),
+            )?
+        } else {
+            projection::checked_adjacency(
+                layout,
+                self.rows,
+                EdgeView::Stored(self.edges),
+                self.depset_inputs,
+                self.imports,
+                &mut incoming,
+            )?
+        };
         let mut started = vec![0u64; queue_words];
         let mut queued = vec![0; queue_words];
         let mut pending = VecDeque::with_capacity(len);
@@ -748,10 +768,15 @@ impl RegionDraft<'_> {
                 };
                 if let Some(child) = child {
                     relay(child);
-                } else if mask != 0 {
+                } else if mask != 0 || file_coverage.is_some() {
                     self.callable_edges(row, |edge| {
                         charge(1, 0)?;
-                        if let PublishedEdge::Local(child) = edge {
+                        if let Some(coverage) = &mut file_coverage {
+                            coverage.edge(self.rows, row, edge);
+                        }
+                        if mask != 0
+                            && let PublishedEdge::Local(child) = edge
+                        {
                             relay(child);
                         }
                         Ok(())

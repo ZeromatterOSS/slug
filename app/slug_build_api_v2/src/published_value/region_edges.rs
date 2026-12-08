@@ -7,6 +7,7 @@ use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
 use super::edge_backing::PackedEdgeWords;
 use super::edge_backing::RegionalEdgeWriter;
+use super::file_cover::Routes;
 use super::*;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -49,6 +50,7 @@ pub(in crate::published_value) fn emit(
     rows: Vec<Option<PublishedNode>>,
     offsets: projection::ProjectionOffsets,
     source: RegionSources<'_>,
+    file_routes: &Routes,
     mut charge: impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
     mut observe: impl FnMut(usize, &PublishedNode) -> Result<(), PublishedValueError>,
 ) -> Result<Box<[RebasedRegion]>, PublishedValueError> {
@@ -112,6 +114,7 @@ pub(in crate::published_value) fn emit(
             group,
             layout,
             source,
+            file_routes,
             charge: &mut charge,
             successors: &mut successors,
             output,
@@ -172,6 +175,7 @@ struct Rebase<'a> {
     group: usize,
     layout: &'a PublishedValueRegions,
     source: RegionSources<'a>,
+    file_routes: &'a Routes,
     charge: Charge<'a>,
     successors: &'a mut Vec<PublishedDepsetInput>,
     output: &'a mut RegionOutput,
@@ -219,6 +223,7 @@ impl Rebase<'_> {
 
     fn edge(&mut self, edge: PublishedEdge) -> Result<PublishedEdge, PublishedValueError> {
         self.reference()?;
+        let edge = self.file_routes.resolve(self.group, edge);
         let (owner, node) = match edge {
             PublishedEdge::Local(old) => {
                 let (group, node) = self
@@ -618,6 +623,7 @@ mod tests {
                     import_count: 0,
                     import_rows: 0,
                 },
+                &Routes::default(),
                 charge,
                 |_, _| Ok(()),
             )
@@ -690,6 +696,7 @@ mod tests {
                 ],
                 projection::ProjectionOffsets::for_test(vec![0, count, count, count]),
                 source,
+                &Routes::default(),
                 charge,
                 |_, _| Ok(()),
             )

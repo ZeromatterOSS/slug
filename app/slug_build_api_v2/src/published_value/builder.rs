@@ -1120,8 +1120,9 @@ impl PublishedValueArenaBuilder {
             self.count_local_backing_reuse(&sources, &row_backings, &name_rows)?;
         let slot_count = self.slots.len();
         let (original_slots, placement) = if let Some(request) = regions.as_deref_mut() {
-            let (heights, mut placement) = self.plan_region_placement(depth, request)?;
-            let slots = self.finish_original_slots(root_count, |index| placement.assign(index))?;
+            let (heights, mut placement) = self.plan_region_placement(depth, request, None)?;
+            let slots =
+                self.finish_original_slots(root_count, |index| placement.assign(index).map(drop))?;
             (slots, Some((heights, placement.finish()?)))
         } else {
             (self.finish_original_slots(root_count, |_| Ok(()))?, None)
@@ -1340,6 +1341,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         depth: projection::ProjectionLayout,
         request: &mut regions::RegionRequest<'_>,
+        file_coverage: Option<&mut regions::file_cover::Observations<'_>>,
     ) -> Result<((usize, usize), regions::RegionPlacement), PublishedValueError> {
         let work_limit = NODE_LIMIT - self.charged_visits();
         let scratch_limit = BYTE_LIMIT - self.charged_bytes();
@@ -1368,6 +1370,7 @@ impl PublishedValueArenaBuilder {
             request.groups,
             request.isolate_file_targets,
             captured,
+            file_coverage,
             &mut charge,
         )?;
         let placement = sized.begin_placement(charge)?;

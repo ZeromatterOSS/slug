@@ -166,6 +166,10 @@ Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena
 guard and charges its full closure. Partial coverage lowers locally.
+Regional File coverage can also route an exact frozen occurrence through an
+already-held source guard when its native backing matches. Imported witness
+coordinates index bounded arena spans in one paid row pool. Every reference
+to a removable guard needs an admitted destination before any edge changes.
 The native File index cites the anchor and recent alias in one bucket.
 Other aliases use the original identity lookup. Reservation joins each alias
 to its anchor's retention component. At seal, ranked masks and encoded rows
