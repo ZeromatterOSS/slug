@@ -108,11 +108,12 @@ Local-only regional closure proofs retain the paid ordinal index over their
 dense backing words. File cover builds local witnesses during placement when
 its full inventory fits. The 12,662-row draft saves 2,980 capture visits and
 completes 43 region binds, up from 25. Scalar seal certification increases
-that count to 53. The next region exhausts work while auditing its 49 imports.
-DICE and configuration reach 131,311 and 131,159 import facts. Sampled edge
-buffers offer no local-prefix savings. All 446 Build API, 233 Analysis and
-eight pinned Bazel checks pass at O3. The 54.009 s extended replay returns all
-903 locked Generate entries. The 27 s gate is open.
+that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
+visits. The next region audits 45 prior imports and four siblings, reaching
+283 closure visits before the cap. DICE and configuration reach 131,311 and
+131,159 import facts. All 447 Build API, 233 Analysis and eight pinned Bazel
+checks pass at O3. The 54.195 s extended replay returns all 903 locked Generate
+entries. The 27 s gate is open.
 
 ### Retained Build and profiling
 

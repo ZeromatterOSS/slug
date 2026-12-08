@@ -252,10 +252,9 @@ reference. A new prepaid root checks its storage payment before admission.
 Regional seeds can pay guard storage in the shared producer bank. A consumer
 can keep that paid proof in its seal and includes its prefix bytes in the
 retained forecast. Named predecessors carry their own charges.
-Grouped and single-prior seed selection share the import-mask scan. The
-producer pays the group table only for repeated prior roots. A sparse plan
-keeps repeated ordinals in prior order when writing and reading them costs
-less than the dense scan. Both the ordinal buffer and its traversal are paid.
+Rebase records each prior root's second consumer in a paid bitmap. Sparse
+seed scans read its repeated ordinals in prior order. Group selection checks
+singleton anchors as well and allocates its group table for repeated roots.
 When a group qualifies through retained coverage, each prior root must have
 a complete sealed proof. The first consumer builds the union for the group.
 The inherited subtotal includes that seed's backing credits. The final seal

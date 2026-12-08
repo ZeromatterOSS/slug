@@ -29,8 +29,57 @@ pub(in crate::published_value) struct RebasedRegion {
 pub(in crate::published_value) struct PriorImportUses {
     pub(in crate::published_value) masks: Vec<u64>,
     pub(in crate::published_value) repeated_consumers: u64,
-    pub(in crate::published_value) repeated: usize,
+    pub(in crate::published_value) repeated: RepeatedPriorImports,
     pub(in crate::published_value) declarations: usize,
+}
+
+pub(in crate::published_value) struct RepeatedPriorImports {
+    words: Vec<u64>,
+    len: usize,
+}
+
+impl RepeatedPriorImports {
+    pub(in crate::published_value) fn word_count(roots: usize) -> usize {
+        roots.div_ceil(u64::BITS as usize)
+    }
+
+    pub(in crate::published_value) fn new(roots: usize) -> Self {
+        Self {
+            words: vec![0; Self::word_count(roots)],
+            len: 0,
+        }
+    }
+
+    fn record(&mut self, id: PublishedImportId) {
+        let word_bits = u64::BITS as usize;
+        let word = &mut self.words[id.index() / word_bits];
+        let bit = 1 << (id.index() % word_bits);
+        debug_assert_eq!(*word & bit, 0);
+        *word |= bit;
+        self.len += 1;
+    }
+
+    pub(in crate::published_value) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(in crate::published_value) fn scan_work(&self) -> usize {
+        self.words.len() + self.len
+    }
+
+    pub(in crate::published_value) fn ordinals(&self) -> impl Iterator<Item = usize> + '_ {
+        self.words.iter().enumerate().flat_map(|(word, &bits)| {
+            let mut bits = bits;
+            std::iter::from_fn(move || {
+                if bits == 0 {
+                    return None;
+                }
+                let lane = bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                Some(word * u64::BITS as usize + lane)
+            })
+        })
+    }
 }
 
 pub(in crate::published_value) struct RebasedEdges {
@@ -235,7 +284,9 @@ impl Rebase<'_> {
                 // Each region registers a coordinate once. A second user
                 // makes this prior eligible for a grouped seed.
                 let previous = *mask;
-                uses.repeated += usize::from(mask.is_power_of_two());
+                if previous.is_power_of_two() {
+                    uses.repeated.record(prior);
+                }
                 *mask |= 1 << self.group;
                 if previous != 0 {
                     uses.repeated_consumers |= *mask;

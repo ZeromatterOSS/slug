@@ -7,6 +7,7 @@ use super::regions::edges::RebasedEdges;
 use super::regions::edges::RebasedRegion;
 use super::regions::edges::RegionImport;
 use super::regions::edges::RegionSources;
+use super::regions::edges::RepeatedPriorImports;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::source_preparation::RelocatedSources;
 use super::*;
@@ -52,7 +53,7 @@ struct ImportGroupPlan {
     regions: u64,
     root_mask: u64,
     masks: Vec<u64>,
-    repeated_roots: Option<Vec<PublishedImportId>>,
+    repeated_roots: Option<RepeatedPriorImports>,
     sealed_seed: Option<usize>,
     sealed_only: bool,
 }
@@ -207,21 +208,22 @@ impl PublishedValueArenaBuilder {
         };
         let roots = self.imports.len();
         let region_count = layout.regions().len();
+        let repeat_words = RepeatedPriorImports::word_count(roots);
         let mut prior_uses = if roots >= 2
             && (2..=u64::BITS as usize).contains(&region_count)
             && roots * 2 <= work_left
             && debit(
                 &mut work_left,
                 &mut bytes_left,
-                roots,
-                roots * size_of::<u64>(),
+                roots + repeat_words,
+                (roots + repeat_words) * size_of::<u64>(),
             )
             .is_ok()
         {
             Some(PriorImportUses {
                 masks: vec![0; roots],
                 repeated_consumers: 0,
-                repeated: 0,
+                repeated: RepeatedPriorImports::new(roots),
                 declarations: 0,
             })
         } else {
@@ -466,48 +468,58 @@ impl EmittedPublishedValueRegions {
         else {
             return self.prepare_prior_import_seed();
         };
-        if repeated == 0 {
+        let repeat_count = repeated.len();
+        if repeat_count == 0 {
             return Ok(None);
         }
         let roots = self.prior.len();
         let prior_threshold = 2 * self.layout.regions().len() + roots + declarations;
         let group_threshold = prior_threshold + 3 * roots;
-        if roots > self.work_left {
-            return Ok(None);
-        }
-        // Rebase has already recorded and paid for the declaration summary.
-        self.charge_originals(roots, 0)?;
-        // A dense scan needs no side storage. A sparse scan pays for writing
-        // and later reading the repeated ordinals in prior import order.
-        let buckets = (2 * repeated).next_power_of_two();
-        let sparse_bytes = repeated * size_of::<PublishedImportId>();
-        let mut group_bytes = buckets * (size_of::<(u64, PriorImportGroup)>() + 1)
+        let buckets = (2 * repeat_count).next_power_of_two();
+        let group_bytes = buckets * (size_of::<(u64, PriorImportGroup)>() + 1)
             + 32
             + size_of::<[usize; u64::BITS as usize]>();
-        let sparse = 2 * repeated < roots && group_bytes + sparse_bytes <= self.bytes_left;
-        let mut group_work = repeated + buckets;
-        let scan_work = if sparse {
-            group_work += repeated;
-            group_bytes += sparse_bytes;
-            repeated
-        } else {
-            roots
-        };
-        let grouping = repeated >= 2
-            && group_work + scan_work + 2 * declarations <= self.work_left
+        let sparse = repeated.scan_work() < roots;
+        let scan_work = repeated.scan_work().min(roots);
+        let group_work = repeat_count + buckets;
+        let grouping = repeat_count >= 2
+            && roots + group_work + scan_work + 2 * declarations <= self.work_left
             && group_bytes <= self.bytes_left;
-        let mut groups = if grouping {
-            self.charge_originals(group_work, group_bytes)?;
-            fxhash::FxHashMap::<u64, PriorImportGroup>::with_capacity_and_hasher(
-                repeated,
-                Default::default(),
-            )
-        } else {
-            fxhash::FxHashMap::default()
-        };
-        let mut repeated_roots = (grouping && sparse).then(|| Vec::with_capacity(repeated));
-        let mut prior_coverage = [0; u64::BITS as usize];
         let mut best = None;
+        if !grouping {
+            if scan_work > self.work_left {
+                return Ok(None);
+            }
+            self.charge_originals(scan_work, 0)?;
+            let mut rank = |position| {
+                let arena = &self.prior[position];
+                rank_prior_seed(
+                    &mut best,
+                    position,
+                    arena,
+                    direct_import_records(arena),
+                    prior_threshold,
+                );
+            };
+            if sparse {
+                repeated.ordinals().for_each(&mut rank);
+            } else {
+                for (position, mask) in masks.iter().enumerate() {
+                    if mask.count_ones() >= 2 {
+                        rank(position);
+                    }
+                }
+            }
+            return self.bind_prior_import_seed(best);
+        }
+
+        // Group selection must see singleton anchors as well as repeats.
+        self.charge_originals(roots + group_work, group_bytes)?;
+        let mut groups = fxhash::FxHashMap::<u64, PriorImportGroup>::with_capacity_and_hasher(
+            repeat_count,
+            Default::default(),
+        );
+        let mut prior_coverage = [0; u64::BITS as usize];
         for (position, (&mask, arena)) in masks.iter().zip(&self.prior).enumerate() {
             if mask == 0 {
                 continue;
@@ -516,9 +528,6 @@ impl EmittedPublishedValueRegions {
             let is_repeated = mask.count_ones() >= 2;
             if is_repeated {
                 rank_prior_seed(&mut best, position, arena, records, prior_threshold);
-            }
-            if !grouping {
-                continue;
             }
             let coverage = sealed_import_coverage(arena);
             if let Some(coverage) = coverage {
@@ -537,9 +546,6 @@ impl EmittedPublishedValueRegions {
             }
             if !is_repeated {
                 continue;
-            }
-            if let Some(repeated) = &mut repeated_roots {
-                repeated.push(PublishedImportId::new(position)?);
             }
             let group = groups.entry(mask).or_default();
             group.roots += 1;
@@ -594,7 +600,6 @@ impl EmittedPublishedValueRegions {
         let Some((_, root_mask, regions)) = selected else {
             drop(masks);
             drop(groups);
-            drop(repeated_roots);
             return self.bind_prior_import_seed(best);
         };
         let sealed_seed = groups[&root_mask].sealed_seed.map(|(position, _)| position);
@@ -603,7 +608,7 @@ impl EmittedPublishedValueRegions {
             regions,
             root_mask,
             masks,
-            repeated_roots,
+            repeated_roots: sparse.then_some(repeated),
             sealed_seed,
             sealed_only: deferred,
         };
@@ -625,7 +630,9 @@ impl EmittedPublishedValueRegions {
         }: ImportGroupPlan,
     ) -> Result<Option<ImportSeed>, PublishedValueError> {
         let prior_count = masks.len();
-        let scan_work = repeated_roots.as_ref().map_or(prior_count, Vec::len);
+        let scan_work = repeated_roots
+            .as_ref()
+            .map_or(prior_count, RepeatedPriorImports::scan_work);
         if scan_work > self.work_left {
             return Ok(None);
         }
@@ -665,10 +672,7 @@ impl EmittedPublishedValueRegions {
             Ok(())
         };
         if let Some(roots) = repeated_roots {
-            roots
-                .into_iter()
-                .map(PublishedImportId::index)
-                .try_for_each(audit)?;
+            roots.ordinals().try_for_each(audit)?;
         } else {
             (0..prior_count).try_for_each(audit)?;
         }
@@ -1084,17 +1088,7 @@ fn sparse_consumers_share_one_deferred_proof() {
         else {
             panic!("expected a deferred group");
         };
-        assert_eq!(
-            plan.repeated_roots.as_deref(),
-            Some(
-                [
-                    PublishedImportId(0),
-                    PublishedImportId(1),
-                    PublishedImportId(2)
-                ]
-                .as_slice()
-            )
-        );
+        assert!(plan.repeated_roots.as_ref().unwrap().ordinals().eq(0..3));
         if dense {
             plan.repeated_roots = None;
         }
@@ -1118,7 +1112,7 @@ fn sparse_consumers_share_one_deferred_proof() {
     };
     let (sparse_work, sparse_shape) = build(false);
     let (dense_work, dense_shape) = build(true);
-    assert_eq!(dense_work - sparse_work, isolated.len());
+    assert_eq!(dense_work - sparse_work, isolated.len() - 1);
     assert_eq!(sparse_shape, dense_shape);
     let roots = [0, 1].map(|_| RegionRootSlots {
         slots: vec![(PublishedNodeId(0), PublishedRootSlot::new(0).unwrap())],
@@ -1366,6 +1360,45 @@ fn single_use_priors_need_no_seed_scan() {
 
 #[cfg(test)]
 #[test]
+fn sparse_prior_ranking_fits_without_scanning_unrelated_imports() {
+    for (allowance, spent) in [(5, 5), (4, 0)] {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_retention_regions().unwrap();
+        let priors = (0..130)
+            .map(|index| {
+                draft
+                    .import(source_rows(&format!("prior{index}"), 1, false))
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let roots = [[0, 63, 64], [129, 64, 63]].map(|coordinates| {
+            let edges = coordinates.map(|index| PublishedEdge::Imported {
+                arena: priors[index],
+                node: PublishedNodeId(0),
+            });
+            let edges = draft.append_edges(&edges).unwrap();
+            let root = draft.reserve().unwrap();
+            draft.set_node(root, PublishedNode::List(edges)).unwrap();
+            draft
+                .set_original_slot(root, PublishedRootSlot(root.0))
+                .unwrap();
+            [root]
+        });
+        let groups = roots.each_ref().map(|group| group.as_slice());
+        let mut emitted = draft.emit_regions_for_originals(2, &groups).unwrap();
+        let uses = emitted.prior_uses.as_ref().unwrap();
+        assert!(uses.repeated.ordinals().eq([63, 64]));
+        assert_eq!(uses.repeated.scan_work(), 5);
+        let bytes = emitted.bytes_left;
+        emitted.work_left = allowance;
+        assert!(emitted.prepare_import_seed().unwrap().is_none());
+        assert_eq!(emitted.work_left, allowance - spent);
+        assert_eq!(emitted.bytes_left, bytes);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn independent_region_binds_before_repeated_prior_seed_planning() {
     let mut draft = PublishedValueArenaBuilder::new();
     draft.track_retention_regions().unwrap();
@@ -1403,7 +1436,7 @@ fn independent_region_binds_before_repeated_prior_seed_planning() {
     let mut emitted = draft.emit_regions_for_originals(3, &groups).unwrap();
     let (shared_group, _) = emitted.layout().location(shared).unwrap();
     let uses = emitted.prior_uses.as_ref().unwrap();
-    assert_eq!(uses.repeated, 2);
+    assert_eq!(uses.repeated.len(), 2);
     assert_eq!(uses.repeated_consumers.count_ones(), 2);
     assert_eq!(uses.repeated_consumers & (1 << shared_group), 0);
 
