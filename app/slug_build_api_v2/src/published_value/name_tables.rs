@@ -172,12 +172,16 @@ impl PublishedValueArenaBuilder {
             self.name_tables.relocated = Some(Box::default());
         }
         let set = self.name_tables.relocated.as_ref().unwrap();
-        let inserted = if set.len() == set.capacity() && set.contains(&address) {
+        let needs_growth = set.len() == set.capacity();
+        let probed = needs_growth && !set.is_empty();
+        let inserted = if probed && set.contains(&address) {
             false
         } else {
-            if set.len() == set.capacity() {
+            if needs_growth {
                 let buckets = ((set.len() + 1) * 4).next_power_of_two().max(4);
-                self.charge_visit()?;
+                if probed {
+                    self.charge_visit()?;
+                }
                 self.producer_scratch()
                     .charge_bytes(buckets * (size_of::<usize>() + 1))?;
                 self.name_tables.relocated.as_mut().unwrap().reserve(1);

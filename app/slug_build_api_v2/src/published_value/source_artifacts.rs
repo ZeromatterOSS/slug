@@ -184,14 +184,16 @@ impl PublishedValueArenaBuilder {
         };
         let mut index = std::mem::take(&mut self.source_artifact_rows);
         let result = (|| {
-            // HashMap::entry can grow before returning a vacant entry. A
-            // full table needs a separate probe and admission before growth.
+            // Pay before growing the table. A populated full table first
+            // checks whether the source already has a bucket.
             if index.len() == index.capacity() {
-                if let Some(entries) = index.get_mut(&key) {
-                    return use_entry(self, SourceEntry::Present(entries), label);
+                if !index.is_empty() {
+                    if let Some(entries) = index.get_mut(&key) {
+                        return use_entry(self, SourceEntry::Present(entries), label);
+                    }
+                    self.charge_visit().map_err(&error)?;
                 }
                 let buckets = ((index.len() + 1) * 4).next_power_of_two();
-                self.charge_visit().map_err(&error)?;
                 self.producer_scratch()
                     .charge_bytes(buckets * (size_of::<(usize, SourceOccurrences)>() + 1) + 32)
                     .map_err(&error)?;

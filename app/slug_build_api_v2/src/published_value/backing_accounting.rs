@@ -1007,14 +1007,17 @@ impl PublishedValueArenaBuilder {
     ) -> Result<u32, PublishedValueError> {
         self.charge_visit()?;
         if words.len() == words.capacity() {
-            if let Some(word) = words.get_mut(&key) {
+            let has_entries = !words.is_empty();
+            if has_entries && let Some(word) = words.get_mut(&key) {
                 return Ok(merge_backing_word(word, bits));
             }
             let mut word = self.inherited_backing_word(key)?;
             let new_key = word == 0;
             let repeated = merge_backing_word(&mut word, bits);
             if repeated != bits.count_ones() {
-                self.charge_visit()?;
+                if has_entries {
+                    self.charge_visit()?;
+                }
                 let growth = table_storage_bytes::<BackingWord>((words.len() + 1) * 4);
                 self.producer_scratch().charge_bytes(growth)?;
                 if new_key {
@@ -1148,13 +1151,16 @@ impl PublishedValueArenaBuilder {
         }
         let map = &mut self.retained_backings.seen;
         if map.len() == map.capacity() {
-            if let Some(prior) = map.get_mut(&backing) {
+            let has_entries = !map.is_empty();
+            if has_entries && let Some(prior) = map.get_mut(&backing) {
                 return prior.repeat(shared, backing, facts, backing_bytes, route);
             }
-            // A full table needs an extra probe and a metered reservation
-            // before asking for an entry. Hits must never grow the table.
+            // The first bucket needs storage. A populated full table also
+            // pays for the probe that distinguished misses from hits.
             let scratch = backing_table_growth_bytes(map);
-            self.charge_visit()?;
+            if has_entries {
+                self.charge_visit()?;
+            }
             self.producer_scratch().charge_bytes(scratch)?;
             self.retained_backings.scratch_bytes += scratch;
             self.retained_backings.seen.reserve(1);

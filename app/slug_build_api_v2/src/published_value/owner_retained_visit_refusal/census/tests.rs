@@ -161,9 +161,9 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
         + imported_only.0.local_shape.visits;
     // Two intrinsic part records, seven explicit arena references and two
     // nested diamond edges. Each source header also admits its payment guard.
-    // Three source headers, four backing probes and two memo reservations.
+    // Three source headers, four backing probes and one populated-table recheck.
     // The repeated authority uses its memo.
-    let work = 11usize + 22 + 3 + 4 + 2;
+    let work = 11usize + 22 + 3 + 4 + 1;
     let shared_rows = 4 * authority.data().root.repository_mapping.len();
     let shared_source_descriptors = source_facts
         - authority.repeated_mapping_rows() as usize

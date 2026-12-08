@@ -1013,15 +1013,21 @@ fn partial_providers_share_the_declared_schema_and_keep_their_field_order() {
 fn local_backing_entry_pays_for_the_probes_it_uses() {
     let mut builder = PublishedValueArenaBuilder::new();
     let mut entries = fxhash::FxHashMap::<usize, u32>::default();
-    let mut insert = |entries: &mut _, key, work, expected| {
+    let mut insert = |entries: &mut fxhash::FxHashMap<usize, u32>, key, work, expected| {
         let before = builder.checked_producer_work().unwrap();
+        let scratch = builder.producer_scratch_bytes;
+        let capacity = entries.capacity();
         let inserted = builder
             .update_backing_entry(entries, key, |_, prior| Ok(prior.is_none().then_some(1)))
             .unwrap();
         assert_eq!(inserted, expected);
         assert_eq!(builder.checked_producer_work().unwrap() - before, work);
+        assert_eq!(
+            builder.producer_scratch_bytes > scratch,
+            entries.capacity() > capacity
+        );
     };
-    insert(&mut entries, 0, 2, true);
+    insert(&mut entries, 0, 1, true);
     let capacity = entries.capacity();
     for key in 1..capacity {
         insert(&mut entries, key, 1, true);

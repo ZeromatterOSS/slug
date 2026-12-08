@@ -583,7 +583,12 @@ impl PublishedValueArenaBuilder {
         let RowBackingIndex::Regional(entries) = &self.local_row_backings.index else {
             return Ok(None);
         };
-        let entry = entries.get(&row.key);
+        let has_entries = !entries.is_empty();
+        let entry = if has_entries {
+            entries.get(&row.key)
+        } else {
+            None
+        };
         let imported = entry.and_then(|entry| entry.imported);
         if let Some(imported) = imported.filter(|body| body.kind == row.body.kind) {
             if imported.visits != row.body.visits {
@@ -615,7 +620,9 @@ impl PublishedValueArenaBuilder {
             return Ok(Some(RegionalImportRow::Repeated));
         }
         if needs_growth {
-            self.charge_visit()?;
+            if has_entries {
+                self.charge_visit()?;
+            }
             self.charge_backing_growth::<usize, RegionalBackingEntry>(
                 self.local_row_backings.index.len(),
             )?;
@@ -1195,17 +1202,19 @@ impl PublishedValueArenaBuilder {
     ) -> Result<bool, PublishedValueError> {
         self.charge_visit()?;
         if entries.len() == entries.capacity() {
-            // Entry can grow a full table. Resolve hits first, and pay for
-            // the additional probe and possible growth for a missing key.
-            if let Some(entry) = entries.get_mut(&key) {
-                return Ok(if let Some(updated) = update(self, Some(entry))? {
-                    *entry = updated;
-                    true
-                } else {
-                    false
-                });
+            // A populated full table must resolve hits before growing. An
+            // empty table can reserve its first bucket without a lookup.
+            if !entries.is_empty() {
+                if let Some(entry) = entries.get_mut(&key) {
+                    return Ok(if let Some(updated) = update(self, Some(entry))? {
+                        *entry = updated;
+                        true
+                    } else {
+                        false
+                    });
+                }
+                self.charge_visit()?;
             }
-            self.charge_visit()?;
             self.charge_backing_growth::<K, V>(entries.len())?;
         }
         Ok(match entries.entry(key) {

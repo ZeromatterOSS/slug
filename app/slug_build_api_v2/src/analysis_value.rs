@@ -1410,8 +1410,12 @@ pub struct AnalysisValue(Arc<AnalysisValueData>);
 #[derive(Debug)]
 pub struct SourceArtifactOrdinals {
     scope: Option<NonZeroU32>,
-    next: AtomicU32,
+    lanes: [AtomicU32; SOURCE_ORDINAL_LANES],
 }
+
+const SOURCE_ORDINAL_LANE_BITS: u32 = 6;
+const SOURCE_ORDINAL_LANES: usize = 1 << SOURCE_ORDINAL_LANE_BITS;
+const SOURCE_ORDINAL_OFFSET_BITS: u32 = u32::BITS - SOURCE_ORDINAL_LANE_BITS;
 
 impl Default for SourceArtifactOrdinals {
     fn default() -> Self {
@@ -1426,22 +1430,57 @@ impl Default for SourceArtifactOrdinals {
             .and_then(NonZeroU32::new);
         Self {
             scope,
-            next: AtomicU32::new(0),
+            lanes: [const { AtomicU32::new(0) }; SOURCE_ORDINAL_LANES],
         }
     }
 }
 
 impl SourceArtifactOrdinals {
-    fn allocate(&self) -> Option<NonZeroU64> {
+    fn allocate(&self, label: &CanonicalLabel) -> Option<NonZeroU64> {
         use std::sync::atomic::Ordering::Relaxed;
 
         let scope = u64::from(self.scope?.get());
-        let ordinal = self
-            .next
-            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+        // Independent packages often allocate Files in parallel. Keep each
+        // package's ordinals close so its sealed proofs reuse whole words.
+        let lane =
+            (fxhash::hash64(label.package()) >> (u64::BITS - SOURCE_ORDINAL_LANE_BITS)) as usize;
+        let offset = self.lanes[lane]
+            .fetch_update(Relaxed, Relaxed, |next| {
+                (next < 1 << SOURCE_ORDINAL_OFFSET_BITS).then(|| next + 1)
+            })
             .ok()?;
+        let ordinal = (lane as u32) << SOURCE_ORDINAL_OFFSET_BITS | offset;
         NonZeroU64::new(scope << u32::BITS | u64::from(ordinal))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn interleaved_packages_can_keep_source_artifacts_in_separate_words() {
+    let first = CanonicalLabel::parse("@@//first:file").unwrap();
+    let probe = SourceArtifactOrdinals::default();
+    let lane = |label: &CanonicalLabel| {
+        (probe.allocate(label).unwrap().get() as u32 >> SOURCE_ORDINAL_OFFSET_BITS) as usize
+    };
+    let first_lane = lane(&first);
+    let second = (0..SOURCE_ORDINAL_LANES)
+        .map(|index| CanonicalLabel::parse(&format!("@@//other{index}:file")).unwrap())
+        .find(|label| lane(label) != first_lane)
+        .unwrap();
+
+    let ordinals = SourceArtifactOrdinals::default();
+    let base = ordinals.allocate(&first).unwrap().get();
+    let other = ordinals.allocate(&second).unwrap().get();
+    assert_ne!(base >> 6, other >> 6);
+    for offset in 1..u64::from(u64::BITS) {
+        assert_eq!(ordinals.allocate(&first).unwrap().get(), base + offset);
+        assert_eq!(ordinals.allocate(&second).unwrap().get(), other + offset);
+    }
+    let limit = 1 << SOURCE_ORDINAL_OFFSET_BITS;
+    ordinals.lanes[first_lane].store(limit - 1, std::sync::atomic::Ordering::Relaxed);
+    assert!(ordinals.allocate(&first).is_some());
+    assert!(ordinals.allocate(&first).is_none());
+    assert!(ordinals.allocate(&second).is_some());
 }
 
 /// Owning allocation-identity key for transient Starlark value projection.
@@ -1668,9 +1707,10 @@ impl AnalysisValue {
         label: CanonicalLabel,
         ordinals: Option<&SourceArtifactOrdinals>,
     ) -> Self {
+        let ordinal = ordinals.and_then(|ordinals| ordinals.allocate(&label));
         Self::new(AnalysisValueData::Artifact(
             AnalysisArtifact::Source(label),
-            ordinals.and_then(SourceArtifactOrdinals::allocate),
+            ordinal,
         ))
     }
 

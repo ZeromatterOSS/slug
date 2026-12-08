@@ -331,8 +331,8 @@ fn a_sibling_row_index_preserves_local_and_imported_overlap_credits() {
     let (regional, regional_imported, regional_work) = build(true);
     assert_eq!(regional_imported, regular_imported);
     assert_eq!(regional.shape().visits, regular.shape().visits);
-    // The imported proof saves a lookup for the package text as well.
-    assert_eq!(regular_work - regional_work, 3);
+    // The imported proof saves the package text and File backing encounters.
+    assert_eq!(regular_work - regional_work, 2);
 }
 
 #[test]

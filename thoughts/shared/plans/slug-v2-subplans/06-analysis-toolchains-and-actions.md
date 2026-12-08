@@ -184,7 +184,9 @@ Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
 equality, ordering and hashing. Configured source targets obtain names and
 guarded ordinals from a bounded workspace pool. Native source Files carry a
-workspace ordinal minted with the actual allocation. Arena certificates count
+workspace ordinal minted with the actual allocation. A package hash selects
+one of 64 fixed counters. Each counter supplies a contiguous ordinal range
+with its own backing words. Arena certificates count
 exact repository and package allocations and merge weighted masks for File
 backings and target names. Each inherited word includes the corresponding
 predecessor bits. Source forecasts include full backing capacity.
@@ -227,7 +229,8 @@ destination checks its rebased slots at seal. A complete identity map derives
 each slot from its logical row ID and arena bounds. Offset and sparse maps
 count their stored records, and every original root counts separately.
 Body payments and local row backings check and insert with one probe within
-admitted capacity. Growth pays for another probe and new buckets. An inline
+admitted capacity. Backing tables prepay their first buckets directly.
+A miss in a populated full table pays an extra probe before growth. An inline
 cache reuses exact local row and packed-word proofs through dense ordinals.
 Each word merges at admission. Sealing transfers the paid dense word array
 into the arena. A region with only local backing words keeps its paid
