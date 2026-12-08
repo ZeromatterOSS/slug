@@ -172,6 +172,8 @@ def main() -> int:
     ))
     parser.add_argument("--scratch-dir", type=Path, default=Path(tempfile.gettempdir()))
     parser.add_argument("--min-free-bytes", type=int, default=0)
+    parser.add_argument("--max-disk-growth-bytes", type=int, metavar="BYTES",
+                        help="stop if observed usage on the scratch filesystem grows past this budget")
     parser.add_argument("--timeout", type=int, required=True, metavar="SECONDS")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -180,13 +182,16 @@ def main() -> int:
         command = command[1:]
     if not command or args.min_free_bytes < 0 or args.timeout <= 0:
         parser.error("expected a command, a positive timeout, and nonnegative free bytes")
+    if args.max_disk_growth_bytes is not None and args.max_disk_growth_bytes <= 0:
+        parser.error("disk growth budget must be positive")
 
     try:
         with supervised_scratch_directory(args.scratch_dir, args.min_free_bytes) as root:
             logs = root / "command"
+            growth = None if args.max_disk_growth_bytes is None else (root, args.max_disk_growth_bytes)
             try:
                 result = capture(command, cwd=Path.cwd(), timeout=args.timeout,
-                                 log_prefix=logs, env=scratch_env(root))
+                                 log_prefix=logs, env=scratch_env(root), disk_growth=growth)
             finally:
                 _write_logs(logs)
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:

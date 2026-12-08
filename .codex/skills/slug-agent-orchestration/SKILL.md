@@ -174,9 +174,9 @@ with a fixed scratch parent outside the workspace. Reuse the workspace inside
 that slot across lanes. Leave overlays, Bazel output bases, unpacked fixtures
 and bounded logs there for supervised teardown. Skip sibling worktrees, clones
 and standalone `.bp*` roots.
-Check free space before large trials and verify the slot is gone before the next
-batch. After a hard interrupt, stop the daemons, remove the directory named in
-the reservation file and then remove that file.
+For large trials, reserve free space and use `--max-disk-growth-bytes` or
+`capture(..., disk_growth=(root, bytes))`. Verify cleanup before the next batch.
+After a hard interrupt, stop the daemons and remove the recorded slot and marker.
 
 At acceptance or a genuine blocker, update the owner contract for changed
 architecture/gates and the manifest/canonical plan for scheduling. Run the plan

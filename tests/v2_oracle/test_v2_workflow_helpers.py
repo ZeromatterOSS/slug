@@ -218,6 +218,20 @@ class WorkflowHelpersTest(unittest.TestCase):
             self.assertIn(diagnostic, result.stderr)
             self.assertEqual([], list(self.root.iterdir()))
 
+    def test_scoped_run_retires_scratch_after_disk_growth(self) -> None:
+        write = (
+            "import os, time; from pathlib import Path; "
+            "with_output = Path(os.environ['TMPDIR'], 'large').open('wb'); "
+            "with_output.write(os.urandom(4 << 20)); with_output.flush(); "
+            "os.fsync(with_output.fileno()); with_output.close(); "
+        )
+        for tail in ("", "os.close(1); os.close(2); time.sleep(30)"):
+            with self.subTest(tail=tail):
+                result = self.scoped(write + tail, "--max-disk-growth-bytes", str(1 << 20))
+                self.assertEqual(1, result.returncode, result.stderr)
+                self.assertIn(b"1048576-byte growth budget", result.stderr)
+                self.assertEqual([], list(self.root.iterdir()))
+
     def test_oracle_run_retires_bazel_and_disposes_of_default_artifacts(self) -> None:
         binary = self.root / "bazel"
         events = self.root / "events"
