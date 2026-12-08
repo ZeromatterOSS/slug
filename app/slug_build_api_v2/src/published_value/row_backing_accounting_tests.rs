@@ -1054,9 +1054,14 @@ fn header_dependency_slices_preserve_the_weight_at_the_packed_boundary() {
     for (direct, packed) in [(255, true), (256, false)] {
         let headers = create(vec![leaf.clone(); direct].into());
         let mut builder = PublishedValueArenaBuilder::new();
+        let before = builder.charged_visits();
         for _ in 0..2 {
             builder.index_header_dependencies(&headers).unwrap();
         }
+        assert!(
+            builder.charged_visits() - before <= 2,
+            "the folded dependency count proves there are no child slices to index",
+        );
         let proofs = builder.finish_row_backings();
         assert_eq!(proofs.repeated_visits, direct);
         if packed {

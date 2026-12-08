@@ -1127,7 +1127,10 @@ impl PublishedValueArenaBuilder {
             );
             self.index_local_backing(row, 0, references)?
         };
-        if first {
+        // Construction folds the parent slice length and every child's
+        // dependency count. An exact match proves all children are leaves.
+        let all_children_are_leaves = references == direct && references != u32::MAX;
+        if first && !all_children_are_leaves {
             for child in children {
                 self.index_header_dependencies(child)?;
             }

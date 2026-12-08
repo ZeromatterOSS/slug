@@ -18,7 +18,6 @@ reaches `WorkDeadline` in every lane. At 1, 4, 8 and 16 workers it completes
 111, 159, 184 and 188 Archives, with 157, 205, 231 and 234 finalizations.
 Mixed graph wall time is 8.17, 6.90, 6.23 and 5.81 s. From eight to sixteen
 test workers, graph CPU rises from 40.2 to 53.4 s. XZ stays near 4.02 s.
-An earlier extended 24-root replay reached 386 Archives and 433 finalizations.
 
 Staged writer turns collect already-demanded checkout metadata through the
 normal observer. Each candidate in the paired O3 replay publishes 560 early
@@ -59,13 +58,18 @@ words, sharing package text and packing empty containers moved the tagged
 seal from 140,377 down to 119,079 of 131,072 retained facts. The pooled
 File-witness trial takes 54.713 s at O3. It uses seven growths for 5,313
 guarded slots, routes 2,061 File edges and admits the tagged seal at
-117,667 facts. Both tracked drafts bind all 42 and 37 regions. The full
-extended replay reaches the producer visit limit.
+117,667 facts. Both tracked drafts bind all 42 and 37 regions.
 
 The arena seal records local File row kinds. Capture walks each eligible
 source shard once and skips row scans in arenas without File targets or
 eligible shards. All 435 Build API and 238 Analysis tests pass at O3, along
 with eight pinned Bazel CrateInfo and action comparisons.
+
+The header dependency summary skips walking children when their direct
+references account for the full count. The 255- and 256-child cases retain
+all references with at most two producer visits. Matched extended O3
+replays reach 386 Archives and 433 finalizations. Both still hit 65,536
+producer visits, with the final refusal in shared-input auditing.
 
 ### Retained Build and profiling
 
