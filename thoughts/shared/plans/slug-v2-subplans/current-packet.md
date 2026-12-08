@@ -131,12 +131,12 @@ Packed indexes save 139–144 words across slot 17, DICE and configuration.
 All three pass their previous refusals. Sparse seed ranking reads candidate
 consumers' rebased imports and cuts the largest dispatch from 697 to 572
 producer visits. Slot 17 has 325 visits left and refuses at 131,776 facts
-against 131,072. Its closure census finds 9,113 literal rows, 596 distinct
-length and hash fingerprints and 529 exact same-arena repeats. Check exact
-cross-arena sharing while preserving each logical occurrence. The 54.055 s
-O3 replay returns all 903 Generate entries, 386 Archives and 433 finalizations.
-All 457 Build API, 233 Analysis and eight pinned Bazel comparisons pass at O3.
-The 27 s self-cquery gate is open.
+against 131,072. Its closure has 9,113 literal rows and 596 distinct strings.
+Whole ordered pages add 644 records after rank overhead. Four exact groups
+forecast 824 fewer records including lanes, ranks and guards, before audit
+work. Preserve original occurrences and check producer headroom. Both O3
+replays return 903 Generate entries, 386 Archives and 433 finalizations. All 457
+Build API, 233 Analysis and eight pinned Bazel checks pass. The 27 s gate is open.
 
 ### Retained Build and profiling
 
