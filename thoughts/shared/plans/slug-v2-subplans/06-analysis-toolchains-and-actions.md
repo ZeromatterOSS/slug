@@ -154,7 +154,9 @@ Bit-addressed payloads store descriptors, masks and lanes at their exact
 widths in the same allocation. Word offsets cover bodies beyond the header's
 bit-offset range. Both formats keep constant-time lookup by edge ordinal.
 Sealing chooses the fewest words that fit the producer budget, including the
-scan needed to build the blocks.
+scan needed to build complete blocks. It reuses the exact bounds for the
+partial block from checked writes. A short backing can fit the word budget
+without a second bounds scan.
 The workspace DICE runtime owns a 1 MiB weak lookup for packed edge words.
 The limit covers the table and payloads pinned by weak entries. A candidate
 pays for hashing and exact slice comparison. Each arena keeps its own layout

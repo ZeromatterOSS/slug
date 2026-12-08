@@ -50,6 +50,7 @@ impl EdgeOrdinals {
             },
             records: words_for_bits(len, node_bits + import_bits),
             scan: 0,
+            tail_bounds: None,
         };
         if import_bits == 0 {
             return inline_imports;
@@ -68,6 +69,7 @@ impl EdgeOrdinals {
                 + len.div_ceil(usize::from(group_bits))
                 + words_for_bits(self.imported, import_bits),
             scan: 0,
+            tail_bounds: None,
         };
         if inline_imports.records <= indexed.records {
             inline_imports
@@ -125,7 +127,7 @@ impl EdgeBackingOrdinals {
 
     pub(super) fn packing(self, len: usize, work_available: usize) -> EdgePacking {
         let mut best = self.global.packing(len);
-        if len >= work_available {
+        if len == 0 || work_available == 0 {
             return best;
         }
         let mut tail = BlockBounds::default();
@@ -134,6 +136,7 @@ impl EdgeBackingOrdinals {
             // bounds with the unfinished descendants for the exact tail.
             tail.include(block.open);
             let tail_len = len % (1 << shift);
+            let scan = len - tail_len;
             let mut records = block.records;
             let mut payload_bits = block.payload_bits;
             if tail_len != 0 {
@@ -146,11 +149,12 @@ impl EdgeBackingOrdinals {
             if dense {
                 records = dense_records;
             }
-            if records < best.records && len + records <= work_available {
+            if (records, scan) < (best.records, best.scan) && scan + records <= work_available {
                 best = EdgePacking {
                     layout: EdgeWordLayout::Blocks { shift, dense },
                     records,
-                    scan: len,
+                    scan,
+                    tail_bounds: (tail_len != 0).then_some(tail),
                 };
             }
         }
@@ -407,6 +411,8 @@ pub(super) struct EdgePacking {
     layout: EdgeWordLayout,
     pub(super) records: usize,
     scan: usize,
+    // The append forecast still holds the exact bounds of its open block.
+    tail_bounds: Option<BlockBounds>,
 }
 
 impl EdgePacking {
@@ -642,11 +648,17 @@ impl PackedEdgeWords {
                 let mut bit_offset = 0;
                 for (index, start) in (0..len).step_by(block_len).enumerate() {
                     let chunk = edges.span(start..(start + block_len).min(len));
-                    let mut bounds = BlockBounds::default();
-                    for edge in chunk.iter() {
-                        let (node, import) = edge.coordinates();
-                        bounds.observe(node, import);
-                    }
+                    let bounds = packing
+                        .tail_bounds
+                        .filter(|_| chunk.len() < block_len)
+                        .unwrap_or_else(|| {
+                            let mut bounds = BlockBounds::default();
+                            for edge in chunk.iter() {
+                                let (node, import) = edge.coordinates();
+                                bounds.observe(node, import);
+                            }
+                            bounds
+                        });
                     let plan = bounds.packing(chunk.len());
                     let (header_offset, payload_bits) = if dense {
                         (
@@ -1258,6 +1270,7 @@ fn odd_edge_widths_cross_words_without_padding_or_losing_order() {
                 layout,
                 records: expected,
                 scan: 0,
+                tail_bounds: None,
             },
         );
         assert_eq!(packed.words.len(), expected);
@@ -1298,7 +1311,7 @@ fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
         ordinals.observe(edge, index);
     }
     let records = 4 + 7 + 5 + 7;
-    let work = edges.len() + records;
+    let work = block_len * 3 + records;
     let packed = ordinals.packing(edges.len(), work);
     assert!(matches!(
         packed.layout,
@@ -1310,7 +1323,6 @@ fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
     assert_eq!(packed.records, records);
     assert_eq!(packed.work(), work);
     let fallback = ordinals.packing(edges.len(), work - 1);
-    assert!(!matches!(fallback.layout, EdgeWordLayout::Blocks { .. }));
     assert!(fallback.records > records);
     for packing in [packed, fallback] {
         let backing = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), packing);
@@ -1322,6 +1334,25 @@ fn edge_blocks_rebase_both_ordinals_and_pay_for_the_extra_scan() {
                 .eq(edges.iter().rev().copied())
         );
     }
+}
+
+#[test]
+fn short_edge_backing_packs_with_only_the_retained_word_budget() {
+    let edges: Vec<_> = (0..63)
+        .map(|index| PublishedEdge::Imported {
+            arena: PublishedImportId(u32::from(u16::MAX)),
+            node: PublishedNodeId(60_000 + index % 3),
+        })
+        .collect();
+    let mut ordinals = EdgeBackingOrdinals::default();
+    for (index, &edge) in edges.iter().enumerate() {
+        ordinals.observe(edge, index);
+    }
+    let plan = ordinals.packing(edges.len(), 3);
+    assert_eq!(plan.records, 3);
+    assert_eq!(plan.work(), 3);
+    let backing = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
+    assert!((0..edges.len()).map(|index| backing.get(index)).eq(edges));
 }
 
 #[test]
@@ -1450,7 +1481,7 @@ fn mixed_edge_blocks_split_node_bases_when_the_descriptor_saves_words() {
             }
         ));
         assert_eq!(plan.records, records);
-        assert_eq!(plan.work(), edges.len() + records);
+        assert_eq!(plan.work(), block_len * 3 + records);
         let packed = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
         let node_tag = |header| (header >> NODE_WIDTH_SHIFT) & u64::from(SPLIT_NODE_BITS);
         assert!(
@@ -1513,7 +1544,7 @@ fn ranked_edge_blocks_use_independent_widths_across_masks_and_partial_blocks() {
             }
         ));
         assert_eq!(plan.records, records);
-        assert_eq!(plan.work(), edges.len() + records);
+        assert_eq!(plan.work(), block_len * 2 + records);
         let packed = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
         assert!(packed.words[..3].iter().all(|&header| {
             (header >> NODE_WIDTH_SHIFT) & u64::from(SPLIT_NODE_BITS) == u64::from(RANKED_NODE_TAG)

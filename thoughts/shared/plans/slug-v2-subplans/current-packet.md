@@ -115,31 +115,23 @@ A seeded repeat source import matches the walked route's facts, bytes and work.
 Empty-scope links cut slot 5 from 210 to 189 visits. Widening its one-step
 partition mask cuts slot 5 from 181 to 160 visits in the paired O3 replay.
 The retired local guard mask spends 161–306 more visits certifying rows.
-The 1,251-row region spends 1,251 visits on File-store inspections
-and 479 on backing-table probes. In the paired O3 replay, eight inline word
-slots with hit promotion cut that region's certification from 1,774 to
-1,528 visits and the draft's rebased row certification from 3,587 to 2,835.
-Audit entry rises from 580 to 666 visits. Both lanes stop at slot 11.
-Direct local depset audits eliminate two allocations totaling 148 bytes in
-the O3 singleton and 130-leaf checks. Package-grouped target names cut probes
-in the 1,251-row region from 157 to 120. Prepared inline source-store proofs
-cut that region's certification from 1,508 to 242 visits. Audit entry rises
-from 708 to 2,006 visits in the same O3 binary. The replay passes slot 11
-and reaches slot 17, where `starlark_syntax` needs 131,115 retained facts
-against the 131,072 cap. Both lanes return all 903 Generate entries.
-The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
-Exact name-table reuse can save two DICE facts and three configuration facts.
-Their totals are 131,311 and 131,159 against the 131,072 cap. O3 checks pass
-for 29 Identity, 452 Build API, 233 Analysis and eight pinned Bazel cases.
-The dense source-shard trial cuts the source regions from 46 to 15 and DICE
-facts from 131,311 to 131,085 against the 131,072 cap. Changed File coverage
-grows the draft from 12,662 to 12,764 rows and reduces completed binds from
-53 to 20. Keep the positional layout while reducing backing proof work.
-The O3 census finds zero eligible two-run spans across 102,547 backed edges
-in the slot 17 closure. With unrestricted packing work, the existing width
-forecast projects 1,042 fewer owned edge records there, 1,141 in DICE and
-1,127 in configuration. The 53.667 s diagnostic still refuses at 131,115
-facts. Prioritize compact regional edge backing within the existing budget.
+Eight inline word slots cut the 1,251-row region's certification from 1,774
+to 1,528 visits. Direct local depset audits eliminate two allocations totaling
+148 bytes in singleton and 130-leaf tests. Package grouping cuts target name
+probes from 157 to 120. Prepared inline source-store proofs cut the region's
+certification from 1,508 to 242 visits and raise audit headroom from 708 to
+2,006 visits. The O3 replay passes slot 11 and binds 53 regions. Slot 17
+refuses `starlark_syntax` at 131,115 facts against 131,072. DICE and configuration
+need 131,311 and 131,159. The retired dense source layout cuts DICE to 131,085
+and reduces completed binds from 53 to 20 as File coverage changes.
+
+The slot 17 census finds zero eligible two-run spans across 102,547 backed
+edges. Unrestricted packing forecasts 1,042 fewer owned edge records in that
+closure, 1,141 in DICE and 1,127 in configuration. Reusing the checked partial
+block bounds packs 63 edges into three words with three work visits. All 453
+Build API, 233 Analysis and eight pinned Bazel cases pass at O3. The O3
+diagnostic returns all 903 Generate entries in both runs. It takes 53.667 s
+before the change and 53.854 s after it. Both runs refuse at 131,115 facts.
 The 27 s gate is open.
 
 ### Retained Build and profiling
