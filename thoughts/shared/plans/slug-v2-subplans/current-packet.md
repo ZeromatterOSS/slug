@@ -109,12 +109,12 @@ dense backing words. File cover builds local witnesses during placement when
 its full inventory fits. The 12,662-row draft saves 2,980 capture visits and
 completes 43 region binds, up from 25. Scalar seal certification increases
 that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
-visits. Package-local ordinals and direct first bucket admission leave 427
-visits at the next import audit, versus 353 on the preceding build. That
-audit reaches import slot 11 of 49 before the cap. Source-only regions hold
-4,432 rows across 46 arenas. DICE and configuration reach 131,311 and
-131,159 import facts. All 448 Build API, 233 Analysis and eight pinned Bazel
-checks pass at O3. The 54.050 s replay returns all 903 locked Generate entries.
+visits. Reusing the rebased import order and skipping empty dependency buckets
+leaves 515 visits at the next import audit, up from 427. The draft binds 53
+regions and exhausts the cap at import slot 11 of 49. Source-only regions hold
+4,432 rows across 46 arenas. DICE and configuration reach 131,311 and 131,159
+import facts. All 449 Build API, 233 Analysis and eight pinned Bazel checks
+pass at O3. The 53.951 s replay returns all 903 locked Generate entries.
 The dense source-shard trial at O3 reduces the largest draft's source-only
 regions from 46 to 15 and DICE's retained import facts from 131,311 to 131,085
 against the 131,072 cap. Complete File coverage changes with shard membership.

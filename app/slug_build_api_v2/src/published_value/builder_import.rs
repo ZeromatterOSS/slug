@@ -63,9 +63,17 @@ impl PublishedValueArenaBuilder {
             std::mem::size_of::<PublishedValueArena>() * 2
                 + std::mem::size_of::<(PublishedArenaIdentity, PublishedImportId)>() * 3,
         )?;
-        self.charge_owner_edge()?;
-        let id = PublishedImportId::new(self.imports.len())?;
+        let id = self.append_import(arena)?;
         self.import_lookup.insert(identity, id);
+        Ok(id)
+    }
+
+    pub(super) fn append_import(
+        &mut self,
+        arena: &PublishedValueArena,
+    ) -> Result<PublishedImportId, PublishedValueError> {
+        let id = PublishedImportId::new(self.imports.len())?;
+        self.charge_owner_edge()?;
         self.retained_root_depth = self
             .retained_root_depth
             .max(arena.shape().depth.saturating_add(1));

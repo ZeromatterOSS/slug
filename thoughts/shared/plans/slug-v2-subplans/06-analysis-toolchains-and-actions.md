@@ -225,9 +225,11 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 Regional placement validates original slots in reservation order. Each
-destination checks its rebased slots at seal. A complete identity map derives
-each slot from its logical row ID and arena bounds. Offset and sparse maps
-count their stored records, and every original root counts separately.
+destination checks its rebased slots at seal and uses the import order
+checked during rebase. Binding visits occupied dependency buckets and keeps
+placement order within a bucket. Identity slot maps derive slots from row IDs
+and arena bounds. Offset and sparse maps count their stored records, and
+every original root counts separately.
 Body payments and local row backings check and insert with one probe within
 admitted capacity. Backing tables prepay their first buckets directly.
 A miss in a populated full table pays an extra probe before growth. An inline

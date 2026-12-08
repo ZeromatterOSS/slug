@@ -309,14 +309,14 @@ impl EmittedPublishedValueRegions {
             ));
         }
         self.charge_originals(
-            3 * count + 2 * (u64::BITS as usize + 1),
+            3 * count + DEPENDENCY_BUCKETS,
             count
                 * (size_of::<u16>()
                     + size_of::<Option<(RebasedRegion, RegionRootSlots)>>()
                     + size_of::<Option<RegionBinding>>()
                     + size_of::<PublishedValueArena>()),
         )?;
-        let order = dependency_order(&self.layout, count);
+        let order = dependency_order(&self.layout, &mut self.work_left)?;
         let mut seed_consumers = self
             .prior_uses
             .as_ref()
@@ -369,7 +369,14 @@ impl EmittedPublishedValueRegions {
             child.track_regional_row_overlaps();
             let group = grouped_seed.filter(|seed| seed.regions & (1 << index) != 0);
             let mut first_index = None;
-            for import in &*region.imports {
+            // Rebase assigns unique coordinates: prior IDs name distinct
+            // existing arenas, and sibling IDs name distinct new seals.
+            // The child only consumes these coordinates; it needs no map
+            // from an arena's identity back to its coordinate.
+            child.charge_bytes(2 * region.imports.len() * size_of::<PublishedValueArena>())?;
+            child.imports.reserve_exact(region.imports.len());
+            for (position, import) in region.imports.iter().enumerate() {
+                child.charge_visit()?;
                 let (arena, row_index) = match *import {
                     RegionImport::Prior(id) => self.prior.get(id.index()).map(|arena| {
                         let index = arena
@@ -389,7 +396,6 @@ impl EmittedPublishedValueRegions {
                         .map(|region| (&region.arena, region.row_index.clone())),
                 }
                 .ok_or(PublishedValueError::Invalid("regional import order"))?;
-                let position = child.imports.len();
                 if let Some(row_index) = row_index
                     && first_index
                         .as_ref()
@@ -398,9 +404,7 @@ impl EmittedPublishedValueRegions {
                     let coverage = row_index.coverage();
                     first_index = Some((position, row_index, coverage));
                 }
-                if child.register_import(arena)?.index() != position {
-                    return Err(PublishedValueError::Invalid("duplicate regional import"));
-                }
+                child.append_import(arena)?;
             }
             // Reference coordinates require the original import order. The
             // closure walk can seed its index from the largest checked import.
@@ -905,18 +909,32 @@ pub(super) fn debit(
     Ok(())
 }
 
-fn dependency_order(layout: &PublishedValueRegions, count: usize) -> Vec<u16> {
-    let mut sizes = [0; u64::BITS as usize + 1];
+const DEPENDENCY_BUCKETS: usize = u64::BITS as usize + 1;
+
+fn dependency_order(
+    layout: &PublishedValueRegions,
+    work_left: &mut usize,
+) -> Result<Vec<u16>, PublishedValueError> {
+    let mut sizes = [0; DEPENDENCY_BUCKETS];
+    let mut occupied = 0u128;
     for (mask, _) in layout.regions() {
-        sizes[mask.count_ones() as usize] += 1;
+        let rank = mask.count_ones();
+        sizes[rank as usize] += 1;
+        occupied |= 1 << rank;
     }
+    *work_left = work_left
+        .checked_sub(occupied.count_ones() as usize)
+        .ok_or(PublishedValueError::Limit("region publication visits"))?;
     let mut next = 0;
-    for size in sizes.iter_mut().rev() {
+    while occupied != 0 {
+        let rank = u128::BITS - 1 - occupied.leading_zeros();
+        occupied ^= 1 << rank;
+        let size = &mut sizes[rank as usize];
         let end = next + *size;
         *size = next;
         next = end;
     }
-    let mut order = vec![0; count];
+    let mut order = vec![0; next];
     // The checked edge rewrite only allows a cross-region dependency on a
     // strict superset of users, so those destinations always appear first.
     for (index, (mask, _)) in layout.regions().enumerate() {
@@ -924,7 +942,30 @@ fn dependency_order(layout: &PublishedValueRegions, count: usize) -> Vec<u16> {
         order[*offset] = index as u16;
         *offset += 1;
     }
-    order
+    Ok(order)
+}
+
+#[cfg(test)]
+#[test]
+fn dependency_order_charges_occupied_ranks_and_keeps_ties_in_placement_order() {
+    let layout = PublishedValueRegions::assign(
+        &[0, 3, 6, u64::MAX, 1, 15],
+        u64::BITS as usize,
+        &mut |_, _| Ok(()),
+    )
+    .unwrap();
+    let mut work = 4;
+    assert!(matches!(
+        dependency_order(&layout, &mut work),
+        Err(PublishedValueError::Limit("region publication visits"))
+    ));
+    assert_eq!(work, 4);
+    work = 5;
+    assert_eq!(
+        dependency_order(&layout, &mut work).unwrap(),
+        [3, 5, 1, 2, 4, 0]
+    );
+    assert_eq!(work, 0);
 }
 
 #[cfg(test)]
@@ -1454,7 +1495,7 @@ fn independent_region_binds_before_repeated_prior_seed_planning() {
         .collect();
     // Fit the independent bind with only 40 visits after binder setup.
     // Even one of the 128-row prior proofs cannot fit that allowance.
-    emitted.work_left = 3 * slots.len() + 2 * (u64::BITS as usize + 1) + 40;
+    emitted.work_left = 3 * slots.len() + DEPENDENCY_BUCKETS + 2 + 40;
     let stop = PublishedValueError::Invalid("independent region bound");
     let result = emitted.bind(slots, |index, imports| {
         assert_eq!(index, shared_group);
