@@ -49,22 +49,11 @@ of 42 and 32 of 37 regions. The existing layouts could save 6,951 local
 and 1,481 imported edge records, leaving 873 over the cap. The local block
 forecast needs 10,531 producer visits with 523 available.
 
-The 54.308 s O3 range census accounts for all 8,741 local raw edges.
-Of those, 7,226 sit in 287 ranges of 17–30 edges. Sharing exact repeated
-ranges would remove 380 edges. A single stride fits none of the raw ranges.
-The short relative encoding trial left the raw-edge count unchanged.
-The selective 54.195 s O3 streaming trial packs the tagged region's 8,741
-edges into 1,941 words. It admits all 232 imports and exhausts producer
-visits during certification. The separate grouped seed refuses at 131,121
-retained facts before its first bind. All 510 focused checks and eight
-pinned Bazel comparisons pass. The streaming trial was withdrawn. Its
-closure shapes also undercounted logical edges.
-
-The 54.209 s O3 trial charged edge-word comparisons only when the pool
-compared a live candidate. It matched the retained facts and both bind
-counts, with 202 visits left at the late seal against 523–609 previously.
-All 509 focused checks and eight pinned comparisons passed. The trial was
-withdrawn. Per-import packed word counts also varied across these replays.
+The O3 range census finds 7,226 of 8,741 raw edges in ranges of 17–30.
+Exact repeats could remove 380 edges. The withdrawn streaming trial writes
+1,941 words but exhausts producer visits and undercounts logical edges.
+The withdrawn edge-pool trial leaves 202 visits at seal and preserves both
+bind counts. The earlier runs are recorded in `c06bd80a6` and `2f38b2ce2`.
 
 The 54.151 s O3 replay writes the tagged region's 8,741 edges into 2,732
 words, with full logical edge accounting and canonical pool reuse available.
@@ -77,6 +66,13 @@ Sharing package text cuts the tagged closure to 133,180 facts in a 54.533 s
 O3 replay. There are 402 packing visits left and both bind counts hold. The
 tagged region has zero local package backings. All 550 focused O3 checks and
 eight pinned Bazel CrateInfo comparisons passed.
+
+The 54.539 s O3 row census counts 525 local empty lists and 14,829 in
+876 imported arenas. A ranked layout for fixed scalar and empty-container
+rows projects 434 local and 13,426 imported record savings before closure
+sharing. Per-arena repeated strings project 79 and 66. Prioritize the fixed
+rows and preserve original row IDs, slots and container kinds. The tagged
+seal still counts 133,180 of 131,072 facts with 431 producer visits left.
 
 ### Retained Build and profiling
 
