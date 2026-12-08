@@ -72,11 +72,11 @@ The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
 bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
 Bazel CrateInfo comparisons passed.
 
-The 54.662 s O3 census accounts for all 45,569 pre-placement visits in the
-42-region draft. Record encounters cost 17,652, fully covered File-shard
-members 6,233, and the private File-cover alias index 6,033. File-cover
-discovery costs 9,951. The 37-region draft spends 4,550 of 39,595 before
-placement on its alias index. Reuse exact original witnesses in File-cover.
+The O3 census counts 17,652 record encounters, 6,233 covered File members
+and 6,033 alias visits within 45,569 before placement. Discovery costs 9,951.
+Inline first witnesses save 2,765 capture visits and add 3,715 paid reads.
+The focused O3 test passes. The 54.465 s replay binds 38 of 42 and 33 of 37.
+Withdraw the trial. Use an exact arena and row index to resolve witnesses.
 
 ### Retained Build and profiling
 
