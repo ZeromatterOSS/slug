@@ -771,13 +771,13 @@ impl PublishedValueArenaBuilder {
             )?;
             for id in &arena.0.name_rows {
                 self.charge_visit()?;
-                let (key, facts) = name_tables::name_backing(arena.node(*id)?)
+                let (key, facts, bytes) = name_tables::name_backing(arena.node(*id)?)
                     .ok_or(PublishedValueError::Invalid("import name backing proof"))?;
                 self.admit_backing(
                     &mut shared,
                     Backing::NameTable(key),
                     facts,
-                    0,
+                    bytes,
                     BackingRoute::Arena,
                 )?;
             }
@@ -896,13 +896,13 @@ impl PublishedValueArenaBuilder {
         if self.import_visits != 0 || self.keep_region_row_backing_index {
             for id in name_rows {
                 self.charge_visit()?;
-                let (key, facts) = name_tables::name_backing(self.node(*id)?)
+                let (key, facts, bytes) = name_tables::name_backing(self.node(*id)?)
                     .ok_or(PublishedValueError::Invalid("local name backing proof"))?;
                 self.admit_backing(
                     &mut shared,
                     Backing::NameTable(key),
                     facts,
-                    0,
+                    bytes,
                     BackingRoute::Arena,
                 )?;
             }

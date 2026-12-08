@@ -128,15 +128,15 @@ Checked tail bounds remove a second partial-block scan. Narrow import lanes
 save 137–145 backing words. Grouped relocation packs 277 of 281 groups at
 slot 17 and removes 687 edge backing records while admitting 732 more edges.
 Packed indexes save 139–144 words across slot 17, DICE and configuration.
-Sparse seed ranking reads rebased consumer imports and cuts the largest
-dispatch from 697 to 572 visits. Dense fallback for declined literal pages
-and cold entry retirement move the starlark_syntax refusal to 131,242 facts.
-Storing ranks only across the packed span removes 29–35 words per sampled
-closure. DICE and configuration pass their previous refusals and stop at later
-imports with 131,799 and 131,211 facts. The starlark_syntax refusal falls from
-131,242 to 131,143 against 131,072. The 54.174 s O3 replay returns 903 Generate,
-386 Archives and 433 finalizations. At O3, 460 Build API, 233 Analysis and
-eight Bazel checks pass. The 27 s self-cquery gate remains open.
+Seed ranking over rebased imports cuts the largest dispatch from 697 to 572.
+Dense literal fallback and cold retirement cut starlark_syntax to 131,242 facts.
+Packed spans and direct ranks for contiguous rows remove 60–66 words per
+sampled closure against full masks. DICE reaches 131,716 and configuration
+131,123 against 131,072. starlark_syntax passes its former refusal and reaches
+499 more rows before refusing at 131,611. Its 1,493 name-table references guard
+113 stored descriptors for 111 exact descriptors. Credit reused array bytes.
+The 53.908 s O3 replay returns 903 Generate, 386 Archives and 433 finalizations.
+461 Build API, 233 Analysis and eight Bazel cases pass. The 27 s gate is open.
 
 ### Retained Build and profiling
 

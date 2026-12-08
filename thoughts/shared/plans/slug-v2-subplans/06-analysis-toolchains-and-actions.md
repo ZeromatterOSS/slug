@@ -292,8 +292,10 @@ counts the ranks, lanes, page references and full slice storage. Under pressure,
 the cache retires cold weak entries in batches and preserves recent exact hits.
 Import proofs credit repeated slices while an admitted arena guards the body.
 Rank masks span the first through last packed rows. The dense prefix and
-suffix supply their rank directly. The span and encoded ordinals share one
-prepaid layout for literal pages, source aliases and empty containers.
+suffix supply their rank directly. A contiguous packed span derives its ranks
+from row offsets and needs no mask words. The span and encoded ordinals share
+one prepaid layout for literal pages, source aliases and empty containers.
+Exact name-array repeats credit descriptor bytes while retaining text charges.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.

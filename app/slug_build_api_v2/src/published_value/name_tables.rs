@@ -101,8 +101,16 @@ fn row_names(row: &PublishedNode) -> Option<(&NameTable, NameUse)> {
     (!names.is_empty()).then_some((names, usage))
 }
 
-pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize)> {
-    row_names(row).map(|(names, _)| (name_address(names), names.len()))
+pub(super) fn name_backing(row: &PublishedNode) -> Option<(usize, usize, usize)> {
+    row_names(row).map(|(names, _)| {
+        // Every owning publication includes this array in its body forecast.
+        // Credit its fixed descriptors and leave string bytes fully charged.
+        (
+            name_address(names),
+            names.len(),
+            size_of_val(names.as_ref()),
+        )
+    })
 }
 
 fn name_address(names: &NameTable) -> usize {
@@ -639,6 +647,10 @@ mod tests {
         let second = make_arena(&names);
         let third = make_arena(&separate);
         let local_facts = first.0.local_shape.visits;
+        let total_bytes = [&first, &second, &third]
+            .iter()
+            .map(|arena| arena.0.local_shape.bytes)
+            .sum::<usize>();
         let mut closure = PublishedValueArenaBuilder::new();
         for arena in [first, second, third] {
             closure.import(arena).unwrap();
@@ -647,6 +659,11 @@ mod tests {
             closure.cached_import_visits(),
             Some(3 * local_facts - names.len())
         );
+        assert_eq!(
+            closure.import_bytes,
+            total_bytes - size_of_val(names.as_ref())
+        );
+        let import_bytes = closure.import_bytes;
         body(&mut closure, &names);
         let closure = finish(closure).unwrap();
         let import_references = closure.imports().len();
@@ -655,6 +672,10 @@ mod tests {
             local_facts + import_references
         );
         assert_eq!(closure.shape().nodes, 12);
+        assert_eq!(
+            closure.shape().bytes,
+            closure.0.local_shape.bytes + import_bytes - size_of_val(names.as_ref())
+        );
         assert_eq!(
             closure.shape().visits,
             4 * local_facts + import_references - 2 * names.len()

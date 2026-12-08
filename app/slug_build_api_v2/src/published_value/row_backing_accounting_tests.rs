@@ -2147,10 +2147,7 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
     assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
     assert_eq!(packed.shape().nodes, count);
     assert_eq!(packed.shape().edges, dense.shape().edges);
-    assert_eq!(
-        dense.shape().visits - packed.shape().visits,
-        107 - (1 + 2 + 2)
-    );
+    assert_eq!(dense.shape().visits - packed.shape().visits, 107 - (1 + 2));
     assert!(packed.shape().bytes < dense.shape().bytes);
     for (id, row) in packed.local_nodes() {
         let PublishedNode::SourceArtifact(artifact) = row else {
@@ -2277,8 +2274,8 @@ fn packed_empty_containers_preserve_kinds_roots_and_source_aliases() {
     assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
     assert_eq!(packed.shape().nodes, dense.shape().nodes);
     assert_eq!(packed.shape().edges, dense.shape().edges);
-    // 160 elided descriptors, a header, three rank words and eight lane words.
-    assert_eq!(dense.shape().visits - packed.shape().visits, 148);
+    // 160 elided descriptors, one header and eight lane words.
+    assert_eq!(dense.shape().visits - packed.shape().visits, 160 - (1 + 8));
     assert!(packed.shape().bytes < dense.shape().bytes);
     for (id, _) in packed.local_nodes() {
         let value = packed.value(id).unwrap();
@@ -2305,7 +2302,7 @@ fn packed_empty_containers_preserve_kinds_roots_and_source_aliases() {
 }
 
 #[test]
-fn packed_uniform_empty_lists_use_only_rank_words() {
+fn packed_uniform_empty_lists_retain_only_the_layout_header() {
     let build = |pack: bool| {
         let mut draft = PublishedValueArenaBuilder::new();
         let empty = draft.append_edges(&[]).unwrap();
@@ -2320,7 +2317,7 @@ fn packed_uniform_empty_lists_use_only_rank_words() {
     let packed = build(true);
     let dense = build(false);
     assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
-    assert_eq!(dense.shape().visits - packed.shape().visits, 64 - (1 + 2));
+    assert_eq!(dense.shape().visits - packed.shape().visits, 64 - 1);
     assert!(packed.shape().bytes < dense.shape().bytes);
     assert!(packed.local_nodes().all(|(id, _)| {
         packed

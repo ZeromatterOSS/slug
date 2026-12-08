@@ -332,7 +332,12 @@ impl RowPacking {
     }
 
     fn block_count(self) -> usize {
-        self.span.len().div_ceil(usize::from(self.rows_per_block))
+        let span = self.span.len();
+        if span == self.packed {
+            0
+        } else {
+            span.div_ceil(usize::from(self.rows_per_block))
+        }
     }
 
     fn lane_words(self) -> usize {
@@ -366,15 +371,15 @@ impl RowPacking {
         let mut rows = Vec::with_capacity(self.rows - self.packed);
         let mut words = vec![0; self.block_count() + self.lane_words()];
         let (blocks, lanes) = words.split_at_mut(self.block_count());
+        let dense_span = blocks.is_empty();
         let mut packed = 0;
         let mut block = 0;
         let rows_per_block = usize::from(self.rows_per_block);
         for (index, row) in draft.into_iter().enumerate() {
             let position = index
                 .checked_sub(usize::from(self.span.first))
-                .filter(|_| index <= usize::from(self.span.last))
-                .map(|offset| (offset / rows_per_block, offset % rows_per_block));
-            if let Some((_, 0)) = position {
+                .filter(|_| index <= usize::from(self.span.last));
+            if !dense_span && position.is_some_and(|offset| offset % rows_per_block == 0) {
                 block = (packed as u64) << rows_per_block;
             }
             let mut row = row.ok_or(PublishedValueError::Invalid("incomplete row"))?;
@@ -384,12 +389,13 @@ impl RowPacking {
                 None => self.encoding.encode(index, &row),
             };
             if let Some(code) = code {
-                let (_, offset) =
-                    position.ok_or(PublishedValueError::Invalid("packed row span"))?;
+                let offset = position.ok_or(PublishedValueError::Invalid("packed row span"))?;
                 if packed == self.packed || bit_width(code) > self.encoding.bits {
                     return Err(PublishedValueError::Invalid("packed row code"));
                 }
-                block |= 1 << offset;
+                if !dense_span {
+                    block |= 1 << (offset % rows_per_block);
+                }
                 if self.encoding.bits != 0 {
                     PackedEdgeWords::write_bits(
                         lanes,
@@ -412,10 +418,11 @@ impl RowPacking {
                 }
                 rows.push(row);
             }
-            if let Some((group, offset)) = position
-                && (offset + 1 == rows_per_block || index == usize::from(self.span.last))
+            if !dense_span
+                && let Some(offset) = position
+                && ((offset + 1) % rows_per_block == 0 || index == usize::from(self.span.last))
             {
-                blocks[group] = block;
+                blocks[offset / rows_per_block] = block;
             }
         }
         if packed != self.packed || rows.len() != self.rows - packed {
@@ -460,6 +467,10 @@ impl PackedRows {
         };
         if index > usize::from(self.span.last) {
             return (self.len() - self.rows.len(), false);
+        }
+        if self.lane_start == 0 {
+            // Every row in this span has a code, so its offset is its rank.
+            return (offset, true);
         }
         let rows_per_block = usize::from(self.rows_per_block);
         let block = self.words[offset / rows_per_block];
@@ -596,4 +607,36 @@ fn packed_row_rank_covers_the_encoded_span() {
         }
     }
     assert!(packed.get(packed.len()).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn contiguous_packed_rows_use_their_offset_as_rank() {
+    let mut counts = RowCounts::default();
+    let packed_range = 23..107;
+    let draft: Vec<_> = (0..161)
+        .map(|index| {
+            let row = if packed_range.contains(&index) {
+                PublishedNode::List(PublishedEdgeRange { start: 12, len: 0 })
+            } else {
+                PublishedNode::Cell { contents: None }
+            };
+            counts.observe(PublishedNodeId::new(index).unwrap(), &row);
+            Some(row)
+        })
+        .collect();
+    let packing = RowPacking::select(draft.len(), counts, usize::MAX, None).unwrap();
+    assert_eq!(
+        packing.retained_records(draft.len()),
+        draft.len() - packed_range.len() + 1
+    );
+    let packed = packing.pack(draft, &[], Box::default()).unwrap();
+    assert!(packed.words.is_empty());
+    for index in 0..packed.len() {
+        match packed.get(index).unwrap() {
+            PublishedNode::List(range) => assert!(packed_range.contains(&index) && range.len == 0),
+            PublishedNode::Cell { contents: None } => assert!(!packed_range.contains(&index)),
+            _ => panic!("unexpected row at {index}"),
+        }
+    }
 }
