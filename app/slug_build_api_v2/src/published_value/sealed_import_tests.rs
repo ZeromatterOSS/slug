@@ -198,6 +198,77 @@ fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     }
 }
 
+#[test]
+fn packed_edge_pages_share_exact_words_and_preserve_coordinates() {
+    let storage = Arc::new(PackedEdgeStorage::default());
+    let make = |changed: bool, storage: Arc<PackedEdgeStorage>| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.use_packed_edge_storage(Some(storage));
+        builder.pack_edge_backing = true;
+        for index in 0..47 {
+            let id = builder.reserve().unwrap();
+            let row = builder.none_leaf().unwrap();
+            builder.set_node(id, row).unwrap();
+            builder
+                .set_original_slot(id, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        let expected: Vec<_> = (0..1024)
+            .map(|index| {
+                let node = if changed && index == 607 {
+                    41
+                } else {
+                    (index * 31) % 47
+                };
+                PublishedEdge::Local(PublishedNodeId::new(node).unwrap())
+            })
+            .collect();
+        let range = builder.append_edges(&expected).unwrap();
+        let root = builder.reserve().unwrap();
+        builder.set_node(root, PublishedNode::List(range)).unwrap();
+        builder
+            .set_original_slot(root, PublishedRootSlot::new(47).unwrap())
+            .unwrap();
+        let arena = finish(builder).unwrap();
+        assert!(arena.edges(range).unwrap().iter().eq(expected));
+        arena
+    };
+    let first = make(false, storage.clone());
+    let second = make(true, storage.clone());
+    let repeat = make(true, storage);
+    let pages = |arena: &PublishedValueArena| {
+        let ArenaEdges::Packed(edges) = &arena.0.edges else {
+            panic!("expected packed edges")
+        };
+        edges.pages().unwrap().clone()
+    };
+    let left = pages(&first);
+    let right = pages(&second);
+    assert!(!Arc::ptr_eq(&left, &right));
+    assert!(Arc::ptr_eq(&right, &pages(&repeat)));
+    let left_pages: fxhash::FxHashSet<_> = left[0].page_backings().map(|(key, _, _)| key).collect();
+    let shared: Vec<_> = right[0]
+        .page_backings()
+        .filter(|(key, _, _)| left_pages.contains(key))
+        .collect();
+    assert!(!shared.is_empty());
+    let mut consumer = PublishedValueArenaBuilder::new();
+    consumer.import(first.clone()).unwrap();
+    consumer.import(second.clone()).unwrap();
+    assert_eq!(
+        consumer.cached_import_visits(),
+        Some(
+            first.0.local_shape.visits + second.0.local_shape.visits
+                - shared.iter().map(|page| page.1).sum::<usize>()
+        )
+    );
+    assert_eq!(
+        consumer.import_bytes,
+        first.0.local_shape.bytes + second.0.local_shape.bytes
+            - shared.iter().map(|page| page.2).sum::<usize>()
+    );
+}
+
 fn branch(prior: &PublishedValueArena) -> PublishedValueArena {
     let mut b = PublishedValueArenaBuilder::new();
     let imported = b.import(prior.clone()).unwrap();

@@ -3,6 +3,7 @@ use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
 use super::edge_backing::PackedEdgeWords;
+use super::edge_pages::EdgePages;
 use super::rows::NativeCertificate;
 use super::*;
 use crate::AnalysisValue;
@@ -106,13 +107,15 @@ impl PublishedValueArenaBuilder {
         {
             let work = literal_rows::LiteralDraft::work(rows, literals);
             let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals);
-            if work <= optional_work && self.literal_backings_fit(work, scratch) {
+            if work <= optional_work
+                && self.packed_backings_fit(work, scratch, literal_rows::GROUPS)
+            {
                 self.producer_scratch().charge_bytes(scratch)?;
                 for _ in 0..work {
                     self.charge_visit()?;
                 }
                 let draft = literal_rows::LiteralDraft::inspect(&self.rows, literals);
-                if self.literal_backings_fit(0, draft.bytes) {
+                if self.packed_backings_fit(0, draft.bytes, literal_rows::GROUPS) {
                     let page_bytes = draft.bytes;
                     self.charge_bytes(page_bytes)?;
                     let mut retained = 0;
@@ -123,7 +126,11 @@ impl PublishedValueArenaBuilder {
                             BYTE_LIMIT - self.charged_bytes() + selected.bytes,
                             Some(&selected),
                         )
-                        && self.literal_backings_fit(0, layout.bytes() - selected.bytes)
+                        && self.packed_backings_fit(
+                            0,
+                            layout.bytes() - selected.bytes,
+                            literal_rows::GROUPS,
+                        )
                         && facts.is_some_and(|facts| {
                             layout.retained_records(facts) <= facts.max(RETAINED_FACT_LIMIT)
                         })
@@ -667,6 +674,49 @@ impl PublishedValueArenaBuilder {
             edges.share_in(&storage);
         }
         Ok(Some(edges))
+    }
+
+    fn pack_shared_edge_pages(
+        &mut self,
+        packed: &mut Option<PackedEdgeWords>,
+        available_work: usize,
+        adjusted_facts: Option<usize>,
+    ) -> Result<(), PublishedValueError> {
+        let Some(storage) = self.edge_storage.clone() else {
+            return Ok(());
+        };
+        let Some(flat) = packed.as_ref().or(self.relocated_edges.as_ref()) else {
+            return Ok(());
+        };
+        if !flat.can_share_pages() {
+            return Ok(());
+        }
+        let words = flat.words.len();
+        let pages = EdgePages::page_count(words);
+        let forecast = EdgePages::allocation_forecast(words);
+        let work = 7 * words + 2 * pages;
+        if work > available_work
+            || !self.packed_backings_fit(work, forecast, pages + 1)
+            || adjusted_facts.is_some_and(|facts| {
+                facts <= RETAINED_FACT_LIMIT
+                    && EdgePages::record_overhead(words) > RETAINED_FACT_LIMIT - facts
+            })
+        {
+            return Ok(());
+        }
+        self.charge_bytes(forecast)?;
+        for _ in 0..work {
+            self.charge_visit()?;
+        }
+        let flat = packed.as_ref().or(self.relocated_edges.as_ref()).unwrap();
+        let replaced = flat.relocated_bytes();
+        if let Some(edges) = flat.share_pages(&storage) {
+            self.producer_scratch_bytes += forecast - edges.relocated_bytes() + replaced;
+            *packed = Some(edges);
+        } else {
+            self.producer_scratch_bytes += forecast;
+        }
+        Ok(())
     }
     fn check_uninitialized_row(&self, id: PublishedNodeId) -> Result<(), PublishedValueError> {
         if self.rows.get(id.index()).is_none_or(Option::is_some) {
@@ -1227,20 +1277,38 @@ impl PublishedValueArenaBuilder {
             optional_work /= self.regional_compaction_share.max(1);
         }
         let start_packing = self.charged_visits();
-        let packed_edges = self.pack_edge_words(optional_work)?;
+        let mut packed_edges = self.pack_edge_words(optional_work)?;
+        let original_edge_records = self.edge_view().records();
+        let standard_edge_records = packed_edges
+            .as_ref()
+            .map_or(original_edge_records, PackedEdgeWords::records);
+        if placement.is_none() {
+            self.pack_shared_edge_pages(
+                &mut packed_edges,
+                optional_work.saturating_sub(self.charged_visits() - start_packing),
+                facts_without_packing.and_then(|facts| {
+                    facts.checked_sub(original_edge_records - standard_edge_records)
+                }),
+            )?;
+        }
         if let Some(edges) = &packed_edges {
             self.admit_packed_edge_backing(edges, &mut shared)?;
         }
-        let replaced_edge_records = packed_edges
+        let edge_records = packed_edges
             .as_ref()
-            .map_or(0, |edges| self.edge_view().records() - edges.words.len());
+            .map_or(original_edge_records, PackedEdgeWords::records);
+        let local_records = local_without_packing - original_edge_records + edge_records;
         let row_packing = if placement.is_none() {
             let work = optional_work.saturating_sub(self.charged_visits() - start_packing);
-            self.admit_row_packing(
-                &mut shared,
-                work,
-                facts_without_packing.and_then(|facts| facts.checked_sub(replaced_edge_records)),
-            )?
+            let adjusted = retained_fact_refusal::checked_total(
+                self.import_visits,
+                self.owner_payload.visits,
+                self.shared_payload.visits,
+                local_records,
+            )
+            .and_then(|total| shared.remove_from(total))
+            .and_then(|total| shared.remove_owner_visits(total));
+            self.admit_row_packing(&mut shared, work, adjusted)?
         } else {
             None
         };
@@ -1258,12 +1326,9 @@ impl PublishedValueArenaBuilder {
         // Retain every logical row ID, and count the physical rows, mappings,
         // interned names and imports in the publication certificate.
         let local_facts = retained_facts::LocalRetainedFacts {
-            total: {
-                let records = local_without_packing - replaced_edge_records;
-                row_packing
-                    .as_ref()
-                    .map_or(records, |packing| packing.layout.retained_records(records))
-            },
+            total: row_packing.as_ref().map_or(local_records, |packing| {
+                packing.layout.retained_records(local_records)
+            }),
             ..local_facts
         };
         let work = self.charged_visits();

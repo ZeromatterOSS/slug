@@ -29,6 +29,7 @@ enum Backing {
     Row(RowBackingKind, usize),
     NameTable(usize),
     PackedEdges(usize),
+    EdgePageDirectory(usize),
     LiteralPage(usize),
     RunfilesEntries(usize),
     RunfilesPackage(usize),
@@ -110,7 +111,7 @@ impl SharedBackingReuse {
             (_, Backing::FeatureModel(_)) => &mut self.feature_visits,
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
-            (_, Backing::PackedEdges(_)) => &mut self.edge_words,
+            (_, Backing::PackedEdges(_) | Backing::EdgePageDirectory(_)) => &mut self.edge_words,
             (_, Backing::LiteralPage(_)) => &mut self.row_backing_visits,
             (
                 _,
@@ -821,12 +822,32 @@ impl PublishedValueArenaBuilder {
                 BackingRoute::Arena,
             )?;
         }
+        if let Some(pages) = edges.pages() {
+            let directory = &pages[0];
+            self.charge_visit()?;
+            self.admit_backing(
+                shared,
+                Backing::EdgePageDirectory(pages.as_ptr() as usize),
+                directory.directory_records(),
+                directory.directory_bytes(),
+                BackingRoute::Arena,
+            )?;
+            for (allocation, words, bytes) in directory.page_backings() {
+                self.charge_visit()?;
+                self.admit_backing(
+                    shared,
+                    Backing::PackedEdges(allocation),
+                    words,
+                    bytes,
+                    BackingRoute::Arena,
+                )?;
+            }
+        }
         Ok(())
     }
 
-    pub(super) fn literal_backings_fit(&self, work: usize, bytes: usize) -> bool {
+    pub(super) fn packed_backings_fit(&self, work: usize, bytes: usize, pages: usize) -> bool {
         let seen = &self.retained_backings.seen;
-        let pages = literal_rows::GROUPS;
         let growth = if seen.len() + pages > seen.capacity() {
             // Allow each prospective bucket expansion, including the first
             // table and its successor when starting with no entries.

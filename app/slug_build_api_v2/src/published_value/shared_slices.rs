@@ -93,6 +93,17 @@ impl<T> SharedSlices<T> {
         }
     }
 
+    pub(super) fn find(&self, hash: u64, equal: impl FnOnce(&[T]) -> bool) -> Option<Arc<[T]>> {
+        let mut state = self.state.lock().expect("publication slice storage");
+        let entry = state.entries.get_mut(&hash)?;
+        let prior = entry.slice.upgrade()?;
+        if !equal(&prior) {
+            return None;
+        }
+        entry.recently_reused = true;
+        Some(prior)
+    }
+
     pub(super) fn share(
         &self,
         hash: u64,

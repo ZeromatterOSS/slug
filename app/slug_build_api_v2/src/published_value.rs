@@ -14,6 +14,7 @@ mod builder;
 mod capture_regions;
 mod depset_backing;
 mod edge_backing;
+mod edge_pages;
 mod equality;
 mod ids;
 mod leaf;

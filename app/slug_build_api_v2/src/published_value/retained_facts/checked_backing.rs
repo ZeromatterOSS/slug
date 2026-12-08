@@ -88,7 +88,7 @@ impl PublishedValueArenaBuilder {
             self.row_facts.count_installed(rows, &mut meter)?;
             *phase = CertificationPhase::BackingEdges;
             count_checked_edges(&mut meter, || match &self.relocated_edges {
-                Some(edges) => edges.words.len(),
+                Some(edges) => edges.records(),
                 None => self.edges.len(),
             })?;
             *phase = CertificationPhase::RootSlots;

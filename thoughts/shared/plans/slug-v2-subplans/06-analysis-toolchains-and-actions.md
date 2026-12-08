@@ -175,6 +175,11 @@ and import coordinates while holding the matched allocation. Retained closure
 proofs count that allocation's words and bytes once by its guarded identity.
 The lookup reclaims expired entries under pressure and releases them at
 workspace shutdown. Cache admission is optional.
+Eligible buffers can also share sixteen-word pages. A ranked directory
+selects a guarded page or a private word range. Complete paged buffers share
+their exact directory. Two 256 KiB weak caches cover pages and directories.
+Seal pays the directory, page references and words. Import proofs credit each
+repeated allocation while its admitted arena guards the backing.
 Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena

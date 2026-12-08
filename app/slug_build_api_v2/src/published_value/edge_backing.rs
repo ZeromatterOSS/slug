@@ -1,6 +1,7 @@
 //! Compact ordered destinations in one word allocation.
 use std::ops::Range;
 
+use super::edge_pages::EdgePages;
 use super::ids::EdgeRun;
 use super::ids::SharedArenaEdges;
 use super::shared_slices::SharedSlices;
@@ -465,16 +466,74 @@ pub(super) struct PackedEdgeWords {
 pub(super) enum EdgeWords {
     Shared(Arc<[u64]>),
     Owned(Vec<u64>),
+    Paged(Arc<[EdgePages]>),
 }
 
-impl std::ops::Deref for EdgeWords {
-    type Target = [u64];
-
-    fn deref(&self) -> &Self::Target {
+impl EdgeWords {
+    fn view(&self) -> WordView<'_> {
         match self {
-            Self::Shared(words) => words,
-            Self::Owned(words) => words,
+            Self::Shared(words) => WordView::Flat(words),
+            Self::Owned(words) => WordView::Flat(words),
+            Self::Paged(pages) => WordView::Paged(&pages[0], 0),
         }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.view().len()
+    }
+
+    #[cfg(test)]
+    fn flat(&self) -> &[u64] {
+        match self.view() {
+            WordView::Flat(words) => words,
+            _ => panic!("test expects flat edge words"),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WordView<'a> {
+    Flat(&'a [u64]),
+    Paged(&'a EdgePages, usize),
+}
+
+impl<'a> WordView<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Flat(words) => words.len(),
+            Self::Paged(pages, start) => pages.len() - start,
+        }
+    }
+
+    fn tail(self, offset: usize) -> Self {
+        match self {
+            Self::Flat(words) => Self::Flat(&words[offset..]),
+            Self::Paged(pages, start) => Self::Paged(pages, start + offset),
+        }
+    }
+
+    fn word(self, index: usize) -> u64 {
+        match self {
+            Self::Flat(words) => words[index],
+            Self::Paged(pages, start) => pages.word(start + index),
+        }
+    }
+
+    fn lane(self, index: usize, bits: u8) -> u64 {
+        self.bits(index * usize::from(bits), bits)
+    }
+
+    fn bits(self, offset: usize, bits: u8) -> u64 {
+        if bits == 0 {
+            return 0;
+        }
+        let word = offset / u64::BITS as usize;
+        let shift = (offset % u64::BITS as usize) as u32;
+        let mut value = self.word(word) >> shift;
+        if shift + u32::from(bits) > u64::BITS {
+            value |= self.word(word + 1) << (u64::BITS - shift);
+        }
+        value & (u64::MAX >> (u64::BITS - u32::from(bits)))
     }
 }
 
@@ -576,7 +635,7 @@ fn regional_group_bits(edges: usize) -> u8 {
 }
 
 struct RegionalDirectory<'a> {
-    words: &'a [u64],
+    words: WordView<'a>,
     layout: RegionalDirectoryLayout,
     ordinal_mask: u64,
     block_bit: u64,
@@ -584,7 +643,7 @@ struct RegionalDirectory<'a> {
 }
 
 impl<'a> RegionalDirectory<'a> {
-    fn new(words: &'a [u64], layout: RegionalDirectoryLayout, group_bits: u8) -> Self {
+    fn new(words: WordView<'a>, layout: RegionalDirectoryLayout, group_bits: u8) -> Self {
         let (ordinal_mask, block_bit, savings_shift) = if layout.shift() == 0 {
             (
                 u64::from(!REGIONAL_BLOCK_ENTRY),
@@ -595,7 +654,7 @@ impl<'a> RegionalDirectory<'a> {
             ((1 << group_bits) - 1, 1 << group_bits, group_bits + 1)
         };
         Self {
-            words: &words[words.len() - layout.words()..],
+            words: words.tail(words.len() - layout.words()),
             layout,
             ordinal_mask,
             block_bit,
@@ -614,12 +673,12 @@ impl<'a> RegionalDirectory<'a> {
     fn key(&self, index: usize) -> u64 {
         let (start, lane) = self.position(index);
         let bits = 64 >> self.layout.shift();
-        (self.words[start] >> (lane * bits)) & (u64::MAX >> (64 - bits))
+        (self.words.word(start) >> (lane * bits)) & (u64::MAX >> (64 - bits))
     }
 
     fn detail(&self, index: usize) -> u64 {
         let (start, lane) = self.position(index);
-        self.words[start + 1 + lane]
+        self.words.word(start + 1 + lane)
     }
 
     fn ordinal(&self, key: u64) -> usize {
@@ -897,14 +956,74 @@ impl PackedEdgeWords {
     }
 
     pub(super) fn shared_backing(&self) -> Option<(usize, usize, usize)> {
-        self.shared.then(|| {
-            let records = self.words.len();
-            (
-                self.words.as_ptr() as usize,
-                records,
-                Self::storage_bytes(records),
-            )
+        match &self.words {
+            EdgeWords::Shared(words) if self.shared => Some((
+                words.as_ptr() as usize,
+                words.len(),
+                Self::storage_bytes(words.len()),
+            )),
+            _ => None,
+        }
+    }
+
+    pub(super) fn pages(&self) -> Option<&Arc<[EdgePages]>> {
+        match &self.words {
+            EdgeWords::Paged(pages) => Some(pages),
+            _ => None,
+        }
+    }
+
+    pub(super) fn has_shared_backing(&self) -> bool {
+        self.shared || self.pages().is_some()
+    }
+
+    pub(super) fn can_share_pages(&self) -> bool {
+        EdgePages::eligible(self.words.len())
+            && match &self.words {
+                EdgeWords::Owned(_) => true,
+                // Keep an exact whole array when another arena owns it.
+                EdgeWords::Shared(words) => Arc::strong_count(words) == 1,
+                EdgeWords::Paged(_) => false,
+            }
+    }
+
+    pub(super) fn share_pages(&self, storage: &PackedEdgeStorage) -> Option<Self> {
+        let WordView::Flat(words) = self.words.view() else {
+            return None;
+        };
+        let hash = fxhash::hash64(words);
+        let flat = storage
+            .words
+            .find(hash, |prior| !std::ptr::eq(prior, words) && prior == words);
+        let words = if let Some(flat) = flat {
+            EdgeWords::Shared(flat)
+        } else {
+            let equal = |prior: &[EdgePages]| prior[0].matches(words);
+            let pages = match storage.directories.find(hash, equal) {
+                Some(pages) => pages,
+                None => {
+                    let packed = EdgePages::pack(words, &storage.pages)?;
+                    storage
+                        .directories
+                        .share(hash, packed.directory_bytes(), equal, || {
+                            Arc::from([packed])
+                        })?
+                }
+            };
+            EdgeWords::Paged(pages)
+        };
+        Some(Self {
+            words,
+            len: self.len,
+            narrow_prefix: self.narrow_prefix,
+            layout: self.layout,
+            shared: true,
         })
+    }
+
+    pub(super) fn records(&self) -> usize {
+        self.pages()
+            .map_or_else(|| self.words.len(), |pages| pages[0].records())
     }
 
     pub(super) fn share_in(&mut self, storage: &PackedEdgeStorage) {
@@ -920,6 +1039,7 @@ impl PackedEdgeWords {
         match &self.words {
             EdgeWords::Owned(words) => words.capacity() * size_of::<u64>(),
             EdgeWords::Shared(words) => Self::storage_bytes(words.len()),
+            EdgeWords::Paged(pages) => pages[0].bytes(),
         }
     }
 
@@ -931,7 +1051,10 @@ impl PackedEdgeWords {
         {
             assert_eq!(prior.words.len(), packing.records);
             return Self {
-                words: EdgeWords::Shared(Arc::from(&*prior.words)),
+                words: EdgeWords::Shared(match prior.words.view() {
+                    WordView::Flat(words) => Arc::from(words),
+                    view => (0..view.len()).map(|index| view.word(index)).collect(),
+                }),
                 len: prior.len,
                 narrow_prefix: prior.narrow_prefix,
                 layout,
@@ -1216,20 +1339,11 @@ impl PackedEdgeWords {
     }
 
     pub(super) fn read_bits(words: &[u64], offset: usize, bits: u8) -> u64 {
-        if bits == 0 {
-            return 0;
-        }
-        let word = offset / u64::BITS as usize;
-        let shift = (offset % u64::BITS as usize) as u32;
-        let mut value = words[word] >> shift;
-        if shift + u32::from(bits) > u64::BITS {
-            value |= words[word + 1] << (u64::BITS - shift);
-        }
-        value & (u64::MAX >> (u64::BITS - u32::from(bits)))
+        WordView::Flat(words).bits(offset, bits)
     }
 
     fn get_ranked_block(
-        payload: &[u64],
+        payload: WordView<'_>,
         index: usize,
         bit_offset: usize,
         dense_len: Option<usize>,
@@ -1242,7 +1356,7 @@ impl PackedEdgeWords {
         } else {
             64
         };
-        let descriptor = Self::read_bits(payload, bit_offset, descriptor_width);
+        let descriptor = payload.bits(bit_offset, descriptor_width);
         let foreign_base = descriptor & ((1 << NODE_BASE_BITS) - 1);
         let local_bits = ((descriptor >> NODE_BASE_BITS) & ((1 << WIDTH_BITS) - 1)) as u8;
         let foreign_bits = ((descriptor >> SPLIT_DESCRIPTOR_BITS) & ((1 << WIDTH_BITS) - 1)) as u8;
@@ -1251,15 +1365,14 @@ impl PackedEdgeWords {
         let mask_offset = bit_offset + usize::from(descriptor_width);
         let mask_start = index / 64 * 64;
         let flag = 1 << (index % 64);
-        let mask = Self::read_bits(
-            payload,
+        let mask = payload.bits(
             mask_offset + mask_start,
             (mask_bits - mask_start).min(64) as u8,
         );
         let prior = if mask_start == 0 {
             0
         } else {
-            Self::read_bits(payload, mask_offset, 64).count_ones()
+            payload.bits(mask_offset, 64).count_ones()
         };
         let foreign_width = foreign_bits + import_bits;
         // The payload follows edge order. Rank gives the bit offset without a scan.
@@ -1273,13 +1386,13 @@ impl PackedEdgeWords {
         } else {
             (foreign_base, import_base, foreign_bits, foreign_width)
         };
-        let lane = Self::read_bits(payload, bit, width);
+        let lane = payload.bits(bit, width);
         let node = PublishedNodeId((base + (lane & ((1 << node_bits) - 1))) as u32);
         PublishedEdge::from_coordinates(node, (import + (lane >> node_bits)) as u32)
     }
 
     fn interleaved_at(&self, offset: usize, node_bits: u8, width: u8) -> PublishedEdge {
-        let lane = Self::read_bits(&self.words, offset, width);
+        let lane = self.words.view().bits(offset, width);
         let node = PublishedNodeId((lane & ((1 << node_bits) - 1)) as u32);
         PublishedEdge::from_coordinates(node, (lane >> node_bits) as u32)
     }
@@ -1297,8 +1410,8 @@ impl PackedEdgeWords {
         let raw_width = width - u8::from(index < prefix);
         let group = index / REGIONAL_EDGE_GROUP;
         // Appending entries from the far end orders them by decreasing group.
-        let directory =
-            RegionalDirectory::new(&self.words, layout, regional_group_bits(self.len()));
+        let view = self.words.view();
+        let directory = RegionalDirectory::new(view, layout, regional_group_bits(self.len()));
         let entry = directory.find(group);
         if entry < layout.entries() {
             let key = directory.key(entry);
@@ -1316,7 +1429,7 @@ impl PackedEdgeWords {
                     let lanes = (self.len() - group_start).min(REGIONAL_EDGE_GROUP);
                     let offset =
                         group_start * usize::from(width) - group_start.min(prefix) - preceding;
-                    return Self::block_at(&self.words, detail, lane, offset, Some(lanes));
+                    return Self::block_at(view, detail, lane, offset, Some(lanes));
                 }
                 let flag = 1 << lane;
                 let preceding_locals = lane - (detail & (flag - 1)).count_ones() as usize;
@@ -1363,36 +1476,34 @@ impl PackedEdgeWords {
                 group_bits,
             } => {
                 let group_len = usize::from(group_bits);
-                let node = PublishedNodeId(Self::read_lane(&self.words, index, node_bits) as u32);
+                let view = self.words.view();
+                let node = PublishedNodeId(view.lane(index, node_bits) as u32);
                 let group_start = words_for_bits(self.len(), node_bits);
-                let group = self.words[group_start + index / group_len];
+                let group = view.word(group_start + index / group_len);
                 let bit = 1u64 << (index % group_len);
                 if group & bit == 0 {
                     return PublishedEdge::Local(node);
                 }
                 let first_import = (group >> group_bits) as usize;
                 let rank = (group & (bit - 1)).count_ones() as usize;
-                let imports = &self.words[group_start + self.len().div_ceil(group_len)..];
+                let imports = view.tail(group_start + self.len().div_ceil(group_len));
                 PublishedEdge::Imported {
-                    arena: PublishedImportId(Self::read_lane(
-                        imports,
-                        first_import + rank,
-                        import_bits,
-                    ) as u32),
+                    arena: PublishedImportId(imports.lane(first_import + rank, import_bits) as u32),
                     node,
                 }
             }
             EdgeWordLayout::Blocks { shift, dense } => {
-                let header = self.words[index >> shift];
+                let view = self.words.view();
+                let header = view.word(index >> shift);
                 let header_offset = (header & ((1 << BLOCK_OFFSET_BITS) - 1)) as usize;
                 let block_len = 1usize << shift;
                 let lane_index = index & (block_len - 1);
                 let (payload, bit_offset, dense_len) = if dense {
                     let headers = self.len().div_ceil(block_len);
                     let len = (self.len() - (index - lane_index)).min(block_len);
-                    (&self.words[headers..], header_offset, Some(len))
+                    (view.tail(headers), header_offset, Some(len))
                 } else {
-                    (&self.words[..], header_offset * 64, None)
+                    (view, header_offset * 64, None)
                 };
                 Self::block_at(payload, header, lane_index, bit_offset, dense_len)
             }
@@ -1400,7 +1511,7 @@ impl PackedEdgeWords {
     }
 
     fn block_at(
-        payload: &[u64],
+        payload: WordView<'_>,
         header: u64,
         lane_index: usize,
         bit_offset: usize,
@@ -1428,7 +1539,7 @@ impl PackedEdgeWords {
             } else {
                 64
             };
-            let split = Self::read_bits(payload, bit_offset, width);
+            let split = payload.bits(bit_offset, width);
             (
                 split & ((1 << NODE_BASE_BITS) - 1),
                 (split >> NODE_BASE_BITS) as u8,
@@ -1438,7 +1549,7 @@ impl PackedEdgeWords {
             (local_base, node_tag, bit_offset)
         };
         let width = node_bits + import_bits;
-        let lane = Self::read_bits(payload, bit_offset + lane_index * usize::from(width), width);
+        let lane = payload.bits(bit_offset + lane_index * usize::from(width), width);
         let code = lane >> node_bits;
         let separate_local = header & SEPARATE_LOCAL != 0;
         let import = if separate_local && code == 0 {
@@ -1461,6 +1572,8 @@ impl PackedEdgeWords {
 #[derive(Debug)]
 pub struct PackedEdgeStorage {
     words: SharedSlices<u64>,
+    pages: SharedSlices<u64>,
+    directories: SharedSlices<EdgePages>,
     pub(super) literals: SharedSlices<PublishedNode>,
 }
 
@@ -1469,6 +1582,8 @@ impl Default for PackedEdgeStorage {
         // Include retained hash storage and words pinned by dead weak entries.
         Self {
             words: SharedSlices::new(1024 * 1024),
+            pages: SharedSlices::with_cold_retirement(256 * 1024),
+            directories: SharedSlices::with_cold_retirement(256 * 1024),
             literals: SharedSlices::with_cold_retirement(512 * 1024),
         }
     }
@@ -1648,7 +1763,7 @@ fn regional_directory_keeps_odd_keys_and_wide_offsets_with_their_details() {
             words.len(),
             2 + usize::from(groups) + usize::from(groups).div_ceil(keys_per_word)
         );
-        let directory = RegionalDirectory::new(&words, layout, group_bits);
+        let directory = RegionalDirectory::new(WordView::Flat(&words), layout, group_bits);
         for group in 0..usize::from(groups) {
             let entry = directory.find(group);
             assert_eq!(entry, usize::from(groups) - group - 1);
@@ -1740,7 +1855,7 @@ fn regional_words_keep_the_full_ids_and_repack_to_identical_canonical_words() {
         let expected = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), packing);
         let canonical = PackedEdgeWords::pack_checked(view, packing);
         assert_eq!(expected.layout, canonical.layout);
-        assert_eq!(*expected.words, *canonical.words);
+        assert_eq!(expected.words.flat(), canonical.words.flat());
     }
 }
 
@@ -1976,7 +2091,7 @@ fn mixed_edge_blocks_pack_a_foreign_span_independently_of_local_edges() {
     assert_eq!(plan.records, 3 * (1 + words_for_bits(block_len, 5)) + 2);
     let packed = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
     assert!(
-        packed.words[..4]
+        packed.words.flat()[..4]
             .iter()
             .all(|header| header & SEPARATE_LOCAL != 0)
     );
@@ -2022,12 +2137,12 @@ fn mixed_edge_blocks_split_node_bases_when_the_descriptor_saves_words() {
         let packed = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
         let node_tag = |header| (header >> NODE_WIDTH_SHIFT) & u64::from(SPLIT_NODE_BITS);
         assert!(
-            packed.words[..3]
+            packed.words.flat()[..3]
                 .iter()
                 .all(|&header| node_tag(header) == u64::from(SPLIT_NODE_BITS))
         );
         // The tail saves one payload word, so the shared base costs the same.
-        assert_eq!(node_tag(packed.words[3]), u64::from(NODE_BASE_BITS));
+        assert_eq!(node_tag(packed.words.flat()[3]), u64::from(NODE_BASE_BITS));
         assert!(
             (0..edges.len())
                 .rev()
@@ -2083,7 +2198,7 @@ fn ranked_edge_blocks_use_independent_widths_across_masks_and_partial_blocks() {
         assert_eq!(plan.records, records);
         assert_eq!(plan.work(), block_len * 2 + records);
         let packed = PackedEdgeWords::pack_checked(EdgeView::Stored(&edges), plan);
-        assert!(packed.words[..3].iter().all(|&header| {
+        assert!(packed.words.flat()[..3].iter().all(|&header| {
             (header >> NODE_WIDTH_SHIFT) & u64::from(SPLIT_NODE_BITS) == u64::from(RANKED_NODE_TAG)
         }));
         assert!(
@@ -2118,7 +2233,7 @@ impl<'a> EdgeView<'a> {
     pub(super) fn records(self) -> usize {
         match self {
             Self::Stored(edges) => edges.len(),
-            Self::Packed(edges) => edges.words.len(),
+            Self::Packed(edges) => edges.records(),
         }
     }
 
