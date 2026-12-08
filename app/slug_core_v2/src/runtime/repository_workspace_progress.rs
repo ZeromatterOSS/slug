@@ -381,7 +381,7 @@ impl RepositoryWorkspaceProgress {
                 active,
             )?;
         if let Some(accepted) = accepted {
-            accepted.reuse_archive_content_identity(&mut next.transcript);
+            accepted.reuse_archive_content_identity(&mut next.transcript, scope, active)?;
         }
         self.transcript = next;
         self.link_sources = None;

@@ -92,9 +92,15 @@ fn general_archive_omission_retains_actual_digest_and_exact_history_replay() {
 fn pinned_archive_identity_requires_exact_complete_content() {
     use crate::source_preparation::workspace_identity::source_identity_derivation_count;
 
-    let mut packed = RepositoryWorkspaceBodyBuilder::new(128).unwrap();
-    packed.append(&[7; 128], &mut |_| Ok::<(), ()>(())).unwrap();
-    let packed = packed.finish().unwrap();
+    let chunk = REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
+    let packed = |byte| {
+        let bytes = vec![byte; chunk];
+        let mut body = RepositoryWorkspaceBodyBuilder::new(chunk + 128).unwrap();
+        body.append(&bytes, &mut |_| Ok::<(), ()>(())).unwrap();
+        body.append(&bytes[..128], &mut |_| Ok::<(), ()>(()))
+            .unwrap();
+        body.finish().unwrap()
+    };
     let entries = || {
         vec![
             root(),
@@ -104,7 +110,7 @@ fn pinned_archive_identity_requires_exact_complete_content() {
                 RepositoryWorkspaceNode::Link("out".into()),
             )
             .unwrap(),
-            file("out", packed.clone()),
+            file("out", packed(7)),
             file("raw", Vec::from(b"raw").into()),
         ]
     };
@@ -130,7 +136,9 @@ fn pinned_archive_identity_requires_exact_complete_content() {
     let unhinted = finish(&next, Some([2; 32]), entries()).realize(1).unwrap();
     let mut matched = finish(&next, Some([2; 32]), entries());
     let before = source_identity_derivation_count();
-    matched.reuse_pinned_archive_identity(&proof);
+    matched
+        .reuse_pinned_archive_identity(&proof, || Ok::<_, ()>(()))
+        .unwrap();
     assert!(matched.realize(0).is_err());
     let reused = matched.realize(1).unwrap();
     assert_eq!(source_identity_derivation_count(), before);
@@ -138,10 +146,40 @@ fn pinned_archive_identity_requires_exact_complete_content() {
     assert_ne!(reused, previous);
     assert_eq!(reused.source_identity(), previous.source_identity());
 
+    let mut cancelled = finish(&next, Some([2; 32]), entries());
+    let mut checks = 0;
+    assert_eq!(
+        cancelled.reuse_pinned_archive_identity(&proof, || {
+            checks += 1;
+            // Cancel after the initial scope check and first packed block.
+            if checks < 3 { Ok(()) } else { Err("cancelled") }
+        }),
+        Err("cancelled")
+    );
+    assert!(
+        cancelled
+            .realize_for_seal(1)
+            .unwrap()
+            .source_digest_verification()
+            .is_some()
+    );
+
+    let mut differently_stored = entries();
+    differently_stored[2] = file("out", vec![7; chunk + 128].into());
+    let mut same = finish(&next, Some([2; 32]), differently_stored);
+    let before = source_identity_derivation_count();
+    same.reuse_pinned_archive_identity(&proof, || Ok::<_, ()>(()))
+        .unwrap();
+    assert_eq!(
+        same.realize(1).unwrap().source_identity(),
+        previous.source_identity()
+    );
+    assert_eq!(source_identity_derivation_count(), before + 1);
+
     let changed_mode = RepositoryWorkspaceEntry::new(
         "out".into(),
         0o755,
-        RepositoryWorkspaceNode::File(packed.clone()),
+        RepositoryWorkspaceNode::File(packed(7)),
     )
     .unwrap();
     let changed_link = RepositoryWorkspaceEntry::new(
@@ -153,14 +191,16 @@ fn pinned_archive_identity_requires_exact_complete_content() {
     for (index, entry) in [
         (1, changed_link),
         (2, changed_mode),
-        (2, file("out", vec![8; 128].into())),
+        (2, file("out", packed(8))),
         (3, file("renamed", Vec::from(b"raw").into())),
     ] {
         let mut changed = entries();
         changed[index] = entry;
         let mut changed = finish(&matched, Some([3; 32]), changed);
         let before = source_identity_derivation_count();
-        changed.reuse_pinned_archive_identity(&proof);
+        changed
+            .reuse_pinned_archive_identity(&proof, || Ok::<_, ()>(()))
+            .unwrap();
         assert_ne!(
             changed.realize(2).unwrap().source_identity(),
             previous.source_identity()
@@ -171,7 +211,9 @@ fn pinned_archive_identity_requires_exact_complete_content() {
     let mut omitted = finish(&matched, None, entries());
     omitted = finish(&omitted, Some([4; 32]), entries());
     let before = source_identity_derivation_count();
-    omitted.reuse_pinned_archive_identity(&proof);
+    omitted
+        .reuse_pinned_archive_identity(&proof, || Ok::<_, ()>(()))
+        .unwrap();
     let omitted = omitted.realize(3).unwrap();
     assert_eq!(source_identity_derivation_count(), before + 1);
     assert_eq!(omitted.source_identity(), previous.source_identity());

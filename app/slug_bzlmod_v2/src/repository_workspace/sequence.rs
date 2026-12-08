@@ -1056,15 +1056,23 @@ impl RepositoryWorkspaceTranscript {
     /// Preserve the exact content checksum across fresh admissions only when the
     /// complete current hash input can be proved equal without decoding bodies.
     #[doc(hidden)]
-    pub fn reuse_pinned_archive_identity(&mut self, prior: &PinnedArchiveContentIdentity) {
+    pub fn reuse_pinned_archive_identity<E>(
+        &mut self,
+        prior: &PinnedArchiveContentIdentity,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<(), E> {
+        check()?;
         if self.is_pinned_archive()
             && crate::source_preparation::workspace_identity::same_unbound_workspace_content(
                 self.current(),
                 &prior.state,
-            )
+                &mut check,
+            )?
         {
+            check()?;
             self.current().remember_source_digest(prior.digest);
         }
+        Ok(())
     }
 }
 

@@ -45,7 +45,10 @@ bytes. Each preserves its cache records on repeat. Slug O3 at `23d37ad64`
 takes 5.24–5.25 s on first Build and 2.58 s on repeat. Bazel 9.2 takes
 2.88–3.08 s and 42–45 ms. First Build is 1.71–1.82× against the 1.25× gate.
 [Retained Build profiles][retained-build-history] identify rooted Archive
-verification and CAS SHA-256 readback. [O3 query profiles][critical-profile]
+verification and CAS SHA-256 readback. In two O3 profiles at `e4c63f6da`, the
+first executor connection occurs at 2.49–2.50 s. Packed decoding takes
+14.7–17.4% of pre-connection daemon CPU samples. SHA-256 takes 82.7–83.1%
+after connection. [O3 query profiles][critical-profile]
 identify single-block XZ preparation, sealed-file comparison and workspace
 realization. At the 27 s deadline, sampled configured work includes DICE
 lookup, label and path hashing, and string/vector allocation. Keep full CAS
@@ -66,6 +69,11 @@ comparison time falls from 1.66 s to 29.5 ms. All 889 Bzlmod, 130 selected
 Core and eight pinned Bazel checks pass. Paired retained first Builds take
 5.23–5.25 s versus 5.25–5.27 s. The staged default-worker self-query reaches
 101 Archives and 148 finalizations at its 27 s work deadline.
+
+Pinned Archive identity reuse also proves equality across independent packed
+bodies. The tests cover cancellation, different bytes and mixed encodings. All
+889 O3 Bzlmod tests and eight pinned Bazel comparisons pass. Warm first Builds
+take 5.25 s versus 2.81–2.97 s for Bazel. Repeats take 2.58–2.59 s.
 
 The current default-worker O3 profile samples 417 of 432 mixed graph
 intervals. Of 3,047 samples, 64 land in canonical-label hashing, 57 in

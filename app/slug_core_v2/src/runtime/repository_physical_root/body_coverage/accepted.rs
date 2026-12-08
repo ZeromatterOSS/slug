@@ -197,19 +197,22 @@ impl AcceptedBodyComparison<'_> {
     pub(in crate::runtime::repository_physical_root) fn reuse_archive_content_identity(
         &self,
         transcript: &mut RepositoryWorkspaceTranscript,
-    ) {
+        scope: &SourceServiceScope,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
         match self.source {
             ComparisonSource::Final { source, .. } => {
                 if !source.archive_only
                     && source.current.as_ref() == transcript.reservation().as_ref()
                     && let Some(prior) = &source.prior.pinned_archive_content_identity
                 {
-                    transcript.reuse_pinned_archive_identity(prior);
+                    transcript.reuse_pinned_archive_identity(prior, || check(scope, active))?;
                 }
             }
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             ComparisonSource::Projected { .. } => {}
         }
+        Ok(())
     }
 
     pub(in crate::runtime::repository_physical_root) fn capture(

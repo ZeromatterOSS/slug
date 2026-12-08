@@ -363,7 +363,7 @@ impl RepositoryWorkspaceBody {
             return Ok(false);
         }
         if let (Repr::Packed(left), Repr::Packed(right)) = (&self.0, &other.0) {
-            return range_comparison::compare_packed_bodies(left, right, check);
+            return range_comparison::compare_packed_bodies::<true, E>(left, right, check);
         }
 
         let mut offset = 0;
@@ -381,6 +381,25 @@ impl RepositoryWorkspaceBody {
             Ok(()) => Ok(true),
             Err(None) => Ok(false),
             Err(Some(error)) => Err(error),
+        }
+    }
+
+    /// Prove equality from allocation or stored bytes. Check activity before
+    /// each distinct packed block examined by this proof.
+    pub(crate) fn try_prove_equal_without_decode<E>(
+        &self,
+        other: &Self,
+        mut check: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        if self.ptr_eq(other) {
+            return Ok(true);
+        }
+        match (&self.0, &other.0) {
+            (Repr::Raw { bytes: a, .. }, Repr::Raw { bytes: b, .. }) => Ok(a == b),
+            (Repr::Packed(left), Repr::Packed(right)) if left.logical == right.logical => {
+                range_comparison::compare_packed_bodies::<false, E>(left, right, |_| check())
+            }
+            _ => Ok(false),
         }
     }
 }

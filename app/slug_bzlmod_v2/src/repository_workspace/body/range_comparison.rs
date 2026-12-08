@@ -3,7 +3,7 @@ use std::ops::Range;
 
 use super::*;
 
-pub(super) fn compare_packed_bodies<E>(
+pub(super) fn compare_packed_bodies<const DECODE: bool, E>(
     left: &PackedData,
     right: &PackedData,
     mut check: impl FnMut(usize) -> Result<(), E>,
@@ -18,7 +18,10 @@ pub(super) fn compare_packed_bodies<E>(
         if a == b {
             continue;
         }
-        if (a.len() == length && b.len() == length) || !decoded_blocks_equal(a, b, length) {
+        if !DECODE
+            || (a.len() == length && b.len() == length)
+            || !decoded_blocks_equal(a, b, length)
+        {
             return Ok(false);
         }
     }
