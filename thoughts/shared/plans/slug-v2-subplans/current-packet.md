@@ -72,11 +72,11 @@ The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
 bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
 Bazel CrateInfo comparisons passed.
 
-The O3 census counts 17,652 record encounters, 6,233 covered File members
-and 6,033 alias visits within 45,569 before placement. Discovery costs 9,951.
-Inline first witnesses save 2,765 capture visits and add 3,715 paid reads.
-The focused O3 test passes. The 54.465 s replay binds 38 of 42 and 33 of 37.
-Withdraw the trial. Use an exact arena and row index to resolve witnesses.
+Direct File witness indexes save 2,686 producer visits before placement
+and route 1,980 File edges in the 54.392 s O3 replay. The focused witness
+test passes and the tagged seal admits at 117,839 facts. The drafts bind
+42 of 42 and 36 of 37 regions. The final preparation exhausts producer
+visits. Pool the guarded row slots to reduce allocations.
 
 ### Retained Build and profiling
 
