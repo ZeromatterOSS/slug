@@ -135,11 +135,10 @@ impl PublishedValueArenaBuilder {
                             },
                         ))
                     })?;
-                let legacy = self
-                    .visits
+                self.visits
                     .checked_add(shape.visits)
                     .ok_or(PublishedValueError::Limit("complete visits"))?;
-                Some((facts, legacy))
+                Some(facts)
             } else {
                 None
             };
@@ -164,11 +163,11 @@ impl PublishedValueArenaBuilder {
             self.shared_payload.edges += shape.edges;
             self.shared_payload.bytes += shape.bytes;
             self.shared_payload.visits = shared_visits;
-            if let Some((facts, legacy)) = certified_totals {
+            if let Some(facts) = certified_totals {
                 // Full body storage passed. Pair V/C with the full S commit;
                 // no live work or byte credit is refunded on later failure.
+                self.commit_certified_body_visits(shape.visits)?;
                 self.certified_shared_visits = facts;
-                self.visits = legacy;
             }
             // Commit each admitted positive body before descendants. A later
             // failure keeps all paid charges but cannot publish completion.

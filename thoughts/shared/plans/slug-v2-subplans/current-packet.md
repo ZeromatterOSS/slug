@@ -68,24 +68,24 @@ with eight pinned Bazel CrateInfo and action comparisons.
 The header dependency summary skips walking children when their direct
 references account for the full count. The 255- and 256-child cases retain
 all references with at most two producer visits. A completed shared-input
-guard needs one reference visit plus any inherited proof searches. All
-436 Build API, 238 Analysis and eight pinned Bazel checks pass at O3.
+guard needs one reference visit plus any inherited proof searches.
 The 8,504-row O3 draft spends 44,625 visits before placement, including 18,511
 record admissions and 11,129 graph steps. File cover spends 10,422 visits.
 Direct lookup of the other witness in a pair cuts File cover to 9,798 visits
 and routes 2,552 edges instead of 1,577. The projected depset ledger now
 releases construction credit and retains the completed dense store bytes.
 One O3 projector completes 3,580 batches with 0.92 MB of stores across
-62.63 MB of construction forecasts. All 436 Build API, 239 Analysis and eight
-pinned Bazel checks pass. The extended replay clears the projection byte
+62.63 MB of construction forecasts. The replay clears the projection byte
 refusal. Relocation records the final import users as it emits coordinates.
 The 8,504-row draft starts binding at 55,943 visits, down from 56,291.
 Inline HeaderInfo branch positions cut a matched 291-row region from 154
 leaf visits to 10 and preserve all 78 branch proofs without a new allocation.
-All 437 Build API, 239 Analysis and eight pinned Bazel checks pass at O3.
-The 53.825 s extended replay reaches 386 Archives and 433 finalizations.
-Both traced drafts reach their final 55-row shared-input bind at the 65,536
-visit limit. The 27 s self-query gate remains open.
+Certified owner and shared-body admission now preserves the visits paid for
+regional payment lookups. A completed 55-row bind counts 656 visits, including
+137 omitted by the earlier ledger. All 438 Build API, 239 Analysis and eight
+pinned Bazel checks pass at O3. The 53.754 s extended replay reaches 386
+Archives and 433 finalizations. Both traced drafts still hit 65,536 visits
+in their final 55-row bind. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

@@ -232,6 +232,45 @@ fn completed_shared_input_pays_only_for_its_new_reference() {
 }
 
 #[test]
+fn regional_certified_bodies_keep_their_payment_visits() {
+    let owner = owner(&fact(15));
+    let mut ordinary = PublishedValueArenaBuilder::new();
+    ordinary.audit_owner_shape(&owner).unwrap();
+    let ordinary_work = ordinary.charged_visits();
+    // The region looks up the paid owner body and the paid shared body.
+    let required_work = ordinary_work + 2;
+    for remaining in [required_work, required_work - 1] {
+        let mut paid = PublishedValueArenaBuilder::new();
+        paid.audit_owner_shape(&owner).unwrap();
+        let region_body_payments = Some(paid.take_region_body_payments().unwrap());
+        let bytes = paid.charged_bytes();
+        let mut regional = PublishedValueArenaBuilder {
+            bytes,
+            producer_scratch_bytes: bytes,
+            region_body_payments,
+            ..Default::default()
+        };
+        pad_work(&mut regional, remaining);
+        let result = regional.audit_owner_shape(&owner);
+        assert_eq!(result.is_ok(), remaining == required_work);
+        assert_eq!(regional.charged_visits(), NODE_LIMIT);
+        if result.is_ok() {
+            assert_eq!(regional.owner_payload.visits, ordinary.owner_payload.visits);
+            assert_eq!(
+                regional.certified_shared_visits,
+                ordinary.certified_shared_visits
+            );
+            assert_eq!(
+                regional.closure_walk_visits,
+                ordinary.closure_walk_visits + 2
+            );
+        } else {
+            assert!(regional.failed_budget);
+        }
+    }
+}
+
+#[test]
 fn completed_owner_and_raw_orders_keep_full_facts_without_refunding_paid_work() {
     let f = fact(6);
     let own = owner(&f);

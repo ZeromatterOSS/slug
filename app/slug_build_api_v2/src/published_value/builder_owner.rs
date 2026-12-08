@@ -112,6 +112,19 @@ impl PublishedValueArenaBuilder {
         Ok(())
     }
 
+    /// Add certified body facts to the live total after the storage admission
+    /// has paid its own producer work.
+    pub(super) fn commit_certified_body_visits(
+        &mut self,
+        body_visits: usize,
+    ) -> Result<(), PublishedValueError> {
+        self.visits = self.visits.checked_add(body_visits).ok_or_else(|| {
+            self.failed_budget = true;
+            PublishedValueError::Limit("complete visits")
+        })?;
+        Ok(())
+    }
+
     /// Admit one exact immutable canonical byte allocation in this draft.
     pub(in crate::published_value) fn audit_configuration_bytes(
         &mut self,
@@ -314,9 +327,10 @@ impl PublishedValueArenaBuilder {
             adjusted_owners,
             Some(self.certified_shared_visits),
         );
-        let next = owner_visits
-            .zip(legacy_visits)
-            .filter(|_| total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT))
+        let next_owner_visits = owner_visits
+            .filter(|_| {
+                legacy_visits.is_some() && total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
+            })
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::OwnerCertificateVisitBudget(Box::new(
@@ -357,8 +371,8 @@ impl PublishedValueArenaBuilder {
         self.owner_payload.bytes += shape.bytes;
         // Full body storage passed: pair the legacy and retained fact commits.
         // Later descendant errors retain these charges only in a failed builder.
-        self.owner_payload.visits = next.0;
-        self.visits = next.1;
+        self.commit_certified_body_visits(shape.visits)?;
+        self.owner_payload.visits = next_owner_visits;
         for input in owner.certified_shared_inputs() {
             self.audit_owner_shared_input(input, depth.saturating_add(1))?;
         }
