@@ -129,14 +129,14 @@ Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
-Scalar reservation cuts pre-binding visits from 60,645 to 59,638. In the
-54.205 s O3 replay, configuration would reach 65,542 nodes by adding 26
-new File occurrences. Its admitted 9,427 File rows include 2,361 exact
-repeats. Each of 31 source shards is covered by other held shards, totaling
-3,213 rows across those candidates. DICE separately refuses at 131,266 facts.
-The 54.120 s O3 trial routes zero Files through already registered descendant
-coordinates. Retire it and verify reachability when registering new aliases.
-The 131,072-fact and 27 s self-cquery gates remain open.
+Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The first
+node refusal adds 26 novel Files. Of 9,427 admitted File rows, 2,361 repeat
+an exact occurrence and backing. The other guards independently cover each
+of 31 shards, totaling 3,213 candidate rows. Registered descendant coordinates
+route zero Files. New coordinates route a 243-row shard and move the first
+node refusal from 65,542 to 65,538. The second rises from 65,720 to 65,996 and
+facts rise from 131,426 to 132,290. Retire the trial and trace which downstream
+imports add rows and facts. The 131,072-fact and 27 s gates remain open.
 
 ### Retained Build and profiling
 
