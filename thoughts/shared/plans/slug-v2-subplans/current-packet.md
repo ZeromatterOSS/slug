@@ -130,11 +130,13 @@ eligible two-run spans at slot 17. Its 8,780 edges occupy 2,881 words. The
 flat forecast needs 2,296 words and the block forecast needs 1,839 words
 with 10,543 work visits. Checked tail bounds remove a second scan of the
 partial block. Narrow import lanes during emission cut the three owned
-backings by 137–145 words. At slot 17 the 81-fact import now passes and a
-later 484-fact import refuses at 131,197. DICE and configuration refuse at
-131,166 and 131,144. The 54.292 s O3 diagnostic returns all 903 Generate
-entries. All 454 Build API, 233 Analysis and eight pinned Bazel cases pass
-at O3. The 27 s gate is open.
+backings by 137–145 words. Packing local lanes in groups during relocation
+admits the previously refused imports in all three closures. At slot 17,
+the closure gains 52 logical edges and loses 331 edge backing records.
+Later imports refuse at 131,151 facts in `starlark_syntax`, 131,152 in
+DICE and 131,223 in configuration. The 53.733 s O3 diagnostic returns
+all 903 Generate entries. All 455 Build API, 233 Analysis and eight
+pinned Bazel cases pass at O3. The 27 s gate is open.
 
 ### Retained Build and profiling
 

@@ -400,6 +400,11 @@ pub(super) enum EdgeWordLayout {
         node_bits: u8,
         import_bits: u8,
     },
+    RegionalImportGroups {
+        node_bits: u8,
+        import_bits: u8,
+        groups: u16,
+    },
     IndexedImports {
         node_bits: u8,
         import_bits: u8,
@@ -430,7 +435,7 @@ impl EdgePacking {
 pub(super) struct PackedEdgeWords {
     pub(super) words: EdgeWords,
     len: u32,
-    // Only the widened layout uses a shorter lane for its prefix.
+    // Regional layouts can use a shorter lane for their prefix.
     narrow_prefix: u32,
     pub(super) layout: EdgeWordLayout,
     shared: bool,
@@ -462,9 +467,17 @@ pub(super) struct RegionalEdgeWriter {
     import_bits: u8,
     max_import_bits: u8,
     narrow_prefix: usize,
+    group_imports: u64,
+    groups: u16,
+    saved_bits: usize,
     words: Vec<u64>,
     ordinals: EdgeBackingOrdinals,
 }
+
+const REGIONAL_EDGE_GROUP: usize = u64::BITS as usize;
+const REGIONAL_GROUP_RECORDS: usize = 2;
+const _: () = assert!(EDGE_LIMIT.div_ceil(REGIONAL_EDGE_GROUP) <= u16::MAX as usize);
+const _: () = assert!(EDGE_LIMIT * (u16::BITS as usize + 1) <= u32::MAX as usize);
 
 impl RegionalEdgeWriter {
     pub(super) fn new(node_count: usize, import_count: usize) -> Self {
@@ -480,6 +493,9 @@ impl RegionalEdgeWriter {
             import_bits: max_import_bits.saturating_sub(1),
             max_import_bits,
             narrow_prefix: 0,
+            group_imports: 0,
+            groups: 0,
+            saved_bits: 0,
             words: Vec::new(),
             ordinals: EdgeBackingOrdinals::default(),
         }
@@ -506,15 +522,24 @@ impl RegionalEdgeWriter {
         };
         // A promotion can happen at the next edge. The existing prefix
         // retains its narrower width even when the rest needs the top bit.
-        let needed = (end * usize::from(max_bits) - narrow).div_ceil(64);
-        if needed > self.words.capacity() {
+        let directory = usize::from(self.groups) * REGIONAL_GROUP_RECORDS;
+        let needed =
+            (end * usize::from(max_bits) - narrow - self.saved_bits).div_ceil(64) + directory;
+        if needed > self.words.len() {
+            let old_end = self.words.len();
             let capacity = needed
-                .max(self.words.capacity() * 2)
+                .max(old_end * 2)
                 .min(words_for_bits(EDGE_LIMIT, max_bits));
             charge(0, capacity * size_of::<u64>())?;
-            self.words.reserve_exact(capacity - self.words.len());
+            self.words.reserve_exact(capacity - old_end);
+            self.words.resize(capacity, 0);
+            // Append directory entries from the far end. They move only on
+            // buffer growth and never obstruct the current group's writes.
+            let old_start = old_end - directory;
+            let new_start = capacity - directory;
+            self.words.copy_within(old_start..old_end, new_start);
+            self.words[old_start..old_end.min(new_start)].fill(0);
         }
-        self.words.resize(needed, 0);
         Ok(())
     }
 
@@ -528,21 +553,95 @@ impl RegionalEdgeWriter {
             self.import_bits = self.max_import_bits;
         }
         let bits = self.node_bits + self.import_bits;
-        let offset = self.len * usize::from(bits) - self.narrow_prefix;
-        debug_assert!((offset + usize::from(bits)).div_ceil(64) <= self.words.len());
+        let offset = self.payload_bits();
+        let directory = usize::from(self.groups) * REGIONAL_GROUP_RECORDS;
+        debug_assert!((offset + usize::from(bits)).div_ceil(64) <= self.words.len() - directory);
         let value = u64::from(node) | (u64::from(import) << self.node_bits);
-        // This replaces the raw edge write in the checked relocation loop.
+        // Stage at most one group at the tail of the final payload.
         PackedEdgeWords::write_bits(&mut self.words, offset, bits, value);
+        self.group_imports |= u64::from(import != 0) << (self.len % REGIONAL_EDGE_GROUP);
         self.ordinals.observe(edge, self.len);
         self.len += 1;
+        if self.len.is_multiple_of(REGIONAL_EDGE_GROUP) {
+            self.close_group(REGIONAL_EDGE_GROUP);
+        }
         Ok(())
     }
 
+    fn payload_bits(&self) -> usize {
+        self.len * usize::from(self.node_bits + self.import_bits)
+            - self.narrow_prefix
+            - self.saved_bits
+    }
+
+    fn close_group(&mut self, len: usize) {
+        let imports = std::mem::take(&mut self.group_imports);
+        let start = self.len - len;
+        // The one group that crosses a lane widening already has a split
+        // width. Leave it in that form.
+        if start < self.narrow_prefix && self.narrow_prefix < self.len {
+            return;
+        }
+        let saved = (len - imports.count_ones() as usize) * usize::from(self.import_bits);
+        // The mask and cumulative offset must pay for their two words and
+        // still remove at least one full word from the retained backing.
+        if saved < (REGIONAL_GROUP_RECORDS + 1) * u64::BITS as usize {
+            return;
+        }
+
+        let width = self.node_bits + self.import_bits;
+        let old_end = self.payload_bits();
+        let old_start = old_end - len * usize::from(width);
+        let mut offset = old_start;
+        for index in 0..len {
+            let import_bits = if imports & (1 << index) == 0 {
+                0
+            } else {
+                self.import_bits
+            };
+            let lane_bits = self.node_bits + import_bits;
+            let lane = PackedEdgeWords::read_bits(
+                &self.words,
+                old_start + index * usize::from(width),
+                lane_bits,
+            );
+            // Compact forward. The write ends within the lane just read.
+            PackedEdgeWords::replace_bits(&mut self.words, offset, lane_bits, lane);
+            offset += usize::from(lane_bits);
+        }
+        debug_assert_eq!(offset, old_end - saved);
+        let used = offset.div_ceil(64);
+        if !offset.is_multiple_of(64) {
+            self.words[used - 1] &= (1u64 << (offset % 64)) - 1;
+        }
+        self.words[used..old_end.div_ceil(64)].fill(0);
+        self.saved_bits += saved;
+        self.groups += 1;
+        let directory = usize::from(self.groups) * REGIONAL_GROUP_RECORDS;
+        let entry = self.words.len() - directory;
+        debug_assert!(entry >= used);
+        self.words[entry] =
+            ((self.saved_bits as u64) << u32::BITS) | (start / REGIONAL_EDGE_GROUP) as u64;
+        self.words[entry + 1] = imports;
+    }
+
     pub(super) fn finish(mut self) -> (PackedEdgeWords, EdgeBackingOrdinals) {
-        let used_bits =
-            self.len * usize::from(self.node_bits + self.import_bits) - self.narrow_prefix;
-        self.words.truncate(used_bits.div_ceil(64));
-        let layout = if self.narrow_prefix == 0 {
+        let tail = self.len % REGIONAL_EDGE_GROUP;
+        if tail != 0 {
+            self.close_group(tail);
+        }
+        let used = self.payload_bits().div_ceil(64);
+        let directory = usize::from(self.groups) * REGIONAL_GROUP_RECORDS;
+        let end = self.words.len();
+        self.words.copy_within(end - directory..end, used);
+        self.words.truncate(used + directory);
+        let layout = if self.groups != 0 {
+            EdgeWordLayout::RegionalImportGroups {
+                node_bits: self.node_bits,
+                import_bits: self.import_bits,
+                groups: self.groups,
+            }
+        } else if self.narrow_prefix == 0 {
             EdgeWordLayout::Interleaved {
                 node_bits: self.node_bits,
                 import_bits: self.import_bits,
@@ -635,7 +734,7 @@ impl PackedEdgeWords {
                     Self::write_lane(&mut words, index, bits, value);
                 }
             }
-            EdgeWordLayout::WidenedImports { .. } => {
+            EdgeWordLayout::WidenedImports { .. } | EdgeWordLayout::RegionalImportGroups { .. } => {
                 unreachable!("an ordinal forecast uses a uniform or blocked layout")
             }
             EdgeWordLayout::IndexedImports {
@@ -865,6 +964,16 @@ impl PackedEdgeWords {
         }
     }
 
+    fn replace_bits(words: &mut [u64], offset: usize, bits: u8, value: u64) {
+        let word = offset / 64;
+        let shift = offset % 64;
+        let mask = (1u64 << bits) - 1;
+        words[word] = (words[word] & !(mask << shift)) | (value << shift);
+        if shift + usize::from(bits) > 64 {
+            words[word + 1] = (words[word + 1] & !(mask >> (64 - shift))) | (value >> (64 - shift));
+        }
+    }
+
     pub(super) fn read_lane(words: &[u64], index: usize, bits: u8) -> u64 {
         Self::read_bits(words, index * usize::from(bits), bits)
     }
@@ -938,6 +1047,50 @@ impl PackedEdgeWords {
         PublishedEdge::from_coordinates(node, (lane >> node_bits) as u32)
     }
 
+    fn regional_import_group_at(
+        &self,
+        index: usize,
+        node_bits: u8,
+        import_bits: u8,
+        groups: u16,
+    ) -> PublishedEdge {
+        let prefix = self.narrow_prefix as usize;
+        let width = node_bits + import_bits;
+        let raw_offset = index * usize::from(width) - index.min(prefix);
+        let raw_width = width - u8::from(index < prefix);
+        let group = index / REGIONAL_EDGE_GROUP;
+        let start = self.words.len() - usize::from(groups) * REGIONAL_GROUP_RECORDS;
+        let (directory, []) = self.words[start..].as_chunks::<REGIONAL_GROUP_RECORDS>() else {
+            unreachable!("regional group entries occupy two words");
+        };
+        // Appending entries from the far end orders them by decreasing group.
+        let entry = directory.partition_point(|entry| entry[0] as u32 as usize > group);
+        if let Some(&[header, imports]) = directory.get(entry) {
+            let saved = (header >> u32::BITS) as usize;
+            if header as u32 as usize == group {
+                let group_start = group * REGIONAL_EDGE_GROUP;
+                let lanes = (self.len() - group_start).min(REGIONAL_EDGE_GROUP);
+                let lane = index - group_start;
+                let import_width = raw_width - node_bits;
+                let group_savings =
+                    (lanes - imports.count_ones() as usize) * usize::from(import_width);
+                let flag = 1 << lane;
+                let preceding_locals = lane - (imports & (flag - 1)).count_ones() as usize;
+                let offset = raw_offset
+                    - (saved - group_savings)
+                    - preceding_locals * usize::from(import_width);
+                let width = if imports & flag == 0 {
+                    node_bits
+                } else {
+                    raw_width
+                };
+                return self.interleaved_at(offset, node_bits, width);
+            }
+            return self.interleaved_at(raw_offset - saved, node_bits, raw_width);
+        }
+        self.interleaved_at(raw_offset, node_bits, raw_width)
+    }
+
     fn get(&self, index: usize) -> PublishedEdge {
         match self.layout {
             EdgeWordLayout::Interleaved {
@@ -956,6 +1109,11 @@ impl PackedEdgeWords {
                 let offset = index * usize::from(width) - index.min(prefix);
                 self.interleaved_at(offset, node_bits, width - u8::from(index < prefix))
             }
+            EdgeWordLayout::RegionalImportGroups {
+                node_bits,
+                import_bits,
+                groups,
+            } => self.regional_import_group_at(index, node_bits, import_bits, groups),
             EdgeWordLayout::IndexedImports {
                 node_bits,
                 import_bits,
@@ -1217,6 +1375,58 @@ fn same_arena_lanes_keep_absolute_and_relative_nodes_in_input_order() {
         assert_eq!(view.get(edges.len()), None);
     }
     assert!(PublishedEdgeRange::pack_inline(&[0, 32768, 65535].map(foreign)).is_none());
+}
+
+#[test]
+fn regional_import_groups_keep_order_across_growth_widening_and_raw_groups() {
+    let widening = 2 * REGIONAL_EDGE_GROUP + 17;
+    let len = 6 * REGIONAL_EDGE_GROUP + 41;
+    let edges = (0..len)
+        .map(|index| {
+            let node = PublishedNodeId(((index * 137) % 4096) as u32);
+            let local = match index / REGIONAL_EDGE_GROUP {
+                0 | 5 | 6 => true,
+                3 => index % 4 != 0,
+                _ => false,
+            };
+            if local {
+                PublishedEdge::Local(node)
+            } else {
+                PublishedEdge::Imported {
+                    arena: PublishedImportId(if index < widening { 254 } else { 255 }),
+                    node,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut writer = RegionalEdgeWriter::new(4096, 300);
+    let mut growths = 0;
+    for span in edges.chunks(23) {
+        writer
+            .reserve_span(span.len(), &mut |visits, _| {
+                assert_eq!(visits, 0);
+                growths += 1;
+                Ok(())
+            })
+            .unwrap();
+        for &edge in span {
+            writer.push(edge).unwrap();
+        }
+    }
+    let (packed, _) = writer.finish();
+    let saved = 64 * 8 + (48 + 64 + 41) * 9;
+    assert!(growths > 1);
+    assert!(matches!(
+        packed.layout,
+        EdgeWordLayout::RegionalImportGroups { groups: 4, .. }
+    ));
+    assert_eq!(
+        packed.words.len(),
+        (len * 21 - widening - saved).div_ceil(64) + 4 * REGIONAL_GROUP_RECORDS
+    );
+    let range = EdgeView::Packed(&packed).span(0..len);
+    assert!(range.iter().eq(edges.iter().copied()));
+    assert!(range.iter().rev().eq(edges.iter().rev().copied()));
 }
 
 #[test]
