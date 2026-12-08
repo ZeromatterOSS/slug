@@ -7,6 +7,7 @@ use slug_build_api_v2::OutputGroupInfo;
 use slug_build_api_v2::RunEnvironmentInfo as NativeRunEnvironmentInfo;
 use slug_build_api_v2::TemplateVariableInfo;
 use slug_identity_v2::ApparentLabel;
+use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::RepositoryMapping;
 use slug_identity_v2::RepositoryMappingId;
@@ -167,31 +168,38 @@ fn bounded_depset_preserves_the_owned_successor_vector_and_occurrence() {
 
 #[test]
 fn bounded_frozen_label_preserves_canonical_mapping_provenance() {
+    fn text(label: &CanonicalLabel) -> [&str; 4] {
+        [
+            label.package().repo().as_str(),
+            label.package().package().as_str(),
+            label.target().as_str(),
+            label.mapping_id().unwrap().as_str(),
+        ]
+    }
+
     let mapping = RepositoryMapping::new(RepositoryMappingId::new("active-map").unwrap());
     let label = ApparentLabel::parse("@visible//pkg/sub:artifact")
         .unwrap()
         .resolve(&mapping);
-    let bytes = observed_arena_bytes(|heap| {
-        alloc_frozen_starlark_label(heap, label.clone());
-    }) + ["visible", "pkg/sub", "artifact", "active-map"]
-        .map(str::len)
+    let cloned = label.clone();
+    // Count actual independent copies. Shared name owners contribute only
+    // their inline handles, already covered by the arena measurement.
+    let copied_bytes = text(&label)
         .into_iter()
+        .zip(text(&cloned))
+        .filter(|(original, copy)| !std::ptr::eq(original.as_ptr(), copy.as_ptr()))
+        .map(|(_, copy)| copy.len())
         .sum::<usize>();
-    for available in [bytes - 1, bytes] {
-        let heap = FrozenHeap::new();
-        let budget = ExecutionBudget::new(50_000, available, 8);
-        let result = alloc_budgeted_frozen_starlark_label(&heap, &budget, &label);
-        if available == bytes {
-            let result = result.unwrap();
+    check_wrapper_admission(
+        copied_bytes,
+        |heap| alloc_frozen_starlark_label(heap, label.clone()),
+        |heap, budget| alloc_budgeted_frozen_starlark_label(heap, budget, &label),
+        |result| {
             let actual = starlark_label_ref(result.to_value()).unwrap();
             assert_eq!(actual, &label);
             assert_eq!(actual.mapping_id(), Some(mapping.id()));
-            assert_eq!(budget.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
-        } else {
-            assert_eq!(result.unwrap_err(), ExecutionLimit::AllocationBytes);
-            assert_eq!(heap.allocated_bytes(), 0);
-        }
-    }
+        },
+    );
 }
 
 fn check_wrapper_admission(

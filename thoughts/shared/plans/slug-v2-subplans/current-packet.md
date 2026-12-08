@@ -63,6 +63,10 @@ DICE shard lookup and 51 in path hashing. Mixed intervals take 7.76 s.
 The observer records 309 path pairing attempts and 11 paired rounds.
 The sampled replay reaches the same 100 Archives and 147 finalizations.
 
+The full O3 suites pass 35 Identity, 435 Build API, 889 Bzlmod and 1,241
+Loading tests. Three protected Loading fixtures use a separate harness.
+The shared-name fixtures check actual capacity and exact frozen allocation.
+
 ## Outcome and compatibility
 
 Advance configured Rust cquery through repository Starlark using the general

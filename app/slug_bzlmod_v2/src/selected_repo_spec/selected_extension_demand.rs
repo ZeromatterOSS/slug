@@ -104,13 +104,26 @@ mod repository_workspace_storage_tests {
 
     #[test]
     fn complete_owner_storage_covers_foreign_spare_strings_and_version_guards() {
-        let mut owner = HostSelectedExtensionOwner::testing("owner");
-        let original = owner.retained_storage_bytes().unwrap();
+        let baseline = HostSelectedExtensionOwner::testing("owner");
+        let original = baseline.retained_storage_bytes().unwrap();
+        let mut owner = baseline.clone();
         let mut name = String::with_capacity(4096);
         name.push_str("owner");
         owner.unique_name = CanonicalRepoName::new(name).unwrap();
-        assert_eq!(owner, HostSelectedExtensionOwner::testing("owner"));
-        assert!(owner.retained_storage_bytes().unwrap() >= original + 4000);
+        assert_ne!(
+            owner.unique_name.storage_identity(),
+            baseline.unique_name.storage_identity()
+        );
+        assert_eq!(owner.retained_storage_bytes(), Some(original));
+
+        let mut extension_name = CompactString::with_capacity(4096);
+        extension_name.push_str(&baseline.id.extension_name);
+        let spare = extension_name.capacity() - baseline.id.extension_name.capacity();
+        assert!(spare >= 4000);
+        owner.id.extension_name = extension_name;
+        assert_eq!(owner, baseline);
+        assert_eq!(owner.retained_storage_bytes(), Some(original + spare));
+
         let version = crate::module_version::BazelModuleVersion::parse("1.2-alpha.3").unwrap();
         let guard_bytes = version.retained_storage_bytes().unwrap();
         let before = owner.retained_storage_bytes().unwrap();
