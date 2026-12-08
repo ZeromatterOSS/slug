@@ -1038,6 +1038,43 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
 }
 
 #[test]
+fn mixed_header_slices_use_the_sealed_branch_positions() {
+    let create = |deps| {
+        CcHeaderInfo::create(
+            crate::CcHeaderInfoInput {
+                deps,
+                ..Default::default()
+            },
+            false,
+            &[],
+        )
+        .unwrap()
+    };
+    let leaf = create(Box::new([]));
+    let branch = create(vec![leaf.clone(); 2].into());
+    for direct in [8, 9] {
+        let mut deps = vec![leaf.clone(); direct];
+        deps[7] = branch.clone();
+        let headers = create(deps.into());
+        assert_eq!(headers.dependency_references(), direct as u32 + 2);
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.index_header_dependencies(&headers).unwrap();
+        if direct == 8 {
+            assert!(builder.charged_visits() <= 4);
+        }
+        let proofs = builder.finish_row_backings();
+        assert_eq!(
+            proofs
+                .backing_words
+                .iter()
+                .map(|(key, bits)| key.visits() * bits.count_ones())
+                .sum::<u32>(),
+            direct as u32 + 2,
+        );
+    }
+}
+
+#[test]
 fn header_dependency_slices_preserve_the_weight_at_the_packed_boundary() {
     let create = |deps| {
         CcHeaderInfo::create(

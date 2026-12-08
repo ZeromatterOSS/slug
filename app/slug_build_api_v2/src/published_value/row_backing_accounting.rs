@@ -1131,8 +1131,16 @@ impl PublishedValueArenaBuilder {
         // dependency count. An exact match proves all children are leaves.
         let all_children_are_leaves = references == direct && references != u32::MAX;
         if first && !all_children_are_leaves {
-            for child in children {
-                self.index_header_dependencies(child)?;
+            if let Some(mut branches) = headers.dependency_branch_bits() {
+                while branches != 0 {
+                    let index = branches.trailing_zeros() as usize;
+                    branches &= branches - 1;
+                    self.index_header_dependencies(&children[index])?;
+                }
+            } else {
+                for child in children {
+                    self.index_header_dependencies(child)?;
+                }
             }
         }
         Ok(())

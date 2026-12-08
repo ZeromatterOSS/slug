@@ -79,10 +79,13 @@ One O3 projector completes 3,580 batches with 0.92 MB of stores across
 62.63 MB of construction forecasts. All 436 Build API, 239 Analysis and eight
 pinned Bazel checks pass. The extended replay clears the projection byte
 refusal. Relocation records the final import users as it emits coordinates.
-The 8,504-row draft starts binding at 55,943 visits, down from 56,291, and
-reaches its final 55-row region. The 53.715 s extended replay reaches 386
-Archives and 433 finalizations, then hits 65,536 publication visits in late
-binding. The 27 s self-query gate remains open.
+The 8,504-row draft starts binding at 55,943 visits, down from 56,291.
+Inline HeaderInfo branch positions cut a matched 291-row region from 154
+leaf visits to 10 and preserve all 78 branch proofs without a new allocation.
+All 437 Build API, 239 Analysis and eight pinned Bazel checks pass at O3.
+The 53.825 s extended replay reaches 386 Archives and 433 finalizations.
+Both traced drafts reach their final 55-row shared-input bind at the 65,536
+visit limit. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

@@ -40,8 +40,12 @@ pub struct CcHeaderInfo {
 struct CcHeaderInfoData {
     model: CcHeaderInfoInput,
     dependency_references: u32,
-    dependency_ordinal: Option<NonZeroU32>,
+    dependency_proof: u32,
 }
+
+const DEPENDENCY_ORDINAL_BITS: u32 = 24;
+const DEPENDENCY_ORDINAL_MASK: u32 = (1 << DEPENDENCY_ORDINAL_BITS) - 1;
+const INLINE_DEPENDENCY_BRANCHES: usize = (u32::BITS - DEPENDENCY_ORDINAL_BITS) as usize;
 
 #[cfg(target_pointer_width = "64")]
 const _: () = assert!(size_of::<CcHeaderInfoData>() == size_of::<(CcHeaderInfoInput, u32)>());
@@ -110,24 +114,32 @@ impl CcHeaderInfo {
         // reach the same occurrence. Counts above the publication limit can
         // saturate while the unexpanded value remains usable by analysis.
         let direct = u32::try_from(input.deps.len()).unwrap_or(u32::MAX);
-        let dependency_references = input.deps.iter().fold(direct, |total, dep| {
-            total.saturating_add(dep.dependency_references())
-        });
+        let mut dependency_references = direct;
+        let mut branches = 0u32;
+        let inline_branches = input.deps.len() <= INLINE_DEPENDENCY_BRANCHES;
+        for (index, dep) in input.deps.iter().enumerate() {
+            let references = dep.dependency_references();
+            dependency_references = dependency_references.saturating_add(references);
+            if inline_branches && references != 0 {
+                branches |= 1 << index;
+            }
+        }
         let dependency_ordinal = if (1..=u32::from(u8::MAX)).contains(&direct) {
             static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
             NEXT_ORDINAL
-                .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
-                .ok()
-                .and_then(NonZeroU32::new)
+                .fetch_update(Relaxed, Relaxed, |next| {
+                    (next <= DEPENDENCY_ORDINAL_MASK).then_some(next + 1)
+                })
+                .unwrap_or(0)
         } else {
-            None
+            0
         };
         Ok(Self {
             // The same allocation guards both the occurrence and its proof.
             occurrence: CcHeaderInfoOccurrence(Arc::new(CcHeaderInfoData {
                 model: input,
                 dependency_references,
-                dependency_ordinal,
+                dependency_proof: dependency_ordinal | (branches << DEPENDENCY_ORDINAL_BITS),
             })),
         })
     }
@@ -169,7 +181,14 @@ impl CcHeaderInfo {
     }
 
     pub(crate) fn dependency_ordinal(&self) -> Option<NonZeroU32> {
-        self.occurrence.0.dependency_ordinal
+        NonZeroU32::new(self.occurrence.0.dependency_proof & DEPENDENCY_ORDINAL_MASK)
+    }
+
+    /// Positions of children with outgoing dependency references in a short
+    /// slice. The immutable model keeps every child in its original order.
+    pub(crate) fn dependency_branch_bits(&self) -> Option<u32> {
+        (self.model().deps.len() <= INLINE_DEPENDENCY_BRANCHES)
+            .then_some(self.occurrence.0.dependency_proof >> DEPENDENCY_ORDINAL_BITS)
     }
 
     pub fn occurrence(&self) -> &CcHeaderInfoOccurrence {
@@ -225,7 +244,7 @@ impl CcHeaderInfoOccurrence {
         Self(Arc::new(CcHeaderInfoData {
             model: CcHeaderInfoInput::default(),
             dependency_references: 0,
-            dependency_ordinal: None,
+            dependency_proof: 0,
         }))
     }
     pub(crate) fn pointer(&self) -> usize {
