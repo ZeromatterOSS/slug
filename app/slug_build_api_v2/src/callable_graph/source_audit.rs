@@ -1,6 +1,9 @@
 //! Complete native source validation with one constructor-local mapping scan.
 //! Full fact/byte volumes remain per occurrence; only actual row reads reuse a
 //! borrowed immutable allocation guard. The caller prepays this entire memo.
+use std::collections::hash_map::Entry;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::mem::align_of;
 use std::mem::size_of;
 
@@ -8,12 +11,26 @@ use super::*;
 use crate::published_value::PublishedValueError;
 
 type Mapping = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
-struct Volume<'a> {
-    guard: &'a Mapping,
-    bytes: usize,
+// The key borrows a guard from Data for the entire memo lifetime.
+// Equality checks the allocation during the table probe.
+struct MappingKey<'a>(&'a Mapping);
+
+impl PartialEq for MappingKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(self.0, other.0)
+    }
 }
+
+impl Eq for MappingKey<'_> {}
+
+impl Hash for MappingKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(self.0).cast::<()>().hash(state);
+    }
+}
+
 struct Memo<'a> {
-    volumes: fxhash::FxHashMap<usize, Volume<'a>>,
+    volumes: fxhash::FxHashMap<MappingKey<'a>, usize>,
     bound: usize,
     slot: usize,
     backings: MappingBackings,
@@ -26,15 +43,15 @@ pub(super) fn scratch_bytes(bound: usize) -> Result<usize, PublishedValueError> 
     // Full header, actual borrowed entry layout, table minimum/control and
     // alignment, conservative old/new coexistence, plus move temporary. This
     // maximum is paid at begin, before the first output Data clone.
-    let cell = size_of::<(usize, Volume<'_>)>()
+    let cell = size_of::<(MappingKey<'_>, usize)>()
         .checked_add(16)
-        .and_then(|n| n.checked_add(align_of::<(usize, Volume<'_>)>()));
+        .and_then(|n| n.checked_add(align_of::<(MappingKey<'_>, usize)>()));
     bound
         .max(4)
         .checked_mul(8)
         .and_then(|n| cell.and_then(|cell| n.checked_mul(cell)))
         .and_then(|n| n.checked_add(size_of::<Memo<'_>>()))
-        .and_then(|n| n.checked_add(size_of::<(usize, Volume<'_>)>()))
+        .and_then(|n| n.checked_add(size_of::<(MappingKey<'_>, usize)>()))
         .ok_or(PublishedValueError::Limit("source audit bytes"))
 }
 pub(super) fn identities(
@@ -59,47 +76,30 @@ impl<'a> Memo<'a> {
     ) -> Result<usize, PublishedValueError> {
         charge()?;
         let mut bytes = CallableSourceAuthority::module_prefix_bytes(module);
-        // Both the probe and conditional actual-Arc guard comparison are paid
-        // before the lookup. A miss keeps the conservative comparison charge.
-        charge()?;
         charge()?;
         let mapping = &module.repository_mapping;
-        let key = Arc::as_ptr(mapping) as *const () as usize;
-        let volume = if let Some(volume) = self.volumes.get(&key) {
-            if !Arc::ptr_eq(volume.guard, mapping) {
-                return Err(PublishedValueError::Invalid("source mapping guard"));
+        if self.slot >= self.bound {
+            return Err(PublishedValueError::Invalid("source audit capacity"));
+        }
+        // All possible insertions fit the capacity prepaid by the caller.
+        // Reuse the vacant bucket after paying for the mapping rows.
+        debug_assert!(self.volumes.len() <= self.slot && self.slot < self.volumes.capacity());
+        let (volume, repeated) = match self.volumes.entry(MappingKey(mapping)) {
+            Entry::Occupied(entry) => (*entry.get(), true),
+            Entry::Vacant(entry) => {
+                let mut volume = 2 * size_of::<usize>();
+                for (apparent, canonical) in &**mapping {
+                    charge()?;
+                    add(
+                        &mut volume,
+                        CallableSourceAuthority::mapping_entry_storage_bytes(apparent, canonical),
+                    )?;
+                }
+                entry.insert(volume);
+                (volume, false)
             }
-            self.backings.record(self.slot, mapping.len(), true);
-            volume.bytes
-        } else {
-            let count = self
-                .volumes
-                .len()
-                .checked_add(1)
-                .filter(|n| *n <= self.bound)
-                .ok_or(PublishedValueError::Invalid("source audit capacity"))?;
-            let mut volume = 2 * size_of::<usize>();
-            for (apparent, canonical) in &**mapping {
-                charge()?;
-                add(
-                    &mut volume,
-                    CallableSourceAuthority::mapping_entry_storage_bytes(apparent, canonical),
-                )?;
-            }
-            charge()?;
-            // with_capacity(bound) guarantees room for every admitted unique
-            // mapping. No resize, owning guard clone or later byte admission.
-            debug_assert!(count <= self.volumes.capacity());
-            self.volumes.insert(
-                key,
-                Volume {
-                    guard: mapping,
-                    bytes: volume,
-                },
-            );
-            self.backings.record(self.slot, mapping.len(), false);
-            volume
         };
+        self.backings.record(self.slot, mapping.len(), repeated);
         self.slot += 1;
         add(&mut bytes, volume)?;
         Ok(bytes)

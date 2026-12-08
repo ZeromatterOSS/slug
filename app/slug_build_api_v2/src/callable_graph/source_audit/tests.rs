@@ -44,7 +44,7 @@ fn actual_mapping_reuse_keeps_full_count_bytes_and_final_fields() {
     let shared = data();
     let reference_bytes = CallableSourceAuthority::data_byte_cost(&shared);
     let (authority, work) = audit(shared.clone());
-    assert_eq!(work, 24); // 3 + 4*3 + 8 pairs + 1 insertion
+    assert_eq!(work, 20); // 3 + 3*3 + 8 pairs
     assert_eq!(authority.fact_count(), 27);
     assert_eq!(authority.byte_cost(), reference_bytes);
     assert_eq!(authority.mapping_backings().count(), 1);
@@ -62,7 +62,7 @@ fn actual_mapping_reuse_keeps_full_count_bytes_and_final_fields() {
     source.identity.repository_mapping = source.identity.repository_mapping.to_vec().into();
     distinct.reachable = Arc::from([source]);
     let (foreign, foreign_work) = audit(distinct);
-    assert_eq!(foreign_work, 42); // same M/F/Q, three genuine allocations
+    assert_eq!(foreign_work, 36); // same M/F/Q, three genuine allocations
     assert_eq!(foreign, authority);
     assert_eq!(foreign.fact_count(), authority.fact_count());
     assert_eq!(foreign.byte_cost(), authority.byte_cost());
@@ -103,7 +103,7 @@ fn binding_fields_and_complete_private_layout_match_ordinary_constructor() {
     }]);
     let expected = CallableSourceAuthority::new(value.clone()).unwrap();
     let (actual, work) = audit(value);
-    assert_eq!(work, 30); // 3 + 4*4 + 2 fields + 8 pairs + 1 insertion
+    assert_eq!(work, 25); // 3 + 3*4 + 2 fields + 8 pairs
     assert_eq!(actual.fact_count(), 38);
     assert_eq!(actual.byte_cost(), expected.byte_cost());
     assert!(actual.byte_cost() >= 12288 + CallableSourceAuthority::storage_overhead_bytes());
@@ -135,7 +135,7 @@ fn count_and_work_refusals_precede_their_operations_and_fact_limit_precedes_byte
         Arc::strong_count(&value.root.repository_mapping),
         references
     );
-    for allowance in [23, 24] {
+    for allowance in [19, 20] {
         let mut paid = 0;
         let result = prepare(value.clone(), 3, || {
             if paid == allowance {
@@ -144,7 +144,7 @@ fn count_and_work_refusals_precede_their_operations_and_fact_limit_precedes_byte
             paid += 1;
             Ok(())
         });
-        assert_eq!(result.is_ok(), allowance == 24);
+        assert_eq!(result.is_ok(), allowance == 20);
         assert_eq!(paid, allowance);
     }
     let mut invalid = value;
@@ -198,5 +198,5 @@ fn full_source_byte_limit_is_not_discounted_by_actual_mapping_reuse() {
     .err()
     .unwrap();
     assert_eq!(error, PublishedValueError::Limit("source bytes"));
-    assert_eq!(work, 1096); // 3 + 4*257 + 64 actual pairs + 1 insertion
+    assert_eq!(work, 838); // 3 + 3*257 + 64 actual pairs
 }

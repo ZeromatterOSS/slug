@@ -93,7 +93,10 @@ still refuse. Args capture reuses each complete File shard's checked import
 coordinate. The 54.131 s extended O3 replay reaches 386 Archives and 433
 finalizations. All five `starlark_syntax` providers capture. The third
 finishes with 2,484 host visits left after previously refusing at 18.
-Publication visits still cap the replay. The 27 s self-query gate remains open.
+The native source audit uses one guarded mapping probe per identity.
+Its shared-mapping fixture takes 20 visits, down from 24, with full facts
+and bytes. The extended replay still caps at native source preparation in
+the 12,608-row draft. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

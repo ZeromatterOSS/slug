@@ -433,11 +433,11 @@ fn native_count_peak_and_work_are_paid_before_successful_proof_commit() {
     assert_eq!(Arc::strong_count(&d.root.repository_mapping), references);
     assert!(builder.charge_visit().is_err());
 
-    // M=3, one actual mapping row/Arc: C=3+4*3+1+1=17. The two
+    // Three identities and one actual mapping row need 3 + 3*3 + 1 visits. The two
     // existing finish operations precede these actual native audit operations.
     for succeeds in [false, true] {
         let mut builder = PublishedValueArenaBuilder::new();
-        for _ in 0..NODE_LIMIT - 19 + usize::from(!succeeds) {
+        for _ in 0..NODE_LIMIT - 15 + usize::from(!succeeds) {
             builder.charge_visit().unwrap();
         }
         let result = builder

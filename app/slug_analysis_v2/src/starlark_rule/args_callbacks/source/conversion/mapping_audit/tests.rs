@@ -43,11 +43,11 @@ fn actual_mapping_guards_reuse_complete_bytes_and_release_with_the_session() {
         let value = manifest(&shared);
         let (first, first_work) = convert_cost(&value, &mut audits, &mut builder);
         let (again, again_work) = convert_cost(&value, &mut audits, &mut builder);
-        // Host mapping scans remain unchanged (21 first, 8 repeated). Each
-        // constructor additionally pays 3+4*3+8+1=24 real native operations:
-        // two identity passes, actual mapping scan, probe/guard and insertion.
-        assert_eq!(first_work, 45);
-        assert_eq!(again_work, 32);
+        // The host pays 21 visits on first admission and eight on reuse.
+        // Native preparation adds 20 visits, including one probe per identity
+        // and one scan of the eight mapping rows.
+        assert_eq!(first_work, 41);
+        assert_eq!(again_work, 28);
         assert_eq!(first, again);
         assert_eq!(audits.committed.len(), 1);
         let separate: Mapping = shared.to_vec().into();
