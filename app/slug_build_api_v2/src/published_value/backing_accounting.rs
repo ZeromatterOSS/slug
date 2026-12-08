@@ -6,6 +6,7 @@ use super::owner_runfiles::OwnerBackingKey;
 use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::BackingWordKey;
 use super::row_backing_accounting::BackingWords;
+use super::row_backing_accounting::LocalBackingWordIndex;
 use super::row_backing_accounting::ProofMembership;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::row_backing_accounting::RegionalImportRow;
@@ -237,7 +238,30 @@ pub(super) struct RegionClosureIndex {
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     sources: fxhash::FxHashMap<usize, SourceUse>,
     seen: fxhash::FxHashMap<Backing, BackingProof>,
-    backing_words: BackingWords,
+    backing_words: ClosureBackingWords,
+}
+
+#[derive(Debug, Allocative)]
+enum ClosureBackingWords {
+    // The imported arena owning this closure guards the dense word array.
+    Local(LocalBackingWordIndex),
+    Merged(BackingWords),
+}
+
+impl ClosureBackingWords {
+    fn find(&self, key: BackingWordKey, arena: Option<&PublishedValueArena>) -> Option<u64> {
+        match self {
+            Self::Local(index) => index.find(&arena?.0.row_backings, key),
+            Self::Merged(words) => words.get(&key).copied(),
+        }
+    }
+
+    fn storage_bytes(&self) -> usize {
+        match self {
+            Self::Local(index) => index.storage_bytes(),
+            Self::Merged(words) => table_storage_bytes::<BackingWord>(words.capacity()),
+        }
+    }
 }
 
 pub(super) fn table_storage_bytes<T>(capacity: usize) -> usize {
@@ -256,7 +280,7 @@ impl RegionClosureIndex {
             + table_storage_bytes::<(usize, SharedPublicationInput)>(self.shared.capacity())
             + table_storage_bytes::<(usize, SourceUse)>(self.sources.capacity());
         let proof_scratch = table_storage_bytes::<(Backing, BackingProof)>(self.seen.capacity())
-            + table_storage_bytes::<BackingWord>(self.backing_words.capacity());
+            + self.backing_words.storage_bytes();
         (proof_scratch, guards)
     }
 }
@@ -266,6 +290,7 @@ pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     backing_words: BackingWords,
+    local_backing_words: Option<LocalBackingWordIndex>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
     pub(super) local_arenas: ArenaPresence,
@@ -315,14 +340,28 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn freeze_region_closure_index(&mut self) -> RegionClosureIndex {
+        let backing_words = match self.retained_backings.local_backing_words.take() {
+            Some(index) => ClosureBackingWords::Local(index),
+            None => ClosureBackingWords::Merged(std::mem::take(
+                &mut self.retained_backings.backing_words,
+            )),
+        };
         RegionClosureIndex {
             arenas: std::mem::take(&mut self.closure_seen),
             owners: std::mem::take(&mut self.owner_seen),
             shared: std::mem::take(&mut self.shared_seen),
             sources: std::mem::take(&mut self.source_seen),
             seen: std::mem::take(&mut self.retained_backings.seen),
-            backing_words: std::mem::take(&mut self.retained_backings.backing_words),
+            backing_words,
         }
+    }
+
+    pub(super) fn can_keep_local_backing_words(&self) -> bool {
+        self.keep_region_row_backing_index
+            && self.retained_backings.regional_row_overlaps.is_some()
+            && !self.retained_backings.alternate_row_kinds
+            && self.retained_backings.first_row_index.is_none()
+            && self.retained_backings.backing_words.is_empty()
     }
 
     pub(super) fn inherited_arena(
@@ -888,7 +927,9 @@ impl PublishedValueArenaBuilder {
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
         self.count_repeated_rows(rows, shared)?;
-        if self.keep_region_row_backing_index
+        if let Some(index) = self.take_local_backing_word_index(rows) {
+            self.retained_backings.local_backing_words = Some(index);
+        } else if self.keep_region_row_backing_index
             || !self.retained_backings.backing_words.is_empty()
             || self
                 .retained_backings
@@ -1019,8 +1060,7 @@ impl PublishedValueArenaBuilder {
                         .closure
                         .as_ref()?
                         .backing_words
-                        .get(&key)
-                        .copied()
+                        .find(key, index.arena.as_ref())
                 },
             )?
             .unwrap_or_default())
@@ -1268,6 +1308,37 @@ fn feature_backing(row: &PublishedNode) -> Result<(Backing, usize), PublishedVal
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_local_closure_keeps_its_packed_word_index_without_another_walk() {
+        let scope = crate::SourceArtifactOrdinals::default();
+        let file = crate::AnalysisValue::native_source_artifact(
+            slug_identity_v2::CanonicalLabel::parse("@@//pkg:file").unwrap(),
+            Some(&scope),
+        );
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_regional_row_overlaps();
+        draft.keep_region_row_backing_index = true;
+        let node = draft.reserve().unwrap();
+        draft.set_source_artifact(node, &file).unwrap();
+        let rows = draft.finish_row_backings();
+        let (key, bits) = RowBacking::source_artifact(&file)
+            .unwrap()
+            .2
+            .artifact
+            .unwrap();
+        // Reading the local repeat total costs one visit.
+        draft.visits = NODE_LIMIT - 1;
+        let mut shared = SharedBackingReuse::default();
+        draft.match_local_rows(&rows, &mut shared).unwrap();
+        assert_eq!(shared.row_backing_visits, rows.repeated_visits);
+        assert_eq!(draft.charged_visits(), NODE_LIMIT);
+        let ClosureBackingWords::Local(index) = draft.freeze_region_closure_index().backing_words
+        else {
+            panic!("expected the original packed backing index");
+        };
+        assert_eq!(index.find(&rows, key), Some(bits));
+    }
 
     #[test]
     fn allocation_membership_preserves_guarded_hits_across_merged_scopes() {

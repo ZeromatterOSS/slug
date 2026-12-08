@@ -23,7 +23,8 @@ use crate::RetainedRunfiles;
 pub(super) struct LocalRowBackings {
     index: RowBackingIndex,
     proofs: RowBackings,
-    backing_word_index: fxhash::FxHashMap<BackingWordKey, LocalBackingIndex>,
+    backing_word_index: LocalBackingWordIndex,
+    backing_word_fingerprints: usize,
     presence: ProofMembership,
     inherited_memo_rows: usize,
     recent_rows: [RecentBackingIndices; RowBackingKind::COUNT],
@@ -44,6 +45,25 @@ impl LocalBackingIndex {
 
     fn index(self) -> usize {
         (self.0.get() - 1) as usize
+    }
+}
+
+#[derive(Debug, Default, Allocative)]
+pub(super) struct LocalBackingWordIndex(fxhash::FxHashMap<BackingWordKey, LocalBackingIndex>);
+
+impl LocalBackingWordIndex {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(super) fn find(&self, rows: &RowBackings, key: BackingWordKey) -> Option<u64> {
+        let entry = self.0.get(&key)?;
+        let (stored, bits) = rows.backing_words.get(entry.index())?;
+        (*stored == key).then_some(*bits)
+    }
+
+    pub(super) fn storage_bytes(&self) -> usize {
+        table_storage_bytes::<(BackingWordKey, LocalBackingIndex)>(self.0.capacity())
     }
 }
 
@@ -936,7 +956,7 @@ impl PublishedValueArenaBuilder {
         }
         let mut index = std::mem::take(&mut self.local_row_backings.backing_word_index);
         let mut new_bits = true;
-        let result = self.update_backing_entry(&mut index, key, |this, entry| {
+        let result = self.update_backing_entry(&mut index.0, key, |this, entry| {
             if let Some(&entry) = entry {
                 new_bits = this.merge_local_backing_word(
                     entry,
@@ -948,6 +968,10 @@ impl PublishedValueArenaBuilder {
                 return Ok(None);
             }
             this.charge_local_backing_bits(bits, bytes_per_bit)?;
+            if this.can_keep_local_backing_words() {
+                this.record_backing_presence(|| RowFingerprint::backing_word(key))?;
+                this.local_row_backings.backing_word_fingerprints += 1;
+            }
             let words = &this.local_row_backings.proofs.backing_words;
             let entry = LocalBackingIndex::new(words.len())?;
             let capacity = words.capacity();
@@ -1269,13 +1293,26 @@ impl PublishedValueArenaBuilder {
 
     pub(super) fn finish_row_backings(&mut self) -> RowBackings {
         // The producer materialized occupied records while admitting them.
-        // Transfer those arrays and release the backing-word lookup.
-        drop(std::mem::take(
-            &mut self.local_row_backings.backing_word_index,
-        ));
+        // Keep the ordinal lookup only if it can supply the sealed closure.
+        if !self.can_keep_local_backing_words() {
+            drop(std::mem::take(
+                &mut self.local_row_backings.backing_word_index,
+            ));
+        }
         self.local_row_backings.recent_rows = Default::default();
         self.local_row_backings.recent_words = Default::default();
         std::mem::take(&mut self.local_row_backings.proofs)
+    }
+
+    pub(super) fn take_local_backing_word_index(
+        &mut self,
+        rows: &RowBackings,
+    ) -> Option<LocalBackingWordIndex> {
+        let index = std::mem::take(&mut self.local_row_backings.backing_word_index);
+        (self.can_keep_local_backing_words()
+            && !index.is_empty()
+            && self.local_row_backings.backing_word_fingerprints == rows.backing_words.len())
+        .then_some(index)
     }
 
     pub(super) fn take_region_row_backing_index(
