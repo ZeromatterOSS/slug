@@ -67,12 +67,16 @@ O3 replay. There are 402 packing visits left and both bind counts hold. The
 tagged region has zero local package backings. All 550 focused O3 checks and
 eight pinned Bazel CrateInfo comparisons passed.
 
-The row census finds 525 local empty lists and 14,829 across 876 imports.
-Packing empty containers with source aliases saves 459 local records in
-the 54.696 s O3 replay. The tagged seal admits at 119,079 of 131,072 facts,
-down from 133,180. The drafts bind 39 of 42 and 34 of 37 regions before
-producer visits run out ahead of the next region's row adoption. All 512
-focused O3 tests and eight pinned Bazel CrateInfo comparisons passed.
+Packing empty containers saves 459 local records on the 54.696 s O3 replay.
+The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
+bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
+Bazel CrateInfo comparisons passed.
+
+The 54.525 s O3 trace spends 45,569 producer visits before placement in the
+42-region draft, 65 on placement, 9,951 on File-cover discovery and 495 on
+emission. The next region clears import audits in 16 visits and exhausts
+the remaining budget during row certification. The 37-region draft spends
+9,679 on seed preparation. Attribute pre-placement work by capture stage.
 
 ### Retained Build and profiling
 
