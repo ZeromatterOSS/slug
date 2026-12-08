@@ -3005,9 +3005,11 @@ it does not close the unreproduced Registration cause or whole-command gates.
 
 For distinct Unix paths, scan the shared byte prefix in little-endian words.
 An ordinary first differing byte has the same position in a normal component
-on both sides. Compare those bytes directly. Delegate dots, separators, short
-paths and proper prefixes to `Path::cmp`. Raw equality also proves path equality.
-This keeps admitted raw aliases and the generic sorted-map invariant checks.
+on both sides. Compare those bytes directly. For dots, separators and proper
+prefixes, compare the absolute suffixes starting at the last shared separator
+with `Path::cmp`. The preceding components agree byte for byte. Keeping the
+separator preserves interior dot handling for raw aliases. Raw equality also
+proves path equality. The generic sorted-map invariant checks still apply.
 
 ### Operational configuration-key hashing
 

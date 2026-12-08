@@ -157,33 +157,25 @@ fn unix_path_order_preserves_raw_aliases_and_ambiguous_boundaries() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::ffi::OsStringExt;
 
-    use Ordering::Equal;
-    use Ordering::Less;
-
-    let cases: &[(&[u8], &[u8], Option<Ordering>)] = &[
-        (b"/a", b"/b", None),
-        (b"/long/a00x_tail", b"/long/a00y_tail", Some(Less)),
-        (
-            b"/workspace/b\xfe/child",
-            b"/workspace/b\xff/child",
-            Some(Less),
-        ),
-        (b"/workspace/ba\0/x", b"/workspace/ba\x01/x", Some(Less)),
-        (b"/workspace/root", b"/workspace/root//.", None),
+    let cases: &[(&[u8], &[u8])] = &[
+        (b"/a", b"/b"),
+        (b"/long/a00x_tail", b"/long/a00y_tail"),
+        (b"/workspace/b\xfe/child", b"/workspace/b\xff/child"),
+        (b"/workspace/ba\0/x", b"/workspace/ba\x01/x"),
+        (b"/workspace/root", b"/workspace/root//."),
         (
             b"/workspace//./alpha/ordinary",
             b"/workspace//./alpha/qrdinary",
-            Some(Less),
         ),
-        (b"/workspace/a/./z", b"/workspace/a/b", None),
-        (b"/workspace/a/x", b"/workspace/a!", None),
-        (
-            b"/workspace/x/./leaf/",
-            b"/workspace/x/./leaf/",
-            Some(Equal),
-        ),
+        (b"/workspace/a/./z", b"/workspace/a/b"),
+        (b"/workspace/a/x", b"/workspace/a!"),
+        (b"/workspace/x/./leaf/", b"/workspace/x/./leaf/"),
+        (b"/workspace/a/.//leaf", b"/workspace/a/leaf"),
+        (b"/workspace/a/./", b"/workspace/a/"),
+        (b"/workspace/a", b"/workspace/a-b"),
+        (b"/workspace/a/.", b"/workspace/a/..leaf"),
     ];
-    for &(left, right, expected_fast_order) in cases {
+    for &(left, right) in cases {
         let owned = |bytes: &[u8]| {
             NormalizedAbsolutePath::from_normalized_owned(PathBuf::from(OsString::from_vec(
                 bytes.to_vec(),
@@ -194,10 +186,10 @@ fn unix_path_order_preserves_raw_aliases_and_ambiguous_boundaries() {
         assert_eq!(left_path.as_path().as_os_str().as_bytes(), left);
         assert_eq!(right_path.as_path().as_os_str().as_bytes(), right);
         let expected = left_path.as_path().cmp(right_path.as_path());
-        assert_eq!(compare_unix_path_bytes(left, right), expected_fast_order);
+        assert_eq!(compare_unix_path_bytes(left, right), expected);
         assert_eq!(left_path.cmp(&right_path), expected);
         assert_eq!(right_path.cmp(&left_path), expected.reverse());
-        assert_eq!(left_path == right_path, expected == Equal);
+        assert_eq!(left_path == right_path, expected == Ordering::Equal);
     }
 }
 

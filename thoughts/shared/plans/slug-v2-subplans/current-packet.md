@@ -13,9 +13,11 @@ action projections on both CLI routes. The 27 s Slug self-cquery gate remains
 open. The single-scope O3 probe with 16 test workers returns all 903 locked
 Generate entries. It reaches 40 Archives and 82 finalizations before
 `SourceAttempts` refusal at 18.4–18.5 s. The [command-owned][cold-stages]
-24-root probe reaches 185 Archives and 232 finalizations at the 27 s deadline,
-with nine handoffs and a peak of 193 FDs. The extended 24-root replay reached
-386 Archives and 433 finalizations.
+24-root probe reaches 100 Archives and 147 finalizations at the 27 s deadline
+with the default worker, and 185 Archives and 232 finalizations with 16 test
+workers. Graph computation takes 10.42 s and 8.13 s. Both spend about 4.02 s
+decoding the same XZ input bytes. Handoffs total 15 ms and 26 ms. The extended
+24-root replay reached 386 Archives and 433 finalizations.
 
 ### Configured publication
 
@@ -47,6 +49,13 @@ identify single-block XZ preparation, sealed-file comparison and workspace
 realization. At the 27 s deadline, sampled configured work includes DICE
 lookup, label and path hashing, and string/vector allocation. Keep full CAS
 readback before Execute and the rooted scope, frame and EOF checks.
+
+Unix path ordering skips shared complete components before comparing absolute
+suffixes. The exact O3 comparator agrees with `Path::cmp` across 583,443 raw
+alias and boundary pairs. On 7,487 checkout paths, median comparison time falls
+26% for adjacent pairs and 13% for binary searches. All 167 focused O3 tests
+and eight pinned Bazel comparisons pass. The staged default-worker replay
+reaches the same 100 Archives and 147 finalizations at the deadline.
 
 ## Outcome and compatibility
 
