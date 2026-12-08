@@ -313,6 +313,57 @@ class WorkflowHelpersTest(unittest.TestCase):
             self.assertEqual(8, run.call_count)
         self.assertEqual([], list(scratch_parent.iterdir()))
 
+    @unittest.skipUnless(sys.platform == "linux", "Bazel daemon reaping uses Linux pidfds")
+    def test_bazel_launcher_can_wait_for_its_daemon_under_scratch_supervision(self) -> None:
+        from tools.v2_oracle import startup_compare
+        from tools.v2_oracle.scoped_run import supervised_children
+
+        base = self.root / "o"
+        server = base / "server"
+        server.mkdir(parents=True)
+        wait_for_daemon = (
+            "import os, pathlib, signal, sys, time\n"
+            "pid = int(sys.argv[1])\n"
+            "assert sys.argv[2] == 'shutdown'\n"
+            "os.kill(pid, signal.SIGTERM)\n"
+            "deadline = time.monotonic() + 2\n"
+            "while pathlib.Path(f'/proc/{pid}').exists():\n"
+            "    assert time.monotonic() < deadline, 'daemon still present'\n"
+            "    time.sleep(0.01)\n"
+        )
+        with (
+            supervised_children(),
+            subprocess.Popen([sys.executable, "-B", "-c", "import time; time.sleep(10)"]) as daemon,
+            subprocess.Popen([sys.executable, "-B", "-c", "raise SystemExit(7)"]) as unrelated,
+        ):
+            (server / "server.pid.txt").write_text(str(daemon.pid))
+            marker = server / "server.starttime"
+            start_time = startup_compare._process_start_time(daemon.pid)
+            command = [sys.executable, "-B", "-c", wait_for_daemon, str(daemon.pid)]
+            marker.write_text(str(start_time + 1))
+            with self.assertRaisesRegex(RuntimeError, "PID no longer matches"):
+                startup_compare._shutdown_bazel(command, self.root, dict(os.environ), base)
+            marker.write_text(str(start_time))
+            startup_compare._shutdown_bazel(command, self.root, dict(os.environ), base)
+            self.assertFalse(Path(f"/proc/{daemon.pid}").exists())
+            self.assertEqual(7, unrelated.wait(timeout=2))
+
+    def test_retained_build_checks_reference_bytes_before_running_the_output(self) -> None:
+        from tools.v2_oracle import rust_build_compare
+
+        output = self.root / "bazel-out" / "configuration" / "bin" / "pkg" / "probe"
+        output.parent.mkdir(parents=True)
+        output.write_bytes(b"current Bazel executable")
+        output.chmod(0o700)
+        result = subprocess.CompletedProcess([], 0, b"rules_rust 0.73\n", b"")
+        with mock.patch.object(rust_build_compare, "_successful", return_value=result) as run:
+            reference = rust_build_compare._verify_output(self.root, {}, None)
+            self.assertEqual(reference, rust_build_compare._verify_output(self.root, {}, reference))
+            output.write_bytes(b"different executable")
+            with self.assertRaisesRegex(RuntimeError, "differs from the reference"):
+                rust_build_compare._verify_output(self.root, {}, reference)
+            self.assertEqual(2, run.call_count)
+
     def test_rust_comparison_retires_daemon_before_removing_failed_run(self) -> None:
         from tools.v2_oracle import installed_daemon_witness, rust_toolchain_compare
 

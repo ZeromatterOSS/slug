@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import statistics
 import tempfile
 import time
@@ -30,16 +31,54 @@ def _sha256(path: Path) -> str:
         return hashlib.file_digest(source, "sha256").hexdigest()
 
 
+def _process_start_time(pid: int) -> int:
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(") ", 1)[1].split()
+    return int(fields[19])  # Linux /proc/stat starttime, after pid and comm.
+
+
 def _generation(pid: int, binary: Path) -> tuple[int, int]:
-    process = Path("/proc") / str(pid)
-    if not (process / "exe").samefile(binary):
+    if not Path(f"/proc/{pid}/exe").samefile(binary):
         raise RuntimeError(f"unexpected daemon executable at PID {pid}")
-    fields = (process / "stat").read_text().rsplit(") ", 1)[1].split()
-    return pid, int(fields[19])  # Linux /proc/stat starttime, after pid and comm.
+    return pid, _process_start_time(pid)
 
 
-def _shutdown_bazel(startup: list[str], workspace: Path, env: dict[str, str]) -> None:
-    result = capture([*startup, "shutdown"], cwd=workspace, timeout=15, env=env)
+def _shutdown_bazel(
+    startup: list[str], workspace: Path, env: dict[str, str], output_base: Path
+) -> None:
+    server = output_base / "server"
+    try:
+        pid = int((server / "server.pid.txt").read_text())
+    except FileNotFoundError:
+        return
+    try:
+        pidfd = os.pidfd_open(pid)
+    except ProcessLookupError:
+        return
+
+    def reap(_signal: int, _frame: object) -> None:
+        try:
+            os.waitid(os.P_PIDFD, pidfd, os.WEXITED | os.WNOHANG)
+        except ChildProcessError:
+            pass
+
+    try:
+        try:
+            start_time = _process_start_time(pid)
+        except FileNotFoundError:
+            return
+        if start_time != int((server / "server.starttime").read_text()):
+            raise RuntimeError("Bazel shutdown PID no longer matches its launch")
+
+        # Bazel waits for /proc to lose this PID. The scratch subreaper owns
+        # the detached Java child, so reap it while the launcher is waiting.
+        previous = signal.signal(signal.SIGCHLD, reap)
+        try:
+            reap(signal.SIGCHLD, None)
+            result = capture([*startup, "shutdown"], cwd=workspace, timeout=15, env=env)
+        finally:
+            signal.signal(signal.SIGCHLD, previous)
+    finally:
+        os.close(pidfd)
     if result.returncode:
         raise RuntimeError(f"Bazel shutdown failed: {result.stderr[-2048:]!r}")
 
@@ -77,7 +116,7 @@ def _pair(tool: str, options: argparse.Namespace, scratch: Path) -> tuple[int, i
                 downloader.write_text("block *\n")
                 startup = [str(options.bazel), "--ignore_all_rc_files",
                            f"--install_base={options.bazel_install_base}", f"--output_base={base}"]
-                cleanup.callback(_shutdown_bazel, startup, workspace, env)
+                cleanup.callback(_shutdown_bazel, startup, workspace, env, base)
                 command = [*startup, *QUERY, *bzlmod, f"--downloader_config={downloader}",
                            "--color=no", "--curses=no", "--noshow_progress",
                            "--generate_json_trace_profile=false"]

@@ -98,15 +98,19 @@ def _daemon_peak_rss_kib(pid: int) -> int:
     raise RuntimeError(f"could not read peak RSS for retained daemon {pid}")
 
 
-def _verify_output(workspace: Path, env: dict[str, str]) -> None:
+def _verify_output(workspace: Path, env: dict[str, str], expected_sha256: str | None) -> str:
     outputs = list((workspace / "bazel-out").glob("*/bin/pkg/probe"))
     if len(outputs) != 1 or not os.access(outputs[0], os.X_OK):
         raise RuntimeError("expected one executable Rust probe")
-    if _sha256(outputs[0]) != PROBE_SHA256:
-        raise RuntimeError("Rust probe differs from the pinned Bazel output")
+    actual_sha256 = _sha256(outputs[0])
+    if expected_sha256 is not None and actual_sha256 != expected_sha256:
+        raise RuntimeError(
+            f"Rust probe SHA-256 {actual_sha256} differs from the reference {expected_sha256}"
+        )
     result = _successful([str(outputs[0])], workspace, env, timeout=5)
     if result.stdout != b"rules_rust 0.73\n" or result.stderr:
         raise RuntimeError("published Rust probe returned unexpected bytes")
+    return actual_sha256
 
 
 def _verify_evidence(rows: list[dict]) -> None:
@@ -139,7 +143,9 @@ def _verify_evidence(rows: list[dict]) -> None:
             raise RuntimeError(f"Slug {field} differed from the retained Build contract")
 
 
-def _run_lane(tool: str, root: Path, options, inputs: dict, mirror: Path) -> dict:
+def _run_lane(
+    tool: str, root: Path, options, inputs: dict, mirror: Path, probe_sha256: str | None
+) -> dict:
     workspace = root / "w"
     shutil.copytree(inputs["workspace"], workspace)
     base = root / "o"
@@ -163,11 +169,7 @@ def _run_lane(tool: str, root: Path, options, inputs: dict, mirror: Path) -> dic
                 pid = int((base / "server/server.pid.txt").read_text())
                 return _generation(pid, options.bazel_install_base / "embedded_tools/jdk/bin/java")
 
-            def shutdown():
-                if (base / "server/server.pid.txt").exists():
-                    _shutdown_bazel(startup, workspace, env)
-
-            cleanup.callback(shutdown)
+            cleanup.callback(_shutdown_bazel, startup, workspace, env, base)
         else:
             binary = options.slug if tool == "slug" else options.baseline_slug
             daemon = cleanup.enter_context(InstalledDaemon(base, binary))
@@ -202,7 +204,10 @@ def _run_lane(tool: str, root: Path, options, inputs: dict, mirror: Path) -> dic
             elapsed.append(time.monotonic_ns() - start)
             if witness() != generation:
                 raise RuntimeError(f"{tool} restarted its daemon during {phase} Build")
-            _verify_output(workspace, env)
+            try:
+                probe_sha256 = _verify_output(workspace, env, probe_sha256)
+            except RuntimeError as error:
+                raise RuntimeError(f"{tool} {phase} Build: {error}") from error
             observed = _cache_records(backend.root)
             if len(observed) != ACTION_COUNT or (recorded is not None and observed != recorded):
                 raise RuntimeError(f"{tool} {phase} Build failed the stable action cache check")
@@ -214,6 +219,7 @@ def _run_lane(tool: str, root: Path, options, inputs: dict, mirror: Path) -> dic
         pid = generation[0] if tool == "bazel" else generation
         return {
             "tool": tool, "generation": generation, "ns": elapsed,
+            "probe_sha256": probe_sha256,
             "daemon_peak_rss_kib": _daemon_peak_rss_kib(pid),
         }
 
@@ -226,18 +232,24 @@ def _compare(options) -> dict:
         options.bazel and hashes["bazel"] != BAZEL_SHA256
     ):
         raise ValueError("comparison requires the pinned Bazel and NativeLink binaries")
+    # Use the first pinned Bazel control as the current host's exact output
+    # oracle. A Slug-only comparison requires the previously recorded digest.
+    probe_sha256 = None if options.bazel else PROBE_SHA256
     cases = []
     with supervised_scratch_directory(options.scratch_dir, options.min_free_bytes) as root:
         inputs = rust_toolchain_fixture.assemble(options.cache_root, root / "inputs", variant="pinned-sha")
         with offline_mirror(root, inputs) as mirror:
             for tool in (control, "slug", "slug", control):
                 with tempfile.TemporaryDirectory(prefix="l-", dir=root) as directory:
-                    cases.append(_run_lane(tool, Path(directory), options, inputs, mirror))
+                    row = _run_lane(tool, Path(directory), options, inputs, mirror, probe_sha256)
+                    if probe_sha256 is None:
+                        probe_sha256 = row["probe_sha256"]
+                    cases.append(row)
     return {
         "columns": ["first_ns", "repeat_ns"],
         "sha256": hashes,
         "inventory_sha256": inputs["variant_inventory_sha256"],
-        "probe_sha256": PROBE_SHA256,
+        "probe_sha256": probe_sha256,
         "lanes": cases,
         "ratios": [
             [slug / reference for slug, reference in zip(candidate["ns"], prior["ns"], strict=True)]

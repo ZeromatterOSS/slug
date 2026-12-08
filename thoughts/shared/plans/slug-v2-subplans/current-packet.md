@@ -40,9 +40,10 @@ extended replay reaches the producer visit limit.
 ### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons. Pinned CrateInfo, executable and cache records agree. Slug O3 takes
-5.57–5.67 s on first Build and 2.93–2.95 s on repeat. Bazel 9.2 takes
-2.90–3.10 s and 41–45 ms. First Build remains 1.80–1.96× against the 1.25× gate.
+daemons. All four lanes match pinned CrateInfo and the live Bazel executable
+bytes. Each preserves its cache records on repeat. Slug O3 at `23d37ad64`
+takes 5.24–5.25 s on first Build and 2.58 s on repeat. Bazel 9.2 takes
+2.88–3.08 s and 42–45 ms. First Build is 1.71–1.82× against the 1.25× gate.
 [Retained Build profiles][retained-build-history] identify rooted Archive
 verification and CAS SHA-256 readback. [O3 query profiles][critical-profile]
 identify single-block XZ preparation, sealed-file comparison and workspace
@@ -56,6 +57,8 @@ alias and boundary pairs. On 7,487 checkout paths, median comparison time falls
 26% for adjacent pairs and 13% for binary searches. All 167 focused O3 tests
 and eight pinned Bazel comparisons pass. The staged default-worker replay
 reaches the same 100 Archives and 147 finalizations at the deadline.
+The exact Unix path hash split trial checks 97,656 raw paths and saves a
+median 1.5% over 11,822 checkout paths. The trial is retired.
 
 The current default-worker O3 profile samples 417 of 432 mixed graph
 intervals. Of 3,047 samples, 64 land in canonical-label hashing, 57 in
