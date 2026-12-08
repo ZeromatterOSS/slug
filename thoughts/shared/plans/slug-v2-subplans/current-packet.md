@@ -113,18 +113,18 @@ visits. Rebased imports and sparse dependency ordering raise the next audit's
 allowance from 427 to 515 visits. Typed closure membership raises it to 635.
 A seeded repeat source import matches the walked route's facts, bytes and work.
 The caller census attributes 107 visits at slot 5 and 204 at slot 11 to
-predecessor probes. Linking past word-free scopes reduces slot 5 from 210
-to 189 visits, including 85 predecessor probes. Both traced replays bind
-53 regions and stop at slot 11. They enter the audit with 860 and 749
-visits available. DICE and configuration reach 131,311 and 131,159 import
-facts. All 452 Build API, 233 Analysis and eight pinned Bazel checks pass
-at O3. The 53.788 s extended replay returns all 903 locked Generate entries.
-The dense source-shard trial at O3 reduces the largest draft's source-only
-regions from 46 to 15 and DICE's retained import facts from 131,311 to 131,085
-against the 131,072 cap. Complete File coverage changes with shard membership.
-The largest draft grows from 12,662 to 12,764 rows and exhausts producer visits
-after 20 region binds, down from 53. Keep the positional shard layout and
-reduce the visit cost of exact backing proofs before revisiting shard density.
+predecessor probes. Empty-scope links cut slot 5 from 210 to 189 visits and
+107 to 85 probes. A draft memo saves one probe across slots 5 and 11. Full
+partition routes lower slot 5 to 172 visits and leave 629 at audit entry.
+The partition mask and existing predecessor link lower slot 5 to 160
+visits and 58 probes. The latest draft has 692 visits at audit entry, binds
+53 regions and still stops at slot 11. DICE and configuration reach 131,311
+and 131,159 import facts. All 452 Build API, 233 Analysis and eight pinned
+Bazel checks pass at O3. The 53.810 s replay returns all 903 Generate entries.
+The dense source-shard trial cuts the source regions from 46 to 15 and DICE
+facts from 131,311 to 131,085 against the 131,072 cap. Changed File coverage
+grows the draft from 12,662 to 12,764 rows and reduces completed binds from
+53 to 20. Keep the positional layout while reducing backing proof work.
 The 27 s gate is open.
 
 ### Retained Build and profiling

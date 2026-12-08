@@ -271,10 +271,20 @@ pub(super) struct RegionClosureIndex {
 enum ClosureBackingWords {
     // The imported arena owning this closure guards the dense word array.
     Local(LocalBackingWordIndex),
-    Merged(BackingWords),
+    Merged {
+        words: BackingWords,
+        // Memoized words that equal the inherited word add no partition.
+        added_partitions: u8,
+    },
     // A closure without local words points directly at the nearest scope
     // with a word table, alongside the ordinary index for other lookups.
     Inherited(Option<ImportedRowIndex>),
+}
+
+const WORD_PARTITIONS: usize = u8::BITS as usize;
+
+fn word_partition(hash: u64) -> usize {
+    (hash ^ (hash >> u32::BITS)) as usize % WORD_PARTITIONS
 }
 
 impl ClosureBackingWords {
@@ -284,14 +294,28 @@ impl ClosureBackingWords {
         }
         match &index.lookup.closure.as_ref()?.backing_words {
             Self::Inherited(previous) => previous.as_ref(),
-            Self::Local(_) | Self::Merged(_) => Some(index),
+            Self::Local(_) | Self::Merged { .. } => Some(index),
+        }
+    }
+
+    fn routed_index(index: &ImportedRowIndex, partition: usize) -> Option<&ImportedRowIndex> {
+        let index = Self::first_index(index)?;
+        match &index.lookup.closure.as_ref()?.backing_words {
+            Self::Merged {
+                added_partitions, ..
+            } if added_partitions & (1 << partition) == 0 => {
+                // Follow one existing link. If its table also has no entry
+                // for the key, the ordinary paid search resumes from there.
+                index.lookup.previous.as_ref().and_then(Self::first_index)
+            }
+            _ => Some(index),
         }
     }
 
     fn find(&self, key: BackingWordKey, arena: Option<&PublishedValueArena>) -> Option<u64> {
         match self {
             Self::Local(index) => index.find(&arena?.0.row_backings, key),
-            Self::Merged(words) => words.get(&key).copied(),
+            Self::Merged { words, .. } => words.get(&key).copied(),
             Self::Inherited(_) => None,
         }
     }
@@ -299,7 +323,7 @@ impl ClosureBackingWords {
     fn storage_bytes(&self) -> usize {
         match self {
             Self::Local(index) => index.storage_bytes(),
-            Self::Merged(words) => table_storage_bytes::<BackingWord>(words.capacity()),
+            Self::Merged { words, .. } => table_storage_bytes::<BackingWord>(words.capacity()),
             Self::Inherited(_) => 0,
         }
     }
@@ -331,6 +355,7 @@ pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     backing_words: BackingWords,
+    added_word_partitions: u8,
     local_backing_words: Option<LocalBackingWordIndex>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
@@ -392,12 +417,16 @@ impl PublishedValueArenaBuilder {
             Some(index) => ClosureBackingWords::Local(index),
             None => {
                 let words = std::mem::take(&mut self.retained_backings.backing_words);
-                if words.is_empty() {
+                let added_partitions = self.retained_backings.added_word_partitions;
+                if added_partitions == 0 {
                     ClosureBackingWords::Inherited(
                         previous.and_then(ClosureBackingWords::first_index).cloned(),
                     )
                 } else {
-                    ClosureBackingWords::Merged(words)
+                    ClosureBackingWords::Merged {
+                        words,
+                        added_partitions,
+                    }
                 }
             }
         };
@@ -1012,6 +1041,12 @@ impl PublishedValueArenaBuilder {
         let result = (|| {
             for (key, bits) in words {
                 let repeated = self.admit_backing_word(&mut admitted, key, bits)?;
+                if repeated != bits.count_ones()
+                    && self.retained_backings.added_word_partitions != u8::MAX
+                {
+                    self.retained_backings.added_word_partitions |=
+                        1 << word_partition(fxhash::hash64(&key));
+                }
                 *visits = visits
                     .checked_add((repeated * key.visits()) as usize)
                     .ok_or(PublishedValueError::Limit("packed backing facts"))?;
@@ -1076,10 +1111,12 @@ impl PublishedValueArenaBuilder {
         }
         // Each recorded word includes its inherited bits. The first word in
         // the chain supplies the union even when several predecessors own bits.
-        let fingerprint = RowFingerprint::backing_word(key);
+        let hash = fxhash::hash64(&key);
+        let partition = word_partition(hash);
+        let fingerprint = RowFingerprint::from_hash(hash);
         Ok(self
             .inherited_proof(
-                ClosureBackingWords::first_index,
+                |index| ClosureBackingWords::routed_index(index, partition),
                 |index| index.full_closure && index.lookup.might_contain_backing(fingerprint),
                 |index| {
                     index
@@ -1403,9 +1440,29 @@ mod tests {
                 full_closure: true,
             }
         };
+        let partition = |key| word_partition(fxhash::hash64(&key));
+        let other_words = || (1..64).map(|index| word(64 * index + 1));
         let bottom = seal(Some((key, bit)), None);
+        let disjoint_word = other_words()
+            .find(|(other, _)| partition(*other) != partition(key))
+            .unwrap();
+        let disjoint = seal(Some(disjoint_word), Some(bottom.clone()));
+        let mut reader = PublishedValueArenaBuilder::new();
+        reader.retained_backings.first_row_index = Some(disjoint);
+        reader.visits = NODE_LIMIT - 1;
+        assert_eq!(
+            reader
+                .admit_backing_word(&mut BackingWords::default(), key, bit)
+                .unwrap(),
+            1,
+        );
+        assert_eq!(reader.charged_visits(), NODE_LIMIT);
+
         let gap = seal(None, Some(seal(None, Some(bottom))));
-        let overlay = seal(Some(word(65)), Some(gap));
+        let same_partition = other_words()
+            .find(|(other, _)| partition(*other) == partition(key))
+            .unwrap();
+        let overlay = seal(Some(same_partition), Some(gap));
         let head = seal(None, Some(overlay));
 
         for visits in [2, 1] {
