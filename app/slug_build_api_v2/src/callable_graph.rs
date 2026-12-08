@@ -75,6 +75,40 @@ pub struct CallableSourceAuthorityData {
     pub reachable: Arc<[CallableModuleSource]>,
     pub fingerprint: [u8; 32],
 }
+
+/// Borrow the immutable source tables while the publisher admits their output.
+pub struct CallableSourceAuthorityInputs<'a> {
+    pub root: &'a CallableModuleIdentity,
+    pub direct_children: &'a Arc<[CallableModuleIdentity]>,
+    pub environment_bindings: Option<&'a Arc<[CallableEnvironmentBinding]>>,
+    pub reachable: &'a Arc<[CallableModuleSource]>,
+    pub fingerprint: &'a [u8; 32],
+}
+
+impl<'a> From<&'a CallableSourceAuthorityData> for CallableSourceAuthorityInputs<'a> {
+    fn from(data: &'a CallableSourceAuthorityData) -> Self {
+        Self {
+            root: &data.root,
+            direct_children: &data.direct_children,
+            environment_bindings: Some(&data.environment_bindings),
+            reachable: &data.reachable,
+            fingerprint: &data.fingerprint,
+        }
+    }
+}
+
+impl CallableSourceAuthorityInputs<'_> {
+    pub(crate) fn identity_count(&self) -> usize {
+        1usize
+            .saturating_add(self.direct_children.len())
+            .saturating_add(self.bindings().len())
+            .saturating_add(self.reachable.len())
+    }
+
+    fn bindings(&self) -> &[CallableEnvironmentBinding] {
+        self.environment_bindings.map_or(&[], Arc::as_ref)
+    }
+}
 #[derive(Debug, Allocative)]
 struct CallableSourceAuthorityStorage {
     data: CallableSourceAuthorityData,
@@ -120,16 +154,34 @@ impl PartialEq for CallableSourceAuthority {
 impl Eq for CallableSourceAuthority {}
 // Own the exact validated input until the caller has checked its paid forecast.
 // No independently mutable Data or detached byte certificate can escape.
-pub(crate) struct PreparedCallableSourceAuthority {
-    data: CallableSourceAuthorityData,
+pub(crate) struct PreparedCallableSourceAuthority<T = CallableSourceAuthorityData> {
+    data: T,
     fact_count: usize,
     bytes: usize,
     mapping_backings: MappingBackings,
 }
-impl PreparedCallableSourceAuthority {
+impl<T> PreparedCallableSourceAuthority<T> {
     pub(crate) fn byte_cost(&self) -> usize {
         self.bytes
     }
+}
+impl PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'_>> {
+    pub(crate) fn materialize(self) -> PreparedCallableSourceAuthority {
+        PreparedCallableSourceAuthority {
+            data: CallableSourceAuthorityData {
+                root: self.data.root.clone(),
+                direct_children: self.data.direct_children.clone(),
+                environment_bindings: self.data.environment_bindings.cloned().unwrap_or_default(),
+                reachable: self.data.reachable.clone(),
+                fingerprint: *self.data.fingerprint,
+            },
+            fact_count: self.fact_count,
+            bytes: self.bytes,
+            mapping_backings: self.mapping_backings,
+        }
+    }
+}
+impl PreparedCallableSourceAuthority {
     pub(crate) fn finish(self) -> CallableSourceAuthority {
         CallableSourceAuthority(Arc::new(CallableSourceAuthorityStorage {
             data: self.data,
@@ -185,6 +237,16 @@ impl CallableSourceAuthority {
         charge_visit: impl FnMut() -> Result<(), crate::published_value::PublishedValueError>,
     ) -> Result<PreparedCallableSourceAuthority, crate::published_value::PublishedValueError> {
         source_audit::prepare(data, identity_bound, charge_visit)
+    }
+    pub(crate) fn prepare_borrowed_for_publication<'a>(
+        data: CallableSourceAuthorityInputs<'a>,
+        identity_bound: usize,
+        charge_visit: impl FnMut() -> Result<(), crate::published_value::PublishedValueError>,
+    ) -> Result<
+        PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'a>>,
+        crate::published_value::PublishedValueError,
+    > {
+        source_audit::prepare_borrowed(data, identity_bound, charge_visit)
     }
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

@@ -4,6 +4,8 @@ use std::mem::size_of;
 use std::num::NonZeroU32;
 
 use super::*;
+use crate::callable_graph::CallableSourceAuthorityInputs;
+use crate::callable_graph::PreparedCallableSourceAuthority;
 
 #[derive(Debug)]
 struct PaidAuthority {
@@ -61,6 +63,23 @@ pub(super) struct RelocatedSources {
 }
 
 impl PublishedValueArenaBuilder {
+    /// Audit borrowed source tables, then admit the complete retained output
+    /// before cloning the root or any owning guards.
+    pub fn publish_source_authority(
+        &mut self,
+        source: CallableSourceAuthorityInputs<'_>,
+    ) -> Result<CallableSourceAuthority, PublishedValueError> {
+        self.charge_visit()?;
+        let bound = source.identity_count();
+        // The ordinal index is allocated during audit and becomes part of
+        // the retained output. All other audit allocations are scratch.
+        let index_bytes = CallableSourceAuthority::mapping_backing_index_bytes(bound);
+        let scratch =
+            size_of::<PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'_>>>();
+        self.begin_source_authority(index_bytes, 0, scratch, bound)?
+            .finish_borrowed(source)
+    }
+
     pub(super) fn take_relocated_sources(&mut self) -> RelocatedSources {
         RelocatedSources {
             paid_locally: std::mem::take(&mut self.source_seen),
@@ -170,11 +189,7 @@ impl PublishedValueArenaBuilder {
                 .and_then(|n| n.checked_add(audit_scratch))
                 .and_then(|n| n.checked_add(header))
                 .and_then(|n| n.checked_add(size_of::<PublicationSourcePreparation<'_>>()))
-                .and_then(|n| {
-                    n.checked_add(size_of::<
-                        crate::callable_graph::PreparedCallableSourceAuthority,
-                    >())
-                })
+                .and_then(|n| n.checked_add(size_of::<PreparedCallableSourceAuthority>()))
                 .and_then(|n| n.checked_add(growth))
                 .and_then(|n| n.checked_add(size_of::<PaidAuthority>()))
                 .ok_or(PublishedValueError::Limit("source preparation bytes"))?;
@@ -260,6 +275,34 @@ impl PublicationSourcePreparation<'_> {
                 "source authority underpayment",
             ));
         }
+        self.commit(data)
+    }
+
+    fn finish_borrowed(
+        mut self,
+        source: CallableSourceAuthorityInputs<'_>,
+    ) -> Result<CallableSourceAuthority, PublishedValueError> {
+        let result = (|| {
+            let data = CallableSourceAuthority::prepare_borrowed_for_publication(
+                source,
+                self.identity_bound,
+                || self.builder.charge_visit(),
+            )?;
+            let remaining = data.byte_cost().checked_sub(self.retained_output).ok_or(
+                PublishedValueError::Invalid("source authority index payment"),
+            )?;
+            self.builder.charge_bytes(remaining)?;
+            self.commit(data.materialize())
+        })();
+        self.finished = result.is_ok();
+        result
+    }
+
+    fn commit(
+        &mut self,
+        data: PreparedCallableSourceAuthority,
+    ) -> Result<CallableSourceAuthority, PublishedValueError> {
+        let bytes = data.byte_cost();
         let authority = data.finish();
         let key = authority.storage_identity();
         if self.builder.source_preparations.paid.contains_key(&key) {

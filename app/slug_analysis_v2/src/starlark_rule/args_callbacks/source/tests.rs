@@ -25,14 +25,12 @@ fn source_authority_keeps_logical_identity_and_checks_actual_source_bytes() {
     let digest = sources.digest(&code, &mut builder, &mut remaining).unwrap();
     let a = convert(
         &manifest("@@left//:helper.bzl", digest),
-        &mut conversion::MappingAudits::default(),
         &mut PublishedValueArenaBuilder::new(),
         &mut remaining,
     )
     .unwrap();
     let b = convert(
         &manifest("@@right//:helper.bzl", digest),
-        &mut conversion::MappingAudits::default(),
         &mut PublishedValueArenaBuilder::new(),
         &mut remaining,
     )

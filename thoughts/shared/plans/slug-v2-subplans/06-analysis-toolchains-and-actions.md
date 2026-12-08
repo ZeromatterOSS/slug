@@ -200,10 +200,10 @@ work and membership before traversing the children.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.
-Mapping-byte proofs share one private publisher lifetime, using guarded actual
-Arcs without changing full per-occurrence forecasts or source equality. Pending
-borrowed proofs require joint growth/output/work admission before commit; failed
-source attempts poison the session and builder before further cache shortcuts.
+The native publisher audits borrowed source arrays and admits their complete
+retained output before cloning owning guards. Within each authority, mapping
+volumes reuse exact Arc identities and charge full per-occurrence facts and
+bytes. Failed source attempts poison the session and builder before reuse.
 Sealed retained facts remain separate from producer work. An import visit
 refusal reports prospective adjusted import and owner facts and certified
 shared facts before committing the incoming body. Completed immutable

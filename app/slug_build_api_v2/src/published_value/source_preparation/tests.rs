@@ -456,3 +456,42 @@ fn native_count_peak_and_work_are_paid_before_successful_proof_commit() {
         }
     }
 }
+
+#[test]
+fn borrowed_effective_source_admits_exact_output_before_sharing_arrays() {
+    let mut source = data();
+    source.root.source = crate::ModuleSourceOrigin::builtin(
+        "long_builtin_catalog_used_by_the_source_owner",
+        "with_a_long_path/borrowed_configuration.bzl",
+    )
+    .unwrap();
+    let mut global = compact_str::CompactString::with_capacity(1024);
+    global.push_str("effective");
+    source.environment_bindings = Arc::from([crate::CallableEnvironmentBinding {
+        global,
+        export: "exported".into(),
+        module: source.root.clone(),
+    }]);
+    let expected = CallableSourceAuthority::new(source.clone()).unwrap();
+    let mut control = PublishedValueArenaBuilder::new();
+    let actual = control.publish_source_authority((&source).into()).unwrap();
+    assert_eq!(actual, expected);
+    assert_eq!(actual.byte_cost(), expected.byte_cost());
+    assert_eq!(actual.fact_count(), expected.fact_count());
+    assert!(Arc::ptr_eq(
+        &actual.data().environment_bindings,
+        &source.environment_bindings
+    ));
+    let bytes = control.charged_bytes();
+    for offset in [0, 1] {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.charge_bytes(BYTE_LIMIT - bytes + offset).unwrap();
+        let before = Arc::strong_count(&source.environment_bindings);
+        let result = builder.publish_source_authority((&source).into());
+        assert_eq!(result.is_ok(), offset == 0);
+        assert_eq!(
+            Arc::strong_count(&source.environment_bindings),
+            before + usize::from(offset == 0)
+        );
+    }
+}

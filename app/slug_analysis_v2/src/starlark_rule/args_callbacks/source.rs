@@ -1,11 +1,8 @@
 //! Source authority belongs to the actual original module, not its display path.
 use std::sync::Arc;
 
-use slug_build_api_v2::CallableEnvironmentBinding;
 use slug_build_api_v2::CallableModuleIdentity;
-use slug_build_api_v2::CallableModuleSource;
 use slug_build_api_v2::CallableSourceAuthority;
-use slug_build_api_v2::CallableSourceAuthorityData;
 use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 use slug_loading_v2::BzlLoadManifest;
 use slug_loading_v2::BzlModuleIdentity;
@@ -23,19 +20,26 @@ use starlark_map::unordered_map::UnorderedMap;
 pub(super) struct SourceAuthorities<'v> {
     modules: UnorderedMap<ValueIdentity<'v>, CallableSourceAuthority>,
     memo: memo::SourceMemo<'v>,
-    mappings: conversion::MappingAudits,
+    failed: bool,
 }
 mod manifest;
 mod memo;
 use manifest::SourceManifest;
 impl<'v> SourceAuthorities<'v> {
+    fn check(&self) -> Result<(), String> {
+        if self.failed {
+            return Err("Args source session previously failed".into());
+        }
+        Ok(())
+    }
+
     fn complete<T>(
         &mut self,
         builder: &mut PublishedValueArenaBuilder,
         result: Result<T, String>,
     ) -> Result<T, String> {
         if result.is_err() {
-            self.mappings.fail();
+            self.failed = true;
             // Preserve the original error while refusing all later reuse.
             let _ = builder.charge_bytes(usize::MAX);
         }
@@ -49,8 +53,7 @@ impl<'v> SourceAuthorities<'v> {
         remaining: &mut usize,
     ) -> Result<CallableSourceAuthority, String> {
         let result = self
-            .mappings
-            .admit_header(builder)
+            .check()
             .and_then(|()| self.authority_inner(client_data, code, builder, remaining));
         self.complete(builder, result)
     }
@@ -62,8 +65,7 @@ impl<'v> SourceAuthorities<'v> {
         remaining: &mut usize,
     ) -> Result<(), String> {
         let result = self
-            .mappings
-            .admit_header(builder)
+            .check()
             .and_then(|()| self.verify_source_inner(authority, code, builder, remaining));
         self.complete(builder, result)
     }
@@ -74,8 +76,7 @@ impl<'v> SourceAuthorities<'v> {
         remaining: &mut usize,
     ) -> Result<[u8; 32], String> {
         let result = self
-            .mappings
-            .admit_header(builder)
+            .check()
             .and_then(|()| self.digest_inner(code, builder, remaining));
         self.complete(builder, result)
     }
@@ -120,7 +121,7 @@ impl<'v> SourceAuthorities<'v> {
         let new_module = cached.is_none();
         let authority = match cached {
             Some(authority) => authority,
-            None => conversion::convert_manifest(manifest, &mut self.mappings, builder, remaining)?,
+            None => conversion::convert_manifest(manifest, builder, remaining)?,
         };
         let new_member = !self.memo.member(&authority, code);
         // Root success implies membership, but not vice versa. Preflight all

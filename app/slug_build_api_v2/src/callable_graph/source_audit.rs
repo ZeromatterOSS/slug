@@ -109,25 +109,51 @@ impl<'a> Memo<'a> {
 pub(super) fn prepare(
     data: CallableSourceAuthorityData,
     bound: usize,
-    mut charge: impl FnMut() -> Result<(), PublishedValueError>,
+    charge: impl FnMut() -> Result<(), PublishedValueError>,
 ) -> Result<PreparedCallableSourceAuthority, PublishedValueError> {
+    let audit = prepare_borrowed((&data).into(), bound, charge)?;
+    let PreparedCallableSourceAuthority {
+        fact_count,
+        bytes,
+        mapping_backings,
+        ..
+    } = audit;
+    Ok(PreparedCallableSourceAuthority {
+        data,
+        fact_count,
+        bytes,
+        mapping_backings,
+    })
+}
+
+pub(super) fn prepare_borrowed<'a>(
+    data: CallableSourceAuthorityInputs<'a>,
+    bound: usize,
+    mut charge: impl FnMut() -> Result<(), PublishedValueError>,
+) -> Result<PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'a>>, PublishedValueError>
+{
     charge()?;
+    let bindings = data.bindings();
     if data.direct_children.len() > CALLABLE_GRAPH_NODE_LIMIT
-        || data.environment_bindings.len() > CALLABLE_GRAPH_NODE_LIMIT
+        || bindings.len() > CALLABLE_GRAPH_NODE_LIMIT
         || data.reachable.len() > CALLABLE_GRAPH_NODE_LIMIT
     {
         return Err(PublishedValueError::Limit("source facts"));
     }
     let count = 1usize
         .checked_add(data.direct_children.len())
-        .and_then(|n| n.checked_add(data.environment_bindings.len()))
+        .and_then(|n| n.checked_add(bindings.len()))
         .and_then(|n| n.checked_add(data.reachable.len()))
         .filter(|n| bound != 0 && bound <= CALLABLE_GRAPH_NODE_LIMIT && *n <= bound)
         .ok_or(PublishedValueError::Invalid(
             "source authority identity bound",
         ))?;
-    let mut facts = data.environment_bindings.len() * 2;
-    for module in identities(&data) {
+    let mut facts = bindings.len() * 2;
+    let modules = std::iter::once(data.root)
+        .chain(data.direct_children.iter())
+        .chain(bindings.iter().map(|binding| &binding.module))
+        .chain(data.reachable.iter().map(|source| &source.identity));
+    for module in modules {
         charge()?;
         facts = facts
             .checked_add(1)
@@ -148,11 +174,11 @@ pub(super) fn prepare(
             slot: 0,
             backings: MappingBackings::new(count),
         };
-        let mut bytes = memo.module(&data.root, &mut charge)?;
-        for module in &*data.direct_children {
+        let mut bytes = memo.module(data.root, &mut charge)?;
+        for module in data.direct_children.iter() {
             add(&mut bytes, memo.module(module, &mut charge)?)?;
         }
-        for binding in &*data.environment_bindings {
+        for binding in bindings {
             charge()?;
             let global = binding.global.capacity();
             charge()?;
@@ -165,7 +191,7 @@ pub(super) fn prepare(
             add(&mut bytes, global)?;
             add(&mut bytes, export)?;
         }
-        for source in &*data.reachable {
+        for source in data.reachable.iter() {
             add(&mut bytes, memo.module(&source.identity, &mut charge)?)?;
             add(
                 &mut bytes,
@@ -186,7 +212,7 @@ pub(super) fn prepare(
             CallableSourceAuthority::mapping_backing_index_bytes(count),
         )?;
         (bytes, memo.backings)
-        // Every borrowed mapping guard/table is dropped before moving Data.
+        // The borrowed guard table drops before the audited tables are shared.
     };
     charge()?;
     if bytes > CALLABLE_GRAPH_BYTE_LIMIT {

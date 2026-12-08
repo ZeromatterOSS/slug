@@ -22,7 +22,7 @@ fn authority(
         digest,
     ));
     value.reachable = reachable.into();
-    convert(&value, &mut cache.mappings, builder, remaining).unwrap()
+    convert(&value, builder, remaining).unwrap()
 }
 
 #[test]

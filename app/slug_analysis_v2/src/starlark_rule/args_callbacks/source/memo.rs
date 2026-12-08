@@ -25,10 +25,7 @@ pub(super) struct SourceMemo<'v> {
     reserved_entries: usize,
 }
 fn member_key(authority: &CallableSourceAuthority, code: &CodeMap) -> (usize, CodeMapId) {
-    (
-        authority.data() as *const CallableSourceAuthorityData as usize,
-        code.id(),
-    )
+    (std::ptr::from_ref(authority.data()) as usize, code.id())
 }
 impl<'v> SourceMemo<'v> {
     pub(super) fn root(
