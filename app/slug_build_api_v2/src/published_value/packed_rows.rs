@@ -3,6 +3,8 @@
 use std::mem::size_of;
 
 use super::edge_backing::PackedEdgeWords;
+use super::literal_rows::LiteralPage;
+use super::literal_rows::SelectedLiterals;
 use super::*;
 
 const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
@@ -66,10 +68,10 @@ impl EmptyContainer {
 struct RowEncoding {
     target_base: i32,
     relative_targets: bool,
-    // Source-target offsets occupy [0, empty_start). The remaining codes
-    // are empty container tags rebased to the first kind present.
+    // Source targets precede rebased empty tags and literal ordinals.
     empty_start: u32,
     empty_first: Option<u8>,
+    literal_start: u32,
     bits: u8,
 }
 
@@ -78,6 +80,7 @@ impl RowEncoding {
         targets: Option<TargetBounds>,
         relative_targets: bool,
         empty: Option<TargetBounds>,
+        literals: u32,
     ) -> Self {
         let empty_start = targets.map_or(0, |bounds| (bounds.maximum - bounds.minimum + 1) as u32);
         let codes =
@@ -87,7 +90,8 @@ impl RowEncoding {
             relative_targets,
             empty_start,
             empty_first: empty.map(|bounds| bounds.minimum as u8),
-            bits: bit_width(codes - 1),
+            literal_start: if literals == 0 { u32::MAX } else { codes },
+            bits: bit_width((codes + literals).saturating_sub(1)),
         }
     }
 
@@ -136,6 +140,7 @@ pub(super) struct RowCounts {
     empty_count: u32,
     empty_kinds: TargetBounds,
     source_artifacts: u32,
+    pub(super) literals: usize,
     file_targets: bool,
 }
 
@@ -153,6 +158,8 @@ impl RowCounts {
         } else if let Some(kind) = EmptyContainer::of(row) {
             self.empty_count += 1;
             self.empty_kinds.observe(kind as i32);
+        } else if let PublishedNode::Leaf(leaf) = row {
+            self.literals += usize::from(leaf.literal().is_some());
         }
     }
 
@@ -177,25 +184,56 @@ pub(super) struct RowPacking {
     packed: usize,
     rows_per_block: u8,
     encoding: RowEncoding,
+    literal_bytes: usize,
+    literal_records: usize,
+}
+
+pub(super) struct PreparedRowPacking {
+    pub(super) layout: RowPacking,
+    pub(super) literal_codes: Box<[u32]>,
+    pub(super) literals: Box<[LiteralPage]>,
+}
+
+impl PreparedRowPacking {
+    pub(super) fn pack(
+        self,
+        draft: Vec<Option<PublishedNode>>,
+    ) -> Result<Box<PackedRows>, PublishedValueError> {
+        self.layout.pack(draft, &self.literal_codes, self.literals)
+    }
 }
 
 impl RowPacking {
-    fn new(rows: usize, packed: usize, encoding: RowEncoding) -> Self {
+    fn new(
+        rows: usize,
+        packed: usize,
+        encoding: RowEncoding,
+        literals: Option<&SelectedLiterals>,
+    ) -> Self {
         Self {
             rows,
             packed,
             rows_per_block: u64::BITS as u8 - bit_width(packed as u32),
             encoding,
+            literal_bytes: literals.map_or(0, |draft| draft.bytes),
+            literal_records: literals.map_or(0, |draft| draft.unique + draft.pages.len() - 1),
         }
     }
 
-    pub(super) fn select(rows: usize, counts: RowCounts, bytes_left: usize) -> Option<Self> {
+    pub(super) fn select(
+        rows: usize,
+        counts: RowCounts,
+        bytes_left: usize,
+        literals: Option<&SelectedLiterals>,
+    ) -> Option<Self> {
         let aliases = counts.aliases as usize;
         let empty_count = counts.empty_count as usize;
-        debug_assert!(aliases + empty_count <= rows && rows <= NODE_LIMIT);
+        let literal_count = literals.map_or(0, |draft| draft.packed);
+        let literal_codes = literals.map_or(0, |draft| draft.unique as u32);
+        debug_assert!(aliases + empty_count + literal_count <= rows && rows <= NODE_LIMIT);
         let alias_encoding = |empty| {
-            let absolute = RowEncoding::new(Some(counts.absolute), false, empty);
-            let relative = RowEncoding::new(Some(counts.relative), true, empty);
+            let absolute = RowEncoding::new(Some(counts.absolute), false, empty, literal_codes);
+            let relative = RowEncoding::new(Some(counts.relative), true, empty, literal_codes);
             if relative.bits < absolute.bits {
                 relative
             } else {
@@ -203,19 +241,46 @@ impl RowPacking {
             }
         };
         let empty = Some(counts.empty_kinds);
-        // Both families share one rank index when the combined lane pays for
-        // itself. A sparse family can otherwise stay in the dense row array.
+        // The selected families share one rank index. Layouts with literal
+        // pages also count all page contents and guards in the local seal.
         [
-            (aliases != 0).then(|| Self::new(rows, aliases, alias_encoding(None))),
-            (empty_count != 0)
-                .then(|| Self::new(rows, empty_count, RowEncoding::new(None, false, empty))),
-            (aliases != 0 && empty_count != 0)
-                .then(|| Self::new(rows, aliases + empty_count, alias_encoding(empty))),
+            (literal_count != 0).then(|| {
+                Self::new(
+                    rows,
+                    literal_count,
+                    RowEncoding::new(None, false, None, literal_codes),
+                    literals,
+                )
+            }),
+            (aliases != 0).then(|| {
+                Self::new(
+                    rows,
+                    aliases + literal_count,
+                    alias_encoding(None),
+                    literals,
+                )
+            }),
+            (empty_count != 0).then(|| {
+                Self::new(
+                    rows,
+                    empty_count + literal_count,
+                    RowEncoding::new(None, false, empty, literal_codes),
+                    literals,
+                )
+            }),
+            (aliases != 0 && empty_count != 0).then(|| {
+                Self::new(
+                    rows,
+                    aliases + empty_count + literal_count,
+                    alias_encoding(empty),
+                    literals,
+                )
+            }),
         ]
         .into_iter()
         .flatten()
         .filter(|packing| packing.packed > packing.records() && packing.bytes() <= bytes_left)
-        .min_by_key(|packing| (std::cmp::Reverse(packing.saved_records()), packing.bytes()))
+        .min_by_key(|packing| (packing.retained_records(rows), packing.bytes()))
     }
 
     fn block_count(self) -> usize {
@@ -230,19 +295,22 @@ impl RowPacking {
         1 + self.block_count() + self.lane_words()
     }
 
-    pub(super) fn saved_records(self) -> usize {
-        self.packed - self.records()
+    pub(super) fn retained_records(self, draft_records: usize) -> usize {
+        draft_records - self.packed + self.records() + self.literal_records
     }
 
     pub(super) fn bytes(self) -> usize {
         size_of::<PackedRows>()
             + (self.rows - self.packed) * size_of::<PublishedNode>()
             + (self.block_count() + self.lane_words()) * size_of::<u64>()
+            + self.literal_bytes
     }
 
     pub(super) fn pack(
         self,
         draft: Vec<Option<PublishedNode>>,
+        literal_codes: &[u32],
+        literals: Box<[LiteralPage]>,
     ) -> Result<Box<PackedRows>, PublishedValueError> {
         if draft.len() != self.rows {
             return Err(PublishedValueError::Invalid("packed row count"));
@@ -259,7 +327,12 @@ impl RowPacking {
                 block = (packed as u64) << rows_per_block;
             }
             let mut row = row.ok_or(PublishedValueError::Invalid("incomplete row"))?;
-            if let Some(code) = self.encoding.encode(index, &row) {
+            let literal = literal_codes.get(index).copied().unwrap_or(0);
+            let code = match literal.checked_sub(1) {
+                Some(code) => Some(self.encoding.literal_start + code),
+                None => self.encoding.encode(index, &row),
+            };
+            if let Some(code) = code {
                 if packed == self.packed || bit_width(code) > self.encoding.bits {
                     return Err(PublishedValueError::Invalid("packed row code"));
                 }
@@ -300,6 +373,7 @@ impl RowPacking {
             encoding: self.encoding,
             rows: rows.into_boxed_slice(),
             words: words.into_boxed_slice(),
+            literals,
         }))
     }
 }
@@ -313,6 +387,7 @@ pub(super) struct PackedRows {
     rows: Box<[PublishedNode]>,
     // Presence masks and prefix ranks precede the packed row codes.
     words: Box<[u64]>,
+    pub(super) literals: Box<[LiteralPage]>,
 }
 
 impl PackedRows {
@@ -362,6 +437,16 @@ impl PackedRows {
             return self.rows.get(index - ordinal);
         }
         let code = self.code(ordinal);
+        if let Some(literal) = code.checked_sub(self.encoding.literal_start) {
+            let mut index = literal as usize;
+            for page in &self.literals {
+                if index < page.rows.len() {
+                    return page.rows.get(index);
+                }
+                index -= page.rows.len();
+            }
+            return None;
+        }
         let Some(anchor) = self.encoding.target(index, code) else {
             let tag = (code - self.encoding.empty_start) as usize
                 + usize::from(self.encoding.empty_first?);
@@ -395,10 +480,10 @@ fn varying_relative_targets_cross_word_boundaries() {
             (index, anchor)
         })
         .collect();
-    let packing = RowPacking::select(NODE_LIMIT, counts, usize::MAX);
+    let packing = RowPacking::select(NODE_LIMIT, counts, usize::MAX, None);
     // This sample is intentionally too sparse to pay for a full arena mask.
     assert!(packing.is_none());
-    let encoding = RowEncoding::new(Some(counts.relative), true, None);
+    let encoding = RowEncoding::new(Some(counts.relative), true, None, 0);
     assert_eq!(encoding.bits, 3);
     let mut words = vec![0; 4];
     for (ordinal, &(index, anchor)) in pairs.iter().enumerate() {

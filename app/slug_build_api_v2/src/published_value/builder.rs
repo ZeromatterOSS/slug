@@ -94,18 +94,73 @@ pub struct PublishedValueArenaBuilder {
 impl PublishedValueArenaBuilder {
     fn admit_row_packing(
         &mut self,
-    ) -> Result<Option<packed_rows::RowPacking>, PublishedValueError> {
-        let Some(packing) = packed_rows::RowPacking::select(
-            self.rows.len(),
+        shared: &mut backing_accounting::SharedBackingReuse,
+        optional_work: usize,
+        facts: Option<usize>,
+    ) -> Result<Option<packed_rows::PreparedRowPacking>, PublishedValueError> {
+        let rows = self.rows.len();
+        let literals = self.row_counts.literals;
+        let mut literal_storage = None;
+        if literals > 1
+            && let Some(storage) = self.edge_storage.clone()
+        {
+            let work = literal_rows::LiteralDraft::work(rows, literals);
+            let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals);
+            if work <= optional_work && self.literal_backings_fit(work, scratch) {
+                self.producer_scratch().charge_bytes(scratch)?;
+                for _ in 0..work {
+                    self.charge_visit()?;
+                }
+                let draft = literal_rows::LiteralDraft::inspect(&self.rows, literals);
+                if self.literal_backings_fit(0, draft.bytes) {
+                    let page_bytes = draft.bytes;
+                    self.charge_bytes(page_bytes)?;
+                    let mut retained = 0;
+                    if let Some(selected) = draft.seal(&self.rows, &storage.literals)
+                        && let Some(layout) = packed_rows::RowPacking::select(
+                            rows,
+                            self.row_counts,
+                            BYTE_LIMIT - self.charged_bytes() + selected.bytes,
+                            Some(&selected),
+                        )
+                        && self.literal_backings_fit(0, layout.bytes() - selected.bytes)
+                        && facts.is_some_and(|facts| {
+                            layout.retained_records(facts) <= facts.max(RETAINED_FACT_LIMIT)
+                        })
+                    {
+                        retained = selected.bytes;
+                        self.charge_bytes(layout.bytes() - retained)?;
+                        self.admit_literal_backings(&selected.pages, shared)?;
+                        literal_storage = Some(packed_rows::PreparedRowPacking {
+                            layout,
+                            literal_codes: selected.codes,
+                            literals: selected.pages,
+                        });
+                    }
+                    self.producer_scratch_bytes += page_bytes - retained;
+                }
+            }
+        }
+        let packing = if let Some(packing) = literal_storage {
+            packing
+        } else if let Some(layout) = packed_rows::RowPacking::select(
+            rows,
             self.row_counts,
             BYTE_LIMIT - self.charged_bytes(),
-        ) else {
+            None,
+        ) {
+            self.charge_bytes(layout.bytes())?;
+            packed_rows::PreparedRowPacking {
+                layout,
+                literal_codes: Box::default(),
+                literals: Box::default(),
+            }
+        } else {
             return Ok(None);
         };
         // The prepaid row move emits the packed descriptors and rank index.
         // Both allocations stay charged until the draft rows are released.
-        self.charge_bytes(packing.bytes())?;
-        self.producer_scratch_bytes += self.rows.len() * std::mem::size_of::<PublishedNode>();
+        self.producer_scratch_bytes += rows * std::mem::size_of::<PublishedNode>();
         Ok(Some(packing))
     }
 
@@ -1171,6 +1226,7 @@ impl PublishedValueArenaBuilder {
             // to its current share when this region already fits in raw form.
             optional_work /= self.regional_compaction_share.max(1);
         }
+        let start_packing = self.charged_visits();
         let packed_edges = self.pack_edge_words(optional_work)?;
         if let Some(edges) = &packed_edges {
             self.admit_packed_edge_backing(edges, &mut shared)?;
@@ -1179,11 +1235,16 @@ impl PublishedValueArenaBuilder {
             .as_ref()
             .map_or(0, |edges| self.edge_view().records() - edges.words.len());
         let row_packing = if placement.is_none() {
-            self.admit_row_packing()?
+            let work = optional_work.saturating_sub(self.charged_visits() - start_packing);
+            self.admit_row_packing(
+                &mut shared,
+                work,
+                facts_without_packing.and_then(|facts| facts.checked_sub(replaced_edge_records)),
+            )?
         } else {
             None
         };
-        // Finalize the suffix membership after admitting the local edge allocation.
+        // Finalize suffix membership after admitting all local backings.
         let index_header = std::mem::size_of::<row_backing_accounting::RegionRowBackingIndex>()
             + 2 * std::mem::size_of::<usize>();
         let mut region_row_backing_index = if self.keep_region_row_backing_index
@@ -1197,11 +1258,12 @@ impl PublishedValueArenaBuilder {
         // Retain every logical row ID, and count the physical rows, mappings,
         // interned names and imports in the publication certificate.
         let local_facts = retained_facts::LocalRetainedFacts {
-            total: local_facts.total
-                - (slot_count - original_slots.record_count())
-                - replaced_edge_records
-                - row_packing.map_or(0, packed_rows::RowPacking::saved_records)
-                - self.name_tables.repeated_records,
+            total: {
+                let records = local_without_packing - replaced_edge_records;
+                row_packing
+                    .as_ref()
+                    .map_or(records, |packing| packing.layout.retained_records(records))
+            },
             ..local_facts
         };
         let work = self.charged_visits();

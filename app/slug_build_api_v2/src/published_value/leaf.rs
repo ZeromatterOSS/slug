@@ -53,6 +53,13 @@ impl PublishedValueArenaBuilder {
 }
 
 impl PublishedLeaf {
+    pub(super) fn literal(&self) -> Option<&CompactString> {
+        match &self.0 {
+            Leaf::String(value) => Some(value),
+            _ => None,
+        }
+    }
+
     pub fn project(&self) -> AnalysisValue {
         match &self.0 {
             Leaf::None => AnalysisValue::none(),

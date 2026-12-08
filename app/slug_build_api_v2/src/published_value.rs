@@ -17,6 +17,7 @@ mod edge_backing;
 mod equality;
 mod ids;
 mod leaf;
+mod literal_rows;
 mod native;
 mod owner;
 mod packed_rows;
@@ -25,6 +26,7 @@ mod regions;
 mod rows;
 mod runfiles;
 mod shared_input;
+mod shared_slices;
 #[doc(hidden)]
 pub use builder::AuditedOwnerBackings;
 pub use builder::BoundPublishedValueRegions;

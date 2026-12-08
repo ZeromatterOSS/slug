@@ -128,15 +128,15 @@ Checked tail bounds remove a second partial-block scan. Narrow import lanes
 save 137–145 backing words. Grouped relocation packs 277 of 281 groups at
 slot 17 and removes 687 edge backing records while admitting 732 more edges.
 Packed indexes save 139–144 words across slot 17, DICE and configuration.
-All three pass their previous refusals. Sparse seed ranking reads candidate
-consumers' rebased imports and cuts the largest dispatch from 697 to 572
-producer visits. Slot 17 has 325 visits left and refuses at 131,776 facts
-against 131,072. Its closure has 9,113 literal rows and 596 distinct strings.
-Whole ordered pages add 644 records after rank overhead. Four exact groups
-forecast 824 fewer records including lanes, ranks and guards, before audit
-work. Preserve original occurrences and check producer headroom. Both O3
-replays return 903 Generate entries, 386 Archives and 433 finalizations. All 457
-Build API, 233 Analysis and eight pinned Bazel checks pass. The 27 s gate is open.
+Sparse seed ranking reads rebased consumer imports and cuts the largest
+dispatch from 697 to 572 visits. The initial closure has 9,113 literal rows
+and 596 strings. Four sorted literal pages offer exact cross-arena reuse.
+Packing declined pages raises the refusal from 131,776 to 131,831 facts.
+Keeping those rows dense moves the three refusals to later imports at 131,393
+(starlark_syntax), 131,411 (DICE) and 131,073 (configuration), against 131,072.
+The largest closure's census sees 2,496 repeated page records. The 53.773 s
+O3 replay returns 903 Generate entries, 386 Archives and 433 finalizations.
+458 Build API, 233 Analysis and eight Bazel cases pass. The 27 s gate is open.
 
 ### Retained Build and profiling
 

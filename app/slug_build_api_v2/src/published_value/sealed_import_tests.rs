@@ -63,6 +63,82 @@ pub(in crate::published_value::builder) fn finish(
 }
 
 #[test]
+fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
+    let scope = Arc::new(PackedEdgeStorage::default());
+    let literals = [
+        "literal",
+        "second",
+        "literal",
+        "a literal longer than 24 bytes",
+    ];
+    let make = |scope: Arc<PackedEdgeStorage>, reverse: bool| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.use_packed_edge_storage(Some(scope));
+        for index in 0..132 {
+            let offset = if reverse { 131 - index } else { index };
+            let row = builder.reserve().unwrap();
+            let text = builder
+                .string_leaf(literals[offset % literals.len()])
+                .unwrap();
+            builder.set_node(row, text).unwrap();
+            builder
+                .set_original_slot(row, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        finish(builder).unwrap()
+    };
+    let first = make(scope.clone(), false);
+    let second = make(scope, true);
+    let independent = make(Arc::new(PackedEdgeStorage::default()), true);
+    let mut full = PackedEdgeStorage::default();
+    full.literals = shared_slices::SharedSlices::new(0);
+    let dense = make(Arc::new(full), true);
+    assert!(matches!(dense.0.rows, ArenaRows::Dense(_)));
+    let pages = |arena: &PublishedValueArena| match &arena.0.rows {
+        ArenaRows::Packed(rows) => rows
+            .literals
+            .iter()
+            .map(|page| page.backing())
+            .collect::<Vec<_>>(),
+        _ => panic!("expected packed literal pages"),
+    };
+    let bodies = pages(&first);
+    assert!(!bodies.is_empty());
+    assert_eq!(bodies, pages(&second));
+    assert_ne!(bodies, pages(&independent));
+    for index in 0..132 {
+        let id = PublishedNodeId::new(index).unwrap();
+        for arena in [&second, &dense] {
+            let PublishedNode::Leaf(leaf) = arena.node(id).unwrap() else {
+                panic!("expected a string leaf");
+            };
+            assert_eq!(
+                leaf.literal().unwrap(),
+                literals[(131 - index) % literals.len()]
+            );
+            assert_eq!(arena.original_slot(id), PublishedRootSlot::new(index).ok());
+        }
+    }
+    let union = |other: &PublishedValueArena| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.import(first.clone()).unwrap();
+        builder.import(other.clone()).unwrap();
+        (
+            builder.cached_import_visits().unwrap(),
+            builder.import_bytes,
+        )
+    };
+    let separate = union(&independent);
+    assert_eq!(
+        union(&second),
+        (
+            separate.0 - bodies.iter().map(|body| body.1).sum::<usize>(),
+            separate.1 - bodies.iter().map(|body| body.2).sum::<usize>(),
+        )
+    );
+}
+
+#[test]
 fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     let storage = Arc::new(PackedEdgeStorage::default());
     let first_leaf = leaf(4);

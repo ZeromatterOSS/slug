@@ -165,6 +165,7 @@ impl PublishedValueArenaBuilder {
             || !arena.0.feature_atoms.is_empty()
             || !arena.0.row_backings.is_empty()
             || !arena.0.name_rows.is_empty()
+            || matches!(&arena.0.rows, ArenaRows::Packed(rows) if !rows.literals.is_empty())
             || matches!(&arena.0.edges, ArenaEdges::Packed(edges) if edges.shared_backing().is_some());
         let mut shared = self.retained_backings.imported;
         if !has_backings {

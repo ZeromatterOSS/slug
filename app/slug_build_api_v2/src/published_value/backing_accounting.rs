@@ -29,6 +29,7 @@ enum Backing {
     Row(RowBackingKind, usize),
     NameTable(usize),
     PackedEdges(usize),
+    LiteralPage(usize),
     RunfilesEntries(usize),
     RunfilesPackage(usize),
     OwnerProviders(usize),
@@ -110,6 +111,7 @@ impl SharedBackingReuse {
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
             (_, Backing::PackedEdges(_)) => &mut self.edge_words,
+            (_, Backing::LiteralPage(_)) => &mut self.row_backing_visits,
             (
                 _,
                 Backing::RunfilesEntries(_)
@@ -730,6 +732,9 @@ impl PublishedValueArenaBuilder {
             if let ArenaEdges::Packed(edges) = &arena.0.edges {
                 self.admit_packed_edge_backing(edges, &mut shared)?;
             }
+            if let ArenaRows::Packed(rows) = &arena.0.rows {
+                self.admit_literal_backings(&rows.literals, &mut shared)?;
+            }
             for (index, source) in arena.sources().iter().enumerate() {
                 self.charge_visit()?;
                 let paid = arena.0.source_body_paid.get(index).copied().unwrap_or(true);
@@ -812,6 +817,46 @@ impl PublishedValueArenaBuilder {
                 shared,
                 Backing::PackedEdges(allocation),
                 words,
+                bytes,
+                BackingRoute::Arena,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn literal_backings_fit(&self, work: usize, bytes: usize) -> bool {
+        let seen = &self.retained_backings.seen;
+        let pages = literal_rows::GROUPS;
+        let growth = if seen.len() + pages > seen.capacity() {
+            // Allow each prospective bucket expansion, including the first
+            // table and its successor when starting with no entries.
+            let buckets = ((seen.len() + pages) * 4).next_power_of_two();
+            2 * (buckets * (size_of::<(Backing, BackingProof)>() + 1) + 32)
+        } else {
+            0
+        };
+        let inheritance = self
+            .retained_backings
+            .first_row_index
+            .as_ref()
+            .is_some_and(|index| index.full_closure);
+        let lookups = pages * (2 + if inheritance { DEPTH_LIMIT } else { 0 });
+        work + lookups <= NODE_LIMIT - self.charged_visits()
+            && bytes + growth <= BYTE_LIMIT - self.charged_bytes()
+    }
+
+    pub(super) fn admit_literal_backings(
+        &mut self,
+        pages: &[literal_rows::LiteralPage],
+        shared: &mut SharedBackingReuse,
+    ) -> Result<(), PublishedValueError> {
+        for page in pages {
+            let (key, facts, bytes) = page.backing();
+            self.charge_visit()?;
+            self.admit_backing(
+                shared,
+                Backing::LiteralPage(key),
+                facts,
                 bytes,
                 BackingRoute::Arena,
             )?;

@@ -285,6 +285,11 @@ a complete sealed proof. The first consumer builds the union for the group.
 The inherited subtotal includes that seed's backing credits. The final seal
 applies only the additional overlaps. A walk that sums each arena's raw
 local facts measures the union before those credits.
+Literal rows can share up to four ordered slices in a bounded workspace cache.
+Exact string comparisons precede reuse. Declined pages leave their rows dense.
+Each packed lane preserves its original row IDs and slot mappings. The seal
+counts the ranks, lanes, page references and full slice storage. Import proofs
+credit a repeated slice only while an admitted arena guards its allocation.
 Owners also share inline provider headers when they retain the same immutable
 native provider collection, including projected occurrence headers. The
 dependency and configured-value audits share this proof within an owner.
