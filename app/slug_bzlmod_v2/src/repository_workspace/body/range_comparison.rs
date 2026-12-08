@@ -3,6 +3,36 @@ use std::ops::Range;
 
 use super::*;
 
+pub(super) fn compare_packed_bodies<E>(
+    left: &PackedData,
+    right: &PackedData,
+    mut check: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    debug_assert_eq!(left.logical, right.logical);
+    for index in 0..left.ends.len() {
+        let length = block_len(left, index);
+        check(length)?;
+        let a = left.block(index);
+        let b = right.block(index);
+        // Logical length determines whether each stored block is compressed.
+        if a == b {
+            continue;
+        }
+        if (a.len() == length && b.len() == length) || !decoded_blocks_equal(a, b, length) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+// Equal stored blocks need neither decoded storage nor a decode.
+#[inline(never)]
+fn decoded_blocks_equal(left: &[u8], right: &[u8], length: usize) -> bool {
+    let mut left_scratch = [0; CHUNK];
+    let mut right_scratch = [0; CHUNK];
+    block_bytes(left, length, &mut left_scratch) == block_bytes(right, length, &mut right_scratch)
+}
+
 impl RepositoryWorkspaceBody {
     /// Run synchronous range comparisons against this immutable logical body.
     /// Every call independently checks bounds and compares the requested bytes.

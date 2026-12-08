@@ -1,5 +1,5 @@
 //! Exact, cancellable comparison of foreign immutable workspace observations.
-//! Pointer pairs only route a phase-local memo; a miss compares every byte.
+//! Pointer pairs only route a phase-local memo; a miss proves complete logical equality.
 use std::collections::HashMap;
 
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
@@ -198,29 +198,14 @@ impl<'a> ViewComparison<'a> {
             return Ok(*equal);
         }
         self.body_slot()?;
-        let mut equal = left.len() == right.len();
-        if equal {
-            let mut offset = 0;
-            let compared = right.with_range_comparison(|compare| {
-                left.try_for_each_chunk(&mut |a| {
-                    self.check().map_err(Some)?;
-                    #[cfg(test)]
-                    {
-                        self.compared_bytes += a.len();
-                    }
-                    if !compare(offset, a) {
-                        return Err(None);
-                    }
-                    offset += a.len();
-                    Ok(())
-                })
-            });
-            match compared {
-                Ok(()) => {}
-                Err(None) => equal = false,
-                Err(Some(error)) => return Err(error),
+        let equal = left.try_eq_while(right, |_bytes| {
+            self.check()?;
+            #[cfg(test)]
+            {
+                self.compared_bytes += _bytes;
             }
-        }
+            Ok::<_, PhysicalRootError>(())
+        })?;
         self.check()?;
         self.bodies
             .insert(key, (left.clone(), right.clone(), equal));
@@ -435,8 +420,16 @@ mod tests {
         };
         {
             let mut comparison = ViewComparison::new(&bank, &scope, &active).unwrap();
-            let a: RepositoryWorkspaceBody = vec![7; 256 * 1024].into();
-            let b: RepositoryWorkspaceBody = vec![7; 256 * 1024].into();
+            let packed = || {
+                let chunk = vec![7; 64 * 1024];
+                let mut builder =
+                    slug_bzlmod_v2::RepositoryWorkspaceBodyBuilder::new(4 * chunk.len()).unwrap();
+                for _ in 0..4 {
+                    builder.append(&chunk, &mut |_| Ok::<_, ()>(())).unwrap();
+                }
+                builder.finish().unwrap()
+            };
+            let (a, b) = (packed(), packed());
             assert!(matches!(
                 comparison.body_equal(&a, &b),
                 Err(PhysicalRootError::Inactive)

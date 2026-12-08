@@ -60,6 +60,13 @@ reaches the same 100 Archives and 147 finalizations at the deadline.
 The exact Unix path hash split trial checks 97,656 raw paths and saves a
 median 1.5% over 11,822 checkout paths. The trial is retired.
 
+Packed body equality compares stored blocks and decodes differing encodings.
+In 128 O3 passes over 33.9 MB of independently packed Rust tools, median
+comparison time falls from 1.66 s to 29.5 ms. All 889 Bzlmod, 130 selected
+Core and eight pinned Bazel checks pass. Paired retained first Builds take
+5.23–5.25 s versus 5.25–5.27 s. The staged default-worker self-query reaches
+101 Archives and 148 finalizations at its 27 s work deadline.
+
 The current default-worker O3 profile samples 417 of 432 mixed graph
 intervals. Of 3,047 samples, 64 land in canonical-label hashing, 57 in
 DICE shard lookup and 51 in path hashing. Mixed intervals take 7.76 s.

@@ -343,7 +343,11 @@ fn independent_valid_block_storage_flags_do_not_enter_content_equality_or_hash()
     data.routing = compressed.routing_hash();
     data.native = data.control + CHUNK;
     data.retained = data.control + CHUNK;
+    let witness = super::range_comparison_work_for_test::begin();
     assert_eq!(compressed, raw_block);
+    let count = witness.snapshot();
+    drop(witness);
+    assert_eq!((count.decode_calls, count.decode_bytes), (1, CHUNK as u64));
     assert_eq!(writes(&compressed), writes(&raw_block));
     assert!(compressed.native_storage_bytes() < raw_block.native_storage_bytes());
 }

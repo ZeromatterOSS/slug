@@ -23,7 +23,7 @@ fn check_closed(body: &RepositoryWorkspaceBody, bytes: &[u8]) {
     closed_semantics(body, bytes, &admissions);
 }
 #[test]
-fn multi_block_equality_preserves_closed_bytes_and_decode_work_before_one_init_gate() {
+fn equal_closed_encodings_avoid_decoding_each_compared_block() {
     let bytes = mixed();
     let left = build(&bytes);
     let right = build(&bytes);
@@ -31,14 +31,23 @@ fn multi_block_equality_preserves_closed_bytes_and_decode_work_before_one_init_g
     assert_eq!(left, right);
     let count = witness.snapshot();
     drop(witness);
+    assert_eq!((count.range_calls, count.range_bytes), (0, 0));
+    assert_eq!((count.decode_calls, count.decode_bytes), (0, 0));
     assert_eq!(
-        (count.range_calls, count.range_bytes),
-        (3, bytes.len() as u64)
+        (count.initialization_calls, count.initialization_bytes),
+        (0, 0)
     );
-    assert_eq!(
-        (count.decode_calls, count.decode_bytes),
-        (2, (CHUNK + 37) as u64)
-    );
+
+    let mut altered = bytes.clone();
+    *altered.last_mut().unwrap() ^= 1;
+    let different = build(&altered);
+    let witness = work::begin();
+    assert_ne!(left, different);
+    let count = witness.snapshot();
+    drop(witness);
+    assert_eq!(count.range_calls, 0);
+    assert!((37..=74).contains(&count.decode_bytes));
+
     check_closed(&left, &bytes);
     check_closed(&right, &bytes);
     let weak_left = left.downgrade();
@@ -46,10 +55,6 @@ fn multi_block_equality_preserves_closed_bytes_and_decode_work_before_one_init_g
     drop(left);
     drop(right);
     assert!(weak_left.upgrade().is_none() && weak_right.upgrade().is_none());
-    assert_eq!(
-        (count.initialization_calls, count.initialization_bytes),
-        (1, CHUNK as u64)
-    );
 }
 
 #[test]

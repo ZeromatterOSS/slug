@@ -343,23 +343,45 @@ impl From<Vec<u8>> for RepositoryWorkspaceBody {
 }
 impl RepositoryWorkspaceBody {
     pub(super) fn eq_while(&self, other: &Self, live: impl Fn() -> bool) -> bool {
+        self.try_eq_while(other, |_| live().then_some(()).ok_or(()))
+            .unwrap_or(false)
+    }
+
+    /// Compare logical bytes while checking activity before each block.
+    /// Equal closed encodings prove equality for that block. Other encodings
+    /// are compared as logical bytes.
+    #[doc(hidden)]
+    pub fn try_eq_while<E>(
+        &self,
+        other: &Self,
+        mut check: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
         if self.ptr_eq(other) {
-            return true;
+            return Ok(true);
         }
         if self.len() != other.len() {
-            return false;
+            return Ok(false);
         }
+        if let (Repr::Packed(left), Repr::Packed(right)) = (&self.0, &other.0) {
+            return range_comparison::compare_packed_bodies(left, right, check);
+        }
+
         let mut offset = 0;
-        other.with_range_comparison(|compare| {
+        let compared = other.with_range_comparison(|compare| {
             self.try_for_each_chunk(&mut |chunk| {
-                if !live() || !compare(offset, chunk) {
-                    return Err(());
+                check(chunk.len()).map_err(Some)?;
+                if !compare(offset, chunk) {
+                    return Err(None);
                 }
                 offset += chunk.len();
                 Ok(())
             })
-            .is_ok()
-        })
+        });
+        match compared {
+            Ok(()) => Ok(true),
+            Err(None) => Ok(false),
+            Err(Some(error)) => Err(error),
+        }
     }
 }
 impl PartialEq for RepositoryWorkspaceBody {

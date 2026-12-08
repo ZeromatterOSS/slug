@@ -291,11 +291,11 @@ fn packed_history_pool_routes_without_generic_hash_or_historical_decode() {
     let weak = foreign.downgrade();
     super::super::body::reset_work();
     let next = write(&initial, foreign);
-    let work = super::super::body::work();
-    assert_eq!(work.0, 0);
-    assert_eq!(work.1, 0);
-    assert!(work.2 > 0);
-    assert!(work.3 >= BYTES);
+    assert_eq!(
+        super::super::body::work(),
+        (0, 0, 0, 0),
+        "equal stored blocks prove reuse of the historical body"
+    );
     assert!(body(next.current()).ptr_eq(body(initial.current())));
     assert!(weak.upgrade().is_none());
 }
