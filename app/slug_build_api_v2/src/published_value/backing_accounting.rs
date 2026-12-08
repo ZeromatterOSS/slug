@@ -398,32 +398,48 @@ impl PublishedValueArenaBuilder {
         &mut self,
         key: ClosureKey<'_>,
     ) -> Result<bool, PublishedValueError> {
+        Ok(self
+            .inherited_closure_key(key, |index, closure| {
+                (key.is_anchor(index) || key.is_guarded_by(closure)).then_some(())
+            })?
+            .is_some())
+    }
+
+    pub(super) fn inherited_source_use(
+        &mut self,
+        identity: usize,
+    ) -> Result<Option<SourceUse>, PublishedValueError> {
+        self.inherited_closure_key(ClosureKey::Source(identity), |_, closure| {
+            closure.sources.get(&identity).map(SourceUse::borrowed)
+        })
+    }
+
+    fn inherited_closure_key<T>(
+        &mut self,
+        key: ClosureKey<'_>,
+        mut find: impl FnMut(&ImportedRowIndex, &RegionClosureIndex) -> Option<T>,
+    ) -> Result<Option<T>, PublishedValueError> {
         if self
             .retained_backings
             .first_row_index
             .as_ref()
             .is_none_or(|index| !index.full_closure)
         {
-            return Ok(false);
+            return Ok(None);
         }
         let bits = ClosurePresence::bits(key);
-        Ok(self
-            .inherited_proof(
-                |index| {
-                    index.full_closure
-                        && (key.is_anchor(index)
-                            || index
-                                .lookup
-                                .closure_presence
-                                .as_ref()
-                                .is_none_or(|presence| presence.might_contain(bits)))
-                },
-                |index| {
-                    let closure = index.lookup.closure.as_ref()?;
-                    (key.is_anchor(index) || key.is_guarded_by(closure)).then_some(())
-                },
-            )?
-            .is_some())
+        self.inherited_proof(
+            |index| {
+                index.full_closure
+                    && (key.is_anchor(index)
+                        || index
+                            .lookup
+                            .closure_presence
+                            .as_ref()
+                            .is_none_or(|presence| presence.might_contain(bits)))
+            },
+            |index| find(index, index.lookup.closure.as_ref()?),
+        )
     }
 
     pub(super) fn record_regional_row_overlap(
@@ -667,9 +683,8 @@ impl PublishedValueArenaBuilder {
                 let identity = source.storage_identity();
                 if !self.source_seen.contains_key(&identity) {
                     self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
-                    self.source_seen.insert(identity, SourceUse::default());
-                    self.record_closure_key(ClosureKey::Source(identity));
-                    self.sources.push(source.clone());
+                    let prior = self.inherited_source_use(identity)?.unwrap_or_default();
+                    self.record_source_use(source, identity, prior);
                 }
                 self.count_source_backing_reuse(source, paid, &mut shared)?;
             }

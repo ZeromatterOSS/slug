@@ -110,11 +110,13 @@ its full inventory fits. The 12,662-row draft saves 2,980 capture visits and
 completes 43 region binds, up from 25. Scalar seal certification increases
 that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
 visits. Rebased imports and sparse dependency ordering raise the next audit's
-allowance from 427 to 515 visits. Typed closure membership raises it to 635
-by skipping absent guards. The draft binds 53 regions. Prior import slots 5
-and 11 spend 221 and 255 visits, and slot 11 exhausts the cap. DICE and
-configuration reach 131,311 and 131,159 import facts. All 450 Build API,
-233 Analysis and eight pinned Bazel checks pass at O3. The 53.770 s
+allowance from 427 to 515 visits. Typed closure membership raises it to 635.
+A seeded repeat source import matches the walked route's facts, bytes and work.
+The latest replay binds 53 regions and enters the next audit with 643 visits.
+Slot 5 uses 199 visits and slot 11 exhausts the remaining 278. The late import
+probe observes no borrowed source tallies after 57,000 visits. DICE and
+configuration reach 131,311 and 131,159 import facts. All 451 Build API,
+233 Analysis and eight pinned Bazel checks pass at O3. The 53.644 s
 extended replay returns all 903 locked Generate entries.
 The dense source-shard trial at O3 reduces the largest draft's source-only
 regions from 46 to 15 and DICE's retained import facts from 131,311 to 131,085

@@ -591,6 +591,45 @@ fn merged_guard_membership_keeps_shared_and_source_proofs_reachable() {
 }
 
 #[test]
+fn sealed_source_guard_lends_the_same_mapping_memo_as_a_walked_import() {
+    use retained_facts::tests::code;
+    use retained_facts::tests::source;
+
+    let authority = source(128);
+    let mut seed = PublishedValueArenaBuilder::new();
+    seed.keep_region_row_backing_index = true;
+    seed.track_regional_row_overlaps();
+    code(&mut seed, authority.clone());
+    let seed = finish(seed).unwrap();
+    let index = seed.0.sealed_row_index.clone().unwrap().owned_proof();
+    let mut repeated = PublishedValueArenaBuilder::new();
+    code(&mut repeated, authority.clone());
+    let repeated = finish(repeated).unwrap();
+
+    let audit = |borrow_seed| {
+        let mut reader = PublishedValueArenaBuilder::new();
+        reader.track_regional_row_overlaps();
+        reader.register_import(&seed).unwrap();
+        if borrow_seed {
+            reader.audit_first_regional_import(&seed, &index).unwrap();
+        } else {
+            reader.audit_arena_closure(&seed, 0).unwrap();
+        }
+        reader.register_import(&repeated).unwrap();
+        let before = reader.charged_visits();
+        reader.audit_arena_closure(&repeated, 0).unwrap();
+        let work = reader.charged_visits() - before;
+        let import_facts = reader.cached_import_visits();
+        let import_bytes = reader.import_bytes;
+        code(&mut reader, authority.clone());
+        let arena = finish(reader).unwrap();
+        assert_eq!(&*arena.0.source_body_paid, &[false]);
+        (work, import_facts, import_bytes, arena.shape().visits)
+    };
+    assert_eq!(audit(true), audit(false));
+}
+
+#[test]
 fn repeated_import_reuses_an_inherited_row_already_found_in_this_region() {
     let mut base = PublishedValueArenaBuilder::new();
     base.track_regional_row_overlaps();

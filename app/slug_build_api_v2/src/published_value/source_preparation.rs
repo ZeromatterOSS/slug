@@ -50,6 +50,16 @@ impl SourceUse {
         })
     }
 
+    /// The enclosing seal paid the source body. Its mapping tally and any
+    /// proved mapping payments can be cited from a borrower.
+    pub(super) fn borrowed(&self) -> Self {
+        Self {
+            paid_locally: false,
+            mapping_rows: self.mapping_rows,
+            all_mappings_paid: self.all_mappings_paid,
+        }
+    }
+
     pub(super) fn remember_mappings(&mut self, rows: usize, paid: bool) {
         // The complete authority constructor caps all mapping facts at 65,536.
         self.mapping_rows = NonZeroU32::new(rows as u32 + 1);
@@ -103,11 +113,9 @@ impl PublishedValueArenaBuilder {
         if self.source_seen.contains_key(&identity) {
             return Ok(());
         }
-        if self.inherited_guard(ClosureKey::Source(identity))? {
+        if let Some(prior) = self.inherited_source_use(identity)? {
             self.charge_bytes(SOURCE_REFERENCE_BYTES)?;
-            self.source_seen.insert(identity, SourceUse::default());
-            self.record_closure_key(ClosureKey::Source(identity));
-            self.sources.push(source.clone());
+            self.record_source_use(source, identity, prior);
             return Ok(());
         }
         let needs_replay = if let Some(admissions) = relocated {
@@ -139,10 +147,19 @@ impl PublishedValueArenaBuilder {
                 self.charge_visit()?;
             }
         }
-        self.source_seen.insert(identity, SourceUse::local());
+        self.record_source_use(source, identity, SourceUse::local());
+        Ok(())
+    }
+
+    pub(super) fn record_source_use(
+        &mut self,
+        source: &CallableSourceAuthority,
+        identity: usize,
+        usage: SourceUse,
+    ) {
+        self.source_seen.insert(identity, usage);
         self.record_closure_key(ClosureKey::Source(identity));
         self.sources.push(source.clone());
-        Ok(())
     }
 }
 

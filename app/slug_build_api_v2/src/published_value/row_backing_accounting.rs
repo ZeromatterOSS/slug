@@ -1355,6 +1355,7 @@ impl PublishedValueArenaBuilder {
                 + (self.closure_seen.len() - self.retained_backings.inherited_arena_memos)
                 + self.owner_seen.len()
                 + self.shared_seen.len()
+                + self.source_seen.len()
                 + previous.as_ref().map_or(0, |link| link.lookup.coverage())
         } else {
             rows.len()

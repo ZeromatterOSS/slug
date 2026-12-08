@@ -207,8 +207,9 @@ span traces; original functions retain complete runtime and definition spans.
 The native publisher audits borrowed source arrays and admits their complete
 retained output before cloning owning guards. Prepared authorities guard a
 shared mapping-volume table for their publication. Each authority charges
-full per-occurrence facts and bytes. Failed source attempts poison the
-session and builder before reuse.
+full per-occurrence facts and bytes. A sealed closure lends an authority's
+exact mapping tally and payment evidence. The borrower tracks local source
+ownership separately. Failed source attempts poison the session and builder.
 Sealed retained facts remain separate from producer work. An import visit
 refusal reports prospective adjusted import and owner facts and certified
 shared facts before committing the incoming body. Completed immutable
@@ -251,7 +252,7 @@ most two bitmaps. When composing with a prior pair, it borrows the denser bitmap
 and pays to fold the sparser bitmap into its local mask. It omits the optional
 filter when visits run short. One closure bitmap covers typed keys for arenas,
 owners, shared inputs and callable sources. It merges occupied words and
-includes the prior root. Every possible match checks the exact guarded table.
+includes the prior root. Every possible match checks the exact guard.
 Admitted table capacity can memoize inherited arena and backing hits.
 An exact arena hit reuses the admitted body, checks depth, and charges the
 reference. A new prepaid root checks its storage payment before admission.
