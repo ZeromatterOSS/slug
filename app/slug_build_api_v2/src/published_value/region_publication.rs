@@ -81,6 +81,10 @@ impl GroupedImportSeed {
 }
 
 impl PublishedValueArenaBuilder {
+    pub fn has_local_source_artifacts(&self) -> bool {
+        self.row_counts.source_artifacts() != 0
+    }
+
     /// Consume the checked draft without constructing an aggregate arena.
     pub fn emit_regions_for_originals(
         self,
@@ -132,9 +136,10 @@ impl PublishedValueArenaBuilder {
                     .iter()
                     .any(|owner| self.owner_seen[&owner.storage_identity()].explicit_root)
             })
-            .map(|(index, _)| {
+            .map(|(index, frozen_occurrence)| {
                 regions::file_cover::Observations::new(
                     index,
+                    frozen_occurrence,
                     NODE_LIMIT - self.charged_visits(),
                     (BYTE_LIMIT - self.charged_bytes()) / 8,
                 )
@@ -142,7 +147,11 @@ impl PublishedValueArenaBuilder {
         let (_, mut placement) =
             self.plan_region_placement(depth, &mut request, file_coverage.as_mut())?;
         if let Some(coverage) = &mut file_coverage {
-            coverage.begin_placement(placement.len());
+            coverage.begin_placement(
+                placement.len(),
+                self.row_counts.source_artifacts(),
+                NODE_LIMIT - self.charged_visits(),
+            );
         }
         // Each destination will seal its own rebased slots. Placement only
         // needs the original slots validated in row order.
@@ -151,13 +160,16 @@ impl PublishedValueArenaBuilder {
             if let Some(coverage) = &mut file_coverage
                 && matches!(self.rows[index], Some(PublishedNode::SourceArtifact(_)))
             {
-                coverage.place_file(region);
+                coverage.place_file(PublishedNodeId(index as u32), self.slots[index], region);
             }
             Ok(())
         })?;
         if let Some(coverage) = &file_coverage {
             self.producer_scratch()
                 .charge_bytes(coverage.allocated_bytes())?;
+            for _ in 0..coverage.placement_work() {
+                self.charge_visit()?;
+            }
         }
         let (layout, offsets) = placement.finish()?;
         for _ in 0..self.owner_roots.len() {

@@ -338,13 +338,6 @@ impl<'v> PublicationBuilder<'v> {
                 id
             }
         };
-        if self.original_witnesses.is_some()
-            && self.capture_origins.has_source_shards()
-            && let Some(frozen) = value.unpack_frozen()
-        {
-            self.capture_origins
-                .record_local_file(frozen.occurrence_key(), id, &mut self.graph)?;
-        }
         Ok(id)
     }
 

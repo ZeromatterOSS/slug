@@ -1386,6 +1386,7 @@ impl PublishedValueArenaBuilder {
         };
         let draft = regions::RegionDraft {
             rows: &self.rows,
+            slots: &self.slots,
             edges: &self.edges,
             depset_inputs: &self.depset_inputs,
             imports: &self.imports,

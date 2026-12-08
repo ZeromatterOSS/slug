@@ -165,6 +165,10 @@ impl RowCounts {
             ArenaFileRows::Other
         }
     }
+
+    pub(super) fn source_artifacts(&self) -> usize {
+        self.source_artifacts as usize
+    }
 }
 
 #[derive(Clone, Copy)]

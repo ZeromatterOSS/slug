@@ -104,12 +104,13 @@ enters its second source audit at 60,869 visits, down from 65,520, and
 reaches regional publication at 12,662 rows. File cover declines when the
 complete observation scan cannot fit, saving 1,747 visits in that draft.
 Repeated prior-import masks defer proof planning until a consumer can use it.
-The largest draft saves 723 initial visits. Local-only regional closure
-proofs retain the paid ordinal index over their dense backing words.
-The 12,662-row draft binds 26 regions, up from 20, before local row admission
-hits the work cap. All 443 Build API, 233 Analysis and eight pinned Bazel
-checks pass at O3. The 53.869 s extended replay returns all 903 locked
-Generate entries. The 27 s self-query gate remains open.
+Local-only regional closure proofs retain the paid ordinal index over their
+dense backing words. File cover builds local witnesses during placement when
+its full inventory fits. The 12,662-row draft saves 2,980 capture visits and
+completes 43 region binds, up from 25, before row admission hits the work cap.
+All 444 Build API, 233 Analysis and eight pinned Bazel checks pass at O3.
+The 53.978 s extended replay returns all 903 locked Generate entries.
+The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

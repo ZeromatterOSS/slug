@@ -611,6 +611,7 @@ fn visit_storage_edges(
 
 pub(super) struct RegionDraft<'a> {
     pub(super) rows: &'a [Option<PublishedNode>],
+    pub(super) slots: &'a [Option<PublishedRootSlot>],
     pub(super) edges: &'a [PublishedEdge],
     pub(super) depset_inputs: &'a [u64],
     pub(super) imports: &'a [PublishedValueArena],
@@ -710,7 +711,7 @@ impl RegionDraft<'_> {
                 self.depset_inputs,
                 self.imports,
                 &mut incoming,
-                |row, edge| coverage.edge(self.rows, row, edge),
+                |row, edge| coverage.edge(self.rows, self.slots, row, edge),
             )?
         } else {
             projection::checked_adjacency(
@@ -773,7 +774,7 @@ impl RegionDraft<'_> {
                     self.callable_edges(row, |edge| {
                         charge(1, 0)?;
                         if let Some(coverage) = &mut file_coverage {
-                            coverage.edge(self.rows, row, edge);
+                            coverage.edge(self.rows, self.slots, row, edge);
                         }
                         if mask != 0
                             && let PublishedEdge::Local(child) = edge

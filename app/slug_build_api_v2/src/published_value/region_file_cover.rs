@@ -2,6 +2,7 @@
 use std::cmp::Reverse;
 use std::hash::Hash;
 use std::mem::size_of;
+use std::num::NonZeroU32;
 
 use fxhash::FxHashMap;
 
@@ -84,7 +85,7 @@ enum Use {
     Candidate(PublishedEdge, NonZeroUsize),
 }
 
-/// Frozen original witnesses borrowed from one publication capture.
+/// Frozen original witnesses borrowed from captured arenas.
 pub trait PublishedFileCoverIndex {
     fn has_prior(&self, import: PublishedImportId) -> bool;
     fn has_peers(&self) -> bool;
@@ -102,9 +103,12 @@ pub trait PublishedFileCoverIndex {
 /// An ordinary reference keeps its guard even when it has no witness.
 pub(in crate::published_value) struct Observations<'a> {
     index: &'a dyn PublishedFileCoverIndex,
+    frozen_occurrence: &'a dyn Fn(PublishedRootSlot) -> Option<NonZeroUsize>,
     has_peers: bool,
     has_demand: bool,
     peer_files: Vec<u32>,
+    local_witnesses: LocalFileWitnesses,
+    placement_work: usize,
     uses: Vec<(PublishedNodeId, Use)>,
     use_limit: usize,
     byte_limit: usize,
@@ -115,14 +119,18 @@ pub(in crate::published_value) struct Observations<'a> {
 impl<'a> Observations<'a> {
     pub(in crate::published_value) fn new(
         index: &'a dyn PublishedFileCoverIndex,
+        frozen_occurrence: &'a dyn Fn(PublishedRootSlot) -> Option<NonZeroUsize>,
         work_left: usize,
         bytes: usize,
     ) -> Self {
         Self {
             index,
+            frozen_occurrence,
             has_peers: index.has_peers(),
             has_demand: false,
             peer_files: Vec::new(),
+            local_witnesses: LocalFileWitnesses::default(),
+            placement_work: 0,
             uses: Vec::new(),
             use_limit: work_left / 2,
             byte_limit: bytes,
@@ -134,6 +142,7 @@ impl<'a> Observations<'a> {
     pub(super) fn edge(
         &mut self,
         rows: &[Option<PublishedNode>],
+        slots: &[Option<PublishedRootSlot>],
         from: PublishedNodeId,
         edge: PublishedEdge,
     ) {
@@ -155,10 +164,16 @@ impl<'a> Observations<'a> {
             }
             _ => return,
         };
-        let reference = self
-            .index
-            .occurrence(edge)
-            .map_or(required, |key| Use::Candidate(edge, key));
+        let occurrence = match required {
+            Use::RequiredPrior(_) => self.index.occurrence(edge),
+            Use::RequiredPeer(node) => slots
+                .get(node.index())
+                .copied()
+                .flatten()
+                .and_then(self.frozen_occurrence),
+            Use::Candidate(..) => unreachable!("classified reference"),
+        };
+        let reference = occurrence.map_or(required, |key| Use::Candidate(edge, key));
         self.has_demand |= matches!(reference, Use::Candidate(..));
         if self.uses.last() != Some(&(from, reference)) {
             // Placement can only lower the planner's allowance. Every
@@ -168,23 +183,88 @@ impl<'a> Observations<'a> {
         }
     }
 
-    pub(in crate::published_value) fn begin_placement(&mut self, count: usize) {
-        if self.complete && self.has_peers {
+    pub(in crate::published_value) fn begin_placement(
+        &mut self,
+        count: usize,
+        files: usize,
+        work_left: usize,
+    ) {
+        if self.complete && self.has_peers && self.has_demand {
             match self.scratch.records(count, 0) {
                 Ok(counts) => self.peer_files = counts,
                 Err(_) => self.complete = false,
             }
+            // Build witnesses in the original-slot walk when the full scan
+            // leaves enough work for the planner's first pass.
+            if self.complete
+                && files != 0
+                && files + self.uses.len() <= work_left / 2
+                && let Ok(witnesses) = LocalFileWitnesses::new(files, &mut self.scratch)
+            {
+                self.local_witnesses = witnesses;
+                self.placement_work = files;
+            }
         }
     }
 
-    pub(in crate::published_value) fn place_file(&mut self, region: usize) {
+    pub(in crate::published_value) fn place_file(
+        &mut self,
+        node: PublishedNodeId,
+        slot: Option<PublishedRootSlot>,
+        region: usize,
+    ) {
         if let Some(count) = self.peer_files.get_mut(region) {
             *count += 1;
         }
+        if self.placement_work != 0
+            && let Some(occurrence) = slot.and_then(self.frozen_occurrence)
+        {
+            self.local_witnesses.insert(occurrence, node);
+        }
+    }
+
+    pub(in crate::published_value) fn placement_work(&self) -> usize {
+        self.placement_work
     }
 
     pub(in crate::published_value) fn allocated_bytes(&self) -> usize {
         self.byte_limit - self.scratch.bytes
+    }
+}
+
+#[derive(Default)]
+struct LocalFileWitnesses {
+    heads: FxHashMap<NonZeroUsize, NonZeroU32>,
+    links: Vec<(PublishedNodeId, Option<NonZeroU32>)>,
+}
+
+impl LocalFileWitnesses {
+    fn new(files: usize, scratch: &mut Scratch) -> Result<Self, PublishedValueError> {
+        let buckets = (4 * files).next_power_of_two();
+        scratch.charge(
+            0,
+            buckets * (size_of::<(NonZeroUsize, NonZeroU32)>() + 1)
+                + files * size_of::<(PublishedNodeId, Option<NonZeroU32>)>(),
+        )?;
+        Ok(Self {
+            heads: FxHashMap::with_capacity_and_hasher(files, Default::default()),
+            links: Vec::with_capacity(files),
+        })
+    }
+
+    fn insert(&mut self, occurrence: NonZeroUsize, node: PublishedNodeId) {
+        let index = NonZeroU32::new((self.links.len() + 1) as u32).expect("bounded File rows");
+        let previous = self.heads.insert(occurrence, index);
+        self.links.push((node, previous));
+    }
+
+    fn peers(&self, occurrence: NonZeroUsize) -> impl Iterator<Item = PublishedEdge> + '_ {
+        let mut next = self.heads.get(&occurrence).copied();
+        std::iter::from_fn(move || {
+            let (node, previous) = self.links[next?.get() as usize - 1];
+            next = previous;
+            Some(PublishedEdge::Local(node))
+        })
     }
 }
 
@@ -208,7 +288,8 @@ pub(in crate::published_value) fn plan(
     work_left: &mut usize,
     bytes_left: &mut usize,
 ) -> Result<Routes, PublishedValueError> {
-    let work = *work_left / 2;
+    let work = ((*work_left + observations.placement_work) / 2)
+        .saturating_sub(observations.placement_work);
     if !observations.complete
         || !observations.has_demand
         || !(2..=work).contains(&observations.uses.len())
@@ -391,33 +472,39 @@ impl Inputs<'_> {
     ) -> Result<Option<(PublishedEdge, usize)>, PublishedValueError> {
         let mut backing = None;
         let mut alternate = None;
+        let mut visit = |candidate: Option<PublishedEdge>| {
+            scratch.charge(1, 0)?;
+            let Some((candidate, owner)) =
+                candidate.and_then(|edge| self.owner(edge).map(|owner| (edge, owner)))
+            else {
+                return Ok(true);
+            };
+            let Ok(target) = guards.binary_search_by_key(&owner, |guard| guard.owner) else {
+                return Ok(true);
+            };
+            if target == source || guards[target].removed {
+                return Ok(true);
+            }
+            let Some(backing) = *backing.get_or_insert_with(|| self.backing(edge, occurrence))
+            else {
+                return Ok(false);
+            };
+            if self.backing(candidate, occurrence) == Some(backing) {
+                let rank = (!guards[target].retained, edge_order(candidate));
+                if alternate.is_none_or(|(prior, _, _)| rank < prior) {
+                    alternate = Some((rank, candidate, target));
+                }
+            }
+            Ok(true)
+        };
+        for candidate in observed.local_witnesses.peers(occurrence) {
+            if candidate != edge && !visit(Some(candidate))? {
+                return Ok(None);
+            }
+        }
         observed
             .index
-            .visit_alternates(edge, occurrence, &mut |candidate| {
-                scratch.charge(1, 0)?;
-                let Some((candidate, owner)) =
-                    candidate.and_then(|edge| self.owner(edge).map(|owner| (edge, owner)))
-                else {
-                    return Ok(true);
-                };
-                let Ok(target) = guards.binary_search_by_key(&owner, |guard| guard.owner) else {
-                    return Ok(true);
-                };
-                if target == source || guards[target].removed {
-                    return Ok(true);
-                }
-                let Some(backing) = *backing.get_or_insert_with(|| self.backing(edge, occurrence))
-                else {
-                    return Ok(false);
-                };
-                if self.backing(candidate, occurrence) == Some(backing) {
-                    let rank = (!guards[target].retained, edge_order(candidate));
-                    if alternate.is_none_or(|(prior, _, _)| rank < prior) {
-                        alternate = Some((rank, candidate, target));
-                    }
-                }
-                Ok(true)
-            })?;
+            .visit_alternates(edge, occurrence, &mut visit)?;
         Ok(alternate.map(|(_, edge, guard)| (edge, guard)))
     }
 
@@ -584,22 +671,22 @@ mod tests {
         };
         let witness = NonZeroUsize::new(1).unwrap();
         let cover = TestCover([(witness, edge); 2]);
-        let mut capped = Observations::new(&cover, 4, BYTE_LIMIT);
+        let mut capped = Observations::new(&cover, &|_| None, 4, BYTE_LIMIT);
         for from in [0, 0, 1] {
-            capped.edge(&[], PublishedNodeId(from), edge);
+            capped.edge(&[], &[], PublishedNodeId(from), edge);
         }
         assert!(capped.complete);
         assert_eq!(capped.uses.len(), 2);
-        capped.edge(&[], PublishedNodeId(2), edge);
+        capped.edge(&[], &[], PublishedNodeId(2), edge);
         assert!(!capped.complete);
         assert_eq!(capped.uses.len(), 2);
 
         // Three uses fit the original allowance. Placement leaves room for
         // two. Decline before inspecting any guarded origin or spending work.
         let layout = PublishedValueRegions::assign(&[1; 3], 1, &mut |_, _| Ok(())).unwrap();
-        let mut observations = Observations::new(&cover, 6, BYTE_LIMIT);
+        let mut observations = Observations::new(&cover, &|_| None, 6, BYTE_LIMIT);
         for from in 0..3 {
-            observations.edge(&[], PublishedNodeId(from), edge);
+            observations.edge(&[], &[], PublishedNodeId(from), edge);
         }
         assert!(observations.complete);
         let mut work = 4;
@@ -619,6 +706,70 @@ mod tests {
         .unwrap();
         assert!(routes.0.is_empty());
         assert_eq!((work, bytes), (4, BYTE_LIMIT));
+    }
+
+    #[test]
+    fn local_witnesses_include_files_outside_the_direct_reference_inventory() {
+        let source = |path| {
+            crate::AnalysisValue::artifact(crate::AnalysisArtifact::Source(
+                slug_identity_v2::CanonicalLabel::parse(path).unwrap(),
+            ))
+        };
+        let a = source("@@//pkg:a");
+        let b = source("@@//pkg:b");
+        let extra = source("@@//pkg:extra");
+        let prior = [shard(&[(&a, 1), (&b, 2), (&extra, 3)])];
+        let prior_a = PublishedEdge::Imported {
+            arena: PublishedImportId(0),
+            node: PublishedNodeId(0),
+        };
+        let mut draft = PublishedValueArenaBuilder::new();
+        let local_a = file(&mut draft, &a, 0);
+        let local_b = file(&mut draft, &b, 1);
+        let consumer = draft.reserve().unwrap();
+        let rows = [
+            Some(draft.node(local_a).unwrap().clone()),
+            Some(draft.node(local_b).unwrap().clone()),
+            None,
+        ];
+        let slots = [Some(PublishedRootSlot(0)), Some(PublishedRootSlot(1)), None];
+        let frozen = |slot: PublishedRootSlot| NonZeroUsize::new(slot.index() + 1);
+        let index = TestCover([
+            (NonZeroUsize::new(1).unwrap(), prior_a),
+            (NonZeroUsize::new(2).unwrap(), PublishedEdge::Local(local_b)),
+        ]);
+        let layout = PublishedValueRegions::assign(&[1, 1, 2], 2, &mut |_, _| Ok(())).unwrap();
+        let peer = layout.location(local_a).unwrap().0;
+        let user = layout.location(consumer).unwrap().0;
+        let evaluate = |placement_budget| {
+            let mut observed = Observations::new(&index, &frozen, 256, BYTE_LIMIT);
+            for edge in [prior_a, PublishedEdge::Local(local_b)] {
+                observed.edge(&rows, &slots, consumer, edge);
+            }
+            observed.begin_placement(2, 2, placement_budget);
+            for node in [local_a, local_b] {
+                observed.place_file(node, slots[node.index()], peer);
+            }
+            let placement_work = observed.placement_work();
+            let mut work = placement_budget - placement_work;
+            let mut bytes = BYTE_LIMIT;
+            let routes = plan(
+                Inputs {
+                    layout: &layout,
+                    rows: &rows,
+                    slots: &slots,
+                    imports: &prior,
+                    frozen_occurrence: &frozen,
+                },
+                observed,
+                &mut work,
+                &mut bytes,
+            )
+            .unwrap();
+            (routes.resolve(user, prior_a), placement_work)
+        };
+        assert_eq!(evaluate(256), (PublishedEdge::Local(local_a), 2));
+        assert_eq!(evaluate(7), (prior_a, 0));
     }
 
     #[test]
