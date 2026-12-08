@@ -130,13 +130,13 @@ slot 17 and removes 687 edge backing records while admitting 732 more edges.
 Packed indexes save 139–144 words across slot 17, DICE and configuration.
 Seed ranking over rebased imports cuts the largest dispatch from 697 to 572.
 Dense literal fallback and cold retirement cut starlark_syntax to 131,242 facts.
-Packed spans and direct ranks for contiguous rows remove 60–66 words per
-sampled closure against full masks. DICE reaches 131,716 and configuration
-131,123 against 131,072. starlark_syntax passes its former refusal and reaches
-499 more rows before refusing at 131,611. Its 1,493 name-table references guard
-113 stored descriptors for 111 exact descriptors. Credit reused array bytes.
-The 53.908 s O3 replay returns 903 Generate, 386 Archives and 433 finalizations.
-461 Build API, 233 Analysis and eight Bazel cases pass. The 27 s gate is open.
+Direct ranks remove 60–66 words per closure against full masks. One O3 replay
+passes the starlark_syntax refusal and reaches 499 more rows. Name-array
+proofs credit reused descriptors. All 461 Build API, 233 Analysis and eight
+Bazel cases pass. A 54.017 s O3 census returns 903 Generate, 386 Archives and
+433 finalizations. Exact whole arrays already share. Sixteen-word segments
+forecast 936–1,126 fewer records after references, before directory and audit
+costs. The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
 
