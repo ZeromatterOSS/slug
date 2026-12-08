@@ -72,11 +72,11 @@ The tagged seal drops from 133,180 to 119,079 of 131,072 facts. The drafts
 bind 39 of 42 and 34 of 37 regions. All 512 focused O3 tests and eight pinned
 Bazel CrateInfo comparisons passed.
 
-Direct File witness indexes save 2,686 producer visits before placement
-and route 1,980 File edges in the 54.392 s O3 replay. The focused witness
-test passes and the tagged seal admits at 117,839 facts. The drafts bind
-42 of 42 and 36 of 37 regions. The final preparation exhausts producer
-visits. Pool the guarded row slots to reduce allocations.
+The pooled File-witness index uses seven growths for 5,313 guarded slots
+and routes 2,061 File edges in the 54.713 s O3 replay. The tagged seal admits
+at 117,667 facts. Both tracked drafts bind all 42 and 37 regions. The full
+replay still hits the producer visit limit. The focused O3 witness test
+passes. Qualify the pooled index on the normal command path.
 
 ### Retained Build and profiling
 
