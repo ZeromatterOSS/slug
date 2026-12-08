@@ -1399,9 +1399,8 @@ impl PublishedValueArenaBuilder {
         if self.retained_backings.regional_row_overlaps.is_some()
             && !self.retained_backings.alternate_row_kinds
         {
-            Arc::get_mut(index)
-                .expect("unpublished closure index")
-                .closure = Some(self.freeze_region_closure_index());
+            let index = Arc::get_mut(index).expect("unpublished closure index");
+            index.closure = Some(self.freeze_region_closure_index(index.previous.as_ref()));
         }
     }
 

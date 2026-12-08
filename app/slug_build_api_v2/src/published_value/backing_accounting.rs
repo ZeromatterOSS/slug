@@ -183,7 +183,7 @@ impl BackingProof {
     }
 }
 
-#[derive(Debug, Allocative)]
+#[derive(Clone, Debug, Allocative)]
 pub(super) struct ImportedRowIndex {
     pub(super) arena: Option<PublishedValueArena>,
     pub(super) lookup: Arc<RegionRowBackingIndex>,
@@ -272,13 +272,27 @@ enum ClosureBackingWords {
     // The imported arena owning this closure guards the dense word array.
     Local(LocalBackingWordIndex),
     Merged(BackingWords),
+    // A closure without local words points directly at the nearest scope
+    // with a word table, alongside the ordinary index for other lookups.
+    Inherited(Option<ImportedRowIndex>),
 }
 
 impl ClosureBackingWords {
+    fn first_index(index: &ImportedRowIndex) -> Option<&ImportedRowIndex> {
+        if !index.full_closure {
+            return None;
+        }
+        match &index.lookup.closure.as_ref()?.backing_words {
+            Self::Inherited(previous) => previous.as_ref(),
+            Self::Local(_) | Self::Merged(_) => Some(index),
+        }
+    }
+
     fn find(&self, key: BackingWordKey, arena: Option<&PublishedValueArena>) -> Option<u64> {
         match self {
             Self::Local(index) => index.find(&arena?.0.row_backings, key),
             Self::Merged(words) => words.get(&key).copied(),
+            Self::Inherited(_) => None,
         }
     }
 
@@ -286,6 +300,7 @@ impl ClosureBackingWords {
         match self {
             Self::Local(index) => index.storage_bytes(),
             Self::Merged(words) => table_storage_bytes::<BackingWord>(words.capacity()),
+            Self::Inherited(_) => 0,
         }
     }
 }
@@ -369,12 +384,22 @@ impl PublishedValueArenaBuilder {
         self.closure_seen.insert(identity, ());
     }
 
-    pub(super) fn freeze_region_closure_index(&mut self) -> RegionClosureIndex {
+    pub(super) fn freeze_region_closure_index(
+        &mut self,
+        previous: Option<&ImportedRowIndex>,
+    ) -> RegionClosureIndex {
         let backing_words = match self.retained_backings.local_backing_words.take() {
             Some(index) => ClosureBackingWords::Local(index),
-            None => ClosureBackingWords::Merged(std::mem::take(
-                &mut self.retained_backings.backing_words,
-            )),
+            None => {
+                let words = std::mem::take(&mut self.retained_backings.backing_words);
+                if words.is_empty() {
+                    ClosureBackingWords::Inherited(
+                        previous.and_then(ClosureBackingWords::first_index).cloned(),
+                    )
+                } else {
+                    ClosureBackingWords::Merged(words)
+                }
+            }
         };
         RegionClosureIndex {
             arenas: std::mem::take(&mut self.closure_seen),
@@ -429,6 +454,7 @@ impl PublishedValueArenaBuilder {
         }
         let bits = ClosurePresence::bits(key);
         self.inherited_proof(
+            |index| Some(index),
             |index| {
                 index.full_closure
                     && (key.is_anchor(index)
@@ -1053,6 +1079,7 @@ impl PublishedValueArenaBuilder {
         let fingerprint = RowFingerprint::backing_word(key);
         Ok(self
             .inherited_proof(
+                ClosureBackingWords::first_index,
                 |index| index.full_closure && index.lookup.might_contain_backing(fingerprint),
                 |index| {
                     index
@@ -1124,6 +1151,7 @@ impl PublishedValueArenaBuilder {
             && let Some(mut prior) = {
                 let fingerprint = RowFingerprint::from_hash(fxhash::hash64(&backing));
                 self.inherited_proof(
+                    |index| Some(index),
                     |index| {
                         index.full_closure
                             && index.lookup.allocation_presence.might_contain(fingerprint)
@@ -1223,6 +1251,7 @@ impl PublishedValueArenaBuilder {
         }
         let fingerprint = RowFingerprint::new(key, kind);
         let Some(prior) = self.inherited_proof(
+            |index| Some(index),
             |index| index.lookup.might_contain_backing(fingerprint),
             |index| {
                 let rows = index.arena.as_ref().map(|arena| &arena.0.row_backings);
@@ -1241,10 +1270,16 @@ impl PublishedValueArenaBuilder {
 
     fn inherited_proof<T>(
         &mut self,
+        select: impl Fn(&ImportedRowIndex) -> Option<&ImportedRowIndex>,
         might_match: impl Fn(&ImportedRowIndex) -> bool,
         mut find: impl FnMut(&ImportedRowIndex) -> Option<T>,
     ) -> Result<Option<T>, PublishedValueError> {
-        let Some(mut index) = self.retained_backings.first_row_index.as_ref() else {
+        let Some(mut index) = self
+            .retained_backings
+            .first_row_index
+            .as_ref()
+            .and_then(&select)
+        else {
             return Ok(None);
         };
         if !might_match(index) {
@@ -1263,6 +1298,7 @@ impl PublishedValueArenaBuilder {
                 .previous
                 .as_ref()
                 .filter(|_| index.full_closure)
+                .and_then(&select)
             else {
                 break Ok(None);
             };
@@ -1336,11 +1372,70 @@ mod tests {
         draft.match_local_rows(&rows, &mut shared).unwrap();
         assert_eq!(shared.row_backing_visits, rows.repeated_visits);
         assert_eq!(draft.charged_visits(), NODE_LIMIT);
-        let ClosureBackingWords::Local(index) = draft.freeze_region_closure_index().backing_words
+        let ClosureBackingWords::Local(index) =
+            draft.freeze_region_closure_index(None).backing_words
         else {
             panic!("expected the original packed backing index");
         };
         assert_eq!(index.find(&rows, key), Some(bits));
+    }
+
+    #[test]
+    fn inherited_words_jump_empty_scopes_and_pay_for_nonempty_probes() {
+        let word =
+            |ordinal| RowBacking::file_store_word(std::num::NonZeroU32::new(ordinal).unwrap(), 1);
+        let (key, bit) = word(1);
+        let seal = |local, previous| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.keep_region_row_backing_index = true;
+            draft.track_regional_row_overlaps();
+            draft.retained_backings.first_row_index = previous;
+            draft
+                .count_backing_word_reuse(
+                    local,
+                    &mut SharedBackingReuse::default(),
+                    BackingRoute::Arena,
+                )
+                .unwrap();
+            ImportedRowIndex {
+                arena: None,
+                lookup: draft.finish_regional_import_seed().unwrap().unwrap(),
+                full_closure: true,
+            }
+        };
+        let bottom = seal(Some((key, bit)), None);
+        let gap = seal(None, Some(seal(None, Some(bottom))));
+        let overlay = seal(Some(word(65)), Some(gap));
+        let head = seal(None, Some(overlay));
+
+        for visits in [2, 1] {
+            let mut reader = PublishedValueArenaBuilder::new();
+            reader.retained_backings.first_row_index = Some(head.clone());
+            reader.visits = NODE_LIMIT - visits;
+            let repeated = reader.admit_backing_word(&mut BackingWords::default(), key, bit);
+            if visits == 2 {
+                assert_eq!(repeated.unwrap(), 1);
+            } else {
+                assert!(matches!(
+                    repeated,
+                    Err(PublishedValueError::Limit("visits"))
+                ));
+            }
+            assert_eq!(reader.charged_visits(), NODE_LIMIT);
+        }
+
+        let new_bit = word(2).1;
+        let combined = seal(Some((key, new_bit)), Some(head));
+        let mut reader = PublishedValueArenaBuilder::new();
+        reader.retained_backings.first_row_index = Some(seal(None, Some(combined)));
+        reader.visits = NODE_LIMIT - 1;
+        assert_eq!(
+            reader
+                .admit_backing_word(&mut BackingWords::default(), key, bit | new_bit)
+                .unwrap(),
+            2,
+        );
+        assert_eq!(reader.charged_visits(), NODE_LIMIT);
     }
 
     #[test]

@@ -513,7 +513,7 @@ fn inherited_guard_misses_can_exclude_the_rest_of_the_index_chain() {
         arena: None,
         lookup: Arc::new(RegionRowBackingIndex {
             index: RowBackingIndex::default(),
-            closure: Some(PublishedValueArenaBuilder::new().freeze_region_closure_index()),
+            closure: Some(PublishedValueArenaBuilder::new().freeze_region_closure_index(None)),
             coverage: 0,
             paid_prefix_bytes: 0,
             presence: ProofMembership::Empty,

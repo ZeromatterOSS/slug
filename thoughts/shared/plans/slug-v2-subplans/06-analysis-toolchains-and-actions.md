@@ -238,7 +238,8 @@ cache reuses exact local row and packed-word proofs through dense ordinals.
 Each word merges at admission. Sealing transfers the paid dense word array
 into the arena. A region with only local backing words keeps its paid
 key-to-ordinal table and records membership during admission. A region
-that reconciles earlier words keeps the exact merged union.
+that reconciles earlier words keeps the exact merged union. A scope without
+packed words links directly to the nearest inherited word table.
 An immutable HeaderInfo occurrence shares one Arc with its payload. Its
 allocation ordinal packs nonempty dependency slices of up to 255 references.
 Wider slices and exhausted ordinals use exact allocation keys. First admission
