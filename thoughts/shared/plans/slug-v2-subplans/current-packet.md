@@ -112,11 +112,11 @@ that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
 visits. Rebased imports and sparse dependency ordering raise the next audit's
 allowance from 427 to 515 visits. Typed closure membership raises it to 635.
 A seeded repeat source import matches the walked route's facts, bytes and work.
-Empty-scope links cut slot 5 from 210 to 189 visits. A single partition
-skip lowers it to 156–160 visits and 58 predecessor probes. Two adjacent
-skips take 185 visits and 80 probes. Keep the single skip. The extended O3
-replays take 53.810–54.013 s, bind 53 regions, exhaust work at slot 11 and
-return all 903 Generate entries. Audit entry varies from 568 to 692 visits.
+Empty-scope links cut slot 5 from 210 to 189 visits. Retain one predecessor
+skip per lookup step. In the same O3 binary, widening the inline mask from
+8 to 64 partitions cuts slot 5 from 181 to 160 visits and 76 to 64 predecessor
+probes. Audit entry rises from 539 to 793 visits. Both extended replays bind
+53 regions, exhaust work at slot 11 and return all 903 Generate entries.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
 Exact name-table reuse across allocations could save two DICE facts and
 three configuration facts. Their totals are 131,311 and 131,159 against

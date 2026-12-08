@@ -274,14 +274,14 @@ enum ClosureBackingWords {
     Merged {
         words: BackingWords,
         // Memoized words that equal the inherited word add no partition.
-        added_partitions: u8,
+        added_partitions: u64,
     },
     // A closure without local words points directly at the nearest scope
     // with a word table, alongside the ordinary index for other lookups.
     Inherited(Option<ImportedRowIndex>),
 }
 
-const WORD_PARTITIONS: usize = u8::BITS as usize;
+const WORD_PARTITIONS: usize = u64::BITS as usize;
 
 fn word_partition(hash: u64) -> usize {
     (hash ^ (hash >> u32::BITS)) as usize % WORD_PARTITIONS
@@ -355,7 +355,7 @@ pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     backing_words: BackingWords,
-    added_word_partitions: u8,
+    added_word_partitions: u64,
     local_backing_words: Option<LocalBackingWordIndex>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
     pub(super) inherited_arena_memos: usize,
@@ -1042,7 +1042,7 @@ impl PublishedValueArenaBuilder {
             for (key, bits) in words {
                 let repeated = self.admit_backing_word(&mut admitted, key, bits)?;
                 if repeated != bits.count_ones()
-                    && self.retained_backings.added_word_partitions != u8::MAX
+                    && self.retained_backings.added_word_partitions != u64::MAX
                 {
                     self.retained_backings.added_word_partitions |=
                         1 << word_partition(fxhash::hash64(&key));
@@ -1441,10 +1441,15 @@ mod tests {
             }
         };
         let partition = |key| word_partition(fxhash::hash64(&key));
-        let other_words = || (1..64).map(|index| word(64 * index + 1));
+        let other_words = || (1..512).map(|index| word(64 * index + 1));
         let bottom = seal(Some((key, bit)), None);
         let disjoint_word = other_words()
-            .find(|(other, _)| partition(*other) != partition(key))
+            .find(|(other, _)| {
+                let other = partition(*other);
+                let partition = partition(key);
+                // The low three bits alone could not exclude this scope.
+                other != partition && other % 8 == partition % 8
+            })
             .unwrap();
         let disjoint = seal(Some(disjoint_word), Some(bottom.clone()));
         let mut reader = PublishedValueArenaBuilder::new();
