@@ -394,6 +394,9 @@ replay node, edge and certificate visit facts at the current depth. A draft
 pays backing bytes once per guarded store and charges each wrapper separately.
 Closed stores cache their strict body count. Each arena seals a dense index
 of distinct stores guarded by its provider, depset and runfiles rows.
+The native audit prepares the packed store ordinal for an inline source
+singleton. A compact source row carries that ordinal in its descriptor.
+Rebasing reuses it and admits the leaf backings through their exact keys.
 Completion, import admission and seal share those bodies across owners and
 arenas. When a store has one local leaf, both routes split its artifact backing
 from the store certificate so a standalone File can share it. The partition

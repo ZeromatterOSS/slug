@@ -3,6 +3,7 @@ use super::row_backing_accounting::ArtifactBackingBits;
 use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::RowBacking;
 use super::row_backing_accounting::RowBackingKind;
+use super::row_backing_accounting::source_artifact_visits;
 use super::*;
 use crate::AnalysisDepset;
 use crate::DepsetStorageCharge;
@@ -368,6 +369,15 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Invalid(
                 "native file store certificate",
             ));
+        }
+        if let FileStore::Files(files) = store
+            && let Some(leaf) = files.inline_leaf()
+            && let Some((_, label)) = leaf.source_artifact_backing()
+            && body == source_artifact_visits(label) + 1
+        {
+            // Certify the single store record along with the guarded File's
+            // facts. A compact source row can retain this ordinal.
+            let _ = files.file_store_backing(1);
         }
         Ok(())
     }

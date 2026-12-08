@@ -1262,6 +1262,14 @@ impl AnalysisDepset {
         self.0.file_store_backing(visits)
     }
 
+    pub(crate) fn prepared_file_store_ordinal(&self, visits: u8) -> Option<NonZeroU32> {
+        self.0.prepared_file_store_ordinal(visits)
+    }
+
+    pub(crate) fn inline_leaf(&self) -> Option<&AnalysisValue> {
+        self.0.inline_leaf()
+    }
+
     pub(crate) fn sole_local_leaf(&self) -> Option<&AnalysisValue> {
         self.0.sole_local_leaf()
     }

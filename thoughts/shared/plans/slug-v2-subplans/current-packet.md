@@ -112,13 +112,9 @@ that count to 53. The repeat bitmap cuts the next seed scan from 312 to 30
 visits. Rebased imports and sparse dependency ordering raise the next audit's
 allowance from 427 to 515 visits. Typed closure membership raises it to 635.
 A seeded repeat source import matches the walked route's facts, bytes and work.
-Empty-scope links cut slot 5 from 210 to 189 visits. Retain one predecessor
-skip per lookup step. In the same O3 binary, widening the inline mask from
-8 to 64 partitions cuts slot 5 from 181 to 160 visits and 76 to 64 predecessor
-probes. Audit entry rises from 539 to 793 visits. Both extended replays bind
-53 regions, exhaust work at slot 11 and return all 903 Generate entries.
-The local guard mask saves 4–7 slot 5 probes and spends 161–306 more visits
-certifying rebased rows. One control reaches slot 12. Retire the mask.
+Empty-scope links cut slot 5 from 210 to 189 visits. Widening its one-step
+partition mask cuts slot 5 from 181 to 160 visits in the paired O3 replay.
+The retired local guard mask spends 161–306 more visits certifying rows.
 The 1,251-row region spends 1,251 visits on File-store inspections
 and 479 on backing-table probes. In the paired O3 replay, eight inline word
 slots with hit promotion cut that region's certification from 1,774 to
@@ -126,8 +122,11 @@ slots with hit promotion cut that region's certification from 1,774 to
 Audit entry rises from 580 to 666 visits. Both lanes stop at slot 11.
 Direct local depset audits eliminate two allocations totaling 148 bytes in
 the O3 singleton and 130-leaf checks. Package-grouped target names cut probes
-in the 1,251-row region from 157 to 120. Audit entry rises from 647 to 745
-visits in the paired O3 replay. Both lanes stop at slot 11.
+in the 1,251-row region from 157 to 120. Prepared inline source-store proofs
+cut that region's certification from 1,508 to 242 visits. Audit entry rises
+from 708 to 2,006 visits in the same O3 binary. The replay passes slot 11
+and reaches slot 17, where `starlark_syntax` needs 131,115 retained facts
+against the 131,072 cap. Both lanes return all 903 Generate entries.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
 Exact name-table reuse can save two DICE facts and three configuration facts.
 Their totals are 131,311 and 131,159 against the 131,072 cap. O3 checks pass

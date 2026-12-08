@@ -831,7 +831,20 @@ impl PublishedValueArenaBuilder {
                     }
                 }
                 FileTargetDefault::Source(files) if collect => {
-                    self.index_file_store(FileStore::Files(files.value()))?;
+                    if let Some(ordinal) = files.packed_store() {
+                        let leaf = files
+                            .value()
+                            .inline_leaf()
+                            .ok_or(PublishedValueError::Invalid("prepared source file store"))?;
+                        let (rows, bits) = RowBacking::artifact(leaf)?;
+                        self.index_file_backings(
+                            rows.into_iter().flatten(),
+                            bits,
+                            Some(RowBacking::file_store_word(ordinal, 1)),
+                        )?;
+                    } else {
+                        self.index_file_store(FileStore::Files(files.value()))?;
+                    }
                 }
                 _ => {}
             },
@@ -934,13 +947,23 @@ impl PublishedValueArenaBuilder {
         let visits = store.body_visits();
         if visits != 0 {
             let (backings, bits, body) = store.backings(visits)?;
-            for backing in backings {
-                self.index_row_backing(backing)?;
-            }
-            self.index_backing_words(bits)?;
-            if let Some(word) = body {
-                self.index_backing_word(word)?;
-            }
+            self.index_file_backings(backings, bits, body)?;
+        }
+        Ok(())
+    }
+
+    fn index_file_backings(
+        &mut self,
+        rows: impl Iterator<Item = RowBacking>,
+        bits: ArtifactBackingBits,
+        body: Option<BackingWord>,
+    ) -> Result<(), PublishedValueError> {
+        for row in rows {
+            self.index_row_backing(row)?;
+        }
+        self.index_backing_words(bits)?;
+        if let Some(word) = body {
+            self.index_backing_word(word)?;
         }
         Ok(())
     }

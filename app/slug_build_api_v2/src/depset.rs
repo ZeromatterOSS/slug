@@ -858,6 +858,23 @@ impl<T, M> Depset<T, M> {
         }
     }
 
+    pub(crate) fn prepared_file_store_ordinal(&self, visits: u8) -> Option<NonZeroU32> {
+        let backing = self.store.file_backing.load(Relaxed);
+        if backing == FILE_BACKING_ADDRESS
+            || backing >> FILE_BACKING_ORDINAL_BITS != u32::from(visits)
+        {
+            return None;
+        }
+        NonZeroU32::new(backing & FILE_BACKING_ORDINAL_MASK)
+    }
+
+    pub(crate) fn inline_leaf(&self) -> Option<&T> {
+        match &self.store.rows {
+            DenseStoreRows::Singleton { leaf, .. } => Some(leaf),
+            DenseStoreRows::Arrays { .. } => None,
+        }
+    }
+
     /// A leaf of the backing allocation, independent of the chosen root.
     pub(crate) fn sole_local_leaf(&self) -> Option<&T> {
         match self.store.leaves() {

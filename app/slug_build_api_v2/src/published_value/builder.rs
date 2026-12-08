@@ -288,7 +288,7 @@ impl PublishedValueArenaBuilder {
         native::charge_label_storage(self, target.identity)?;
         self.charge_owner_edge()?;
         let certificate = self.strict_pure_certificate(|b| native::files(b, target.files, 1))?;
-        let files = PurePublishedSourceFiles(target.files.clone(), certificate);
+        let files = PurePublishedSourceFiles::new(target.files.clone(), certificate);
         self.observe_depth(
             depth
                 .saturating_add(2)

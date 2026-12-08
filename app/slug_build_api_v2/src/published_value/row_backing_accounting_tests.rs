@@ -1541,6 +1541,16 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     };
     assert_eq!(files.retained_visits() + 1, full.retained_visits());
     assert_eq!(files.ordinary_depth(), full.ordinary_depth());
+    let ordinary_store = FileStore::Files(files.value());
+    let (_, _, ordinary_word) = ordinary_store
+        .backings(ordinary_store.body_visits())
+        .unwrap();
+    let ordinal = files.packed_store().expect("audited inline source word");
+    assert_eq!(ordinary_word, Some(RowBacking::file_store_word(ordinal, 1)));
+    assert!(
+        size_of::<PurePublishedSourceFiles>()
+            <= size_of::<(crate::AnalysisDepset, NativeCertificate)>()
+    );
     let id = row(&mut inline, native);
     let inline = finish(inline).unwrap();
     assert_eq!(inline.local_nodes().len(), 1);

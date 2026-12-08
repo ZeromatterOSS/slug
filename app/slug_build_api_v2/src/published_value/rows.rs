@@ -1,3 +1,4 @@
+use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::LazyLock;
 
@@ -537,22 +538,43 @@ pub(super) enum FileTargetDefault {
 
 /// The exact singleton store supplies the files and executable of this default.
 #[derive(Debug, Clone, Allocative)]
-pub(super) struct PurePublishedSourceFiles(
-    pub(super) crate::AnalysisDepset,
-    pub(super) NativeCertificate,
-);
+pub(super) struct PurePublishedSourceFiles {
+    files: crate::AnalysisDepset,
+    visits: u32,
+    ordinary_depth: u32,
+    packed_store: Option<NonZeroU32>,
+}
 
 impl PurePublishedSourceFiles {
+    pub(super) fn new(files: crate::AnalysisDepset, certificate: NativeCertificate) -> Self {
+        let packed_store = if files.inline_leaf().is_some() {
+            files.prepared_file_store_ordinal(1)
+        } else {
+            None
+        };
+        Self {
+            files,
+            visits: certificate.visits,
+            ordinary_depth: u32::try_from(certificate.ordinary_depth)
+                .expect("audited source depth fits the publication limit"),
+            packed_store,
+        }
+    }
+
     pub(super) fn value(&self) -> &crate::AnalysisDepset {
-        &self.0
+        &self.files
     }
 
     pub(super) fn retained_visits(&self) -> usize {
-        self.1.visits as usize
+        self.visits as usize
     }
 
     pub(super) fn ordinary_depth(&self) -> usize {
-        self.1.ordinary_depth
+        self.ordinary_depth as usize
+    }
+
+    pub(super) fn packed_store(&self) -> Option<NonZeroU32> {
+        self.packed_store
     }
 }
 
