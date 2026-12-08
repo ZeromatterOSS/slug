@@ -383,6 +383,9 @@ Dense native depsets derive successor indexes when each child array is
 referenced in slot order. A bitmap with prefix ranks preserves interleaving.
 Nonsequential shapes keep explicit successors. Preflight pays the full
 logical work and edge counts. Retained facts count the stored records.
+Fresh audits of physically local depset stores reuse the charge and visitor
+logic without allocating a traversal stack or visited map. Audits with a
+shared session retain its exact store guards.
 Configured-owner audits reuse closed artifact, symlink and filename store
 proofs by exact allocation. Each reference pays one visit and rechecks depth.
 The complete first audit covers hidden rows. Imported leaves follow their

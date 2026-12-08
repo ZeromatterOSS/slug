@@ -125,6 +125,8 @@ and 479 on backing-table probes. In the paired O3 replay, eight inline word
 slots with hit promotion cut that region's certification from 1,774 to
 1,528 visits and the draft's rebased row certification from 3,587 to 2,835.
 Audit entry rises from 580 to 666 visits. Both lanes stop at slot 11.
+Direct local depset audits eliminate two allocations totaling 148 bytes in
+the O3 singleton and 130-leaf checks. The extended replay stops at slot 11.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
 Exact name-table reuse across allocations could save two DICE facts and
 three configuration facts. Their totals are 131,311 and 131,159 against

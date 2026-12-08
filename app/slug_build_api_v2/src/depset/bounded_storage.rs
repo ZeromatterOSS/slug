@@ -117,6 +117,10 @@ impl<T, M> Depset<T, M> {
         &'a self,
         mut visitor: impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
     ) -> Result<(), E> {
+        if self.store.external_depsets().is_empty() && self.store.external_rows().is_empty() {
+            visitor(store_charge(&self.store, false))?;
+            return visit_store_contents(&self.store, 0, &mut visitor);
+        }
         inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut visitor)
     }
     /// Reuse a physical audit session across roots. The enclosing depth is an
@@ -163,20 +167,7 @@ fn inspect<'a, T, M, E>(
     let mut pending = Vec::new();
     discover(&root.store, seen, enclosing_depth, &mut pending, visitor)?;
     while let Some(store) = pending.pop() {
-        let mut maximum_depth = 0;
-        for node in store.nodes() {
-            maximum_depth = maximum_depth.max(node.depth);
-            visitor(AccountedStorageEvent::Node {
-                metadata: &node.metadata,
-                depth: enclosing_depth.saturating_add(node.depth),
-            })?;
-        }
-        for value in store.leaves() {
-            visitor(AccountedStorageEvent::Value {
-                value,
-                depth: enclosing_depth.saturating_add(maximum_depth),
-            })?;
-        }
+        visit_store_contents(store, enclosing_depth, visitor)?;
         for value in store.external_depsets() {
             discover(&value.store, seen, enclosing_depth, &mut pending, visitor)?;
         }
@@ -186,6 +177,29 @@ fn inspect<'a, T, M, E>(
     }
     Ok(())
 }
+
+fn visit_store_contents<'a, T, M, E>(
+    store: &'a DenseDepsetStore<T, M>,
+    enclosing_depth: usize,
+    visitor: &mut impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut maximum_depth = 0;
+    for node in store.nodes() {
+        maximum_depth = maximum_depth.max(node.depth);
+        visitor(AccountedStorageEvent::Node {
+            metadata: &node.metadata,
+            depth: enclosing_depth.saturating_add(node.depth),
+        })?;
+    }
+    for value in store.leaves() {
+        visitor(AccountedStorageEvent::Value {
+            value,
+            depth: enclosing_depth.saturating_add(maximum_depth),
+        })?;
+    }
+    Ok(())
+}
+
 fn discover<'a, T, M, E>(
     store: &'a Arc<DenseDepsetStore<T, M>>,
     seen: &mut DepsetStorageVisitSet<T, M>,
@@ -201,6 +215,26 @@ fn discover<'a, T, M, E>(
             extra_work: 1,
         });
     }
+    visitor(store_charge(store, previous.is_some()))?;
+    if let Some(entry) = seen.stores.get_mut(&identity) {
+        entry.enclosing_depth = enclosing_depth;
+    } else {
+        seen.stores.insert(
+            identity,
+            Stored {
+                _store: store.clone(),
+                enclosing_depth,
+            },
+        );
+    }
+    pending.push(store.as_ref());
+    Ok(())
+}
+
+fn store_charge<T, M>(
+    store: &DenseDepsetStore<T, M>,
+    previously_seen: bool,
+) -> AccountedStorageEvent<'_, T, M> {
     let foreign = store
         .external_depsets()
         .len()
@@ -215,7 +249,7 @@ fn discover<'a, T, M, E>(
             .saturating_add(store.leaves().len())
             .saturating_add(foreign),
     };
-    if previous.is_none() {
+    if !previously_seen {
         charge.nodes = store.nodes().len();
         charge.edges = store.successors().len().saturating_add(foreign);
         charge.bytes = std::mem::size_of::<DenseDepsetStore<T, M>>()
@@ -223,29 +257,16 @@ fn discover<'a, T, M, E>(
             .saturating_add(8 * std::mem::size_of::<usize>());
     }
     // Logical references remain paid even when their indexes are implicit.
-    let extra_work = if previous.is_some() {
+    let extra_work = if previously_seen {
         charge.visits
     } else {
         store.successors().len() - store.successors().retained_records() + store.inline_records()
     };
     charge.visits -= extra_work;
-    visitor(AccountedStorageEvent::Charge {
+    AccountedStorageEvent::Charge {
         retained: charge,
         extra_work,
-    })?;
-    if let Some(entry) = seen.stores.get_mut(&identity) {
-        entry.enclosing_depth = enclosing_depth;
-    } else {
-        seen.stores.insert(
-            identity,
-            Stored {
-                _store: store.clone(),
-                enclosing_depth,
-            },
-        );
     }
-    pending.push(store.as_ref());
-    Ok(())
 }
 
 #[cfg(test)]
