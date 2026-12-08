@@ -131,11 +131,11 @@ Packed indexes save 139–144 words across slot 17, DICE and configuration.
 Seed ranking over rebased imports cuts the largest dispatch from 697 to 572.
 Dense literal fallback and cold retirement cut starlark_syntax to 131,242 facts.
 Direct ranks remove 60–66 words against full masks. Name-array proofs credit
-reused descriptors. Sixteen-word segments move DICE from 131,775 to 131,348
-facts and starlark_syntax from 131,611 to 131,222. Configuration reaches a
-later import at 131,150. The 54.113 s O3 replay returns 903 Generate,
-386 Archives and 433 finalizations. All 463 Build API, 233 Analysis and
-eight pinned Bazel cases pass at O3.
+reused descriptors. Metered edge sharing uses 124,661 visits across 497
+attempts against a 340,311-visit forecast. The 54.217 s O3 replay returns 903
+Generate entries, 386 Archives and 433 finalizations. DICE refuses at 131,296
+facts and configuration at 131,156. The terminal refusal is producer work.
+At O3, 464 Build API, 233 Analysis and eight pinned Bazel cases pass.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

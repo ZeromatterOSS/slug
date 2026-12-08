@@ -2,6 +2,7 @@
 use std::ops::Range;
 
 use super::edge_pages::EdgePages;
+use super::edge_pages::EdgeSharingWork;
 use super::ids::EdgeRun;
 use super::ids::SharedArenaEdges;
 use super::shared_slices::SharedSlices;
@@ -979,41 +980,43 @@ impl PackedEdgeWords {
 
     pub(super) fn can_share_pages(&self) -> bool {
         EdgePages::eligible(self.words.len())
-            && match &self.words {
-                EdgeWords::Owned(_) => true,
-                // Keep an exact whole array when another arena owns it.
-                EdgeWords::Shared(words) => Arc::strong_count(words) == 1,
-                EdgeWords::Paged(_) => false,
-            }
+            && matches!(self.words, EdgeWords::Owned(_) | EdgeWords::Shared(_))
     }
 
-    pub(super) fn share_pages(&self, storage: &PackedEdgeStorage) -> Option<Self> {
+    pub(super) fn share_backing(
+        &self,
+        storage: &PackedEdgeStorage,
+        allow_pages: bool,
+        work: &EdgeSharingWork,
+    ) -> Option<Self> {
         let WordView::Flat(words) = self.words.view() else {
             return None;
         };
+        if words.is_empty() {
+            return None;
+        }
+        work.pay(words.len())?;
         let hash = fxhash::hash64(words);
-        let flat = storage
-            .words
-            .find(hash, |prior| !std::ptr::eq(prior, words) && prior == words);
-        let words = if let Some(flat) = flat {
-            EdgeWords::Shared(flat)
-        } else {
-            let equal = |prior: &[EdgePages]| prior[0].matches(words);
-            let pages = match storage.directories.find(hash, equal) {
-                Some(pages) => pages,
-                None => {
-                    let packed = EdgePages::pack(words, &storage.pages)?;
-                    storage
-                        .directories
-                        .share(hash, packed.directory_bytes(), equal, || {
-                            Arc::from([packed])
-                        })?
-                }
-            };
-            EdgeWords::Paged(pages)
-        };
+        let backing = allow_pages
+            .then(|| storage.share_pages(hash, words, work))
+            .flatten()
+            .or_else(|| {
+                let EdgeWords::Shared(flat) = &self.words else {
+                    return None;
+                };
+                work.pay(1)?;
+                storage
+                    .words
+                    .share(
+                        hash,
+                        Self::storage_bytes(words.len()),
+                        |prior| work.equal(prior, words),
+                        || flat.clone(),
+                    )
+                    .map(EdgeWords::Shared)
+            })?;
         Some(Self {
-            words,
+            words: backing,
             len: self.len,
             narrow_prefix: self.narrow_prefix,
             layout: self.layout,
@@ -1024,15 +1027,6 @@ impl PackedEdgeWords {
     pub(super) fn records(&self) -> usize {
         self.pages()
             .map_or_else(|| self.words.len(), |pages| pages[0].records())
-    }
-
-    pub(super) fn share_in(&mut self, storage: &PackedEdgeStorage) {
-        if let EdgeWords::Shared(words) = &self.words
-            && let Some(shared) = storage.share(words, fxhash::hash64(&**words))
-        {
-            self.words = EdgeWords::Shared(shared);
-            self.shared = true;
-        }
     }
 
     pub(super) fn relocated_bytes(&self) -> usize {
@@ -1590,14 +1584,21 @@ impl Default for PackedEdgeStorage {
 }
 
 impl PackedEdgeStorage {
-    fn share(&self, words: &Arc<[u64]>, hash: u64) -> Option<Arc<[u64]>> {
-        (!words.is_empty()).then_some(())?;
-        self.words.share(
-            hash,
-            PackedEdgeWords::storage_bytes(words.len()),
-            |prior| prior == &**words,
-            || words.clone(),
-        )
+    fn share_pages(&self, hash: u64, words: &[u64], work: &EdgeSharingWork) -> Option<EdgeWords> {
+        work.pay(1)?;
+        if let Some(flat) = self.words.find(hash, |prior| work.equal(prior, words)) {
+            return Some(EdgeWords::Shared(flat));
+        }
+        let equal = |prior: &[EdgePages]| prior[0].matches(words, work);
+        work.pay(1)?;
+        if let Some(pages) = self.directories.find(hash, equal) {
+            return Some(EdgeWords::Paged(pages));
+        }
+        let pages = EdgePages::pack(words, &self.pages, work)?;
+        work.pay(1)?;
+        self.directories
+            .share(hash, pages.directory_bytes(), equal, || Arc::from([pages]))
+            .map(EdgeWords::Paged)
     }
 }
 
@@ -1625,6 +1626,34 @@ fn inline_ranges_keep_high_imports_and_use_all_short_count_tags() {
         assert_eq!(decoded.get(edges.len()), None);
     }
     assert!(PublishedEdgeRange::pack_inline(&[highest, local]).is_none());
+}
+
+#[test]
+fn whole_word_matches_pay_one_hash_and_one_exact_comparison() {
+    let storage = PackedEdgeStorage::default();
+    let candidate = || PackedEdgeWords {
+        words: EdgeWords::Shared((0..32).collect::<Arc<[u64]>>()),
+        len: 256,
+        narrow_prefix: 0,
+        layout: EdgeWordLayout::Interleaved {
+            node_bits: 8,
+            import_bits: 0,
+        },
+        shared: false,
+    };
+    let insert = EdgeSharingWork::new(33);
+    let first = candidate().share_backing(&storage, false, &insert).unwrap();
+    assert_eq!(insert.remaining(), 0);
+    let too_short = EdgeSharingWork::new(64);
+    assert!(
+        candidate()
+            .share_backing(&storage, true, &too_short)
+            .is_none()
+    );
+    let exact = EdgeSharingWork::new(65);
+    let second = candidate().share_backing(&storage, true, &exact).unwrap();
+    assert_eq!(exact.remaining(), 0);
+    assert_eq!(second.shared_backing(), first.shared_backing());
 }
 
 #[test]

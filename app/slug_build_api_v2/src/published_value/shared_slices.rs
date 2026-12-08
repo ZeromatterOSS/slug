@@ -111,6 +111,16 @@ impl<T> SharedSlices<T> {
         equal: impl FnOnce(&[T]) -> bool,
         create: impl FnOnce() -> Arc<[T]>,
     ) -> Option<Arc<[T]>> {
+        self.try_share(hash, bytes, equal, || Some(create()))
+    }
+
+    pub(super) fn try_share(
+        &self,
+        hash: u64,
+        bytes: usize,
+        equal: impl FnOnce(&[T]) -> bool,
+        create: impl FnOnce() -> Option<Arc<[T]>>,
+    ) -> Option<Arc<[T]>> {
         let entry_bytes = u32::try_from(bytes).ok()?;
         let mut state = self.state.lock().expect("publication slice storage");
         if let Some(entry) = state.entries.get_mut(&hash) {
@@ -139,12 +149,12 @@ impl<T> SharedSlices<T> {
         } else if self.retire_cold && delayed_prune {
             state.until_prune -= 1;
         }
+        let slice = create()?;
         let growth = state.growth_bytes();
         if growth != 0 {
             state.entries.try_reserve(1).ok()?;
             state.table_bytes = state.table_bytes.max(growth);
         }
-        let slice = create();
         state.entries.insert(
             hash,
             SliceEntry {

@@ -1,5 +1,6 @@
 //! Preserve the numerical word sequence while sharing immutable pages.
 
+use std::cell::Cell;
 use std::mem::size_of;
 
 use super::shared_slices::SharedSlices;
@@ -8,6 +9,32 @@ use super::*;
 const PAGE_WORDS: usize = 16;
 const RANK_BITS: usize = 16;
 const PAGES_PER_MASK: usize = u64::BITS as usize - RANK_BITS;
+
+pub(super) struct EdgeSharingWork(Cell<usize>);
+
+impl EdgeSharingWork {
+    pub(super) fn new(remaining: usize) -> Self {
+        Self(Cell::new(remaining))
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.0.get()
+    }
+
+    pub(super) fn pay(&self, visits: usize) -> Option<()> {
+        self.0.set(self.remaining().checked_sub(visits)?);
+        Some(())
+    }
+
+    pub(super) fn equal(&self, left: &[u64], right: &[u64]) -> bool {
+        std::ptr::eq(left, right)
+            || (left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(a, b)| self.pay(1).is_some() && a == b))
+    }
+}
 
 #[derive(Debug, Allocative)]
 pub(super) struct EdgePages {
@@ -40,13 +67,18 @@ impl EdgePages {
             + Self::word_bytes(pages.div_ceil(PAGES_PER_MASK))
     }
 
-    pub(super) fn pack(words: &[u64], storage: &SharedSlices<u64>) -> Option<Self> {
+    pub(super) fn pack(
+        words: &[u64],
+        storage: &SharedSlices<u64>,
+        work: &EdgeSharingWork,
+    ) -> Option<Self> {
         let page_count = Self::page_count(words.len());
         assert!(page_count <= u16::MAX as usize);
         let mut masks = vec![0; page_count.div_ceil(PAGES_PER_MASK)];
         let mut shared = Vec::with_capacity(page_count);
         let mut private_words = 0;
         for (index, words) in words.chunks(PAGE_WORDS).enumerate() {
+            work.pay(1)?;
             let within = index % PAGES_PER_MASK;
             let mask = &mut masks[index / PAGES_PER_MASK];
             if within == 0 {
@@ -54,11 +86,15 @@ impl EdgePages {
             }
             let page = (words.len() >= 4)
                 .then(|| {
-                    storage.share(
+                    work.pay(words.len())?;
+                    storage.try_share(
                         fxhash::hash64(words),
                         Self::word_bytes(words.len()) + 2 * size_of::<usize>(),
-                        |prior| prior == words,
-                        || Arc::from(words),
+                        |prior| work.equal(prior, words),
+                        || {
+                            work.pay(words.len())?;
+                            Some(Arc::from(words))
+                        },
                     )
                 })
                 .flatten();
@@ -72,6 +108,7 @@ impl EdgePages {
         if shared.is_empty() {
             return None;
         }
+        work.pay(page_count + private_words)?;
         let mut private = Vec::with_capacity(private_words);
         for (index, words) in words.chunks(PAGE_WORDS).enumerate() {
             let mask = masks[index / PAGES_PER_MASK];
@@ -104,12 +141,12 @@ impl EdgePages {
         }
     }
 
-    pub(super) fn matches(&self, words: &[u64]) -> bool {
+    pub(super) fn matches(&self, words: &[u64], work: &EdgeSharingWork) -> bool {
         self.len == words.len()
             && words
                 .iter()
                 .enumerate()
-                .all(|(index, &word)| self.word(index) == word)
+                .all(|(index, &word)| work.pay(1).is_some() && self.word(index) == word)
     }
 
     pub(super) fn directory_records(&self) -> usize {
@@ -163,8 +200,9 @@ fn shared_pages_and_private_words_cross_directory_and_tail_boundaries() {
             }
         })
         .collect();
-    let pages = EdgePages::pack(&words, &storage).unwrap();
+    let work = EdgeSharingWork::new(100_000);
+    let pages = EdgePages::pack(&words, &storage, &work).unwrap();
     assert_eq!(pages.masks.len(), 2);
     assert!(!pages.pages.is_empty() && pages.private.len() > 3);
-    assert!(pages.matches(&words));
+    assert!(pages.matches(&words, &work));
 }

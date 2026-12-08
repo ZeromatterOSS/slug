@@ -178,6 +178,8 @@ workspace shutdown. Cache admission is optional.
 Eligible buffers can also share sixteen-word pages. A ranked directory
 selects a guarded page or a private word range. Complete paged buffers share
 their exact directory. Two 256 KiB weak caches cover pages and directories.
+One hash drives the whole and paged lookups. The producer pays each attempt's
+actual work and inserts a flat fallback only after declining page selection.
 Seal pays the directory, page references and words. Import proofs credit each
 repeated allocation while its admitted arena guards the backing.
 Source-only regions bound the span of leaf anchors while keeping aliases with

@@ -4,6 +4,7 @@ use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
 use super::edge_backing::PackedEdgeWords;
 use super::edge_pages::EdgePages;
+use super::edge_pages::EdgeSharingWork;
 use super::rows::NativeCertificate;
 use super::*;
 use crate::AnalysisValue;
@@ -662,25 +663,18 @@ impl PublishedValueArenaBuilder {
             len * std::mem::size_of::<PublishedEdge>(),
             PackedEdgeWords::relocated_bytes,
         );
-        let mut edges = PackedEdgeWords::pack_checked(self.edge_view(), packing);
-        // Hash the candidate and allow one full comparison on a pool hit.
-        if share
-            && self.packed_backing_proof_fits(sharing_work)
-            && let Some(storage) = self.edge_storage.clone()
-        {
-            for _ in 0..sharing_work {
-                self.charge_visit()?;
-            }
-            edges.share_in(&storage);
-        }
-        Ok(Some(edges))
+        Ok(Some(PackedEdgeWords::pack_checked(
+            self.edge_view(),
+            packing,
+        )))
     }
 
-    fn pack_shared_edge_pages(
+    fn share_packed_edges(
         &mut self,
         packed: &mut Option<PackedEdgeWords>,
         available_work: usize,
         adjusted_facts: Option<usize>,
+        allow_pages: bool,
     ) -> Result<(), PublishedValueError> {
         let Some(storage) = self.edge_storage.clone() else {
             return Ok(());
@@ -688,30 +682,44 @@ impl PublishedValueArenaBuilder {
         let Some(flat) = packed.as_ref().or(self.relocated_edges.as_ref()) else {
             return Ok(());
         };
-        if !flat.can_share_pages() {
-            return Ok(());
-        }
         let words = flat.words.len();
-        let pages = EdgePages::page_count(words);
-        let forecast = EdgePages::allocation_forecast(words);
-        let work = 7 * words + 2 * pages;
-        if work > available_work
-            || !self.packed_backings_fit(work, forecast, pages + 1)
-            || adjusted_facts.is_some_and(|facts| {
-                facts <= RETAINED_FACT_LIMIT
-                    && EdgePages::record_overhead(words) > RETAINED_FACT_LIMIT - facts
-            })
+        let pages = (allow_pages
+            && flat.can_share_pages()
+            && adjusted_facts.is_none_or(|facts| {
+                facts > RETAINED_FACT_LIMIT
+                    || EdgePages::record_overhead(words) <= RETAINED_FACT_LIMIT - facts
+            }))
+        .then(|| {
+            let bytes = EdgePages::allocation_forecast(words);
+            let work = self.packed_backing_work_left(bytes, EdgePages::page_count(words) + 1)?;
+            Some((work.min(available_work), bytes))
+        })
+        .flatten()
+        .filter(|(work, _)| *work > words + 2);
+        let (allow_pages, limit, forecast) = if let Some((limit, forecast)) = pages {
+            (true, limit, forecast)
+        } else if packed.is_some()
+            && let Some(limit) = self.packed_backing_work_left(0, 1)
+            && limit.min(available_work) > words
         {
+            (false, limit.min(available_work), 0)
+        } else {
             return Ok(());
-        }
+        };
+        // Keep room for the final proof, and debit the work actually spent
+        // choosing a backing. Publish a flat cache entry only on fallback.
         self.charge_bytes(forecast)?;
-        for _ in 0..work {
-            self.charge_visit()?;
-        }
         let flat = packed.as_ref().or(self.relocated_edges.as_ref()).unwrap();
         let replaced = flat.relocated_bytes();
-        if let Some(edges) = flat.share_pages(&storage) {
-            self.producer_scratch_bytes += forecast - edges.relocated_bytes() + replaced;
+        let work = EdgeSharingWork::new(limit);
+        let chosen = flat.share_backing(&storage, allow_pages, &work);
+        for _ in 0..limit - work.remaining() {
+            self.charge_visit()?;
+        }
+        if let Some(edges) = chosen {
+            if forecast != 0 {
+                self.producer_scratch_bytes += forecast + replaced - edges.relocated_bytes();
+            }
             *packed = Some(edges);
         } else {
             self.producer_scratch_bytes += forecast;
@@ -1282,15 +1290,13 @@ impl PublishedValueArenaBuilder {
         let standard_edge_records = packed_edges
             .as_ref()
             .map_or(original_edge_records, PackedEdgeWords::records);
-        if placement.is_none() {
-            self.pack_shared_edge_pages(
-                &mut packed_edges,
-                optional_work.saturating_sub(self.charged_visits() - start_packing),
-                facts_without_packing.and_then(|facts| {
-                    facts.checked_sub(original_edge_records - standard_edge_records)
-                }),
-            )?;
-        }
+        self.share_packed_edges(
+            &mut packed_edges,
+            optional_work.saturating_sub(self.charged_visits() - start_packing),
+            facts_without_packing
+                .and_then(|facts| facts.checked_sub(original_edge_records - standard_edge_records)),
+            placement.is_none(),
+        )?;
         if let Some(edges) = &packed_edges {
             self.admit_packed_edge_backing(edges, &mut shared)?;
         }

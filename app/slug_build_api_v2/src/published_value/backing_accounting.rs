@@ -797,14 +797,7 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn packed_backing_proof_fits(&self, lookup_work: usize) -> bool {
-        let inherited = self
-            .retained_backings
-            .first_row_index
-            .as_ref()
-            .is_some_and(|index| index.full_closure);
-        let probes = 2 + if inherited { DEPTH_LIMIT } else { 0 };
-        lookup_work + probes <= NODE_LIMIT - self.charged_visits()
-            && backing_table_growth_bytes(&self.retained_backings.seen) <= BYTE_LIMIT - self.bytes
+        self.packed_backings_fit(lookup_work, 0, 1)
     }
 
     pub(super) fn admit_packed_edge_backing(
@@ -847,8 +840,15 @@ impl PublishedValueArenaBuilder {
     }
 
     pub(super) fn packed_backings_fit(&self, work: usize, bytes: usize, pages: usize) -> bool {
+        self.packed_backing_work_left(bytes, pages)
+            .is_some_and(|remaining| work <= remaining)
+    }
+
+    pub(super) fn packed_backing_work_left(&self, bytes: usize, pages: usize) -> Option<usize> {
         let seen = &self.retained_backings.seen;
-        let growth = if seen.len() + pages > seen.capacity() {
+        let growth = if pages == 1 {
+            backing_table_growth_bytes(seen)
+        } else if seen.len() + pages > seen.capacity() {
             // Allow each prospective bucket expansion, including the first
             // table and its successor when starting with no entries.
             let buckets = ((seen.len() + pages) * 4).next_power_of_two();
@@ -862,8 +862,10 @@ impl PublishedValueArenaBuilder {
             .as_ref()
             .is_some_and(|index| index.full_closure);
         let lookups = pages * (2 + if inheritance { DEPTH_LIMIT } else { 0 });
-        work + lookups <= NODE_LIMIT - self.charged_visits()
-            && bytes + growth <= BYTE_LIMIT - self.charged_bytes()
+        if bytes + growth > BYTE_LIMIT - self.charged_bytes() {
+            return None;
+        }
+        (NODE_LIMIT - self.charged_visits()).checked_sub(lookups)
     }
 
     pub(super) fn admit_literal_backings(
