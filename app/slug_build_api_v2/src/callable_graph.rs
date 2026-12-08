@@ -15,6 +15,7 @@ use crate::ProviderIdentity;
 
 mod source_audit;
 mod source_origin;
+pub(crate) use source_audit::MappingVolumes;
 pub use source_origin::BuiltinSourceOrigin;
 pub use source_origin::ModuleSourceOrigin;
 
@@ -241,12 +242,13 @@ impl CallableSourceAuthority {
     pub(crate) fn prepare_borrowed_for_publication<'a>(
         data: CallableSourceAuthorityInputs<'a>,
         identity_bound: usize,
+        volumes: &mut MappingVolumes,
         charge_visit: impl FnMut() -> Result<(), crate::published_value::PublishedValueError>,
     ) -> Result<
         PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'a>>,
         crate::published_value::PublishedValueError,
     > {
-        source_audit::prepare_borrowed(data, identity_bound, charge_visit)
+        source_audit::prepare_borrowed(data, identity_bound, volumes, charge_visit)
     }
     pub(crate) fn shares_storage_with(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)

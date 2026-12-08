@@ -291,15 +291,28 @@ fn borrowed_source_work_refusal_preserves_only_previously_admitted_guards() {
 
     let mut builder = PublishedValueArenaBuilder::new();
     let first = convert(&value, &mut builder, &mut 65536).unwrap();
+    let before_reuse = builder.charged_visits();
+    let repeated = convert(&value, &mut builder, &mut 65536).unwrap();
+    let repeated_work = builder.charged_visits() - before_reuse;
+    assert_eq!(repeated_work, work - mapping.len());
+    assert_eq!(native_cost(&first), native_cost(&repeated));
+    assert_eq!(first, repeated);
+
+    let foreign = mapping_manifest(&mapping.to_vec().into());
+    let before_foreign = builder.charged_visits();
+    let equal = convert(&foreign, &mut builder, &mut 65536).unwrap();
+    assert_eq!(builder.charged_visits() - before_foreign, work);
+    assert_eq!(equal, first);
+
     let before = builder.charged_visits();
-    for _ in before..slug_build_api_v2::published_value::NODE_LIMIT - work + 1 {
+    for _ in before..slug_build_api_v2::published_value::NODE_LIMIT - repeated_work + 1 {
         builder.charge_visit().unwrap();
     }
     let references = Arc::strong_count(&mapping);
     assert!(convert(&value, &mut builder, &mut 65536).is_err());
     assert_eq!(Arc::strong_count(&mapping), references);
     assert!(builder.charge_visit().is_err());
-    drop((mapping, value, first));
+    drop((mapping, value, first, repeated));
     assert!(weak.upgrade().is_some());
     drop(builder);
     assert!(weak.upgrade().is_none());

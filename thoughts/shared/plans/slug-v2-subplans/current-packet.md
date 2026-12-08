@@ -96,9 +96,11 @@ finishes with 2,484 host visits left after previously refusing at 18.
 Args source conversion now uses a single native audit before cloning its
 borrowed tables. The shared-mapping conversion takes 24 visits, down from
 41 on first admission. Three sampled drafts use 378 fewer pre-placement
-visits each. All 439 Build API, 233 Analysis and eight pinned Bazel checks
-pass at O3. The 54.487 s extended replay advances the largest draft to
-12,609 rows before source preparation caps. The 27 s self-query gate remains open.
+visits each. Reusing exact mapping volumes across authorities saves another
+21 pre-placement visits in those drafts. All 439 Build API, 233 Analysis and
+eight pinned Bazel checks pass at O3. In the 53.906 s extended replay the
+12,609-row draft enters its second authority audit with 16 visits left and
+reaches the cap. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

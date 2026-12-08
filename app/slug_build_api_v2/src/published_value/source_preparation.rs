@@ -5,6 +5,7 @@ use std::num::NonZeroU32;
 
 use super::*;
 use crate::callable_graph::CallableSourceAuthorityInputs;
+use crate::callable_graph::MappingVolumes;
 use crate::callable_graph::PreparedCallableSourceAuthority;
 
 #[derive(Debug)]
@@ -15,6 +16,7 @@ struct PaidAuthority {
 #[derive(Debug, Default)]
 pub(super) struct SourcePreparations {
     paid: fxhash::FxHashMap<usize, PaidAuthority>,
+    volumes: MappingVolumes,
     credit: usize,
     header_admitted: bool,
 }
@@ -76,7 +78,12 @@ impl PublishedValueArenaBuilder {
         let index_bytes = CallableSourceAuthority::mapping_backing_index_bytes(bound);
         let scratch =
             size_of::<PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'_>>>();
-        self.begin_source_authority(index_bytes, 0, scratch, bound)?
+        let audit_scratch = self
+            .source_preparations
+            .volumes
+            .growth_scratch_bytes(bound)
+            .inspect_err(|_| self.failed_budget = true)?;
+        self.begin_source_preparation(index_bytes, 0, scratch, bound, audit_scratch)?
             .finish_borrowed(source)
     }
 
@@ -165,9 +172,27 @@ impl PublishedValueArenaBuilder {
         mapping_scratch: usize,
         identity_bound: usize,
     ) -> Result<PublicationSourcePreparation<'_>, PublishedValueError> {
+        let audit_scratch =
+            CallableSourceAuthority::publication_audit_scratch_bytes(identity_bound)
+                .inspect_err(|_| self.failed_budget = true)?;
+        self.begin_source_preparation(
+            retained_output,
+            output_transfer,
+            mapping_scratch,
+            identity_bound,
+            audit_scratch,
+        )
+    }
+
+    fn begin_source_preparation(
+        &mut self,
+        retained_output: usize,
+        output_transfer: usize,
+        mapping_scratch: usize,
+        identity_bound: usize,
+        audit_scratch: usize,
+    ) -> Result<PublicationSourcePreparation<'_>, PublishedValueError> {
         let result = (|| {
-            let audit_scratch =
-                CallableSourceAuthority::publication_audit_scratch_bytes(identity_bound)?;
             let count = self
                 .source_preparations
                 .paid
@@ -283,11 +308,17 @@ impl PublicationSourcePreparation<'_> {
         source: CallableSourceAuthorityInputs<'_>,
     ) -> Result<CallableSourceAuthority, PublishedValueError> {
         let result = (|| {
-            let data = CallableSourceAuthority::prepare_borrowed_for_publication(
+            // The builder keeps completed authorities alive across the audit.
+            // The pending input guards any new keys until commit or poison.
+            let mut volumes = std::mem::take(&mut self.builder.source_preparations.volumes);
+            let audited = CallableSourceAuthority::prepare_borrowed_for_publication(
                 source,
                 self.identity_bound,
+                &mut volumes,
                 || self.builder.charge_visit(),
-            )?;
+            );
+            self.builder.source_preparations.volumes = volumes;
+            let data = audited?;
             let remaining = data.byte_cost().checked_sub(self.retained_output).ok_or(
                 PublishedValueError::Invalid("source authority index payment"),
             )?;

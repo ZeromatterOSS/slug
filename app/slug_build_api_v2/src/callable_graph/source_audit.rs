@@ -2,8 +2,6 @@
 //! Full fact/byte volumes remain per occurrence; only actual row reads reuse a
 //! borrowed immutable allocation guard. The caller prepays this entire memo.
 use std::collections::hash_map::Entry;
-use std::hash::Hash;
-use std::hash::Hasher;
 use std::mem::align_of;
 use std::mem::size_of;
 
@@ -11,47 +9,113 @@ use super::*;
 use crate::published_value::PublishedValueError;
 
 type Mapping = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
-// The key borrows a guard from Data for the entire memo lifetime.
-// Equality checks the allocation during the table probe.
-struct MappingKey<'a>(&'a Mapping);
-
-impl PartialEq for MappingKey<'_> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(self.0, other.0)
-    }
+#[derive(Debug)]
+struct MappingVolume {
+    bytes: usize,
+    last_authority: usize,
 }
 
-impl Eq for MappingKey<'_> {}
+/// Original input guards keep current keys live. The builder's completed
+/// authorities guard earlier keys. A failed builder cannot reuse the table.
+#[derive(Debug, Default)]
+pub(crate) struct MappingVolumes {
+    table: fxhash::FxHashMap<usize, MappingVolume>,
+    authority: usize,
+}
 
-impl Hash for MappingKey<'_> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        Arc::as_ptr(self.0).cast::<()>().hash(state);
+impl MappingVolumes {
+    fn target(&self, bound: usize) -> usize {
+        (self.table.len() + bound).min(CALLABLE_GRAPH_NODE_LIMIT)
+    }
+
+    pub(crate) fn growth_scratch_bytes(&self, bound: usize) -> Result<usize, PublishedValueError> {
+        check_bound(bound)?;
+        let target = self.target(bound);
+        let table = if target > self.table.capacity() {
+            table_scratch_bytes(target)?
+        } else {
+            0
+        };
+        table
+            .checked_add(size_of::<Self>() + size_of::<Memo<'_>>())
+            .ok_or(PublishedValueError::Limit("source audit bytes"))
+    }
+
+    fn start(&mut self, bound: usize) {
+        self.table.reserve(self.target(bound) - self.table.len());
+        self.authority += 1;
+    }
+
+    fn volume(
+        &mut self,
+        mapping: &Mapping,
+        charge: &mut impl FnMut() -> Result<(), PublishedValueError>,
+    ) -> Result<(usize, bool), PublishedValueError> {
+        charge()?;
+        let key = Arc::as_ptr(mapping).cast::<()>() as usize;
+        let full = self.table.len() == CALLABLE_GRAPH_NODE_LIMIT;
+        let proof = if full {
+            self.table
+                .get_mut(&key)
+                .ok_or(PublishedValueError::Limit("source mapping volume entries"))?
+        } else {
+            match self.table.entry(key) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(entry) => {
+                    let mut bytes = 2 * size_of::<usize>();
+                    for (apparent, canonical) in &**mapping {
+                        charge()?;
+                        add(
+                            &mut bytes,
+                            CallableSourceAuthority::mapping_entry_storage_bytes(
+                                apparent, canonical,
+                            ),
+                        )?;
+                    }
+                    entry.insert(MappingVolume {
+                        bytes,
+                        last_authority: 0,
+                    })
+                }
+            }
+        };
+        let repeated = proof.last_authority == self.authority;
+        proof.last_authority = self.authority;
+        Ok((proof.bytes, repeated))
     }
 }
 
 struct Memo<'a> {
-    volumes: fxhash::FxHashMap<MappingKey<'a>, usize>,
+    volumes: &'a mut MappingVolumes,
     bound: usize,
     slot: usize,
     backings: MappingBackings,
 }
 
-pub(super) fn scratch_bytes(bound: usize) -> Result<usize, PublishedValueError> {
+pub(super) fn check_bound(bound: usize) -> Result<(), PublishedValueError> {
     if bound == 0 || bound > CALLABLE_GRAPH_NODE_LIMIT {
         return Err(PublishedValueError::Limit("source audit entries"));
     }
-    // Full header, actual borrowed entry layout, table minimum/control and
-    // alignment, conservative old/new coexistence, plus move temporary. This
-    // maximum is paid at begin, before the first output Data clone.
-    let cell = size_of::<(MappingKey<'_>, usize)>()
+    Ok(())
+}
+
+fn table_scratch_bytes(count: usize) -> Result<usize, PublishedValueError> {
+    // Minimum buckets, control lanes, alignment and old/new coexistence.
+    let cell = size_of::<(usize, MappingVolume)>()
         .checked_add(16)
-        .and_then(|n| n.checked_add(align_of::<(MappingKey<'_>, usize)>()));
-    bound
+        .and_then(|n| n.checked_add(align_of::<(usize, MappingVolume)>()));
+    count
         .max(4)
         .checked_mul(8)
         .and_then(|n| cell.and_then(|cell| n.checked_mul(cell)))
-        .and_then(|n| n.checked_add(size_of::<Memo<'_>>()))
-        .and_then(|n| n.checked_add(size_of::<(MappingKey<'_>, usize)>()))
+        .and_then(|n| n.checked_add(size_of::<(usize, MappingVolume)>()))
+        .ok_or(PublishedValueError::Limit("source audit bytes"))
+}
+
+pub(super) fn scratch_bytes(bound: usize) -> Result<usize, PublishedValueError> {
+    check_bound(bound)?;
+    table_scratch_bytes(bound)?
+        .checked_add(size_of::<Memo<'_>>() + size_of::<MappingVolumes>())
         .ok_or(PublishedValueError::Limit("source audit bytes"))
 }
 pub(super) fn identities(
@@ -71,34 +135,16 @@ fn add(total: &mut usize, value: usize) -> Result<(), PublishedValueError> {
 impl<'a> Memo<'a> {
     fn module(
         &mut self,
-        module: &'a CallableModuleIdentity,
+        module: &CallableModuleIdentity,
         charge: &mut impl FnMut() -> Result<(), PublishedValueError>,
     ) -> Result<usize, PublishedValueError> {
         charge()?;
         let mut bytes = CallableSourceAuthority::module_prefix_bytes(module);
-        charge()?;
         let mapping = &module.repository_mapping;
         if self.slot >= self.bound {
             return Err(PublishedValueError::Invalid("source audit capacity"));
         }
-        // All possible insertions fit the capacity prepaid by the caller.
-        // Reuse the vacant bucket after paying for the mapping rows.
-        debug_assert!(self.volumes.len() <= self.slot && self.slot < self.volumes.capacity());
-        let (volume, repeated) = match self.volumes.entry(MappingKey(mapping)) {
-            Entry::Occupied(entry) => (*entry.get(), true),
-            Entry::Vacant(entry) => {
-                let mut volume = 2 * size_of::<usize>();
-                for (apparent, canonical) in &**mapping {
-                    charge()?;
-                    add(
-                        &mut volume,
-                        CallableSourceAuthority::mapping_entry_storage_bytes(apparent, canonical),
-                    )?;
-                }
-                entry.insert(volume);
-                (volume, false)
-            }
-        };
+        let (volume, repeated) = self.volumes.volume(mapping, charge)?;
         self.backings.record(self.slot, mapping.len(), repeated);
         self.slot += 1;
         add(&mut bytes, volume)?;
@@ -111,7 +157,12 @@ pub(super) fn prepare(
     bound: usize,
     charge: impl FnMut() -> Result<(), PublishedValueError>,
 ) -> Result<PreparedCallableSourceAuthority, PublishedValueError> {
-    let audit = prepare_borrowed((&data).into(), bound, charge)?;
+    let audit = prepare_borrowed(
+        (&data).into(),
+        bound,
+        &mut MappingVolumes::default(),
+        charge,
+    )?;
     let PreparedCallableSourceAuthority {
         fact_count,
         bytes,
@@ -129,6 +180,7 @@ pub(super) fn prepare(
 pub(super) fn prepare_borrowed<'a>(
     data: CallableSourceAuthorityInputs<'a>,
     bound: usize,
+    volumes: &mut MappingVolumes,
     mut charge: impl FnMut() -> Result<(), PublishedValueError>,
 ) -> Result<PreparedCallableSourceAuthority<CallableSourceAuthorityInputs<'a>>, PublishedValueError>
 {
@@ -168,8 +220,9 @@ pub(super) fn prepare_borrowed<'a>(
     let (bytes, mapping_backings) = {
         // The length-only full-F pass must precede allocation/row scans, just
         // as ordinary new rejects source facts before source bytes.
+        volumes.start(bound);
         let mut memo = Memo {
-            volumes: fxhash::FxHashMap::with_capacity_and_hasher(bound, Default::default()),
+            volumes,
             bound,
             slot: 0,
             backings: MappingBackings::new(count),
