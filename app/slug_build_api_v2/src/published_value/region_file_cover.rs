@@ -106,6 +106,7 @@ pub(in crate::published_value) struct Observations<'a> {
     has_demand: bool,
     peer_files: Vec<u32>,
     uses: Vec<(PublishedNodeId, Use)>,
+    use_limit: usize,
     byte_limit: usize,
     scratch: Scratch,
     complete: bool,
@@ -114,6 +115,7 @@ pub(in crate::published_value) struct Observations<'a> {
 impl<'a> Observations<'a> {
     pub(in crate::published_value) fn new(
         index: &'a dyn PublishedFileCoverIndex,
+        work_left: usize,
         bytes: usize,
     ) -> Self {
         Self {
@@ -122,6 +124,7 @@ impl<'a> Observations<'a> {
             has_demand: false,
             peer_files: Vec::new(),
             uses: Vec::new(),
+            use_limit: work_left / 2,
             byte_limit: bytes,
             scratch: Scratch { work: 0, bytes },
             complete: true,
@@ -158,7 +161,10 @@ impl<'a> Observations<'a> {
             .map_or(required, |key| Use::Candidate(edge, key));
         self.has_demand |= matches!(reference, Use::Candidate(..));
         if self.uses.last() != Some(&(from, reference)) {
-            self.complete = self.scratch.push(&mut self.uses, (from, reference)).is_ok();
+            // Placement can only lower the planner's allowance. Every
+            // observation must fit its first pass before any guard can move.
+            self.complete = self.uses.len() < self.use_limit
+                && self.scratch.push(&mut self.uses, (from, reference)).is_ok();
         }
     }
 
@@ -202,10 +208,13 @@ pub(in crate::published_value) fn plan(
     work_left: &mut usize,
     bytes_left: &mut usize,
 ) -> Result<Routes, PublishedValueError> {
-    if !observations.complete || !observations.has_demand || observations.uses.len() < 2 {
+    let work = *work_left / 2;
+    if !observations.complete
+        || !observations.has_demand
+        || !(2..=work).contains(&observations.uses.len())
+    {
         return Ok(Routes::default());
     }
-    let work = *work_left / 2;
     let bytes = *bytes_left / 2;
     let mut scratch = Scratch { work, bytes };
     let result = inputs.plan(&observations, &mut scratch);
@@ -565,6 +574,51 @@ mod tests {
                 imports: Arc::from([]),
             }))
             .unwrap()
+    }
+
+    #[test]
+    fn file_cover_declines_when_the_complete_observation_pass_cannot_fit() {
+        let edge = PublishedEdge::Imported {
+            arena: PublishedImportId(0),
+            node: PublishedNodeId(0),
+        };
+        let witness = NonZeroUsize::new(1).unwrap();
+        let cover = TestCover([(witness, edge); 2]);
+        let mut capped = Observations::new(&cover, 4, BYTE_LIMIT);
+        for from in [0, 0, 1] {
+            capped.edge(&[], PublishedNodeId(from), edge);
+        }
+        assert!(capped.complete);
+        assert_eq!(capped.uses.len(), 2);
+        capped.edge(&[], PublishedNodeId(2), edge);
+        assert!(!capped.complete);
+        assert_eq!(capped.uses.len(), 2);
+
+        // Three uses fit the original allowance. Placement leaves room for
+        // two. Decline before inspecting any guarded origin or spending work.
+        let layout = PublishedValueRegions::assign(&[1; 3], 1, &mut |_, _| Ok(())).unwrap();
+        let mut observations = Observations::new(&cover, 6, BYTE_LIMIT);
+        for from in 0..3 {
+            observations.edge(&[], PublishedNodeId(from), edge);
+        }
+        assert!(observations.complete);
+        let mut work = 4;
+        let mut bytes = BYTE_LIMIT;
+        let routes = plan(
+            Inputs {
+                layout: &layout,
+                rows: &[],
+                slots: &[],
+                imports: &[],
+                frozen_occurrence: &|_| None,
+            },
+            observations,
+            &mut work,
+            &mut bytes,
+        )
+        .unwrap();
+        assert!(routes.0.is_empty());
+        assert_eq!((work, bytes), (4, BYTE_LIMIT));
     }
 
     #[test]

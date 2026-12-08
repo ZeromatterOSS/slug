@@ -135,6 +135,7 @@ impl PublishedValueArenaBuilder {
             .map(|(index, _)| {
                 regions::file_cover::Observations::new(
                     index,
+                    NODE_LIMIT - self.charged_visits(),
                     (BYTE_LIMIT - self.charged_bytes()) / 8,
                 )
             });
