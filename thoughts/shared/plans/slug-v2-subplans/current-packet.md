@@ -57,6 +57,12 @@ alias and boundary pairs. On 7,487 checkout paths, median comparison time falls
 and eight pinned Bazel comparisons pass. The staged default-worker replay
 reaches the same 100 Archives and 147 finalizations at the deadline.
 
+The current default-worker O3 profile samples 417 of 432 mixed graph
+intervals. Of 3,047 samples, 64 land in canonical-label hashing, 57 in
+DICE shard lookup and 51 in path hashing. Mixed intervals take 7.76 s.
+The observer records 309 path pairing attempts and 11 paired rounds.
+The sampled replay reaches the same 100 Archives and 147 finalizations.
+
 ## Outcome and compatibility
 
 Advance configured Rust cquery through repository Starlark using the general

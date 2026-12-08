@@ -37,7 +37,11 @@ fn canonical_label_can_share_its_verified_repository_text() {
         repository.storage_identity()
     );
     assert_eq!(label, expected);
-    assert_eq!(label.cloned_text_lengths(), [0, 3, 4, 0]);
+    assert_eq!(
+        label.package().package().storage_identity(),
+        expected.package().package().storage_identity()
+    );
+    assert_eq!(label.cloned_text_lengths(), [0, 0, 4, 0]);
     assert_eq!(CanonicalRepoName::root().storage_identity(), None);
 }
 
