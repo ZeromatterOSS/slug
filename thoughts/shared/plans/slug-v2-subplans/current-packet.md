@@ -124,18 +124,18 @@ certification from 1,508 to 242 visits and raise audit headroom from 708 to
 next refusal. The retired dense source layout cuts DICE to 131,085 facts
 and drops completed binds to 20 as File coverage changes.
 
-Narrow import lanes and packed indexes save 137–145 and 139–144 words.
-Grouped relocation packs 277 of 281 groups and removes 687 edge backing
-records. Seed ranking cuts the largest dispatch from 697 to 572 visits.
-Direct ranks save 60–66 words. Name-array proofs credit shared descriptors.
+Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 words.
+Grouped relocation packs 277 of 281 groups, removing 687 edge records.
+Seed ranking cuts dispatch from 697 to 572 visits. Name tables credit reuse.
 Metered edge sharing spends 124,661 visits across 497 attempts against a
 340,311-visit forecast. DICE refuses at 131,296 facts and configuration at
 131,156. Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 465 Build API, 233 Analysis and eight pinned Bazel comparisons.
-Paired O3 replays spend zero on optional packing across the first 53 seals.
-The 12,662-row draft starts binding at 60,645 visits. Direct scalar reservation
-cuts this to 59,638. The 54.086 s O3 replay returns all 903 Generate entries,
-386 Archives and 433 finalizations. Its terminal import totals 131,087 facts.
+O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
+The largest draft spends zero optional packing visits across its first 53 seals.
+Scalar reservation cuts pre-binding visits from 60,645 to 59,638. Recovering
+ordered container children moves the terminal refusal from 131,087 retained
+facts to storage nodes. The 53.900 s O3 replay returns 903 Generate entries,
+386 Archives and 433 finalizations. One import still refuses at 131,421 facts.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

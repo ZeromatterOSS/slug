@@ -667,7 +667,7 @@ impl<'v> PublicationBuilder<'v> {
             self.container_membership(set.len(), depth)?;
             let mut edges = Vec::with_capacity(set.len());
             for child in set.iter() {
-                edges.push(self.member_edge(None, child, lowerer, depth + 1, false)?);
+                edges.push(self.member_edge(Some(carrier), child, lowerer, depth + 1, false)?);
             }
             return Ok(Some(PublishedNode::Set(
                 self.graph
@@ -703,8 +703,8 @@ impl<'v> PublicationBuilder<'v> {
             self.container_membership(dict.iter().len().saturating_mul(2), depth)?;
             let mut edges = Vec::new();
             for (k, v) in dict.iter() {
-                edges.push(self.member_edge(None, k, lowerer, depth + 1, false)?);
-                edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
+                edges.push(self.member_edge(Some(carrier), k, lowerer, depth + 1, false)?);
+                edges.push(self.member_edge(Some(carrier), v, lowerer, depth + 1, false)?);
             }
             return Ok(Some(PublishedNode::Dictionary(
                 self.graph
@@ -718,7 +718,7 @@ impl<'v> PublicationBuilder<'v> {
             let mut edges = Vec::new();
             for (name, v) in fields.iter() {
                 names.push(self.text(name.as_str())?);
-                edges.push(self.member_edge(None, v, lowerer, depth + 1, false)?);
+                edges.push(self.member_edge(Some(carrier), v, lowerer, depth + 1, false)?);
             }
             return Ok(Some(PublishedNode::Struct {
                 names: names.into(),

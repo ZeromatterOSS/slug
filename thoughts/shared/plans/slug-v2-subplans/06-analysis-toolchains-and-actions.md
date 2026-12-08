@@ -386,6 +386,9 @@ Native projection admits a root's complete sealed closure. Traversal along
 checked edges uses that admission and still pays new projection storage.
 Analysis validates native descriptor storage after the Starlark module freezes.
 Binding checks the admitted root layout counts and ordered import identities.
+Dictionary keys and values, set members, and struct fields retain their edge
+order across freeze. An earlier carrier in the same region can supply the
+exact child occurrence during original replay.
 The native arena and frozen binding share one immutable import table.
 Projection counts expanded containment references once and packs them into
 eight-byte words with 32-bit offsets. Repeated ranges retain their full count.

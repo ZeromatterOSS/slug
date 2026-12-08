@@ -526,6 +526,101 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
 }
 
 #[test]
+fn original_roots_follow_ordered_dictionary_set_and_struct_children() {
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    for regional in [false, true] {
+        let module = Module::new();
+        Evaluator::new(&module)
+            .eval_module(
+                AstModule::parse(
+                    "original_containers.bzl",
+                    concat!(
+                        "shared = ['same text']\n",
+                        "other = list(shared)\n",
+                        "result = ({'z': shared, 'a': other}, ",
+                        "set(['three', 'one', 'two']), struct(z=other, a=shared))\n",
+                    )
+                    .into(),
+                    &Dialect::Standard,
+                )
+                .unwrap(),
+                &globals(),
+            )
+            .unwrap();
+        let value = module.get("result").unwrap();
+        let mut lowerer = AnalysisValueLowerer::default();
+        let mut publisher = super::super::Publisher::new(&module);
+        let (root, draft) = if regional {
+            publisher.track_retention_regions().unwrap();
+            let root = publisher.capture_provider(value, &mut lowerer, 0).unwrap();
+            (
+                root,
+                publisher.seal_regions(&mut lowerer, &[&[root]]).unwrap(),
+            )
+        } else {
+            let root = publisher.capture(value, &mut lowerer).unwrap();
+            (root, publisher.seal(&mut lowerer).unwrap())
+        };
+        drop(lowerer);
+        let module = module.freeze().unwrap();
+        let frozen =
+            super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+                .unwrap();
+        let root = frozen.published(root).unwrap();
+        assert_eq!(root.arena().originals().retained_root_records(), 2);
+        drop(frozen);
+        drop(module);
+
+        let mut replay = OriginalReplay::default();
+        let original = replay.owned_root(&root, |_, _| unreachable!()).unwrap();
+        let PublishedNode::Tuple(range) = root.node() else {
+            panic!("root tuple")
+        };
+        let children = TupleRef::from_value(original.value()).unwrap();
+        for (edge, &parent) in root
+            .arena()
+            .edges(*range)
+            .unwrap()
+            .iter()
+            .zip(children.content())
+        {
+            let container = root.arena().resolve(edge).unwrap();
+            let (range, values): (_, Vec<_>) = match container.node() {
+                PublishedNode::Dictionary(range) => (
+                    *range,
+                    DictRef::from_value(parent)
+                        .unwrap()
+                        .iter()
+                        .flat_map(|(key, value)| [key, value])
+                        .collect(),
+                ),
+                PublishedNode::Set(range) => (
+                    *range,
+                    SetRef::unpack_value_opt(parent).unwrap().iter().collect(),
+                ),
+                PublishedNode::Struct { values, .. } => (
+                    *values,
+                    StructRef::from_value(parent)
+                        .unwrap()
+                        .iter()
+                        .map(|(_, value)| value)
+                        .collect(),
+                ),
+                _ => panic!("expected captured container"),
+            };
+            let edges = container.arena().edges(range).unwrap();
+            assert_eq!(edges.len(), values.len());
+            for (edge, expected) in edges.iter().zip(values) {
+                let child = container.arena().resolve(edge).unwrap();
+                let recovered = replay.owned_root(&child, |_, _| Ok(())).unwrap();
+                assert!(recovered.value().ptr_eq(expected));
+            }
+        }
+    }
+}
+
+#[test]
 fn split_originals_promote_only_the_child_with_a_foreign_carrier() {
     use starlark::values::tuple::AllocTuple;
 

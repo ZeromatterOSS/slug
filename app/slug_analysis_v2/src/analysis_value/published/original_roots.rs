@@ -9,9 +9,13 @@ use slug_loading_v2::provider::StarlarkDepsetSuccessorGen as Successor;
 use starlark::eval::ExecutionLimit;
 use starlark::values::FrozenValue;
 use starlark::values::OwnedFrozenValue;
+use starlark::values::UnpackValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
+use starlark::values::dict::DictRef;
 use starlark::values::list::ListRef;
+use starlark::values::set::SetRef;
+use starlark::values::structs::StructRef;
 use starlark::values::tuple::TupleRef;
 use starlark_map::unordered_map::UnorderedMap;
 
@@ -553,16 +557,42 @@ where
                 TupleRef::from_value(parent).map(TupleRef::content)
             }
             .ok_or_else(|| "original sequence kind changed during freeze".to_owned())?;
-            let edges = edges(*range)?;
-            if children.len() != edges.len() {
-                return Err("original sequence length changed during freeze"
-                    .to_owned()
-                    .into());
-            }
-            charge(edges.len(), 0)?;
-            for (edge, &child) in edges.iter().zip(children) {
-                visit(edge, child, charge)?;
-            }
+            visit_ordered(
+                edges(*range)?,
+                children.len(),
+                children.iter().copied(),
+                charge,
+                &mut visit,
+            )?;
+        }
+        PublishedNode::Dictionary(range) => {
+            let dict = DictRef::from_value(parent)
+                .ok_or_else(|| "original dictionary kind changed during freeze".to_owned())?;
+            let entries = dict.iter();
+            visit_ordered(
+                edges(*range)?,
+                entries.len() * 2,
+                entries.flat_map(|(key, value)| [key, value]),
+                charge,
+                &mut visit,
+            )?;
+        }
+        PublishedNode::Set(range) => {
+            let set = SetRef::unpack_value_opt(parent)
+                .ok_or_else(|| "original set kind changed during freeze".to_owned())?;
+            visit_ordered(edges(*range)?, set.len(), set.iter(), charge, &mut visit)?;
+        }
+        PublishedNode::Struct { values, .. } => {
+            let structure = StructRef::from_value(parent)
+                .ok_or_else(|| "original struct kind changed during freeze".to_owned())?;
+            let fields = structure.iter();
+            visit_ordered(
+                edges(*values)?,
+                fields.len(),
+                fields.map(|(_, value)| value),
+                charge,
+                &mut visit,
+            )?;
         }
         PublishedNode::Provider(provider) => {
             let edges = edges(provider.values)?;
@@ -643,6 +673,30 @@ where
             }
         }
         _ => {}
+    }
+    Ok(())
+}
+
+fn visit_ordered<'v, Charge>(
+    edges: PublishedEdges<'_>,
+    count: usize,
+    children: impl Iterator<Item = Value<'v>>,
+    charge: &mut Charge,
+    visit: &mut impl FnMut(PublishedEdge, Value<'v>, &mut Charge) -> Result<(), String>,
+) -> Result<(), ReplayError>
+where
+    Charge: FnMut(usize, usize) -> Result<(), ReplayError>,
+{
+    // Freeze preserves the sequence order, including SmallMap entries and
+    // SmallSet members. Capture emits edges in that same order.
+    if count != edges.len() {
+        return Err("original container membership changed during freeze"
+            .to_owned()
+            .into());
+    }
+    charge(count, 0)?;
+    for (edge, child) in edges.iter().zip(children) {
+        visit(edge, child, charge)?;
     }
     Ok(())
 }
