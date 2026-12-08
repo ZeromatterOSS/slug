@@ -131,11 +131,11 @@ Metered edge sharing spends 124,661 visits across 497 attempts against a
 340,311-visit forecast. DICE refuses at 131,296 facts and configuration at
 131,156. Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
-The largest draft spends zero optional packing visits across its first 53 seals.
-Scalar reservation cuts pre-binding visits from 60,645 to 59,638. Recovering
-ordered container children moves the terminal refusal from 131,087 retained
-facts to storage nodes. The 53.900 s O3 replay returns 903 Generate entries,
-386 Archives and 433 finalizations. One import still refuses at 131,421 facts.
+Scalar reservation cuts pre-binding visits from 60,645 to 59,638. Exact
+container root recovery reaches the storage-node cap. The traced 54.001 s O3
+replay returns 903 Generate entries, 386 Archives and 433 finalizations.
+Configuration reaches 65,542 nodes adding a 26-row source File shard.
+Its 9,453 source rows use 5,300 native backings. DICE refuses at 131,367 facts.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
