@@ -117,21 +117,21 @@ skip per lookup step. In the same O3 binary, widening the inline mask from
 8 to 64 partitions cuts slot 5 from 181 to 160 visits and 76 to 64 predecessor
 probes. Audit entry rises from 539 to 793 visits. Both extended replays bind
 53 regions, exhaust work at slot 11 and return all 903 Generate entries.
-In two replay orders, a local guard mask cuts slot 5 guard probes from 15–16
-to 9–11. Candidate lanes spend 161–306 more visits certifying rebased rows.
-Both stop at slot 11. One suffix-only control completes slot 11. Retire the
-mask. The 1,251-row region spends 1,251 visits on File-store inspections
+The local guard mask saves 4–7 slot 5 probes and spends 161–306 more visits
+certifying rebased rows. One control reaches slot 12. Retire the mask.
+The 1,251-row region spends 1,251 visits on File-store inspections
 and 479 on backing-table probes. In the paired O3 replay, eight inline word
 slots with hit promotion cut that region's certification from 1,774 to
 1,528 visits and the draft's rebased row certification from 3,587 to 2,835.
 Audit entry rises from 580 to 666 visits. Both lanes stop at slot 11.
 Direct local depset audits eliminate two allocations totaling 148 bytes in
-the O3 singleton and 130-leaf checks. The extended replay stops at slot 11.
+the O3 singleton and 130-leaf checks. Package-grouped target names cut probes
+in the 1,251-row region from 157 to 120. Audit entry rises from 647 to 745
+visits in the paired O3 replay. Both lanes stop at slot 11.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
-Exact name-table reuse across allocations could save two DICE facts and
-three configuration facts. Their totals are 131,311 and 131,159 against
-the 131,072 cap. All 452 Build API, 233 Analysis and eight pinned Bazel checks
-pass at O3.
+Exact name-table reuse can save two DICE facts and three configuration facts.
+Their totals are 131,311 and 131,159 against the 131,072 cap. O3 checks pass
+for 29 Identity, 452 Build API, 233 Analysis and eight pinned Bazel cases.
 The dense source-shard trial cuts the source regions from 46 to 15 and DICE
 facts from 131,311 to 131,085 against the 131,072 cap. Changed File coverage
 grows the draft from 12,662 to 12,764 rows and reduces completed binds from

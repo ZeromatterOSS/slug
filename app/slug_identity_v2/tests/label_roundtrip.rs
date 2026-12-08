@@ -95,8 +95,14 @@ fn source_target_text_shares_storage_within_its_pool() {
     let pool = SourceTargetNames::new(1, 4096);
     let first = CanonicalLabel::parse("@@one//:src/lib.rs").unwrap();
     let second = CanonicalLabel::parse("@@other//:src/lib.rs").unwrap();
-    let first_shared = first.with_target(pool.share(first.target()).unwrap());
-    let second_shared = second.with_target(pool.share(second.target()).unwrap());
+    let first_shared = first.with_target(
+        pool.share_in_package(first.target(), first.package())
+            .unwrap(),
+    );
+    let second_shared = second.with_target(
+        pool.share_in_package(second.target(), second.package())
+            .unwrap(),
+    );
     assert_eq!(first_shared, first);
     assert_eq!(second_shared, second);
     assert_eq!(

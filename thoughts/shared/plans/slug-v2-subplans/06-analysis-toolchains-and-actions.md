@@ -182,11 +182,11 @@ admission charges both live buffers. Every row keeps its ID and original
 slot, and source aliases keep their storage edges to anchors.
 Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
-equality, ordering and hashing. Configured source targets obtain names and
-guarded ordinals from a bounded workspace pool. Native source Files carry a
-workspace ordinal minted with the actual allocation. A package hash selects
-one of 64 fixed counters. Each counter supplies a contiguous ordinal range
-with its own backing words. Arena certificates count
+equality, ordering and hashing. Configured source targets share text in a
+bounded workspace pool. A package hash selects an active 64-slot word for
+new names. Native source Files mint their workspace ordinals at allocation
+through 64 package counters, each with its own contiguous ordinal range.
+Arena certificates count
 exact repository and package allocations and merge weighted masks for File
 backings and target names. Each inherited word includes the corresponding
 predecessor bits. Source forecasts include full backing capacity.

@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use allocative::Allocative;
+use starlark_map::StarlarkHashValue;
 use starlark_map::small_set::SmallSet;
 
 use crate::repo::CanonicalRepoName;
@@ -53,6 +54,48 @@ pub struct SourceTargetNames {
 struct SourceTargetNameState {
     names: SmallSet<TargetName>,
     bytes: usize,
+    ordinals: SourceTargetOrdinals,
+}
+
+const SOURCE_PACKAGE_LANES: usize = 64;
+const SOURCE_NAME_WORD_BITS: u32 = u64::BITS;
+
+struct SourceTargetOrdinals {
+    next_word: u32,
+    // Zero means the lane has no open word. Only a fresh word can issue slot zero.
+    next_in_lane: [u32; SOURCE_PACKAGE_LANES],
+}
+
+impl Default for SourceTargetOrdinals {
+    fn default() -> Self {
+        Self {
+            next_word: 0,
+            next_in_lane: [0; SOURCE_PACKAGE_LANES],
+        }
+    }
+}
+
+impl SourceTargetOrdinals {
+    fn allocate(&mut self, mut lane: usize) -> Option<u32> {
+        let mut slot = self.next_in_lane[lane];
+        if slot == 0 {
+            if let Some(first) = self.next_word.checked_mul(SOURCE_NAME_WORD_BITS) {
+                self.next_word += 1;
+                slot = first;
+            } else {
+                // Once the ordinal space is committed to words, use any
+                // remaining slots before exhausting it.
+                lane = self.next_in_lane.iter().position(|&next| next != 0)?;
+                slot = self.next_in_lane[lane];
+            }
+        }
+        self.next_in_lane[lane] = if slot % SOURCE_NAME_WORD_BITS == SOURCE_NAME_WORD_BITS - 1 {
+            0
+        } else {
+            slot + 1
+        };
+        Some(slot)
+    }
 }
 
 impl SourceTargetNames {
@@ -66,29 +109,65 @@ impl SourceTargetNames {
     }
 
     pub fn share(&self, name: &TargetName) -> Option<TargetName> {
+        self.share_for(name, None)
+    }
+
+    /// Share text across packages and group newly admitted names by package.
+    pub fn share_in_package(
+        &self,
+        name: &TargetName,
+        package: &PackageIdentifier,
+    ) -> Option<TargetName> {
+        self.share_for(name, Some(package))
+    }
+
+    fn share_for(
+        &self,
+        name: &TargetName,
+        package: Option<&PackageIdentifier>,
+    ) -> Option<TargetName> {
         let mut state = self.state.lock().expect("source target names");
         let text = name.as_str();
         if let Some(found) = state.names.get(text) {
             return Some(found.clone());
         }
-        let ordinal = state.names.len();
         let storage = SharedText::<SourceTargetOrdinal>::allocation_bytes(text.len());
         // Include both the dense entry and hash table with room for growth.
         let bytes = state
             .bytes
             .checked_add(storage + 4 * (size_of::<TargetName>() + size_of::<usize>()))?;
-        if ordinal >= self.name_limit || bytes > self.byte_limit {
+        if state.names.len() >= self.name_limit || bytes > self.byte_limit {
             return None;
         }
+        let lane = package.map_or(0, |package| {
+            StarlarkHashValue::new(package).get() as usize % SOURCE_PACKAGE_LANES
+        });
         let ordinal = SourceTargetOrdinal {
             scope: self.scope.clone(),
-            ordinal: ordinal as u32,
+            ordinal: state.ordinals.allocate(lane)?,
         };
         let shared = TargetName(TargetNameStorage::Scoped(SharedText::new(ordinal, text)));
         state.names.insert_unique_unchecked(shared.clone());
         state.bytes = bytes;
         Some(shared)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn source_name_ordinals_preserve_word_locality_and_admit_the_final_slots() {
+    let mut ordinals = SourceTargetOrdinals::default();
+    for offset in 0..SOURCE_NAME_WORD_BITS {
+        assert_eq!(ordinals.allocate(0), Some(offset));
+        assert_eq!(ordinals.allocate(1), Some(SOURCE_NAME_WORD_BITS + offset));
+    }
+    ordinals.next_word = u32::MAX / SOURCE_NAME_WORD_BITS;
+    let last_word = u32::MAX - (SOURCE_NAME_WORD_BITS - 1);
+    assert_eq!(ordinals.allocate(0), Some(last_word));
+    for slot in last_word + 1..=u32::MAX {
+        assert_eq!(ordinals.allocate(1), Some(slot));
+    }
+    assert_eq!(ordinals.allocate(0), None);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]

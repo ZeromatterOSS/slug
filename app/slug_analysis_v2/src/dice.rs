@@ -5540,7 +5540,9 @@ impl ConfiguredNodeAnalysisKey {
                             .global_data()
                             .get::<slug_identity_v2::SourceTargetNames>()
                             .ok()
-                            .and_then(|names| names.share(label.target()))
+                            .and_then(|names| {
+                                names.share_in_package(label.target(), label.package())
+                            })
                             .unwrap_or_else(|| label.target().clone());
                         let mut source = label.with_target(target);
                         source.share_package_backing(package.runfiles_package().package());
