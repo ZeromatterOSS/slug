@@ -32,7 +32,7 @@ fn public_raw_delegate_preserves_full_body_work_foreign_guards_and_owner_order()
             }
             let expected_c = if !strict && !raw_first { 100 } else { 0 };
             assert_eq!(b.certified_shared_visits, expected_c);
-            assert_eq!(b.charged_visits(), 106 - expected_c);
+            assert_eq!(b.charged_visits(), 105 - expected_c);
             assert_eq!(
                 (
                     b.shared_payload.nodes,
@@ -43,8 +43,8 @@ fn public_raw_delegate_preserves_full_body_work_foreign_guards_and_owner_order()
                 (f.shape.nodes, f.shape.edges, f.shape.bytes, f.shape.visits)
             );
             assert_eq!(b.local_shape().depth, own.retained_shape().depth);
-            assert_eq!(b.local_shape().visits, 108);
-            assert_eq!(b.intrinsic_shape().visits, 6);
+            assert_eq!(b.local_shape().visits, 107);
+            assert_eq!(b.intrinsic_shape().visits, 5);
             assert_eq!(b.shared_seen.len(), 1);
             let foreign = fact(21);
             let foreign_input = SharedPublicationInput::new(foreign.clone());
@@ -57,7 +57,7 @@ fn public_raw_delegate_preserves_full_body_work_foreign_guards_and_owner_order()
             assert_eq!(b.shared_payload.visits, 200);
             assert_eq!(b.certified_shared_visits, expected_c);
             b.audit_owner_shape(&foreign_owner).unwrap();
-            assert_eq!(b.charged_visits(), before + 106);
+            assert_eq!(b.charged_visits(), before + 105);
             assert_eq!(
                 b.certified_shared_visits, expected_c,
                 "a later owner cannot promote a raw foreign body"
@@ -96,7 +96,7 @@ fn public_raw_delegate_checks_full_depth_before_hits_and_poison_before_new_guard
             b.shared_seen.len(),
             Arc::strong_count(&f)
         ),
-        (before.0 + 2, before.1, before.2)
+        (before.0 + 1, before.1, before.2)
     );
     assert_eq!(b.shared_payload.visits, 100);
     assert_eq!(b.certified_shared_visits, 0);

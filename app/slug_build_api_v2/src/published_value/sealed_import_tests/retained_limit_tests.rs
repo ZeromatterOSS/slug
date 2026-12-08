@@ -80,12 +80,11 @@ fn full_fact_limit_seals_exactly_and_refuses_the_next_real_stored_reference() {
 #[test]
 fn owner_full_fact_boundary_is_checked_before_arc_with_same_small_work_prefix() {
     for extra in [0, 1] {
-        // Actual repeated references stay paid, even though one immutable
-        // shared allocation is retained. This differs from the simple constructor fixture.
+        // Each shared reference is paid. Only the first access audits the body.
         let shared = SharedPublicationInput::new(Arc::new(Leaf));
         // New counting work29: setup8 +two capacity scan units per3
         // buckets +scan controls2 +one shared read +root6 +finish6.
-        let constructor_work = 2 + 2 * 128 + 1 + 3 + 29;
+        let constructor_work = 2 + 128 + 1 + 1 + 3 + 29;
         let declaration_references = 128 + 1;
         let canonical_body_and_references = 2 + 1 + declaration_references;
         let prior = pair(RETAINED_FACT_LIMIT - canonical_body_and_references + extra);

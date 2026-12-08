@@ -56,7 +56,7 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
     draft.charge_visit().unwrap();
 
     draft.audit_shared_input_at_depth(&root, 1).unwrap();
-    assert_eq!(draft.intrinsic_shape().visits, 7);
+    assert_eq!(draft.intrinsic_shape().visits, 6);
     assert_eq!(draft.owner_draft_shape().visits, 1);
 
     draft.audit_owner_shape(&child_owner).unwrap();
@@ -65,7 +65,7 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
     let retained_with_import = draft.owner_draft_shape();
     draft.import(imported.clone()).unwrap();
     let intrinsic = draft.intrinsic_shape();
-    assert_eq!(intrinsic.visits, 14);
+    assert_eq!(intrinsic.visits, 13);
     let retained = draft.owner_draft_shape();
     assert_eq!(retained.visits, 3);
     assert_eq!(retained.visits, retained_with_import.visits);
@@ -83,7 +83,7 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
             intrinsic.depth
         ),
     );
-    assert_eq!(draft.charged_visits(), 16);
+    assert_eq!(draft.charged_visits(), 15);
     assert_eq!(draft.owners().len(), 1);
     assert_eq!(draft.imports().len(), 1);
 

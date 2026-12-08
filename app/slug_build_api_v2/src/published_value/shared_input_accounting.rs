@@ -1,8 +1,10 @@
 use super::*;
 use crate::published_value::owner::OwnerSharedAudit;
 
-// Typed temporary frame fields/control allowance, paid by the caller BEFORE
-// invoking the recursive frame (including completed memo hits).
+// The caller prepays the reference check before reading a child handle.
+// Only a new body enters the recursive frame and pays the remaining allowance.
+const SHARED_REFERENCE_BYTES: usize = std::mem::size_of::<PublicationShape>()
+    + std::mem::size_of::<(&SharedPublicationInput, usize, usize, bool)>();
 const SHARED_FRAME_BYTES: usize = std::mem::size_of::<PublicationShape>() * 8
     + std::mem::size_of::<(&SharedPublicationInput, usize, bool)>() * 8;
 
@@ -36,23 +38,24 @@ impl PublishedValueArenaBuilder {
             SharedAdmission::Raw(input) => (input, false),
             SharedAdmission::Owner(witness) => (witness.input(), !self.strict_shared_audit),
         };
-        let result = (|| {
-            self.charge_closure_visit()?;
-            self.charge_bytes(SHARED_FRAME_BYTES)?;
-            self.audit_shared_node(input, depth, certified)
-        })();
+        let result = self
+            .charge_shared_reference()
+            .and_then(|()| self.audit_shared_reference(input, depth, certified));
         if result.is_err() {
             self.failed_budget = true;
         }
         result
     }
-    fn audit_shared_node(
+    fn charge_shared_reference(&mut self) -> Result<(), PublishedValueError> {
+        self.charge_closure_visit()?;
+        self.charge_bytes(SHARED_REFERENCE_BYTES)
+    }
+    fn audit_shared_reference(
         &mut self,
         input: &SharedPublicationInput,
         depth: usize,
         certified: bool,
     ) -> Result<(), PublishedValueError> {
-        self.charge_closure_visit()?;
         self.charge_owner_edge()?;
         let full = input.retained_shape();
         self.observe_closure_depth(
@@ -60,16 +63,25 @@ impl PublishedValueArenaBuilder {
                 .checked_add(full.depth)
                 .ok_or(PublishedValueError::Limit("closure depth"))?,
         )?;
-        // The caller prepaid the new descriptor/iteration/active-state work
-        // before borrowing this input or invoking this frame, even on a hit.
-        let shape = input.intrinsic_shape();
-        if shape.visits > NODE_LIMIT {
-            return Err(PublishedValueError::Limit("storage visits"));
-        }
         let key = input.storage_identity();
         if self.shared_seen.contains_key(&key) || self.inherited_shared(key)? {
             // A paid raw body is never promoted/refunded by a later owner path.
             return Ok(());
+        }
+        self.charge_closure_visit()?;
+        self.charge_bytes(SHARED_FRAME_BYTES - SHARED_REFERENCE_BYTES)?;
+        self.audit_new_shared_body(input, key, depth, certified)
+    }
+    fn audit_new_shared_body(
+        &mut self,
+        input: &SharedPublicationInput,
+        key: usize,
+        depth: usize,
+        certified: bool,
+    ) -> Result<(), PublishedValueError> {
+        let shape = input.intrinsic_shape();
+        if shape.visits > NODE_LIMIT {
+            return Err(PublishedValueError::Limit("storage visits"));
         }
         if self.shared_active.contains(&key) {
             return Err(PublishedValueError::Invalid("shared input cycle"));
@@ -166,12 +178,9 @@ impl PublishedValueArenaBuilder {
             let children = input.shared_inputs();
             let mut index = 0;
             while index < children.len() {
-                // Pay the new iteration/descriptor work and the child frame
-                // BEFORE the child-handle read or recursive invocation.
-                self.charge_closure_visit()?;
-                self.charge_bytes(SHARED_FRAME_BYTES)?;
+                self.charge_shared_reference()?;
                 let child = &children[index];
-                self.audit_shared_node(child, child_depth, certified)?;
+                self.audit_shared_reference(child, child_depth, certified)?;
                 index += 1;
             }
             self.shared_seen.insert(key, input.clone());

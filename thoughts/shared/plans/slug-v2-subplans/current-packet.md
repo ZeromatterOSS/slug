@@ -67,9 +67,12 @@ with eight pinned Bazel CrateInfo and action comparisons.
 
 The header dependency summary skips walking children when their direct
 references account for the full count. The 255- and 256-child cases retain
-all references with at most two producer visits. Matched extended O3
-replays reach 386 Archives and 433 finalizations. Both still hit 65,536
-producer visits, with the final refusal in shared-input auditing.
+all references with at most two producer visits. A completed shared-input
+guard needs one reference visit plus any inherited proof searches. All
+436 Build API, 238 Analysis and eight pinned Bazel checks pass at O3.
+The 53.891 s extended replay reaches 386 Archives and 433 finalizations.
+The final refusal moves from shared-input auditing to row-backing accounting
+at the same 65,536 producer visits. The self-query gate remains open.
 
 ### Retained Build and profiling
 

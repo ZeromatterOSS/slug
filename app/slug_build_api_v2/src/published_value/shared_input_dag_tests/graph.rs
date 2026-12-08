@@ -9,7 +9,7 @@ fn expanded_diamond_keeps_complete_shape_but_admits_only_actual_unique_bodies() 
     let mut b = PublishedValueArenaBuilder::new();
     b.audit_shared_input(&input, 0).unwrap();
     assert_eq!(b.shared_payload.visits, 5 + NODE_LIMIT / 2);
-    assert_eq!(b.charged_visits(), 5 + NODE_LIMIT / 2 + 6);
+    assert_eq!(b.charged_visits(), 5 + NODE_LIMIT / 2 + 5);
     assert_eq!(b.shared_seen.len(), 2);
     assert!(b.shared_active.is_empty());
     assert_eq!(
@@ -46,7 +46,7 @@ fn composite_strict_certified_orders_import_and_reseal_keep_full_facts() {
         (strict.shared_payload.visits, strict.certified_shared_visits),
         (105, 0)
     );
-    assert_eq!(strict.charged_visits(), 113); // 105 + six encounters + owner/root
+    assert_eq!(strict.charged_visits(), 112); // 105 + five visits for the shared graph + owner/root
     for raw_first in [false, true] {
         let mut b = PublishedValueArenaBuilder::new();
         if raw_first {

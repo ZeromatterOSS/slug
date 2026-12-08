@@ -207,6 +207,31 @@ fn pad_work(b: &mut PublishedValueArenaBuilder, remaining: usize) {
 }
 
 #[test]
+fn completed_shared_input_pays_only_for_its_new_reference() {
+    let payload = fact(1);
+    let input = SharedPublicationInput::new(payload.clone());
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder.audit_shared_input(&input, 0).unwrap();
+    let guards = Arc::strong_count(&payload);
+    pad_work(&mut builder, 1);
+    let before = BYTE_LIMIT - SHARED_REFERENCE_BYTES;
+    builder
+        .charge_bytes(before - builder.charged_bytes())
+        .unwrap();
+    let edges = builder.owner_edges;
+    builder
+        .audit_shared_input(&input, DEPTH_LIMIT - payload.shape.depth)
+        .expect("a completed shared input needs only the reference admission");
+    assert_eq!(builder.charged_visits(), NODE_LIMIT);
+    assert_eq!(builder.charged_bytes(), BYTE_LIMIT);
+    assert_eq!(builder.owner_edges, edges + 1);
+    assert_eq!(builder.closure_depth, DEPTH_LIMIT);
+    assert_eq!(builder.shared_payload.visits, payload.shape.visits);
+    assert_eq!(Arc::strong_count(&payload), guards);
+    assert!(builder.audit_shared_input(&input, 0).is_err());
+}
+
+#[test]
 fn completed_owner_and_raw_orders_keep_full_facts_without_refunding_paid_work() {
     let f = fact(6);
     let own = owner(&f);
@@ -219,9 +244,9 @@ fn completed_owner_and_raw_orders_keep_full_facts_without_refunding_paid_work() 
     certified_first.audit_owner_shape(&own).unwrap();
     certified_first.audit_shared_input(&input, 0).unwrap();
     assert_eq!(raw_first.certified_shared_visits, 0);
-    assert_eq!(raw_first.charged_visits(), 106);
+    assert_eq!(raw_first.charged_visits(), 105);
     assert_eq!(certified_first.certified_shared_visits, 100);
-    assert_eq!(certified_first.charged_visits(), 6);
+    assert_eq!(certified_first.charged_visits(), 5);
     assert_eq!(
         shape_fields(raw_first.local_shape()),
         shape_fields(certified_first.local_shape())
