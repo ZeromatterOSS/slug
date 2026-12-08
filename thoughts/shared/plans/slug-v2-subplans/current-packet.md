@@ -115,6 +115,12 @@ audit reaches import slot 11 of 49 before the cap. Source-only regions hold
 4,432 rows across 46 arenas. DICE and configuration reach 131,311 and
 131,159 import facts. All 448 Build API, 233 Analysis and eight pinned Bazel
 checks pass at O3. The 54.050 s replay returns all 903 locked Generate entries.
+The dense source-shard trial at O3 reduces the largest draft's source-only
+regions from 46 to 15 and DICE's retained import facts from 131,311 to 131,085
+against the 131,072 cap. Complete File coverage changes with shard membership.
+The largest draft grows from 12,662 to 12,764 rows and exhausts producer visits
+after 20 region binds, down from 53. Keep the positional shard layout and
+reduce the visit cost of exact backing proofs before revisiting shard density.
 The 27 s gate is open.
 
 ### Retained Build and profiling
