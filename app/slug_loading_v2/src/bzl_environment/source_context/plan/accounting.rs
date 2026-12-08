@@ -31,7 +31,7 @@ pub(in crate::bzl_environment::source_context) fn identity_prefix(
         1,
         size_of::<BzlModuleIdentity>()
             .saturating_add(label.package().repo().as_str().len())
-            .saturating_add(label.package().package().as_str().len())
+            .saturating_add(label.package().package().retained_capacity_bytes())
             .saturating_add(label.target().as_str().len())
             .saturating_add(label.mapping_id().map_or(0, |v| v.as_str().len()))
             .saturating_add(id.source.retained_text_bytes().ok_or_else(limit)?)

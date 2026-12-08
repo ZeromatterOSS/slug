@@ -73,6 +73,11 @@ available for additional packing. Bind counts stay at 38 of 42 and 32 of 37.
 The command separately refuses at 133,265 facts. All 510 focused O3 checks
 and eight pinned Bazel CrateInfo comparisons passed.
 
+Sharing package text cuts the tagged closure to 133,180 facts in a 54.533 s
+O3 replay. There are 402 packing visits left and both bind counts hold. The
+tagged region has zero local package backings. All 550 focused O3 checks and
+eight pinned Bazel CrateInfo comparisons passed.
+
 ### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both

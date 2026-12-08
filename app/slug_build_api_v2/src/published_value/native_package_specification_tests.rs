@@ -108,7 +108,10 @@ fn package_audit_covers_both_sets_arrays_and_hidden_publication() {
     let plain = info(Default::default());
     let text_bytes: usize = ["one", "tree", "tree/no", "tree/excluded"]
         .into_iter()
-        .map(|p| p.len() + 2 * std::mem::size_of::<compact_str::CompactString>())
+        .map(|p| {
+            package(p).package().retained_capacity_bytes()
+                + 2 * std::mem::size_of::<compact_str::CompactString>()
+        })
         .sum();
     assert_eq!(
         shape(&value, 0).bytes - shape(&plain, 0).bytes,

@@ -134,30 +134,18 @@ fn owned_identity_mapping_and_workspace_spare_capacity_remains_in_complete_shape
     let left = certify(a, &mut Budget::default());
     let right = certify(b, &mut Budget::default());
     assert_eq!(left, right);
-    let extra = right.raw().explicit_rows()[0].1.identity.repository_mapping[0]
-        .0
-        .retained_capacity_bytes()
-        - "first".len()
-        + right.raw().explicit_rows()[0].1.identity.repository_mapping[0]
-            .1
-            .retained_capacity_bytes()
-        - "one+".len()
-        + right.raw().explicit_rows()[0]
-            .1
-            .identity
-            .label
-            .target()
-            .retained_capacity_bytes()
-        - "defs.bzl".len()
-        + match &right.raw().explicit_rows()[0].1.identity.source {
-            slug_build_api_v2::ModuleSourceOrigin::Workspace(p) => {
-                p.capacity() - p.as_os_str().len()
-            }
+    let capacity = |table: &CertifiedSourceTable| {
+        let identity = &table.raw().explicit_rows()[0].1.identity;
+        let (apparent, canonical) = &identity.repository_mapping[0];
+        let workspace = match &identity.source {
+            slug_build_api_v2::ModuleSourceOrigin::Workspace(path) => path.capacity(),
             _ => unreachable!(),
         };
+        apparent.retained_capacity_bytes() + canonical.retained_capacity_bytes() + workspace
+    };
     assert_eq!(
         right.declarations()[0].retained_shape().bytes
             - left.declarations()[0].retained_shape().bytes,
-        extra
+        capacity(&right) - capacity(&left)
     );
 }

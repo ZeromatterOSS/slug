@@ -1015,7 +1015,9 @@ fn resolve_configured_condition_target<'a>(
                         .await
                     );
                     label = match resolve_configured_attribute(actual, &conditions.values) {
-                        Ok(CoercedAttributeValue::Label(selected)) => Arc::unwrap_or_clone(selected),
+                        Ok(CoercedAttributeValue::Label(selected)) => {
+                            Arc::unwrap_or_clone(selected)
+                        }
                         Ok(_) => {
                             return analysis_semantic_complete(Err(AnalysisError::message(
                                 "native alias actual must resolve to a label",
@@ -2968,11 +2970,12 @@ async fn compute_configured_platform(
     let (actual, platform) =
         analysis_value!(observed_actual_result(ctx, &key.0, requested_result).await);
     if key.1.configuration().kind() == ConfigurationKind::Exec {
-        let normalized =
-            match execution_configuration(ctx, key.1.configuration(), actual.label()).await {
-                Ok(configuration) => ConfiguredTargetKey::new(actual.label().clone(), configuration),
-                Err(error) => return analysis_semantic_complete(Err(error)),
-            };
+        let normalized = match execution_configuration(ctx, key.1.configuration(), actual.label())
+            .await
+        {
+            Ok(configuration) => ConfiguredTargetKey::new(actual.label().clone(), configuration),
+            Err(error) => return analysis_semantic_complete(Err(error)),
+        };
         if normalized != actual {
             let platform =
                 analysis_value!(resolution_platform(ctx, key.0.dupe(), normalized).await);
@@ -5540,7 +5543,7 @@ impl ConfiguredNodeAnalysisKey {
                             .and_then(|names| names.share(label.target()))
                             .unwrap_or_else(|| label.target().clone());
                         let mut source = label.with_target(target);
-                        source.share_repository_backing(package.runfiles_package().package().repo());
+                        source.share_package_backing(package.runfiles_package().package());
                         let ordinals = ctx
                             .global_data()
                             .get::<slug_build_api_v2::SourceArtifactOrdinals>()
@@ -5845,13 +5848,16 @@ impl ConfiguredNodeAnalysisKey {
                     crate::configured_target::ConfiguredEdgeKind::ConstraintSetting,
                 )];
                 let providers = slug_build_api_v2::ProviderCollection::from_values(
-                    vec![ProviderValue::ConstraintValueInfo(slug_build_api_v2::ConstraintValueInfo::new(
-                        label.clone(),
-                        actual.key().label().clone(),
-                        actual.constraint_setting_default().cloned(),
-                    ))],
+                    vec![ProviderValue::ConstraintValueInfo(
+                        slug_build_api_v2::ConstraintValueInfo::new(
+                            label.clone(),
+                            actual.key().label().clone(),
+                            actual.constraint_setting_default().cloned(),
+                        ),
+                    )],
                     false,
-                ).expect("a native constraint value supplies one typed provider");
+                )
+                .expect("a native constraint value supplies one typed provider");
                 return root_analysis_driver_complete(native_configured_result(
                     package,
                     self.node.clone(),

@@ -174,11 +174,13 @@ stores aliases as ordinal indexes into the anchor rows. Prefix ranks take only
 the bits required by the alias count, and targets use the narrower absolute or
 relative range. The mask and target words share an allocation. Each alias
 owns its original slot and storage edge and borrows the anchor's descriptor.
-Configured source labels share the loaded package's repository text and draw
-target names from a bounded workspace pool. Native source Files also carry a
-workspace ordinal minted with the actual allocation. Arena certificates count
-exact repository allocations and merge weighted masks for File backings and
-target names. Each inherited word includes the corresponding predecessor bits.
+Configured source labels share the loaded package's repository and package
+text and draw target names from a bounded workspace pool. Package paths own
+thin Arc slices and preserve text equality, ordering and hashing. Native source
+Files carry a workspace ordinal minted with the actual allocation. Arena
+certificates count exact repository and package allocations and merge weighted
+masks for File backings and target names. Each inherited word includes the
+corresponding predecessor bits.
 Action outputs use the same word merge with an ordinal minted in the owning
 allocation. On 64-bit targets the ordinal fits in the record's padding.
 Root, path, kind and metadata determine output equality, ordering and hashing.

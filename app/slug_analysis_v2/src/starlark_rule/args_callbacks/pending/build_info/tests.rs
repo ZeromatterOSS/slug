@@ -28,8 +28,8 @@ fn source_template_strings_and_new_header_validation_pay_same_ledger_before_copy
     let label = ApparentLabel::parse("@repository//long/package:long_target")
         .unwrap()
         .resolve(&mapping);
-    let bytes =
-        "repository".len() + "long/package".len() + "long_target".len() + "actual-mapping-id".len();
+    // The template clone holds guards for repository and package text.
+    let bytes = "long_target".len() + "actual-mapping-id".len();
     for (template, copy_bytes) in [
         (AnalysisArtifact::Source(label.clone()), bytes),
         (

@@ -1,6 +1,6 @@
 //! Borrowed, closed native frontier. Every byte/work charge precedes retention.
-use super::*;
 use super::builder::owner_file_stores::FileStore;
+use super::*;
 use crate::AnalysisArtifact;
 use crate::AnalysisValue;
 use crate::AnalysisValueKind;
@@ -13,9 +13,16 @@ mod depset;
 mod owner;
 
 pub(super) fn text(b: &mut PublishedValueArenaBuilder, s: &str) -> Result<(), PublishedValueError> {
+    text_storage(b, s.len())
+}
+
+fn text_storage(
+    b: &mut PublishedValueArenaBuilder,
+    capacity: usize,
+) -> Result<(), PublishedValueError> {
     b.charge_visit()?;
     b.charge_owner_edge()?;
-    b.charge_bytes(s.len() + std::mem::size_of::<compact_str::CompactString>())
+    b.charge_bytes(capacity + std::mem::size_of::<compact_str::CompactString>())
 }
 fn strings<'a>(
     b: &mut PublishedValueArenaBuilder,
@@ -55,7 +62,13 @@ pub(super) fn label_storage(label: &slug_identity_v2::CanonicalLabel) -> (usize,
             .saturating_add(text.len())
             .saturating_add(std::mem::size_of::<compact_str::CompactString>())
     });
-    (edges, bytes.saturating_add(label_target_allocation_overhead(label)))
+    let package = label.package().package();
+    (
+        edges,
+        bytes
+            .saturating_add(package.retained_capacity_bytes() - package.as_str().len())
+            .saturating_add(label_target_allocation_overhead(label)),
+    )
 }
 
 fn label_target_allocation_overhead(label: &slug_identity_v2::CanonicalLabel) -> usize {
@@ -86,7 +99,7 @@ fn package_path(
         b.producer_scratch().charge_visit()?;
         b.charge_owner_edge()
     } else {
-        text(b, path.as_str())
+        text_storage(b, path.retained_capacity_bytes())
     }
 }
 fn root_artifact_label(
@@ -637,11 +650,17 @@ pub(super) fn provider_value(
         }
         P::FeatureFlagInfo(v) => text(b, v.value()),
         P::ConstraintValueInfo(v) => {
-            b.charge_bytes(std::mem::size_of::<crate::constraint_value_info::ConstraintValueData>() + 2 * std::mem::size_of::<usize>())?;
+            b.charge_bytes(
+                std::mem::size_of::<crate::constraint_value_info::ConstraintValueData>()
+                    + 2 * std::mem::size_of::<usize>(),
+            )?;
             label(b, v.value())?;
             label(b, v.setting())?;
             if let Some(default) = v.default_value() {
-                b.charge_bytes(std::mem::size_of::<slug_identity_v2::CanonicalLabel>() + 2 * std::mem::size_of::<usize>())?;
+                b.charge_bytes(
+                    std::mem::size_of::<slug_identity_v2::CanonicalLabel>()
+                        + 2 * std::mem::size_of::<usize>(),
+                )?;
                 label(b, default)?;
             }
             Ok(())

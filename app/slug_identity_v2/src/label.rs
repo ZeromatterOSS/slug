@@ -508,11 +508,20 @@ impl CanonicalLabel {
         self.package.share_repository_backing(repository);
     }
 
+    /// Share the loaded package's text when it denotes this exact package.
+    pub fn share_package_backing(&mut self, package: &PackageIdentifier) {
+        if self.package == *package {
+            self.package = package.clone();
+        } else {
+            self.share_repository_backing(package.repo());
+        }
+    }
+
     /// Lengths of the owned strings copied when cloning this label.
     pub fn cloned_text_lengths(&self) -> [usize; 4] {
         [
             0,
-            self.package.package().as_str().len(),
+            0,
             self.target.clone_text_bytes(),
             self.mapping_id()
                 .map_or(0, |mapping| mapping.as_str().len()),

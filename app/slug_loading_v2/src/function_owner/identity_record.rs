@@ -8,7 +8,7 @@ fn prefix(identity: &BzlModuleIdentity) -> anyhow::Result<PublicationShape> {
     let mapping_id = identity.label.mapping_id();
     let bytes = (std::mem::size_of::<BzlModuleIdentity>() + 2 * std::mem::size_of::<usize>())
         .saturating_add(identity.label.package().repo().as_str().len())
-        .saturating_add(identity.label.package().package().as_str().len())
+        .saturating_add(identity.label.package().package().retained_capacity_bytes())
         .saturating_add(identity.label.target().as_str().len())
         .saturating_add(mapping_id.map_or(0, |mapping| mapping.as_str().len()))
         .saturating_add(

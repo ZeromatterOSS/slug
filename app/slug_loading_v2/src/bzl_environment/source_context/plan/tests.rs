@@ -486,7 +486,7 @@ fn split_identity_walk_keeps_independent_full_callback_tape_and_error_order() {
         // walkers and the wrapper that now composes those walkers.
         let prefix = size_of::<BzlModuleIdentity>()
             .saturating_add(label.package().repo().as_str().len())
-            .saturating_add(label.package().package().as_str().len())
+            .saturating_add(label.package().package().retained_capacity_bytes())
             .saturating_add(label.target().as_str().len())
             .saturating_add(label.mapping_id().map_or(0, |v| v.as_str().len()))
             .saturating_add(id.source.retained_text_bytes().unwrap())

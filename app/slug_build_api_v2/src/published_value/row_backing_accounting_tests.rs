@@ -727,12 +727,11 @@ fn pooled_source_target_names_compose_across_sealed_predecessors() {
 }
 
 #[test]
-fn source_arenas_share_only_the_guarded_repository_name() {
-    let repo = slug_identity_v2::CanonicalRepoName::new("project+").unwrap();
-    let source = |name: &str, share: bool| {
-        let mut label = CanonicalLabel::parse(&format!("@@project+//:{name}")).unwrap();
+fn source_arenas_share_only_guarded_package_text() {
+    let source = |owner: &slug_identity_v2::PackageIdentifier, name: &str, share: bool| {
+        let mut label = CanonicalLabel::parse(&format!("{owner}:{name}")).unwrap();
         if share {
-            label.share_repository_backing(&repo);
+            label.share_package_backing(owner);
         }
         let value = AnalysisValue::artifact(AnalysisArtifact::Source(label));
         let mut draft = PublishedValueArenaBuilder::new();
@@ -743,22 +742,27 @@ fn source_arenas_share_only_the_guarded_repository_name() {
             .unwrap();
         finish(draft).unwrap()
     };
-    let left = source("one", true);
-    let shared = source("two", true);
-    let distinct = source("two", false);
-    assert_eq!(shared.shape().visits, distinct.shape().visits);
-
-    let compose = |right| {
-        let mut draft = PublishedValueArenaBuilder::new();
-        draft.import(left.clone()).unwrap();
-        draft.import(right).unwrap();
-        finish(draft).unwrap().shape()
-    };
-    let shared = compose(shared);
-    let distinct = compose(distinct);
-    assert_eq!(shared.nodes, distinct.nodes);
-    assert_eq!(shared.edges, distinct.edges);
-    assert_eq!(shared.visits + 1, distinct.visits);
+    for (package, saved) in [("", 1), ("src/core", 2)] {
+        let owner = slug_identity_v2::PackageIdentifier::parse_bazel_package_identifier(&format!(
+            "@@project+//{package}"
+        ))
+        .unwrap();
+        let left = source(&owner, "one", true);
+        let shared = source(&owner, "two", true);
+        let distinct = source(&owner, "two", false);
+        assert_eq!(shared.shape().visits, distinct.shape().visits);
+        let compose = |right| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.import(left.clone()).unwrap();
+            draft.import(right).unwrap();
+            finish(draft).unwrap().shape()
+        };
+        let shared = compose(shared);
+        let distinct = compose(distinct);
+        assert_eq!(shared.nodes, distinct.nodes);
+        assert_eq!(shared.edges, distinct.edges);
+        assert_eq!(shared.visits + saved, distinct.visits);
+    }
 }
 
 #[test]
@@ -1114,7 +1118,7 @@ fn final_row_merge_reuses_only_the_existing_external_index() {
         hidden_files(&mut builder, first.clone());
         hidden_files(&mut builder, separate.clone());
         let rows = builder.finish_row_backings();
-        assert_eq!(rows.entries.len(), 2);
+        assert_eq!(rows.entries.len(), 4);
         assert_eq!(file_store_backings(&rows), 2);
         assert_eq!(rows.repeated_visits, body);
         // Only the repetition summary and potentially overlapping lookups
@@ -1677,7 +1681,7 @@ fn packed_source_artifacts_share_only_exact_allocations() {
             AnalysisValue::native_source_artifact(label.clone(), pack.then_some(&ordinals))
         };
         let first = make(&shared);
-        let separate = make(&shared);
+        let separate = make(&CanonicalLabel::parse("@@//pkg:file").unwrap());
         let other =
             AnalysisValue::native_source_artifact(shared.clone(), pack.then_some(&other_scope));
         let external = make(&external);
@@ -1714,7 +1718,7 @@ fn packed_source_artifacts_share_only_exact_allocations() {
             );
         }
         // The native File-store owner and arena both guard this exact leaf.
-        // Independent but equal Files in either scope carry their own facts.
+        // Independent Files pay separate body facts. The reused package still shares its text.
         let owner = |file: AnalysisValue| {
             let mut draft = PublishedValueArenaBuilder::new();
             let files = AnalysisDepset::new(DepsetOrder::Default, vec![file], Vec::new()).unwrap();
@@ -1733,7 +1737,7 @@ fn packed_source_artifacts_share_only_exact_allocations() {
         };
         let exact = import(first.clone());
         let distinct = import(separate);
-        assert_eq!(distinct, import(other));
+        assert_eq!(distinct - 1, import(other));
         assert_eq!(distinct - exact, source_artifact_visits(&shared) as usize);
 
         // Two weights in the same ordinal block preserve their own facts.
@@ -1759,8 +1763,10 @@ fn packed_source_artifacts_share_only_exact_allocations() {
 #[test]
 fn source_artifacts_share_the_complete_backing_across_seals_and_imports() {
     let label = CanonicalLabel::parse("@@//pkg:source").unwrap();
-    let retained = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
-    let separate = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+    let retained = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+    let separate = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:source").unwrap(),
+    ));
     assert_eq!(retained, separate);
     let install = |builder: &mut PublishedValueArenaBuilder, value: &AnalysisValue| {
         let atom = builder.native_atom_borrowed(value).unwrap();
@@ -1993,7 +1999,7 @@ fn distinct_source_anchors_with_one_alias_each_share_descriptors() {
     assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
     assert_eq!(packed.shape().nodes, dense.shape().nodes);
     assert_eq!(packed.shape().edges, dense.shape().edges);
-    assert_eq!(packed.0.row_backings.len(), values.len());
+    assert_eq!(packed.0.row_backings.len(), values.len() * 2);
     assert_eq!(dense.shape().visits - packed.shape().visits, 76);
     assert!(packed.shape().bytes < dense.shape().bytes);
     for index in 0..values.len() {
@@ -2015,11 +2021,12 @@ fn singleton_file_stores_share_artifact_backing_without_sharing_store_facts() {
 
     let label = CanonicalLabel::parse("@@//pkg:tool").unwrap();
     let source_visits = source_artifact_visits(&label) as usize;
-    let files = FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(
-        label.clone(),
-    ));
+    let files =
+        FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(label));
     let file = files.executable_file().unwrap();
-    let distinct_file = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+    let distinct_file = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:tool").unwrap(),
+    ));
 
     let mut a = PublishedValueArenaBuilder::new();
     let hidden = a.files_to_run_atom_borrowed(&files).unwrap();

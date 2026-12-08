@@ -42,7 +42,7 @@ impl Sources {
             .retained_text_bytes()
             .ok_or("source authority origin byte overflow")?
             .saturating_add(identity.label.package().repo().as_str().len())
-            .saturating_add(identity.label.package().package().as_str().len())
+            .saturating_add(identity.label.package().package().retained_capacity_bytes())
             .saturating_add(identity.label.target().as_str().len());
         for (a, c) in &*identity.repository_mapping {
             self.step()?;

@@ -132,13 +132,9 @@ pub(super) fn pure_candidate<'v>(
             self.graph
                 .charge_bytes(
                     label
-                        .package()
-                        .repo()
-                        .as_str()
-                        .len()
-                        .saturating_add(label.package().package().as_str().len())
-                        .saturating_add(label.target().as_str().len())
-                        .saturating_add(label.mapping_id().map_or(0, |id| id.as_str().len())),
+                        .cloned_text_lengths()
+                        .into_iter()
+                        .fold(0usize, usize::saturating_add),
                 )
                 .map_err(|e| e.to_string())
         }

@@ -332,10 +332,11 @@ pub(super) enum RowBackingKind {
     HeaderDependencies,
     ProviderIdentity,
     RepositoryName,
+    PackagePath,
 }
 
 impl RowBackingKind {
-    const COUNT: usize = Self::RepositoryName as usize + 1;
+    const COUNT: usize = Self::PackagePath as usize + 1;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, allocative::Allocative)]
@@ -449,19 +450,25 @@ impl RowBacking {
 
     pub(super) fn source_artifact(
         value: &AnalysisValue,
-    ) -> Option<(Self, Option<Self>, ArtifactBackingBits)> {
+    ) -> Option<(Self, [Option<Self>; 2], ArtifactBackingBits)> {
         let (key, label) = value.source_artifact_backing()?;
         let repository = label
             .package()
             .repo()
             .storage_identity()
             .map(|key| Self::new(key, RowBackingKind::RepositoryName, 1));
+        let package = label
+            .package()
+            .package()
+            .storage_identity()
+            .map(|key| Self::new(key, RowBackingKind::PackagePath, 1));
         let target = label.target().source_name_slot();
         let artifact = Self::new(
             key,
             RowBackingKind::SourceArtifact,
             source_artifact_visits(label)
                 - u32::from(repository.is_some())
+                - u32::from(package.is_some())
                 - u32::from(target.is_some()),
         );
         let bits = ArtifactBackingBits {
@@ -477,7 +484,7 @@ impl RowBacking {
             }),
             target: target.map(|slot| backing_bit(slot, BackingWordKind::TargetName, 1)),
         };
-        Some((artifact, repository, bits))
+        Some((artifact, [repository, package], bits))
     }
 
     pub(super) fn artifact(
@@ -507,13 +514,13 @@ impl RowBacking {
                 ))
             }
             AnalysisValueKind::Artifact(AnalysisArtifact::Source(_)) => {
-                let (artifact, repository, bits) = Self::source_artifact(value)
+                let (artifact, [repository, package], bits) = Self::source_artifact(value)
                     .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
                 Ok((
                     [
                         bits.artifact.is_none().then_some(artifact),
                         repository,
-                        None,
+                        package,
                     ],
                     bits,
                 ))
@@ -702,13 +709,13 @@ impl PublishedValueArenaBuilder {
         match row {
             PublishedNode::SourceArtifact(file) => match &file.0 {
                 SourceArtifactStorage::Anchor { value, .. } if collect => {
-                    let (backing, repository, bits) = RowBacking::source_artifact(value)
+                    let (backing, texts, bits) = RowBacking::source_artifact(value)
                         .ok_or(PublishedValueError::Invalid("source artifact backing"))?;
                     if bits.artifact.is_none() {
                         self.index_row_backing(backing)?;
                     }
-                    if let Some(repository) = repository {
-                        self.index_row_backing(repository)?;
+                    for text in texts.into_iter().flatten() {
+                        self.index_row_backing(text)?;
                     }
                     self.index_backing_words(bits)?;
                 }

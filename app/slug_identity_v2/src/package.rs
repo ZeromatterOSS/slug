@@ -23,8 +23,8 @@ use triomphe::ThinArc;
 
 use crate::repo::CanonicalRepoName;
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Allocative)]
-pub struct PackagePath(Option<Box<str>>);
+#[derive(Clone, Allocative)]
+pub struct PackagePath(Option<ThinArc<(), u8>>);
 
 #[derive(Clone, Allocative)]
 pub struct TargetName(TargetNameStorage);
@@ -119,16 +119,31 @@ impl PackagePath {
                 ));
             }
         }
-        Ok(Self(Some(Box::from(value))))
+        Ok(Self::from_validated(value))
+    }
+
+    fn from_validated(value: &str) -> Self {
+        Self(Some(ThinArc::from_header_and_slice((), value.as_bytes())))
     }
 
     pub fn as_str(&self) -> &str {
-        self.0.as_deref().unwrap_or("")
+        self.0.as_ref().map_or("", |text| {
+            // SAFETY: both parsers store bytes from a str in this immutable slice.
+            unsafe { std::str::from_utf8_unchecked(&text.slice) }
+        })
     }
 
     /// Retained allocation capacity; semantic identity uses the string contents.
     pub fn retained_capacity_bytes(&self) -> usize {
-        self.as_str().len()
+        let align = size_of::<usize>();
+        self.0.as_ref().map_or(0, |text| {
+            (text.slice.len() + 2 * align).next_multiple_of(align)
+        })
+    }
+
+    /// Address of the shared text while the owning path remains live.
+    pub fn storage_identity(&self) -> Option<usize> {
+        self.0.as_ref().map(|text| text.slice.as_ptr() as usize)
     }
 
     pub fn default_target_name(&self) -> Result<TargetName, String> {
@@ -153,6 +168,26 @@ impl fmt::Debug for PackagePath {
 impl Hash for PackagePath {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.as_str().hash(state);
+    }
+}
+
+impl PartialEq for PackagePath {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for PackagePath {}
+
+impl PartialOrd for PackagePath {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PackagePath {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
     }
 }
 
@@ -392,7 +427,7 @@ fn parse_bazel_package_path(value: &str) -> Result<PackagePath, String> {
     {
         return Err("package name component contains only '.' characters".to_owned());
     }
-    Ok(PackagePath(Some(Box::from(value))))
+    Ok(PackagePath::from_validated(value))
 }
 
 impl fmt::Display for PackagePath {
@@ -411,4 +446,18 @@ impl fmt::Display for PackageIdentifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}//{}", self.repo, self.package)
     }
+}
+
+#[test]
+fn package_paths_share_clones_and_order_by_text() {
+    let first = PackagePath::parse("módulo/β").unwrap();
+    let same_text = PackagePath::parse("módulo/β").unwrap();
+    let cloned = first.clone();
+    assert_eq!(first, same_text);
+    assert_eq!(first.storage_identity(), cloned.storage_identity());
+    assert_ne!(first.storage_identity(), same_text.storage_identity());
+    assert_eq!(cloned.as_str(), "módulo/β");
+    assert_eq!(PackagePath::root().storage_identity(), None);
+    assert!(PackagePath::root() < PackagePath::parse("a").unwrap());
+    assert!(PackagePath::parse("aa").unwrap() < PackagePath::parse("z").unwrap());
 }

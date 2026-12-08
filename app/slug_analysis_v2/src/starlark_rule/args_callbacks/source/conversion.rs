@@ -45,7 +45,7 @@ fn identity_bytes<'a>(
         .ok_or("Args source origin byte overflow")?;
     for length in [
         label.package().repo().as_str().len(),
-        label.package().package().as_str().len(),
+        label.package().package().retained_capacity_bytes(),
         label.target().as_str().len(),
         label.mapping_id().map_or(0, |id| id.as_str().len()),
     ] {

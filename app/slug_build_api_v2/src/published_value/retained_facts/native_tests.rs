@@ -19,7 +19,10 @@ fn implicit_root_package_uses_no_text_record_and_keeps_logical_work() {
     assert_eq!(root.edges, nested.edges);
     assert_eq!(
         nested.bytes - root.bytes,
-        std::mem::size_of::<compact_str::CompactString>() + 3
+        std::mem::size_of::<compact_str::CompactString>()
+            + slug_identity_v2::PackagePath::parse("pkg")
+                .unwrap()
+                .retained_capacity_bytes()
     );
 }
 

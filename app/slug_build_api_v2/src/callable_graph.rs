@@ -260,7 +260,7 @@ impl CallableSourceAuthority {
     fn module_prefix_bytes(m: &CallableModuleIdentity) -> usize {
         std::mem::size_of::<CallableModuleIdentity>()
             .saturating_add(m.label.package().repo().as_str().len())
-            .saturating_add(m.label.package().package().as_str().len())
+            .saturating_add(m.label.package().package().retained_capacity_bytes())
             .saturating_add(m.label.target().as_str().len())
             .saturating_add(m.label.mapping_id().map_or(0, |id| id.as_str().len()))
             .saturating_add(m.source.retained_text_bytes().unwrap_or(usize::MAX))

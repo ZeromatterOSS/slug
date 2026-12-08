@@ -144,7 +144,7 @@ fn native_retention_covers_full_envelope_and_nested_arc_allocations() {
             .map(|(a, c)| a.as_str().len() + c.as_str().len())
             .sum::<usize>();
     let prefix_bytes = root.label.package().repo().as_str().len()
-        + root.label.package().package().as_str().len()
+        + root.label.package().package().retained_capacity_bytes()
         + root.label.target().as_str().len()
         + root.label.mapping_id().map_or(0, |id| id.as_str().len())
         + root.source.retained_text_bytes().unwrap();

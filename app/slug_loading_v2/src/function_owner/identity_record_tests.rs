@@ -34,12 +34,12 @@ fn previous_shape(identity: &BzlModuleIdentity) -> PublicationShape {
         5,
         2,
     );
-    for text in [
-        identity.label.package().repo().as_str(),
-        identity.label.package().package().as_str(),
-        identity.label.target().as_str(),
+    for bytes in [
+        identity.label.package().repo().as_str().len(),
+        identity.label.package().package().retained_capacity_bytes(),
+        identity.label.target().as_str().len(),
     ] {
-        add_shape(&mut shape, fact(text.len(), 0, 0), 2).unwrap();
+        add_shape(&mut shape, fact(bytes, 0, 0), 2).unwrap();
     }
     if let Some(mapping) = identity.label.mapping_id() {
         add_shape(&mut shape, fact(mapping.as_str().len(), 1, 0), 2).unwrap();

@@ -107,7 +107,7 @@ fn identity_charges(
     let label = &identity.label;
     let raw = std::mem::size_of::<BzlModuleIdentity>()
         .saturating_add(label.package().repo().as_str().len())
-        .saturating_add(label.package().package().as_str().len())
+        .saturating_add(label.package().package().retained_capacity_bytes())
         .saturating_add(label.target().as_str().len())
         .saturating_add(label.mapping_id().map_or(0, |id| id.as_str().len()))
         .saturating_add(identity.source.retained_text_bytes().unwrap_or(usize::MAX))
