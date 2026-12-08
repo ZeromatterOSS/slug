@@ -274,9 +274,10 @@ the exact label guard. Derived artifacts share the same label text proof.
 Owner headers and artifact references keep their own charges.
 Imports and seals
 use one guarded row per ordered name table. Provider schemas and complete,
-identically ordered field lists reuse their source allocations. Published
-provider rows reuse the original immutable user identity allocation and tag
-known builtins. Each instance keeps its schema, fields and occurrence.
+identically ordered field lists reuse their source allocations. Provider
+constructors and instances share the exact guarded user identity backing.
+Known builtin instances use tags. Each instance keeps its schema, fields
+and occurrence.
 Fixed builtin layouts use canonical static name tables and check each value
 edge. Native DefaultInfo and PlatformInfo store field handles inline.
 Direct derived artifact rows share the exact configured owner label records and

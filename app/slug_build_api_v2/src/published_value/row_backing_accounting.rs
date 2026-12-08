@@ -780,25 +780,14 @@ impl PublishedValueArenaBuilder {
             },
             PublishedNode::Provider(provider) if collect => {
                 if let Some(identity) = provider.identity.as_ref().user_id() {
-                    let bytes = identity.retained_identity_bytes();
-                    if let Some(ordinal) = identity.backing_ordinal() {
-                        let word =
-                            backing_bit((0, ordinal.get()), BackingWordKind::ProviderIdentity, 1);
-                        self.index_backing_word_with_bytes(word, bytes)?;
-                    } else {
-                        self.index_row_backing_and_bytes(
-                            RowBacking::new(
-                                identity.storage_identity(),
-                                RowBackingKind::ProviderIdentity,
-                                1,
-                            ),
-                            bytes,
-                        )?;
-                    }
+                    self.index_provider_identity(identity)?;
                 }
                 if let Some(files) = &provider.files_to_run {
                     self.index_files_to_run(&files.0)?;
                 }
+            }
+            PublishedNode::ProviderConstructor(constructor) if collect => {
+                self.index_provider_identity(&constructor.id)?;
             }
             PublishedNode::FileTarget(target) => match &target.default {
                 FileTargetDefault::View(default) if validate => {
@@ -877,6 +866,26 @@ impl PublishedValueArenaBuilder {
             self.index_runfiles(&support.runfiles)?;
         }
         Ok(())
+    }
+
+    fn index_provider_identity(
+        &mut self,
+        identity: &crate::ProviderId,
+    ) -> Result<(), PublishedValueError> {
+        let bytes = identity.retained_identity_bytes();
+        if let Some(ordinal) = identity.backing_ordinal() {
+            let word = backing_bit((0, ordinal.get()), BackingWordKind::ProviderIdentity, 1);
+            self.index_backing_word_with_bytes(word, bytes)
+        } else {
+            self.index_row_backing_and_bytes(
+                RowBacking::new(
+                    identity.storage_identity(),
+                    RowBackingKind::ProviderIdentity,
+                    1,
+                ),
+                bytes,
+            )
+        }
     }
 
     fn index_runfiles(&mut self, runfiles: &RetainedRunfiles) -> Result<(), PublishedValueError> {

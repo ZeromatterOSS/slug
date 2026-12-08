@@ -823,6 +823,64 @@ fn sealed_providers_share_the_descriptor_and_keep_each_row_paid() {
 }
 
 #[test]
+fn constructors_and_instances_share_their_exact_provider_backing_across_imports() {
+    let id = || crate::ProviderId::new("//pkg:defs.bzl", "Info").unwrap();
+    let shared_id = id();
+    let constructor = {
+        let mut draft = PublishedValueArenaBuilder::new();
+        row(
+            &mut draft,
+            PublishedNode::ProviderConstructor(PublishedProviderConstructor {
+                id: shared_id.clone(),
+                schema: PublishedProviderSchema::Schemaless,
+                init: None,
+            }),
+        );
+        finish(draft).unwrap()
+    };
+    let instance = |identity| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let values = draft.append_edges(&[]).unwrap();
+        row(
+            &mut draft,
+            PublishedNode::Provider(PublishedProvider {
+                identity: crate::ProviderIdentity::user(identity).into(),
+                has_schema: false,
+                names: Arc::<[_]>::from([]).into(),
+                values,
+                files_to_run: None,
+            }),
+        );
+        finish(draft).unwrap()
+    };
+    let same = instance(shared_id.clone());
+    let distinct_id = id();
+    assert_eq!(shared_id, distinct_id);
+    let distinct = instance(distinct_id);
+    let closure = |imports: [&PublishedValueArena; 2]| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        for arena in imports {
+            draft.import(arena.clone()).unwrap();
+        }
+        finish(draft).unwrap().shape()
+    };
+    for (shared, separate) in [
+        (
+            closure([&constructor, &same]),
+            closure([&constructor, &distinct]),
+        ),
+        (
+            closure([&same, &constructor]),
+            closure([&distinct, &constructor]),
+        ),
+    ] {
+        assert_eq!(shared.nodes, separate.nodes);
+        assert_eq!(shared.edges, separate.edges);
+        assert_eq!(shared.visits + 1, separate.visits);
+    }
+}
+
+#[test]
 fn fixed_builtin_provider_retains_its_identity_in_the_row() {
     let add_provider = |b: &mut PublishedValueArenaBuilder, identity| {
         let values = b.append_edges(&[]).unwrap();
