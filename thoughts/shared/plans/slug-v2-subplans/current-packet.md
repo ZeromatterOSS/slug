@@ -117,6 +117,10 @@ skip per lookup step. In the same O3 binary, widening the inline mask from
 8 to 64 partitions cuts slot 5 from 181 to 160 visits and 76 to 64 predecessor
 probes. Audit entry rises from 539 to 793 visits. Both extended replays bind
 53 regions, exhaust work at slot 11 and return all 903 Generate entries.
+In two replay orders, a local guard mask cuts slot 5 guard probes from 15–16
+to 9–11. Candidate lanes spend 161–306 more visits certifying rebased rows.
+Both stop at slot 11. One suffix-only control completes slot 11. Retire the
+mask and profile the earlier row certification work.
 The largest sealed seed covers 121,349 facts, versus 8,093 for slot 11.
 Exact name-table reuse across allocations could save two DICE facts and
 three configuration facts. Their totals are 131,311 and 131,159 against
