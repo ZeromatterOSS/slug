@@ -64,6 +64,26 @@ impl CapturedValue {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CapturedSourceImport {
+    slot: NonZeroU32,
+    import: PublishedImportId,
+}
+
+impl CapturedSourceImport {
+    pub(crate) fn edge(self, value: CapturedValue) -> Result<PublishedEdge, PublishedValueError> {
+        if value.arena != self.slot {
+            return Err(PublishedValueError::Invalid(
+                "captured source shard binding",
+            ));
+        }
+        Ok(PublishedEdge::Imported {
+            arena: self.import,
+            node: value.node,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 enum FileCoordinate {
     Capture(CapturedValue),
@@ -941,26 +961,48 @@ impl CaptureOrigins {
         graph: &mut PublishedValueArenaBuilder,
     ) -> Result<PublishedEdge, PublishedValueError> {
         let origin = self.arenas.get_mut(value.arena);
-        // The caller has paid for the value encounter. Reuse the coordinate
-        // only while this draft owns the exact arena registered there.
-        let arena = if let Some(id) = origin
-            .import
-            .filter(|id| graph.matches_import(*id, &origin.guard))
-        {
-            id
-        } else {
-            let id = graph.import(origin.guard.clone())?;
-            origin.import = Some(id);
-            id
-        };
         Ok(PublishedEdge::Imported {
-            arena,
+            arena: origin.admit_import(graph)?,
             node: value.node,
+        })
+    }
+
+    pub(crate) fn import_source_shard(
+        &mut self,
+        slot: NonZeroU32,
+        graph: &mut PublishedValueArenaBuilder,
+    ) -> Result<CapturedSourceImport, PublishedValueError> {
+        let origin = self.arenas.get_mut(slot);
+        if !origin.source_shard {
+            return Err(PublishedValueError::Invalid("captured source shard"));
+        }
+        Ok(CapturedSourceImport {
+            slot,
+            import: origin.admit_import(graph)?,
         })
     }
 
     pub(crate) fn scratch_bytes(&self) -> usize {
         self.bytes + self.arenas.bytes + self.file_aliases.bytes
+    }
+}
+
+impl CapturedArena {
+    fn admit_import(
+        &mut self,
+        graph: &mut PublishedValueArenaBuilder,
+    ) -> Result<PublishedImportId, PublishedValueError> {
+        // The caller has paid for the value encounter. Reuse the coordinate
+        // only while this draft owns the exact arena registered there.
+        if let Some(id) = self
+            .import
+            .filter(|id| graph.matches_import(*id, &self.guard))
+        {
+            return Ok(id);
+        }
+        let id = graph.import(self.guard.clone())?;
+        self.import = Some(id);
+        Ok(id)
     }
 }
 

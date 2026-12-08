@@ -10,6 +10,7 @@ use slug_loading_v2::provider::StarlarkDepsetView;
 use slug_loading_v2::subrule_invocation::AnalysisArtifactValue;
 
 use super::*;
+use crate::analysis_value::published::CapturedSourceImport;
 use crate::analysis_value::published::CapturedValue;
 
 struct Frame<'v> {
@@ -23,7 +24,13 @@ struct Frame<'v> {
 #[derive(Clone, Copy)]
 enum PendingSuccessor<'v> {
     Direct(Value<'v>),
+    Source(CapturedValue),
     Resolved(PublishedDepsetInput),
+}
+
+struct SourceDemand {
+    members: usize,
+    import: Option<CapturedSourceImport>,
 }
 
 #[derive(Default)]
@@ -32,7 +39,7 @@ struct Draft<'v> {
     successors: Vec<PendingSuccessor<'v>>,
     edges: Vec<PublishedDepsetInput>,
     source_members: UnorderedMap<CapturedValue, ()>,
-    source_coverage: UnorderedMap<NonZeroU32, usize>,
+    source_coverage: UnorderedMap<NonZeroU32, SourceDemand>,
     frame_credit: storage::PeakCredit,
     successor_credit: storage::PeakCredit,
     edge_credit: storage::PeakCredit,
@@ -184,6 +191,7 @@ impl<'v> PublicationBuilder<'v> {
                     PendingSuccessor::Resolved(PublishedDepsetInput::direct(edge));
                 continue;
             };
+            draft.successors[index] = PendingSuccessor::Source(origin);
             if draft.source_members.contains_key(&origin) {
                 continue;
             }
@@ -193,21 +201,29 @@ impl<'v> PublicationBuilder<'v> {
             )?;
             draft.source_members.insert(origin, ());
             let slot = origin.arena_slot();
-            if let Some(count) = draft.source_coverage.get_mut(&slot) {
-                *count += 1;
+            if let Some(demand) = draft.source_coverage.get_mut(&slot) {
+                demand.members += 1;
             } else {
-                draft.source_coverage_credit.map::<NonZeroU32, usize>(
-                    &mut self.graph.producer_scratch(),
-                    draft.source_coverage.len() + 1,
-                )?;
-                draft.source_coverage.insert(slot, 1);
+                draft
+                    .source_coverage_credit
+                    .map::<NonZeroU32, SourceDemand>(
+                        &mut self.graph.producer_scratch(),
+                        draft.source_coverage.len() + 1,
+                    )?;
+                draft.source_coverage.insert(
+                    slot,
+                    SourceDemand {
+                        members: 1,
+                        import: None,
+                    },
+                );
             }
         }
         // A new import retains the whole shard. Select it only when every
         // original row replaces a File that this depset would have retained.
         draft
             .source_coverage
-            .retain(|slot, count| *count == self.capture_origins.source_shard_rows(*slot));
+            .retain(|slot, demand| demand.members == self.capture_origins.source_shard_rows(*slot));
         Ok(())
     }
 
@@ -237,23 +253,44 @@ impl<'v> PublicationBuilder<'v> {
         draft
             .edge_credit
             .vector::<PublishedDepsetInput>(&mut self.graph.producer_scratch(), successors.len())?;
-        for &successor in successors {
+        for (ordinal, &successor) in successors.iter().enumerate() {
             // The host still accounts for every ordered successor and every
             // lowered direct value. Resolved transitive edges need no lookup.
             if !borrow_files {
                 self.host_visit()?;
             }
             let input = match successor {
-                PendingSuccessor::Direct(value) => {
-                    let edge = if borrow_files
-                        && let Some(origin) = self.capture_origins.source_in_shard(value)
-                        && draft.source_coverage.contains_key(&origin.arena_slot())
-                    {
-                        self.step(depth + 1)?;
-                        self.capture_origins
-                            .import_edge(origin, &mut self.graph)
-                            .map_err(|error| error.to_string())?
+                PendingSuccessor::Direct(value) => PublishedDepsetInput::direct(
+                    self.depset_member(id, value, lowerer, depth + 1)?,
+                ),
+                PendingSuccessor::Source(origin) => {
+                    let slot = origin.arena_slot();
+                    let edge = if let Some(demand) = draft.source_coverage.get_mut(&slot) {
+                        // The earlier host visit checked this exact occurrence.
+                        // Pay for its edge and bind each complete shard once.
+                        self.graph
+                            .observe_depth(depth + 1)
+                            .map_err(|e| e.to_string())?;
+                        self.graph.charge_visit().map_err(|e| e.to_string())?;
+                        let import = match demand.import {
+                            Some(import) => import,
+                            None => {
+                                self.host_visit()?;
+                                let import = self
+                                    .capture_origins
+                                    .import_source_shard(slot, &mut self.graph)
+                                    .map_err(|e| e.to_string())?;
+                                demand.import = Some(import);
+                                import
+                            }
+                        };
+                        import.edge(origin).map_err(|e| e.to_string())?
                     } else {
+                        let Some(Successor::Direct(value)) = view.successor(ordinal) else {
+                            return Err(
+                                "a File demand must reference an original direct value".into()
+                            );
+                        };
                         self.depset_member(id, value, lowerer, depth + 1)?
                     };
                     PublishedDepsetInput::direct(edge)

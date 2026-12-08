@@ -369,7 +369,13 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     assert!(source_shard.imports().is_empty());
     let original = sealed.value(id).unwrap();
 
-    for (all_files, same_occurrence) in [(true, true), (false, true), (true, false)] {
+    for (all_files, same_occurrence, repeated) in [
+        (true, true, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, true),
+        (false, true, true),
+    ] {
         let consumer = Module::new();
         let mut materializer = AnalysisValueMaterializer::new(consumer.frozen_heap());
         materializer.track_capture_origins();
@@ -387,16 +393,27 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
                 .frozen_heap()
                 .alloc(AnalysisArtifactValue::from_analysis_value(file.analysis_value()).unwrap())
         };
-        let requested = [first, second];
-        let requested = &requested[..if all_files { 2 } else { 1 }];
+        let mut requested = vec![first];
+        if repeated {
+            requested.push(first);
+        }
+        if all_files {
+            requested.push(second);
+        }
         let mut publisher = super::super::Publisher::new(&consumer);
         publisher
             .attach_capture_origins(materializer.into_capture_origins())
             .unwrap();
         let mut lowerer = AnalysisValueLowerer::default();
+        let remaining = publisher.graph.remaining;
         let id = publisher
-            .capture(alloc_depset(&consumer, requested).to_value(), &mut lowerer)
+            .capture(alloc_depset(&consumer, &requested).to_value(), &mut lowerer)
             .unwrap();
+        if all_files && same_occurrence {
+            // One header, frame entry, frame completion, and shard binding,
+            // plus one examination for each original successor.
+            assert_eq!(remaining - publisher.graph.remaining, 4 + requested.len());
+        }
         let draft = publisher.seal(&mut lowerer).unwrap();
         drop(lowerer);
         let consumer = consumer.freeze().unwrap();

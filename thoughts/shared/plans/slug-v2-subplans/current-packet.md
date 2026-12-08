@@ -87,10 +87,13 @@ constructor cycle validation. Raw cycle tables count toward peak scratch.
 Deferred import groups share only sealed members and preserve stronger
 exact anchors. One group removes a repeated 785–810-visit closure audit.
 Preserving a larger anchor avoids a separate 2,184-visit audit. All 438 Build
-API, 239 Analysis and eight pinned Bazel checks pass at O3. The 53.905 s
-extended replay reaches 386 Archives and 433 finalizations. Both sampled
-55-row regions reach certification. Seal work, retained import facts, and
-Args container membership still refuse. The 27 s self-query gate remains open.
+API, 239 Analysis and eight pinned Bazel checks pass at O3. Both sampled
+55-row regions reach certification. Seal work and retained import facts
+still refuse. Args capture reuses each complete File shard's checked import
+coordinate. The 54.131 s extended O3 replay reaches 386 Archives and 433
+finalizations. All five `starlark_syntax` providers capture. The third
+finishes with 2,484 host visits left after previously refusing at 18.
+Publication visits still cap the replay. The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 
