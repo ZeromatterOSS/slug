@@ -124,18 +124,18 @@ certification from 1,508 to 242 visits and raise audit headroom from 708 to
 next refusal. The retired dense source layout cuts DICE to 131,085 facts
 and drops completed binds to 20 as File coverage changes.
 
-Checked tail bounds remove a second partial-block scan. Narrow import lanes
-save 137–145 backing words. Grouped relocation packs 277 of 281 groups at
-slot 17 and removes 687 edge backing records while admitting 732 more edges.
-Packed indexes save 139–144 words across slot 17, DICE and configuration.
-Seed ranking over rebased imports cuts the largest dispatch from 697 to 572.
-Dense literal fallback and cold retirement cut starlark_syntax to 131,242 facts.
-Direct ranks remove 60–66 words against full masks. Name-array proofs credit
-reused descriptors. Metered edge sharing uses 124,661 visits across 497
-attempts against a 340,311-visit forecast. The 54.217 s O3 replay returns 903
-Generate entries, 386 Archives and 433 finalizations. DICE refuses at 131,296
-facts and configuration at 131,156. The terminal refusal is producer work.
-At O3, 464 Build API, 233 Analysis and eight pinned Bazel cases pass.
+Narrow import lanes and packed indexes save 137–145 and 139–144 words.
+Grouped relocation packs 277 of 281 groups and removes 687 edge backing
+records. Seed ranking cuts the largest dispatch from 697 to 572 visits.
+Direct ranks save 60–66 words. Name-array proofs credit shared descriptors.
+Metered edge sharing spends 124,661 visits across 497 attempts against a
+340,311-visit forecast. At O3, 464 Build API, 233 Analysis and eight pinned
+Bazel cases pass. DICE refuses at 131,296 facts and configuration at 131,156.
+The traced 54.316 s O3 replay returns 903 Generate entries, 386 Archives and
+433 finalizations. The 12,662-row draft starts region 1 imports at 63,424
+visits. At slot 19 it exhausts 65,536 visits admitting imported row backing.
+Those imports paid 495 packed word encounters and 380–384 inherited guard probes
+before adopting any local rows. The single supervised scratch slot was retired.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
