@@ -95,6 +95,7 @@ impl RootFrontiers {
             staged_extra_facts: 0,
             staged_path_pairs: [0; PAIR_OUTCOMES.len()],
             staged_host_paths: HostPathFrontiers::default(),
+            staged_host_metadata: 0,
             staged_reservation_handoffs: 0,
         }));
     }
@@ -114,6 +115,12 @@ impl RootFrontiers {
         if let Some(capture) = &mut self.mixed_windows {
             capture.staged_reservation_handoffs =
                 capture.staged_reservation_handoffs.saturating_add(1);
+        }
+    }
+
+    pub(super) fn record_staged_host_metadata(&mut self, facts: usize) {
+        if let Some(capture) = &mut self.mixed_windows {
+            capture.staged_host_metadata = capture.staged_host_metadata.saturating_add(facts);
         }
     }
 
@@ -174,6 +181,7 @@ impl RootFrontiers {
                 "pair_outcomes": PAIR_OUTCOMES,
                 "pair_counts": capture.staged_path_pairs,
                 "host_paths": capture.staged_host_paths.report(),
+                "host_metadata_facts": capture.staged_host_metadata,
             })),
             "staged_reservation_handoffs": self.mixed_windows.as_ref().map(|capture| capture.staged_reservation_handoffs),
         })
@@ -188,6 +196,7 @@ pub(super) struct MixedWindows {
     staged_extra_facts: usize,
     staged_path_pairs: [usize; PAIR_OUTCOMES.len()],
     staged_host_paths: HostPathFrontiers,
+    staged_host_metadata: usize,
     staged_reservation_handoffs: usize,
 }
 

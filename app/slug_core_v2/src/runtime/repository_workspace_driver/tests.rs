@@ -1608,8 +1608,23 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         normalized.clone(),
         PathObservationOperation::Lstat,
     );
+    let outside = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(normalized.as_path().parent().unwrap()).unwrap(),
+        PathObservationOperation::Lstat,
+    );
+    let host_bytes = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(normalized.as_path().join("BUILD.bazel")).unwrap(),
+        PathObservationOperation::FileBytes,
+    );
     let host_paths = SourcePreparationNeeds::path(
-        slug_workspace_v2::NeedPathObservations::singleton(host.clone()),
+        slug_workspace_v2::NeedPathObservations::try_from_iter([
+            host.clone(),
+            outside.clone(),
+            host_bytes.clone(),
+        ])
+        .unwrap(),
     );
     for (paths, paired) in [
         (digests.try_union(&host_paths).unwrap(), false),
@@ -1632,7 +1647,14 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
             NativeDemandProgress::Workspaces
         ));
         let published = &guard.command().path_observations;
-        assert!(published.get(&host).is_none());
+        assert!(matches!(
+            published.get(&host).map(Arc::as_ref),
+            Some(PathObservationResult::Lstat(PathOperationResult::Present(
+                _
+            )))
+        ));
+        assert!(published.get(&outside).is_none());
+        assert!(published.get(&host_bytes).is_none());
         if paired {
             let expected: [u8; 32] = sha2::Sha256::digest(b"ready").into();
             assert!(matches!(published.get(&digest).map(Arc::as_ref),

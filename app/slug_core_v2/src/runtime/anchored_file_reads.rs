@@ -111,6 +111,37 @@ pub(super) fn published_workspace_batch(
     }
 }
 
+/// Observe only an already-demanded, bounded prefix of checkout metadata
+/// after a successful writer batch. Byte reads stay on the ordinary path turn.
+pub(super) fn staged_host_metadata(
+    command: &NativeDemandCommand<'_>,
+    needs: &SourcePreparationNeeds,
+) -> Vec<PathObservationDemand> {
+    let Some(paths) = needs.path_observations() else {
+        return Vec::new();
+    };
+    let workspace = command
+        .runtime
+        .repository_materializer
+        .workspace()
+        .as_path();
+    paths
+        .demands()
+        .iter()
+        .take_while(|demand| demand.namespace() == PathObservationNamespace::Host)
+        .take(MAX_FACTS)
+        .filter(|demand| {
+            matches!(
+                demand.operation(),
+                PathObservationOperation::Lstat | PathObservationOperation::ReadLink
+            ) && demand.path().as_path().starts_with(workspace)
+                && demand.path().as_path().as_os_str().len() <= MAX_PATH
+                && command.path_observations.get(demand).is_none()
+        })
+        .cloned()
+        .collect()
+}
+
 pub(super) fn extend(
     command: &NativeDemandCommand<'_>,
     paths: &NeedPathObservations,

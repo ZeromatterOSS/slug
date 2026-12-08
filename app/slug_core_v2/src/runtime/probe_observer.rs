@@ -525,6 +525,15 @@ impl Observer {
     }
 
     #[cfg(test)]
+    pub(crate) fn record_staged_host_metadata(&self, facts: usize) {
+        self.test_counters
+            .root_frontiers
+            .lock()
+            .expect("root frontier sampler poisoned")
+            .record_staged_host_metadata(facts);
+    }
+
+    #[cfg(test)]
     pub(crate) fn record_staged_path_pair(
         &self,
         pairing: super::dice::WorkspacePathPair,

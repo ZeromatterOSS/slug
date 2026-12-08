@@ -20,6 +20,12 @@ Graph spans take 10.51 s and 8.44 s wall, using 11.47 s and 54.38 s process CPU.
 Both lanes spend 4.02 s decoding the same XZ input and end at `WorkDeadline`.
 The extended 24-root replay reached 386 Archives and 433 finalizations.
 
+Staged writer turns collect already-demanded checkout metadata through the
+normal observer. Each candidate in the paired O3 replay publishes 560 early
+facts and reaches 110–111 Archives and 157 finalizations, versus 102 and 148
+in both controls. All 49 selected Core and eight pinned Bazel checks pass.
+One control logs a path-resolution invariant panic before `WorkDeadline`.
+
 ### Configured publication
 
 The pooled witness index passes 514 focused O3 tests. The normal O3 CLI

@@ -571,6 +571,17 @@ impl NativeDemandCommand<'_> {
                         needs,
                         PathObservationRound::ValidatedWorkspaceFrontier,
                     )?;
+                } else {
+                    let metadata = super::anchored_file_reads::staged_host_metadata(self, needs);
+                    if !metadata.is_empty() {
+                        let observed =
+                            super::input_image_bridge::observe_command_paths(self, metadata)?;
+                        self.publish_path_observations(&observed)?;
+                        #[cfg(all(test, feature = "native-probe-observer"))]
+                        if let Some(observer) = &self.runtime.probe_observer {
+                            observer.record_staged_host_metadata(observed.observations().len());
+                        }
+                    }
                 }
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(observer) = &self.runtime.probe_observer {

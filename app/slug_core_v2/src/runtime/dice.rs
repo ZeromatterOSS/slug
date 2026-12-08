@@ -9126,12 +9126,19 @@ impl NativeDemandCommand<'_> {
             }
             observed
         };
-        self.check_source_scope()?;
-        self.path_input_ledger
-            .append_observations(&mut self.path_observations, &observed)
-            .map_err(NativeDemandSessionError::PathEpoch)?;
+        self.publish_path_observations(&observed)?;
         finish_probe_phase!(need_phase);
         Ok(Some(NativeDemandProgress::Paths))
+    }
+
+    fn publish_path_observations(
+        &mut self,
+        observed: &PathObservationEpoch,
+    ) -> Result<(), NativeDemandSessionError> {
+        self.check_source_scope()?;
+        self.path_input_ledger
+            .append_observations(&mut self.path_observations, observed)
+            .map_err(NativeDemandSessionError::PathEpoch)
     }
 
     fn associate_terminal_observations(
