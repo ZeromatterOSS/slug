@@ -4,6 +4,7 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::mem::size_of;
 
+use super::packed_rows::RowSpan;
 use super::shared_slices::SharedSlices;
 use super::*;
 
@@ -30,6 +31,7 @@ pub(super) struct SelectedLiterals {
     pub(super) codes: Box<[u32]>,
     pub(super) pages: Box<[LiteralPage]>,
     pub(super) packed: usize,
+    pub(super) span: RowSpan,
     pub(super) unique: usize,
     pub(super) bytes: usize,
 }
@@ -121,9 +123,11 @@ impl LiteralDraft {
             return None;
         }
         let mut packed = 0;
+        let mut span = RowSpan::default();
         let codes = rows
             .iter()
-            .map(|row| {
+            .enumerate()
+            .map(|(row_index, row)| {
                 let Some(text) = row.as_ref().and_then(literal) else {
                     return 0;
                 };
@@ -134,6 +138,7 @@ impl LiteralDraft {
                 let index =
                     lookup(&self.groups[group], rows, text).expect("checked literal lookup");
                 packed += 1;
+                span.observe(row_index);
                 (offset + index + 1) as u32
             })
             .collect();
@@ -143,6 +148,7 @@ impl LiteralDraft {
             codes,
             pages: pages.into_boxed_slice(),
             packed,
+            span,
             unique,
             bytes,
         })

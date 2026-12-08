@@ -129,14 +129,14 @@ save 137–145 backing words. Grouped relocation packs 277 of 281 groups at
 slot 17 and removes 687 edge backing records while admitting 732 more edges.
 Packed indexes save 139–144 words across slot 17, DICE and configuration.
 Sparse seed ranking reads rebased consumer imports and cuts the largest
-dispatch from 697 to 572 visits. The initial closure has 9,113 literal rows
-and 596 strings. Packing declined literal pages raises the refusal from
-131,776 to 131,831 facts. Keeping those rows dense cuts it to 131,393.
-Retiring cold weak entries under pressure raises repeated page records from
-2,496 to 2,930. The next refusals reach 131,242 (starlark_syntax), 131,074
-(DICE) and 131,073 (configuration), against 131,072. The 53.914 s O3 replay
-returns 903 Generate, 386 Archives and 433 finalizations. At O3, 459 Build API,
-233 Analysis and eight Bazel checks pass. The 27 s self-cquery gate is open.
+dispatch from 697 to 572 visits. Dense fallback for declined literal pages
+and cold entry retirement move the starlark_syntax refusal to 131,242 facts.
+Storing ranks only across the packed span removes 29–35 words per sampled
+closure. DICE and configuration pass their previous refusals and stop at later
+imports with 131,799 and 131,211 facts. The starlark_syntax refusal falls from
+131,242 to 131,143 against 131,072. The 54.174 s O3 replay returns 903 Generate,
+386 Archives and 433 finalizations. At O3, 460 Build API, 233 Analysis and
+eight Bazel checks pass. The 27 s self-cquery gate remains open.
 
 ### Retained Build and profiling
 
