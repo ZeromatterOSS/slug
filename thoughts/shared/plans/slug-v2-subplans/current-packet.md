@@ -71,8 +71,8 @@ The row census finds 525 local empty lists and 14,829 across 876 imports.
 Packing empty containers with source aliases saves 459 local records in
 the 54.696 s O3 replay. The tagged seal admits at 119,079 of 131,072 facts,
 down from 133,180. The drafts bind 39 of 42 and 34 of 37 regions before
-producer visits run out during registration. All 512 focused O3 tests and
-eight pinned Bazel CrateInfo comparisons passed.
+producer visits run out ahead of the next region's row adoption. All 512
+focused O3 tests and eight pinned Bazel CrateInfo comparisons passed.
 
 ### Retained Build and profiling
 
