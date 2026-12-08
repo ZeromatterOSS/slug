@@ -13,12 +13,12 @@ action projections on both CLI routes. The 27 s Slug self-cquery gate remains
 open. The single-scope O3 probe with 16 test workers returns all 903 locked
 Generate entries. It reaches 40 Archives and 82 finalizations before
 `SourceAttempts` refusal at 18.4–18.5 s. The [command-owned][cold-stages]
-24-root O3 probe at `0d67e6d89` returns all 903 locked Generate entries on both
-lanes. At the 27 s work deadline it reaches 102 Archives and 148 finalizations
-with one worker, and 185 Archives and 231 finalizations with 16 test workers.
-Graph spans take 10.51 s and 8.44 s wall, using 11.47 s and 54.38 s process CPU.
-Both lanes spend 4.02 s decoding the same XZ input and end at `WorkDeadline`.
-The extended 24-root replay reached 386 Archives and 433 finalizations.
+24-root O3 sweep at `b39fce6d1` returns all 903 locked Generate entries and
+reaches `WorkDeadline` in every lane. At 1, 4, 8 and 16 workers it completes
+111, 159, 184 and 188 Archives, with 157, 205, 231 and 234 finalizations.
+Mixed graph wall time is 8.17, 6.90, 6.23 and 5.81 s. From eight to sixteen
+test workers, graph CPU rises from 40.2 to 53.4 s. XZ stays near 4.02 s.
+An earlier extended 24-root replay reached 386 Archives and 433 finalizations.
 
 Staged writer turns collect already-demanded checkout metadata through the
 normal observer. Each candidate in the paired O3 replay publishes 560 early
@@ -31,6 +31,12 @@ and reuse in the same transaction. All 144 Workspace, 49 selected Core and
 eight pinned Bazel checks pass at O3. The staged replay reaches 110 Archives
 and 156 finalizations before `WorkDeadline`. The path-resolution panic does
 not recur.
+
+The wider checkout traversal trial reaches 103 Archives in both O3 lanes,
+versus 110–111 in the controls. Retire the scheduling change. Directory
+listings account for 1,588–1,590 of the remaining sampled checkout demands
+and file bytes for 590 in each trial. One control and one candidate expose
+`HandleDropped` as a Bzlmod Host package-lookup panic at the deadline.
 
 ### Configured publication
 

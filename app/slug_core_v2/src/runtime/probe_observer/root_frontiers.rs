@@ -42,6 +42,15 @@ const LABELS: [&str; Frontier::OtherOrComplete as usize + 1] = [
 
 const MIXED_WINDOW_LIMIT: usize = 512;
 const HOST_PATH_SAMPLE_LIMIT: usize = 128;
+const HOST_PATH_OPERATIONS: [&str; 7] = [
+    "lstat",
+    "read_link",
+    "directory_traversal",
+    "file_bytes",
+    "directory_entries",
+    "file_digest",
+    "other",
+];
 const PAIR_OUTCOMES: [&str; WorkspacePathPair::OutsideRoot as usize + 1] = [
     "eligible",
     "no_fresh_paths",
@@ -209,6 +218,7 @@ struct HostPathFrontiers {
     largest_fresh_batch: usize,
     repeated_batches: usize,
     longest_run: usize,
+    fresh_operations: [usize; HOST_PATH_OPERATIONS.len()],
     previous: Option<(u64, usize)>,
     run: usize,
 }
@@ -238,7 +248,19 @@ impl HostPathFrontiers {
                 rows += 1;
                 demand.hash(&mut hash);
                 workspace_only &= demand.path().as_path().starts_with(workspace);
-                lstat_only &= demand.operation() == PathObservationOperation::Lstat;
+                let operation = demand.operation();
+                lstat_only &= operation == PathObservationOperation::Lstat;
+                let index = match operation {
+                    PathObservationOperation::Lstat => 0,
+                    PathObservationOperation::ReadLink => 1,
+                    PathObservationOperation::DirectoryTraversal => 2,
+                    PathObservationOperation::FileBytes => 3,
+                    PathObservationOperation::DirectoryEntries => 4,
+                    PathObservationOperation::FileDigest => 5,
+                    _ => 6,
+                };
+                let count = &mut self.fresh_operations[index];
+                *count = count.saturating_add(1);
             }
         }
         if rows == 0 {
@@ -276,6 +298,8 @@ impl HostPathFrontiers {
             "largest_fresh_batch": self.largest_fresh_batch,
             "repeated_batches": self.repeated_batches,
             "longest_run": self.longest_run,
+            "operations": HOST_PATH_OPERATIONS,
+            "fresh_operations": self.fresh_operations,
         })
     }
 }
@@ -405,6 +429,8 @@ fn host_path_frontiers_count_only_fresh_bounded_prefixes() {
             "largest_fresh_batch": 1,
             "repeated_batches": 1,
             "longest_run": 2,
+            "operations": HOST_PATH_OPERATIONS,
+            "fresh_operations": [4, 0, 0, 0, 0, 0, 0],
         }),
     );
 }
