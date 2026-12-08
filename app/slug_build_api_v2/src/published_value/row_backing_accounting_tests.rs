@@ -1911,13 +1911,13 @@ fn packed_source_aliases_preserve_logical_roots_and_storage_dependencies() {
                 .unwrap();
         }
         if !pack {
-            builder.source_rows = Default::default();
+            builder.row_counts = Default::default();
         }
         finish(builder).unwrap()
     };
     let packed = build(true);
     let dense = build(false);
-    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
+    assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
     assert_eq!(packed.shape().nodes, count);
     assert_eq!(packed.shape().edges, dense.shape().edges);
     assert_eq!(
@@ -1990,13 +1990,13 @@ fn distinct_source_anchors_with_one_alias_each_share_descriptors() {
             }
         }
         if !pack {
-            draft.source_rows = Default::default();
+            draft.row_counts = Default::default();
         }
         finish(draft).unwrap()
     };
     let packed = build(true);
     let dense = build(false);
-    assert!(matches!(packed.0.rows, ArenaRows::SourceAliases(_)));
+    assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
     assert_eq!(packed.shape().nodes, dense.shape().nodes);
     assert_eq!(packed.shape().edges, dense.shape().edges);
     assert_eq!(packed.0.row_backings.len(), values.len() * 2);
@@ -2010,6 +2010,97 @@ fn distinct_source_anchors_with_one_alias_each_share_descriptors() {
         assert!(value.publication_eq(&dense.value(alias).unwrap()));
         assert!(!value.same_original(&packed.value(anchor).unwrap()));
     }
+}
+
+#[test]
+fn packed_empty_containers_preserve_kinds_roots_and_source_aliases() {
+    let source = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//pkg:source").unwrap(),
+    ));
+    let build = |pack: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let anchor = draft.reserve().unwrap();
+        draft.set_source_artifact(anchor, &source).unwrap();
+        draft
+            .set_original_slot(anchor, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let nonempty = draft.append_edges(&[PublishedEdge::Local(anchor)]).unwrap();
+        row(&mut draft, PublishedNode::List(nonempty));
+        let empty = draft.append_edges(&[]).unwrap();
+        assert_ne!(empty.start, 0);
+        for _ in 0..32 {
+            row(&mut draft, PublishedNode::List(empty));
+            row(&mut draft, PublishedNode::Tuple(empty));
+            row(&mut draft, PublishedNode::Set(empty));
+            row(&mut draft, PublishedNode::Dictionary(empty));
+            let alias = draft.reserve().unwrap();
+            draft.set_source_artifact(alias, &source).unwrap();
+            draft
+                .set_original_slot(alias, PublishedRootSlot::new(alias.index()).unwrap())
+                .unwrap();
+        }
+        if !pack {
+            draft.row_counts = Default::default();
+        }
+        finish(draft).unwrap()
+    };
+
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
+    assert_eq!(packed.shape().nodes, dense.shape().nodes);
+    assert_eq!(packed.shape().edges, dense.shape().edges);
+    // 160 elided descriptors, a header, three rank words and eight lane words.
+    assert_eq!(dense.shape().visits - packed.shape().visits, 148);
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    for (id, _) in packed.local_nodes() {
+        let value = packed.value(id).unwrap();
+        let original = dense.value(id).unwrap();
+        assert!(value.publication_eq(&original));
+        assert_eq!(value.original_slot(), original.original_slot());
+        let dependencies = |value: &PublishedValueRef| {
+            let mut edges = Vec::new();
+            value
+                .visit_storage_edges(|edge| {
+                    edges.push(edge);
+                    Ok(())
+                })
+                .unwrap();
+            edges
+        };
+        assert_eq!(dependencies(&value), dependencies(&original));
+    }
+    let first_list = packed.value(PublishedNodeId(2)).unwrap();
+    let second_list = packed.value(PublishedNodeId(7)).unwrap();
+    assert!(std::ptr::eq(first_list.node(), second_list.node()));
+    assert!(!first_list.same_original(&second_list));
+    assert_ne!(first_list.original_slot(), second_list.original_slot());
+}
+
+#[test]
+fn packed_uniform_empty_lists_use_only_rank_words() {
+    let build = |pack: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let empty = draft.append_edges(&[]).unwrap();
+        for _ in 0..64 {
+            row(&mut draft, PublishedNode::List(empty));
+        }
+        if !pack {
+            draft.row_counts = Default::default();
+        }
+        finish(draft).unwrap()
+    };
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
+    assert_eq!(dense.shape().visits - packed.shape().visits, 64 - (1 + 2));
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    assert!(packed.local_nodes().all(|(id, _)| {
+        packed
+            .value(id)
+            .unwrap()
+            .publication_eq(&dense.value(id).unwrap())
+    }));
 }
 
 #[test]

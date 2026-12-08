@@ -24,7 +24,7 @@ pub struct PublishedValueArenaBuilder {
     regional_compaction_share: usize,
     row_facts: retained_facts::DraftRows,
     source_artifact_rows: fxhash::FxHashMap<usize, source_artifacts::SourceOccurrences>,
-    source_rows: source_alias_rows::SourceRowCounts,
+    row_counts: packed_rows::RowCounts,
     edges: Vec<PublishedEdge>,
     edge_storage: Option<Arc<PackedEdgeStorage>>,
     pack_edge_backing: bool,
@@ -90,6 +90,23 @@ pub struct PublishedValueArenaBuilder {
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
+    fn admit_row_packing(
+        &mut self,
+    ) -> Result<Option<packed_rows::RowPacking>, PublishedValueError> {
+        let Some(packing) = packed_rows::RowPacking::select(
+            self.rows.len(),
+            self.row_counts,
+            BYTE_LIMIT - self.charged_bytes(),
+        ) else {
+            return Ok(None);
+        };
+        // The prepaid row move emits the packed descriptors and rank index.
+        // Both allocations stay charged until the draft rows are released.
+        self.charge_bytes(packing.bytes())?;
+        self.producer_scratch_bytes += self.rows.len() * std::mem::size_of::<PublishedNode>();
+        Ok(Some(packing))
+    }
+
     fn edge_view(&self) -> EdgeView<'_> {
         self.relocated_edges
             .as_ref()
@@ -739,7 +756,7 @@ impl PublishedValueArenaBuilder {
         if !projection::is_symbolic(&row) {
             self.containment_references += edges;
         }
-        self.source_rows.observe(id, &row);
+        self.row_counts.observe(id, &row);
         self.rows[id.index()] = Some(row);
         Ok(())
     }
@@ -1135,8 +1152,8 @@ impl PublishedValueArenaBuilder {
         let replaced_edge_records = packed_edges
             .as_ref()
             .map_or(0, |edges| self.edge_view().records() - edges.words.len());
-        let source_aliases = if placement.is_none() {
-            self.admit_source_alias_packing()?
+        let row_packing = if placement.is_none() {
+            self.admit_row_packing()?
         } else {
             None
         };
@@ -1157,7 +1174,7 @@ impl PublishedValueArenaBuilder {
             total: local_facts.total
                 - (slot_count - original_slots.record_count())
                 - replaced_edge_records
-                - source_aliases.map_or(0, source_alias_rows::SourceAliasPacking::saved_records)
+                - row_packing.map_or(0, packed_rows::RowPacking::saved_records)
                 - self.name_tables.repeated_records,
             ..local_facts
         };
@@ -1244,8 +1261,8 @@ impl PublishedValueArenaBuilder {
                     &self.depset_inputs,
                     &self.imports,
                 )?;
-                let rows = match source_aliases {
-                    Some(packing) => ArenaRows::SourceAliases(packing.pack(self.rows)?),
+                let rows = match row_packing {
+                    Some(packing) => ArenaRows::Packed(packing.pack(self.rows)?),
                     None => ArenaRows::Dense(
                         self.rows
                             .into_iter()

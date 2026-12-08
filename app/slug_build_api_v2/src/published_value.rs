@@ -19,12 +19,12 @@ mod ids;
 mod leaf;
 mod native;
 mod owner;
+mod packed_rows;
 pub(crate) mod projection;
 mod regions;
 mod rows;
 mod runfiles;
 mod shared_input;
-mod source_alias_rows;
 #[doc(hidden)]
 pub use builder::AuditedOwnerBackings;
 pub use builder::BoundPublishedValueRegions;
@@ -184,7 +184,7 @@ pub struct PublicationShape {
 #[derive(Debug, Allocative)]
 enum ArenaRows {
     Dense(Box<[PublishedNode]>),
-    SourceAliases(Box<source_alias_rows::PackedSourceRows>),
+    Packed(Box<packed_rows::PackedRows>),
     Partitioned(Box<regions::RegionStorage>),
 }
 
@@ -192,7 +192,7 @@ impl ArenaRows {
     fn len(&self) -> usize {
         match self {
             Self::Dense(rows) => rows.len(),
-            Self::SourceAliases(rows) => rows.len(),
+            Self::Packed(rows) => rows.len(),
             Self::Partitioned(rows) => rows.len(),
         }
     }
@@ -200,14 +200,14 @@ impl ArenaRows {
     fn get(&self, index: usize) -> Option<&PublishedNode> {
         match self {
             Self::Dense(rows) => rows.get(index),
-            Self::SourceAliases(rows) => rows.get(index),
+            Self::Packed(rows) => rows.get(index),
             Self::Partitioned(rows) => rows.get(index),
         }
     }
 
     fn packed_source_alias(&self, index: usize) -> Option<PublishedNodeId> {
         match self {
-            Self::SourceAliases(rows) => rows.alias_target(index),
+            Self::Packed(rows) => rows.alias_target(index),
             _ => None,
         }
     }
@@ -219,7 +219,7 @@ impl ArenaRows {
     #[cfg(test)]
     fn region_buffers(&self) -> Option<&[Box<[PublishedNode]>]> {
         match self {
-            Self::Dense(_) | Self::SourceAliases(_) => None,
+            Self::Dense(_) | Self::Packed(_) => None,
             Self::Partitioned(rows) => Some(&rows.buffers),
         }
     }

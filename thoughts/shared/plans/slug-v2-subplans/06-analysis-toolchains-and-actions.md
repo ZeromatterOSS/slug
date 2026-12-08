@@ -166,14 +166,14 @@ Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena
 guard and charges its full closure. Partial coverage lowers locally.
-The native File index cites the anchor and the most recent alias from one
-bucket. Other aliases use the original identity lookup. Each wrapper keeps
-its own row and original slot. A new alias joins its anchor's retention
-component as its row is reserved. When packing saves records, the sealed arena
-stores aliases as ordinal indexes into the anchor rows. Prefix ranks take only
-the bits required by the alias count, and targets use the narrower absolute or
-relative range. The mask and target words share an allocation. Each alias
-owns its original slot and storage edge and borrows the anchor's descriptor.
+The native File index cites the anchor and recent alias in one bucket.
+Other aliases use the original identity lookup. Reservation joins each alias
+to its anchor's retention component. At seal, ranked masks and encoded rows
+share one word allocation. Alias codes address anchors through the narrower
+absolute or relative range. Empty container codes borrow a descriptor of
+the exact kind. Selection counts the dense rows, header and words, and
+admission charges both live buffers. Every row keeps its ID and original
+slot, and source aliases keep their storage edges to anchors.
 Configured source labels share the loaded package's repository and package
 text and draw target names from a bounded workspace pool. Package paths own
 thin Arc slices and preserve text equality, ordering and hashing. Native source

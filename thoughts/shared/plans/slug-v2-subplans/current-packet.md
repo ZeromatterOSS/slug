@@ -67,12 +67,12 @@ O3 replay. There are 402 packing visits left and both bind counts hold. The
 tagged region has zero local package backings. All 550 focused O3 checks and
 eight pinned Bazel CrateInfo comparisons passed.
 
-The 54.539 s O3 row census counts 525 local empty lists and 14,829 in
-876 imported arenas. A ranked layout for fixed scalar and empty-container
-rows projects 434 local and 13,426 imported record savings before closure
-sharing. Per-arena repeated strings project 79 and 66. Prioritize the fixed
-rows and preserve original row IDs, slots and container kinds. The tagged
-seal still counts 133,180 of 131,072 facts with 431 producer visits left.
+The row census finds 525 local empty lists and 14,829 across 876 imports.
+Packing empty containers with source aliases saves 459 local records in
+the 54.696 s O3 replay. The tagged seal admits at 119,079 of 131,072 facts,
+down from 133,180. The drafts bind 39 of 42 and 34 of 37 regions before
+producer visits run out during registration. All 512 focused O3 tests and
+eight pinned Bazel CrateInfo comparisons passed.
 
 ### Retained Build and profiling
 

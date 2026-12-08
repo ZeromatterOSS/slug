@@ -7,7 +7,6 @@ use std::num::NonZeroU32;
 use slug_identity_v2::CanonicalLabel;
 
 use super::row_backing_accounting::source_artifact_visits;
-use super::source_alias_rows::SourceAliasPacking;
 use super::*;
 use crate::AnalysisValue;
 
@@ -90,24 +89,6 @@ impl SourceEntry<'_> {
 }
 
 impl PublishedValueArenaBuilder {
-    pub(super) fn admit_source_alias_packing(
-        &mut self,
-    ) -> Result<Option<SourceAliasPacking>, PublishedValueError> {
-        let Some(packing) = SourceAliasPacking::select(self.rows.len(), self.source_rows) else {
-            return Ok(None);
-        };
-        let bytes = packing.bytes();
-        if bytes > BYTE_LIMIT - self.charged_bytes() {
-            return Ok(None);
-        }
-        // This replaces the prepaid row move. The single pass reads each
-        // checked row and emits fewer records, including the index words.
-        // Pay both live arrays until the draft's storage is released.
-        self.charge_bytes(bytes)?;
-        self.producer_scratch_bytes += self.rows.len() * size_of::<PublishedNode>();
-        Ok(Some(packing))
-    }
-
     pub(super) fn admit_source_artifact_storage(
         &mut self,
         row: &PublishedNode,
