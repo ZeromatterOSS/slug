@@ -135,6 +135,11 @@ The dense source-shard trial cuts the source regions from 46 to 15 and DICE
 facts from 131,311 to 131,085 against the 131,072 cap. Changed File coverage
 grows the draft from 12,662 to 12,764 rows and reduces completed binds from
 53 to 20. Keep the positional layout while reducing backing proof work.
+The O3 census finds zero eligible two-run spans across 102,547 backed edges
+in the slot 17 closure. With unrestricted packing work, the existing width
+forecast projects 1,042 fewer owned edge records there, 1,141 in DICE and
+1,127 in configuration. The 53.667 s diagnostic still refuses at 131,115
+facts. Prioritize compact regional edge backing within the existing budget.
 The 27 s gate is open.
 
 ### Retained Build and profiling
