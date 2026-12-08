@@ -424,7 +424,7 @@ pub(super) enum EdgeWordLayout {
     RegionalGroups {
         node_bits: u8,
         import_bits: u8,
-        groups: u16,
+        directory: RegionalDirectoryLayout,
     },
     IndexedImports {
         node_bits: u8,
@@ -479,9 +479,9 @@ impl std::ops::Deref for EdgeWords {
     }
 }
 
-/// Emits checked coordinates directly into the same interleaved layout
-/// used by the sealed codec. Start the import lane one bit below its domain
-/// bound and widen future writes if a checked coordinate needs the top bit.
+/// Emits checked coordinates directly into a regional backing. Start the
+/// import lane one bit below its domain bound and widen future writes if a
+/// checked coordinate needs the top bit.
 pub(super) struct RegionalEdgeWriter {
     len: usize,
     node_bits: u8,
@@ -498,8 +498,153 @@ pub(super) struct RegionalEdgeWriter {
 const REGIONAL_EDGE_GROUP: usize = u64::BITS as usize;
 const REGIONAL_GROUP_RECORDS: usize = 2;
 const REGIONAL_BLOCK_ENTRY: u32 = 1 << 31;
-const _: () = assert!(EDGE_LIMIT.div_ceil(REGIONAL_EDGE_GROUP) <= u16::MAX as usize);
 const _: () = assert!(EDGE_LIMIT * (2 * u16::BITS as usize + 1) <= u32::MAX as usize);
+
+// The high two bits store log2 of the number of keys per word.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
+pub(super) struct RegionalDirectoryLayout(u16);
+
+impl RegionalDirectoryLayout {
+    const COUNT_BITS: u32 = u16::BITS - 2;
+    const COUNT_MASK: u16 = (1 << Self::COUNT_BITS) - 1;
+
+    fn select(groups: u16, group_bits: u8, saved_bits: usize) -> Self {
+        let width = group_bits + 1 + ordinal_bits(saved_bits as u32);
+        let shift = (u64::BITS / u32::from(width)).ilog2().min(3);
+        Self(groups | (shift as u16) << Self::COUNT_BITS)
+    }
+
+    fn entries(self) -> usize {
+        usize::from(self.0 & Self::COUNT_MASK)
+    }
+
+    fn shift(self) -> u16 {
+        self.0 >> Self::COUNT_BITS
+    }
+
+    fn keys_per_word(self) -> usize {
+        1 << self.shift()
+    }
+
+    fn words(self) -> usize {
+        let entries = self.entries();
+        entries + entries.div_ceil(self.keys_per_word())
+    }
+
+    fn write(self, words: &mut Vec<u64>, payload_words: usize, ordinal_bits: u8) {
+        let entries = self.entries();
+        let end = words.len();
+        let start = end - entries * REGIONAL_GROUP_RECORDS;
+        let keys_per_word = self.keys_per_word();
+        if keys_per_word == 1 {
+            words.copy_within(start..end, payload_words);
+        } else {
+            let key_bits = 64 / keys_per_word;
+            let mut target = payload_words;
+            for first in (0..entries).step_by(keys_per_word) {
+                let len = (entries - first).min(keys_per_word);
+                let source = start + first * REGIONAL_GROUP_RECORDS;
+                let mut keys = 0;
+                for lane in 0..len {
+                    let old_key = words[source + lane * REGIONAL_GROUP_RECORDS];
+                    let saved = old_key >> u32::BITS;
+                    let ordinal = u64::from(old_key as u32 & !REGIONAL_BLOCK_ENTRY);
+                    let is_block = u64::from(old_key as u32 & REGIONAL_BLOCK_ENTRY != 0);
+                    let key = (saved << (ordinal_bits + 1)) | (is_block << ordinal_bits) | ordinal;
+                    debug_assert!(key < 1 << key_bits);
+                    keys |= key << (lane * key_bits);
+                }
+                // All keys in this packet have been read. Each detail
+                // moves forward in order, ending before the next unread entry.
+                words[target] = keys;
+                for lane in 0..len {
+                    words[target + 1 + lane] = words[source + 1 + lane * REGIONAL_GROUP_RECORDS];
+                }
+                target += 1 + len;
+            }
+            debug_assert_eq!(target, payload_words + self.words());
+        }
+        words.truncate(payload_words + self.words());
+    }
+}
+
+const _: () = assert!(
+    EDGE_LIMIT.div_ceil(REGIONAL_EDGE_GROUP) <= RegionalDirectoryLayout::COUNT_MASK as usize
+);
+
+fn regional_group_bits(edges: usize) -> u8 {
+    ordinal_bits((edges.saturating_sub(1) / REGIONAL_EDGE_GROUP) as u32)
+}
+
+struct RegionalDirectory<'a> {
+    words: &'a [u64],
+    layout: RegionalDirectoryLayout,
+    ordinal_mask: u64,
+    block_bit: u64,
+    savings_shift: u8,
+}
+
+impl<'a> RegionalDirectory<'a> {
+    fn new(words: &'a [u64], layout: RegionalDirectoryLayout, group_bits: u8) -> Self {
+        let (ordinal_mask, block_bit, savings_shift) = if layout.shift() == 0 {
+            (
+                u64::from(!REGIONAL_BLOCK_ENTRY),
+                u64::from(REGIONAL_BLOCK_ENTRY),
+                u32::BITS as u8,
+            )
+        } else {
+            ((1 << group_bits) - 1, 1 << group_bits, group_bits + 1)
+        };
+        Self {
+            words: &words[words.len() - layout.words()..],
+            layout,
+            ordinal_mask,
+            block_bit,
+            savings_shift,
+        }
+    }
+
+    fn position(&self, index: usize) -> (usize, usize) {
+        let keys = self.layout.keys_per_word();
+        (
+            (index >> self.layout.shift()) * (keys + 1),
+            index & (keys - 1),
+        )
+    }
+
+    fn key(&self, index: usize) -> u64 {
+        let (start, lane) = self.position(index);
+        let bits = 64 >> self.layout.shift();
+        (self.words[start] >> (lane * bits)) & (u64::MAX >> (64 - bits))
+    }
+
+    fn detail(&self, index: usize) -> u64 {
+        let (start, lane) = self.position(index);
+        self.words[start + 1 + lane]
+    }
+
+    fn ordinal(&self, key: u64) -> usize {
+        (key & self.ordinal_mask) as usize
+    }
+
+    fn savings(&self, key: u64) -> usize {
+        (key >> self.savings_shift) as usize
+    }
+
+    fn find(&self, group: usize) -> usize {
+        let mut left = 0;
+        let mut right = self.layout.entries();
+        while left < right {
+            let mid = left + (right - left) / 2;
+            if self.ordinal(self.key(mid)) > group {
+                left = mid + 1;
+            } else {
+                right = mid;
+            }
+        }
+        left
+    }
+}
 
 impl RegionalEdgeWriter {
     pub(super) fn new(node_count: usize, import_count: usize) -> Self {
@@ -709,22 +854,24 @@ impl RegionalEdgeWriter {
             self.close_group(tail, locals, packing);
         }
         let used = self.payload_bits().div_ceil(64);
-        let directory = usize::from(self.groups) * REGIONAL_GROUP_RECORDS;
-        let end = self.words.len();
-        self.words.copy_within(end - directory..end, used);
-        self.words.truncate(used + directory);
         let layout = if self.groups != 0 {
+            let group_bits = regional_group_bits(self.len);
+            let directory =
+                RegionalDirectoryLayout::select(self.groups, group_bits, self.saved_bits);
+            directory.write(&mut self.words, used, group_bits);
             EdgeWordLayout::RegionalGroups {
                 node_bits: self.node_bits,
                 import_bits: self.import_bits,
-                groups: self.groups,
+                directory,
             }
         } else if self.narrow_prefix == 0 {
+            self.words.truncate(used);
             EdgeWordLayout::Interleaved {
                 node_bits: self.node_bits,
                 import_bits: self.import_bits,
             }
         } else {
+            self.words.truncate(used);
             EdgeWordLayout::WidenedImports {
                 node_bits: self.node_bits,
                 import_bits: self.import_bits,
@@ -1143,29 +1290,30 @@ impl PackedEdgeWords {
         index: usize,
         node_bits: u8,
         import_bits: u8,
-        groups: u16,
+        layout: RegionalDirectoryLayout,
     ) -> PublishedEdge {
         let prefix = self.narrow_prefix as usize;
         let width = node_bits + import_bits;
         let raw_offset = index * usize::from(width) - index.min(prefix);
         let raw_width = width - u8::from(index < prefix);
         let group = index / REGIONAL_EDGE_GROUP;
-        let start = self.words.len() - usize::from(groups) * REGIONAL_GROUP_RECORDS;
-        let (directory, []) = self.words[start..].as_chunks::<REGIONAL_GROUP_RECORDS>() else {
-            unreachable!("regional group entries occupy two words");
-        };
         // Appending entries from the far end orders them by decreasing group.
-        let ordinal = |header: u64| (header as u32 & !REGIONAL_BLOCK_ENTRY) as usize;
-        let entry = directory.partition_point(|entry| ordinal(entry[0]) > group);
-        if let Some(&[header, detail]) = directory.get(entry) {
-            let saved = (header >> u32::BITS) as usize;
-            if ordinal(header) == group {
+        let directory =
+            RegionalDirectory::new(&self.words, layout, regional_group_bits(self.len()));
+        let entry = directory.find(group);
+        if entry < layout.entries() {
+            let key = directory.key(entry);
+            let saved = directory.savings(key);
+            if directory.ordinal(key) == group {
+                let detail = directory.detail(entry);
                 let group_start = group * REGIONAL_EDGE_GROUP;
                 let lane = index - group_start;
-                let preceding = directory
-                    .get(entry + 1)
-                    .map_or(0, |prior| (prior[0] >> u32::BITS) as usize);
-                if header as u32 & REGIONAL_BLOCK_ENTRY != 0 {
+                let preceding = if entry + 1 < layout.entries() {
+                    directory.savings(directory.key(entry + 1))
+                } else {
+                    0
+                };
+                if key & directory.block_bit != 0 {
                     let lanes = (self.len() - group_start).min(REGIONAL_EDGE_GROUP);
                     let offset =
                         group_start * usize::from(width) - group_start.min(prefix) - preceding;
@@ -1208,8 +1356,8 @@ impl PackedEdgeWords {
             EdgeWordLayout::RegionalGroups {
                 node_bits,
                 import_bits,
-                groups,
-            } => self.regional_group_at(index, node_bits, import_bits, groups),
+                directory,
+            } => self.regional_group_at(index, node_bits, import_bits, directory),
             EdgeWordLayout::IndexedImports {
                 node_bits,
                 import_bits,
@@ -1527,7 +1675,7 @@ fn regional_import_groups_keep_order_across_growth_widening_and_raw_groups() {
     assert!(growths > 1);
     assert!(matches!(
         packed.layout,
-        EdgeWordLayout::RegionalGroups { groups: 6, .. }
+        EdgeWordLayout::RegionalGroups { directory, .. } if directory.entries() == 6
     ));
     assert!(
         packed.words.len()
@@ -1557,15 +1705,49 @@ fn regional_blocks_reuse_the_checked_bounds_for_full_and_partial_groups() {
     let (packed, _) = writer.finish();
     assert!(matches!(
         packed.layout,
-        EdgeWordLayout::RegionalGroups { groups: 2, .. }
+        EdgeWordLayout::RegionalGroups { directory, .. } if directory.entries() == 2
     ));
-    assert_eq!(
-        packed.words.len(),
-        (len * 3).div_ceil(64) + 2 * REGIONAL_GROUP_RECORDS
-    );
+    assert_eq!(packed.words.len(), (len * 3).div_ceil(64) + 3);
     let span = EdgeView::Packed(&packed).span(0..len);
     assert!(span.iter().eq(edges.iter().copied()));
     assert!(span.iter().rev().eq(edges.iter().rev().copied()));
+}
+
+#[test]
+fn regional_directory_keeps_odd_keys_and_wide_offsets_with_their_details() {
+    let groups = 5;
+    for (group_bits, step, keys_per_word) in [(3, 192, 4), (4, 512, 2), (13, 1 << 19, 1)] {
+        let mut words = vec![123, 456];
+        for group in (0..u32::from(groups)).rev() {
+            let kind = if group % 2 == 0 {
+                REGIONAL_BLOCK_ENTRY
+            } else {
+                0
+            };
+            let saved = u64::from(group + 1) * step as u64;
+            words.push((saved << u32::BITS) | u64::from(group | kind));
+            words.push(u64::MAX - u64::from(group));
+        }
+        let layout =
+            RegionalDirectoryLayout::select(groups, group_bits, usize::from(groups) * step);
+        assert_eq!(layout.keys_per_word(), keys_per_word);
+        layout.write(&mut words, 2, group_bits);
+        assert_eq!(words[..2], [123, 456]);
+        assert_eq!(
+            words.len(),
+            2 + usize::from(groups) + usize::from(groups).div_ceil(keys_per_word)
+        );
+        let directory = RegionalDirectory::new(&words, layout, group_bits);
+        for group in 0..usize::from(groups) {
+            let entry = directory.find(group);
+            assert_eq!(entry, usize::from(groups) - group - 1);
+            let key = directory.key(entry);
+            assert_eq!(directory.ordinal(key), group);
+            assert_eq!(directory.savings(key), (group + 1) * step);
+            assert_eq!(key & directory.block_bit != 0, group % 2 == 0);
+            assert_eq!(directory.detail(entry), u64::MAX - group as u64);
+        }
+    }
 }
 
 #[test]

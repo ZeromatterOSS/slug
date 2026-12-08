@@ -145,9 +145,11 @@ words and saves a full word, emit the group in place. The writer also
 considers the canonical block plan from the checked ordinal forecast and
 uses it when its bases and lanes save more space. Groups spanning a width
 change keep their split lanes. The index stores cumulative bit savings in
-the same buffer. Lookup uses the mask rank or the canonical block decoder
-to recover destinations in order. The arena can adopt the buffer or use
-the existing canonical packing and pool.
+the same buffer. At finish, the largest offset and group ordinal select
+the key width. The keys share words and the masks and block headers stay
+word-aligned. Lookup uses the mask rank or block decoder to recover the
+original order. The arena can adopt the buffer or use canonical packing
+and the existing pool.
 Admission and shape accounting keep every logical edge.
 Ordinary edge arrays can pack ordinal deltas in 16-, 32-, 64- or 128-edge
 blocks. Each header shares the payload allocation and locates ordered edges
