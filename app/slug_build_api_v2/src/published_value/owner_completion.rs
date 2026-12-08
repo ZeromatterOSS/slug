@@ -113,7 +113,8 @@ impl PublishedValueArenaBuilder {
         shape.bytes = shape
             .bytes
             .checked_sub(self.retained_backings.scratch_bytes)
-            .ok_or(PublishedValueError::Invalid("owner shared backing scratch"))?;
+            .and_then(|n| n.checked_sub(self.shared_active_scratch_bytes))
+            .ok_or(PublishedValueError::Invalid("owner shared scratch"))?;
         shape.visits = original_intrinsic_visits
             .checked_add(self.owner_payload.visits)
             .and_then(|n| n.checked_add(self.shared_payload.visits))

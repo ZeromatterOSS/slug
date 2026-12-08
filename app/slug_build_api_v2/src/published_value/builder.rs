@@ -61,6 +61,7 @@ pub struct PublishedValueArenaBuilder {
     // Addresses remain guarded by the exact borrowed root/parent until the
     // postorder owning memo commits. Never a semantic identity or certificate.
     shared_active: fxhash::FxHashSet<usize>,
+    shared_active_scratch_bytes: usize,
     owner_roots: Vec<FunctionEvaluationOwner>,
     owner_active: fxhash::FxHashSet<usize>,
     arena_active: fxhash::FxHashSet<PublishedArenaIdentity>,

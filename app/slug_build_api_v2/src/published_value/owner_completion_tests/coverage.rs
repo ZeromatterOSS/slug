@@ -79,7 +79,7 @@ fn owner_draft_keeps_local_facts_and_pays_closure_walk_work() {
         (
             intrinsic.nodes,
             intrinsic.edges,
-            intrinsic.bytes,
+            intrinsic.bytes - draft.shared_active_scratch_bytes,
             intrinsic.depth
         ),
     );

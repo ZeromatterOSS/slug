@@ -102,7 +102,8 @@ impl PublishedValueArenaBuilder {
         shape.bytes -= self.retained_backings.scratch_bytes
             + self.configuration_scratch_bytes
             + self.owner_file_stores.scratch_bytes
-            + self.owner_backing_draft.scratch_bytes;
+            + self.owner_backing_draft.scratch_bytes
+            + self.shared_active_scratch_bytes;
         shape
     }
 

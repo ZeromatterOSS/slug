@@ -166,12 +166,11 @@ fn owner_and_shared_body_refusals_preserve_uncommitted_certificates_and_guards()
     let owner = owner(part.clone());
     let body = owner.intrinsic_shape().bytes;
     let active = 3 * std::mem::size_of::<usize>();
-    // The completed leaf reference measures the actual traversal prefix, now
-    // including its prepaid frame, active-table growth and completed entry.
+    // Measure the certified leaf's prepaid frame and completed entry.
     // Leave exactly 127 bytes for the same 128-byte SharedBody admission.
     let mut reference = PublishedValueArenaBuilder::new();
     reference
-        .audit_shared_input(&SharedPublicationInput::new(fact.clone()), 0)
+        .audit_owner_shared_input(owner.certified_shared_inputs().next().unwrap(), 0)
         .unwrap();
     assert_eq!(reference.shared_payload.bytes, 128);
     let shared_prefix = reference.charged_bytes() - reference.shared_payload.bytes;

@@ -286,12 +286,19 @@ fn completed_owner_and_raw_orders_keep_full_facts_without_refunding_paid_work() 
     assert_eq!(raw_first.charged_visits(), 105);
     assert_eq!(certified_first.certified_shared_visits, 100);
     assert_eq!(certified_first.charged_visits(), 5);
+    assert_eq!(certified_first.shared_active.capacity(), 0);
+    assert!(raw_first.shared_active.capacity() > 0);
+    let scratch = raw_first.shared_active_scratch_bytes;
+    let mut raw_local = raw_first.local_shape();
+    raw_local.bytes -= scratch;
     assert_eq!(
-        shape_fields(raw_first.local_shape()),
+        shape_fields(raw_local),
         shape_fields(certified_first.local_shape())
     );
+    let mut raw_intrinsic = raw_first.intrinsic_shape();
+    raw_intrinsic.bytes -= scratch;
     assert_eq!(
-        shape_fields(raw_first.intrinsic_shape()),
+        shape_fields(raw_intrinsic),
         shape_fields(certified_first.intrinsic_shape())
     );
     assert_eq!(raw_first.shared_payload.visits, 100);
@@ -408,8 +415,11 @@ fn strict_constructor_replays_shared_facts_through_recursive_and_imported_owners
         (normal.charged_visits(), normal.certified_shared_visits),
         (4, 100)
     );
+    assert_eq!(normal.shared_active.capacity(), 0);
+    let mut strict_local = strict.local_shape();
+    strict_local.bytes -= strict.shared_active_scratch_bytes;
     assert_eq!(
-        shape_fields(strict.local_shape()),
+        shape_fields(strict_local),
         shape_fields(normal.local_shape())
     );
     // Raw strict body+encounter4 and positive completion29 stay W<=N.
@@ -656,7 +666,7 @@ fn completed_shared_body_refusal_preserves_guard_counts_and_poisons_before_reuse
     let own = owner(&f);
     let mut reference = PublishedValueArenaBuilder::new();
     reference
-        .audit_shared_input(&SharedPublicationInput::new(f.clone()), 0)
+        .audit_owner_shared_input(own.certified_shared_inputs().next().unwrap(), 0)
         .unwrap();
     let prefix_bytes = reference.charged_bytes() - f.shape.bytes;
     drop(reference);

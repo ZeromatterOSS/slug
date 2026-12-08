@@ -82,10 +82,12 @@ Inline HeaderInfo branch positions cut a matched 291-row region from 154
 leaf visits to 10 and preserve all 78 branch proofs without a new allocation.
 Certified owner and shared-body admission now preserves the visits paid for
 regional payment lookups. A completed 55-row bind counts 656 visits, including
-137 omitted by the earlier ledger. All 438 Build API, 239 Analysis and eight
-pinned Bazel checks pass at O3. The 53.754 s extended replay reaches 386
-Archives and 433 finalizations. Both traced drafts still hit 65,536 visits
-in their final 55-row bind. The 27 s self-query gate remains open.
+137 omitted by the earlier ledger. Certified shared replay reuses strict
+constructor cycle validation. Raw cycle tables count toward peak scratch.
+All 438 Build API, 239 Analysis and eight pinned Bazel checks pass at O3.
+The 53.822 s extended replay reaches 386 Archives and 433 finalizations.
+Sampled late regions allocate no cycle table and still exhaust 65,536 visits.
+The 27 s self-query gate remains open.
 
 ### Retained Build and profiling
 

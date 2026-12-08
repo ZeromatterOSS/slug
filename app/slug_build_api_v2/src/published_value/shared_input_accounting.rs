@@ -83,26 +83,17 @@ impl PublishedValueArenaBuilder {
         if shape.visits > NODE_LIMIT {
             return Err(PublishedValueError::Limit("storage visits"));
         }
-        if self.shared_active.contains(&key) {
-            return Err(PublishedValueError::Invalid("shared input cycle"));
-        }
-        // Fixed descriptor credit also covers these capacity/length reads.
-        // New active-table growth includes minimum bucket/control allocation
-        // and old/new tables together; no allocation precedes this admission.
-        let active_capacity = self.shared_active.capacity();
-        if self.shared_active.len() == active_capacity {
-            let growth = active_capacity
-                .checked_add(1)
-                .and_then(|n| n.checked_mul(8))
-                .and_then(|n| n.checked_mul(std::mem::size_of::<usize>() + 1))
-                .and_then(|n| n.checked_add(32 + std::mem::size_of::<fxhash::FxHashSet<usize>>()))
-                .ok_or(PublishedValueError::Limit("shared active bytes"))?;
-            self.charge_bytes(growth)?;
+        // The private owner witness covers every immutable descendant, so
+        // only raw and strict replays need their own active cycle detector.
+        if !certified {
+            self.check_raw_shared_body(key)?;
         }
         // Preserve the existing owning completed-entry forecast. The parent
         // guard remains borrowed until successful postorder insertion.
         self.charge_bytes(std::mem::size_of::<(usize, SharedPublicationInput)>() * 3)?;
-        self.shared_active.insert(key);
+        if !certified {
+            self.shared_active.insert(key);
+        }
         let result = (|| {
             let shared_visits = self
                 .shared_payload
@@ -185,8 +176,30 @@ impl PublishedValueArenaBuilder {
             self.shared_seen.insert(key, input.clone());
             Ok(())
         })();
-        self.shared_active.remove(&key);
+        if !certified {
+            self.shared_active.remove(&key);
+        }
         result
+    }
+
+    fn check_raw_shared_body(&mut self, key: usize) -> Result<(), PublishedValueError> {
+        if self.shared_active.contains(&key) {
+            return Err(PublishedValueError::Invalid("shared input cycle"));
+        }
+        // Fixed descriptor credit covers capacity and length reads. Pay for
+        // minimum bucket/control allocation and old/new coexistence before growth.
+        let capacity = self.shared_active.capacity();
+        if self.shared_active.len() == capacity {
+            let growth = capacity
+                .checked_add(1)
+                .and_then(|n| n.checked_mul(8))
+                .and_then(|n| n.checked_mul(std::mem::size_of::<usize>() + 1))
+                .and_then(|n| n.checked_add(32 + std::mem::size_of::<fxhash::FxHashSet<usize>>()))
+                .ok_or(PublishedValueError::Limit("shared active bytes"))?;
+            self.producer_scratch().charge_bytes(growth)?;
+            self.shared_active_scratch_bytes += growth;
+        }
+        Ok(())
     }
 }
 

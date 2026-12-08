@@ -47,6 +47,7 @@ fn composite_strict_certified_orders_import_and_reseal_keep_full_facts() {
         (105, 0)
     );
     assert_eq!(strict.charged_visits(), 112); // 105 + five visits for the shared graph + owner/root
+    assert!(strict.shared_active.capacity() >= 2);
     for raw_first in [false, true] {
         let mut b = PublishedValueArenaBuilder::new();
         if raw_first {
@@ -56,6 +57,7 @@ fn composite_strict_certified_orders_import_and_reseal_keep_full_facts() {
         b.audit_shared_input(&input, 0).unwrap();
         assert_eq!(b.shared_payload.visits, 105);
         assert_eq!(b.certified_shared_visits, if raw_first { 0 } else { 105 });
+        assert_eq!(b.shared_active.capacity() > 0, raw_first);
         assert_eq!(b.shared_seen.len(), 2);
         let prior = seal(b);
         let mut imported = PublishedValueArenaBuilder::new();
