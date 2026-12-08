@@ -24,7 +24,13 @@ Staged writer turns collect already-demanded checkout metadata through the
 normal observer. Each candidate in the paired O3 replay publishes 560 early
 facts and reaches 110–111 Archives and 157 finalizations, versus 102 and 148
 in both controls. All 49 selected Core and eight pinned Bazel checks pass.
-One control logs a path-resolution invariant panic before `WorkDeadline`.
+One control logged a path-resolution invariant panic before `WorkDeadline`.
+Workspace resolution, listing and digest keys now propagate DICE
+cancellation. The O3 regression drops a path dependency and verifies retry
+and reuse in the same transaction. All 144 Workspace, 49 selected Core and
+eight pinned Bazel checks pass at O3. The staged replay reaches 110 Archives
+and 156 finalizations before `WorkDeadline`. The path-resolution panic does
+not recur.
 
 ### Configured publication
 

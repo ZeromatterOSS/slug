@@ -3,7 +3,7 @@
 use std::fmt;
 
 use allocative::Allocative;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -128,18 +128,21 @@ impl fmt::Display for PathFileDigestObservationKey {
     }
 }
 
-#[async_trait]
 impl Key for PathFileDigestKey {
     type Value = PathResult<PathFileDigest, PathFileDigestError>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        ctx.compute(&PathFileDigestObservationKey(self.dupe()))
-            .await
-            .expect("digest observation DICE invariant")
-            .map(|observed| match observed {
-                Ok(observed) => observed.result,
-                Err(error) => Err(PathFileDigestError::Frontier(error)),
-            })
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        let observed = ctx
+            .compute_cancellable(&PathFileDigestObservationKey(self.dupe()))
+            .await?;
+        Ok(observed.map(|observed| match observed {
+            Ok(observed) => observed.result,
+            Err(error) => Err(PathFileDigestError::Frontier(error)),
+        }))
     }
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
         x.complete_eq(y)
@@ -149,27 +152,28 @@ impl Key for PathFileDigestKey {
     }
 }
 
-#[async_trait]
 impl Key for PathFileDigestObservationKey {
     type Value = PathResult<ObservedPathFileDigest, ObservedPathFrontierError>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
         let key = &self.0;
         let resolved = match ctx
-            .compute(&ResolvedPathObservationKey::new(
+            .compute_cancellable(&ResolvedPathObservationKey::new(
                 key.namespace,
                 key.logical_path.dupe(),
             ))
-            .await
-            .expect("resolution DICE invariant")
+            .await?
         {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(resolved)) => resolved,
         };
         finish_resolved_digest(
             ctx,
-            key.namespace,
             &key.logical_path,
             resolved.result().as_ref().map_err(|error| {
                 PathFileDigestError::Read(PathFileBytesError::from_resolution(
@@ -217,27 +221,25 @@ impl fmt::Display for AnchoredPathFileDigestObservationKey {
         )
     }
 }
-#[async_trait]
 impl Key for AnchoredPathFileDigestObservationKey {
     type Value = PathResult<ObservedPathFileDigest, ObservedPathFrontierError>;
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
         let key = AnchoredResolvedPathObservationKey::new(
             self.anchor.dupe(),
             self.logical_path.as_path(),
         )
         .expect("validated anchored digest key");
-        let resolved = match ctx
-            .compute(&key)
-            .await
-            .expect("anchored resolution DICE invariant")
-        {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+        let resolved = match ctx.compute_cancellable(&key).await? {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(resolved)) => resolved,
         };
         finish_resolved_digest(
             ctx,
-            self.anchor.namespace(),
             &self.logical_path,
             resolved
                 .result()
@@ -256,16 +258,15 @@ impl Key for AnchoredPathFileDigestObservationKey {
 }
 async fn finish_resolved_digest(
     ctx: &mut DiceComputations<'_>,
-    _namespace: PathObservationNamespace,
     logical_path: &NormalizedAbsolutePath,
     resolved: Result<&ResolvedPath, PathFileDigestError>,
     mut observations: PathObservationEpoch,
-) -> PathResult<ObservedPathFileDigest, ObservedPathFrontierError> {
+) -> CancellableResult<PathResult<ObservedPathFileDigest, ObservedPathFrontierError>> {
     let complete = |result, observations| {
-        PathOutcome::Complete(Ok(ObservedPathFileDigest {
+        Ok(PathOutcome::Complete(Ok(ObservedPathFileDigest {
             result,
             observations,
-        }))
+        })))
     };
     let read_error = |error| Err(PathFileDigestError::Read(error));
     let resolved = match resolved {
@@ -294,11 +295,10 @@ async fn finish_resolved_digest(
         PathObservationOperation::FileDigest,
     );
     let result = match ctx
-        .compute(&PathObservationKey::new(demand.dupe()))
-        .await
-        .expect("digest observation DICE invariant")
+        .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+        .await?
     {
-        PathOutcome::Need(need) => return PathOutcome::Need(need),
+        PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
         PathOutcome::Complete(result) => result,
     };
     observations = match PathObservationEpoch::from_shared(
@@ -309,7 +309,7 @@ async fn finish_resolved_digest(
             .chain(std::iter::once((demand.dupe(), result.dupe()))),
     ) {
         Ok(epoch) => epoch,
-        Err(error) => return PathOutcome::Complete(Err(error.into())),
+        Err(error) => return Ok(PathOutcome::Complete(Err(error.into()))),
     };
     let result = match result.as_ref() {
         PathObservationResult::FileDigest(PathOperationResult::Present(digest)) => {

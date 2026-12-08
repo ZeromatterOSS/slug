@@ -330,23 +330,26 @@ impl fmt::Display for AnchoredResolvedPathKey {
     }
 }
 
-#[async_trait]
 impl Key for AnchoredResolvedPathKey {
     type Value = PathResult<ResolvedPath, AnchoredPathResolutionError>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_resolution(
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        Ok(drive_resolution(
             ctx,
             self.anchor.namespace(),
             self.logical_path.dupe(),
             Some(self.anchor.dupe()),
             None,
         )
-        .await
+        .await?
         .expect("PathObservationKey result operation matches its demand")
         .map(|result| {
             result.map_err(|cause| anchored_error(&self.anchor, &self.logical_path, cause))
-        })
+        }))
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -397,34 +400,39 @@ impl fmt::Display for AnchoredResolvedPathObservationKey {
     }
 }
 
-#[async_trait]
 impl Key for AnchoredResolvedPathObservationKey {
     type Value = PathOutcome<Result<ObservedAnchoredResolvedPath, ObservedPathFrontierError>>;
 
-    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
         let mut captured = Vec::new();
-        match drive_resolution(
-            ctx,
-            self.0.anchor.namespace(),
-            self.0.logical_path.dupe(),
-            Some(self.0.anchor.dupe()),
-            Some(&mut captured),
+        Ok(
+            match drive_resolution(
+                ctx,
+                self.0.anchor.namespace(),
+                self.0.logical_path.dupe(),
+                Some(self.0.anchor.dupe()),
+                Some(&mut captured),
+            )
+            .await?
+            {
+                Err(error) => PathOutcome::Complete(Err(error.into())),
+                Ok(PathOutcome::Need(need)) => PathOutcome::Need(need),
+                Ok(PathOutcome::Complete(result)) => PathOutcome::Complete(
+                    PathObservationEpoch::from_shared(captured)
+                        .map(|observations| ObservedAnchoredResolvedPath {
+                            result: result.map_err(|cause| {
+                                anchored_error(&self.0.anchor, &self.0.logical_path, cause)
+                            }),
+                            observations,
+                        })
+                        .map_err(Into::into),
+                ),
+            },
         )
-        .await
-        {
-            Err(error) => PathOutcome::Complete(Err(error.into())),
-            Ok(PathOutcome::Need(need)) => PathOutcome::Need(need),
-            Ok(PathOutcome::Complete(result)) => PathOutcome::Complete(
-                PathObservationEpoch::from_shared(captured)
-                    .map(|observations| ObservedAnchoredResolvedPath {
-                        result: result.map_err(|cause| {
-                            anchored_error(&self.0.anchor, &self.0.logical_path, cause)
-                        }),
-                        observations,
-                    })
-                    .map_err(Into::into),
-            ),
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

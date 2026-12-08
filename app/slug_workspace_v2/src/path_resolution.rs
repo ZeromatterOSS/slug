@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use allocative::Allocative;
 pub use anchor::*;
-use async_trait::async_trait;
+use dice::CancellableResult;
 use dice::DiceComputations;
 use dice::Key;
 use dice_futures::cancellation::CancellationContext;
@@ -1015,6 +1015,7 @@ fn normalize_link_target(
         .expect("a link target resolved from an absolute base is absolute")
 }
 
+#[cfg(test)]
 #[track_caller]
 fn dice_invariant<T, E: fmt::Debug>(result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| panic!("path-resolution DICE invariant failed: {error:?}"))
@@ -1026,7 +1027,8 @@ async fn drive_resolution(
     logical_path: NormalizedAbsolutePath,
     anchor: Option<MaterializationPathAnchor>,
     mut captured: Option<&mut Vec<(PathObservationDemand, Arc<PathObservationResult>)>>,
-) -> Result<PathResult<ResolvedPath, ResolutionCause>, PathObservationEpochError> {
+) -> CancellableResult<Result<PathResult<ResolvedPath, ResolutionCause>, PathObservationEpochError>>
+{
     let mut machine = ResolutionMachine::new(namespace, logical_path.dupe());
     machine.host_directory_traversal = namespace == PathObservationNamespace::Host
         && anchor.is_none()
@@ -1034,10 +1036,10 @@ async fn drive_resolution(
             .global_data()
             .get::<DirectoryTraversalCapability>()
             .is_ok()
-        && matches!(
-            ctx.compute(&PathObservationInputModeProjectionKey).await,
-            Ok(PathObservationInputMode::PerDemand)
-        );
+        && ctx
+            .compute_cancellable(&PathObservationInputModeProjectionKey)
+            .await?
+            == PathObservationInputMode::PerDemand;
     machine.set_anchor(anchor);
     let mut next = None;
     loop {
@@ -1045,16 +1047,17 @@ async fn drive_resolution(
         match step {
             MachineStep::PushParent(parent) => machine.push_parent(parent),
             MachineStep::Observe(demand) => {
-                let observed =
-                    dice_invariant(ctx.compute(&PathObservationKey::new(demand.dupe())).await);
+                let observed = ctx
+                    .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+                    .await?;
                 match observed {
-                    PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+                    PathOutcome::Need(need) => return Ok(Ok(PathOutcome::Need(need))),
                     PathOutcome::Complete(result) => {
                         if demand.operation() != result.operation() {
-                            return Err(PathObservationEpochError::OperationMismatch {
+                            return Ok(Err(PathObservationEpochError::OperationMismatch {
                                 demand,
                                 result_operation: result.operation(),
-                            });
+                            }));
                         }
                         if let Some(captured) = captured.as_mut() {
                             captured.push((demand.dupe(), result.dupe()));
@@ -1069,10 +1072,10 @@ async fn drive_resolution(
                         let MachineStep::Complete(result) = step else {
                             unreachable!("root-frame completion is terminal")
                         };
-                        return Ok(PathOutcome::Complete(result.map(|mut resolved| {
+                        return Ok(Ok(PathOutcome::Complete(result.map(|mut resolved| {
                             resolved.anchor = machine.anchor.dupe();
                             resolved
-                        })));
+                        }))));
                     }
                     next = Some(step);
                 }
@@ -1092,23 +1095,24 @@ fn assemble_observed_resolution(
     })
 }
 
-#[async_trait]
 impl Key for ResolvedPathKey {
     type Value = PathResult<ResolvedPath, PathResolutionError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        drive_resolution(ctx, self.namespace, self.logical_path.dupe(), None, None)
-            .await
-            .expect("PathObservationKey result operation matches its demand")
-            .map(|result| {
-                result.map_err(|cause| {
-                    cause.with_outer_context(self.namespace, self.logical_path.dupe())
-                })
-            })
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            drive_resolution(ctx, self.namespace, self.logical_path.dupe(), None, None)
+                .await?
+                .expect("PathObservationKey result operation matches its demand")
+                .map(|result| {
+                    result.map_err(|cause| {
+                        cause.with_outer_context(self.namespace, self.logical_path.dupe())
+                    })
+                }),
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1127,34 +1131,35 @@ pub enum PathFileBytes {
     Missing,
 }
 
-#[async_trait]
 impl Key for ResolvedPathObservationKey {
     type Value = PathOutcome<Result<ObservedResolvedPath, ObservedPathFrontierError>>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         let mut captured = Vec::new();
-        match drive_resolution(
-            ctx,
-            self.namespace,
-            self.logical_path.dupe(),
-            None,
-            Some(&mut captured),
+        Ok(
+            match drive_resolution(
+                ctx,
+                self.namespace,
+                self.logical_path.dupe(),
+                None,
+                Some(&mut captured),
+            )
+            .await?
+            {
+                Err(error) => PathOutcome::Complete(Err(error.into())),
+                Ok(PathOutcome::Need(need)) => PathOutcome::Need(need),
+                Ok(PathOutcome::Complete(result)) => {
+                    let result = result.map_err(|cause| {
+                        cause.with_outer_context(self.namespace, self.logical_path.dupe())
+                    });
+                    PathOutcome::Complete(assemble_observed_resolution(result, captured))
+                }
+            },
         )
-        .await
-        {
-            Err(error) => PathOutcome::Complete(Err(error.into())),
-            Ok(PathOutcome::Need(need)) => PathOutcome::Need(need),
-            Ok(PathOutcome::Complete(result)) => {
-                let result = result.map_err(|cause| {
-                    cause.with_outer_context(self.namespace, self.logical_path.dupe())
-                });
-                PathOutcome::Complete(assemble_observed_resolution(result, captured))
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1356,43 +1361,40 @@ impl fmt::Display for PathFileBytesKey {
     }
 }
 
-#[async_trait]
 impl Key for PathFileBytesKey {
     type Value = PathResult<PathFileBytes, PathFileBytesError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        let resolved = dice_invariant(
-            ctx.compute(&ResolvedPathKey::new(
+    ) -> CancellableResult<Self::Value> {
+        let resolved = ctx
+            .compute_cancellable(&ResolvedPathKey::new(
                 self.namespace,
                 self.logical_path.dupe(),
             ))
-            .await,
-        );
+            .await?;
         let resolved = match resolved {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(Err(error)) => {
-                return PathOutcome::Complete(Err(PathFileBytesError::from_resolution(
-                    self.logical_path.dupe(),
-                    error,
+                return Ok(PathOutcome::Complete(Err(
+                    PathFileBytesError::from_resolution(self.logical_path.dupe(), error),
                 )));
             }
             PathOutcome::Complete(Ok(resolved)) => resolved,
         };
         let lstat = match resolved.state() {
             ResolvedPathState::Missing => {
-                return PathOutcome::Complete(Ok(PathFileBytes::Missing));
+                return Ok(PathOutcome::Complete(Ok(PathFileBytes::Missing)));
             }
             ResolvedPathState::Present(lstat) if lstat.kind() == PathNodeKind::RegularFile => lstat,
             ResolvedPathState::Present(lstat) => {
-                return PathOutcome::Complete(Err(PathFileBytesError::WrongKind {
+                return Ok(PathOutcome::Complete(Err(PathFileBytesError::WrongKind {
                     logical_path: self.logical_path.dupe(),
                     expected: PathNodeKind::RegularFile,
                     actual: lstat.kind(),
-                }));
+                })));
             }
         };
 
@@ -1401,8 +1403,10 @@ impl Key for PathFileBytesKey {
             resolved.real_path().dupe(),
             PathObservationOperation::FileBytes,
         );
-        let observed = dice_invariant(ctx.compute(&PathObservationKey::new(demand.dupe())).await);
-        match observed {
+        let observed = ctx
+            .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+            .await?;
+        Ok(match observed {
             PathOutcome::Need(need) => PathOutcome::Need(need),
             PathOutcome::Complete(result) => match result.as_ref() {
                 PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) => {
@@ -1434,7 +1438,7 @@ impl Key for PathFileBytesKey {
                     unreachable!("FileBytes demand must return a FileBytes observation")
                 }
             },
-        }
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1729,13 +1733,13 @@ async fn compute_directory_listing(
     logical_path: &NormalizedAbsolutePath,
     anchor: Option<&MaterializationPathAnchor>,
     observed_mode: bool,
-) -> ObservedDirectoryListingOutcome {
+) -> CancellableResult<ObservedDirectoryListingOutcome> {
     let (resolved, mut observations) = if let Some(anchor) = anchor {
         let key = AnchoredResolvedPathObservationKey::new(anchor.dupe(), logical_path.as_path())
             .expect("anchored directory-listing constructor validates membership");
-        match dice_invariant(ctx.compute(&key).await) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+        match ctx.compute_cancellable(&key).await? {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(observed)) => (
                 observed.result().clone().map_err(|error| match error {
                     AnchoredPathResolutionError::Resolution(error) => {
@@ -1759,15 +1763,15 @@ async fn compute_directory_listing(
             ),
         }
     } else if observed_mode {
-        match dice_invariant(
-            ctx.compute(&ResolvedPathObservationKey::new(
+        match ctx
+            .compute_cancellable(&ResolvedPathObservationKey::new(
                 namespace,
                 logical_path.dupe(),
             ))
-            .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => return PathOutcome::Complete(Err(error)),
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(observed)) => (
                 observed.result.map_err(|error| {
                     PathDirectoryListingError::from_resolution(logical_path.dupe(), error)
@@ -1776,11 +1780,11 @@ async fn compute_directory_listing(
             ),
         }
     } else {
-        match dice_invariant(
-            ctx.compute(&ResolvedPathKey::new(namespace, logical_path.dupe()))
-                .await,
-        ) {
-            PathOutcome::Need(need) => return PathOutcome::Need(need),
+        match ctx
+            .compute_cancellable(&ResolvedPathKey::new(namespace, logical_path.dupe()))
+            .await?
+        {
+            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
             PathOutcome::Complete(result) => (
                 result.map_err(|error| {
                     PathDirectoryListingError::from_resolution(logical_path.dupe(), error)
@@ -1791,24 +1795,27 @@ async fn compute_directory_listing(
     };
     let resolved = match resolved {
         Err(error) => {
-            return complete_directory_listing(Err(error), observations);
+            return Ok(complete_directory_listing(Err(error), observations));
         }
         Ok(resolved) => resolved,
     };
     let lstat = match resolved.state() {
         ResolvedPathState::Missing => {
-            return complete_directory_listing(Ok(PathDirectoryListing::Missing), observations);
+            return Ok(complete_directory_listing(
+                Ok(PathDirectoryListing::Missing),
+                observations,
+            ));
         }
         ResolvedPathState::Present(lstat) if lstat.kind() == PathNodeKind::Directory => lstat,
         ResolvedPathState::Present(lstat) => {
-            return complete_directory_listing(
+            return Ok(complete_directory_listing(
                 Err(PathDirectoryListingError::WrongKind {
                     logical_path: logical_path.dupe(),
                     expected: PathNodeKind::Directory,
                     actual: lstat.kind(),
                 }),
                 observations,
-            );
+            ));
         }
     };
     let demand = PathObservationDemand::new(
@@ -1816,8 +1823,11 @@ async fn compute_directory_listing(
         resolved.real_path().dupe(),
         PathObservationOperation::DirectoryEntries,
     );
-    let result = match dice_invariant(ctx.compute(&PathObservationKey::new(demand.dupe())).await) {
-        PathOutcome::Need(need) => return PathOutcome::Need(need),
+    let result = match ctx
+        .compute_cancellable(&PathObservationKey::new(demand.dupe()))
+        .await?
+    {
+        PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
         PathOutcome::Complete(result) => result,
     };
     if observed_mode {
@@ -1829,7 +1839,7 @@ async fn compute_directory_listing(
                 .chain(std::iter::once((demand.dupe(), result.dupe()))),
         ) {
             Ok(observations) => observations,
-            Err(error) => return PathOutcome::Complete(Err(error.into())),
+            Err(error) => return Ok(PathOutcome::Complete(Err(error.into()))),
         };
     }
     let result = match result.as_ref() {
@@ -1862,33 +1872,34 @@ async fn compute_directory_listing(
             unreachable!("DirectoryEntries demand must return a DirectoryEntries observation")
         }
     };
-    complete_directory_listing(result, observations)
+    Ok(complete_directory_listing(result, observations))
 }
 
-#[async_trait]
 impl Key for PathDirectoryListingKey {
     type Value = PathResult<PathDirectoryListing, PathDirectoryListingError>;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        match compute_directory_listing(
-            ctx,
-            self.namespace,
-            &self.logical_path,
-            self.anchor.as_ref(),
-            false,
+    ) -> CancellableResult<Self::Value> {
+        Ok(
+            match compute_directory_listing(
+                ctx,
+                self.namespace,
+                &self.logical_path,
+                self.anchor.as_ref(),
+                false,
+            )
+            .await?
+            {
+                PathOutcome::Need(need) => PathOutcome::Need(need),
+                PathOutcome::Complete(Ok(observed)) => PathOutcome::Complete(observed.result),
+                PathOutcome::Complete(Err(error)) => {
+                    panic!("legacy directory-listing frontier invariant failed: {error}")
+                }
+            },
         )
-        .await
-        {
-            PathOutcome::Need(need) => PathOutcome::Need(need),
-            PathOutcome::Complete(Ok(observed)) => PathOutcome::Complete(observed.result),
-            PathOutcome::Complete(Err(error)) => {
-                panic!("legacy directory-listing frontier invariant failed: {error}")
-            }
-        }
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -1900,15 +1911,14 @@ impl Key for PathDirectoryListingKey {
     }
 }
 
-#[async_trait]
 impl Key for PathDirectoryListingObservationKey {
     type Value = ObservedDirectoryListingOutcome;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
+    ) -> CancellableResult<Self::Value> {
         compute_directory_listing(
             ctx,
             self.0.namespace,
@@ -4684,10 +4694,85 @@ mod tests {
         assert_ne!(fourth, restored);
     }
 
-    #[test]
-    #[should_panic(expected = "path-resolution DICE invariant failed")]
-    fn path_resolution_dice_dependency_errors_fail_fast() {
-        let _: () = super::dice_invariant::<(), _>(Err("injected dependency failure"));
+    #[tokio::test]
+    async fn cancelled_path_dependency_propagates_and_recovers() {
+        use std::any::Any;
+        use std::future::Future;
+        use std::future::poll_fn;
+        use std::panic::AssertUnwindSafe;
+        use std::panic::catch_unwind;
+        use std::pin::Pin;
+        use std::task::Poll;
+
+        use dice_futures::spawner::Spawner;
+        use tokio::task::JoinHandle;
+
+        #[derive(Default)]
+        struct CancelFirstDependency {
+            spawns: AtomicUsize,
+            panics: Arc<AtomicUsize>,
+        }
+
+        type TaskResult = Box<dyn Any + Send>;
+
+        impl Spawner<UserComputationData> for CancelFirstDependency {
+            fn spawn(
+                &self,
+                _: &UserComputationData,
+                mut task: Pin<Box<dyn Future<Output = TaskResult> + Send>>,
+            ) -> JoinHandle<TaskResult> {
+                // The new resolver starts one worker, then requests its first
+                // observation on a second worker with an empty live cache.
+                let cancel = self.spawns.fetch_add(1, Ordering::Relaxed) == 1;
+                let panics = self.panics.clone();
+                tokio::spawn(async move {
+                    if cancel {
+                        drop(task);
+                        return Box::new(()) as TaskResult;
+                    }
+                    poll_fn(
+                        |cx| match catch_unwind(AssertUnwindSafe(|| task.as_mut().poll(cx))) {
+                            Ok(polled) => polled,
+                            Err(_) => {
+                                panics.fetch_add(1, Ordering::Relaxed);
+                                Poll::Ready(Box::new(()) as TaskResult)
+                            }
+                        },
+                    )
+                    .await
+                })
+            }
+        }
+
+        let namespace = PathObservationNamespace::Host;
+        let script = direct_file_script(
+            namespace,
+            PathOperationResult::Present(lstat(PathNodeKind::RegularFile)),
+            None,
+        );
+        let epoch = PathObservationEpoch::new(script).unwrap();
+        let spawner = Arc::new(CancelFirstDependency::default());
+        let dice = Dice::builder().build(DetectCycles::Disabled);
+        let mut updater = dice.updater_with_data(UserComputationData {
+            spawner: spawner.clone(),
+            ..UserComputationData::default()
+        });
+        updater
+            .changed_to([(PathObservationEpochKey, epoch)])
+            .unwrap();
+        let mut transaction = updater.commit().await;
+        let key = ResolvedPathKey::new(namespace, path("/file"));
+        let error = transaction.compute(&key).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "The evaluation of this key was cancelled: HandleDropped"
+        );
+        assert_eq!(spawner.panics.load(Ordering::Relaxed), 0);
+
+        let recovered = transaction.compute(&key).await.unwrap();
+        assert!(matches!(recovered, PathOutcome::Complete(Ok(_))));
+        let reused = transaction.compute(&key).await.unwrap();
+        assert!(ResolvedPathKey::equality(&recovered, &reused));
     }
 
     #[cfg(windows)]

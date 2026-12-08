@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use async_trait::async_trait;
 use dice::DetectCycles;
 use dice::Dice;
 
