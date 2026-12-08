@@ -13,11 +13,12 @@ action projections on both CLI routes. The 27 s Slug self-cquery gate remains
 open. The single-scope O3 probe with 16 test workers returns all 903 locked
 Generate entries. It reaches 40 Archives and 82 finalizations before
 `SourceAttempts` refusal at 18.4–18.5 s. The [command-owned][cold-stages]
-24-root probe reaches 100 Archives and 147 finalizations at the 27 s deadline
-with the default worker, and 185 Archives and 232 finalizations with 16 test
-workers. Graph computation takes 10.42 s and 8.13 s. Both spend about 4.02 s
-decoding the same XZ input bytes. Handoffs total 15 ms and 26 ms. The extended
-24-root replay reached 386 Archives and 433 finalizations.
+24-root O3 probe at `0d67e6d89` returns all 903 locked Generate entries on both
+lanes. At the 27 s work deadline it reaches 102 Archives and 148 finalizations
+with one worker, and 185 Archives and 231 finalizations with 16 test workers.
+Graph spans take 10.51 s and 8.44 s wall, using 11.47 s and 54.38 s process CPU.
+Both lanes spend 4.02 s decoding the same XZ input and end at `WorkDeadline`.
+The extended 24-root replay reached 386 Archives and 433 finalizations.
 
 ### Configured publication
 
