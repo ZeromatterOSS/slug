@@ -9,6 +9,7 @@ use std::sync::Weak;
 pub(super) struct SharedSlices<T> {
     state: Mutex<SliceState<T>>,
     byte_limit: usize,
+    retire_cold: bool,
 }
 
 #[derive(Debug)]
@@ -22,7 +23,8 @@ struct SliceState<T> {
 #[derive(Debug)]
 struct SliceEntry<T> {
     slice: Weak<[T]>,
-    bytes: usize,
+    bytes: u32,
+    recently_reused: bool,
 }
 
 impl<T> Default for SliceState<T> {
@@ -49,16 +51,29 @@ impl<T> SliceState<T> {
         self.slice_bytes + self.table_bytes + self.growth_bytes() + bytes <= limit
     }
 
-    fn prune(&mut self) {
+    fn prune(&mut self, retire_cold: bool) {
+        // Leave room for a batch of offers. During a pressure sweep, exact
+        // hits protect their entries until the next sweep. Removing a weak
+        // entry leaves the owning arenas and their backing proofs intact.
+        let reserve = self.slice_bytes / 4;
+        let mut freed = 0;
         self.entries.retain(|_, entry| {
-            if entry.slice.strong_count() == 0 {
-                self.slice_bytes -= entry.bytes;
+            if entry.slice.strong_count() == 0
+                || (retire_cold && !entry.recently_reused && freed < reserve)
+            {
+                freed += entry.bytes as usize;
                 false
             } else {
+                entry.recently_reused = false;
                 true
             }
         });
-        self.until_prune = self.entries.len();
+        self.slice_bytes -= freed;
+        self.until_prune = if retire_cold {
+            self.entries.capacity().div_ceil(4)
+        } else {
+            self.entries.len()
+        };
     }
 }
 
@@ -67,6 +82,14 @@ impl<T> SharedSlices<T> {
         Self {
             state: Mutex::default(),
             byte_limit,
+            retire_cold: false,
+        }
+    }
+
+    pub(super) fn with_cold_retirement(byte_limit: usize) -> Self {
+        Self {
+            retire_cold: true,
+            ..Self::new(byte_limit)
         }
     }
 
@@ -77,22 +100,33 @@ impl<T> SharedSlices<T> {
         equal: impl FnOnce(&[T]) -> bool,
         create: impl FnOnce() -> Arc<[T]>,
     ) -> Option<Arc<[T]>> {
+        let entry_bytes = u32::try_from(bytes).ok()?;
         let mut state = self.state.lock().expect("publication slice storage");
-        if let Some(entry) = state.entries.get(&hash) {
+        if let Some(entry) = state.entries.get_mut(&hash) {
             if let Some(prior) = entry.slice.upgrade() {
-                return equal(&prior).then_some(prior);
+                if equal(&prior) {
+                    entry.recently_reused = true;
+                    return Some(prior);
+                }
+                return None;
             }
-            state.slice_bytes -= state.entries.remove(&hash).expect("present entry").bytes;
+            state.slice_bytes -= state.entries.remove(&hash).expect("present entry").bytes as usize;
         }
+        let delayed_prune = state.until_prune != 0;
         if !state.fits(bytes, self.byte_limit) {
-            if state.until_prune != 0 {
+            if bytes > self.byte_limit.saturating_sub(state.table_bytes) {
+                return None;
+            }
+            if delayed_prune {
                 state.until_prune -= 1;
                 return None;
             }
-            state.prune();
+            state.prune(self.retire_cold);
             if !state.fits(bytes, self.byte_limit) {
                 return None;
             }
+        } else if self.retire_cold && delayed_prune {
+            state.until_prune -= 1;
         }
         let growth = state.growth_bytes();
         if growth != 0 {
@@ -104,12 +138,43 @@ impl<T> SharedSlices<T> {
             hash,
             SliceEntry {
                 slice: Arc::downgrade(&slice),
-                bytes,
+                bytes: entry_bytes,
+                recently_reused: false,
             },
         );
         state.slice_bytes += bytes;
         Some(slice)
     }
+}
+
+#[test]
+fn pressure_retires_cold_entries_and_keeps_recent_exact_hits() {
+    let slices: [Arc<[u64]>; 4] = std::array::from_fn(|value| Arc::from([value as u64; 8]));
+    let bytes = std::mem::size_of_val(&*slices[0]) + 2 * size_of::<usize>();
+    let limit = SliceState::<u64>::default().growth_bytes() + 3 * bytes;
+    let storage = SharedSlices::with_cold_retirement(limit);
+    let share = |key: usize| {
+        let slice = &slices[key];
+        storage.share(
+            key as u64,
+            bytes,
+            |prior| prior == &**slice,
+            || slice.clone(),
+        )
+    };
+    for key in 0..3 {
+        assert!(Arc::ptr_eq(&share(key).unwrap(), &slices[key]));
+    }
+    assert!(Arc::ptr_eq(&share(0).unwrap(), &slices[0]));
+    assert!(Arc::ptr_eq(&share(3).unwrap(), &slices[3]));
+    let state = storage.state.lock().unwrap();
+    assert!(state.entries.contains_key(&0));
+    assert_eq!(state.entries.len(), 3);
+    assert!(state.slice_bytes + state.table_bytes <= limit);
+    let retired = (1..3)
+        .find(|key| !state.entries.contains_key(&(*key as u64)))
+        .unwrap();
+    assert_eq!(&*slices[retired], &[retired as u64; 8]);
 }
 
 #[test]

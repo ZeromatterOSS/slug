@@ -1469,7 +1469,7 @@ impl Default for PackedEdgeStorage {
         // Include retained hash storage and words pinned by dead weak entries.
         Self {
             words: SharedSlices::new(1024 * 1024),
-            literals: SharedSlices::new(512 * 1024),
+            literals: SharedSlices::with_cold_retirement(512 * 1024),
         }
     }
 }
