@@ -55,6 +55,73 @@ pub(in crate::published_value::builder) fn prepare_checked_draft(
     )
 }
 
+impl PublishedValueArenaBuilder {
+    pub(in crate::published_value::builder) fn certify_counted_rows(
+        &mut self,
+        retained_root_records: usize,
+        work: &mut usize,
+        phase: &mut CertificationPhase,
+    ) -> Result<Option<LocalRetainedFacts>, PublishedValueError> {
+        if self.row_facts.deferred_count() != 0 {
+            return Ok(None);
+        }
+        let mut meter = Meter {
+            work,
+            bytes: &mut self.bytes,
+            scratch: &mut self.producer_scratch_bytes,
+            failed: &mut self.failed_budget,
+            retained: 0,
+            source: 0,
+            native: 0,
+        };
+        let result = (|| {
+            // The dispatch proved that installation counted every row it
+            // accepted. This path reads only the summary and scalar lengths.
+            meter.work()?;
+            // The sealed arena owns the empty source slice's Arc header.
+            meter.byte_parts(
+                2 * std::mem::size_of::<usize>(),
+                std::mem::size_of::<usize>(),
+            )?;
+            *phase = CertificationPhase::Rows;
+            let rows = self.rows.len();
+            self.row_facts.count_installed(rows, &mut meter)?;
+            *phase = CertificationPhase::BackingEdges;
+            count_checked_edges(&mut meter, || match &self.relocated_edges {
+                Some(edges) => edges.words.len(),
+                None => self.edges.len(),
+            })?;
+            *phase = CertificationPhase::RootSlots;
+            if self.slots.len() != rows {
+                return Err(PublishedValueError::Invalid("retained root slots"));
+            }
+            // The final slot map still checks each slot's range and presence.
+            meter.count_records(&self.slots)?;
+            *phase = CertificationPhase::StoredReferences;
+            count_stored_references(
+                &mut meter,
+                self.imports.len(),
+                self.owner_roots.len(),
+                retained_root_records,
+            )?;
+            Ok(meter.facts())
+        })();
+        if result.is_err() {
+            *meter.failed = true;
+        }
+        result.map(Some)
+    }
+}
+
+fn count_checked_edges(
+    meter: &mut Meter<'_>,
+    records: impl FnOnce() -> usize,
+) -> Result<(), PublishedValueError> {
+    meter.work()?;
+    meter.bytes(std::mem::size_of::<usize>())?;
+    meter.add(records())
+}
+
 pub(super) trait Backing {
     fn count(draft: &Draft<'_>, meter: &mut Meter<'_>) -> Result<(), PublishedValueError>;
     fn paired_edges<T>(
@@ -112,9 +179,7 @@ impl Backing for Checked {
         // The consumed same-builder view alone admits this path. Append already
         // checked each copied edge; row/import domains only grow. This removes
         // the second index scan, not facts or work that is still performed.
-        meter.work()?;
-        meter.bytes(std::mem::size_of::<usize>())?;
-        meter.add(draft.edges.records())
+        count_checked_edges(meter, || draft.edges.records())
     }
     fn paired_edges<T>(
         _draft: &Draft<'_>,

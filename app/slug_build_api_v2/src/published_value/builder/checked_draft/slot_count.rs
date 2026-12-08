@@ -58,8 +58,8 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
         .unwrap();
     assert_eq!(
         work,
-        count + 14,
-        "reserve R + view10 + source setup1 + row summary1 + backing1 + slots1"
+        count + 4,
+        "reserve R + scalar entry1 + row summary1 + backing1 + slots1"
     );
     assert_eq!((facts.total, facts.source, facts.native), (2 * count, 0, 0));
     assert!(sources.is_empty());
@@ -99,6 +99,36 @@ fn real_slot_array_crosses_old_work_limit_and_seals_with_implicit_absence() {
     assert!(originals_weak.upgrade().is_some());
     drop(arena);
     assert!(originals_weak.upgrade().is_none());
+}
+
+#[test]
+fn counted_certificate_keeps_unused_backing_at_the_exact_work_limit() {
+    for (remaining, succeeds) in [(4, true), (3, false)] {
+        let mut builder = cells(1);
+        builder
+            .append_edges(&[PublishedEdge::Local(PublishedNodeId(0))])
+            .unwrap();
+        let before = builder.charged_bytes() - builder.producer_scratch_bytes;
+        let mut work = NODE_LIMIT - remaining;
+        let result = builder.certify_local((0, 0), &mut work);
+        assert_eq!(work, NODE_LIMIT);
+        if succeeds {
+            let (facts, sources) = result.unwrap();
+            assert_eq!((facts.total, facts.source, facts.native), (3, 0, 0));
+            assert!(sources.is_empty());
+            // Empty source Arc counters, one edge count and one slot count.
+            assert_eq!(
+                builder.charged_bytes() - builder.producer_scratch_bytes - before,
+                4 * std::mem::size_of::<usize>()
+            );
+        } else {
+            let Err(PublishedValueError::RetainedCertificateWork(refusal)) = result else {
+                panic!("expected the counted slot certificate to exhaust work");
+            };
+            assert_eq!(refusal.phase(), "rootSlots");
+            assert!(builder.failed_budget);
+        }
+    }
 }
 
 #[test]

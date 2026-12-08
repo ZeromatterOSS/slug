@@ -154,8 +154,8 @@ fn owner_full_fact_boundary_is_checked_before_arc_with_same_small_work_prefix() 
 
 #[test]
 fn larger_canonical_facts_do_not_expand_real_work_or_original_root_limits() {
-    // View setup plus source setup, row summary, backing, slots and roots.
-    for (remaining, succeeds) in [(15, true), (14, false)] {
+    // Scalar entry, row summary, backing, slots and retained references.
+    for (remaining, succeeds) in [(5, true), (4, false)] {
         let mut b = PublishedValueArenaBuilder::new();
         let id = b.reserve().unwrap();
         let atom = b.native_atom(AnalysisValue::none()).unwrap();

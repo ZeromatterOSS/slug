@@ -179,19 +179,28 @@ impl DraftRows {
         self.deferred_count
     }
 
+    pub(super) fn count_installed(
+        &self,
+        rows: usize,
+        meter: &mut Meter<'_>,
+    ) -> Result<(), PublishedValueError> {
+        meter.work()?;
+        if self.installed != rows {
+            return Err(PublishedValueError::Invalid("incomplete row"));
+        }
+        meter.bytes(self.counted.bytes)?;
+        meter.add(self.counted.retained)?;
+        meter.native += self.counted.native;
+        Ok(())
+    }
+
     pub(super) fn certify<B: checked_backing::Backing>(
         &self,
         draft: &Draft<'_>,
         sources: &mut sources::LocalSources,
         meter: &mut Meter<'_>,
     ) -> Result<(), PublishedValueError> {
-        meter.work()?;
-        if self.installed != draft.rows.len() {
-            return Err(PublishedValueError::Invalid("incomplete row"));
-        }
-        meter.bytes(self.counted.bytes)?;
-        meter.add(self.counted.retained)?;
-        meter.native += self.counted.native;
+        self.count_installed(draft.rows.len(), meter)?;
         if self.deferred_count == 0 {
             return Ok(());
         }

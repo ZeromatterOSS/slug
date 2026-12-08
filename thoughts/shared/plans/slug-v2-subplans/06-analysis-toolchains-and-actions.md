@@ -462,8 +462,9 @@ composition share exact mapping backings across retained source authorities,
 with a prepaid temporary table and lookup work. Complete Data equality, source
 references, import forecasts and the retained limit stay intact.
 Checked installation accumulates fixed row counts, including native facts and
-inline edges. Seal reads those totals and visits deferred metadata in row order.
-Stored references still use checked immutable lengths and a paid scalar read.
+inline edges. Fully counted drafts certify those totals and the immutable
+backing, slot and reference lengths directly. Deferred metadata uses the
+checked borrowed view and the source table in row order.
 Seal validates draft slots and emits contiguous mapping spans in one pass
 when cheaper. Before freeze, the producer drops redundant tuple references to
 exact children of earlier list, tuple, provider, target and depset roots.

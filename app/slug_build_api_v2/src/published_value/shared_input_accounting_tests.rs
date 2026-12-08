@@ -536,8 +536,8 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
                 (NODE_LIMIT - 2, 4, NODE_LIMIT - 4, 3)
             );
             assert_eq!(report.certified_shared_facts(), NODE_LIMIT - 4);
-            // Entry10 + view10 + source setup/row summary/backing/slots/refs.
-            assert_eq!(report.producer_work(), 25);
+            // Entry10 + scalar entry/row summary/backing/slots/refs.
+            assert_eq!(report.producer_work(), 15);
             assert_eq!(
                 (
                     report.local_source_facts(),

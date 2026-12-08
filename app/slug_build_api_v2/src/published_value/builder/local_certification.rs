@@ -18,6 +18,9 @@ impl PublishedValueArenaBuilder {
         let entry_work = *work;
         let mut phase = CertificationPhase::ViewPrepay;
         let local_result = (|| {
+            if let Some(facts) = self.certify_counted_rows(original_counts.1, work, &mut phase)? {
+                return Ok((facts, Vec::new()));
+            }
             retained_facts::prepare_checked_draft(
                 work,
                 &mut self.bytes,

@@ -27,9 +27,9 @@ fn real_struct(count: usize, changed: bool) -> PublishedValueArenaBuilder {
 #[test]
 fn real_many_name_seal_uses_scalar_work_and_retains_validation_and_equality() {
     let count = 128;
-    // View setup, source setup, row summary, backing length, slot length and
-    // root reference lengths. Every row uses its own ordinal as its original slot.
-    let needed = 10 + 5;
+    // Scalar entry, row summary, backing length, slot length and references.
+    // Each row uses its own ordinal as its original slot.
+    let needed = 5;
     for (remaining, succeeds) in [(needed, true), (needed - 1, false)] {
         let mut b = real_struct(count, false);
         while b.charged_visits() < NODE_LIMIT - remaining {

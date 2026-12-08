@@ -41,6 +41,14 @@ struct Meter<'a> {
     native: usize,
 }
 impl Meter<'_> {
+    fn facts(&self) -> LocalRetainedFacts {
+        LocalRetainedFacts {
+            total: self.retained,
+            source: self.source,
+            native: self.native,
+        }
+    }
+
     fn work(&mut self) -> Result<(), PublishedValueError> {
         if *self.failed || *self.work >= NODE_LIMIT {
             *self.failed = true;
@@ -278,16 +286,12 @@ fn local_visits_with<B: checked_backing::Backing>(
         // Payloads remain covered by the guarded owner/arena walk and source
         // certificates above. Keep their FULL canonical retained counts.
         *phase = CertificationPhase::StoredReferences;
-        let references = imports
-            .len()
-            .checked_add(owner_count)
-            .and_then(|n| n.checked_add(retained_root_records))
-            .ok_or(PublishedValueError::Limit("retained reference count"))?;
-        if references != 0 {
-            meter.work()?;
-            meter.bytes(3 * std::mem::size_of::<usize>())?;
-            meter.add(references)?;
-        }
+        count_stored_references(
+            &mut meter,
+            imports.len(),
+            owner_count,
+            retained_root_records,
+        )?;
         *phase = CertificationPhase::SourceCount;
         let source_count = sources.values().len();
         if source_count != 0 {
@@ -295,19 +299,30 @@ fn local_visits_with<B: checked_backing::Backing>(
             meter.bytes(std::mem::size_of::<usize>())?;
             meter.add(source_count)?;
         }
-        Ok((
-            LocalRetainedFacts {
-                total: meter.retained,
-                source: meter.source,
-                native: meter.native,
-            },
-            sources.finish(),
-        ))
+        Ok((meter.facts(), sources.finish()))
     })();
     if result.is_err() {
         *meter.failed = true;
     }
     result
+}
+
+fn count_stored_references(
+    meter: &mut Meter<'_>,
+    imports: usize,
+    owners: usize,
+    roots: usize,
+) -> Result<(), PublishedValueError> {
+    let references = imports
+        .checked_add(owners)
+        .and_then(|count| count.checked_add(roots))
+        .ok_or(PublishedValueError::Limit("retained reference count"))?;
+    if references != 0 {
+        meter.work()?;
+        meter.bytes(3 * std::mem::size_of::<usize>())?;
+        meter.add(references)?;
+    }
+    Ok(())
 }
 
 fn certify_row<B: checked_backing::Backing>(
