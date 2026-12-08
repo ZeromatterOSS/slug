@@ -277,8 +277,9 @@ Regional seeds can pay guard storage in the shared producer bank. A consumer
 can keep that paid proof in its seal and includes its prefix bytes in the
 retained forecast. Named predecessors carry their own charges.
 Rebase records each prior root's second consumer in a paid bitmap. Sparse
-seed scans read its repeated ordinals in prior order. Group selection checks
-singleton anchors as well and allocates its group table for repeated roots.
+seed ranking reads repeated ordinals in prior order. It checks stronger
+anchors through the rebased imports of pending consumers whose groups can
+qualify. The group table allocates for repeated roots.
 When a group qualifies through retained coverage, each prior root must have
 a complete sealed proof. The first consumer builds the union for the group.
 The inherited subtotal includes that seed's backing credits. The final seal

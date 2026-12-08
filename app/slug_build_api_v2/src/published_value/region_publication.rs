@@ -41,6 +41,8 @@ struct RegionBinding {
     row_index: Option<Arc<RegionRowBackingIndex>>,
 }
 
+type PendingRegion = Option<(RebasedRegion, RegionRootSlots)>;
+
 struct GroupedImportSeed {
     regions: u64,
     root_mask: u64,
@@ -71,6 +73,34 @@ struct PriorImportGroup {
     sealed_seed: Option<(usize, usize)>,
     sealed_roots: usize,
     sealed_coverage: usize,
+}
+
+enum ImportGroupWork {
+    Direct(usize),
+    Sealed(usize),
+}
+
+impl PriorImportGroup {
+    fn strongest_coverage(&self) -> usize {
+        self.sealed_seed.map_or(0, |(_, coverage)| coverage)
+    }
+
+    fn candidate_work(&self, consumers: u32, threshold: usize) -> Option<ImportGroupWork> {
+        if self.roots < 2 || consumers < 2 {
+            return None;
+        }
+        let repeats = consumers as usize - 1;
+        if self.records > threshold {
+            return Some(ImportGroupWork::Direct(self.records * repeats));
+        }
+        if self.sealed_roots >= 2 {
+            let work = (self.sealed_coverage - self.strongest_coverage()) * repeats;
+            if work > threshold {
+                return Some(ImportGroupWork::Sealed(work));
+            }
+        }
+        None
+    }
 }
 
 impl GroupedImportSeed {
@@ -326,20 +356,21 @@ impl EmittedPublishedValueRegions {
         } else {
             None
         };
-        let mut pending: Vec<_> = IntoIterator::into_iter(std::mem::take(&mut self.regions))
-            .zip(IntoIterator::into_iter(roots))
-            .map(Some)
-            .collect();
+        let mut pending: Vec<PendingRegion> =
+            IntoIterator::into_iter(std::mem::take(&mut self.regions))
+                .zip(IntoIterator::into_iter(roots))
+                .map(Some)
+                .collect();
         let mut bound: Vec<Option<RegionBinding>> = (0..count).map(|_| None).collect();
         for (position, index) in order.into_iter().enumerate() {
             let index = usize::from(index);
-            let (region, roots) = pending[index].take().expect("each region appears once");
             // The rebased masks identify every consumer of a repeat. Earlier
             // regions can bind before paying to plan those shared proofs.
             if seed_consumers != 0 && seed_consumers & (1 << index) != 0 {
-                seed = self.prepare_import_seed()?;
+                seed = self.prepare_import_seed(Some(&pending))?;
                 seed_consumers = 0;
             }
+            let (region, roots) = pending[index].take().expect("each region appears once");
             seed = match seed {
                 Some(ImportSeed::DeferredGroup(plan)) if plan.regions & (1 << index) != 0 => {
                     self.build_grouped_import_seed(plan)?
@@ -462,7 +493,10 @@ impl EmittedPublishedValueRegions {
         })
     }
 
-    fn prepare_import_seed(&mut self) -> Result<Option<ImportSeed>, PublishedValueError> {
+    fn prepare_import_seed(
+        &mut self,
+        pending: Option<&[PendingRegion]>,
+    ) -> Result<Option<ImportSeed>, PublishedValueError> {
         let Some(PriorImportUses {
             masks,
             repeated,
@@ -477,7 +511,8 @@ impl EmittedPublishedValueRegions {
             return Ok(None);
         }
         let roots = self.prior.len();
-        let prior_threshold = 2 * self.layout.regions().len() + roots + declarations;
+        let region_count = self.layout.regions().len();
+        let prior_threshold = 2 * region_count + roots + declarations;
         let group_threshold = prior_threshold + 3 * roots;
         let buckets = (2 * repeat_count).next_power_of_two();
         let group_bytes = buckets * (size_of::<(u64, PriorImportGroup)>() + 1)
@@ -486,8 +521,10 @@ impl EmittedPublishedValueRegions {
         let sparse = repeated.scan_work() < roots;
         let scan_work = repeated.scan_work().min(roots);
         let group_work = repeat_count + buckets;
+        let sparse_coverage_work = if sparse { region_count + buckets } else { 0 };
         let grouping = repeat_count >= 2
-            && roots + group_work + scan_work + 2 * declarations <= self.work_left
+            && 2 * scan_work + group_work + sparse_coverage_work + 2 * declarations
+                <= self.work_left
             && group_bytes <= self.bytes_left;
         let mut best = None;
         if !grouping {
@@ -517,40 +554,33 @@ impl EmittedPublishedValueRegions {
             return self.bind_prior_import_seed(best);
         }
 
-        // Group selection must see singleton anchors as well as repeats.
-        self.charge_originals(roots + group_work, group_bytes)?;
+        self.charge_originals(scan_work + group_work, group_bytes)?;
         let mut groups = fxhash::FxHashMap::<u64, PriorImportGroup>::with_capacity_and_hasher(
             repeat_count,
             Default::default(),
         );
         let mut prior_coverage = [0; u64::BITS as usize];
-        for (position, (&mask, arena)) in masks.iter().zip(&self.prior).enumerate() {
+        let mut observe = |position: usize| -> Result<(), PublishedValueError> {
+            let mask = masks[position];
             if mask == 0 {
-                continue;
+                return Ok(());
             }
-            let records = direct_import_records(arena);
-            let is_repeated = mask.count_ones() >= 2;
-            if is_repeated {
-                rank_prior_seed(&mut best, position, arena, records, prior_threshold);
-            }
+            let arena = &self.prior[position];
             let coverage = sealed_import_coverage(arena);
-            if let Some(coverage) = coverage {
+            if !sparse && let Some(coverage) = coverage {
                 debit(
                     &mut self.work_left,
                     &mut self.bytes_left,
                     mask.count_ones() as usize,
                     0,
                 )?;
-                let mut consumers = mask;
-                while consumers != 0 {
-                    let index = consumers.trailing_zeros() as usize;
-                    prior_coverage[index] = prior_coverage[index].max(coverage);
-                    consumers &= consumers - 1;
-                }
+                record_prior_coverage(&mut prior_coverage, mask, coverage);
             }
-            if !is_repeated {
-                continue;
+            if mask.count_ones() < 2 {
+                return Ok(());
             }
+            let records = direct_import_records(arena);
+            rank_prior_seed(&mut best, position, arena, records, prior_threshold);
             let group = groups.entry(mask).or_default();
             group.roots += 1;
             group.records += records;
@@ -561,18 +591,76 @@ impl EmittedPublishedValueRegions {
                     group.sealed_seed = Some((position, coverage));
                 }
             }
+            Ok(())
+        };
+        if sparse {
+            repeated.ordinals().try_for_each(observe)?;
+        } else {
+            (0..roots).try_for_each(&mut observe)?;
+        }
+
+        if sparse {
+            let candidates = groups
+                .iter()
+                .filter(|(mask, group)| {
+                    group
+                        .candidate_work(mask.count_ones(), group_threshold)
+                        .is_some()
+                })
+                .fold(0, |consumers, (&mask, _)| consumers | mask);
+            if candidates == 0 {
+                drop(groups);
+                drop(masks);
+                return self.bind_prior_import_seed(best);
+            }
+            // Singleton anchors can disqualify a group. Only inspect them
+            // once the repeated roots show that a group can pay for itself.
+            // Every candidate consumer is still pending at first dispatch.
+            self.charge_originals(buckets, 0)?;
+            let mut consumers = candidates;
+            while consumers != 0 {
+                let index = consumers.trailing_zeros() as usize;
+                consumers &= consumers - 1;
+                let region = match pending {
+                    Some(pending) => {
+                        &pending[index]
+                            .as_ref()
+                            .ok_or(PublishedValueError::Invalid(
+                                "prior seed consumer already bound",
+                            ))?
+                            .0
+                    }
+                    None => &self.regions[index],
+                };
+                debit(
+                    &mut self.work_left,
+                    &mut self.bytes_left,
+                    1 + region.imports.len(),
+                    0,
+                )?;
+                for import in &*region.imports {
+                    if let RegionImport::Prior(id) = *import
+                        && let Some(coverage) = sealed_import_coverage(&self.prior[id.index()])
+                    {
+                        prior_coverage[index] = prior_coverage[index].max(coverage);
+                    }
+                }
+            }
         }
         let mut exact = None;
         let mut deferred_plan = None;
         for (&mask, group) in &groups {
-            if group.roots < 2 {
+            if group
+                .candidate_work(mask.count_ones(), group_threshold)
+                .is_none()
+            {
                 continue;
             }
             // Preserve a stronger exact anchor even if it is reached by
             // only one consumer. The grouped proof starts with this group's
             // strongest member and adds coverage that the same consumers need.
             self.charge_originals(mask.count_ones() as usize, 0)?;
-            let strongest = group.sealed_seed.map_or(0, |(_, coverage)| coverage);
+            let strongest = group.strongest_coverage();
             let mut consumers = mask;
             let mut eligible = mask;
             while consumers != 0 {
@@ -582,21 +670,16 @@ impl EmittedPublishedValueRegions {
                 }
                 consumers &= consumers - 1;
             }
-            let eligible_count = eligible.count_ones() as usize;
-            if eligible_count < 2 {
-                continue;
-            }
-            let repeats = eligible_count - 1;
-            if group.records > group_threshold {
-                exact = exact.max(Some((group.records * repeats, mask, eligible)));
-            } else if group.sealed_roots >= 2 {
-                // Retained coverage exposes transitive audits that the
-                // direct record count cannot price. Defer the group and
-                // include just the roots whose proofs contributed to it.
-                let repeated_work = (group.sealed_coverage - strongest) * repeats;
-                if repeated_work > group_threshold {
-                    deferred_plan = deferred_plan.max(Some((repeated_work, mask, eligible)));
+            match group.candidate_work(eligible.count_ones(), group_threshold) {
+                Some(ImportGroupWork::Direct(work)) => {
+                    exact = exact.max(Some((work, mask, eligible)));
                 }
+                // Retained coverage prices transitive audits. Defer these
+                // groups and include only the roots supplying that coverage.
+                Some(ImportGroupWork::Sealed(work)) => {
+                    deferred_plan = deferred_plan.max(Some((work, mask, eligible)));
+                }
+                None => {}
             }
         }
         let deferred = exact.is_none();
@@ -793,6 +876,18 @@ fn sealed_import_coverage(arena: &PublishedValueArena) -> Option<usize> {
     let proof = arena.0.sealed_row_index.as_ref()?.proof();
     proof.closure.as_ref()?;
     proof.merge_coverage()
+}
+
+fn record_prior_coverage(
+    coverage_by_region: &mut [usize; u64::BITS as usize],
+    mut consumers: u64,
+    coverage: usize,
+) {
+    while consumers != 0 {
+        let index = consumers.trailing_zeros() as usize;
+        coverage_by_region[index] = coverage_by_region[index].max(coverage);
+        consumers &= consumers - 1;
+    }
 }
 
 fn rank_prior_seed(
@@ -1125,7 +1220,7 @@ fn sparse_consumers_share_one_deferred_proof() {
     };
     let build = |dense| {
         let mut preview = emit(None);
-        let Some(ImportSeed::DeferredGroup(mut plan)) = preview.prepare_import_seed().unwrap()
+        let Some(ImportSeed::DeferredGroup(mut plan)) = preview.prepare_import_seed(None).unwrap()
         else {
             panic!("expected a deferred group");
         };
@@ -1186,7 +1281,7 @@ fn sparse_consumers_share_one_deferred_proof() {
     let strongest = source_rows("stronger", 192, true);
     assert!(
         emit(Some(strongest))
-            .prepare_import_seed()
+            .prepare_import_seed(None)
             .unwrap()
             .is_none()
     );
@@ -1233,7 +1328,7 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
     let mut emitted = draft
         .emit_regions_for_originals(groups.len(), &roots)
         .unwrap();
-    let Some(ImportSeed::Group(seed)) = emitted.prepare_import_seed().unwrap() else {
+    let Some(ImportSeed::Group(seed)) = emitted.prepare_import_seed(None).unwrap() else {
         panic!("expected a grouped import seed");
     };
     if let Some(index) = &arenas[0].0.sealed_row_index {
@@ -1339,7 +1434,7 @@ fn repeated_prior_import_seeds_the_exact_regional_closure() {
     let mut draft = input
         .emit_regions_for_originals(roots.len(), &groups)
         .unwrap();
-    let Some(ImportSeed::Prior(id, index)) = draft.prepare_import_seed().unwrap() else {
+    let Some(ImportSeed::Prior(id, index)) = draft.prepare_import_seed(None).unwrap() else {
         panic!("expected a prior import seed");
     };
     assert_eq!(id, import);
@@ -1394,7 +1489,7 @@ fn single_use_priors_need_no_seed_scan() {
     let mut emitted = draft.emit_regions_for_originals(2, &groups).unwrap();
     let work = emitted.work_left;
     let bytes = emitted.bytes_left;
-    assert!(emitted.prepare_import_seed().unwrap().is_none());
+    assert!(emitted.prepare_import_seed(None).unwrap().is_none());
     assert_eq!(emitted.work_left, work);
     assert_eq!(bytes, emitted.bytes_left);
 }
@@ -1402,7 +1497,7 @@ fn single_use_priors_need_no_seed_scan() {
 #[cfg(test)]
 #[test]
 fn sparse_prior_ranking_fits_without_scanning_unrelated_imports() {
-    for (allowance, spent) in [(5, 5), (4, 0)] {
+    for (allowance, spent, grouping) in [(5, 5, false), (4, 0, false), (4096, 11, true)] {
         let mut draft = PublishedValueArenaBuilder::new();
         draft.track_retention_regions().unwrap();
         let priors = (0..130)
@@ -1432,9 +1527,13 @@ fn sparse_prior_ranking_fits_without_scanning_unrelated_imports() {
         assert_eq!(uses.repeated.scan_work(), 5);
         let bytes = emitted.bytes_left;
         emitted.work_left = allowance;
-        assert!(emitted.prepare_import_seed().unwrap().is_none());
+        assert!(emitted.prepare_import_seed(None).unwrap().is_none());
         assert_eq!(emitted.work_left, allowance - spent);
-        assert_eq!(emitted.bytes_left, bytes);
+        if grouping {
+            assert!(emitted.bytes_left < bytes);
+        } else {
+            assert_eq!(emitted.bytes_left, bytes);
+        }
     }
 }
 

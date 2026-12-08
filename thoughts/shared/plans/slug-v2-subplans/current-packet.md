@@ -124,19 +124,19 @@ certification from 1,508 to 242 visits and raise audit headroom from 708 to
 next refusal. The retired dense source layout cuts DICE to 131,085 facts
 and drops completed binds to 20 as File coverage changes.
 
-The wide slot 17 backing holds 8,780 edges in 2,881 words in the O3 census.
-The flat forecast needs 2,296 words and the block forecast needs 1,839 words
-with 10,543 work visits. Checked tail bounds remove a second scan of the
-partial block. Narrow import lanes during emission cut the three owned
-backings by 137–145 words. Packing local lanes in groups during relocation
-admits the previously refused imports in all three closures. Reusing the
-canonical block plan from checked writes packs 277 of 281 groups at slot 17.
-That closure gains 732 logical edges and loses 687 edge backing records.
-Packed index keys save 139 words at slot 17 and 144 in each of DICE and
-configuration. All three pass their prior refusals. Slot 17 reaches a
-1,246-fact import and refuses at 131,776 with 204 work visits left. The
-54.144 s O3 diagnostic returns all 903 Generate entries. All 457 Build API,
-233 Analysis and eight pinned Bazel cases pass at O3. The 27 s gate is open.
+Checked tail bounds remove a second partial-block scan. Narrow import lanes
+save 137–145 backing words. Grouped relocation packs 277 of 281 groups at
+slot 17 and removes 687 edge backing records while admitting 732 more edges.
+Packed indexes save 139–144 words across slot 17, DICE and configuration.
+All three pass their previous refusals. Sparse seed ranking reads candidate
+consumers' rebased imports and cuts the largest dispatch from 697 to 572
+producer visits. Slot 17 has 325 visits left and refuses at 131,776 facts
+against 131,072. Its closure census finds 9,113 literal rows, 596 distinct
+length and hash fingerprints and 529 exact same-arena repeats. Check exact
+cross-arena sharing while preserving each logical occurrence. The 54.055 s
+O3 replay returns all 903 Generate entries, 386 Archives and 433 finalizations.
+All 457 Build API, 233 Analysis and eight pinned Bazel comparisons pass at O3.
+The 27 s self-cquery gate is open.
 
 ### Retained Build and profiling
 
