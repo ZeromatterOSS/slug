@@ -530,8 +530,22 @@ impl EmittedPublishedValueRegions {
         debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
     }
 
+    /// Once the raw draft and original roots are prepared, bind their checked
+    /// regions with one shared work allowance. Keep the live byte ledger.
     pub fn bind(
+        self,
+        roots: Box<[RegionRootSlots]>,
+        binding: impl FnMut(
+            usize,
+            Arc<[PublishedValueArena]>,
+        ) -> Result<Arc<dyn PublishedOriginalBinding>, PublishedValueError>,
+    ) -> Result<BoundPublishedValueRegions, PublishedValueError> {
+        self.bind_with_work(NODE_LIMIT, roots, binding)
+    }
+
+    fn bind_with_work(
         mut self,
+        work_left: usize,
         roots: Box<[RegionRootSlots]>,
         mut binding: impl FnMut(
             usize,
@@ -545,6 +559,8 @@ impl EmittedPublishedValueRegions {
                 "regional original layout count",
             ));
         }
+        debug_assert!(work_left <= NODE_LIMIT);
+        self.work_left = work_left;
         self.charge_originals(
             3 * count + DEPENDENCY_BUCKETS,
             count
@@ -1372,6 +1388,97 @@ fn dependency_order(
 
 #[cfg(test)]
 #[test]
+fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
+    #[derive(Debug)]
+    struct Original;
+
+    impl PublishedOriginalBinding for Original {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            1
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let emit = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let nodes = [0, 1].map(|slot| {
+            let node = draft.reserve().unwrap();
+            let leaf = draft.none_leaf().unwrap();
+            draft.set_node(node, leaf).unwrap();
+            draft
+                .set_original_slot(node, PublishedRootSlot(slot))
+                .unwrap();
+            node
+        });
+        let groups = nodes.each_ref().map(std::slice::from_ref);
+        let emitted = draft.emit_regions_for_originals(2, &groups).unwrap();
+        let roots = emitted
+            .layout()
+            .regions()
+            .map(|(_, rows)| {
+                assert_eq!(rows, 1);
+                RegionRootSlots {
+                    slots: vec![(PublishedNodeId(0), PublishedRootSlot(0))],
+                    root_count: 1,
+                    retained_root_records: 1,
+                }
+            })
+            .collect();
+        (emitted, roots, nodes)
+    };
+    let binding = |_,
+                   imports: Arc<[PublishedValueArena]>|
+     -> Result<Arc<dyn PublishedOriginalBinding>, PublishedValueError> {
+        assert!(imports.is_empty());
+        Ok(Arc::new(Original))
+    };
+
+    let (mut emitted, roots, nodes) = emit();
+    assert_eq!(
+        emitted.charge_originals(emitted.work_left + 1, 0),
+        Err(PublishedValueError::Limit("region publication visits"))
+    );
+    emitted.charge_originals(emitted.work_left, 0).unwrap();
+    let bound = emitted.bind(roots, binding).unwrap();
+    for node in nodes {
+        assert_eq!(
+            bound.value(node).unwrap().original_slot(),
+            Some(PublishedRootSlot(0))
+        );
+    }
+
+    // Setup, one occupied dependency rank, and five certification visits
+    // for each of the two independent scalar regions.
+    let work = 3 * 2 + DEPENDENCY_BUCKETS + 1 + 2 * 5;
+    let (emitted, roots, _) = emit();
+    assert!(emitted.bind_with_work(work, roots, binding).is_ok());
+    let (emitted, roots, _) = emit();
+    let mut bound_regions = 0;
+    let result = emitted.bind_with_work(work - 1, roots, |index, imports| {
+        bound_regions += 1;
+        binding(index, imports)
+    });
+    assert!(matches!(
+        result,
+        Err(PublishedValueError::RetainedCertificateWork(_))
+    ));
+    assert_eq!(bound_regions, 1);
+
+    let (mut emitted, roots, _) = emit();
+    emitted.charge_originals(0, emitted.bytes_left).unwrap();
+    assert!(matches!(
+        emitted.bind(roots, binding),
+        Err(PublishedValueError::Limit("region publication bytes"))
+    ));
+}
+
+#[cfg(test)]
+#[test]
 fn dependency_order_charges_occupied_ranks_and_keeps_ties_in_placement_order() {
     let layout = PublishedValueRegions::assign(
         &[0, 3, 6, u64::MAX, 1, 15],
@@ -1911,7 +2018,7 @@ fn independent_region_binds_before_repeated_prior_seed_planning() {
         root
     });
     let groups = roots.each_ref().map(std::slice::from_ref);
-    let mut emitted = draft.emit_regions_for_originals(3, &groups).unwrap();
+    let emitted = draft.emit_regions_for_originals(3, &groups).unwrap();
     let (shared_group, _) = emitted.layout().location(shared).unwrap();
     let uses = emitted.prior_uses.as_ref().unwrap();
     assert_eq!(uses.repeated.len(), 2);
@@ -1932,9 +2039,9 @@ fn independent_region_binds_before_repeated_prior_seed_planning() {
         .collect();
     // Fit the independent bind with only 40 visits after binder setup.
     // Even one of the 128-row prior proofs cannot fit that allowance.
-    emitted.work_left = 3 * slots.len() + DEPENDENCY_BUCKETS + 2 + 40;
+    let work = 3 * slots.len() + DEPENDENCY_BUCKETS + 2 + 40;
     let stop = PublishedValueError::Invalid("independent region bound");
-    let result = emitted.bind(slots, |index, imports| {
+    let result = emitted.bind_with_work(work, slots, |index, imports| {
         assert_eq!(index, shared_group);
         assert!(imports.is_empty());
         Err(stop.clone())

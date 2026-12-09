@@ -265,12 +265,14 @@ intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
 census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
-Regional placement validates original slots in reservation order. Each
-destination checks its rebased slots at seal and uses the import order
-checked during rebase. Binding visits occupied dependency buckets and keeps
-placement order within a bucket. Identity slot maps derive slots from row IDs
-and arena bounds. Offset and sparse maps count their stored records, and
-every original root counts separately.
+Regional capture, emission and original-slot preparation share one 65,536-visit
+budget. Consuming the emitted draft starts a separate 65,536-visit budget for
+native binding across all regions and seeds. The byte ledger spans both phases.
+Binding attaches already-frozen originals and uses the import order checked
+during rebase. It visits occupied dependency buckets in descending rank and
+keeps placement order within each bucket. Identity slot maps derive slots
+from row IDs and arena bounds. Offset and sparse maps count their stored
+records, and every original root counts separately.
 Body payments and local row backings check and insert with one probe within
 admitted capacity. A nonzero local overlap tally pays one visit. Backing
 tables prepay their first buckets directly.
