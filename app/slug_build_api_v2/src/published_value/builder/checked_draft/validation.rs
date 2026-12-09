@@ -725,14 +725,20 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
         } else {
             b.append_edges(&edges).unwrap()
         };
-        let row = b.reserve().unwrap();
-        b.set_node(row, PublishedNode::List(range)).unwrap();
-        b.set_original_slot(row, PublishedRootSlot::new(0).unwrap())
-            .unwrap();
-        let original = binding(&b, 1);
+        let rows = [0, 1].map(|slot| {
+            let row = b.reserve().unwrap();
+            b.set_node(row, PublishedNode::List(range)).unwrap();
+            b.set_original_slot(row, PublishedRootSlot::new(slot).unwrap())
+                .unwrap();
+            row
+        });
+        let logical_edges = rows.len() * edges.len();
+        assert_eq!(b.local_shape().edges, logical_edges + b.edges.len());
+        let original = binding(&b, rows.len());
         let arena = b.seal(original).unwrap();
         assert!(arena.edges(range).unwrap().iter().eq(edges));
-        (arena, row)
+        assert_eq!(arena.0.local_shape.edges, logical_edges);
+        (arena, rows[0])
     };
     for (repeated, count) in [(false, 4), (true, 33)] {
         let (inline, first) = make(true, repeated);
@@ -744,8 +750,8 @@ fn compact_local_ranges_preserve_aliases_and_all_logical_edges() {
                 .publication_eq(&stored.value(second).unwrap())
         );
         assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.is_empty()));
-        assert_eq!(inline.shape().edges, count);
-        assert_eq!(stored.shape().edges - inline.shape().edges, count);
+        assert_eq!(inline.shape().edges, 2 * count);
+        assert_eq!(stored.shape().edges, 2 * count);
         assert_eq!(stored.shape().visits - inline.shape().visits, count);
     }
 
@@ -795,7 +801,8 @@ fn packed_backing_preserves_ranges_across_word_boundaries() {
         panic!("packed backing");
     };
     assert_eq!((words.len(), words.words.len()), (10, 2));
-    assert_eq!(packed.shape().edges, stored.shape().edges);
+    assert_eq!(packed.shape().edges, 7);
+    assert_eq!(stored.shape().edges, 7);
     assert_eq!(stored.shape().visits - packed.shape().visits, 8);
     assert_eq!(
         stored.shape().bytes - packed.shape().bytes,
@@ -863,7 +870,7 @@ fn mixed_ranges_preserve_order_and_import_domains() {
     let (stored, stored_root) = build(6, false);
     assert!(matches!(&inline.0.edges, ArenaEdges::Stored(edges) if edges.len() == 1));
     assert_eq!(stored.shape().visits - inline.shape().visits, 6);
-    assert_eq!(stored.shape().edges - inline.shape().edges, 6);
+    assert_eq!(stored.shape().edges, inline.shape().edges);
     assert!(
         inline
             .value(inline_root)

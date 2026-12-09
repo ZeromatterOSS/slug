@@ -79,7 +79,7 @@ fn real_unused_backing_crosses_raw_work_limit_and_seals_with_every_fact() {
     );
     assert_eq!(arena.0.local_shape.visits, NODE_LIMIT + 2);
     assert_eq!(arena.shape().nodes, 1);
-    assert_eq!(arena.shape().edges, NODE_LIMIT);
+    assert_eq!(arena.shape().edges, 0);
     assert_eq!(arena.shape().depth, 0);
     assert!(arena.shape().bytes < 64 * 1024 * 1024);
     let ArenaEdges::Stored(edges) = &arena.0.edges else {

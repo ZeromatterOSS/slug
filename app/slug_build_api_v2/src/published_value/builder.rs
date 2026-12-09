@@ -1387,6 +1387,12 @@ impl PublishedValueArenaBuilder {
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
+        // The active builder pays for its ordinary backing span and every row
+        // use. A sealed arena keeps the logical uses in its edge certificate.
+        // The backing remains in the byte and retained-fact certificates.
+        let backing_edges = self.edge_view().len();
+        intrinsic_shape.edges -= backing_edges;
+        complete_shape.edges -= backing_edges;
         // Canonical local facts replace producer history. Every reference stays
         // paid. Proved shared backings contribute once to the closure.
         let checked_total = retained_fact_refusal::checked_total(

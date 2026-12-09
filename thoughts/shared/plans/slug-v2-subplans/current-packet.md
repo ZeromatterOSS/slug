@@ -270,9 +270,10 @@ refusal. All 481 O3 Build API tests pass. The full diagnostic query reaches
 preserves unused host work credit. All 66 selected O3 Analysis tests pass.
 Typed File and transitive depset reuse advances the narrow `DepInfo` capture.
 Charging ordinary occurrences to their native record clears capture. All 68
-selected O3 Analysis tests pass. The full O3 diagnostic reaches `starlark`
-frozen binding and refuses 524,615 imported closure edges against 524,288
-at 625.81 s and 3,886,800 KiB peak RSS. The self-query gate remains open.
+selected O3 Analysis tests pass. Logical edge certification clears the
+`starlark` frozen-bind edge refusal. All 482 O3 Build API tests pass.
+The full diagnostic query reaches the resident-node limit in that bind at
+625.93 s and 3,898,548 KiB peak RSS. The self-query gate remains open.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

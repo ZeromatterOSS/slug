@@ -10,14 +10,20 @@ fn refusal(error: PublishedValueError) -> Box<PublicationEdgeRefusal> {
 
 // Real two-row descriptors and corresponding native originals, reused by both
 // the mixed ledger boundary and genuine nested-import body discriminator.
-fn tuple_builder() -> PublishedValueArenaBuilder {
+fn tuple_builder(stored: bool) -> PublishedValueArenaBuilder {
     let mut b = PublishedValueArenaBuilder::new();
     let leaf = b.reserve().unwrap();
     let atom = b.native_atom(AnalysisValue::none()).unwrap();
     b.set_node(leaf, PublishedNode::Native(atom)).unwrap();
     b.set_original_slot(leaf, PublishedRootSlot::new(0).unwrap())
         .unwrap();
-    let range = b.append_edges(&[PublishedEdge::Local(leaf)]).unwrap();
+    let edges = [PublishedEdge::Local(leaf)];
+    let range = if stored {
+        b.append_edges(&edges)
+    } else {
+        b.compact_edges(&edges)
+    }
+    .unwrap();
     let tuple = b.reserve().unwrap();
     b.set_node(tuple, PublishedNode::Tuple(range)).unwrap();
     b.set_original_slot(tuple, PublishedRootSlot::new(1).unwrap())
@@ -37,8 +43,9 @@ impl PublishedOriginalBinding for Originals {
         &[]
     }
 }
-fn prior() -> PublishedValueArena {
-    let mut b = tuple_builder();
+fn prior(stored: bool) -> PublishedValueArena {
+    let mut b = tuple_builder(stored);
+    assert_eq!(b.local_shape().edges, 1 + usize::from(stored));
     b.charge_bytes(
         std::mem::size_of::<Originals>()
             + 2 * std::mem::size_of::<usize>()
@@ -53,9 +60,35 @@ fn prior() -> PublishedValueArena {
 }
 
 #[test]
+fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
+    for stored in [false, true] {
+        let arena = prior(stored);
+        assert_eq!(arena.0.local_shape.edges, 1);
+        assert_eq!(arena.shape().edges, 1);
+
+        let mut exact = PublishedValueArenaBuilder::new();
+        // One member plus the traversal and declaration references.
+        exact.charge_owner_edges(EDGE_LIMIT - 3).unwrap();
+        exact.import(arena.clone()).unwrap();
+        assert_eq!(exact.imported_edges, 1);
+        assert_eq!(exact.complete_shape().unwrap().edges, EDGE_LIMIT);
+
+        let mut over = PublishedValueArenaBuilder::new();
+        over.charge_owner_edges(EDGE_LIMIT - 1).unwrap();
+        let refusal = refusal(over.import(arena).unwrap_err());
+        assert_eq!(refusal.context(), PublicationEdgeContext::ImportBody);
+        assert_eq!(refusal.requested_edges(), 1);
+        assert_eq!(refusal.checked_joint_total(), Some(EDGE_LIMIT + 1));
+        assert_eq!(over.imported_edges, 0);
+        assert!(over.imports.is_empty());
+        assert!(over.charge_visit().is_err());
+    }
+}
+
+#[test]
 fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
-    let mut b = tuple_builder();
-    b.import(prior()).unwrap();
+    let mut b = tuple_builder(true);
+    b.import(prior(true)).unwrap();
     let (direct, inline, imported) = (b.edges.len(), b.inline_edges, b.imported_edges);
     assert!(direct > 0 && inline > 0 && imported > 0);
     let left = EDGE_LIMIT - direct - inline - imported - b.owner_edges;
@@ -214,7 +247,7 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
     drop((o, fact, b));
     assert!(weak.upgrade().is_none());
 
-    let arena = prior();
+    let arena = prior(true);
     let weak = Arc::downgrade(&arena.0);
     let o = owner(2, vec![arena.clone()], vec![]);
     let body = o.intrinsic_shape().edges;

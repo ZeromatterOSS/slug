@@ -277,6 +277,9 @@ intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
 census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
+The active edge ledger still charges storage slots and row references. A sealed
+arena certifies each logical row use and declaration once. Its backing stays
+paid in bytes and retained facts across ordinary, packed and inline encodings.
 Regional capture, emission and original-slot preparation share one 65,536-visit
 budget. Consuming the emitted draft starts a separate 65,536-visit budget for
 native binding across all regions and seeds. The byte ledger spans both phases.

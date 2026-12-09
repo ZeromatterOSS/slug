@@ -195,6 +195,7 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
 pub struct PublicationShape {
     /// Logical arena rows and node charges from other retained bodies.
     pub nodes: usize,
+    /// Sealed arenas count logical references. Drafts also count their edge backing span.
     pub edges: usize,
     pub bytes: usize,
     pub visits: usize,
