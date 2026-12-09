@@ -1776,6 +1776,12 @@ def _tool(ctx):
     ctx.download(url='https://selected-generator.invalid/generator', output=tool, sha256='{sha}', executable=True)
     return tool
 
+def _data_label(ctx):
+    for mod in ctx.modules:
+        for tag in mod.tags.data:
+            return tag.file
+    fail('missing generated data input')
+
 def _proof(ctx):
     label = Label('//:marker')
     ctx.watch(label)
@@ -1791,7 +1797,7 @@ def _proof(ctx):
     if body != 'certified' or ctx.read('output/final', watch='no') != body or ctx.read(marker) != body:
         fail('process output tree changed')
     ctx.file(result, 'replacement', executable=False)
-    second = ctx.execute([tool, result, 'replay', ctx.path(Label('//:next_marker'))])
+    second = ctx.execute([tool, result, 'replay', ctx.path(_data_label(ctx))])
     if second.return_code != 23 or second.stdout != 'replacement' or second.stderr:
         fail('second process result changed')
     repo(name='proof', value=second.stdout + ':' + body, inputs=True)
@@ -1807,8 +1813,12 @@ def _other(ctx):
     repo(name='other', value=completed.stdout)
     print('ordinary other completed')
 
-ext = module_extension(implementation=_proof)
+def _data(ctx):
+    repo(name='data', value='delta')
+
+ext = module_extension(implementation=_proof, tag_classes={'data': tag_class(attrs={'file': attr.label(mandatory=True)})})
 other_ext = module_extension(implementation=_other)
+data_ext = module_extension(implementation=_data)
 "#;
 
 fn configured_deps_root(runtime: &WorkspaceRuntime, label: &str) -> CqueryCommandRoot {
@@ -1889,7 +1899,11 @@ fn ordinary_extension_replay<R: NativeCommandRoot>(
         .append(true)
         .open(workspace.join("MODULE.bazel"))
         .unwrap()
-        .write_all(b"o=use_extension('//:ext.bzl','other_ext')\nuse_repo(o, 'other')\n")
+        .write_all(
+            b"o=use_extension('//:ext.bzl','other_ext')\nuse_repo(o, 'other')\n\
+              d=use_extension('//:ext.bzl','data_ext')\nuse_repo(d, 'data')\n\
+              e.data(file='@data//:value')\n",
+        )
         .unwrap();
     fs::write(
         workspace.join("BUILD.bazel"),
@@ -1976,11 +1990,22 @@ fn ordinary_extension_replay<R: NativeCommandRoot>(
         .authorize_selected_process_replay(&mut observation, None)
         .unwrap();
 
-    let NativeCommandOutcome::Claimed(second) = first
+    let second = match first
         .resume_ordinary(query.clone(), &first_replay)
-        .unwrap_or_else(|error| panic!("ordinary successor claim: {error:#?}"))
-    else {
-        panic!("the proof extension must resume through Read to its second Execute");
+        .unwrap_or_else(|error| panic!("ordinary successor claim: {:.512}", error.to_string()))
+    {
+        NativeCommandOutcome::Claimed(second) => second,
+        NativeCommandOutcome::Complete(done) => {
+            match terminal_labels(done.accepted.terminal_for_test()) {
+                Ok(labels) => {
+                    panic!("query completed before the second Execute with labels {labels:.512}")
+                }
+                Err(error) => panic!("query failed before the second Execute: {error:.512}"),
+            }
+        }
+        NativeCommandOutcome::Prepared(_) => {
+            panic!("the second Execute requires a claimed checkpoint")
+        }
     };
     let prefix = second.observed.prefix();
     assert_eq!(prefix.owner(), fixture.key.owner());
@@ -1989,6 +2014,17 @@ fn ordinary_extension_replay<R: NativeCommandRoot>(
     assert_eq!(second.guard.command().repository_session, writer);
     unpublished();
     let mut second = second.prepare(tool_policy).unwrap();
+    let data_label = CanonicalLabel::parse("@@+data_ext+data//:value").unwrap();
+    let data = second.view().facts().data_sources().unwrap();
+    let data_request = data
+        .requests()
+        .requests()
+        .find(|request| request.selection().recipe().label() == &data_label)
+        .expect("the successor must use the process-free extension's generated label");
+    assert!(data.sources().any(|source| {
+        source.occurrence_index() == data_request.occurrence_index()
+            && source.leaf_image().is_some()
+    }));
     let mut observation = second
         .execute_native_selected_view(Some(&mut first_replay), false)
         .unwrap();
@@ -2063,6 +2099,7 @@ fn ordinary_extension_replay<R: NativeCommandRoot>(
     for (name, expected) in [
         ("+ext+proof", b"replacement:certified".as_slice()),
         ("+other_ext+other", b"replacement".as_slice()),
+        ("+data_ext+data", b"delta".as_slice()),
     ] {
         let entry = native
             .accepted

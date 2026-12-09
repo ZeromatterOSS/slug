@@ -44,8 +44,10 @@ is inferred.
 
 ### Ordinary command checkpoint
 
-The current O3 public self-cquery reaches the original extension's scratch
-Path and refuses `get_child` after 7.35 s. [Earlier receipt][ordinary-checkpoint]
+The installed O3 self-cquery authorizes locked Query and Generate. Generate
+exits zero with 903 captured entries. The resumed configured graph reaches
+`WorkDeadline` at 27.15 s with 453 verified crate archives.
+[Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed
 Need at the first unfinished scratch operation. Bzlmod binds the full extension
@@ -60,15 +62,15 @@ The writer owns and retires retained native bases.
 The protected O3 two-owner query and cquery replay three native launches
 and match Bazel 9.2 labels, generated values and once-only prints. Both
 refuse an equal-length watched input edit and retain the accepted snapshot.
-Configured terminal selection verifies ordered live and persistent root
-completions in the same DICE context. Public admission remains open.
+Configured terminal and Execute preparation selection verify ordered live and
+persistent root completions in the same DICE context.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are
 Slug-native. Networking, repin and cross-command process replay stay deferred.
 The [private handoff][ordinary-handoff] and [terminal replay][ordinary-terminal]
-proofs still cover private callers. The public Slug self-cquery gate requires
-installed runtime-source and tool admission through the same configured driver.
+proofs cover private callers. The installed self-cquery gate requires both
+locked launches and the full configured closure in one command.
 
 The setup helper transfers its attached root and detached clone, then exits
 before rooted File and Download replay. The setup-only tmpfs is noexec and

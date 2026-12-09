@@ -40,7 +40,7 @@ pub(in crate::runtime::dice) async fn sources(
             facts.map_err(|e| NativeDemandSessionError::Computation(anyhow::Error::new(e)))?
         }
     };
-    let selected = guard.seal_terminal()?.select(&tx).await?;
+    let selected = guard.select_prepared_inputs(&tx).await?;
     Ok(selected_tool_source::attempt::Attempt::Complete(
         facts, selected,
     ))

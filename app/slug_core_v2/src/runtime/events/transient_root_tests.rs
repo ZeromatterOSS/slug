@@ -315,7 +315,10 @@ async fn live_root_selection_requires_every_completion_receipt() -> anyhow::Resu
         .unwrap_err();
     assert_eq!(
         error,
-        CommandEffectError::MissingRootCompletion { ordinal: 1 }
+        CommandEffectError::MissingRootCompletion {
+            ordinal: 1,
+            key_type: <Graph as Key>::key_type_name(),
+        }
     );
     gate.release.notify_one();
     Ok(())

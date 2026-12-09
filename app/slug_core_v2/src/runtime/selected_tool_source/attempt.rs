@@ -52,7 +52,7 @@ pub(in crate::runtime::dice) async fn plan(
         }
         Ok(value) => value,
     };
-    let selected = guard.seal_terminal()?.select(&transaction).await?;
+    let selected = guard.select_prepared_inputs(&transaction).await?;
     Ok(Attempt::Complete(observed, selected))
 }
 pub(in crate::runtime::dice) async fn sources(
@@ -110,7 +110,7 @@ pub(in crate::runtime::dice) async fn sources(
         }
         Ok(value) => value,
     };
-    let selected = guard.seal_terminal()?.select(&transaction).await?;
+    let selected = guard.select_prepared_inputs(&transaction).await?;
     Ok(Attempt::Complete(certificate, selected))
 }
 

@@ -577,6 +577,12 @@ pub struct WorkspaceRuntime {
         target_pointer_width = "64"
     ))]
     general_workspaces: Option<repository_workspace_driver::GeneralWorkspaceRuntime>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    installed_cquery_admission: Option<super::installed_cquery_admission::InstalledCqueryAdmission>,
     scratch_resources: slug_bzlmod_v2::SelectedScratchResources,
     // Retained now so the request-projection packet cannot accidentally create
     // a second process owner at observation time.
@@ -6554,7 +6560,21 @@ impl WorkspaceRuntime {
         workspace: impl Into<PathBuf>,
         helper: &'static [u8],
     ) -> anyhow::Result<Self> {
-        Self::new_installed(workspace, helper, false)
+        Self::new_installed(workspace, helper, None, false)
+    }
+
+    /// Construct the installed one-shot runtime with embedded cquery admission.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn new_with_installed_repository_launcher_and_cquery_admission(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+        admission: &'static [u8],
+    ) -> anyhow::Result<Self> {
+        Self::new_installed(workspace, helper, Some(admission), false)
     }
 
     /// Construct the retained runtime for a protected managed daemon.
@@ -6567,7 +6587,21 @@ impl WorkspaceRuntime {
         workspace: impl Into<PathBuf>,
         helper: &'static [u8],
     ) -> anyhow::Result<Self> {
-        Self::new_installed(workspace, helper, true)
+        Self::new_installed(workspace, helper, None, true)
+    }
+
+    /// Construct the installed daemon runtime with embedded cquery admission.
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn new_for_installed_daemon_with_cquery_admission(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+        admission: &'static [u8],
+    ) -> anyhow::Result<Self> {
+        Self::new_installed(workspace, helper, Some(admission), true)
     }
 
     #[cfg(all(
@@ -6578,19 +6612,26 @@ impl WorkspaceRuntime {
     fn new_installed(
         workspace: impl Into<PathBuf>,
         helper: &'static [u8],
+        admission: Option<&'static [u8]>,
         retain_decoded_archives: bool,
     ) -> anyhow::Result<Self> {
+        let admission = admission
+            .map(super::installed_cquery_admission::InstalledCqueryAdmission::parse)
+            .transpose()
+            .context("reading installed cquery admission")?;
         let installed = repository_workspace_driver::GeneralWorkspaceRuntime::installed(
             helper,
             retain_decoded_archives,
         )
         .context("acquiring the installed repository launcher")?;
-        Self::initialize(
+        let mut runtime = Self::initialize(
             workspace,
             super::ProcessHostOwner::native(),
             source_service::WorkspaceSourceServices::Native,
             Some(installed),
-        )
+        )?;
+        runtime.installed_cquery_admission = admission;
+        Ok(runtime)
     }
 
     fn new_with_source_services(
@@ -6763,6 +6804,12 @@ impl WorkspaceRuntime {
                 target_pointer_width = "64"
             ))]
             general_workspaces,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            installed_cquery_admission: None,
             scratch_resources,
             workspace,
             process_host,
@@ -7338,7 +7385,8 @@ impl WorkspaceRuntime {
                                 .await?
                         } else if ordinary
                             && !allows_unavailable_roots
-                            && sealed.sealed.has_transient_completions()
+                            && (replaying_ordinary_extension
+                                || sealed.sealed.has_transient_completions())
                         {
                             let selected = sealed
                                 .select_with_completed_roots(
@@ -7979,7 +8027,22 @@ impl WorkspaceRuntime {
             registry_urls,
             repository_environment,
         };
-        let driven = self.drive_command(request, root).map_err(|error| {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let driven = match &self.installed_cquery_admission {
+            Some(admission) => self.drive_installed_cquery(request, root, admission),
+            None => self.drive_command(request, root),
+        };
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let driven = self.drive_command(request, root);
+        let driven = driven.map_err(|error| {
             CqueryCommandError::infrastructure(format!("typed cquery command failed: {error}"))
         })?;
         if let Ok(evaluation) = driven.accepted.terminal().result.as_ref() {
@@ -9709,6 +9772,23 @@ impl<'a> NativeDemandAbortGuard<'a> {
         let sealed = attempt.seal_terminal()?;
         self.attempt = None;
         Ok(sealed)
+    }
+
+    async fn select_prepared_inputs(
+        &mut self,
+        transaction: &dice::DiceTransaction,
+    ) -> Result<NativeDemandTerminalSelection, NativeDemandSessionError> {
+        let ordinary = self.command().is_ordinary_extension_command();
+        let sealed = self.seal_terminal()?;
+        if ordinary {
+            // A process-free generated repository can still be local to
+            // discovery. Its tool or data certificate is live evidence.
+            sealed
+                .select_with_completed_roots(transaction, transaction.live_context_id())
+                .await
+        } else {
+            sealed.select(transaction).await
+        }
     }
 
     fn seal_terminal_allowing_empty_roots(

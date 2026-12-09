@@ -84,6 +84,7 @@ pub(crate) enum RuntimeStartup {
     ))]
     Installed {
         helper: &'static [u8],
+        cquery_admission: Option<&'static [u8]>,
     },
 }
 
@@ -97,10 +98,18 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed { helper } => {
-                WorkspaceRuntime::new_with_installed_repository_launcher(workspace, helper)
-                    .map_err(|error| format!("{error:#}"))
+            Self::Installed {
+                helper,
+                cquery_admission,
+            } => match cquery_admission {
+                Some(admission) => {
+                    WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
+                        workspace, helper, admission,
+                    )
+                }
+                None => WorkspaceRuntime::new_with_installed_repository_launcher(workspace, helper),
             }
+            .map_err(|error| format!("{error:#}")),
         }
     }
 
@@ -177,12 +186,19 @@ where
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    if let RuntimeStartup::Installed { helper } = startup
+    if let RuntimeStartup::Installed {
+        helper,
+        cquery_admission,
+    } = startup
         && args
             .first()
             .is_some_and(|arg| arg == installed_daemon::CHILD_ROLE)
     {
-        return serve_status(installed_daemon::child(&args[1..], helper));
+        return serve_status(installed_daemon::child(
+            &args[1..],
+            helper,
+            cquery_admission,
+        ));
     }
     // Preserve the last complete output-base option, wherever it appears.
     let mut output_base = None;

@@ -542,9 +542,9 @@ impl ActivationTracker for RuntimeActivationTracker {
         }
     }
 
-    fn root_activated(&self, _key: &DynKey, activation: RootActivation) {
+    fn root_activated(&self, key: &DynKey, activation: RootActivation) {
         if let Some(effects) = &self.effects {
-            effects.record_root(activation);
+            effects.record_root(activation, key.key_type_name());
         }
     }
 

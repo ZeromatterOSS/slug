@@ -26,6 +26,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use anyhow::Context;
+use slug_core_v2::runtime::WorkspaceRuntime;
 use slug_server_v2::ManagedDaemonConnection;
 use slug_server_v2::ManagedWorkspace;
 
@@ -157,14 +158,24 @@ fn commit_child_binding(
     Ok(true)
 }
 
-pub(super) fn child(args: &[String], helper: &'static [u8]) -> anyhow::Result<()> {
+pub(super) fn child(
+    args: &[String],
+    helper: &'static [u8],
+    cquery_admission: Option<&'static [u8]>,
+) -> anyhow::Result<()> {
     let stream = take_channel()?;
     let mut channel = Channel {
         stream,
         deadline: Instant::now() + DEADLINE,
     };
     let prepared = match args {
-        [base, workspace] => prepare(Path::new(base), Path::new(workspace), helper, &mut channel),
+        [base, workspace] => prepare(
+            Path::new(base),
+            Path::new(workspace),
+            helper,
+            cquery_admission,
+            &mut channel,
+        ),
         _ => Err(anyhow::anyhow!(
             "invalid installed daemon startup arguments"
         )),
@@ -190,7 +201,7 @@ pub(super) fn child(args: &[String], helper: &'static [u8]) -> anyhow::Result<()
 type Prepared = (
     UnixListener,
     PathBuf,
-    slug_core_v2::runtime::WorkspaceRuntime,
+    WorkspaceRuntime,
     ManagedWorkspace,
     Generation,
 );
@@ -199,6 +210,7 @@ fn prepare(
     base: &Path,
     workspace: &Path,
     helper: &'static [u8],
+    cquery_admission: Option<&'static [u8]>,
     channel: &mut Channel,
 ) -> anyhow::Result<Option<Prepared>> {
     let base = protected_base(base)?;
@@ -224,9 +236,17 @@ fn prepare(
         open_workspace_root(workspace)?,
         open_workspace_root,
     )?;
-    let runtime =
-        slug_core_v2::runtime::WorkspaceRuntime::new_for_installed_daemon(workspace.path(), helper)
-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+    // The child re-executes the same image and receives its embedded admission
+    // through the entry point.
+    let runtime = match cquery_admission {
+        Some(admission) => WorkspaceRuntime::new_for_installed_daemon_with_cquery_admission(
+            workspace.path(),
+            helper,
+            admission,
+        ),
+        None => WorkspaceRuntime::new_for_installed_daemon(workspace.path(), helper),
+    }
+    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     workspace.require_runtime_workspace(runtime.workspace())?;
     let stage = control.join(STAGE);
     let live = control.join(LIVE);

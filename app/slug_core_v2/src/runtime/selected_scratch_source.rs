@@ -539,7 +539,7 @@ pub(super) async fn prefix_attempt(
             result.map_err(|_| failure(ScratchSourceFailure::InvalidPrefix))?
         }
     };
-    let selected = guard.seal_terminal()?.select(&transaction).await?;
+    let selected = guard.select_prepared_inputs(&transaction).await?;
     validate(
         guard.command(),
         key,

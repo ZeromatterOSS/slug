@@ -262,8 +262,8 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-[Public self-cquery][public-self-query] stops at the ordinary scratch path.
-Protected O3 query and cquery replay two owners. Public self-cquery remains open.
+Installed O3 authorizes locked Generate with 903 entries and reaches
+`WorkDeadline` at 27.15 s while resuming the configured graph.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

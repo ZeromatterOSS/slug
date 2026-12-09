@@ -29,7 +29,27 @@ pub fn main() -> i32 {
 ))]
 #[doc(hidden)]
 pub fn installed_main(helper: &'static [u8]) -> i32 {
-    run(|| commands::RuntimeStartup::Installed { helper })
+    run(|| commands::RuntimeStartup::Installed {
+        helper,
+        cquery_admission: None,
+    })
+}
+
+/// Entry point for an installed qualification image carrying release admission bytes.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[doc(hidden)]
+pub fn installed_main_with_cquery_admission(
+    helper: &'static [u8],
+    admission: &'static [u8],
+) -> i32 {
+    run(|| commands::RuntimeStartup::Installed {
+        helper,
+        cquery_admission: Some(admission),
+    })
 }
 
 fn run(startup: impl FnOnce() -> commands::RuntimeStartup) -> i32 {

@@ -53,6 +53,7 @@ struct ActiveCommandAttempt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AttemptRoot {
     activation: RootActivation,
+    key_type: &'static str,
     completion: Option<bool>,
 }
 
@@ -166,7 +167,7 @@ pub(super) struct SealedCommandAttempt {
     roots: Arc<[DiceNodeId]>,
     transient_roots: Vec<DiceNodeId>,
     single_transient_root: Option<RootActivation>,
-    live_roots: Option<Vec<AttemptRoot>>,
+    attempted_roots: Vec<AttemptRoot>,
     allow_unavailable_roots: bool,
     armed: bool,
 }
@@ -785,6 +786,12 @@ pub(super) enum CommandEffectError {
     NoCompletedTransientRoot,
     MissingRootCompletion {
         ordinal: u64,
+        key_type: &'static str,
+    },
+    UnavailableCompletedRoot {
+        ordinal: u64,
+        key_type: &'static str,
+        error: ActivationClosureError,
     },
     RootOrdinal {
         expected: u64,
@@ -826,12 +833,16 @@ impl fmt::Display for CommandEffectError {
             Self::NoCompletedTransientRoot => {
                 f.write_str("the terminal attempt lacks one completed transient DICE root")
             }
-            Self::MissingRootCompletion { ordinal } => {
+            Self::MissingRootCompletion { ordinal, key_type } => {
                 write!(
                     f,
-                    "terminal DICE root at ordinal {ordinal} did not complete"
+                    "terminal DICE root {key_type} at ordinal {ordinal} did not complete"
                 )
             }
+            Self::UnavailableCompletedRoot { ordinal, key_type, error } => write!(
+                f,
+                "completed DICE root {key_type} at ordinal {ordinal} is unavailable ({error})"
+            ),
             Self::RootOrdinal { expected, actual } => {
                 write!(
                     f,
@@ -955,7 +966,7 @@ impl CommandEffectOwner {
         }
     }
 
-    fn record_root(&self, id: CommandAttemptId, activation: RootActivation) {
+    fn record_root(&self, id: CommandAttemptId, activation: RootActivation, key_type: &'static str) {
         let mut state = self
             .state
             .lock()
@@ -968,6 +979,7 @@ impl CommandEffectOwner {
         }
         active.roots.push(AttemptRoot {
             activation,
+            key_type,
             completion: None,
         });
     }
@@ -1060,7 +1072,6 @@ impl CommandEffectOwner {
             .map(|root| root.activation.node())
             .collect();
         let nodes = roots.iter().map(|root| root.activation.node()).collect();
-        let live_roots = (!transient_roots.is_empty()).then_some(roots);
         let demands = active
             .demands
             .clone()
@@ -1077,7 +1088,7 @@ impl CommandEffectOwner {
             roots: nodes,
             transient_roots,
             single_transient_root,
-            live_roots,
+            attempted_roots: roots,
             allow_unavailable_roots,
             armed: true,
         })
@@ -1185,8 +1196,8 @@ impl AttemptEffectTracker {
         self.owner.record_activation(self.id, activation);
     }
 
-    pub(super) fn record_root(&self, activation: RootActivation) {
-        self.owner.record_root(self.id, activation);
+    pub(super) fn record_root(&self, activation: RootActivation, key_type: &'static str) {
+        self.owner.record_root(self.id, activation, key_type);
     }
 
     pub(super) fn record_root_completion(&self, activation: RootActivation, is_transient: bool) {
@@ -1229,7 +1240,7 @@ impl SealedCommandAttempt {
     }
 
     pub(super) fn has_transient_completions(&self) -> bool {
-        self.live_roots.is_some()
+        !self.transient_roots.is_empty()
     }
 
     pub(super) async fn select(
@@ -1278,22 +1289,34 @@ impl SealedCommandAttempt {
             .upgrade()
             .ok_or(CommandEffectError::DemandOwnerExpired)?;
         let roots = self
-            .live_roots
-            .as_ref()
-            .ok_or(CommandEffectError::NoCompletedTransientRoot)?
+            .attempted_roots
             .iter()
             .map(|root| {
                 root.completion
                     .map(|is_transient| (root.activation, is_transient))
                     .ok_or(CommandEffectError::MissingRootCompletion {
                         ordinal: root.activation.ordinal(),
+                        key_type: root.key_type,
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let closure = transaction
             .activation_closure_with_completed_roots(roots, expected_live_context)
             .await
-            .map_err(CommandEffectError::Closure)?;
+            .map_err(|error| {
+                if let ActivationClosureError::UnavailableRoot { root } = error
+                    && let Some(attempted) = self.attempted_roots.iter().find(|attempted| {
+                        attempted.activation.node() == root
+                    })
+                {
+                    return CommandEffectError::UnavailableCompletedRoot {
+                        ordinal: attempted.activation.ordinal(),
+                        key_type: attempted.key_type,
+                        error,
+                    };
+                }
+                CommandEffectError::Closure(error)
+            })?;
         self.select_closure(&closure, &demands)
     }
 
@@ -1506,7 +1529,7 @@ mod tests {
             roots: Arc::from([]),
             transient_roots: Vec::new(),
             single_transient_root: None,
-            live_roots: None,
+            attempted_roots: Vec::new(),
             allow_unavailable_roots: true,
             armed: true,
         });

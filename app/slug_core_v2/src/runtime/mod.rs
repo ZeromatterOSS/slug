@@ -33,6 +33,12 @@ mod file_write_aquery_text;
 mod file_write_identity;
 mod generated_repository_definition;
 mod input_image;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod installed_cquery_admission;
 #[cfg(all(test, target_os = "linux"))]
 mod materialization_diagnostic;
 mod native_identity;

@@ -577,6 +577,105 @@ impl WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
+    pub(super) fn drive_installed_cquery(
+        &self,
+        mut request: NativeDemandRequestInputBundle,
+        root: CqueryCommandRoot,
+        admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
+    ) -> Result<DrivenCommand<CqueryCommandTerminal>, NativeDemandSessionError> {
+        let budget = self.image_resources.descriptor_budget();
+        let (runtime_policy, guest_policy) = admission
+            .policies(&root.workspace, budget)
+            .map_err(NativeDemandSessionError::Computation)?;
+        request.runtime_sources = Some(runtime_policy);
+        request.guest_namespace = Some(guest_policy);
+
+        let mut outcome = self.drive_ordinary_extension_discovery(
+            request,
+            root.clone(),
+            slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+        )?;
+        let mut replay_credit = budget
+            .try_reserve(0)
+            .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?;
+        let mut replays = SmallMap::<Arc<HostSelectedExtensionOwner>, SelectedProcessReplay>::new();
+        loop {
+            let claim = match outcome {
+                NativeCommandOutcome::Complete(command) => return Ok(command),
+                NativeCommandOutcome::Claimed(claim) => claim,
+                NativeCommandOutcome::Prepared(_) => {
+                    return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                }
+            };
+            let prefix = claim.observed.prefix();
+            let owner = prefix.owner().dupe();
+            let ordinal = prefix.process_index();
+            let step_error = |step: &str, error: NativeDemandSessionError| {
+                let message =
+                    format!("{step} Execute {ordinal} for {}: {error}", owner.unique_name());
+                NativeDemandSessionError::Computation(anyhow::Error::new(error).context(message))
+            };
+            let mut previous = replays.get_mut(&owner);
+            match (
+                prefix.process_index(),
+                prefix.predecessor(),
+                previous.as_deref(),
+            ) {
+                (0, None, None) => replay_credit
+                    .try_grow(
+                        4 * std::mem::size_of::<(
+                            Arc<HostSelectedExtensionOwner>,
+                            SelectedProcessReplay,
+                        )>(),
+                    )
+                    .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?,
+                (index, Some(predecessor), Some(replay)) if index != 0 => {
+                    let records = replay
+                        .records()
+                        .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+                    if records.completed() != index || !records.result().same_instance(predecessor)
+                    {
+                        return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                    }
+                }
+                _ => return Err(NativeDemandSessionError::SelectedExtensionProcessRefused),
+            }
+            let tool_policy = admission.tool_policy(&claim.observed)?;
+            let mut active = claim
+                .prepare(tool_policy)
+                .map_err(|error| step_error("preparing", error))?;
+            let mut observation = active
+                .execute_native_selected_view(previous.as_deref_mut(), true)
+                .map_err(|error| step_error("running or capturing", error))?;
+            let replay = active
+                .authorize_selected_process_replay(&mut observation, previous.as_deref())
+                .map_err(|error| step_error("authorizing", error))?;
+            let result = observation.result();
+            let completion = (
+                result.return_code(),
+                result.stdout().len(),
+                result.stderr().len(),
+                result.entries().len(),
+            );
+            drop(observation);
+            outcome = active.resume_ordinary(root.clone(), &replay).map_err(|error| {
+                let (code, stdout, stderr, entries) = completion;
+                step_error(
+                    &format!(
+                        "resuming after authorized result (exit {code}, {stdout}/{stderr} stdout/stderr bytes, {entries} captured entries) from"
+                    ),
+                    error,
+                )
+            })?;
+            replays.insert(owner, replay);
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     pub(super) fn drive_ordinary_extension_discovery<R: NativeCommandRoot>(
         &self,
         request: NativeDemandRequestInputBundle,
