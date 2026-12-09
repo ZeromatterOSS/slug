@@ -1198,6 +1198,7 @@ struct NativeDemandCommand<'a> {
     image_request: Option<input_image_bridge::DeclaredImageRequest>,
     scratch_metadata: Option<selected_tool_source::ScratchMetadataState>,
     selected_extension_process: Option<slug_loading_v2::SelectedExtensionProcessInput>,
+    extension_stage_parent: Option<crate::runtime::input_image::CaptureStageParent>,
     repository_results: RepositoryMaterializationResultEpoch,
     // Immutable facts only. A globally fresh lease precedes graph/prepared reuse.
     workspace_epoch: slug_bzlmod_v2::RepositoryWorkspaceEpoch,
@@ -7048,6 +7049,7 @@ impl WorkspaceRuntime {
                 image_request: None,
                 scratch_metadata: None,
                 selected_extension_process: None,
+                extension_stage_parent: None,
                 repository_results: preflight.repository_results().clone(),
                 workspace_epoch,
                 #[cfg(all(

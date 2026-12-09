@@ -263,7 +263,7 @@ and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
 [Public self-cquery][public-self-query] stops at the ordinary scratch path.
-Core claims the exact first checkpoint. Native launch and replay remain open.
+The protected O3 query claims and launches Execute zero. Ordinary replay is open.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

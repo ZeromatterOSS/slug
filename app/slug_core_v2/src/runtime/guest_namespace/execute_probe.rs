@@ -608,18 +608,10 @@ ext=module_extension(implementation=impl)
     }
 }
 
-#[test]
-#[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
-fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_operations() {
-    let input = tempfile::tempdir().unwrap();
-    let source = input.path().join("probe.S");
-    let object = input.path().join("probe.o");
-    let elf = input.path().join("generator");
-    let asset = input.path().join("owned");
-    let unowned = input.path().join("unowned");
-    let contents = b"certified";
-    fs::write(&asset, contents).unwrap();
-    fs::write(&unowned, contents).unwrap();
+fn assemble_selected_probe(directory: &Path) -> PathBuf {
+    let source = directory.join("probe.S");
+    let object = directory.join("probe.o");
+    let elf = directory.join("generator");
     fs::write(&source, PROBE).unwrap();
     for (program, args) in [
         (
@@ -641,6 +633,19 @@ fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_o
     ] {
         assert!(Command::new(program).args(args).status().unwrap().success());
     }
+    elf
+}
+
+#[test]
+#[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
+fn installed_selected_payload_executes_the_sealed_generator_and_denies_unknown_operations() {
+    let input = tempfile::tempdir().unwrap();
+    let elf = assemble_selected_probe(input.path());
+    let asset = input.path().join("owned");
+    let unowned = input.path().join("unowned");
+    let contents = b"certified";
+    fs::write(&asset, contents).unwrap();
+    fs::write(&unowned, contents).unwrap();
     let sha = hex::encode(sha2::Sha256::digest(fs::read(&elf).unwrap()));
     let run = |path: &Path, kind: &str| {
         let url = if kind == "good" {
@@ -1502,6 +1507,20 @@ fn proof_query(fixture: &Fixture) -> RootQueryCommandObservationKey {
     .unwrap()
 }
 
+fn enable_ordinary_test_workspaces(fixture: &mut Fixture) {
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+    )
+    .unwrap();
+    fixture
+        .runtime
+        .enable_general_repository_workspaces_for_test(
+            resources,
+            repository_workspace_retention_limits().unwrap(),
+        )
+        .unwrap();
+}
+
 fn claimed_ordinary_checkpoint_fixture() -> Fixture {
     const SOURCE: &str = r#"
 def _repo(ctx):
@@ -1519,17 +1538,7 @@ def _ext(ctx):
 ext = module_extension(implementation=_ext)
 "#;
     let mut fixture = Fixture::new(SOURCE);
-    let resources = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
-    )
-    .unwrap();
-    fixture
-        .runtime
-        .enable_general_repository_workspaces_for_test(
-            resources,
-            repository_workspace_retention_limits().unwrap(),
-        )
-        .unwrap();
+    enable_ordinary_test_workspaces(&mut fixture);
     let runtime = &fixture.runtime;
     runtime.native_demand_sessions.take_trace();
     let request = NativeDemandRequestInputBundle {
@@ -1641,6 +1650,110 @@ ext = module_extension(implementation=_ext)
         1
     );
     assert_selected_process_input_revoked(&fixture);
+}
+
+#[test]
+#[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
+fn installed_ordinary_extension_launches_claimed_checkpoint() {
+    let input = tempfile::tempdir().unwrap();
+    let elf = fs::read(assemble_selected_probe(input.path())).unwrap();
+    let sha = hex::encode(sha2::Sha256::digest(&elf));
+    let mut fixture = Fixture::new(&format!(
+        r#"
+def _repo(ctx):
+    ctx.file('BUILD.bazel', 'filegroup(name="value")')
+repo = repository_rule(implementation=_repo)
+def _ext(ctx):
+    marker_label = Label('//:marker')
+    ctx.watch(marker_label)
+    marker = ctx.path(marker_label)
+    tool = ctx.path('bin').get_child('generator')
+    ctx.download(url='https://selected-generator.invalid/generator', output=tool, sha256='{sha}', executable=True)
+    result = ctx.path('result')
+    ctx.file(result, 'replacement', executable=False)
+    repo(name='proof')
+    ctx.execute([tool, result, 'replay', marker])
+    fail('the process result has not been replayed')
+ext = module_extension(implementation=_ext)
+"#
+    ));
+    enable_ordinary_test_workspaces(&mut fixture);
+    fs::write(fixture.workspace.path().join("marker"), b"delta").unwrap();
+    let runtime = &fixture.runtime;
+    let request = NativeDemandRequestInputBundle {
+        lockfile_mode: LockfileMode::Off,
+        runtime_sources: Some(host_leaf_policy(runtime, &[], &[], &[])),
+        guest_namespace: Some(
+            guest(11)
+                .with_label_data(slug_bzlmod_v2::GuestLabelDataPolicy::IssuedFileLeaves {
+                    max_witnesses: 8,
+                })
+                .unwrap(),
+        ),
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy::from_request(
+            fixture.workspace.path(),
+            &[input.path().to_str().unwrap().to_owned()],
+        )
+        .unwrap(),
+        ..NativeDemandRequestInputBundle::normalized_initial()
+    };
+    let NativeCommandOutcome::Claimed(claim) = runtime
+        .drive_ordinary_extension_discovery(
+            request,
+            proof_query(&fixture),
+            slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+        )
+        .unwrap()
+    else {
+        panic!("query must claim the extension checkpoint before its first execute");
+    };
+    let scope = claim
+        .guard
+        .command()
+        .extension_discovery_scope()
+        .unwrap()
+        .clone();
+    let writer = claim.guard.command().repository_session;
+    let expected = claim.observed.dupe();
+    let mut active = claim
+        .prepare(selected_tool_source::tests::key(&fixture).policy())
+        .unwrap();
+    assert_eq!(active.guard.command().repository_session, writer);
+    assert!(Arc::ptr_eq(
+        active.guard.command().extension_discovery_scope().unwrap(),
+        &scope,
+    ));
+    let tools = active.view().facts().profile().tool_sources();
+    assert_eq!(tools.prefix(), &expected);
+    assert!(
+        tools
+            .prefix()
+            .label_sources()
+            .iter()
+            .any(|label| label.is_process_input())
+    );
+    let (_, binary, mode) = tools
+        .prefix()
+        .prefix()
+        .seed_files()
+        .find(|(name, _, _)| *name == "bin/generator")
+        .unwrap();
+    assert_eq!((binary.bytes(), mode), (elf.as_slice(), 0o755));
+    assert!(binary.download().is_some());
+    assert!(tools.sources().next().unwrap().scratch_result().is_some());
+
+    let observation = active.execute_native_selected_view(None, false).unwrap();
+    observation.check_scope(&scope, &|| true).unwrap();
+    assert_eq!(observation.result().prefix(), expected.prefix());
+    assert_eq!(
+        process_output(observation.result()),
+        (23, b"replacement".as_slice(), b"".as_slice())
+    );
+    drop(observation);
+    active.discard().unwrap();
+    assert!(scope.check().is_err());
+    assert_selected_process_input_revoked(&fixture);
+    fixture.restored();
 }
 
 fn prepare_first_from_query<'a>(

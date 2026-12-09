@@ -121,6 +121,40 @@ pub(super) struct ClaimedExtensionCheckpoint<'a> {
     pub(super) observed: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
 }
 
+impl<'a> ClaimedExtensionCheckpoint<'a> {
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn prepare(
+        self,
+        tool_policy: slug_bzlmod_v2::SelectedToolSourcesPolicy,
+    ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
+        let Self { guard, observed } = self;
+        let command = guard.command();
+        let runtime = command.runtime;
+        if !command.is_discovering_extension_process()
+            || !observed.same_resources(&runtime.scratch_resources)
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        let stage_parent = command
+            .extension_stage_parent
+            .as_ref()
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?
+            .dupe();
+        let key =
+            SelectedGuestNamespaceFactsKey::new(slug_loading_v2::RuntimeSourceProfileKey::new(
+                slug_loading_v2::SelectedExtensionToolSourceRequestsKey::new(
+                    observed.checkpoint_key(),
+                    tool_policy,
+                ),
+            ));
+        FirstSelectedPreparation::new(command, key, stage_parent)?.finish(runtime, guard, &observed)
+    }
+}
+
 pub(super) struct FirstSelectedPreparation {
     work: Option<(
         slug_loading_v2::SelectedExtensionToolSourcesKey,
@@ -132,6 +166,42 @@ pub(super) struct FirstSelectedPreparation {
 }
 
 impl FirstSelectedPreparation {
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn new(
+        command: &NativeDemandCommand<'_>,
+        key: SelectedGuestNamespaceFactsKey,
+        stage_parent: input_image::CaptureStageParent,
+    ) -> Result<Self, NativeDemandSessionError> {
+        let runtime = command.runtime;
+        let scope = command.extension_discovery_scope()?;
+        let request = &command.inputs.request;
+        let (tools, mode) = runtime.selected_guest_namespace_mode(
+            key,
+            request.runtime_sources.as_ref().map(Dupe::dupe),
+            request.guest_namespace,
+        )?;
+        if tools.checkpoint().process_index() != 0 {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        let mut stages = selected_tool_source::prepare::setup::Stages::new(
+            runtime,
+            *tools.checkpoint().policy(),
+            request.runtime_sources.as_ref(),
+            request.guest_namespace,
+            Some(&stage_parent),
+        )?;
+        stages.bind_namespace_scope(scope);
+        Ok(Self {
+            work: Some((tools, mode, stages)),
+            stage_parent,
+            deadline: scope.work_deadline(),
+        })
+    }
+
     pub(super) fn finish<'a>(
         &mut self,
         runtime: &'a WorkspaceRuntime,
@@ -435,6 +505,10 @@ impl WorkspaceRuntime {
                 scope.workspace().dupe(),
                 policy,
             ));
+        command.extension_stage_parent = Some(
+            input_image::CaptureStageParent::new(&self.image_resources)
+                .map_err(NativeDemandSessionError::InputImage)?,
+        );
         self.drive_guarded_command_attempts(root, guard, None, None, None)
     }
 
@@ -652,34 +726,13 @@ impl WorkspaceRuntime {
             .clone()
             .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
         runtime.validate_selected_command_scope(&scope)?;
-        let request = &command.inputs.request;
-        let (tools, mode) = runtime.selected_guest_namespace_mode(
-            key,
-            request.runtime_sources.as_ref().map(Dupe::dupe),
-            request.guest_namespace,
-        )?;
-        let checkpoint = tools.checkpoint();
-        if checkpoint.process_index() != 0 {
-            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
-        }
+        let checkpoint = key.profile_key().tool_sources_key().checkpoint().clone();
         let stage_parent = input_image::CaptureStageParent::new(&runtime.image_resources)
             .map_err(NativeDemandSessionError::InputImage)?;
-        let mut stages = selected_tool_source::prepare::setup::Stages::new(
-            runtime,
-            *checkpoint.policy(),
-            request.runtime_sources.as_ref(),
-            request.guest_namespace,
-            Some(&stage_parent),
-        )?;
-        stages.bind_namespace_scope(&scope);
+        let mut preparation = FirstSelectedPreparation::new(command, key, stage_parent)?;
         guard.command.as_mut().unwrap().selected_extension_process = Some(
-            slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint.clone())),
+            slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint)),
         );
-        let mut preparation = FirstSelectedPreparation {
-            work: Some((tools, mode, stages)),
-            stage_parent,
-            deadline: scope.work_deadline(),
-        };
         match runtime.drive_guarded_command_attempts(
             root,
             guard,

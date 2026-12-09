@@ -31,7 +31,8 @@ impl SelectedExtensionReplay {
     ) -> Result<Self, SelectedScratchPrefixError> {
         let observed = facts.profile().tool_sources().prefix();
         let prefix = result.prefix();
-        if !facts.same_resources(resources)
+        if observed.0.get().mode != CheckpointMode::Private
+            || !facts.same_resources(resources)
             || !prefix.same_resources(resources)
             || observed.prefix() != prefix
             || prefix.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
@@ -83,6 +84,7 @@ impl SelectedExtensionReplay {
             owner: key.owner.clone(),
             policy: *self.result().prefix().policy(),
             process_index: self.completed() as u8,
+            mode: CheckpointMode::Private,
         }
     }
 

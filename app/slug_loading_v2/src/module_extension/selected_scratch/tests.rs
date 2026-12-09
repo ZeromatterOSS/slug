@@ -371,8 +371,10 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
 
     let extension = format!(
         "repo = repository_rule(lambda ctx: None)\n{}",
-        SCRATCH_TEST_EXTENSION
-            .replace("    ctx.execute", "    repo(name='proof')\n    ctx.execute",)
+        SCRATCH_TEST_EXTENSION.replace(
+            "    ctx.execute",
+            "    if type(ctx) != 'module_ctx' or getattr(ctx, 'absent', 'fallback') != 'fallback':\n        fail('the checkpoint must use the ordinary module receiver')\n    repo(name='proof')\n    ctx.execute",
+        )
     );
     let (mut tx, key, tracker, resources) =
         ordinary_checkpoint_test(SCRATCH_TEST_MODULE, &extension).await;
@@ -406,6 +408,27 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
         .await
         .unwrap();
     assert!(claimed.prefix().same_instance(prefix));
+    let checkpoint = claimed.checkpoint_key();
+    let reobserved = crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
+        .await
+        .unwrap();
+    let reobserved = scratch_test_value(&reobserved);
+    assert!(reobserved.prefix().same_instance(prefix));
+    assert!(reobserved.matches_key(&checkpoint));
+    assert!(checkpoint.after_process().is_none());
+    let private = super::selected_scratch::HostSelectedExtensionScratchPrefixKey::new(
+        checkpoint.workspace().dupe(),
+        checkpoint.owner().dupe(),
+        *checkpoint.policy(),
+    );
+    assert_ne!(checkpoint, private);
+    assert!(!claimed.matches_key(&private));
+    assert!(matches!(
+        crate::compute_selected_scratch_prefix(&mut tx, &private)
+            .await
+            .unwrap(),
+        SourcePreparationOutcome::Complete(Err(_))
+    ));
     assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
         &outcome
     ));
@@ -490,6 +513,14 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
             .await
             .is_err()
     );
+    let reobserved = crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
+        .await
+        .unwrap();
+    assert!(
+        scratch_test_value(&reobserved)
+            .prefix()
+            .same_instance(equal_prefix)
+    );
 
     let foreign =
         SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());
@@ -516,6 +547,11 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
         assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
             &refused
         ));
+        assert!(
+            crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
+                .await
+                .is_err()
+        );
         assert_eq!(
             ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
             0
