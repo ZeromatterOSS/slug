@@ -297,6 +297,8 @@ pub use module_extension::selected_scratch::ObservedSelectedExtensionScratchPref
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionReplay;
 #[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplayMemo;
+#[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionProcessInput;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionProcessInputKey;

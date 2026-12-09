@@ -23,6 +23,10 @@ use crate::key::Key;
 /// At the moment there's only one implementation, the one which generates flame graph,
 /// and this trait is crate-private. This may change in the future.
 pub(crate) trait VisitorImpl {
+    fn should_continue(&self) -> bool {
+        true
+    }
+
     /// Enter simple field like `u32`.
     /// All sizes are in bytes.
     fn enter_inline_impl(&mut self, name: Key, size: usize, parent: NodeKind);
@@ -171,6 +175,9 @@ impl<'a> Visitor<'a> {
         field_size: usize,
         visit: F,
     ) {
+        if !self.visitor.should_continue() {
+            return;
+        }
         let mut visitor = self.enter(name, field_size);
         visit(&mut visitor);
         visitor.exit();
@@ -189,6 +196,9 @@ impl<'a> Visitor<'a> {
     ) where
         'a: 'b,
     {
+        if !self.visitor.should_continue() {
+            return;
+        }
         if !mem::needs_drop::<T>() || mem::size_of::<T>() == 0 {
             // `T` has no pointers it owns.
             self.visit_simple(
@@ -197,6 +207,9 @@ impl<'a> Visitor<'a> {
             );
         } else {
             for item in iter {
+                if !self.visitor.should_continue() {
+                    break;
+                }
                 item.visit(self);
             }
         }

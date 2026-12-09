@@ -718,6 +718,12 @@ impl WorkspaceRuntime {
             input_image::CaptureStageParent::new(&self.image_resources)
                 .map_err(NativeDemandSessionError::InputImage)?,
         );
+        // Optional reuse must leave the source image ledger available for mandatory inputs.
+        const EXTENSION_REPLAY_MEMO_BYTES: usize = 8 * 1024 * 1024;
+        command.extension_replay_memo = slug_loading_v2::SelectedExtensionReplayMemo::new(
+            &self.scratch_resources,
+            EXTENSION_REPLAY_MEMO_BYTES,
+        );
         self.drive_guarded_command_attempts(root, guard, None, None, None)
     }
 

@@ -44,10 +44,13 @@ is inferred.
 
 ### Ordinary command checkpoint
 
-The installed O3 self-cquery authorizes locked Query and Generate. Generate
-exits zero with 903 captured entries. The protected 54 s run reaches
-`WorkDeadline` after one writer handoff and 17 cumulative source attempts
-with up to eight DICE workers and source verification at replay boundaries.
+Installed O3 authorizes locked Query and Generate and captures 903 entries.
+The protected 54 s run reaches `WorkDeadline` after two writer handoffs and
+24 source attempts. The graph starts 784 computations with 399 singleton path
+Needs and 148 batched path Needs. Fresh replay keeps its source observations
+and events. The isolated 8 MiB memo records 663 exact certificate hits and
+5,332,511 peak charged bytes. The two-owner Bazel 9.2 comparisons and late Host
+rollback pass. Full graph acceptance remains open.
 [Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed

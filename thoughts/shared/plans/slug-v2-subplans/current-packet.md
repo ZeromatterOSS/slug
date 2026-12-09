@@ -263,7 +263,7 @@ and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
 Installed O3 authorizes locked Generate with 903 entries. A protected 54 s
-run reaches `WorkDeadline` after one writer handoff and 17 source attempts.
+run reaches `WorkDeadline` after 784 graph computations and 663 certificate hits.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

@@ -1205,6 +1205,7 @@ struct NativeDemandCommand<'a> {
     scratch_metadata: Option<selected_tool_source::ScratchMetadataState>,
     selected_extension_process: Option<slug_loading_v2::SelectedExtensionProcessInput>,
     extension_stage_parent: Option<crate::runtime::input_image::CaptureStageParent>,
+    extension_replay_memo: Option<slug_loading_v2::SelectedExtensionReplayMemo>,
     repository_results: RepositoryMaterializationResultEpoch,
     // Immutable facts only. A globally fresh lease precedes graph/prepared reuse.
     workspace_epoch: slug_bzlmod_v2::RepositoryWorkspaceEpoch,
@@ -1289,6 +1290,109 @@ struct NativeDemandAbortGuard<'a> {
     command: Option<NativeDemandCommand<'a>>,
     attempt: Option<NativeDemandAttempt>,
     phase: NativeDemandAbortPhase,
+    qualification_graph: Option<QualificationGraphProgress>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QualificationNeed {
+    PathOne,
+    PathMany,
+    MixedPaths,
+    Reservation,
+    Archive,
+    WorkspaceOperation,
+    SourceSnapshot,
+    Materialization,
+    EnvironmentOrDownload,
+    ExtensionProcess,
+    Other,
+}
+
+impl QualificationNeed {
+    fn classify(needs: &slug_bzlmod_v2::SourcePreparationNeeds) -> Self {
+        if needs.selected_extension_process_request().is_some() {
+            Self::ExtensionProcess
+        } else if let Some(paths) = needs.only_path_observations() {
+            match paths.demands().len() {
+                0 => Self::Other,
+                1 => Self::PathOne,
+                _ => Self::PathMany,
+            }
+        } else if needs.path_observations().is_some() {
+            Self::MixedPaths
+        } else if let Some(operation) = needs.workspace_operations().values().next() {
+            if matches!(
+                operation.request().operation(),
+                slug_bzlmod_v2::RepositoryWorkspaceOperation::Archive(_)
+            ) {
+                Self::Archive
+            } else {
+                Self::WorkspaceOperation
+            }
+        } else if !needs.source_snapshots().is_empty() {
+            Self::SourceSnapshot
+        } else if !needs.workspace_reservations().is_empty() {
+            Self::Reservation
+        } else if !needs.repository_materializations().is_empty() {
+            Self::Materialization
+        } else if needs.repository_environment().is_some()
+            || !needs.selected_extension_downloads().is_empty()
+        {
+            Self::EnvironmentOrDownload
+        } else {
+            Self::Other
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+enum QualificationGraphPhase {
+    #[default]
+    Setup,
+    Root,
+    Drain,
+    Progress,
+    Claim,
+    Terminal,
+}
+
+#[derive(Default)]
+struct QualificationGraphProgress {
+    phase: QualificationGraphPhase,
+    roots: u32,
+    complete: u32,
+    failed: u32,
+    needs: [u32; QualificationNeed::Other as usize + 1],
+    last_need: Option<QualificationNeed>,
+}
+
+impl QualificationGraphProgress {
+    fn start_root(&mut self) {
+        self.phase = QualificationGraphPhase::Root;
+        self.roots = self.roots.saturating_add(1);
+    }
+
+    fn finish_root<T>(
+        &mut self,
+        outcome: &Result<PreparationOutcome<T>, NativeDemandSessionError>,
+    ) {
+        match outcome {
+            Ok(PreparationOutcome::Need(needs)) => {
+                let need = QualificationNeed::classify(needs);
+                let count = &mut self.needs[need as usize];
+                *count = count.saturating_add(1);
+                self.last_need = Some(need);
+                if need == QualificationNeed::ExtensionProcess {
+                    self.phase = QualificationGraphPhase::Claim;
+                }
+            }
+            Ok(PreparationOutcome::Complete(_)) => {
+                self.phase = QualificationGraphPhase::Terminal;
+                self.complete = self.complete.saturating_add(1);
+            }
+            Err(_) => self.failed = self.failed.saturating_add(1),
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -7157,6 +7261,7 @@ impl WorkspaceRuntime {
                 scratch_metadata: None,
                 selected_extension_process: None,
                 extension_stage_parent: None,
+                extension_replay_memo: None,
                 repository_results: preflight.repository_results().clone(),
                 workspace_epoch,
                 #[cfg(all(
@@ -7305,6 +7410,9 @@ impl WorkspaceRuntime {
             );
         loop {
             attempts += 1;
+            if let Some(graph) = &mut guard.qualification_graph {
+                graph.phase = QualificationGraphPhase::Setup;
+            }
             if let Some(scope) = selected_scope {
                 if let Err(error) = scope.check() {
                     return guard.abort(NativeDemandSessionError::Computation(anyhow::Error::new(
@@ -7342,7 +7450,14 @@ impl WorkspaceRuntime {
                 begin_probe_phase!(root_phase, self, RootCompute);
                 #[cfg(test)]
                 self.native_demand_sessions.mark_workspace_stage("graph");
-                let root_outcome = attempt_root.compute(&mut transaction).await?;
+                if let Some(graph) = &mut guard.qualification_graph {
+                    graph.start_root();
+                }
+                let root_outcome = attempt_root.compute(&mut transaction).await;
+                if let Some(graph) = &mut guard.qualification_graph {
+                    graph.finish_root(&root_outcome);
+                }
+                let root_outcome = root_outcome?;
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(phase) = root_phase {
                     if attempt_root.profile_root_frontiers() {
@@ -7630,6 +7745,11 @@ impl WorkspaceRuntime {
             if attempt.is_err() {
                 let _ = guard.command().close_registry_epoch();
             }
+            if attempt.is_ok()
+                && let Some(graph) = &mut guard.qualification_graph
+            {
+                graph.phase = QualificationGraphPhase::Drain;
+            }
             begin_probe_phase!(idle_phase, self, IdleDrain);
             let drained = guard.command().wait_command_idle();
             finish_probe_phase!(idle_phase);
@@ -7647,6 +7767,9 @@ impl WorkspaceRuntime {
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
+                    if let Some(graph) = &mut guard.qualification_graph {
+                        graph.phase = QualificationGraphPhase::Claim;
+                    }
                     let deadline = match guard.command().extension_discovery_scope() {
                         Ok(scope) => scope.work_deadline(),
                         Err(error) => return guard.abort(error),
@@ -7694,6 +7817,9 @@ impl WorkspaceRuntime {
                         .map(NativeCommandOutcome::Prepared);
                 }
                 CommandAttemptResult::Retry(needs) => {
+                    if let Some(graph) = &mut guard.qualification_graph {
+                        graph.phase = QualificationGraphPhase::Progress;
+                    }
                     if let Some(scope) = selected_scope {
                         if let Err(error) = scope.check() {
                             return guard.abort(NativeDemandSessionError::Computation(
@@ -8875,6 +9001,9 @@ impl NativeDemandCommand<'_> {
         if let Some(input) = &self.selected_extension_process {
             data.data.set(input.dupe());
         }
+        if let Some(memo) = &self.extension_replay_memo {
+            data.data.set(memo.clone());
+        }
         if self.is_ordinary_extension_command() {
             let scope = self.extension_discovery_scope()?;
             data.data
@@ -9388,6 +9517,12 @@ impl NativeDemandCommand<'_> {
         Ok(())
     }
 
+    fn retire_extension_replay_memo(&mut self) {
+        if let Some(memo) = self.extension_replay_memo.take() {
+            memo.retire();
+        }
+    }
+
     fn discard_in_place(&mut self) -> Result<(), NativeDemandSessionError> {
         #[cfg(all(
             target_os = "linux",
@@ -9396,7 +9531,9 @@ impl NativeDemandCommand<'_> {
         ))]
         let _ = self.close_registry_epoch();
         self.cancel_owned_command_scope();
-        self.wait_command_idle()?;
+        let idle = self.wait_command_idle();
+        self.retire_extension_replay_memo();
+        idle?;
         // Process cancellation may have returned while its owning worker is
         // still proving namespace death. Never restore/discard/close early.
         self.retire_general_workspace()?;
@@ -9821,10 +9958,27 @@ fn preserve_equal_observation_arcs(
 #[allow(dead_code)]
 impl<'a> NativeDemandAbortGuard<'a> {
     fn new(command: NativeDemandCommand<'a>) -> Self {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let qualification_graph = command
+            .command_scope
+            .as_ref()
+            .and_then(|scope| scope.installed_cquery_progress())
+            .map(|_| QualificationGraphProgress::default());
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let qualification_graph = None;
         Self {
             command: Some(command),
             attempt: None,
             phase: NativeDemandAbortPhase::Restorable,
+            qualification_graph,
         }
     }
 
@@ -9977,15 +10131,49 @@ impl<'a> NativeDemandAbortGuard<'a> {
         ))]
         let original = if matches!(
             original,
-            NativeDemandSessionError::SourceService(source_service::SourceServiceError::WorkDeadline)
-        ) && let Some((stages, attempts)) = self
-            .command()
-            .command_scope
-            .as_ref()
-            .and_then(|scope| scope.installed_cquery_progress())
+            NativeDemandSessionError::SourceService(
+                source_service::SourceServiceError::WorkDeadline
+            )
+        ) && let Some(graph) = &self.qualification_graph
+            && let Some((stages, attempts)) = self
+                .command()
+                .command_scope
+                .as_ref()
+                .and_then(|scope| scope.installed_cquery_progress())
         {
-            let message =
-                format!("{original} after {stages} writer handoffs and {attempts} source attempts");
+            let (
+                (admitted, pure_hits),
+                (eligible, size_refused, reserve_refused),
+                certificate_hits,
+                (used, peak),
+            ) = self
+                .command()
+                .extension_replay_memo
+                .as_ref()
+                .map(|memo| {
+                    (
+                        memo.counts(),
+                        memo.admission_counts(),
+                        memo.certificate_hits(),
+                        memo.descriptor_usage(),
+                    )
+                })
+                .unwrap_or_default();
+            let need_rounds: u64 = graph.needs.into_iter().map(u64::from).sum();
+            let message = format!(
+                "{original} after {stages} writer handoffs and {attempts} source attempts with \
+                 {admitted}/{eligible} pure admissions, {pure_hits} pure reuses, \
+                 {certificate_hits} certificate hits, {size_refused} size refusals and \
+                 {reserve_refused} budget refusals, memo descriptor bytes used/peak={used}/{peak}, \
+                 graph roots={} needs={need_rounds} complete={} failed={} phase={:?} last_need={:?} \
+                 need_counts(path1/path_many/mixed_path/reserve/archive/workspace_op/snapshot/materialization/env_or_download/process/other)={:?}",
+                graph.roots,
+                graph.complete,
+                graph.failed,
+                graph.phase,
+                graph.last_need,
+                graph.needs,
+            );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {
             original
@@ -10194,6 +10382,10 @@ impl<'a> NativeDemandAbortGuard<'a> {
         // Publication ends this command's authority even if a replay handle
         // still retains the source scope.
         self.command().cancel_owned_command_scope();
+        self.command
+            .as_mut()
+            .expect("accepted command")
+            .retire_extension_replay_memo();
 
         let replace = {
             let command = self.command();
@@ -15571,6 +15763,38 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 PathObservationOperation::Lstat,
             )),
         )
+    }
+
+    #[test]
+    fn qualification_graph_progress_separates_needs_and_incomplete_roots() {
+        let mut graph = QualificationGraphProgress::default();
+        let single = build_test_need("/workspace/one");
+        let batch = single
+            .try_union(&build_test_need("/workspace/two"))
+            .unwrap();
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let request = local_native_request(&workspace, "dep+", "local");
+        let mixed = batch
+            .try_union(&slug_bzlmod_v2::SourcePreparationNeeds::repository(
+                request.as_ref().clone(),
+            ))
+            .unwrap();
+        for need in [single, batch, mixed] {
+            graph.start_root();
+            graph.finish_root::<()>(&Ok(PreparationOutcome::Need(need)));
+        }
+        graph.start_root();
+        graph.finish_root(&Ok(PreparationOutcome::Complete(())));
+        graph.start_root();
+        graph.finish_root::<()>(&Err(NativeDemandSessionError::PathInternalNonProgress));
+        graph.start_root();
+
+        assert_eq!(graph.roots, 6);
+        assert_eq!(graph.needs[..3], [1, 1, 1]);
+        assert!(graph.needs[3..].iter().all(|count| *count == 0));
+        assert_eq!((graph.complete, graph.failed), (1, 1));
+        assert_eq!(graph.last_need, Some(QualificationNeed::MixedPaths));
+        assert!(matches!(graph.phase, QualificationGraphPhase::Root));
     }
 
     const ACTION_CLOSURE_DEFS: &str = r#"NodeInfo = provider(fields = {"value": "target name"})

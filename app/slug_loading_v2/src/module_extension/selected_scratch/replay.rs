@@ -1,4 +1,7 @@
 //! Process checkpoint and replay input for live Core attempts.
+use std::sync::Mutex;
+use std::sync::Weak;
+
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
@@ -8,6 +11,7 @@ use super::*;
 use crate::module_extension::guest_namespace::GuestNamespaceNodeKind;
 use crate::module_extension::guest_namespace::GuestNamespaceOperation;
 use crate::module_extension::guest_namespace::ObservedGuestNamespaceFacts;
+use crate::module_extension_repository_validation::OwnerCertificateResult;
 
 #[derive(Debug, Allocative)]
 struct Record {
@@ -174,6 +178,7 @@ pub struct SelectedExtensionDiscovery {
     pub(super) workspace: NormalizedAbsolutePath,
     pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
     pub(super) origin: SelectedExtensionCommandOrigin,
+    generation: usize,
     histories: Option<BudgetedImageBlock<Vec<SelectedExtensionReplay>>>,
 }
 
@@ -220,6 +225,423 @@ impl PartialEq for SelectedExtensionCommandOrigin {
 }
 impl Eq for SelectedExtensionCommandOrigin {}
 
+/// Optional pure-result and lowering reuse within a live Discover stage.
+#[doc(hidden)]
+#[derive(Debug, Clone, Allocative, Dupe)]
+pub struct SelectedExtensionReplayMemo(BudgetedImageBlock<ReplayMemo>);
+
+#[derive(Debug, Allocative)]
+struct ReplayMemo {
+    resources: SelectedScratchResources,
+    budget: ImageDescriptorBudget,
+    state: Mutex<MemoState>,
+}
+
+#[derive(Debug, Default, Allocative)]
+struct MemoState {
+    retired: bool,
+    stage: Option<MemoStage>,
+    admitted: usize,
+    pure_reused: usize,
+    certificate_hits: usize,
+    eligible: usize,
+    measurement_refused: usize,
+    reservation_refused: usize,
+}
+
+#[derive(Debug, Allocative)]
+struct MemoStage {
+    origin: SelectedExtensionCommandOrigin,
+    generation: usize,
+    #[allocative(skip)]
+    authority: Weak<SelectedExtensionDiscovery>,
+    #[allocative(skip)]
+    deadline: Instant,
+    slots: Option<MemoSlots>,
+}
+
+#[derive(Debug, Allocative)]
+enum MemoSlots {
+    Refused,
+    Admitted {
+        rows: Vec<MemoSlot>,
+        _credit: ImageDescriptorReservation,
+    },
+}
+
+#[derive(Debug, Allocative)]
+enum MemoSlot {
+    Available,
+    Measuring,
+    Refused,
+    Admitted {
+        pure: BudgetedImageBlock<MemoPure>,
+        certificate: Option<BudgetedImageBlock<OwnerCertificateResult>>,
+        certificate_attempted: bool,
+    },
+}
+
+#[derive(Debug, Allocative)]
+struct MemoPure {
+    value: OwnerPureResult,
+    environment: RepositoryEnvironmentSnapshot,
+}
+
+#[derive(Clone, Copy)]
+enum MemoRefusal {
+    Measurement,
+    Reservation,
+}
+
+impl SelectedExtensionReplayMemo {
+    pub fn new(resources: &SelectedScratchResources, capacity: usize) -> Option<Self> {
+        let budget = ImageDescriptorBudget::new(capacity);
+        Some(Self(
+            budget
+                .try_reserve(0)
+                .ok()?
+                .freeze(ReplayMemo {
+                    resources: resources.dupe(),
+                    budget,
+                    state: Mutex::new(MemoState::default()),
+                })
+                .ok()?,
+        ))
+    }
+
+    pub fn retire(&self) {
+        let stage = {
+            let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+            state.retired = true;
+            state.stage.take()
+        };
+        drop(stage);
+    }
+
+    pub fn counts(&self) -> (usize, usize) {
+        let state = self.0.get().state.lock().expect("replay memo poisoned");
+        (state.admitted, state.pure_reused)
+    }
+
+    pub fn certificate_hits(&self) -> usize {
+        self.0
+            .get()
+            .state
+            .lock()
+            .expect("replay memo poisoned")
+            .certificate_hits
+    }
+
+    /// Current and peak credit in this command's isolated memo budget.
+    pub fn descriptor_usage(&self) -> (usize, usize) {
+        let budget = &self.0.get().budget;
+        (budget.used_bytes(), budget.peak_reserved_bytes())
+    }
+
+    pub fn admission_counts(&self) -> (usize, usize, usize) {
+        let state = self.0.get().state.lock().expect("replay memo poisoned");
+        (
+            state.eligible,
+            state.measurement_refused,
+            state.reservation_refused,
+        )
+    }
+
+    pub(super) fn same_resources(&self, resources: &SelectedScratchResources) -> bool {
+        self.0.get().resources.same_instance(resources)
+    }
+
+    pub(super) fn intern_pure(
+        &self,
+        key: &HostSelectedExtensionScratchPrefixKey,
+        authority: &Arc<SelectedExtensionDiscovery>,
+        value: &OwnerPureResult,
+        environment: &RepositoryEnvironmentSnapshot,
+        deadline: Instant,
+        active: impl Fn() -> bool,
+    ) -> Option<OwnerPureResult> {
+        let index = authority.owner_slot(key.owner())?;
+        if value.is_err()
+            || key.process_index() == 0
+            || key.process_index() != authority.completed(key.owner())
+            || !active()
+        {
+            return None;
+        }
+        let obsolete = {
+            let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+            if state.retired {
+                return None;
+            }
+            state.eligible = state.eligible.saturating_add(1);
+            match state.stage.as_ref() {
+                Some(stage) if stage.matches(authority, deadline) => None,
+                Some(stage)
+                    if stage.origin != authority.origin
+                        || stage.generation >= authority.generation =>
+                {
+                    return None;
+                }
+                _ => state.stage.replace(MemoStage {
+                    origin: authority.origin.dupe(),
+                    generation: authority.generation,
+                    authority: Arc::downgrade(authority),
+                    deadline,
+                    slots: None,
+                }),
+            }
+        };
+        drop(obsolete);
+        let previous = {
+            let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+            let stage = state
+                .stage
+                .as_mut()
+                .filter(|stage| stage.matches(authority, deadline))?;
+            if stage.slots.is_none() {
+                stage.slots = Some(
+                    self.reserve_slots(authority.histories().len())
+                        .unwrap_or(MemoSlots::Refused),
+                );
+                if matches!(stage.slots, Some(MemoSlots::Refused)) {
+                    state.reservation_refused = state.reservation_refused.saturating_add(1);
+                    return None;
+                }
+            }
+            match stage.rows_mut()?.get_mut(index)? {
+                slot @ MemoSlot::Available => {
+                    *slot = MemoSlot::Measuring;
+                    None
+                }
+                MemoSlot::Admitted { pure, .. } => Some(pure.dupe()),
+                MemoSlot::Measuring | MemoSlot::Refused => return None,
+            }
+        };
+        if let Some(previous) = previous {
+            let previous = previous.get();
+            if &previous.environment != environment
+                || previous.value.as_ref() != value.as_ref()
+                || !active()
+            {
+                return None;
+            }
+            let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+            state
+                .stage
+                .as_ref()
+                .filter(|stage| stage.matches(authority, deadline))?;
+            state.pure_reused = state.pure_reused.saturating_add(1);
+            return Some(previous.value.dupe());
+        }
+
+        let admitted = self.reserve_pure(MemoPure {
+            value: value.dupe(),
+            environment: environment.dupe(),
+        });
+        let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+        let stage = state
+            .stage
+            .as_mut()
+            .filter(|stage| stage.matches(authority, deadline))?;
+        if !active() {
+            return None;
+        }
+        let slot = &mut stage.rows_mut()?[index];
+        match admitted {
+            Ok(pure) => {
+                *slot = MemoSlot::Admitted {
+                    pure,
+                    certificate: None,
+                    certificate_attempted: false,
+                };
+                state.admitted = state.admitted.saturating_add(1);
+            }
+            Err(refusal) => {
+                *slot = MemoSlot::Refused;
+                match refusal {
+                    MemoRefusal::Measurement => {
+                        state.measurement_refused = state.measurement_refused.saturating_add(1)
+                    }
+                    MemoRefusal::Reservation => {
+                        state.reservation_refused = state.reservation_refused.saturating_add(1)
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn reserve_slots(&self, count: usize) -> Option<MemoSlots> {
+        let bytes = count.checked_mul(std::mem::size_of::<MemoSlot>())?;
+        let credit = self.0.get().budget.try_reserve(bytes).ok()?;
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(count).ok()?;
+        rows.resize_with(count, || MemoSlot::Available);
+        Some(MemoSlots::Admitted {
+            rows,
+            _credit: credit,
+        })
+    }
+
+    fn reserve_pure(&self, value: MemoPure) -> Result<BudgetedImageBlock<MemoPure>, MemoRefusal> {
+        const ADDRESS_SLOTS: usize = 1 << 16;
+        const ADDRESS_TABLE_BYTES: usize = ADDRESS_SLOTS * std::mem::size_of::<*const ()>();
+        let budget = &self.0.get().budget;
+        let bytes = {
+            let scratch = budget
+                .try_reserve(ADDRESS_TABLE_BYTES)
+                .map_err(|_| MemoRefusal::Reservation)?;
+            let mut addresses = Vec::new();
+            addresses
+                .try_reserve_exact(ADDRESS_SLOTS)
+                .map_err(|_| MemoRefusal::Reservation)?;
+            addresses.resize(ADDRESS_SLOTS, std::ptr::null());
+            let retainable = budget
+                .limit_bytes()
+                .saturating_sub(budget.used_bytes().saturating_sub(scratch.charged_bytes()));
+            allocative::size_of_reachable_up_to(&value, retainable, 1 << 20, &mut addresses)
+                .ok_or(MemoRefusal::Measurement)?
+        };
+        budget
+            .try_reserve(bytes)
+            .and_then(|credit| credit.freeze(value))
+            .map_err(|_| MemoRefusal::Reservation)
+    }
+
+    pub(crate) fn cached_certificate(
+        &self,
+        owner: &HostSelectedExtensionOwner,
+        pure: &OwnerPureResult,
+    ) -> Option<OwnerCertificateResult> {
+        let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+        let MemoSlot::Admitted {
+            certificate: Some(certificate),
+            ..
+        } = state.stage.as_mut()?.slot_mut(owner, pure)?
+        else {
+            return None;
+        };
+        let result = certificate.get().dupe();
+        state.certificate_hits = state.certificate_hits.saturating_add(1);
+        Some(result)
+    }
+
+    pub(crate) fn remember_certificate(
+        &self,
+        owner: &HostSelectedExtensionOwner,
+        pure: &OwnerPureResult,
+        certificate: &OwnerCertificateResult,
+        retained_bytes: impl FnOnce() -> Option<usize>,
+    ) {
+        {
+            let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+            let Some(MemoSlot::Admitted {
+                certificate_attempted,
+                ..
+            }) = state
+                .stage
+                .as_mut()
+                .and_then(|stage| stage.slot_mut(owner, pure))
+            else {
+                return;
+            };
+            if std::mem::replace(certificate_attempted, true) {
+                return;
+            }
+        }
+        let Some(bytes) = retained_bytes() else {
+            return;
+        };
+        let budget = &self.0.get().budget;
+        let Ok(value) = budget
+            .try_reserve(bytes)
+            .and_then(|credit| credit.freeze(certificate.dupe()))
+        else {
+            return;
+        };
+        let mut state = self.0.get().state.lock().expect("replay memo poisoned");
+        if let Some(MemoSlot::Admitted { certificate, .. }) = state
+            .stage
+            .as_mut()
+            .and_then(|stage| stage.slot_mut(owner, pure))
+        {
+            *certificate = Some(value);
+        }
+    }
+}
+
+impl MemoStage {
+    fn matches(&self, authority: &SelectedExtensionDiscovery, deadline: Instant) -> bool {
+        self.deadline == deadline
+            && Instant::now() < deadline
+            && std::ptr::eq(self.authority.as_ptr(), authority)
+    }
+
+    fn rows_mut(&mut self) -> Option<&mut [MemoSlot]> {
+        match self.slots.as_mut()? {
+            MemoSlots::Refused => None,
+            MemoSlots::Admitted { rows, .. } => Some(rows),
+        }
+    }
+
+    fn slot_mut(
+        &mut self,
+        owner: &HostSelectedExtensionOwner,
+        pure: &OwnerPureResult,
+    ) -> Option<&mut MemoSlot> {
+        if Instant::now() >= self.deadline {
+            return None;
+        }
+        let index = self.authority.upgrade()?.owner_slot(owner)?;
+        let slot = self.rows_mut()?.get_mut(index)?;
+        let MemoSlot::Admitted { pure: prior, .. } = &*slot else {
+            return None;
+        };
+        Arc::ptr_eq(&prior.get().value, pure).then_some(slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_memo_budget_is_isolated_and_released() {
+        let source_budget = ImageDescriptorBudget::new(4096);
+        let resources = SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(0),
+            source_budget.dupe(),
+        );
+        let _source_credit = source_budget.try_reserve(4095).unwrap();
+        let memo = SelectedExtensionReplayMemo::new(&resources, 4096).unwrap();
+        let clone = memo.dupe();
+        let memo_budget = memo.0.get().budget.dupe();
+        let shell = memo.0.charged_bytes();
+        assert_eq!(memo.descriptor_usage(), (shell, shell));
+        let slots = memo.reserve_slots(1).unwrap();
+        memo.0.get().state.lock().unwrap().stage = Some(MemoStage {
+            origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            generation: 0,
+            authority: Weak::new(),
+            deadline: Instant::now(),
+            slots: Some(slots),
+        });
+        let admitted = shell + std::mem::size_of::<MemoSlot>();
+        assert_eq!(clone.descriptor_usage(), (admitted, admitted));
+        let _final_source_credit = source_budget.try_reserve(1).unwrap();
+        assert_eq!(source_budget.used_bytes(), source_budget.limit_bytes());
+        assert!(memo.reserve_slots(4096).is_none());
+
+        memo.retire();
+        assert_eq!(clone.descriptor_usage(), (shell, admitted));
+        drop(memo);
+        drop(clone);
+        assert_eq!(memo_budget.used_bytes(), 0);
+        assert_eq!(memo_budget.peak_reserved_bytes(), admitted);
+        assert_eq!(source_budget.used_bytes(), source_budget.limit_bytes());
+    }
+}
+
 impl SelectedExtensionProcessInput {
     pub fn discover(
         workspace: NormalizedAbsolutePath,
@@ -229,6 +651,7 @@ impl SelectedExtensionProcessInput {
             workspace,
             policy,
             origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            generation: 0,
             histories: None,
         }))
     }
@@ -320,6 +743,10 @@ impl SelectedExtensionProcessInput {
             histories.push(next.dupe());
         }
         let mut stage = discovery.as_ref().clone();
+        stage.generation = stage
+            .generation
+            .checked_add(1)
+            .ok_or_else(SelectedScratchPrefixError::operational)?;
         stage.histories = Some(
             credit
                 .freeze(histories)

@@ -14,6 +14,7 @@ use slug_bzlmod_v2::SelectedScratchPrefix;
 use slug_bzlmod_v2::SelectedScratchResources;
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageChargedPath;
+use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::PathObservationKey;
 
@@ -29,6 +30,7 @@ use replay::SelectedExtensionDiscovery;
 pub use replay::SelectedExtensionProcessInput;
 pub use replay::SelectedExtensionProcessInputKey;
 pub use replay::SelectedExtensionReplay;
+pub use replay::SelectedExtensionReplayMemo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
 enum CheckpointMode {
@@ -377,7 +379,7 @@ enum EvaluationMode<'a> {
     Checkpoint,
     ReplayTerminal,
     Discover {
-        authority: &'a SelectedExtensionDiscovery,
+        authority: &'a Arc<SelectedExtensionDiscovery>,
         checkpoint_only: bool,
     },
 }
@@ -756,7 +758,7 @@ async fn evaluate(
     mode: EvaluationMode<'_>,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
     let ordinary = match mode {
-        EvaluationMode::Discover { authority, .. } => Some(authority),
+        EvaluationMode::Discover { authority, .. } => Some(authority.as_ref()),
         _ => None,
     };
     let discovering = ordinary.is_some();
@@ -1066,14 +1068,41 @@ async fn evaluate(
                 returned,
                 root_usage,
             );
-            if discovering || result.is_ok() {
+            let publish_capture = discovering || result.is_ok();
+            let mut outcome = owner_complete(result, observations);
+            if let EvaluationMode::Discover {
+                authority,
+                checkpoint_only: false,
+            } = mode
+                && let SourcePreparationOutcome::Complete(Ok((pure, _))) = &mut outcome
+                && key.process_index() != 0
+                && pure.is_ok()
+            {
+                let data = &ctx.per_transaction_data().data;
+                if let (Ok(memo), Ok(budget)) = (
+                    data.get::<SelectedExtensionReplayMemo>(),
+                    data.get::<ImageDescriptorBudget>(),
+                ) && memo.same_resources(&resources)
+                    && budget.same_instance(resources.descriptor_budget())
+                {
+                    if let Some(retained) =
+                        memo.intern_pure(key, authority, pure, &inherited, deadline, active)
+                    {
+                        *pure = retained;
+                    }
+                    if !active() {
+                        return Err(SelectedScratchPrefixError::operational());
+                    }
+                }
+            }
+            if publish_capture {
                 if let Some(capture) = capture {
                     ctx.store_evaluation_data(capture.into_batch())
                         .expect("selected terminal replay stores one event batch");
                 }
             }
             return Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(
-                factor_owner_terminal(&invocation_factors, owner_complete(result, observations)),
+                factor_owner_terminal(&invocation_factors, outcome),
             )));
         }
         credit

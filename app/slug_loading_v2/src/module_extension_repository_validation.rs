@@ -7,7 +7,10 @@
  */
 
 use std::fmt;
+use std::mem::size_of;
+use std::mem::size_of_val;
 use std::sync::Arc;
+use std::sync::OnceLock;
 
 use allocative::Allocative;
 use async_trait::async_trait;
@@ -31,6 +34,7 @@ use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
+use crate::SelectedExtensionReplayMemo;
 use crate::dependency_cycle::compute_guarded;
 use crate::module_extension::HostSelectedExtensionOwnerPureError;
 use crate::module_extension::HostSelectedExtensionOwnerPureKey;
@@ -201,8 +205,56 @@ impl HostSelectedExtensionOwnerCertificateObservationKey { pub fn new(workspace:
 impl fmt::Display for HostSelectedExtensionOwnerCertificateKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "host-selected-extension-owner-certificate:{}:{:?}", self.workspace, self.owner) } }
 #[rustfmt::skip]
 impl fmt::Display for HostSelectedExtensionOwnerCertificateObservationKey { fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { write!(f, "observed-{}", self.0) } }
-type OwnerCertificateResult =
+pub(crate) type OwnerCertificateResult =
     Arc<Result<HostSelectedExtensionOwnerCertificate, HostSelectedExtensionOwnerCertificateError>>;
+
+fn replay_certificate_retained_bytes(result: &OwnerCertificateResult) -> Option<usize> {
+    let Ok(HostSelectedExtensionOwnerCertificate {
+        kind: PrivateOwnerCertificate::ModuleExtension { pure, instantiated },
+    }) = result.as_ref()
+    else {
+        return None;
+    };
+    let (request, repositories) = instantiated.parts();
+    let mapping = instantiated.mapping_entries().as_ref();
+    type MappingEntry = (ApparentRepoName, CanonicalRepoName);
+    // Include the generated mapping's lazily allocated ordered view.
+    let mapping_bytes = mapping.iter().try_fold(
+        mapping.retained_storage_bytes_upper_bound()?,
+        |bytes, (apparent, canonical)| {
+            bytes
+                .checked_add(size_of::<MappingEntry>())?
+                .checked_add(apparent.retained_capacity_bytes().checked_mul(2)?)?
+                .checked_add(canonical.retained_capacity_bytes())
+        },
+    )?;
+    let repository_bytes =
+        repositories
+            .iter()
+            .try_fold(size_of_val(repositories), |bytes, repository| {
+                let (name, spec) = repository.spec_parts();
+                bytes
+                    .checked_add(name.retained_capacity_bytes())?
+                    .checked_add(allocative::size_of_unique_allocated_data(repository))?
+                    .checked_add(spec.workspace_retained_storage_bytes().ok()?)
+            })?;
+    // The pure clone and lowered call records share their transitive Arc
+    // inputs with the exact pure result already owned by the replay memo.
+    [
+        5 * 3 * size_of::<usize>(), // Certificate, pure clone, mapping, ordered view, repositories.
+        size_of_val(result.as_ref()),
+        size_of_val(pure.as_ref()),
+        size_of_val(mapping),
+        size_of::<OnceLock<Arc<[MappingEntry]>>>(),
+        allocative::size_of_unique_allocated_data(pure.as_ref()),
+        allocative::size_of_unique_allocated_data(request),
+        mapping_bytes,
+        repository_bytes,
+    ]
+    .into_iter()
+    .try_fold(0, usize::checked_add)
+}
+
 #[doc(hidden)]
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
@@ -266,11 +318,25 @@ async fn compute_module_extension_certificate(ctx: &mut DiceComputations<'_>, ke
             Err(error) => return SourcePreparationOutcome::Complete(Ok((Arc::new(Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Compute(error.to_string().into())))), PathObservationEpoch::empty()))),
         },
     };
-    let (pure, observations) = child;
-    let pure = match pure.as_ref() {
-        Ok(value) => Arc::new(value.clone()),
+    let (pure_result, observations) = child;
+    let pure = match pure_result.as_ref() {
+        Ok(value) => value,
         Err(error) => return SourcePreparationOutcome::Complete(Ok((Arc::new(Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Pure(error.clone())))), observations))),
     };
+    let replay_memo = match mode {
+        OwnerCertificateMode::Observed => ctx
+            .per_transaction_data()
+            .data
+            .get::<SelectedExtensionReplayMemo>()
+            .ok(),
+        OwnerCertificateMode::Legacy => None,
+    };
+    if let Some(result) = replay_memo
+        .and_then(|memo| memo.cached_certificate(&key.owner, &pure_result))
+    {
+        return SourcePreparationOutcome::Complete(Ok((result, observations)));
+    }
+    let pure = Arc::new(pure.clone());
     let instantiated = match instantiate_request(&pure.receipt) {
         Ok(value) => value,
         Err(error) => return SourcePreparationOutcome::Complete(Ok((Arc::new(Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Instantiation { pure, error }))), observations))),
@@ -281,7 +347,13 @@ async fn compute_module_extension_certificate(ctx: &mut DiceComputations<'_>, ke
         }),
         Err(error) => Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Validation { pure, instantiated, error })),
     };
-    SourcePreparationOutcome::Complete(Ok((Arc::new(result), observations)))
+    let result = Arc::new(result);
+    if let Some(memo) = replay_memo.filter(|_| result.is_ok()) {
+        memo.remember_certificate(&key.owner, &pure_result, &result, || {
+            replay_certificate_retained_bytes(&result)
+        });
+    }
+    SourcePreparationOutcome::Complete(Ok((result, observations)))
 }
 
 #[rustfmt::skip]

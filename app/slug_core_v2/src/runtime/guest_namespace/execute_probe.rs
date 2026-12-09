@@ -2105,6 +2105,20 @@ fn ordinary_extension_replay<R: NativeCommandRoot + Sync>(
     assert_eq!(prefix.process_index(), 0);
     assert!(prefix.predecessor().is_none());
     assert_eq!(other.guard.command().repository_session, writer);
+    // The proof repository has been resolved to load the other owner's target,
+    // while the Discover input still contains only the two proof executions.
+    let replay_memo = other
+        .guard
+        .command()
+        .extension_replay_memo
+        .as_ref()
+        .expect("ordinary command owns a replay memo");
+    let (admitted, pure_reuses) = replay_memo.counts();
+    let certificate_hits = replay_memo.certificate_hits();
+    assert!(
+        admitted > 0 && pure_reuses > 0 && certificate_hits > 0,
+        "proof must reuse its pure result and lowered certificate before the other Execute ({admitted} admissions, {pure_reuses} pure reuses, {certificate_hits} certificate hits)"
+    );
     unpublished();
     let mut other = other.prepare(tool_policy).unwrap();
     let mut observation = other.execute_native_selected_view(None, true).unwrap();
