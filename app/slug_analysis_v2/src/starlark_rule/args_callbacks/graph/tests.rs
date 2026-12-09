@@ -427,9 +427,9 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
             )
             .unwrap();
         if all_files && same_occurrence {
-            // One header, frame entry, frame completion, and shard binding,
-            // plus one examination for each original successor.
-            assert_eq!(remaining - publisher.graph.remaining, 4 + requested.len());
+            // Frame entry, frame completion and shard binding, plus one
+            // examination for each original successor.
+            assert_eq!(remaining - publisher.graph.remaining, 3 + requested.len());
             let graph_work = publisher.graph.graph.charged_visits() - graph_before;
             if let Some(previous) = complete_shard_work {
                 assert_eq!(graph_work, previous, "another File uses the admitted shard");

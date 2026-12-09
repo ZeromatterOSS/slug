@@ -237,6 +237,12 @@ depset in one row. The depset supplies both the file set and executable when
 projecting DefaultInfo. The frozen target owns the original provider occurrence.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
+An ordinary occurrence lookup and optional row share one native record visit.
+The Host ledger admits up to 65,536 other inspection visits. Source and compiled
+inspection keep their existing charges. Containers that immediately charge
+each member can forecast against both balances, up to 65,536 members. Staged
+provider and depset membership, metadata and recursive native inspection
+continue to check the Host balance.
 Typed native File capture reuses the record encounter and audits the complete
 borrowed payload before cloning it. Resolved leading transitive depset edges
 stay in the ordered frame span. Direct members and later edges use the suffix,

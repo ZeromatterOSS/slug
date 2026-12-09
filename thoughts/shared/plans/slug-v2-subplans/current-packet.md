@@ -268,10 +268,11 @@ One fresh work ledger for native binding clears the `starlark_syntax` bind
 refusal. All 481 O3 Build API tests pass. The full diagnostic query reaches
 `starlark` provider 3 at 627.56 s and 3,861,608 KiB peak RSS. Compiled inspection
 preserves unused host work credit. All 66 selected O3 Analysis tests pass.
-The narrow query identifies host work exhaustion in `DepInfo`. Typed File
-and transitive depset reuse advances native visits from 46,740 to 47,682.
-With 16 host visits left, container membership refuses at 389.60 s and
-2,353,752 KiB peak RSS. All 67 selected O3 Analysis tests pass.
+Typed File and transitive depset reuse advances the narrow `DepInfo` capture.
+Charging ordinary occurrences to their native record clears capture. All 68
+selected O3 Analysis tests pass. The full O3 diagnostic reaches `starlark`
+frozen binding and refuses 524,615 imported closure edges against 524,288
+at 625.81 s and 3,886,800 KiB peak RSS. The self-query gate remains open.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

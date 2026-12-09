@@ -270,9 +270,9 @@ impl<'v> PublicationBuilder<'v> {
         depth: usize,
         scalar: impl FnOnce(Value<'v>) -> Option<PublishedScalar<'v>>,
     ) -> Result<ValueRecord, String> {
-        // One paid encounter owns at most one new ordinary value row. A memo
-        // hit records the active retention group on its existing row.
-        let mut record = begin_value_record(&mut self.graph, &mut self.remaining, depth)?;
+        // The native record pays for this occurrence lookup and its optional
+        // row. A memo hit records the retention group on the existing row.
+        let mut record = self.graph.begin_record(depth).map_err(|e| e.to_string())?;
         if let Some(&id) = self.values.get(&value.identity()) {
             record.retain(id).map_err(|e| e.to_string())?;
             return Ok(ValueRecord::Ready(id));
@@ -294,8 +294,7 @@ impl<'v> PublicationBuilder<'v> {
             return Err(error);
         }
         let (id, ready) = if let Some(scalar) = scalar(value) {
-            // Scalar storage shares the native record encounter. The host
-            // still pays to inspect the leaf beyond the original lookup.
+            // A new scalar still pays the extra host leaf read.
             let Some(next) = self.remaining.checked_sub(1) else {
                 record.abort();
                 return Err("Args callable inspection visit limit".into());
@@ -667,17 +666,37 @@ impl<'v> PublicationBuilder<'v> {
     }
     fn membership(&mut self, count: usize) -> Result<(), String> {
         self.check_membership(count)?;
+        self.charge_membership_bytes(count)
+    }
+
+    fn check_capture_membership(&self, count: usize) -> Result<(), String> {
+        // Each child spends a native record or a host read. Keep the old
+        // per-container ceiling even when both ledgers have room.
+        let native_left = CALLABLE_GRAPH_NODE_LIMIT - self.producer_visits();
+        if count > CALLABLE_GRAPH_NODE_LIMIT || count > self.remaining + native_left {
+            return Err(format!(
+                "Args borrowed container membership limit (count={count}, host remaining={}, native remaining={native_left})",
+                self.remaining
+            ));
+        }
+        Ok(())
+    }
+
+    fn charge_membership_bytes(&mut self, count: usize) -> Result<(), String> {
         self.graph
             .charge_bytes(count.saturating_mul(std::mem::size_of::<Value<'v>>()))
             .map_err(|e| e.to_string())
     }
 
-    fn container_membership(&mut self, count: usize, depth: usize) -> Result<(), String> {
-        // The occurrence record pays for the fixed container header. Check
-        // depth, host work and membership before reading any child.
+    fn container_header(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
-        self.host_visit()?;
-        self.membership(count)
+        self.host_visit()
+    }
+
+    fn container_membership(&mut self, count: usize, depth: usize) -> Result<(), String> {
+        self.container_header(depth)?;
+        self.check_capture_membership(count)?;
+        self.charge_membership_bytes(count)
     }
 
     fn container(
@@ -753,7 +772,9 @@ impl<'v> PublicationBuilder<'v> {
             }));
         }
         if let Some((identity, count, has_schema, hidden, shared_names)) = provider_header(value) {
-            self.container_membership(count, depth)?;
+            // Provider fields are staged before capturing individual values.
+            self.container_header(depth)?;
+            self.membership(count)?;
             self.graph
                 .producer_scratch()
                 .charge_bytes(count * std::mem::size_of::<&str>())

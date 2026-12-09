@@ -96,7 +96,7 @@ fn full_descriptor_runtime_prepare_exact_and_plus_one_share_actual_publisher_quo
         );
         if ok {
             assert_eq!(result.unwrap().node, original);
-            assert_eq!(publisher.graph.remaining, before.3 - 1);
+            assert_eq!(publisher.graph.remaining, before.3);
             assert_eq!(publisher.graph.graph.charged_visits(), NODE_LIMIT);
             assert_eq!(publisher.graph.graph.charged_bytes(), BYTE_LIMIT);
         } else {

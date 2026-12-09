@@ -86,7 +86,7 @@ fn source_records_share_native_backings_and_keep_distinct_originals() {
 }
 
 #[test]
-fn typed_file_record_keeps_one_host_visit_and_exact_originals() {
+fn typed_file_record_uses_native_work_and_keeps_exact_originals() {
     use slug_build_api_v2::ActionOutput;
     use slug_build_api_v2::ActionOutputKind;
     use slug_build_api_v2::AnalysisConfiguredTargetKey;
@@ -114,15 +114,11 @@ fn typed_file_record_keeps_one_host_visit_and_exact_originals() {
     assert_ne!(occurrences[0], occurrences[1]);
     let mut lowerer = AnalysisValueLowerer::default();
     let mut exact = PublicationBuilder::new(&module);
-    exact.remaining = 1;
+    exact.remaining = 0;
     exact
         .value(first.to_value(), &mut lowerer, DEPTH_LIMIT - 1)
         .unwrap();
     assert_eq!(exact.remaining, 0);
-    assert_eq!(
-        exact.add_value(first.to_value(), &mut lowerer).unwrap_err(),
-        "Args callable inspection visit limit"
-    );
     let mut over_depth = PublicationBuilder::new(&module);
     assert!(
         over_depth
@@ -134,10 +130,10 @@ fn typed_file_record_keeps_one_host_visit_and_exact_originals() {
     drop(over_depth);
 
     let mut publisher = super::super::Publisher::new(&module);
+    publisher.graph.remaining = 0;
     let [first_id, repeated, alias_id] = [first, first, alias].map(|value| {
-        let before = publisher.graph.remaining;
         let id = publisher.capture(value.to_value(), &mut lowerer).unwrap();
-        assert_eq!(before - publisher.graph.remaining, 1);
+        assert_eq!(publisher.graph.remaining, 0);
         id
     });
     assert_eq!(first_id, repeated);
@@ -194,7 +190,7 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     let mut builder = PublicationBuilder::new(&module);
     let root_id = builder.add_value(root.to_value(), &mut lowerer).unwrap();
     assert_eq!(builder.graph.charged_visits(), 8);
-    assert_eq!(builder.remaining, CALLABLE_GRAPH_NODE_LIMIT - 23);
+    assert_eq!(builder.remaining, CALLABLE_GRAPH_NODE_LIMIT - 15);
     assert_eq!(builder.roots.len(), 7);
     let id = |value: starlark::values::FrozenValue| builder.values[&value.to_value().identity()];
     let left_id = id(left);
@@ -206,8 +202,8 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     );
     let before = builder.remaining;
     let parent_id = builder.add_value(parent.to_value(), &mut lowerer).unwrap();
-    // Root, header and finish, three exact encounters, and one type read.
-    assert_eq!(before - builder.remaining, 7);
+    // The header, finish and type read need Host work.
+    assert_eq!(before - builder.remaining, 3);
     let (graph, roots) = builder.finish();
     let arena = graph.seal(Arc::new(Originals(roots.len()))).unwrap();
     let successors = |id| {
@@ -267,12 +263,12 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
         1,
         "the encounter installs the scalar"
     );
-    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 2);
+    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 1);
     let bytes = b.graph.charged_bytes();
     let roots = b.roots.len();
     assert_eq!(b.add_value(Value::new_none(), &mut lowerer).unwrap(), id);
     assert_eq!(b.graph.charged_visits(), 2, "memo encounter is still paid");
-    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 3);
+    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 1);
     assert_eq!(b.graph.charged_bytes(), bytes);
     assert_eq!(b.roots.len(), roots);
     assert_eq!(b.values.len(), 1);
@@ -319,7 +315,10 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
         assert_eq!(b.graph.charged_visits(), NODE_LIMIT);
         if allowed {
             assert_eq!(b.roots.len(), 1);
+            assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 1);
         } else {
+            assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT);
+            assert!(b.roots.is_empty());
             assert!(b.graph.charge_bytes(0).is_err());
         }
     }
@@ -373,10 +372,10 @@ async fn compiled_inspection_debits_both_budgets_without_spending_host_headroom(
     assert_eq!(builder.graph.charged_visits() - native_before, code_visits);
     assert_eq!(host_before - builder.remaining, code_visits);
 
-    // A new scalar uses the final native visit and a second host-only visit.
+    // A new scalar uses the final native visit and one Host-only visit.
     builder.add_value(Value::new_none(), &mut lowerer).unwrap();
     assert_eq!(builder.graph.charged_visits(), NODE_LIMIT);
-    assert_eq!(host_before - builder.remaining, code_visits + 2);
+    assert_eq!(host_before - builder.remaining, code_visits + 1);
 }
 
 #[test]
@@ -409,7 +408,7 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
         4,
         "three container records and one exact memo encounter"
     );
-    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 7);
+    assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 3);
     let (native, roots) = b.finish();
     let arena = native.seal(Arc::new(Originals(roots.len()))).unwrap();
     let PublishedNode::List(range) = arena.node(root).unwrap() else {
@@ -448,7 +447,7 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     assert_eq!(bounded.roots.len(), 1, "depth is checked before any child");
 
     let mut bounded = PublicationBuilder::new(&module);
-    bounded.remaining = 1;
+    bounded.remaining = 0;
     assert_eq!(
         bounded.add_value(payload, &mut lowerer).unwrap_err(),
         "Args callable inspection visit limit"
@@ -458,15 +457,63 @@ fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
 }
 
 #[test]
+fn container_members_can_spend_native_credit_after_the_host_header() {
+    use starlark::values::list::AllocList;
+
+    let module = Module::new();
+    let value = module.heap().alloc(AllocList([Value::new_none(); 3]));
+    let mut lowerer = AnalysisValueLowerer::default();
+    for (native_left, allowed) in [(4, true), (3, false)] {
+        let mut b = PublicationBuilder::new(&module);
+        b.add_value(Value::new_none(), &mut lowerer).unwrap();
+        b.remaining = 1;
+        while b.graph.charged_visits() < NODE_LIMIT - native_left {
+            b.graph.charge_visit().unwrap();
+        }
+        let result = b.add_value(value, &mut lowerer);
+        assert_eq!(b.remaining, 0);
+        if allowed {
+            assert!(result.is_ok());
+            assert_eq!(b.graph.charged_visits(), NODE_LIMIT);
+        } else {
+            assert!(
+                result
+                    .unwrap_err()
+                    .starts_with("Args borrowed container membership limit")
+            );
+            assert_eq!(b.graph.charged_visits(), NODE_LIMIT - native_left + 1);
+        }
+    }
+    let mut b = PublicationBuilder::new(&module);
+    assert!(b.check_capture_membership(NODE_LIMIT).is_ok());
+    assert!(b.check_capture_membership(NODE_LIMIT + 1).is_err());
+    b.remaining = 2;
+    while b.graph.charged_visits() < NODE_LIMIT - 3 {
+        b.graph.charge_visit().unwrap();
+    }
+    assert!(b.check_capture_membership(5).is_ok());
+    assert!(b.check_capture_membership(6).is_err());
+    assert!(b.check_membership(2).is_ok());
+    assert!(b.check_membership(3).is_err());
+}
+
+#[test]
 fn value_record_host_and_scratch_failure_precede_copy_and_memo_growth() {
     let module = Module::new();
     let mut lowerer = AnalysisValueLowerer::default();
     let mut b = PublicationBuilder::new(&module);
-    b.add_value(Value::new_none(), &mut lowerer).unwrap();
-    b.remaining = 0;
+    b.remaining = 1;
+    let scalar = b.add_value(Value::new_none(), &mut lowerer).unwrap();
+    assert_eq!(b.remaining, 0);
+    assert_eq!(
+        b.add_value(Value::new_none(), &mut lowerer).unwrap(),
+        scalar
+    );
     let before = b.graph.charged_visits();
     let nodes = b.graph.local_shape().nodes;
-    let error = b.add_value(Value::new_none(), &mut lowerer).unwrap_err();
+    let error = b
+        .add_value(Value::new_bool(true), &mut lowerer)
+        .unwrap_err();
     assert_eq!(error, "Args callable inspection visit limit");
     assert_eq!(b.graph.charged_visits(), before + 1);
     assert_eq!(b.graph.local_shape().nodes, nodes);
@@ -495,7 +542,7 @@ fn value_record_host_and_scratch_failure_precede_copy_and_memo_growth() {
         b.graph.charge_bytes(BYTE_LIMIT - allowance).unwrap();
         assert!(b.add_value(Value::new_none(), &mut lowerer).is_err());
         assert_eq!(b.graph.charged_visits(), 1);
-        assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT - 1);
+        assert_eq!(b.remaining, CALLABLE_GRAPH_NODE_LIMIT);
         assert_eq!(
             b.graph.local_shape().nodes,
             0,
