@@ -130,12 +130,12 @@ Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The retired
-alias trial routes a 243-row shard and grows three inherited seeds by 1,223,
-276 and 502 source Files. The exact census reconciles each charged node total.
-The O3 consumer walk needs 79,872 of 79,911, 72,767 of 72,848 and 90,865 of
-90,904 held rows. Exact frozen witnesses, native payloads and ordered child
-proofs leave 22,627, 21,103 and 26,313 representatives. The largest proof
-takes 926,106 visits. Build and reuse descriptor proofs at producer seal.
+alias trial grows inherited seeds by 1,223, 276 and 502 source Files. The
+largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses,
+native payloads and ordered child proofs leave 26,313 representatives at
+926,106 visits. The capture trial passes 466 Build API, 235 Analysis and
+eight pinned Bazel checks at O3. Self-cquery reaches zero cross-arena
+provider or depset collisions there. Retire it and move proof to producer seal.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
