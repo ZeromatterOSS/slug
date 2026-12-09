@@ -129,13 +129,13 @@ Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
-Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The first
-node refusal adds 26 novel Files. Of 9,427 admitted File rows, 2,361 repeat
-an exact occurrence and backing. Other guards individually cover 31 shards.
-The retired alias trial routes a 243-row shard. Its three matched inherited
-seeds grow by 1,223, 276 and 502 rows, all source Files. The exact closure
-census agrees with the charged nodes. The control's second refusal still has
-21,246 reachable rows, for at least 86,495 nodes. Measure consumer demand.
+Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The retired
+alias trial routes a 243-row shard and grows three inherited seeds by 1,223,
+276 and 502 source Files. The exact census reconciles each charged node total.
+The O3 consumer walk needs 79,872 of 79,911, 72,767 of 72,848 and 90,865 of
+90,904 held rows. Storage ties add zero rows. The demanded rows represent
+19,600, 18,798 and 22,708 distinct frozen occurrences by descriptor kind.
+Prove native descriptor equivalence before reusing storage for repeats.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
