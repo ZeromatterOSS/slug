@@ -1,9 +1,15 @@
 //! One conservative phase ledger for descriptor owners and projection work.
+use std::hash::Hash;
+
+use starlark_map::small_map::BoundedMapError;
+
 use super::*;
 
 #[derive(Default)]
 pub(super) struct ProjectionBudget {
     used: usize,
+    resident: usize,
+    memo: usize,
     temporary: usize,
     storage: PublishedProjectionStorage,
     failed: bool,
@@ -11,8 +17,12 @@ pub(super) struct ProjectionBudget {
 impl ProjectionBudget {
     fn byte_refusal(&self, phase: &str, requested: usize) -> String {
         format!(
-            "combined native projection byte limit ({phase}, retained={}, temporary={}, requested={requested})",
-            self.used, self.temporary,
+            "combined native projection byte limit ({phase}, retained={}, resident={}, outward={}, memo={}, temporary={}, requested={requested})",
+            self.used,
+            self.resident,
+            self.used - self.resident - self.memo,
+            self.memo,
+            self.temporary,
         )
     }
 
@@ -64,26 +74,38 @@ impl ProjectionBudget {
                     }
                     other => other.to_string(),
                 })?;
-            budget.charge(bytes)
+            budget.charge(bytes)?;
+            budget.resident += bytes;
+            Ok(())
         })
     }
-    /// Forecast and admission share poisoning, including checked-arithmetic errors.
-    pub(super) fn reserve_forecast(
+    pub(super) fn reserve_memo<K: Hash, V>(
         &mut self,
-        credit: &mut usize,
-        forecast: impl FnOnce() -> Result<usize, String>,
+        map: &mut UnorderedMap<K, V>,
+        additional: usize,
     ) -> Result<(), String> {
-        self.admission(|budget| budget.reserve_batch(credit, forecast()?))
-    }
-    /// Retained projection entries outlive their construction batch.
-    pub(super) fn reserve_batch(&mut self, credit: &mut usize, bytes: usize) -> Result<(), String> {
-        if bytes > *credit {
-            self.charge(bytes - *credit)?;
-            *credit = bytes;
-        } else if self.failed {
-            return Err("poisoned native projection budget".into());
-        }
-        Ok(())
+        self.admission(|budget| {
+            let old = map
+                .append_only_storage_bytes()
+                .ok_or("projection memo storage overflow")?;
+            let live = map
+                .try_reserve_append_only_bounded(additional, |requested| {
+                    // The existing table is still charged while reserve allocates its replacement.
+                    if requested <= BYTE_LIMIT - budget.used - budget.temporary {
+                        Ok(())
+                    } else {
+                        Err(budget.byte_refusal("projection memo growth", requested))
+                    }
+                })
+                .map_err(|error| match error {
+                    BoundedMapError::Operation(error) => error,
+                    BoundedMapError::AllocationFailed => "projection memo allocation failed".into(),
+                    _ => "projection memo storage overflow".into(),
+                })?;
+            budget.used = budget.used - old + live;
+            budget.memo = budget.memo - old + live;
+            Ok(())
+        })
     }
 
     /// Nested batches compete for the same live budget until their own
@@ -201,6 +223,11 @@ mod tests {
             .unwrap();
         b.seal(Arc::new(Originals(1))).unwrap()
     }
+    fn memo_storage<K: Hash, V>(rows: usize) -> usize {
+        UnorderedMap::<K, V>::new()
+            .try_reserve_append_only_bounded(rows, |_| Ok::<_, ()>(()))
+            .unwrap()
+    }
     #[test]
     fn phase_budget_counts_arena_once_and_distinct_equal_arena_again() {
         let first = arena();
@@ -250,7 +277,7 @@ mod tests {
         let temporary = size_of::<AnalysisValue>();
         let retained = 3 * AnalysisValue::storage_allocation_bytes()
             + arc_bytes::<AnalysisValue>(1).unwrap()
-            + map_peak::<PublishedValueIdentity, AnalysisValue>(2).unwrap();
+            + memo_storage::<PublishedValueIdentity, AnalysisValue>(2);
         for accepts in [true, false] {
             let mut projector = Projector::default();
             projector.budget.admit_arena(original.arena()).unwrap();
@@ -358,20 +385,38 @@ mod tests {
     }
 
     #[test]
-    fn phase_budget_carries_nested_and_completed_peaks_without_extra_pool() {
-        let first = arena();
-        let mut b = ProjectionBudget::default();
-        b.admit_arena(&first).unwrap();
-        b.charge(BYTE_LIMIT - b.used - 1024).unwrap();
-        let mut outer = 0;
-        let mut nested = 0;
-        b.reserve_batch(&mut outer, 512).unwrap();
-        b.reserve_batch(&mut nested, 256).unwrap();
-        // Growing the outer batch sees the nested batch's retained credit.
-        assert!(b.reserve_batch(&mut outer, 769).is_err());
-        assert!(b.failed);
-        assert!(b.admit_arena(&first).is_err());
-        assert!(b.reserve_batch(&mut nested, 1).is_err());
+    fn memo_growth_pays_overlap_with_old_table_and_scratch_then_releases_old_table() {
+        let next = memo_storage::<usize, usize>(65);
+        for deficit in [0, 1] {
+            let mut budget = ProjectionBudget::default();
+            let mut map = UnorderedMap::new();
+            let mut scratch = 0;
+            budget.reserve_memo(&mut map, 1).unwrap();
+            map.insert(0usize, 0usize);
+            let old = map.append_only_storage_bytes().unwrap();
+            assert!(next > old && old > 0);
+            budget.reserve_temporary(&mut scratch, || Ok(64)).unwrap();
+            budget
+                .charge(BYTE_LIMIT - old - scratch - next + deficit)
+                .unwrap();
+            let result = budget.reserve_memo(&mut map, 64);
+            if deficit == 0 {
+                result.unwrap();
+                assert_eq!(budget.memo, next);
+                assert_eq!(budget.used + budget.temporary, BYTE_LIMIT - old);
+                assert_eq!(map.append_only_storage_bytes().unwrap(), next);
+                budget.charge(old).unwrap();
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.contains("projection memo growth"));
+                assert!(error.contains(&format!("memo={old}")));
+                assert_eq!(budget.memo, old);
+                assert_eq!(map.append_only_storage_bytes().unwrap(), old);
+                assert!(budget.failed);
+            }
+            assert_eq!(map.get(&0), Some(&0));
+            assert_eq!(budget.temporary, scratch);
+        }
     }
     #[test]
     fn released_temporary_batches_leave_only_live_and_retained_storage() {
@@ -421,8 +466,8 @@ mod tests {
             panic!("expected an empty depset");
         };
         let wrapper = 2 * AnalysisValue::storage_allocation_bytes();
-        let retained = map_peak::<PublishedValueIdentity, AnalysisDepset>(1).unwrap()
-            + map_peak::<PublishedValueIdentity, AnalysisValue>(1).unwrap()
+        let retained = memo_storage::<PublishedValueIdentity, AnalysisDepset>(1)
+            + memo_storage::<PublishedValueIdentity, AnalysisValue>(1)
             + wrapper
             + native.local_store_bytes();
         assert_eq!(projector.budget.used, initial + retained);
@@ -451,11 +496,10 @@ mod tests {
         let original = arena.value(PublishedNodeId::new(0).unwrap()).unwrap();
         let mut projector = Projector::default();
         projector.value(&original).unwrap();
-        let mut credit = 0;
         assert!(
             projector
                 .budget
-                .reserve_forecast(&mut credit, || caller_temporary_peak(usize::MAX, 1))
+                .reserve_memo(&mut projector.values, usize::MAX)
                 .is_err()
         );
         assert!(projector.budget.failed);
@@ -489,15 +533,12 @@ mod tests {
         );
         budget.charge(64 * 1024 * 1024 - original).unwrap();
         assert_eq!(budget.used, 64 * 1024 * 1024);
-        let mut outer = 0;
-        let mut nested = 0;
-        budget.reserve_batch(&mut outer, 512).unwrap();
-        budget.reserve_batch(&mut nested, 256).unwrap();
+        budget.charge(512).unwrap();
+        budget.charge(256).unwrap();
         budget.charge(BYTE_LIMIT - budget.used).unwrap();
         assert_eq!(budget.used, BYTE_LIMIT);
         budget.admit_arena(&arena).unwrap();
-        assert!(budget.reserve_batch(&mut nested, 257).is_err());
-        assert_eq!(nested, 256);
+        assert!(budget.charge(1).is_err());
         assert_eq!(budget.used, BYTE_LIMIT);
         assert!(budget.admit_arena(&arena).is_err());
         assert!(budget.charge(0).is_err());

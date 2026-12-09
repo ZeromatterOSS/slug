@@ -292,6 +292,10 @@ retained native allocations. All 493 O3 Build API and 59 selected Analysis
 tests pass. The focused query advances to `slug_starlark_v2` provider binding
 at 417.78 s and 2,607,796 KiB peak RSS. A 77,552-byte construction request
 meets 134,124,767 retained and 52,608 temporary bytes under the 128 MiB cap.
+Live memo accounting clears that refusal. The O3 map test, 494 Build API
+tests and 59 selected Analysis tests pass. The same narrow query reaches
+`slug_bzlmod_v2` frozen bind at 417.13 s and 2,611,800 KiB peak RSS. Its
+certified import closure asks for 524,939 logical edges against 524,288.
 
 The [prior freeze and capture receipts](https://github.com/ZeromatterOSS/slug/blob/d750b0422fa62e8e4849040122d7997f85f9969d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L291)
 retain intermediate failure counts and timings.

@@ -25,6 +25,7 @@ use std::ops::Index;
 
 use allocative::Allocative;
 use hashbrown::HashTable;
+use hashbrown::TryReserveError;
 use hashbrown::hash_table;
 #[cfg(feature = "pagable")]
 use pagable::PagableDeserialize;
@@ -41,6 +42,8 @@ use crate::Equivalent;
 use crate::Hashed;
 use crate::StarlarkHashValue;
 use crate::StarlarkHasher;
+use crate::hashbrown_table;
+use crate::small_map::BoundedMapError;
 
 /// Hash map which does not expose any insertion order-specific behavior
 /// (except `Debug`).
@@ -65,6 +68,52 @@ impl<K, V> UnorderedMap<K, V> {
     #[inline]
     pub fn with_capacity(n: usize) -> UnorderedMap<K, V> {
         UnorderedMap(HashTable::with_capacity(n))
+    }
+
+    /// Heap backing bytes for an append-only table, excluding keys' and
+    /// values' separately owned allocations. Deletions can leave tombstones
+    /// and reduce hashbrown's effective capacity without releasing buckets.
+    #[doc(hidden)]
+    pub fn append_only_storage_bytes(&self) -> Option<usize> {
+        hashbrown_table::fresh_allocation::<(K, V)>(self.0.capacity()).map(|(_, bytes)| bytes)
+    }
+
+    /// Reserve slots in an append-only table. The caller already pays for
+    /// the old backing. On growth, `charge_peak` admits the full replacement
+    /// allocation while the old table remains live. The return value is the
+    /// retained backing after reserve succeeds. Reserved slots can then be
+    /// inserted without further table allocation.
+    #[doc(hidden)]
+    pub fn try_reserve_append_only_bounded<E>(
+        &mut self,
+        additional: usize,
+        charge_peak: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<usize, BoundedMapError<E>>
+    where
+        K: Hash,
+    {
+        let required = self
+            .len()
+            .checked_add(additional)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        if required <= self.0.capacity() {
+            return self
+                .append_only_storage_bytes()
+                .ok_or(BoundedMapError::SizeOverflow);
+        }
+        // Without deletions, capacity is the full load limit. Hashbrown
+        // grows to max(required, full_capacity + 1), which is required here.
+        let (_, bytes) = hashbrown_table::fresh_allocation::<(K, V)>(required)
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        charge_peak(bytes).map_err(BoundedMapError::Operation)?;
+        self.0
+            .try_reserve(additional, |(key, _)| StarlarkHashValue::new(key).promote())
+            .map_err(|error| match error {
+                TryReserveError::CapacityOverflow => BoundedMapError::SizeOverflow,
+                TryReserveError::AllocError { .. } => BoundedMapError::AllocationFailed,
+            })?;
+        debug_assert_eq!(self.append_only_storage_bytes(), Some(bytes));
+        Ok(bytes)
     }
 
     /// Get the number of elements in the map.
@@ -535,7 +584,62 @@ mod tests {
     use std::hash::Hash;
     use std::hash::Hasher;
 
+    use crate::small_map::BoundedMapError;
     use crate::unordered_map::UnorderedMap;
+
+    #[test]
+    fn bounded_reserve_admits_replacement_before_growth() {
+        let mut map = UnorderedMap::<usize, usize>::new();
+        assert_eq!(map.append_only_storage_bytes(), Some(0));
+        let mut paid = 0;
+        let first = map
+            .try_reserve_append_only_bounded(3, |bytes| {
+                paid = bytes;
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(first, paid);
+        assert_eq!(map.0.capacity(), 3);
+        for key in 0..3 {
+            map.insert(key, key * 2);
+        }
+        assert_eq!(map.append_only_storage_bytes(), Some(first));
+
+        let mut replacement = 0;
+        assert!(matches!(
+            map.try_reserve_append_only_bounded(1, |bytes| {
+                replacement = bytes;
+                Err(())
+            }),
+            Err(BoundedMapError::Operation(()))
+        ));
+        assert!(replacement > first);
+        assert_eq!(map.0.capacity(), 3);
+        assert_eq!(map.len(), 3);
+        assert!(
+            map.entries_unordered()
+                .all(|(key, value)| *value == *key * 2)
+        );
+
+        let grown = map
+            .try_reserve_append_only_bounded(1, |bytes| {
+                assert_eq!(bytes, replacement);
+                Ok::<_, ()>(())
+            })
+            .unwrap();
+        assert_eq!(grown, replacement);
+        assert_eq!(map.0.capacity(), 7);
+        assert_eq!(map.append_only_storage_bytes(), Some(grown));
+        assert_eq!(
+            map.try_reserve_append_only_bounded::<()>(4, |_| panic!("already reserved"))
+                .unwrap(),
+            grown
+        );
+        assert!(matches!(
+            map.try_reserve_append_only_bounded::<()>(usize::MAX, |_| panic!("overflow")),
+            Err(BoundedMapError::SizeOverflow)
+        ));
+    }
 
     #[test]
     fn test_hash() {

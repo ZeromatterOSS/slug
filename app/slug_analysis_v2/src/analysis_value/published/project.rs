@@ -13,10 +13,8 @@ use super::original_roots::ReplayError;
 #[derive(Default)]
 pub(crate) struct Projector {
     values: UnorderedMap<PublishedValueIdentity, AnalysisValue>,
-    value_memo_credit: usize,
     // Phase-only native typed rows; outward wrappers are made on demand.
     depsets: UnorderedMap<PublishedValueIdentity, AnalysisDepset>,
-    depset_memo_credit: usize,
     originals: OriginalReplay,
     budget: budget::ProjectionBudget,
 }
@@ -76,11 +74,7 @@ impl Projector {
         key: PublishedValueIdentity,
         value: AnalysisValue,
     ) -> Result<AnalysisValue, String> {
-        let count = self.values.len() + 1;
-        self.budget
-            .reserve_forecast(&mut self.value_memo_credit, || {
-                budget::map_peak::<PublishedValueIdentity, AnalysisValue>(count)
-            })?;
+        self.budget.reserve_memo(&mut self.values, 1)?;
         self.values.insert(key, value.clone());
         Ok(value)
     }

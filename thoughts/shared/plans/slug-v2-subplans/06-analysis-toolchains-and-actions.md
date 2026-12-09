@@ -514,6 +514,8 @@ Projection admits the exact retained arena union and pays actual outward
 allocations under the 128 MiB combined projection bank. Native Args replay
 uses the conservative row forecast in its existing graph envelope. Root
 vectors, source output, native, owner and shared bodies carry retained charges.
+Projection memo growth pays for both live tables and releases the replaced
+allocation once the new table owns the entries.
 Owners that keep projected values admit the actual allocation bodies and
 provider field storage. Exact aliases reuse the paid wrapper allocation.
 Dependency validity records guarded provider origins and compares providers,

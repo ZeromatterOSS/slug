@@ -605,6 +605,107 @@ mod tests {
     }
 
     #[test]
+    fn exact_target_projection_requires_the_selected_provider_original() {
+        use crate::AnalysisArtifact;
+        use crate::AnalysisTargetIdentity;
+        use crate::AnalysisValue;
+        use crate::AnalysisValueKind;
+        use crate::DefaultInfo;
+        use crate::analysis_value::PublishedTargetProjectionError;
+
+        let mut builder = PublishedValueArenaBuilder::new();
+        let mut provider_row = |name| {
+            let row = builder.reserve().unwrap();
+            let values = builder.append_edges(&[]).unwrap();
+            builder
+                .set_node(
+                    row,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: ProviderIdentity::builtin(name).into(),
+                        has_schema: false,
+                        names: Arc::<[_]>::from([]).into(),
+                        values,
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+            row
+        };
+        let selected = provider_row("OriginInfo");
+        let equivalent = provider_row("OriginInfo");
+        let default_view = provider_row("DefaultInfo");
+        let label = CanonicalLabel::parse("@@//pkg:target").unwrap();
+        let default = DefaultInfo::from_file_target(AnalysisArtifact::Source(label.clone()));
+        let default_provider = builder
+            .provider_value_atom_borrowed(&ProviderValue::DefaultInfo(default.clone()))
+            .unwrap();
+        let target = builder.reserve().unwrap();
+        builder
+            .set_node(
+                target,
+                PublishedNode::ConfiguredTarget {
+                    identity: AnalysisTargetIdentity::null(label),
+                    providers: Arc::from([
+                        PublishedTargetProvider::Occurrence(PublishedEdge::Local(selected)),
+                        PublishedTargetProvider::Native {
+                            provider: default_provider,
+                            view: PublishedEdge::Local(default_view),
+                        },
+                    ]),
+                },
+            )
+            .unwrap();
+        for row in [selected, equivalent, default_view, target] {
+            builder
+                .set_original_slot(row, PublishedRootSlot::new(row.index()).unwrap())
+                .unwrap();
+        }
+        let arena = super::super::import_accounting::tests::finish(builder).unwrap();
+        let selected = arena.value(selected).unwrap();
+        let equivalent = arena.value(equivalent).unwrap();
+        let target = arena.value(target).unwrap();
+        assert!(selected.publication_eq(&equivalent));
+        assert_ne!(selected.original_slot(), equivalent.original_slot());
+
+        let occurrence = |row: &PublishedValueRef| {
+            row.project_provider(std::iter::empty::<(&str, AnalysisValue)>())
+        };
+        let refusal = AnalysisValue::project_exact_target(target.clone(), None, |expected| {
+            assert!(expected.same_original(&selected));
+            occurrence(&equivalent)
+        });
+        assert!(matches!(
+            refusal,
+            Err(PublishedTargetProjectionError::Value(
+                PublishedValueError::Invalid("target occurrence origin")
+            ))
+        ));
+        let projected =
+            AnalysisValue::project_exact_target(target.clone(), None, occurrence).unwrap();
+        assert!(projected.original_origin().unwrap().same_original(&target));
+        let AnalysisValueKind::ConfiguredTarget(projected) = projected.kind() else {
+            panic!("expected a configured target");
+        };
+        let providers = projected.providers();
+        assert!(
+            providers
+                .occurrences()
+                .next()
+                .unwrap()
+                .original_origin()
+                .unwrap()
+                .same_original(&selected)
+        );
+        assert!(
+            providers
+                .default_info()
+                .unwrap()
+                .files()
+                .shares_node_with(default.files())
+        );
+    }
+
+    #[test]
     fn mixed_dependency_witnesses_retain_origins_and_compare_native_aliases() {
         use crate::AnalysisArtifact;
         use crate::AnalysisDepset;

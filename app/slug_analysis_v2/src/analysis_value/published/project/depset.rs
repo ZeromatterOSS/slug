@@ -159,12 +159,8 @@ impl Projector {
         let retained = values.first().map_or(0, AnalysisDepset::local_store_bytes);
         self.budget
             .retain_temporary(&mut credit.construction, retained)?;
-        let memo_count = self.depsets.len().checked_add(originals.len());
         self.budget
-            .reserve_forecast(&mut self.depset_memo_credit, || {
-                let count = memo_count.ok_or("projection memo count overflow")?;
-                budget::map_peak::<PublishedValueIdentity, AnalysisDepset>(count)
-            })?;
+            .reserve_memo(&mut self.depsets, originals.len())?;
         for (original, value) in originals.into_iter().zip(values) {
             self.depsets.insert(original.identity(), value);
         }
