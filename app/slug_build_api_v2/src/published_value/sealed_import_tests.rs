@@ -481,7 +481,7 @@ fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     };
     let first = make(&first_leaf, Some(storage.clone()));
     let second = make(&second_leaf, Some(storage));
-    let independent = make(&second_leaf, None);
+    let independent = make(&second_leaf, Some(Arc::new(PackedEdgeStorage::default())));
     let ArenaEdges::Packed(first_edges) = &first.0.edges else {
         panic!("expected packed edges");
     };
@@ -505,6 +505,114 @@ fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
         union(&first, &second),
         (distinct.0 - words, distinct.1 - bytes)
     );
+
+    let capture = || {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.track_retention_regions().unwrap();
+        let first_import = draft.import(first.clone()).unwrap();
+        (draft, first_import)
+    };
+    let capture_debit = |other: &PublishedValueArena| {
+        let (mut draft, _) = capture();
+        let before = (draft.charged_bytes(), draft.deferred_import_prepaid_bytes());
+        draft.import(other.clone()).unwrap();
+        (
+            draft.charged_bytes() - before.0,
+            draft.deferred_import_prepaid_bytes() - before.1,
+        )
+    };
+    let (exact, exact_prepaid) = capture_debit(&second);
+    let (separate, separate_prepaid) = capture_debit(&independent);
+    assert_eq!(
+        (exact + bytes, exact_prepaid + bytes),
+        (separate, separate_prepaid)
+    );
+    for (donor, headroom, accepts) in [
+        (&second, exact, true),
+        (&second, exact - 1, false),
+        (&independent, exact, false),
+        (&independent, separate, true),
+    ] {
+        let (mut draft, first_import) = capture();
+        draft
+            .charge_bytes(BYTE_LIMIT - draft.charged_bytes() - headroom)
+            .unwrap();
+        assert_eq!(draft.import(donor.clone()).is_ok(), accepts);
+        assert!(draft.matches_import(first_import, &first));
+        assert_eq!(draft.imports().len(), 1 + usize::from(accepts));
+        if accepts {
+            assert_eq!(draft.charged_bytes(), BYTE_LIMIT);
+        } else {
+            assert!(draft.charge_bytes(0).is_err());
+        }
+    }
+
+    let bind = |other: &PublishedValueArena| {
+        let (mut draft, first_import) = capture();
+        let second_import = draft.import(other.clone()).unwrap();
+        let roots = [first_import, second_import].map(|arena| {
+            let edge = PublishedEdge::Imported {
+                arena,
+                node: PublishedNodeId::new(0).unwrap(),
+            };
+            let range = draft.append_edges(&[edge]).unwrap();
+            let root = draft.reserve().unwrap();
+            draft.set_node(root, PublishedNode::List(range)).unwrap();
+            draft
+                .set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap())
+                .unwrap();
+            root
+        });
+        let groups = roots.each_ref().map(std::slice::from_ref);
+        let emitted = draft.emit_regions_for_originals(2, &groups).unwrap();
+        let slots = emitted
+            .layout()
+            .regions()
+            .map(|(_, count)| {
+                assert_eq!(count, 1);
+                RegionRootSlots {
+                    slots: vec![(
+                        PublishedNodeId::new(0).unwrap(),
+                        PublishedRootSlot::new(0).unwrap(),
+                    )],
+                    root_count: 1,
+                    retained_root_records: 1,
+                }
+            })
+            .collect();
+        let bound = emitted
+            .bind(slots, |_, imports| {
+                Ok(Arc::new(Originals {
+                    roots: Box::new([AnalysisValue::none()]),
+                    imports: imports.to_vec(),
+                }))
+            })
+            .unwrap();
+        let follow_list = |value: PublishedValueRef| {
+            let PublishedNode::List(range) = value.node() else {
+                panic!("expected list root")
+            };
+            let first = value.arena().edges(*range).unwrap().get(0).unwrap();
+            value.arena().resolve(first).unwrap()
+        };
+        let check = |index, donor: &PublishedValueArena, leaf: &PublishedValueArena| {
+            let root = bound.value(roots[index]).unwrap();
+            let imported = follow_list(root.clone());
+            assert_eq!(imported.arena().identity(), donor.identity());
+            assert_eq!(follow_list(imported).arena().identity(), leaf.identity());
+            let shape = root.arena().shape();
+            (
+                shape.nodes,
+                shape.edges,
+                shape.bytes,
+                shape.visits,
+                shape.depth,
+            )
+        };
+        [check(0, &first, &first_leaf), check(1, other, &second_leaf)]
+    };
+    assert_eq!(bind(&second), bind(&independent));
+
     drop(first);
     let PublishedNode::List(range) = second.node(PublishedNodeId::new(0).unwrap()).unwrap() else {
         panic!("expected list root");

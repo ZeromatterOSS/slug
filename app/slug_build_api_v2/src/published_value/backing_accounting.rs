@@ -43,6 +43,57 @@ enum Backing {
     OwnerLabelHeader(usize),
 }
 
+/// A sealed byte allocation that the arena's raw local shape pays in full.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) struct PrepaidArenaBacking(Backing);
+
+/// Pay this forecast before visiting any of the arena's backing records.
+/// The arena and edge headers take two visits. The sealed name and page
+/// directory lengths bound the remaining inspections without scanning them.
+pub(super) fn prepaid_arena_backing_work(arena: &PublishedValueArena) -> usize {
+    let literal_pages = match &arena.0.rows {
+        ArenaRows::Packed(rows) => rows.literals.len(),
+        ArenaRows::Dense(_) | ArenaRows::Partitioned(_) => 0,
+    };
+    2 + arena.0.name_rows.len() + literal_pages
+}
+
+pub(super) fn visit_prepaid_arena_backings(
+    arena: &PublishedValueArena,
+    mut visit: impl FnMut(PrepaidArenaBacking, usize) -> Result<(), PublishedValueError>,
+) -> Result<(), PublishedValueError> {
+    if let ArenaEdges::Packed(edges) = &arena.0.edges {
+        if let Some((allocation, _, bytes)) = edges.shared_backing() {
+            visit(PrepaidArenaBacking(Backing::PackedEdges(allocation)), bytes)?;
+        } else if let Some(pages) = edges.pages() {
+            // The raw packed storage charge includes this complete directory
+            // and all the pages it owns. Individual page pointers are omitted
+            // so a repeated directory cannot overlap another byte credit.
+            visit(
+                PrepaidArenaBacking(Backing::EdgePageDirectory(pages.as_ptr() as usize)),
+                edges.relocated_bytes(),
+            )?;
+        }
+    }
+    if let ArenaRows::Packed(rows) = &arena.0.rows {
+        for page in &rows.literals {
+            let (key, _, bytes) = page.backing();
+            let backing = if page.is_derived_file() {
+                Backing::DerivedFilePage(key)
+            } else {
+                Backing::LiteralPage(key)
+            };
+            visit(PrepaidArenaBacking(backing), bytes)?;
+        }
+    }
+    for &id in &arena.0.name_rows {
+        let (key, _, bytes) = name_tables::name_backing(arena.node(id)?)
+            .ok_or(PublishedValueError::Invalid("import name backing proof"))?;
+        visit(PrepaidArenaBacking(Backing::NameTable(key)), bytes)?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy)]
 enum BackingRoute {
     Arena,

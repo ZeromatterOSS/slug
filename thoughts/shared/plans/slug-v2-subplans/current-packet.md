@@ -283,9 +283,11 @@ The full locked O3 self-query returns all 903 Generate entries and reaches
 buffers across siblings and keeps nested captures separate. All 490 O3
 Build API and 35 selected Analysis tests pass, including exact and one-byte
 short admissions. The focused O3 query still reaches the byte limit
-(416.61 s and 2,608,648 KiB peak RSS). Deferred import prepayment accounts
-for 107,163,002 of 121,520,929 producer scratch bytes. Reuse exact backing
-proofs during prepayment before comparative tuning.
+(416.61 s and 2,608,648 KiB peak RSS). Exact deferred backing reuse passes all
+490 O3 Build API tests. It avoids 3,196,799 repeated bytes in the focused
+query, which still refuses at 419.24 s and 2,613,796 KiB peak RSS. The paid
+import bodies cover 201,233 rows. Seal descriptor storage and price future
+outward wrappers in the projection phase under the existing byte limit.
 
 The [prior freeze and capture receipts](https://github.com/ZeromatterOSS/slug/blob/d750b0422fa62e8e4849040122d7997f85f9969d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L291)
 retain intermediate failure counts and timings.

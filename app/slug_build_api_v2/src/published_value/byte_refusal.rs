@@ -26,6 +26,8 @@ pub struct PublicationByteRefusal {
     prior_poisoned: bool,
     producer_scratch_bytes: usize,
     deferred_import_prepaid_bytes: usize,
+    deferred_import_rows: usize,
+    deferred_import_reused_bytes: usize,
     import_bytes: usize,
     owner_bytes: usize,
     shared_bytes: usize,
@@ -86,6 +88,8 @@ impl PublishedValueArenaBuilder {
     ) -> PublishedValueError {
         let caller = std::panic::Location::caller();
         let file = caller.file();
+        let [deferred_import_rows, deferred_import_reused_bytes] =
+            self.deferred_import_backing_census();
         PublishedValueError::ByteBudget(Box::new(PublicationByteRefusal {
             context: PublicationByteContext::Local,
             source_file: file.rsplit(['/', '\\']).next().unwrap_or(file),
@@ -97,6 +101,8 @@ impl PublishedValueArenaBuilder {
             prior_poisoned,
             producer_scratch_bytes: self.producer_scratch_bytes,
             deferred_import_prepaid_bytes: self.deferred_import_prepaid_bytes(),
+            deferred_import_rows,
+            deferred_import_reused_bytes,
             import_bytes: self.import_bytes,
             owner_bytes: self.owner_payload.bytes,
             shared_bytes: self.shared_payload.bytes,
