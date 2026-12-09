@@ -543,7 +543,9 @@ impl<'v> PublicationBuilder<'v> {
             )?;
             if pure {
                 let native = lowerer.lower(value, "published native value")?;
-                let atom = self.graph.native_atom(native).map_err(|e| e.to_string())?;
+                let atom = self.graph.native_atom(native).map_err(|error| {
+                    format!("native capture for `{}`: {error}", value.get_type())
+                })?;
                 self.set(id, PublishedNode::Native(atom))?;
                 return Ok(id);
             }

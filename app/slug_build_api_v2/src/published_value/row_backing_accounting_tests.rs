@@ -1172,7 +1172,7 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
         )
         .unwrap()
     };
-    let publish = |child: CcHeaderInfo| {
+    let publish = |child: CcHeaderInfo, row_count: usize| {
         let headers = header(vec![child.clone(), child]);
         assert_eq!(headers.dependency_references(), 8);
         let value = AnalysisValue::cc_header_info(headers);
@@ -1183,9 +1183,14 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
             .unwrap();
         assert_eq!(atom.retained_visits(), 10);
         let mut builder = PublishedValueArenaBuilder::new();
-        row(&mut builder, PublishedNode::Native(atom));
+        for _ in 0..row_count {
+            row(&mut builder, PublishedNode::Native(atom.clone()));
+        }
         let arena = finish(builder).unwrap();
-        assert_eq!(arena.0.local_shape.visits - arena.shape().visits, 3);
+        assert_eq!(
+            arena.0.local_shape.visits - arena.shape().visits,
+            (row_count - 1) * 5,
+        );
         assert!(arena.0.row_backings.entries.is_empty());
         assert_eq!(
             arena
@@ -1205,9 +1210,10 @@ fn shared_header_dependency_slices_keep_each_incoming_reference_paid() {
 
     let branch = || header(vec![header(vec![header(Vec::new()); 2])]);
     let shared = branch();
-    let first = publish(shared.clone());
-    let aliased = publish(shared);
-    let distinct = publish(branch());
+    let first = publish(shared.clone(), 1);
+    let aliased = publish(shared.clone(), 1);
+    let distinct = publish(branch(), 1);
+    publish(shared, 2);
     for (second, repeated) in [(aliased, 3), (distinct, 0)] {
         let from_imports = first.shape().visits + second.shape().visits;
         let mut b = PublishedValueArenaBuilder::new();
@@ -1236,17 +1242,19 @@ fn mixed_header_slices_use_the_sealed_branch_positions() {
     };
     let leaf = create(Box::new([]));
     let branch = create(vec![leaf.clone(); 2].into());
-    for direct in [8, 9] {
+    let work = [8, 9].map(|direct| {
         let mut deps = vec![leaf.clone(); direct];
         deps[7] = branch.clone();
         let headers = create(deps.into());
         assert_eq!(headers.dependency_references(), direct as u32 + 2);
         let mut builder = PublishedValueArenaBuilder::new();
-        builder.index_header_dependencies(&headers).unwrap();
-        if direct == 8 {
-            assert!(builder.charged_visits() <= 4);
-        }
+        assert_eq!(
+            builder.index_header_dependencies(&headers).unwrap(),
+            direct + 2
+        );
+        let work = builder.charged_visits();
         let proofs = builder.finish_row_backings();
+        assert_eq!(proofs.repeated_visits, 0);
         assert_eq!(
             proofs
                 .backing_words
@@ -1255,7 +1263,9 @@ fn mixed_header_slices_use_the_sealed_branch_positions() {
                 .sum::<u32>(),
             direct as u32 + 2,
         );
-    }
+        work
+    });
+    assert!(work[0] < work[1]);
 }
 
 #[test]

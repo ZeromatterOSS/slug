@@ -1,83 +1,127 @@
-//! Same-draft proof for an immutable C++ header dependency node.
+//! Strict certification of the physical immutable C++ header DAG.
 use std::mem::size_of;
 
 use super::*;
 use crate::CcHeaderInfo;
 
-#[derive(Debug)]
-pub(super) struct HeaderInfoProof {
-    guard: CcHeaderInfo,
-    retained: PublicationShape,
+struct HeaderInfoProof<'a> {
+    guard: &'a CcHeaderInfo,
+    height: usize,
+}
+
+#[derive(Default)]
+struct HeaderInfoStorage {
+    bytes: usize,
+    dependencies: usize,
+}
+
+#[derive(Default)]
+struct HeaderInfoAudit<'a> {
+    proofs: fxhash::FxHashMap<usize, HeaderInfoProof<'a>>,
+    storage: HeaderInfoStorage,
 }
 
 impl PublishedValueArenaBuilder {
+    pub(super) fn header_info_certificate(
+        &mut self,
+        value: &AnalysisValue,
+        headers: &CcHeaderInfo,
+    ) -> Result<NativeCertificate, PublishedValueError> {
+        let mut storage = HeaderInfoStorage::default();
+        let certificate = self.strict_pure_certificate(|builder| {
+            native::audit_header(builder, value, 0)?;
+            storage = builder.audit_strict_header_info(headers, 1)?;
+            Ok(())
+        })?;
+        // The factory borrowed the models. Move their validated storage
+        // charge with the atom to whichever draft retains it.
+        self.bytes -= storage.bytes;
+        self.owner_edges -= storage.dependencies;
+        Ok(certificate.with_header_info_storage(storage.bytes, storage.dependencies))
+    }
+
     pub(in crate::published_value) fn audit_header_info(
         &mut self,
         headers: &CcHeaderInfo,
         depth: usize,
-        inspect: impl FnOnce(&mut Self) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         if self.strict_replayed_visits.is_none() {
-            return inspect(self);
+            native::inspect_header_body(self, headers, depth)?;
+            for child in &headers.model().deps {
+                self.audit_header_info(child, depth + 1)?;
+            }
+            return Ok(());
         }
 
+        self.audit_strict_header_info(headers, depth).map(drop)
+    }
+
+    fn audit_strict_header_info(
+        &mut self,
+        headers: &CcHeaderInfo,
+        depth: usize,
+    ) -> Result<HeaderInfoStorage, PublishedValueError> {
+        let mut audit = HeaderInfoAudit::default();
+        self.producer_scratch().charge_bytes(size_of_val(&audit))?;
+        self.audit_header_info_dag(headers, depth, &mut audit)?;
+        Ok(audit.storage)
+    }
+
+    fn audit_header_info_dag<'a>(
+        &mut self,
+        headers: &'a CcHeaderInfo,
+        depth: usize,
+        audit: &mut HeaderInfoAudit<'a>,
+    ) -> Result<usize, PublishedValueError> {
         self.charge_closure_visit()?;
         let key = headers.occurrence().pointer();
-        if let Some(proof) = self.header_info_proofs.get(&key) {
+        if let Some(proof) = audit.proofs.get(&key) {
             if !std::ptr::eq(proof.guard.model(), headers.model()) {
                 return Err(PublishedValueError::Invalid("header info proof guard"));
             }
-            let retained = proof.retained;
-            self.observe_depth(depth.saturating_add(retained.depth))?;
-            self.charge_storage(crate::DepsetStorageCharge {
-                nodes: retained.nodes,
-                edges: retained.edges,
-                bytes: retained.bytes,
-                visits: 0,
-            })?;
-            return self.record_strict_native_visits(retained.visits);
+            self.observe_depth(depth.saturating_add(proof.height))?;
+            return Ok(proof.height);
         }
 
-        let before = self.local_shape();
-        let before_facts = self.native_audit_facts();
-        let before_scratch = self.producer_scratch_bytes;
-        let before_configurations = self.configuration_body_bytes;
-        let outer_depth = std::mem::replace(&mut self.maximum_depth, 0);
-        let result = inspect(self);
-        let observed_depth = self.maximum_depth;
-        self.maximum_depth = outer_depth.max(observed_depth);
-        result?;
-
-        let after = self.local_shape();
-        // The same draft still owns the canonical encodings. Its temporary
-        // memo tables and those encodings require no new payment on a hit.
-        let retained = PublicationShape {
-            nodes: after.nodes - before.nodes,
-            edges: after.edges - before.edges,
-            bytes: after.bytes
-                - before.bytes
-                - (self.producer_scratch_bytes - before_scratch)
-                - (self.configuration_body_bytes - before_configurations),
-            visits: self.native_audit_facts() - before_facts,
-            depth: observed_depth - depth,
-        };
+        native::inspect_header_body(self, headers, depth)?;
+        // Distinct parents retain each child slot, even where two slots
+        // reference the same exact body. The model charge includes the box
+        // header. Its cells and the model's Arc counters are separate.
+        let children = &headers.model().deps;
+        self.charge_owner_edges(children.len())?;
+        let extra_bytes = size_of_val(children.as_ref()) + 2 * size_of::<usize>();
+        self.charge_bytes(extra_bytes)?;
+        audit.storage.bytes += CcHeaderInfo::model_bytes() + extra_bytes;
+        audit.storage.dependencies += children.len();
+        let mut height = 0;
+        for child in children {
+            self.charge_visit()?;
+            height = height.max(1 + self.audit_header_info_dag(child, depth + 1, audit)?);
+        }
 
         self.charge_closure_visit()?;
-        let proofs = &self.header_info_proofs;
+        let proofs = &mut audit.proofs;
         if proofs.len() == proofs.capacity() {
-            let buckets = ((proofs.len() + 1) * 4).next_power_of_two().max(4);
+            for _ in 0..proofs.len() {
+                self.charge_closure_visit()?;
+            }
             self.producer_scratch()
-                .charge_bytes(buckets * (size_of::<(usize, HeaderInfoProof)>() + 1) + 32)?;
-            self.header_info_proofs.reserve(1);
+                .charge_bytes(backing_accounting::table_storage_bytes::<(
+                    usize,
+                    HeaderInfoProof<'_>,
+                )>((proofs.len() + 1) * 4))?;
+            proofs
+                .try_reserve(1)
+                .map_err(|_| PublishedValueError::Limit("header info proof storage"))?;
         }
-        self.header_info_proofs.insert(
+        proofs.insert(
             key,
             HeaderInfoProof {
-                guard: headers.clone(),
-                retained,
+                guard: headers,
+                height,
             },
         );
-        Ok(())
+        Ok(height)
     }
 }
 
@@ -105,38 +149,107 @@ mod tests {
     }
 
     #[test]
-    fn only_exact_aliases_reuse_the_audit_and_all_retained_facts_stay_paid() {
+    fn only_exact_aliases_share_model_storage_and_every_slot_stays_paid() {
+        let leaf = AnalysisValue::cc_header_info(header_info(Vec::new()));
+        let mut raw = PublishedValueArenaBuilder::default();
+        raw.audit_native(&leaf).unwrap();
+        let leaf_shape = raw.local_shape();
+        let model_facts = leaf_shape.visits - 1;
+        let model_bytes = leaf_shape.bytes - size_of::<AnalysisValue>() + 2 * size_of::<usize>();
         let aliased = header_info(vec![header_info(Vec::new()); 8]);
         let distinct = header_info((0..8).map(|_| header_info(Vec::new())).collect());
-        let mut work = Vec::new();
         for (headers, entries) in [(aliased, 2), (distinct, 9)] {
             let value = AnalysisValue::cc_header_info(headers);
             let mut raw = PublishedValueArenaBuilder::default();
             raw.audit_native(&value).unwrap();
-            let expected = raw.local_shape();
+            let unfolded = raw.local_shape();
+            assert_eq!(unfolded.visits, 1 + 9 * model_facts);
 
             let mut strict = PublishedValueArenaBuilder::default();
             let atom = strict.native_atom_borrowed(&value).unwrap();
             let actual = strict.local_shape();
-            assert_eq!(strict.header_info_proofs.len(), entries);
-            assert_eq!(atom.retained_visits(), expected.visits);
-            assert_eq!(atom.ordinary_depth(), expected.depth);
-            assert_eq!(actual.nodes, expected.nodes);
-            assert_eq!(actual.edges, expected.edges);
+            let (bytes, dependencies) = atom.header_info_storage().unwrap();
+            assert_eq!(atom.retained_visits(), 1 + entries * model_facts + 8);
+            assert_eq!(atom.ordinary_depth(), unfolded.depth);
+            assert_eq!(actual.nodes, unfolded.nodes);
+            assert_eq!(dependencies, 8);
+            assert_eq!(actual.edges, entries * leaf_shape.edges);
             assert_eq!(
-                actual.bytes - strict.producer_scratch_bytes,
-                expected.bytes + size_of::<NativeCertificate>(),
+                bytes,
+                entries * (CcHeaderInfo::model_bytes() + 2 * size_of::<usize>())
+                    + 8 * size_of::<CcHeaderInfo>(),
             );
-            work.push(strict.charged_visits());
+            assert_eq!(
+                actual.bytes - strict.producer_scratch_bytes + bytes,
+                size_of::<AnalysisValue>()
+                    + size_of::<NativeCertificate>()
+                    + entries * model_bytes
+                    + 8 * size_of::<CcHeaderInfo>(),
+            );
         }
-        assert!(work[0] < work[1]);
     }
 
     #[test]
-    fn a_warm_proof_checks_depth_at_each_occurrence() {
-        let value = AnalysisValue::cc_header_info(header_info(vec![header_info(Vec::new())]));
+    fn deep_binary_alias_dag_admits_its_physical_bodies_and_slots() {
+        let mut headers = CcHeaderInfo::create(CcHeaderInfoInput::default(), false, &[]).unwrap();
+        for _ in 0..17 {
+            headers = CcHeaderInfo::create(
+                CcHeaderInfoInput {
+                    deps: vec![headers.clone(), headers].into(),
+                    ..Default::default()
+                },
+                false,
+                &[],
+            )
+            .unwrap();
+        }
+        assert!(headers.dependency_references() as usize > NODE_LIMIT);
+        let value = AnalysisValue::cc_header_info(headers);
+        let mut b = PublishedValueArenaBuilder::default();
+        let atom = b.native_atom_borrowed(&value).unwrap();
+        assert_eq!(atom.retained_visits(), 1 + 18 + 34);
+        assert_eq!(atom.ordinary_depth(), 18);
+        assert_eq!(b.local_shape().edges, 0);
+        assert_eq!(atom.header_info_storage().unwrap().1, 34);
+        let mut receiver = PublishedValueArenaBuilder::new();
+        let row = receiver.reserve().unwrap();
+        receiver.set_node(row, PublishedNode::Native(atom)).unwrap();
+        assert_eq!(receiver.local_shape().edges, 34);
+    }
+
+    #[test]
+    fn foreign_builder_must_admit_the_transferred_header_body_bytes() {
+        let empty = CcHeaderInfo::create(CcHeaderInfoInput::default(), false, &[]).unwrap();
+        let value = AnalysisValue::cc_header_info(header_info(vec![empty]));
+        let atom = PublishedValueArenaBuilder::new()
+            .native_atom_borrowed(&value)
+            .unwrap();
+        let (body_bytes, _) = atom.header_info_storage().unwrap();
+        let mut receiver = PublishedValueArenaBuilder::new();
+        let row = receiver.reserve().unwrap();
+        receiver
+            .charge_bytes(
+                BYTE_LIMIT
+                    - receiver.charged_bytes()
+                    - AnalysisValue::storage_allocation_bytes()
+                    - body_bytes
+                    + 1,
+            )
+            .unwrap();
+        assert!(matches!(
+            receiver.set_node(row, PublishedNode::Native(atom)),
+            Err(PublishedValueError::ByteBudget(_))
+        ));
+    }
+
+    #[test]
+    fn shared_child_revalidates_the_height_on_a_deeper_path() {
+        let child = header_info(vec![header_info(Vec::new())]);
+        let later = header_info(vec![child.clone()]);
+        let value = AnalysisValue::cc_header_info(header_info(vec![child, later]));
         let mut b = PublishedValueArenaBuilder::default();
         let depth = b.native_atom_borrowed(&value).unwrap().ordinary_depth();
+        assert_eq!(depth, 4);
         let at_limit = b
             .strict_pure_certificate(|b| native::audit(b, &value, DEPTH_LIMIT - depth))
             .unwrap();

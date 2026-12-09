@@ -105,7 +105,6 @@ pub struct PublishedValueArenaBuilder {
     owner_projection_nesting: usize,
     strict_replayed_visits: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
-    header_info_proofs: fxhash::FxHashMap<usize, header_info_proof::HeaderInfoProof>,
     source_preparations: source_preparation::SourcePreparations,
 }
 impl PublishedValueArenaBuilder {
@@ -477,9 +476,22 @@ impl PublishedValueArenaBuilder {
         &mut self,
         value: &AnalysisValue,
     ) -> Result<PurePublishedAtom, PublishedValueError> {
-        let certificate = self.native_root_certificate(value)?;
+        let certificate = self.native_atom_certificate(value)?;
         Ok(PurePublishedAtom(value.clone(), certificate))
     }
+
+    fn native_atom_certificate(
+        &mut self,
+        value: &AnalysisValue,
+    ) -> Result<NativeCertificate, PublishedValueError> {
+        match value.kind() {
+            crate::AnalysisValueKind::CcHeaderInfo(headers) => {
+                self.header_info_certificate(value, headers)
+            }
+            _ => self.native_root_certificate(value),
+        }
+    }
+
     pub fn imports(&self) -> &[PublishedValueArena] {
         &self.imports
     }
@@ -938,6 +950,14 @@ impl PublishedValueArenaBuilder {
             } else {
                 self.charge_bytes(bytes)?;
             }
+            if let Some((bytes, dependencies)) = atom.header_info_storage() {
+                if relocated.is_some() {
+                    self.retain_relocated_bytes(bytes)?;
+                } else {
+                    self.charge_bytes(bytes)?;
+                }
+                self.charge_owner_edges(dependencies)?;
+            }
             if atom.has_feature_model() {
                 self.index_feature_atom(id)?;
             }
@@ -1151,7 +1171,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         value: AnalysisValue,
     ) -> Result<PurePublishedAtom, PublishedValueError> {
-        let certificate = self.native_root_certificate(&value)?;
+        let certificate = self.native_atom_certificate(&value)?;
         Ok(PurePublishedAtom(value, certificate))
     }
     /// Strictly audit a borrowed retained typed DAG before allocating its native
@@ -1622,7 +1642,6 @@ impl PublishedValueArenaBuilder {
         drop(self.source_preparations);
         drop(self.name_tables);
         drop(self.owner_file_stores);
-        drop(self.header_info_proofs);
         drop(self.configuration_backings);
         drop(self.source_artifact_rows);
         let edges = match packed_edges {

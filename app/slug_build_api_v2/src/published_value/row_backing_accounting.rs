@@ -30,6 +30,15 @@ pub(super) struct LocalRowBackings {
     inherited_memo_rows: usize,
     recent_rows: [RecentBackingIndices<4>; RowBackingKind::COUNT],
     recent_words: [RecentBackingIndices<8>; BackingWordKind::COUNT],
+    header_dependencies: HeaderDependencyWalk,
+}
+
+#[derive(Debug, Default)]
+struct HeaderDependencyWalk {
+    // Only entries in the active row's epoch can suppress a slice encounter.
+    seen: fxhash::FxHashMap<usize, u32>,
+    epoch: u32,
+    pending: Vec<CcHeaderInfo>,
 }
 
 #[derive(Debug, Clone, Copy, Allocative)]
@@ -849,15 +858,15 @@ impl PublishedValueArenaBuilder {
                     self.index_backing_words(bits)?;
                 }
                 AnalysisValueKind::CcHeaderInfo(headers) => {
-                    // The native wrapper and root inspection are independent
-                    // of the entries in the dependency slices.
-                    if (headers.dependency_references() as usize)
+                    let slots = self.index_header_dependencies(headers)?;
+                    // The wrapper and root body are separate facts from the
+                    // slots in its physical closure's dependency slices.
+                    if slots
                         .checked_add(2)
                         .is_none_or(|visits| visits > atom.retained_visits())
                     {
                         return Err(PublishedValueError::Invalid("header dependency facts"));
                     }
-                    self.index_header_dependencies(headers)?;
                 }
                 _ => {}
             },
@@ -1240,51 +1249,108 @@ impl PublishedValueArenaBuilder {
     fn index_header_dependencies(
         &mut self,
         headers: &CcHeaderInfo,
-    ) -> Result<(), PublishedValueError> {
-        let children = &headers.model().deps;
-        if children.is_empty() {
-            return self.charge_visit();
+    ) -> Result<usize, PublishedValueError> {
+        let direct = headers.model().deps.len();
+        if direct == 0 {
+            self.charge_visit()?;
+            return Ok(0);
         }
-        let direct = u32::try_from(children.len())
+        let direct = u32::try_from(direct)
             .map_err(|_| PublishedValueError::Limit("header dependency facts"))?;
-        // Each occurrence owns an immutable slice of already-constructed
-        // children. A local hit reuses the subtree, while an imported bit
-        // certifies only the dependency references in this slice.
-        let references = headers.dependency_references();
-        let first = if let (Some(ordinal), Ok(weight)) =
-            (headers.dependency_ordinal(), u8::try_from(direct))
-        {
-            let word = backing_bit(
-                (0, ordinal.get()),
-                BackingWordKind::HeaderDependencies,
-                weight,
-            );
-            self.index_backing_word_with_repeat(word, 0, references)?
-        } else {
-            let row = RowBacking::new(
-                headers.occurrence().pointer(),
-                RowBackingKind::HeaderDependencies,
-                direct,
-            );
-            self.index_local_backing(row, 0, references)?
-        };
-        // Construction folds the parent slice length and every child's
-        // dependency count. An exact match proves all children are leaves.
-        let all_children_are_leaves = references == direct && references != u32::MAX;
-        if first && !all_children_are_leaves {
+        // This cached equality proves there is no descendant slice to index.
+        if direct != u32::MAX && headers.dependency_references() == direct {
+            self.index_header_dependency_slice(headers, direct)?;
+            return Ok(direct as usize);
+        }
+        let mut walk = std::mem::take(&mut self.local_row_backings.header_dependencies);
+        let result = self.walk_header_dependencies(headers, &mut walk);
+        walk.pending.clear();
+        self.local_row_backings.header_dependencies = walk;
+        result
+    }
+
+    fn walk_header_dependencies(
+        &mut self,
+        headers: &CcHeaderInfo,
+        walk: &mut HeaderDependencyWalk,
+    ) -> Result<usize, PublishedValueError> {
+        walk.epoch += 1;
+        let epoch = walk.epoch;
+        let mut slots = 0usize;
+        let mut next = Some(headers.clone());
+        while let Some(headers) = next.take().or_else(|| walk.pending.pop()) {
+            let key = headers.occurrence().pointer();
+            if !self.update_backing_entry(&mut walk.seen, key, |_, prior| {
+                Ok((prior != Some(&epoch)).then_some(epoch))
+            })? {
+                continue;
+            }
+            let children = &headers.model().deps;
+            slots = slots
+                .checked_add(children.len())
+                .filter(|&slots| slots <= NODE_LIMIT)
+                .ok_or(PublishedValueError::Limit("header dependency facts"))?;
+            let direct = children.len() as u32;
+            self.index_header_dependency_slice(&headers, direct)?;
+            if headers.dependency_references() == direct {
+                continue;
+            }
             if let Some(mut branches) = headers.dependency_branch_bits() {
                 while branches != 0 {
                     let index = branches.trailing_zeros() as usize;
                     branches &= branches - 1;
-                    self.index_header_dependencies(&children[index])?;
+                    self.charge_visit()?;
+                    self.push_header_dependency(&mut walk.pending, &children[index])?;
                 }
             } else {
                 for child in children {
-                    self.index_header_dependencies(child)?;
+                    self.charge_visit()?;
+                    if !child.model().deps.is_empty() {
+                        self.push_header_dependency(&mut walk.pending, child)?;
+                    }
                 }
             }
         }
+        Ok(slots)
+    }
+
+    fn push_header_dependency(
+        &mut self,
+        pending: &mut Vec<CcHeaderInfo>,
+        headers: &CcHeaderInfo,
+    ) -> Result<(), PublishedValueError> {
+        let capacity = pending.capacity();
+        if pending.len() == capacity {
+            let next = (2 * capacity).max(1).min(NODE_LIMIT);
+            if next == capacity {
+                return Err(PublishedValueError::Limit("header dependency work"));
+            }
+            self.producer_scratch()
+                .charge_bytes(next * size_of::<CcHeaderInfo>())?;
+            pending.reserve_exact(next - capacity);
+        }
+        pending.push(headers.clone());
         Ok(())
+    }
+
+    fn index_header_dependency_slice(
+        &mut self,
+        headers: &CcHeaderInfo,
+        direct: u32,
+    ) -> Result<(), PublishedValueError> {
+        if let (Some(ordinal), Ok(weight)) = (headers.dependency_ordinal(), u8::try_from(direct)) {
+            self.index_backing_word(backing_bit(
+                (0, ordinal.get()),
+                BackingWordKind::HeaderDependencies,
+                weight,
+            ))
+        } else {
+            self.index_row_backing(RowBacking::new(
+                headers.occurrence().pointer(),
+                RowBackingKind::HeaderDependencies,
+                direct,
+            ))
+        }
     }
 
     fn repeat_row_backing_facts(&mut self, visits: u32) -> Result<(), PublishedValueError> {
@@ -1420,6 +1486,7 @@ impl PublishedValueArenaBuilder {
         }
         self.local_row_backings.recent_rows = Default::default();
         self.local_row_backings.recent_words = Default::default();
+        self.local_row_backings.header_dependencies = Default::default();
         std::mem::take(&mut self.local_row_backings.proofs)
     }
 

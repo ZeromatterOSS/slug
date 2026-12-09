@@ -265,7 +265,7 @@ fn audit_body(
         AnalysisValueKind::CppFragment(p) => {
             b.audit_configuration_bytes(p.projection().configuration_ref())
         }
-        AnalysisValueKind::CcHeaderInfo(h) => headers(b, h, depth + 1),
+        AnalysisValueKind::CcHeaderInfo(h) => b.audit_header_info(h, depth + 1),
         AnalysisValueKind::PackageSpecificationInfo(v) => owner::package_groups(b, v, depth + 1),
         AnalysisValueKind::CcToolchainFeatures(f) => {
             feature_storage::outer(b, false)?;
@@ -716,15 +716,7 @@ pub(super) fn provider_value(
     }
 }
 
-fn headers(
-    b: &mut PublishedValueArenaBuilder,
-    h: &crate::CcHeaderInfo,
-    depth: usize,
-) -> Result<(), PublishedValueError> {
-    b.audit_header_info(h, depth, |b| inspect_headers(b, h, depth))
-}
-
-fn inspect_headers(
+pub(super) fn inspect_header_body(
     b: &mut PublishedValueArenaBuilder,
     h: &crate::CcHeaderInfo,
     depth: usize,
@@ -753,9 +745,6 @@ fn inspect_headers(
     {
         b.charge_bytes(std::mem::size_of::<AnalysisArtifact>())?;
         artifact(b, a)?;
-    }
-    for d in &m.deps {
-        headers(b, d, depth + 1)?;
     }
     Ok(())
 }

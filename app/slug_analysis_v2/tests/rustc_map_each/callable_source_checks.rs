@@ -395,7 +395,10 @@ impl Check {
                     }
                 }
                 (CallableNode::FileTarget(l), CallableNode::FileTarget(r)) => {
-                    assert_eq!(l.default_view().view(), r.default_view().view());
+                    assert_eq!(
+                        l.default_view().map(|default| default.view()),
+                        r.default_view().map(|default| default.view()),
+                    );
                     match (l.identity(left).unwrap(), r.identity(right).unwrap()) {
                         (
                             PublishedTargetIdentityRef::Full(l),

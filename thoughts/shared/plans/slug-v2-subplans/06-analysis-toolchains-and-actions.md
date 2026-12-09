@@ -319,8 +319,8 @@ partition has no additions, the proof follows the existing predecessor link.
 An immutable HeaderInfo occurrence shares one Arc with its payload. Its
 allocation ordinal packs nonempty dependency slices of up to 255 references.
 Wider slices and exhausted ordinals use exact allocation keys. First admission
-checks each child. An exact local repeat uses the cached subtree count.
-An imported overlap credits the direct slice references. A region may retain
+checks each child and its depth. Local and imported overlap credit the direct
+slice references once per admitted body. A region may retain
 a paid closure index with exact imported guards. Rows and packed backing words
 share a membership filter.
 Other backing allocations use a separate filter. A negative ends the suffix
@@ -392,8 +392,8 @@ Strict file-store capture can reuse the source File proof from its exact
 same-draft anchor. The store certificate carries the direct and replayed facts,
 and admission still pays each label, reference and enclosing depth.
 Strict `CcHeaderInfo` capture audits each exact immutable dependency body once
-per draft. Each occurrence keeps its complete native certificate, edges, bytes
-outside admitted configuration backings, and depth at the current offset.
+per native root. The certificate pays every stored child slot, and repeated
+paths still check the body's height at the current offset.
 The builder appends file, artifact and header dependency proofs to one dense
 list during row installation. Import and seal count the exact header node's
 immutable child slice once. Every installed root and every distinct parent

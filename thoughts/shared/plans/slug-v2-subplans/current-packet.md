@@ -279,13 +279,15 @@ The supervised scratch is removed.
 The three default O3 CLI checks pass for Execute refusal, configured label
 restoration and daemon recovery.
 
-Exact restored Struct depset successors and guarded name inputs reuse their
-existing proofs. All 499 O3 Build API and 59 selected Analysis tests pass.
-The full protected O3 self-query clears Loading's `DepInfo.transitive_crates`
-capture and reaches `CcInfo` native certificate admission. It reproduces all
-903 Generate entries, takes 621.74 s at 3,891,148 KiB peak RSS and removes its
-scratch.
+Exact restored depset and name proofs clear Loading's `DepInfo` capture.
+Checked C++ header DAG certificates clear its `CcInfo` capture. All 501 O3
+Build API and both configured header integration tests pass. The full
+protected O3 self-query reproduces 903 Generate entries and reaches
+`slug_core_v2` `CrateInfo` capture at 624.33 s and 4,169,872 KiB peak RSS.
+Regional admission consumes its 131,072 native visits. Scratch is removed.
 
+The [prior Loading CcInfo refusal](https://github.com/ZeromatterOSS/slug/blob/2b576e5be56aa5f7d8567d871cb6ab63bf96a45e/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
+records the earlier strict native certificate limit.
 The [prior Loading name refusal](https://github.com/ZeromatterOSS/slug/blob/0f38d11c4ee7fda5c5fc09a9c006712f7fcf82e8/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
 records the earlier producer-visit limit.
 The [prior descriptor receipt](https://github.com/ZeromatterOSS/slug/blob/01106041068d3738639e4a82819958870f96692f/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L289)

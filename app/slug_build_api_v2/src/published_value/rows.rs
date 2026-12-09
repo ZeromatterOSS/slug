@@ -317,17 +317,36 @@ pub struct PublishedCcVariables {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub(super) struct NativeCertificate {
     visits: u32,
-    feature_model_visits: u32,
-    ordinary_depth: usize,
+    ordinary_depth: u32,
+    // Feature roots use this for model facts. HeaderInfo roots use it for
+    // owned model and dependency-slot bytes.
+    model: u32,
+    // Presence authenticates the HeaderInfo interpretation, including a
+    // leaf model with no dependency slots.
+    header_dependencies: Option<NonZeroU32>,
 }
+const _: () = assert!(std::mem::size_of::<NativeCertificate>() == 16);
+
 impl NativeCertificate {
     pub(super) fn new(visits: usize, ordinary_depth: usize, feature_model_visits: usize) -> Self {
         Self {
             visits: u32::try_from(visits).expect("native audit visits fit the publication limit"),
-            feature_model_visits: u32::try_from(feature_model_visits)
+            ordinary_depth: u32::try_from(ordinary_depth)
+                .expect("native audit depth fits the publication limit"),
+            model: u32::try_from(feature_model_visits)
                 .expect("feature model visits fit the publication limit"),
-            ordinary_depth,
+            header_dependencies: None,
         }
+    }
+
+    pub(super) fn with_header_info_storage(mut self, bytes: usize, dependencies: usize) -> Self {
+        debug_assert_eq!(self.model, 0);
+        self.model = u32::try_from(bytes).expect("header model bytes fit the publication limit");
+        self.header_dependencies = NonZeroU32::new(
+            u32::try_from(dependencies + 1)
+                .expect("header dependency edges fit the publication limit"),
+        );
+        self
     }
 
     pub(super) fn visits(self) -> usize {
@@ -335,7 +354,7 @@ impl NativeCertificate {
     }
 
     pub(super) fn ordinary_depth(self) -> usize {
-        self.ordinary_depth
+        self.ordinary_depth as usize
     }
 }
 #[derive(Debug, Clone, Allocative)]
@@ -346,14 +365,19 @@ impl PurePublishedAtom {
         self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
-        self.1.ordinary_depth
+        self.1.ordinary_depth()
     }
 
     pub fn value(&self) -> &AnalysisValue {
         &self.0
     }
     pub(super) fn has_feature_model(&self) -> bool {
-        self.1.feature_model_visits != 0
+        self.1.model != 0 && self.1.header_dependencies.is_none()
+    }
+    pub(super) fn header_info_storage(&self) -> Option<(usize, usize)> {
+        self.1
+            .header_dependencies
+            .map(|edges| (self.1.model as usize, edges.get() as usize - 1))
     }
     pub(super) fn feature_model_backing(
         &self,
@@ -366,7 +390,7 @@ impl PurePublishedAtom {
             _ => return None,
         };
         self.has_feature_model()
-            .then_some((model, self.1.feature_model_visits as usize))
+            .then_some((model, self.1.model as usize))
     }
 }
 #[derive(Debug, Clone, Allocative)]
@@ -377,7 +401,7 @@ impl PurePublishedFilesToRun {
         self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
-        self.1.ordinary_depth
+        self.1.ordinary_depth()
     }
 
     pub fn value(&self) -> &FilesToRunProvider {
@@ -501,7 +525,7 @@ impl PurePublishedProviderValue {
         self.1.visits as usize
     }
     pub(super) fn ordinary_depth(&self) -> usize {
-        self.1.ordinary_depth
+        self.1.ordinary_depth()
     }
 
     pub fn value(&self) -> &crate::ProviderValue {
@@ -555,8 +579,7 @@ impl PurePublishedSourceFiles {
         Self {
             files,
             visits: certificate.visits,
-            ordinary_depth: u32::try_from(certificate.ordinary_depth)
-                .expect("audited source depth fits the publication limit"),
+            ordinary_depth: certificate.ordinary_depth,
             packed_store,
         }
     }
