@@ -56,7 +56,8 @@ verifies 565 objects including the bundled Cargo lock and Bazel canonical IDs.
 Offline Bazel returns the exact label. Slug reaches terminal effect selection
 at about 623 s. The repeat identifies the underlying published-value visit
 limit on `ConfiguredNodeAnalysisObservationKey`. Its unretained transient
-value prevents strict closure selection.
+value prevents strict closure selection. The narrower `starlark_syntax`
+query reproduces it in Args 1 of action 0 for the libc build script.
 [Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed

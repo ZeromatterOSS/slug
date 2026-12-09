@@ -2560,13 +2560,24 @@ pub(crate) fn evaluate_loaded_rule(
     }
     .map_err(LoadedRuleError::from_starlark_error)?;
 
-    let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)?;
+    let publication_error = |phase: fmt::Arguments<'_>, cause: &dyn fmt::Display| {
+        let label = key.label().to_string();
+        LoadedRuleError::Message(format!(
+            "{cause:#} during publication {phase} for {label:.128}"
+        ))
+    };
+    let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)
+        .map_err(|cause| publication_error(format_args!("resource setup"), &cause))?;
     publisher.use_packed_edge_storage(edge_storage);
-    publisher.attach_capture_origins(capture_origins)?;
+    publisher
+        .attach_capture_origins(capture_origins)
+        .map_err(|cause| publication_error(format_args!("capture setup"), &cause))?;
     let returned = build_info_transform::returned_providers(returned);
     let track_provider_regions = (1..=u64::BITS as usize).contains(&returned.len());
     if track_provider_regions {
-        publisher.track_retention_regions()?;
+        publisher
+            .track_retention_regions()
+            .map_err(|cause| publication_error(format_args!("region setup"), &cause))?;
     }
     let mut lowerer = AnalysisValueLowerer::from_module(&module);
     let mut provider_values = Vec::with_capacity(returned.len());
@@ -2619,10 +2630,11 @@ pub(crate) fn evaluate_loaded_rule(
             provider_values.push(Some(ProviderValue::OutputGroupInfo(groups)));
         } else {
             let node = if track_provider_regions {
-                publisher.capture_provider(value, &mut lowerer, original_providers.len())?
+                publisher.capture_provider(value, &mut lowerer, original_providers.len())
             } else {
-                publisher.capture(value, &mut lowerer)?
-            };
+                publisher.capture(value, &mut lowerer)
+            }
+            .map_err(|cause| publication_error(format_args!("provider {index} capture"), &cause))?;
             original_providers.push((provider_values.len(), node));
             // Complete this placeholder only after the actual module freezes.
             provider_values.push(None);
@@ -2646,16 +2658,25 @@ pub(crate) fn evaluate_loaded_rule(
         .registry()
         .actions()
         .iter()
-        .map(|action| {
-            let inputs = action.lower_inputs(&module, &mut lowerer, &executable_provenance)?;
+        .enumerate()
+        .map(|(index, action)| {
+            let inputs = action
+                .lower_inputs(&module, &mut lowerer, &executable_provenance)
+                .map_err(|cause| {
+                    publication_error(format_args!("action {index} inputs"), &cause)
+                })?;
             let preparing_lowerer = std::cell::RefCell::new(&mut lowerer);
-            action.prepare_with_callbacks(
+            let mut next_args_index = 0;
+            let prepared = action.prepare_with_callbacks(
                 &module,
                 inputs,
                 &mut |snapshot| {
+                    let args_index = next_args_index;
+                    next_args_index += 1;
                     preparing_publisher
                         .borrow_mut()
                         .prepare(snapshot, &mut preparing_lowerer.borrow_mut())
+                        .map_err(|error| error.context(format!("Args {args_index}")))
                 },
                 &mut |token| {
                     resource_set::prepare(
@@ -2677,32 +2698,42 @@ pub(crate) fn evaluate_loaded_rule(
                         .resource_storage(records, bytes, false)
                         .map_err(|e| e.to_string())
                 },
-            )
+            );
+            prepared.map_err(|cause| {
+                publication_error(format_args!("action {index} preparation"), &cause)
+            })
         })
-        .collect::<anyhow::Result<Vec<_>>>()
-        .map_err(|error| error.to_string())?;
+        .collect::<Result<Vec<_>, _>>()?;
     drop(preparing_publisher);
     let draft = if track_provider_regions && !original_providers.is_empty() {
         let mut groups = [&[][..]; u64::BITS as usize];
         for (group, (_, node)) in groups.iter_mut().zip(&original_providers) {
             *group = std::slice::from_ref(node);
         }
-        publisher.seal_regions(&mut lowerer, &groups[..original_providers.len()])?
+        publisher
+            .seal_regions(&mut lowerer, &groups[..original_providers.len()])
+            .map_err(|cause| publication_error(format_args!("regional seal"), &cause))?
     } else {
         publisher
             .seal(&mut lowerer)
-            .map_err(|error| error.to_string())?
+            .map_err(|cause| publication_error(format_args!("flat seal"), &cause))?
     };
     drop(lowerer);
-    let frozen_module = module
-        .freeze()
-        .map_err(|error| format!("Args publication freeze failed: {error:?}"))?;
-    let frozen_roots = frozen_module
-        .owned_extra_value()
-        .ok_or_else(|| "missing frozen Args publication root".to_owned())?;
-    let publisher = args_callbacks::FrozenPublisher::from_draft(draft, frozen_roots)?;
+    let frozen_module = module.freeze().map_err(|cause| {
+        publication_error(format_args!("module freeze"), &format_args!("{cause:?}"))
+    })?;
+    let frozen_roots = frozen_module.owned_extra_value().ok_or_else(|| {
+        publication_error(
+            format_args!("frozen bind"),
+            &"missing frozen Args publication root",
+        )
+    })?;
+    let publisher = args_callbacks::FrozenPublisher::from_draft(draft, frozen_roots)
+        .map_err(|cause| publication_error(format_args!("frozen bind"), &cause))?;
     for (index, node) in original_providers {
-        let value = publisher.value(node)?;
+        let value = publisher.value(node).map_err(|cause| {
+            publication_error(format_args!("provider {index} frozen bind"), &cause)
+        })?;
         let AnalysisValueKind::Provider(provider) = value.kind() else {
             return Err("rule implementation returned a non-provider value"
                 .to_owned()
