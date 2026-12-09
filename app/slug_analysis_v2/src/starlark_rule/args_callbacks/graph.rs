@@ -51,6 +51,7 @@ pub(super) struct PublicationBuilder<'v> {
     sources: SourceAuthorities<'v>,
     natives: NativeApis,
     remaining: usize,
+    host_visit_refusal: Option<&'static Location<'static>>,
     roots: Vec<Value<'v>>,
     value_credit: storage::PeakCredit,
     root_credit: storage::PeakCredit,
@@ -65,18 +66,32 @@ enum ValueRecord {
     Reserved(PublishedNodeId),
 }
 
+#[track_caller]
 fn begin_value_record<'a>(
     graph: &'a mut PublishedValueArenaBuilder,
     remaining: &mut usize,
+    refusal: &mut Option<&'static Location<'static>>,
     depth: usize,
 ) -> Result<PublicationRecord<'a>, String> {
     let record = graph.begin_record(depth).map_err(|e| e.to_string())?;
-    let Some(next) = remaining.checked_sub(1) else {
+    if let Err(error) = debit_host_visit(remaining, refusal) {
         record.abort();
+        return Err(error);
+    }
+    Ok(record)
+}
+
+#[track_caller]
+fn debit_host_visit(
+    remaining: &mut usize,
+    refusal: &mut Option<&'static Location<'static>>,
+) -> Result<(), String> {
+    let Some(next) = remaining.checked_sub(1) else {
+        refusal.get_or_insert(Location::caller());
         return Err("Args callable inspection visit limit".into());
     };
     *remaining = next;
-    Ok(record)
+    Ok(())
 }
 
 impl<'v> PublicationBuilder<'v> {
@@ -103,6 +118,7 @@ impl<'v> PublicationBuilder<'v> {
             sources: SourceAuthorities::default(),
             natives: NativeApis::new(),
             remaining: CALLABLE_GRAPH_NODE_LIMIT,
+            host_visit_refusal: None,
             roots: Vec::new(),
             value_credit: storage::PeakCredit::default(),
             root_credit: storage::PeakCredit::default(),
@@ -256,23 +272,24 @@ impl<'v> PublicationBuilder<'v> {
     pub(super) fn producer_visit_refusal(&self) -> Option<&'static Location<'static>> {
         self.graph.producer_visit_refusal()
     }
+    pub(super) fn host_visit_refusal(&self) -> Option<&'static Location<'static>> {
+        self.host_visit_refusal
+    }
     pub(super) fn report_returned_provider_fields(&mut self, report: bool) {
         self.report_returned_provider_fields = report;
     }
     pub(super) fn host_visits_remaining(&self) -> usize {
         self.remaining
     }
+    #[track_caller]
     fn step(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
         self.graph.charge_visit().map_err(|e| e.to_string())?;
         self.host_visit()
     }
+    #[track_caller]
     fn host_visit(&mut self) -> Result<(), String> {
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or("Args callable inspection visit limit")?;
-        Ok(())
+        debit_host_visit(&mut self.remaining, &mut self.host_visit_refusal)
     }
     fn text(&mut self, text: &str) -> Result<CompactString, String> {
         self.graph
@@ -314,11 +331,11 @@ impl<'v> PublicationBuilder<'v> {
         }
         let (id, ready) = if let Some(scalar) = scalar(value) {
             // A new scalar still pays the extra host leaf read.
-            let Some(next) = self.remaining.checked_sub(1) else {
+            if let Err(error) = debit_host_visit(&mut self.remaining, &mut self.host_visit_refusal)
+            {
                 record.abort();
-                return Err("Args callable inspection visit limit".into());
-            };
-            self.remaining = next;
+                return Err(error);
+            }
             (
                 record
                     .reserve_scalar(scalar, depth + 1)
@@ -342,7 +359,12 @@ impl<'v> PublicationBuilder<'v> {
         source: &AnalysisValue,
         depth: usize,
     ) -> Result<PublishedNodeId, String> {
-        let record = begin_value_record(&mut self.graph, &mut self.remaining, depth)?;
+        let record = begin_value_record(
+            &mut self.graph,
+            &mut self.remaining,
+            &mut self.host_visit_refusal,
+            depth,
+        )?;
         let result = record.source_artifact(
             source,
             depth + 1,
@@ -367,10 +389,7 @@ impl<'v> PublicationBuilder<'v> {
                             self.values.len() + 1,
                         )?;
                 }
-                self.remaining = self
-                    .remaining
-                    .checked_sub(1)
-                    .ok_or("Args callable inspection visit limit")?;
+                debit_host_visit(&mut self.remaining, &mut self.host_visit_refusal)?;
                 self.root_credit
                     .vector::<Value<'v>>(record, self.roots.len() + 1)?;
                 Ok(None)
@@ -625,7 +644,10 @@ impl<'v> PublicationBuilder<'v> {
         {
             return Ok(None);
         }
-        self.step(depth)?;
+        // The frozen occurrence key and sealed descriptor already prove this
+        // edge. Its native visit pays the lookup without opening a Host value.
+        self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
+        self.graph.charge_visit().map_err(|e| e.to_string())?;
         self.capture_origins
             .import_edge(original, &mut self.graph)
             .map(Some)
@@ -707,6 +729,7 @@ impl<'v> PublicationBuilder<'v> {
             .map_err(|e| e.to_string())
     }
 
+    #[track_caller]
     fn container_header(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
         self.host_visit()
@@ -835,7 +858,8 @@ impl<'v> PublicationBuilder<'v> {
                         self.inside_depset_member,
                     )
                     .map_err(|error| match field_entry {
-                        Some(entry) if self.producer_visit_refusal().is_some() => format!(
+                        Some(entry) if self.producer_visit_refusal().is_some()
+                            || self.host_visit_refusal.is_some() => format!(
                             "{error} (field {name:.96}, type {:.64}, native visits at field entry {entry})",
                             child.get_type(),
                         ),

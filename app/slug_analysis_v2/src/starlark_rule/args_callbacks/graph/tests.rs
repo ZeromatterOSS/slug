@@ -289,6 +289,18 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
         publisher.attach_capture_origins(origins).unwrap();
         let mut lowerer = AnalysisValueLowerer::default();
         let row = publisher.capture(depset.to_value(), &mut lowerer).unwrap();
+        if reuse {
+            let host_left = std::mem::replace(&mut publisher.graph.remaining, 0);
+            let native_before = publisher.graph.producer_visits();
+            let edge = publisher
+                .graph
+                .reuse_captured_value(sources.unwrap().to_value(), 1, false)
+                .unwrap();
+            assert!(matches!(edge, Some(PublishedEdge::Imported { .. })));
+            assert_eq!(publisher.graph.remaining, 0);
+            assert_eq!(publisher.graph.producer_visits() - native_before, 1);
+            publisher.graph.remaining = host_left;
+        }
         let draft = publisher.seal(&mut lowerer).unwrap();
         drop(lowerer);
         let consumer = consumer.freeze().unwrap();

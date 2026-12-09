@@ -137,10 +137,15 @@ impl<'v> Publisher<'v> {
             let mut message = format!(
                 "{error} (provider {provider}, host visits remaining {host_before} -> {host_after}, native visits charged {native_before} -> {native_after})"
             );
-            if let Some(location) = self.graph.producer_visit_refusal() {
+            let refusal = self
+                .graph
+                .producer_visit_refusal()
+                .map(|location| ("native", location))
+                .or_else(|| self.graph.host_visit_refusal().map(|location| ("host", location)));
+            if let Some((ledger, location)) = refusal {
                 let path = location.file();
                 let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                let _ = write!(message, " (native charge {file}:{})", location.line());
+                let _ = write!(message, " ({ledger} charge {file}:{})", location.line());
             }
             message
         })
