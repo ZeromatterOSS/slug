@@ -1557,7 +1557,7 @@ impl PublishedValueArenaBuilder {
                     (&prior[1], &prior[0], second_work)
                 };
                 // Optional membership data must leave the exact proof usable.
-                if merge_work > NODE_LIMIT - self.charged_visits() {
+                if merge_work > self.remaining_producer_work() {
                     return Ok(Unavailable);
                 }
                 let current = Arc::get_mut(&mut local).expect("unpublished row membership filter");

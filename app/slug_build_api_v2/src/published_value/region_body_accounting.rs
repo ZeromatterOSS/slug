@@ -426,8 +426,8 @@ impl PublishedValueArenaBuilder {
                 Box::default()
             }
         };
-        let work = self.charged_visits();
-        let mut work_left = NODE_LIMIT - work;
+        let available_work = self.remaining_producer_work();
+        let mut work_left = available_work;
         let mut bytes_left = BYTE_LIMIT - self.bytes;
         let result = payments.admit_closure(
             RegionBody::Arena(arena),
@@ -444,7 +444,7 @@ impl PublishedValueArenaBuilder {
             },
         );
         let admitted_bytes = BYTE_LIMIT - bytes_left - self.bytes;
-        let admitted_work = NODE_LIMIT - work_left - work;
+        let admitted_work = available_work - work_left;
         self.visits += admitted_work;
         self.closure_walk_visits += admitted_work;
         self.bytes += admitted_bytes;

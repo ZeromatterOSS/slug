@@ -11,14 +11,15 @@ fn view_prepay_and_full_count_boundaries_poison_before_reads() {
         8 * std::mem::size_of::<usize>()
     );
     let envelope = 32 * std::mem::size_of::<usize>();
-    for remaining in [10, 9] {
-        let mut work = NODE_LIMIT - remaining;
+    for (work_limit, remaining) in [(NODE_LIMIT, 10), (NODE_LIMIT, 9), (NODE_LIMIT + 10, 10)] {
+        let mut work = work_limit - remaining;
         let mut bytes = 0;
         let mut scratch = 0;
         let mut failed = false;
-        let result = prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed);
+        let result =
+            prepare_checked_draft(&mut work, work_limit, &mut bytes, &mut scratch, &mut failed);
         assert_eq!(result.is_ok(), remaining == 10);
-        assert_eq!(work, NODE_LIMIT);
+        assert_eq!(work, work_limit);
         assert_eq!(bytes, if remaining == 10 { envelope } else { 0 });
         assert_eq!(scratch, bytes);
         assert_eq!(failed, remaining != 10);
@@ -29,7 +30,8 @@ fn view_prepay_and_full_count_boundaries_poison_before_reads() {
         let before = bytes;
         let mut scratch = 0;
         let mut failed = false;
-        let result = prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut failed);
+        let result =
+            prepare_checked_draft(&mut work, NODE_LIMIT, &mut bytes, &mut scratch, &mut failed);
         assert_eq!(result.is_ok(), available == envelope);
         assert_eq!(work, 10);
         assert_eq!(
@@ -50,6 +52,7 @@ fn view_prepay_and_full_count_boundaries_poison_before_reads() {
         let mut failed = false;
         let mut meter = Meter {
             work: &mut work,
+            work_limit: NODE_LIMIT,
             bytes: &mut bytes,
             scratch: &mut scratch,
             failed: &mut failed,
@@ -93,6 +96,7 @@ fn slot_scalar_work_bytes_and_full_facts_admit_exactly_before_length_add() {
         let mut failed = false;
         let mut meter = Meter {
             work: &mut work,
+            work_limit: NODE_LIMIT,
             bytes: &mut bytes,
             scratch: &mut scratch,
             failed: &mut failed,
@@ -116,6 +120,7 @@ fn slot_scalar_work_bytes_and_full_facts_admit_exactly_before_length_add() {
         let mut failed = false;
         let mut meter = Meter {
             work: &mut work,
+            work_limit: NODE_LIMIT,
             bytes: &mut bytes,
             scratch: &mut scratch,
             failed: &mut failed,
@@ -151,6 +156,7 @@ fn slot_scalar_work_bytes_and_full_facts_admit_exactly_before_length_add() {
         let mut failed = false;
         let mut meter = Meter {
             work: &mut work,
+            work_limit: NODE_LIMIT,
             bytes: &mut bytes,
             scratch: &mut scratch,
             failed: &mut failed,
@@ -190,6 +196,7 @@ fn slot_scalar_work_bytes_and_full_facts_admit_exactly_before_length_add() {
     let mut failed = false;
     let mut meter = Meter {
         work: &mut work,
+        work_limit: NODE_LIMIT,
         bytes: &mut bytes,
         scratch: &mut scratch,
         failed: &mut failed,
@@ -209,6 +216,7 @@ fn slot_scalar_work_bytes_and_full_facts_admit_exactly_before_length_add() {
     let (mut work, mut bytes, mut scratch, mut failed) = (0, 0, 0, false);
     let mut meter = Meter {
         work: &mut work,
+        work_limit: NODE_LIMIT,
         bytes: &mut bytes,
         scratch: &mut scratch,
         failed: &mut failed,

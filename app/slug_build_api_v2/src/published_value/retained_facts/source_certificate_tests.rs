@@ -8,6 +8,7 @@ fn one_paid_source_certificate_read_keeps_full_retained_count() {
     let mut failed = false;
     let mut meter = Meter {
         work: &mut work,
+        work_limit: NODE_LIMIT,
         bytes: &mut bytes,
         scratch: &mut 0,
         failed: &mut failed,
@@ -58,6 +59,7 @@ fn source_read_refusal_precedes_guard_clone_and_poisons_reuse() {
         let mut failed = false;
         let mut meter = Meter {
             work: &mut work,
+            work_limit: NODE_LIMIT,
             bytes: &mut bytes,
             scratch: &mut 0,
             failed: &mut failed,
@@ -141,7 +143,7 @@ fn complete_large_source_seals_with_exact_scalar_read_work_allowance() {
     .unwrap();
     assert_eq!(raw_work, 7);
     let mut setup_work = 0;
-    super::prepare_checked_draft(&mut setup_work, &mut 0, &mut 0, &mut false).unwrap();
+    super::prepare_checked_draft(&mut setup_work, NODE_LIMIT, &mut 0, &mut 0, &mut false).unwrap();
     assert_eq!(setup_work, 10);
     let backing_work = 3; // Source header, one descriptor read and one mapping read.
     let required = raw_work + setup_work + 3 + backing_work;
@@ -174,6 +176,7 @@ fn source_partition_counts_successful_actual_guard_bodies_and_preserves_foreign_
     assert_ne!(authority.storage_identity(), foreign.storage_identity());
     let mut meter = Meter {
         work: &mut 0,
+        work_limit: NODE_LIMIT,
         bytes: &mut 0,
         scratch: &mut 0,
         failed: &mut false,

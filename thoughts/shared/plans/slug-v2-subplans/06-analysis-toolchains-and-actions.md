@@ -275,8 +275,8 @@ pays full shared work recursively through owners/imports. Consumer encounters,
 depth and memo checks remain paid, with raw-first work never refunded or promoted
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
-producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. Local arena and owner
-bodies admit up to 131072 facts. A completed immutable arena or owner closure
+producer W=checked(V-O-C) fits the active work bank and 0<=C<=S<=65536.
+Local arena and owner bodies admit up to 131072 facts. An immutable arena or owner closure
 admits up to twice that count, 262144, after exact backing reuse. This includes
 imports, owners and C. The raw strict audit and local count keep their limits.
 Comparator work and refusal census reads have independent bounds. Raw local V,
@@ -287,9 +287,11 @@ C++ feature models and sealed file-store bodies once across the closure.
 The active edge ledger still charges storage slots and row references. A sealed
 arena certifies each logical row use and declaration once. Its backing stays
 paid in bytes and retained facts across ordinary, packed and inline encodings.
-Regional capture, emission and original-slot preparation share one 65,536-visit
-budget. Consuming the emitted draft starts a separate 65,536-visit budget for
-native binding across all regions and seeds. The byte ledger spans both phases.
+Configured capture, regional emission and original-slot preparation share one
+131,072-visit work bank. Other producers keep 65,536 visits. Arena coordinates
+and strict native bodies keep their existing limits. Consuming the emitted
+draft starts a separate 65,536-visit bank for binding all regions and seeds.
+The byte ledger spans both phases.
 Binding attaches already-frozen originals and uses the import order checked
 during rebase. It visits occupied dependency buckets in descending rank and
 keeps placement order within each bucket. Identity slot maps derive slots

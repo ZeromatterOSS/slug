@@ -12,6 +12,7 @@ use crate::FilesToRunProvider;
 
 const SOURCE_REFERENCE_BYTES: usize = 2 * std::mem::size_of::<CallableSourceAuthority>()
     + 3 * std::mem::size_of::<(usize, source_preparation::SourceUse)>();
+const CONFIGURED_CAPTURE_WORK_LIMIT: usize = 131_072;
 
 #[derive(Debug)]
 struct AuditedConfiguration {
@@ -44,6 +45,7 @@ pub struct PublishedValueArenaBuilder {
     producer_scratch_bytes: usize,
     failed_budget: bool,
     producer_visit_refusal: Option<&'static std::panic::Location<'static>>,
+    configured_capture_work: bool,
     // Legacy total includes producer work and full certified owner/shared facts.
     visits: usize,
     // Lookup and traversal work in the prior-owner, arena and shared-input DAG.
@@ -257,6 +259,29 @@ impl PublishedValueArenaBuilder {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Use the configured capture and emission work bank. Arena coordinates
+    /// and each strict native body retain their original bounds.
+    pub fn new_configured_capture() -> Self {
+        Self {
+            configured_capture_work: true,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn producer_work_limit(&self) -> usize {
+        if self.configured_capture_work {
+            CONFIGURED_CAPTURE_WORK_LIMIT
+        } else {
+            NODE_LIMIT
+        }
+    }
+
+    /// Producer allowance remaining in the current construction phase.
+    pub fn remaining_producer_work(&self) -> usize {
+        self.producer_work_limit()
+            .saturating_sub(self.charged_visits())
+    }
+
     pub(in crate::published_value) fn new_strict_shared_audit() -> Self {
         Self {
             strict_shared_audit: true,
@@ -474,7 +499,7 @@ impl PublishedValueArenaBuilder {
         let next = self
             .checked_producer_work()
             .and_then(|work| work.checked_add(1))
-            .filter(|work| *work <= NODE_LIMIT)
+            .filter(|work| *work <= self.producer_work_limit())
             .and_then(|_| self.visits.checked_add(1));
         match next {
             Some(n) if !self.failed_budget => {
@@ -1266,7 +1291,7 @@ impl PublishedValueArenaBuilder {
         })?;
         if self.failed_budget
             || self.bytes > BYTE_LIMIT
-            || work > NODE_LIMIT
+            || work > self.producer_work_limit()
             || cached > RETAINED_CLOSURE_FACT_LIMIT
             || self.shared_payload.visits > NODE_LIMIT
             || !self.fits_resident_nodes(self.rows.len())
@@ -1332,7 +1357,7 @@ impl PublishedValueArenaBuilder {
         )
         .and_then(|total| shared.remove_from(total))
         .and_then(|total| shared.remove_owner_visits(total));
-        let mut optional_work = NODE_LIMIT - self.charged_visits();
+        let mut optional_work = self.remaining_producer_work();
         if facts_without_packing.is_some_and(|facts| facts <= RETAINED_CLOSURE_FACT_LIMIT) {
             // Sibling regions share one producer budget. Limit optional packing
             // to its current share when this region already fits in raw form.
@@ -1444,7 +1469,7 @@ impl PublishedValueArenaBuilder {
             if let Some((heights, (plan, offsets))) = placement {
                 let request = regions.expect("requested region placement");
                 let mut bytes_left = BYTE_LIMIT - self.charged_bytes();
-                let mut work_left = NODE_LIMIT - self.charged_visits();
+                let mut work_left = self.remaining_producer_work();
                 let layout_shape = plan.layout_shape();
                 if layout_shape.visits > RETAINED_FACT_LIMIT - intrinsic_shape.visits
                     || layout_shape.visits > RETAINED_CLOSURE_FACT_LIMIT - complete_shape.visits
@@ -1582,7 +1607,7 @@ impl PublishedValueArenaBuilder {
         request: &mut regions::RegionRequest<'_>,
         file_coverage: Option<&mut regions::file_cover::Observations<'_>>,
     ) -> Result<((usize, usize), regions::RegionPlacement), PublishedValueError> {
-        let work_limit = NODE_LIMIT - self.charged_visits();
+        let work_limit = self.remaining_producer_work();
         let scratch_limit = BYTE_LIMIT - self.charged_bytes();
         let mut added_work = 0usize;
         let mut scratch = 0usize;

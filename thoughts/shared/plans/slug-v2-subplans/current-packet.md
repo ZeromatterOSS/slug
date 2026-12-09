@@ -283,6 +283,9 @@ The full query now reaches `slug_starlark_v2` `DepInfo` capture. It refuses
 at 65,536 native visits with 7,717 host visits left, 625.80 s elapsed and
 3,978,320 KiB peak RSS. The narrow O3 probe locates the first refusal in
 `transitive_crates` at an ordinary value record after 8,834 prior visits.
+Configured capture and emission now share an explicit work bank. All 487 O3
+Build API and 68 selected Analysis tests pass. The narrow query clears capture
+and reaches the frozen-bind edge limit at 400.58 s and 2,619,684 KiB peak RSS.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

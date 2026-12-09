@@ -166,7 +166,7 @@ fn scalar_report_layout_classification_and_maximum_format_are_bounded() {
     );
     assert_eq!(
         size_of::<PublicationRetainedCertificateWorkRefusal>(),
-        13 * size_of::<usize>()
+        14 * size_of::<usize>()
     );
     assert_eq!(
         align_of::<PublicationRetainedCertificateWorkRefusal>(),
@@ -176,6 +176,7 @@ fn scalar_report_layout_classification_and_maximum_format_are_bounded() {
         phase: retained_facts::CertificationPhase::StoredReferences,
         entry_work: usize::MAX,
         work_at_refusal: usize::MAX,
+        limit_work: NODE_LIMIT,
         legacy_visits: usize::MAX,
         owner_facts: usize::MAX,
         certified_shared_facts: usize::MAX,

@@ -449,7 +449,7 @@ impl PublishedValueArenaBuilder {
                 return Ok(None);
             };
             let merge_work = prior.merge_work() + usize::from(previous.arena.is_some());
-            if merge_work > NODE_LIMIT - self.charged_visits() {
+            if merge_work > self.remaining_producer_work() {
                 return Ok(None);
             }
             let mut remaining = prior.occupied;
@@ -958,7 +958,7 @@ impl PublishedValueArenaBuilder {
         if bytes + growth > BYTE_LIMIT - self.charged_bytes() {
             return None;
         }
-        (NODE_LIMIT - self.charged_visits()).checked_sub(lookups)
+        self.remaining_producer_work().checked_sub(lookups)
     }
 
     pub(super) fn admit_literal_backings(
@@ -1509,7 +1509,7 @@ impl PublishedValueArenaBuilder {
         // The encounter includes the first probe. Meter inherited tables
         // before each additional probe and commit the spent work.
         let mut extra = 0;
-        let available = NODE_LIMIT - self.charged_visits();
+        let available = self.remaining_producer_work();
         let result = loop {
             if let Some(found) = find(index) {
                 break Ok(Some(found));

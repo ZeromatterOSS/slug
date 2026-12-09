@@ -25,6 +25,7 @@ fn audit<B: Backing>(
         owners,
         (roots, roots),
         work,
+        NODE_LIMIT,
         bytes,
         scratch,
         failed,
@@ -58,7 +59,7 @@ fn raw_and_checked_backing_keep_full_facts_and_positive_work_bytes() {
         let mut work = 0;
         let mut bytes = 0;
         let mut scratch = 0;
-        prepare_checked_draft(&mut work, &mut bytes, &mut scratch, &mut false).unwrap();
+        prepare_checked_draft(&mut work, NODE_LIMIT, &mut bytes, &mut scratch, &mut false).unwrap();
         let mut phase = CertificationPhase::ViewPrepay;
         let (checked, sources) = audit::<Checked>(
             &rows,

@@ -54,6 +54,48 @@ fn producer_visit_refusal_preserves_the_first_scratch_caller() {
 }
 
 #[test]
+fn configured_capture_keeps_work_and_row_capacity_independent() {
+    let mut builder = PublishedValueArenaBuilder::new_configured_capture();
+    let id = builder.reserve().unwrap();
+    builder
+        .set_node(id, PublishedNode::Cell { contents: None })
+        .unwrap();
+    let available = builder.remaining_producer_work();
+    assert_eq!(available, 131_071);
+    for _ in 0..available {
+        builder.begin_record(0).unwrap().retain(id).unwrap();
+    }
+    assert_eq!(builder.remaining_producer_work(), 0);
+    assert_eq!(builder.local_shape().nodes, 1);
+    assert!(matches!(
+        builder.begin_record(0),
+        Err(PublishedValueError::Limit("visits"))
+    ));
+
+    let mut resident = PublishedValueArenaBuilder::new_configured_capture();
+    resident
+        .charge_storage(crate::DepsetStorageCharge {
+            nodes: NODE_LIMIT,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(matches!(
+        resident.reserve(),
+        Err(PublishedValueError::Limit("nodes"))
+    ));
+    assert!(PublishedNodeId::new(NODE_LIMIT).is_err());
+
+    let mut body = PublishedValueArenaBuilder::new_configured_capture();
+    assert!(matches!(
+        body.charge_storage(crate::DepsetStorageCharge {
+            visits: NODE_LIMIT + 1,
+            ..Default::default()
+        }),
+        Err(PublishedValueError::Limit("storage visits"))
+    ));
+}
+
+#[test]
 fn identity_original_slots_use_logical_row_ids_without_a_mapping_record() {
     let build = |first| {
         let mut builder = PublishedValueArenaBuilder::new();

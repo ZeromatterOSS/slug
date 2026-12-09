@@ -92,8 +92,7 @@ impl<'v> PublicationBuilder<'v> {
         let name = self.text(code.name())?;
         let span = code.signature_span().span;
         let initial_host_remaining = self.remaining;
-        let initial_native_available =
-            CALLABLE_GRAPH_NODE_LIMIT.saturating_sub(self.graph.charged_visits());
+        let initial_native_available = self.graph.remaining_producer_work();
         let remaining_nodes = initial_host_remaining.min(initial_native_available);
         let mut budget = InspectionBudget {
             remaining_nodes,

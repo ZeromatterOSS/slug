@@ -16,6 +16,7 @@ impl PublishedValueArenaBuilder {
         PublishedValueError,
     > {
         let entry_work = *work;
+        let work_limit = self.producer_work_limit();
         let mut phase = CertificationPhase::ViewPrepay;
         let local_result = (|| {
             if let Some(facts) = self.certify_counted_rows(original_counts.1, work, &mut phase)? {
@@ -23,6 +24,7 @@ impl PublishedValueArenaBuilder {
             }
             retained_facts::prepare_checked_draft(
                 work,
+                work_limit,
                 &mut self.bytes,
                 &mut self.producer_scratch_bytes,
                 &mut self.failed_budget,
@@ -45,6 +47,7 @@ impl PublishedValueArenaBuilder {
                 self.owner_roots.len(),
                 original_counts,
                 work,
+                work_limit,
                 &mut self.bytes,
                 &mut self.producer_scratch_bytes,
                 &mut self.failed_budget,

@@ -4,7 +4,7 @@ use std::mem::size_of;
 
 use slug_build_api_v2::actions::RetainedSpawnResourceSet;
 use slug_build_api_v2::published_value::BYTE_LIMIT;
-use slug_build_api_v2::published_value::NODE_LIMIT;
+use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 use slug_loading_v2::resource_set::ResourceSetRegistration;
 use slug_loading_v2::resource_set::register_resource_set;
 use starlark::environment::Globals;
@@ -61,6 +61,21 @@ fn snapshot(publisher: &Publisher<'_>) -> (usize, usize, usize, usize) {
         publisher.graph.remaining,
     )
 }
+
+pub(super) fn leave_producer_work(
+    builder: &mut PublishedValueArenaBuilder,
+    remaining: usize,
+) -> usize {
+    let available = builder.remaining_producer_work();
+    let limit = builder.charged_visits() + available;
+    assert!(remaining <= available);
+    // Pay ordinary producer visits without charging one oversized resource.
+    for _ in 0..available - remaining {
+        builder.charge_visit().unwrap();
+    }
+    limit
+}
+
 #[test]
 fn full_descriptor_runtime_prepare_exact_and_plus_one_share_actual_publisher_quota() {
     let c = cost();
@@ -75,14 +90,10 @@ fn full_descriptor_runtime_prepare_exact_and_plus_one_share_actual_publisher_quo
         let mut lowerer = AnalysisValueLowerer::from_module(&module);
         let original = publisher.capture(value, &mut lowerer).unwrap();
         let before = snapshot(&publisher);
-        let work = publisher.graph.graph.charged_visits();
         let bytes = publisher.graph.graph.charged_bytes();
+        let work_limit = leave_producer_work(&mut publisher.graph.graph, full_work - extra_work);
         publisher
-            .resource_storage(
-                NODE_LIMIT - work - full_work + extra_work,
-                BYTE_LIMIT - bytes - full_bytes + extra_bytes,
-                true,
-            )
+            .resource_storage(0, BYTE_LIMIT - bytes - full_bytes + extra_bytes, true)
             .unwrap();
         let result = resource_set::prepare(&mut publisher, &token, &mut lowerer);
         assert_eq!(result.is_ok(), ok);
@@ -97,7 +108,7 @@ fn full_descriptor_runtime_prepare_exact_and_plus_one_share_actual_publisher_quo
         if ok {
             assert_eq!(result.unwrap().node, original);
             assert_eq!(publisher.graph.remaining, before.3);
-            assert_eq!(publisher.graph.graph.charged_visits(), NODE_LIMIT);
+            assert_eq!(publisher.graph.graph.charged_visits(), work_limit);
             assert_eq!(publisher.graph.graph.charged_bytes(), BYTE_LIMIT);
         } else {
             assert_eq!(
@@ -127,13 +138,15 @@ fn descriptor_precharge_exact_admission_is_not_whole_prepare_and_refuses_before_
             assert_eq!((before.0, before.2), (0, 0));
             let w0 = publisher.graph.graph.charged_visits();
             let b0 = publisher.graph.graph.charged_bytes();
+            let remaining = if bytes_boundary {
+                publisher.graph.graph.remaining_producer_work()
+            } else {
+                pre_work - excess
+            };
+            let work_limit = leave_producer_work(&mut publisher.graph.graph, remaining);
             if bytes_boundary {
                 publisher
                     .resource_storage(0, BYTE_LIMIT - b0 - pre_bytes + excess, false)
-                    .unwrap();
-            } else {
-                publisher
-                    .resource_storage(NODE_LIMIT - w0 - pre_work + excess, 0, false)
                     .unwrap();
             }
             let seeded_bytes = publisher.graph.graph.charged_bytes();
@@ -159,7 +172,7 @@ fn descriptor_precharge_exact_admission_is_not_whole_prepare_and_refuses_before_
                 );
             } else {
                 assert!(error.to_string().contains("visits"));
-                assert_eq!(publisher.graph.graph.charged_visits(), NODE_LIMIT);
+                assert_eq!(publisher.graph.graph.charged_visits(), work_limit);
                 assert_eq!(
                     publisher.graph.graph.charged_bytes(),
                     seeded_bytes

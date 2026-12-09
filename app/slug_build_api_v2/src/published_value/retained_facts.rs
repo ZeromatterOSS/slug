@@ -33,6 +33,7 @@ impl LocalRetainedFacts {
 
 struct Meter<'a> {
     work: &'a mut usize,
+    work_limit: usize,
     bytes: &'a mut usize,
     scratch: &'a mut usize,
     failed: &'a mut bool,
@@ -50,7 +51,7 @@ impl Meter<'_> {
     }
 
     fn work(&mut self) -> Result<(), PublishedValueError> {
-        if *self.failed || *self.work >= NODE_LIMIT {
+        if *self.failed || *self.work >= self.work_limit {
             *self.failed = true;
             return Err(PublishedValueError::Limit("retained certificate work"));
         }
@@ -230,6 +231,7 @@ pub(super) fn raw_local_visits(
         owner_count,
         (root_count, root_count),
         work,
+        NODE_LIMIT,
         bytes,
         scratch,
         failed,
@@ -245,6 +247,7 @@ fn local_visits_with<B: checked_backing::Backing>(
     owner_count: usize,
     (root_count, retained_root_records): (usize, usize),
     work: &mut usize,
+    work_limit: usize,
     bytes: &mut usize,
     scratch: &mut usize,
     failed: &mut bool,
@@ -253,6 +256,7 @@ fn local_visits_with<B: checked_backing::Backing>(
 ) -> Result<(LocalRetainedFacts, Vec<CallableSourceAuthority>), PublishedValueError> {
     let mut meter = Meter {
         work,
+        work_limit,
         bytes,
         scratch,
         failed,

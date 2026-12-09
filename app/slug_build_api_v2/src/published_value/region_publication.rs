@@ -384,7 +384,7 @@ impl PublishedValueArenaBuilder {
                 regions::file_cover::Observations::new(
                     index,
                     frozen_occurrence,
-                    NODE_LIMIT - self.charged_visits(),
+                    self.remaining_producer_work(),
                     (BYTE_LIMIT - self.charged_bytes()) / 8,
                 )
             });
@@ -394,7 +394,7 @@ impl PublishedValueArenaBuilder {
             coverage.begin_placement(
                 placement.len(),
                 self.row_counts.source_artifacts(),
-                NODE_LIMIT - self.charged_visits(),
+                self.remaining_producer_work(),
             );
         }
         // Each destination will seal its own rebased slots. Placement only
@@ -422,7 +422,7 @@ impl PublishedValueArenaBuilder {
         self.owner_roots
             .retain(|owner| self.owner_seen[&owner.storage_identity()].explicit_root);
         let body_payments = self.take_region_body_payments()?;
-        let mut work_left = NODE_LIMIT - self.charged_visits();
+        let mut work_left = self.remaining_producer_work();
         let mut bytes_left = BYTE_LIMIT - self.bytes;
         let sources = self.take_relocated_sources();
         let source = RegionSources {
@@ -1410,8 +1410,7 @@ fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
         }
     }
 
-    let emit = || {
-        let mut draft = PublishedValueArenaBuilder::new();
+    let emit = |mut draft: PublishedValueArenaBuilder| {
         let nodes = [0, 1].map(|slot| {
             let node = draft.reserve().unwrap();
             let leaf = draft.none_leaf().unwrap();
@@ -1437,6 +1436,7 @@ fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
             .collect();
         (emitted, roots, nodes)
     };
+    let emit_default = || emit(PublishedValueArenaBuilder::new());
     let binding = |_,
                    imports: Arc<[PublishedValueArena]>|
      -> Result<Arc<dyn PublishedOriginalBinding>, PublishedValueError> {
@@ -1444,7 +1444,8 @@ fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
         Ok(Arc::new(Original))
     };
 
-    let (mut emitted, roots, nodes) = emit();
+    let (mut emitted, roots, nodes) = emit_default();
+    let emission_work = NODE_LIMIT - emitted.work_left;
     assert_eq!(
         emitted.charge_originals(emitted.work_left + 1, 0),
         Err(PublishedValueError::Limit("region publication visits"))
@@ -1461,9 +1462,25 @@ fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
     // Setup, one occupied dependency rank, and five certification visits
     // for each of the two independent scalar regions.
     let work = 3 * 2 + DEPENDENCY_BUCKETS + 1 + 2 * 5;
-    let (emitted, roots, _) = emit();
+    let mut configured = PublishedValueArenaBuilder::new_configured_capture();
+    for _ in 0..=NODE_LIMIT {
+        configured.charge_visit().unwrap();
+    }
+    let expected_remaining = configured.producer_work_limit() - NODE_LIMIT - 1 - emission_work;
+    let (mut emitted, roots, _) = emit(configured);
+    assert!(expected_remaining > 0);
+    assert_eq!(emitted.work_left, expected_remaining);
+    assert_eq!(
+        emitted.charge_originals(expected_remaining + 1, 0),
+        Err(PublishedValueError::Limit("region publication visits"))
+    );
+    emitted.charge_originals(expected_remaining, 0).unwrap();
+    assert_eq!(emitted.work_left, 0);
     assert!(emitted.bind_with_work(work, roots, binding).is_ok());
-    let (emitted, roots, _) = emit();
+
+    let (emitted, roots, _) = emit_default();
+    assert!(emitted.bind_with_work(work, roots, binding).is_ok());
+    let (emitted, roots, _) = emit_default();
     let mut bound_regions = 0;
     let result = emitted.bind_with_work(work - 1, roots, |index, imports| {
         bound_regions += 1;
@@ -1475,7 +1492,7 @@ fn binding_has_one_fresh_work_allowance_and_keeps_the_prepared_bytes() {
     ));
     assert_eq!(bound_regions, 1);
 
-    let (mut emitted, roots, _) = emit();
+    let (mut emitted, roots, _) = emit_default();
     emitted.charge_originals(0, emitted.bytes_left).unwrap();
     assert!(matches!(
         emitted.bind(roots, binding),

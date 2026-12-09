@@ -167,7 +167,7 @@ impl PublishedValueArenaBuilder {
         max_spans: usize,
     ) -> Result<bool, PublishedValueError> {
         let needed = spans.len() + 2; // Include the new unfinished span.
-        if needed > max_spans || NODE_LIMIT - self.charged_visits() < 2 {
+        if needed > max_spans || self.remaining_producer_work() < 2 {
             return Ok(false);
         }
         let capacity = spans.capacity();

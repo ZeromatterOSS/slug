@@ -98,6 +98,7 @@ fn length_read_work_bytes_full_fact_boundaries_and_poison_are_independent() {
             let mut failed = false;
             let mut meter = Meter {
                 work: &mut work,
+                work_limit: NODE_LIMIT,
                 bytes: &mut bytes,
                 scratch: &mut 0,
                 failed: &mut failed,
@@ -128,6 +129,7 @@ fn length_read_work_bytes_full_fact_boundaries_and_poison_are_independent() {
             let mut bytes = BYTE_LIMIT - allowance;
             let mut meter = Meter {
                 work: &mut 0,
+                work_limit: NODE_LIMIT,
                 bytes: &mut bytes,
                 scratch: &mut 0,
                 failed: &mut false,
@@ -145,6 +147,7 @@ fn length_read_work_bytes_full_fact_boundaries_and_poison_are_independent() {
     // boundary without a large allocation; this is not a forged arena proof.
     let mut meter = Meter {
         work: &mut 0,
+        work_limit: NODE_LIMIT,
         bytes: &mut 0,
         scratch: &mut 0,
         failed: &mut false,
@@ -168,6 +171,7 @@ fn length_read_work_bytes_full_fact_boundaries_and_poison_are_independent() {
     let mut exhausted = NODE_LIMIT;
     let mut meter = Meter {
         work: &mut exhausted,
+        work_limit: NODE_LIMIT,
         bytes: &mut 0,
         scratch: &mut 0,
         failed: &mut false,
@@ -182,6 +186,7 @@ fn length_read_work_bytes_full_fact_boundaries_and_poison_are_independent() {
     assert!(*meter.failed);
     let mut meter = Meter {
         work: &mut 0,
+        work_limit: NODE_LIMIT,
         bytes: &mut 0,
         scratch: &mut 0,
         failed: &mut false,

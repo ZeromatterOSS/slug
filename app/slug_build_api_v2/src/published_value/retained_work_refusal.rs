@@ -8,6 +8,7 @@ pub struct PublicationRetainedCertificateWorkRefusal {
     phase: retained_facts::CertificationPhase,
     entry_work: usize,
     work_at_refusal: usize,
+    limit_work: usize,
     legacy_visits: usize,
     owner_facts: usize,
     certified_shared_facts: usize,
@@ -27,7 +28,7 @@ impl PublicationRetainedCertificateWorkRefusal {
         self.phase.label()
     }
     pub fn limit_work(&self) -> usize {
-        NODE_LIMIT
+        self.limit_work
     }
     pub fn checked_added_work(&self) -> Option<usize> {
         self.work_at_refusal.checked_sub(self.entry_work)
@@ -83,6 +84,7 @@ impl PublishedValueArenaBuilder {
                 phase,
                 entry_work,
                 work_at_refusal,
+                limit_work: self.producer_work_limit(),
                 legacy_visits: self.visits,
                 owner_facts: self.owner_payload.visits,
                 certified_shared_facts: self.certified_shared_visits,

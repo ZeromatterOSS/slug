@@ -31,12 +31,14 @@ impl CertificationPhase {
 /// simultaneous borrowed/control stack storage, not a retained allocation.
 pub(in crate::published_value::builder) fn prepare_checked_draft(
     work: &mut usize,
+    work_limit: usize,
     bytes: &mut usize,
     scratch: &mut usize,
     failed: &mut bool,
 ) -> Result<(), PublishedValueError> {
     let mut meter = Meter {
         work,
+        work_limit,
         bytes,
         scratch,
         failed,
@@ -67,6 +69,7 @@ impl PublishedValueArenaBuilder {
         }
         let mut meter = Meter {
             work,
+            work_limit: self.producer_work_limit(),
             bytes: &mut self.bytes,
             scratch: &mut self.producer_scratch_bytes,
             failed: &mut self.failed_budget,
@@ -209,6 +212,7 @@ pub(in crate::published_value::builder) fn checked_local_visits(
     owner_count: usize,
     root_counts: (usize, usize),
     work: &mut usize,
+    work_limit: usize,
     bytes: &mut usize,
     scratch: &mut usize,
     failed: &mut bool,
@@ -228,6 +232,7 @@ pub(in crate::published_value::builder) fn checked_local_visits(
         owner_count,
         root_counts,
         work,
+        work_limit,
         bytes,
         scratch,
         failed,

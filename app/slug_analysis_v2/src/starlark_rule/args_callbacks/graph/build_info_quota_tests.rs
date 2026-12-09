@@ -5,17 +5,18 @@ use std::mem::size_of;
 use slug_build_api_v2::BuildInfoTransformSpec;
 use slug_build_api_v2::RetainedBuildInfoTransform;
 use slug_build_api_v2::published_value::BYTE_LIMIT;
-use slug_build_api_v2::published_value::NODE_LIMIT;
 use starlark::environment::Module;
 use starlark::values::OwnedFrozenValue;
 use starlark::values::Value;
 
+use super::resource_set_quota_tests::leave_producer_work;
 use crate::analysis_value::AnalysisValueLowerer;
 use crate::starlark_rule::args_callbacks::LoadedSource;
 use crate::starlark_rule::args_callbacks::Publisher;
 use crate::starlark_rule::build_info_transform::DraftBuildInfo;
 use crate::starlark_rule::build_info_transform::RuntimeAllocationType;
 use crate::starlark_rule::build_info_transform::{self};
+
 #[tokio::test]
 async fn descriptor_spec_runtime_full_precharge_exact_plus_one_preserves_original_memo() {
     let loaded =
@@ -51,14 +52,10 @@ async fn descriptor_spec_runtime_full_precharge_exact_plus_one_preserves_origina
             publisher.graph.values.len(),
             publisher.graph.remaining,
         );
-        let w = publisher.graph.graph.charged_visits();
         let b = publisher.graph.graph.charged_bytes();
+        let work_limit = leave_producer_work(&mut publisher.graph.graph, work - extra_work);
         publisher
-            .resource_storage(
-                NODE_LIMIT - w - work + extra_work,
-                BYTE_LIMIT - b - retained - lookup + extra_bytes,
-                false,
-            )
+            .resource_storage(0, BYTE_LIMIT - b - retained - lookup + extra_bytes, false)
             .unwrap();
         let prepared = build_info_transform::prepare(&mut publisher, &token, &mut lowerer);
         assert_eq!(prepared.is_ok(), ok);
@@ -72,7 +69,7 @@ async fn descriptor_spec_runtime_full_precharge_exact_plus_one_preserves_origina
         );
         if ok {
             drop(prepared.unwrap());
-            assert_eq!(publisher.graph.graph.charged_visits(), NODE_LIMIT);
+            assert_eq!(publisher.graph.graph.charged_visits(), work_limit);
             assert_eq!(publisher.capture(original, &mut lowerer).is_err(), true);
         } else {
             assert!(publisher.graph.graph.charge_visit().is_err());

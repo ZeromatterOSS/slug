@@ -86,10 +86,15 @@ impl<'v> PublicationBuilder<'v> {
         self.graph.use_packed_edge_storage(storage);
     }
 
+    #[cfg(test)]
     pub(super) fn new(module: &'v Module) -> Self {
+        Self::with_arena(module, PublishedValueArenaBuilder::new())
+    }
+
+    pub(super) fn with_arena(module: &'v Module, graph: PublishedValueArenaBuilder) -> Self {
         Self {
             module,
-            graph: PublishedValueArenaBuilder::new(),
+            graph,
             values: UnorderedMap::new(),
             capture_origins: CaptureOrigins::default(),
             inside_depset_member: false,
@@ -681,7 +686,7 @@ impl<'v> PublicationBuilder<'v> {
     fn check_capture_membership(&self, count: usize) -> Result<(), String> {
         // Each child spends a native record or a host read. Keep the old
         // per-container ceiling even when both ledgers have room.
-        let native_left = CALLABLE_GRAPH_NODE_LIMIT - self.producer_visits();
+        let native_left = self.graph.remaining_producer_work();
         if count > CALLABLE_GRAPH_NODE_LIMIT || count > self.remaining + native_left {
             return Err(format!(
                 "Args borrowed container membership limit (count={count}, host remaining={}, native remaining={native_left})",

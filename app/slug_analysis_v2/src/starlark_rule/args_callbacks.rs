@@ -71,6 +71,7 @@ pub(super) struct Publisher<'v> {
     graph: graph::PublicationBuilder<'v>,
 }
 impl<'v> Publisher<'v> {
+    #[cfg(test)]
     pub(super) fn new(module: &'v Module) -> Self {
         Self {
             module,
@@ -80,7 +81,13 @@ impl<'v> Publisher<'v> {
 
     /// Admit the exact live registration collector before ANY provider capture.
     pub(super) fn with_resource_sets(module: &'v Module) -> Result<Self, String> {
-        let mut publisher = Self::new(module);
+        let mut publisher = Self {
+            module,
+            graph: graph::PublicationBuilder::with_arena(
+                module,
+                PublishedValueArenaBuilder::new_configured_capture(),
+            ),
+        };
         slug_loading_v2::resource_set::transfer_resource_sets(module, |visits, bytes| {
             // Includes phase Box fees still live beyond arena seal. Retain the
             // whole conservative forecast rather than subtracting a portion.
