@@ -215,6 +215,8 @@ and artifact records. Label and output paths retain their exact backing proofs.
 Direct derived File rows and local File stores share the exact allocation's
 wrapper and artifact fact proof. A charged borrowed pass indexes multi-leaf
 stores. Singleton label and output proofs and strict audit counts remain.
+Native Labels and source Files share exact repository, package and scoped
+target text backings. Derived owner labels retain their whole-label proof.
 The local node limit covers 65,536 live draft rows and owner charges. A
 98,304-node closure limit includes those residents and authenticated sealed
 imports. Exact page guards count each shared descriptor body once. Regional

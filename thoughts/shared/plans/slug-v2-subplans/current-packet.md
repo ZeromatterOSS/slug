@@ -276,8 +276,9 @@ The narrow query measured 65,594 resident nodes from distinct sealed imports
 with zero local rows or owner nodes. Separate local and closure admission
 clears that refusal. All 483 O3 Build API tests pass. The full diagnostic
 refuses 197,496 facts against 196,608 at 624.00 s and 3,945,672 KiB peak RSS.
-Exact File reuse shrinks the demanded `DepInfo` guard to 166,364 facts.
-The narrow O3 result refuses 196,676 at 387.76 s and 2,353,712 KiB peak RSS.
+Exact File and native Label reuse shrinks the demanded `DepInfo` guard to
+165,465 facts. All 484 O3 Build API tests pass. The full query refuses 196,630
+at 626.34 s and 3,925,832 KiB peak RSS after admitting another import body.
 The row reaches all 5,083 local rows and 336 direct imports. The bounded deep
 scan reaches at least 65,417 of 95,611 declared arena rows.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and

@@ -523,10 +523,9 @@ impl RowBacking {
             .map(|ordinal| backing_bit((0, ordinal), BackingWordKind::DerivedArtifactValue, 2))
     }
 
-    pub(super) fn source_artifact(
-        value: &AnalysisValue,
-    ) -> Option<(Self, [Option<Self>; 2], ArtifactBackingBits)> {
-        let (key, label) = value.source_artifact_backing()?;
+    fn label_text(
+        label: &slug_identity_v2::CanonicalLabel,
+    ) -> ([Option<Self>; 2], Option<BackingWord>) {
         let repository = label
             .package()
             .repo()
@@ -537,7 +536,18 @@ impl RowBacking {
             .package()
             .storage_identity()
             .map(|key| Self::new(key, RowBackingKind::PackagePath, 1));
-        let target = label.target().source_name_slot();
+        let target = label
+            .target()
+            .source_name_slot()
+            .map(|slot| backing_bit(slot, BackingWordKind::TargetName, 1));
+        ([repository, package], target)
+    }
+
+    pub(super) fn source_artifact(
+        value: &AnalysisValue,
+    ) -> Option<(Self, [Option<Self>; 2], ArtifactBackingBits)> {
+        let (key, label) = value.source_artifact_backing()?;
+        let ([repository, package], target) = Self::label_text(label);
         let artifact = Self::new(
             key,
             RowBackingKind::SourceArtifact,
@@ -558,7 +568,7 @@ impl RowBacking {
                 )
             }),
             derived_value: None,
-            target: target.map(|slot| backing_bit(slot, BackingWordKind::TargetName, 1)),
+            target,
         };
         Some((artifact, [repository, package], bits))
     }
@@ -816,6 +826,15 @@ impl PublishedValueArenaBuilder {
                 _ => {}
             },
             PublishedNode::Native(atom) if collect => match atom.value().kind() {
+                AnalysisValueKind::Label(label) => {
+                    let (texts, target) = RowBacking::label_text(label);
+                    for text in texts.into_iter().flatten() {
+                        self.index_row_backing(text)?;
+                    }
+                    if let Some(target) = target {
+                        self.index_backing_word(target)?;
+                    }
+                }
                 AnalysisValueKind::Depset(files) => {
                     self.index_file_store(FileStore::Files(files))?
                 }

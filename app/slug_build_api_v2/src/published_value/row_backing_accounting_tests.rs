@@ -2156,6 +2156,80 @@ fn source_artifacts_share_the_complete_backing_across_seals_and_imports() {
 }
 
 #[test]
+fn native_labels_share_exact_text_backings_with_source_artifacts() {
+    use slug_identity_v2::SourceTargetNames;
+
+    for (spelling, scoped, expected_reuse) in [
+        ("@@dep+//pkg:file", false, 2),
+        ("@@dep+//pkg:file", true, 3),
+        ("@@//:file", false, 0),
+    ] {
+        let make_label = || {
+            let label = CanonicalLabel::parse(spelling).unwrap();
+            if scoped {
+                let names = SourceTargetNames::new(1, 1024);
+                label.with_target(
+                    names
+                        .share_in_package(label.target(), label.package())
+                        .unwrap(),
+                )
+            } else {
+                label
+            }
+        };
+        let label = make_label();
+        let file = AnalysisValue::artifact(AnalysisArtifact::Source(label.clone()));
+        let mut source = PublishedValueArenaBuilder::new();
+        let file_id = source.reserve().unwrap();
+        source.set_source_artifact(file_id, &file).unwrap();
+        let zero = PublishedRootSlot::new(0).unwrap();
+        source.set_original_slot(file_id, zero).unwrap();
+        let source = finish(source).unwrap();
+        assert_eq!(source.original_slot(file_id), Some(zero));
+
+        let seal_label = |canonical| {
+            let mut builder = PublishedValueArenaBuilder::new();
+            let atom = builder
+                .native_atom(AnalysisValue::label(canonical))
+                .unwrap();
+            assert_eq!(
+                atom.retained_visits(),
+                source_artifact_visits(&label) as usize - 1
+            );
+            let id = row(&mut builder, PublishedNode::Native(atom));
+            finish(builder).unwrap().value(id).unwrap()
+        };
+        let shared = seal_label(label.clone());
+        let fresh = seal_label(make_label());
+        assert!(shared.publication_eq(&fresh));
+        assert_eq!(shared.original_slot(), Some(zero));
+        assert_eq!(fresh.original_slot(), Some(zero));
+        assert_eq!(
+            shared.arena().0.local_shape.visits,
+            fresh.arena().0.local_shape.visits
+        );
+        let raw = source.0.local_shape.visits + shared.arena().0.local_shape.visits;
+        let admit = |value: &PublishedValueRef, reversed| {
+            let mut importer = PublishedValueArenaBuilder::new();
+            let mut pair = [&source, value.arena()];
+            if reversed {
+                pair.swap(0, 1);
+            }
+            for arena in pair {
+                importer.import(arena.clone()).unwrap();
+            }
+            let facts = importer.cached_import_visits().unwrap();
+            (facts, finish(importer).unwrap().shape().edges)
+        };
+        for reversed in [false, true] {
+            let (fresh_facts, edges) = admit(&fresh, reversed);
+            assert_eq!(fresh_facts, raw);
+            assert_eq!(admit(&shared, reversed), (raw - expected_reuse, edges));
+        }
+    }
+}
+
+#[test]
 fn indexed_source_artifacts_reuse_only_exact_backings_and_keep_row_identity() {
     let make = || {
         AnalysisValue::artifact(AnalysisArtifact::Source(
