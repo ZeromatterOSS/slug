@@ -13,7 +13,7 @@ fn checked_final_sum_preserves_order_boundary_and_overflow() {
     for (i, o, s, l) in [
         (0, 0, 0, 0),
         (17, 29, 41, 53),
-        (RETAINED_FACT_LIMIT, 0, 0, 1),
+        (RETAINED_CLOSURE_FACT_LIMIT, 0, 0, 1),
     ] {
         assert_eq!(
             checked_total(i, o, s, l),
@@ -30,20 +30,24 @@ fn checked_final_sum_preserves_order_boundary_and_overflow() {
         assert_eq!(checked_total(values.0, values.1, values.2, values.3), None);
     }
     assert_eq!(
-        checked_total(RETAINED_FACT_LIMIT - 3, 1, 1, 1),
-        Some(RETAINED_FACT_LIMIT)
+        checked_total(RETAINED_CLOSURE_FACT_LIMIT - 3, 1, 1, 1),
+        Some(RETAINED_CLOSURE_FACT_LIMIT)
     );
 }
 
 #[test]
 fn final_refusal_keeps_exact_import_local_counts_and_no_payload_guards() {
+    use super::super::import_accounting::tests::fact_leaves;
     use super::super::import_accounting::tests::finish;
-    use super::super::import_accounting::tests::leaf;
-    let prior = leaf(NODE_LIMIT - 1);
+    let mut leaves = fact_leaves(RETAINED_CLOSURE_FACT_LIMIT + 1, 1);
+    let references = leaves.len();
+    let prior = leaves.next().unwrap();
     let weak = Arc::downgrade(&prior.0);
     let mut b = PublishedValueArenaBuilder::new();
     b.import(prior).unwrap();
-    b.import(leaf(NODE_LIMIT)).unwrap();
+    for leaf in leaves {
+        b.import(leaf).unwrap();
+    }
     let report = report(finish(b).unwrap_err());
     assert_eq!(
         (
@@ -52,7 +56,12 @@ fn final_refusal_keeps_exact_import_local_counts_and_no_payload_guards() {
             report.shared_facts(),
             report.local_facts()
         ),
-        (RETAINED_FACT_LIMIT - 1, 0, 0, 2)
+        (
+            RETAINED_CLOSURE_FACT_LIMIT + 1 - references,
+            0,
+            0,
+            references
+        )
     );
     assert_eq!(
         (
@@ -60,13 +69,16 @@ fn final_refusal_keeps_exact_import_local_counts_and_no_payload_guards() {
             report.local_native_facts(),
             report.local_other_facts()
         ),
-        (0, 0, 2)
+        (0, 0, references)
     );
-    assert_eq!(report.checked_total_facts(), Some(RETAINED_FACT_LIMIT + 1));
-    assert_eq!(report.limit_facts(), RETAINED_FACT_LIMIT);
+    assert_eq!(
+        report.checked_total_facts(),
+        Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+    );
+    assert_eq!(report.limit_facts(), RETAINED_CLOSURE_FACT_LIMIT);
     assert_eq!(report.certified_shared_facts(), 0);
-    // Import entry4 + scalar entry/row summary/backing/slots/refs.
-    assert_eq!(report.producer_work(), 9);
+    // Two visits per import plus scalar entry/row summary/backing/slots/refs.
+    assert_eq!(report.producer_work(), 2 * references + 5);
     let cloned = report.clone();
     assert_eq!(report, cloned);
     assert!(

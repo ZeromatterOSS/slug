@@ -109,7 +109,7 @@ fn envelope(b: &PublishedValueArenaBuilder, total: usize) -> Option<usize> {
         || !b.slots.is_empty()
         || b.source_seen.len() != b.sources.len()
         || b.visits.checked_add(b.import_visits)? != total
-        || b.checked_cached_visits()? > RETAINED_FACT_LIMIT
+        || b.checked_cached_visits()? > RETAINED_CLOSURE_FACT_LIMIT
     {
         return None;
     }

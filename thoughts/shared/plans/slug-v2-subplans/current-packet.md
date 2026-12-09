@@ -262,10 +262,10 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Installed O3 locked Generate captures 903 entries. `allocative` returns its
-label in 262.19 s after the mapping proof. Offline Bazel returns the self-query
-label. Slug's `starlark_syntax` probe refuses 131,115 of 131,072 retained facts.
-The refused guard holds 43,307 facts for one direct row in the regional bind.
+Installed O3 locked Generate captures 903 entries. Offline Bazel returns the
+self-query label. The 196,608-fact closure limit clears the CrateInfo retained
+gate. Slug's full O3 query reaches the 65,536 producer-visit limit in
+`starlark_syntax` frozen binding at 626.47 s and 3,826,704 KiB peak RSS.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

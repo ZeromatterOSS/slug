@@ -5,6 +5,7 @@ use std::sync::Weak;
 
 use super::*;
 use crate::AnalysisValue;
+use crate::published_value::builder::import_accounting::tests::fact_leaves;
 use crate::published_value::builder::import_accounting::tests::finish;
 use crate::published_value::builder::import_accounting::tests::leaf;
 
@@ -123,7 +124,11 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
         for extra in [0, 1] {
             let prior = leaf(NODE_LIMIT - 5 + extra);
             let mut b = PublishedValueArenaBuilder::new();
-            b.import(leaf(NODE_LIMIT - 1)).unwrap();
+            let leaves = fact_leaves(RETAINED_CLOSURE_FACT_LIMIT - NODE_LIMIT - 1, 0);
+            let prefix = leaves.len();
+            for leaf in leaves {
+                b.import(leaf).unwrap();
+            }
             if owner_first {
                 b.audit_owner_shape(&owner).unwrap();
             } else {
@@ -141,10 +146,14 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
             if extra == 0 {
                 assert_eq!(
                     b.owner_payload.visits + b.import_visits,
-                    RETAINED_FACT_LIMIT
+                    RETAINED_CLOSURE_FACT_LIMIT
                 );
-                assert_eq!(b.charged_visits(), 6);
-                assert_eq!(b.complete_shape().unwrap().visits, RETAINED_FACT_LIMIT + 6);
+                assert_eq!(b.charged_visits(), 2 * (prefix + 2));
+                let work = b.charged_visits();
+                assert_eq!(
+                    b.complete_shape().unwrap().visits,
+                    RETAINED_CLOSURE_FACT_LIMIT + work
+                );
             } else {
                 if !owner_first {
                     let Err(PublishedValueError::OwnerCertificateVisitBudget(report)) = &result
@@ -152,14 +161,20 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
                         panic!("expected owner certificate visit report");
                     };
                     assert_eq!(report.domain, FunctionOwnerDomain::ConfiguredRule);
-                    assert_eq!(report.prior_raw_imports, RETAINED_FACT_LIMIT - 5);
-                    assert_eq!(report.adjusted_imports, Some(RETAINED_FACT_LIMIT - 5));
+                    assert_eq!(report.prior_raw_imports, RETAINED_CLOSURE_FACT_LIMIT - 5);
+                    assert_eq!(
+                        report.adjusted_imports,
+                        Some(RETAINED_CLOSURE_FACT_LIMIT - 5)
+                    );
                     assert_eq!(report.prior_raw_owner_facts, 0);
                     assert_eq!(report.incoming_owner_facts, 6);
                     assert_eq!(report.adjusted_owners, Some(6));
                     assert_eq!(report.certified_shared_facts, 0);
-                    assert_eq!(report.checked_total_facts, Some(RETAINED_FACT_LIMIT + 1));
-                    assert_eq!(report.limit_facts, RETAINED_FACT_LIMIT);
+                    assert_eq!(
+                        report.checked_total_facts,
+                        Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+                    );
+                    assert_eq!(report.limit_facts, RETAINED_CLOSURE_FACT_LIMIT);
                 }
                 assert_eq!(
                     (b.owner_payload.visits, b.import_visits),
@@ -173,7 +188,7 @@ fn joint_owner_import_facts_are_capped_before_body_growth_in_both_orders() {
                 assert!(b.owner_active.is_empty());
                 assert!(b.arena_active.is_empty());
                 assert_eq!(b.owners().len(), usize::from(owner_first));
-                assert_eq!(b.imports().len(), 1 + usize::from(!owner_first));
+                assert_eq!(b.imports().len(), prefix + usize::from(!owner_first));
                 assert!(b.charge_bytes(0).is_err());
             }
         }

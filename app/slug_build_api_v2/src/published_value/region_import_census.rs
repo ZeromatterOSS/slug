@@ -4,8 +4,11 @@ use std::hash::Hash;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use super::PublishedEdge;
 use super::PublishedNode;
+use super::PublishedNodeId;
 use super::PublishedValueArena;
+use super::PublishedValueError;
 
 const ROOT_LIMIT: usize = 1_024;
 const ARENA_LIMIT: usize = 4_096;
@@ -77,19 +80,20 @@ fn spend(work: &mut usize, visits: usize) -> Option<()> {
 }
 
 impl<K: Copy + Eq + Hash, V: Copy> Index<K, V> {
-    fn new() -> Option<Self> {
+    fn new(count: usize) -> Option<Self> {
         let mut slots = Vec::new();
-        slots.try_reserve_exact(TABLE_SLOTS).ok()?;
-        slots.resize(TABLE_SLOTS, None);
+        slots.try_reserve_exact(count).ok()?;
+        slots.resize(count, None);
         Some(Self(slots))
     }
 
     fn offer(&mut self, key: K, value: V, work: &mut usize) -> Option<Option<V>> {
         spend(work, 1)?;
         let start = fxhash::hash64(&key) as usize;
-        for offset in 0..TABLE_SLOTS {
+        let count = self.0.len();
+        for offset in 0..count {
             spend(work, 1)?;
-            let slot = &mut self.0[start.wrapping_add(offset) % TABLE_SLOTS];
+            let slot = &mut self.0[start.wrapping_add(offset) % count];
             match *slot {
                 Some((prior, value)) if prior == key => return Some(Some(value)),
                 None => {
@@ -109,9 +113,9 @@ impl<'a> Walk<'a> {
         pending.try_reserve_exact(ARENA_LIMIT).ok()?;
         Some(Self {
             pending,
-            arenas: Index::new()?,
-            word_storage: Index::new()?,
-            word_contents: Index::new()?,
+            arenas: Index::new(TABLE_SLOTS)?,
+            word_storage: Index::new(TABLE_SLOTS)?,
+            word_contents: Index::new(TABLE_SLOTS)?,
             work: WORK_LIMIT,
         })
     }
@@ -220,6 +224,110 @@ pub(super) fn census<'a>(
     out
 }
 
+const SELECTED_ROW_LIMIT: usize = 16_384;
+const SELECTED_ROW_SLOTS: usize = 2 * SELECTED_ROW_LIMIT;
+const _: () = assert!(
+    SELECTED_ROW_SLOTS * size_of::<Option<((usize, PublishedNodeId), ())>>()
+        + TABLE_SLOTS * size_of::<Option<(usize, ())>>()
+        + SELECTED_ROW_LIMIT * size_of::<(&PublishedValueArena, PublishedNodeId)>()
+        <= 1_280 * 1024
+);
+
+#[derive(Default)]
+struct SelectedCensus {
+    rows: usize,
+    arenas: usize,
+    edges: usize,
+    incomplete: bool,
+}
+
+impl fmt::Display for SelectedCensus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "selected-rows/arenas/edges={}/{}/{}{}",
+            self.rows,
+            self.arenas,
+            self.edges,
+            if self.incomplete { " incomplete" } else { "" },
+        )
+    }
+}
+
+pub(super) fn selected_census(
+    arena: &PublishedValueArena,
+    node: PublishedNodeId,
+) -> impl fmt::Display {
+    let mut out = SelectedCensus::default();
+    if observe_selected(arena, node, &mut out).is_none() {
+        out.incomplete = true;
+    }
+    out
+}
+
+fn observe_selected<'a>(
+    arena: &'a PublishedValueArena,
+    node: PublishedNodeId,
+    out: &mut SelectedCensus,
+) -> Option<()> {
+    // Fixed scratch owns only borrowed arena references and numeric keys.
+    let mut pending = Vec::new();
+    pending.try_reserve_exact(SELECTED_ROW_LIMIT).ok()?;
+    let mut arenas = Index::new(TABLE_SLOTS)?;
+    let mut rows = Index::new(SELECTED_ROW_SLOTS)?;
+    let mut work = WORK_LIMIT;
+    let mut scheduled = 0;
+    let mut enqueue =
+        |arena: &'a PublishedValueArena, node, pending: &mut Vec<_>, work: &mut usize| {
+            let address = Arc::as_ptr(&arena.0) as usize;
+            if rows.offer((address, node), (), work)?.is_none() {
+                if scheduled == SELECTED_ROW_LIMIT {
+                    return None;
+                }
+                scheduled += 1;
+                pending.push((arena, node));
+            }
+            Some(())
+        };
+    enqueue(arena, node, &mut pending, &mut work)?;
+    while let Some((arena, node)) = pending.pop() {
+        spend(&mut work, 1)?;
+        if node.index() >= arena.0.rows.len() {
+            return None;
+        }
+        if arenas
+            .offer(Arc::as_ptr(&arena.0) as usize, (), &mut work)?
+            .is_none()
+        {
+            if out.arenas == ARENA_LIMIT {
+                return None;
+            }
+            out.arenas += 1;
+        }
+        out.rows += 1;
+        let incomplete = || PublishedValueError::Limit("selected import census");
+        arena
+            .0
+            .visit_storage_edges(node, |edge| {
+                spend(&mut work, 1).ok_or_else(incomplete)?;
+                out.edges += 1;
+                let (arena, node) = match edge {
+                    PublishedEdge::Local(node) => (arena, node),
+                    PublishedEdge::Imported {
+                        arena: import,
+                        node,
+                    } => (
+                        arena.imports().get(import.index()).ok_or_else(incomplete)?,
+                        node,
+                    ),
+                };
+                enqueue(arena, node, &mut pending, &mut work).ok_or_else(incomplete)
+            })
+            .ok()?;
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::any::Any;
@@ -276,6 +384,34 @@ mod tests {
         let capped = census(std::iter::repeat_n(&parent, ROOT_LIMIT + 1));
         assert_eq!((capped.roots, capped.arenas), (ROOT_LIMIT, 2));
         assert!(capped.to_string().ends_with(" incomplete"));
+    }
+
+    #[test]
+    fn selected_census_counts_repeated_edges_without_visiting_unselected_guards() {
+        let imported = arena(&[]);
+        let unused = arena(&[]);
+        let mut b = PublishedValueArenaBuilder::new();
+        let import = b.import(imported.clone()).unwrap();
+        b.import(unused.clone()).unwrap();
+        let edge = PublishedEdge::Imported {
+            arena: import,
+            node: PublishedNodeId::new(0).unwrap(),
+        };
+        let edges = b.compact_edges(&[edge; 2]).unwrap();
+        let root = b.reserve().unwrap();
+        b.set_node(root, PublishedNode::List(edges)).unwrap();
+        b.set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let parent = b.seal(Arc::new(Originals(vec![imported, unused]))).unwrap();
+        assert_eq!(
+            selected_census(&parent, root).to_string(),
+            "selected-rows/arenas/edges=2/2/2"
+        );
+        assert!(
+            selected_census(&parent, PublishedNodeId::new(1).unwrap())
+                .to_string()
+                .ends_with(" incomplete")
+        );
     }
 
     #[test]

@@ -45,24 +45,31 @@ fn local_facts_above_work_limit_survive_import_reseal_owner_and_guard_release() 
 fn full_fact_limit_seals_exactly_and_refuses_the_next_real_stored_reference() {
     for extra in [0, 1] {
         let mut b = PublishedValueArenaBuilder::new();
-        b.import(leaf(NODE_LIMIT - 1)).unwrap();
-        b.import(leaf(NODE_LIMIT - 1 + extra)).unwrap();
-        assert_eq!(b.import_visits, RETAINED_FACT_LIMIT - 2 + extra);
-        assert_eq!(b.charged_visits(), 4);
+        let leaves = fact_leaves(RETAINED_CLOSURE_FACT_LIMIT + extra, 1);
+        let references = leaves.len();
+        for leaf in leaves {
+            b.import(leaf).unwrap();
+        }
+        assert_eq!(
+            b.import_visits,
+            RETAINED_CLOSURE_FACT_LIMIT - references + extra
+        );
+        assert_eq!(b.charged_visits(), 2 * references);
         let result = finish(b);
         if extra == 0 {
             let arena = result.unwrap();
-            assert_eq!(arena.shape().visits, RETAINED_FACT_LIMIT);
+            assert_eq!(arena.shape().visits, RETAINED_CLOSURE_FACT_LIMIT);
+            assert!(arena.shape().visits > RETAINED_FACT_LIMIT);
             let mut next = PublishedValueArenaBuilder::new();
             next.import(arena).unwrap();
-            assert_eq!(next.import_visits, RETAINED_FACT_LIMIT);
-            assert_eq!(next.charged_visits(), 4);
+            assert_eq!(next.import_visits, RETAINED_CLOSURE_FACT_LIMIT);
+            assert_eq!(next.charged_visits(), references + 2);
             assert!(
                 matches!(
                     finish(next),
                     Err(PublishedValueError::RetainedFactBudget(ref report))
-                    if report.checked_total_facts() == Some(RETAINED_FACT_LIMIT + 1)
-                        && report.limit_facts() == RETAINED_FACT_LIMIT
+                    if report.checked_total_facts() == Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+                        && report.limit_facts() == RETAINED_CLOSURE_FACT_LIMIT
                 ),
                 "one newly stored import reference still needs fact headroom"
             );
@@ -70,8 +77,8 @@ fn full_fact_limit_seals_exactly_and_refuses_the_next_real_stored_reference() {
             assert!(matches!(
                 result,
                 Err(PublishedValueError::RetainedFactBudget(ref report))
-                    if report.checked_total_facts() == Some(RETAINED_FACT_LIMIT + 1)
-                        && report.limit_facts() == RETAINED_FACT_LIMIT
+                    if report.checked_total_facts() == Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+                        && report.limit_facts() == RETAINED_CLOSURE_FACT_LIMIT
             ));
         }
     }
@@ -84,10 +91,11 @@ fn owner_full_fact_boundary_is_checked_before_arc_with_same_small_work_prefix() 
         let shared = SharedPublicationInput::new(Arc::new(Leaf));
         // New counting work29: setup8 +two capacity scan units per3
         // buckets +scan controls2 +one shared read +root6 +finish6.
-        let constructor_work = 2 + 128 + 1 + 1 + 3 + 29;
         let declaration_references = 128 + 1;
         let canonical_body_and_references = 2 + 1 + declaration_references;
-        let prior = pair(RETAINED_FACT_LIMIT - canonical_body_and_references + extra);
+        let prior =
+            arena_with_facts(RETAINED_CLOSURE_FACT_LIMIT - canonical_body_and_references + extra);
+        let constructor_work = 2 + 128 + 1 + 1 + 1 + prior.imports().len() + 29;
         let prior_weak = Arc::downgrade(&prior.0);
         let a = part(31, vec![], vec![]);
         let b = part(32, vec![prior], vec![shared; 128]);
@@ -98,7 +106,7 @@ fn owner_full_fact_boundary_is_checked_before_arc_with_same_small_work_prefix() 
         if extra == 0 {
             assert_eq!(
                 result.as_ref().unwrap().retained_shape().visits,
-                RETAINED_FACT_LIMIT
+                RETAINED_CLOSURE_FACT_LIMIT
             );
             assert_eq!(Arc::strong_count(&a), before.0 + 1);
         } else {
@@ -127,12 +135,12 @@ fn owner_full_fact_boundary_is_checked_before_arc_with_same_small_work_prefix() 
                     2,
                     constructor_work,
                     0,
-                    RETAINED_FACT_LIMIT - canonical_body_and_references + 1,
+                    RETAINED_CLOSURE_FACT_LIMIT - canonical_body_and_references + 1,
                     1,
                     0,
                     Some(constructor_work),
-                    RETAINED_FACT_LIMIT + 1,
-                    RETAINED_FACT_LIMIT
+                    RETAINED_CLOSURE_FACT_LIMIT + 1,
+                    RETAINED_CLOSURE_FACT_LIMIT
                 )
             );
             assert_eq!(

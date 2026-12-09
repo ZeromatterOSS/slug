@@ -500,6 +500,7 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
             assert!(tight.charge_bytes(0).is_err());
         }
     }
+    use crate::published_value::builder::import_accounting::tests::arena_with_facts;
     use crate::published_value::builder::import_accounting::tests::leaf;
     // Keep the SAME aggregate S=N-4 using two genuinely constructible
     // certificates; each pays the full strict body plus its completion work.
@@ -509,19 +510,22 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
     // the import and owner-root references, independently of W/R/S admission.
     for extra in [0, 1] {
         let mut final_bound = PublishedValueArenaBuilder::new();
-        final_bound.import(leaf(NODE_LIMIT - 3 + extra)).unwrap();
+        let imported_facts = RETAINED_CLOSURE_FACT_LIMIT - NODE_LIMIT - 3 + extra;
+        let prior = arena_with_facts(imported_facts);
+        let work = 10 + prior.imports().len();
+        final_bound.import(prior).unwrap();
         final_bound.audit_owner_shape(&heavy).unwrap();
         final_bound.audit_owner_shape(&tail).unwrap();
-        assert_eq!(final_bound.charged_visits(), 10);
+        assert_eq!(final_bound.charged_visits(), work);
         assert_eq!(final_bound.shared_payload.visits, NODE_LIMIT - 4);
         assert_eq!(
             final_bound.checked_cached_visits(),
-            Some(RETAINED_FACT_LIMIT - 3 + extra)
+            Some(RETAINED_CLOSURE_FACT_LIMIT - 3 + extra)
         );
         let imports = final_bound.imports().to_vec();
         let result = final_bound.seal(Arc::new(Originals(imports)));
         if extra == 0 {
-            assert_eq!(result.unwrap().shape().visits, RETAINED_FACT_LIMIT);
+            assert_eq!(result.unwrap().shape().visits, RETAINED_CLOSURE_FACT_LIMIT);
         } else {
             let Err(PublishedValueError::RetainedFactBudget(report)) = result else {
                 panic!("expected full canonical refusal, got {result:?}");
@@ -533,11 +537,11 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
                     report.shared_facts(),
                     report.local_facts()
                 ),
-                (NODE_LIMIT - 2, 4, NODE_LIMIT - 4, 3)
+                (imported_facts, 4, NODE_LIMIT - 4, 3)
             );
             assert_eq!(report.certified_shared_facts(), NODE_LIMIT - 4);
-            // Entry10 + scalar entry/row summary/backing/slots/refs.
-            assert_eq!(report.producer_work(), 15);
+            // Paid import and owner encounters plus final local certification.
+            assert_eq!(report.producer_work(), work + 5);
             assert_eq!(
                 (
                     report.local_source_facts(),
@@ -546,11 +550,15 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
                 ),
                 (0, 0, 3)
             );
-            assert_eq!(report.checked_total_facts(), Some(RETAINED_FACT_LIMIT + 1));
-            assert_eq!(report.limit_facts(), RETAINED_FACT_LIMIT);
+            assert_eq!(
+                report.checked_total_facts(),
+                Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+            );
+            assert_eq!(report.limit_facts(), RETAINED_CLOSURE_FACT_LIMIT);
         }
     }
-    let prior = leaf(NODE_LIMIT - 1);
+    let prior_facts = RETAINED_CLOSURE_FACT_LIMIT - NODE_LIMIT - 1;
+    let prior = arena_with_facts(prior_facts);
     let later = leaf(4);
     let mut cached = PublishedValueArenaBuilder::new();
     cached.import(prior.clone()).unwrap();
@@ -558,7 +566,7 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
     cached.audit_owner_shape(&tail).unwrap();
     assert_eq!(
         cached.checked_cached_visits(),
-        Some(RETAINED_FACT_LIMIT - 1)
+        Some(RETAINED_CLOSURE_FACT_LIMIT - 1)
     );
     let accepted = (
         cached.import_visits,
@@ -568,7 +576,7 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
     assert!(matches!(
         cached.import(later.clone()),
         Err(PublishedValueError::ImportRetainedVisitBudget(report))
-            if report.checked_total_facts == Some(RETAINED_FACT_LIMIT + 3)
+            if report.checked_total_facts == Some(RETAINED_CLOSURE_FACT_LIMIT + 3)
                 && report.certified_shared_facts == cached.certified_shared_visits
     ));
     assert_eq!(
@@ -597,15 +605,18 @@ fn certified_shared_work_shared_facts_and_joint_cached_facts_have_independent_ca
     else {
         panic!("expected shared certificate visit report");
     };
-    assert_eq!(report.adjusted_imports, Some(NODE_LIMIT + 3));
+    assert_eq!(report.adjusted_imports, Some(prior_facts + 4));
     assert_eq!(report.prior_shared_facts, accepted_reverse.1);
     assert_eq!(report.prior_certified_shared_facts, accepted_reverse.0);
     assert_eq!(
         report.adjusted_certified_shared_facts,
         Some(accepted_reverse.0 + report.incoming_shared_facts)
     );
-    assert_eq!(report.checked_total_facts, Some(RETAINED_FACT_LIMIT + 3));
-    assert_eq!(report.limit_facts, RETAINED_FACT_LIMIT);
+    assert_eq!(
+        report.checked_total_facts,
+        Some(RETAINED_CLOSURE_FACT_LIMIT + 3)
+    );
+    assert_eq!(report.limit_facts, RETAINED_CLOSURE_FACT_LIMIT);
     assert_eq!(
         (
             reverse.certified_shared_visits,

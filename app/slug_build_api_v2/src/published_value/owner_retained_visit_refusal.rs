@@ -104,7 +104,7 @@ impl PublishedValueArenaBuilder {
                 declaration_reference_visits,
                 shared_mapping_rows,
                 complete_visits,
-                limit_visits: RETAINED_FACT_LIMIT,
+                limit_visits: RETAINED_CLOSURE_FACT_LIMIT,
                 closure_census: self
                     .visits
                     .checked_add(self.import_visits)

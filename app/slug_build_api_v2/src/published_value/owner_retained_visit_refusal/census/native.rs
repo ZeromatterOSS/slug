@@ -48,7 +48,7 @@ fn allowance(b: &PublishedValueArenaBuilder, rows: Option<usize>) -> Option<(usi
     let work = b.checked_producer_work()?;
     let rows = rows?;
     if work > NODE_LIMIT
-        || b.checked_cached_visits()? > RETAINED_FACT_LIMIT
+        || b.checked_cached_visits()? > RETAINED_CLOSURE_FACT_LIMIT
         || rows > b.import_visits
     {
         return None;

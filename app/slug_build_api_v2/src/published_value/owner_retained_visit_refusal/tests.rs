@@ -56,7 +56,7 @@ fn completed_counter_snapshot_preserves_domain_checked_work_and_total_equations(
                 + result.imported_visits()
                 + result.declaration_reference_visits()
         );
-        assert_eq!(result.limit_visits(), RETAINED_FACT_LIMIT);
+        assert_eq!(result.limit_visits(), RETAINED_CLOSURE_FACT_LIMIT);
         assert_eq!(result, result.clone());
         assert_eq!(
             (

@@ -80,9 +80,10 @@ pub use runfiles::*;
 pub use shared_input::ImmutablePublicationInput;
 pub use shared_input::SharedPublicationInput;
 pub const NODE_LIMIT: usize = 65_536;
-/// Full retained facts in a completed publication or evaluation owner.
-/// This Slug-native resource bound is separate from paid work and node IDs.
+/// Retained facts in one publication draft or owner body, before their closure.
 pub const RETAINED_FACT_LIMIT: usize = 2 * NODE_LIMIT;
+/// Full certified facts in an arena or owner closure, after exact backing reuse.
+pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 3 * NODE_LIMIT;
 pub const EDGE_LIMIT: usize = 524_288;
 /// Fixed aggregate publication forecast policy, shared by construction,
 /// retained owner/import/shared closure and post-seal projection admission.

@@ -99,6 +99,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         shared: &mut backing_accounting::SharedBackingReuse,
         optional_work: usize,
+        local_facts: usize,
         facts: Option<usize>,
     ) -> Result<Option<packed_rows::PreparedRowPacking>, PublishedValueError> {
         let rows = self.rows.len();
@@ -158,8 +159,9 @@ impl PublishedValueArenaBuilder {
                             Some(&selected),
                         )
                         && self.packed_backings_fit(0, layout.bytes() - selected.bytes, groups)
+                        && layout.retained_records(local_facts) <= RETAINED_FACT_LIMIT
                         && facts.is_some_and(|facts| {
-                            layout.retained_records(facts) <= facts.max(RETAINED_FACT_LIMIT)
+                            layout.retained_records(facts) <= facts.max(RETAINED_CLOSURE_FACT_LIMIT)
                         })
                     {
                         retained = selected.bytes;
@@ -182,7 +184,8 @@ impl PublishedValueArenaBuilder {
             self.row_counts,
             BYTE_LIMIT - self.charged_bytes(),
             None,
-        ) {
+        ) && layout.retained_records(local_facts) <= RETAINED_FACT_LIMIT
+        {
             self.charge_bytes(layout.bytes())?;
             packed_rows::PreparedRowPacking {
                 layout,
@@ -708,6 +711,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         packed: &mut Option<PackedEdgeWords>,
         available_work: usize,
+        local_facts: usize,
         adjusted_facts: Option<usize>,
         allow_pages: bool,
     ) -> Result<(), PublishedValueError> {
@@ -718,11 +722,13 @@ impl PublishedValueArenaBuilder {
             return Ok(());
         };
         let words = flat.words.len();
+        let overhead = EdgePages::record_overhead(words);
         let pages = (allow_pages
             && flat.can_share_pages()
+            && overhead <= RETAINED_FACT_LIMIT.saturating_sub(local_facts)
             && adjusted_facts.is_none_or(|facts| {
-                facts > RETAINED_FACT_LIMIT
-                    || EdgePages::record_overhead(words) <= RETAINED_FACT_LIMIT - facts
+                facts > RETAINED_CLOSURE_FACT_LIMIT
+                    || overhead <= RETAINED_CLOSURE_FACT_LIMIT - facts
             }))
         .then(|| {
             let bytes = EdgePages::allocation_forecast(words);
@@ -1249,7 +1255,7 @@ impl PublishedValueArenaBuilder {
         if self.failed_budget
             || self.bytes > BYTE_LIMIT
             || work > NODE_LIMIT
-            || cached > RETAINED_FACT_LIMIT
+            || cached > RETAINED_CLOSURE_FACT_LIMIT
             || self.shared_payload.visits > NODE_LIMIT
             || self.resident_node_count(self.rows.len()) > NODE_LIMIT
             || self
@@ -1315,7 +1321,7 @@ impl PublishedValueArenaBuilder {
         .and_then(|total| shared.remove_from(total))
         .and_then(|total| shared.remove_owner_visits(total));
         let mut optional_work = NODE_LIMIT - self.charged_visits();
-        if facts_without_packing.is_some_and(|facts| facts <= RETAINED_FACT_LIMIT) {
+        if facts_without_packing.is_some_and(|facts| facts <= RETAINED_CLOSURE_FACT_LIMIT) {
             // Sibling regions share one producer budget. Limit optional packing
             // to its current share when this region already fits in raw form.
             optional_work /= self.regional_compaction_share.max(1);
@@ -1329,6 +1335,7 @@ impl PublishedValueArenaBuilder {
         self.share_packed_edges(
             &mut packed_edges,
             optional_work.saturating_sub(self.charged_visits() - start_packing),
+            local_without_packing - original_edge_records + standard_edge_records,
             facts_without_packing
                 .and_then(|facts| facts.checked_sub(original_edge_records - standard_edge_records)),
             placement.is_none(),
@@ -1350,7 +1357,7 @@ impl PublishedValueArenaBuilder {
             )
             .and_then(|total| shared.remove_from(total))
             .and_then(|total| shared.remove_owner_visits(total));
-            self.admit_row_packing(&mut shared, work, adjusted)?
+            self.admit_row_packing(&mut shared, work, local_records, adjusted)?
         } else {
             None
         };
@@ -1373,6 +1380,10 @@ impl PublishedValueArenaBuilder {
             }),
             ..local_facts
         };
+        if local_facts.total > RETAINED_FACT_LIMIT {
+            self.failed_budget = true;
+            return Err(PublishedValueError::Limit("local retained facts"));
+        }
         let work = self.charged_visits();
         let mut intrinsic_shape = self.intrinsic_shape();
         let mut complete_shape = self.complete_shape()?;
@@ -1387,7 +1398,7 @@ impl PublishedValueArenaBuilder {
         .and_then(|total| shared.remove_from(total))
         .and_then(|total| shared.remove_owner_visits(total));
         complete_shape.visits = checked_total
-            .filter(|visits| *visits <= RETAINED_FACT_LIMIT)
+            .filter(|visits| *visits <= RETAINED_CLOSURE_FACT_LIMIT)
             .ok_or_else(|| {
                 self.failed_budget = true;
                 self.retained_fact_refusal(local_facts, work, shared.mapping_rows, checked_total)
@@ -1417,7 +1428,9 @@ impl PublishedValueArenaBuilder {
                 let mut bytes_left = BYTE_LIMIT - self.charged_bytes();
                 let mut work_left = NODE_LIMIT - self.charged_visits();
                 let layout_shape = plan.layout_shape();
-                if layout_shape.visits > RETAINED_FACT_LIMIT - complete_shape.visits {
+                if layout_shape.visits > RETAINED_FACT_LIMIT - intrinsic_shape.visits
+                    || layout_shape.visits > RETAINED_CLOSURE_FACT_LIMIT - complete_shape.visits
+                {
                     return Err(PublishedValueError::Limit(
                         "retained region mapping records",
                     ));

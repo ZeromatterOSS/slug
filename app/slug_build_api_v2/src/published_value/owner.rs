@@ -126,6 +126,9 @@ impl FunctionEvaluationOwner {
             visits: a.visits.saturating_add(b.visits),
             depth: a.depth.max(b.depth),
         };
+        if intrinsic.visits > super::RETAINED_FACT_LIMIT {
+            return Err(PublishedValueError::Limit("local owner retained facts"));
+        }
         // Audit the borrowed draft before allocating the published owner. Prior
         // immutable owners/arenas cannot refer to this not-yet-created owner.
         let mut audit = super::PublishedValueArenaBuilder::new_strict_shared_audit();
@@ -155,7 +158,7 @@ impl FunctionEvaluationOwner {
         let complete = completion.shape;
         // Constructors do not pass through arena seal: retain the full closure
         // cap here even when work and sealed-import facts are each admitted.
-        if complete.visits > super::RETAINED_FACT_LIMIT {
+        if complete.visits > super::RETAINED_CLOSURE_FACT_LIMIT {
             return Err(audit.owner_retained_visit_refusal(
                 domain,
                 a.visits,

@@ -1,5 +1,5 @@
 use super::*;
-use crate::published_value::builder::import_accounting::tests::leaf;
+use crate::published_value::builder::import_accounting::tests::fact_leaves;
 use crate::published_value::builder::retained_facts::tests::code;
 use crate::published_value::builder::retained_facts::tests::seal;
 use crate::published_value::builder::retained_facts::tests::source;
@@ -163,7 +163,6 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
     // nested diamond edges. Each source header also admits its payment guard.
     // Three source headers, four backing probes and one populated-table recheck.
     // The repeated authority uses its memo.
-    let work = 11usize + 22 + 3 + 4 + 1;
     let shared_rows = 4 * authority.data().root.repository_mapping.len();
     let shared_source_descriptors = source_facts
         - authority.repeated_mapping_rows() as usize
@@ -171,26 +170,29 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
             .mapping_backings()
             .map(|rows| rows.len())
             .sum::<usize>();
-    let padding = RETAINED_FACT_LIMIT + 1 + shared_rows + shared_source_descriptors
+    let padding = RETAINED_CLOSURE_FACT_LIMIT + 1 + shared_rows + shared_source_descriptors
         - 2
-        - 7
-        - source_local
-        - (NODE_LIMIT - 1);
+        - 5
+        - source_local;
+    let leaves = fact_leaves(padding, 1);
+    let leaf_count = leaves.len();
+    let work = 9 + leaf_count + 22 + 3 + 4 + 1;
     let arena_weak = Arc::downgrade(&a.0);
     let key = part(6, 1, vec![], vec![]);
     let validity = part(
         7,
         1,
         vec![],
-        vec![
+        [
             a.clone(),
             b.clone(),
             c.clone(),
             imported_only.clone(),
             a.clone(),
-            leaf(NODE_LIMIT - 1),
-            leaf(padding),
-        ],
+        ]
+        .into_iter()
+        .chain(leaves)
+        .collect(),
     );
     let key_weak = Arc::downgrade(&key);
     let validity_weak = Arc::downgrade(&validity);
@@ -203,11 +205,11 @@ fn real_final_refusal_census_preserves_local_source_bodies_foreign_guards_and_dr
         panic!("expected final owner refusal, got {error:?}");
     };
     assert_eq!(report.producer_work(), Some(work));
-    assert_eq!(report.declaration_reference_visits(), 7);
-    assert_eq!(report.complete_visits(), RETAINED_FACT_LIMIT + 1);
+    assert_eq!(report.declaration_reference_visits(), 5 + leaf_count);
+    assert_eq!(report.complete_visits(), RETAINED_CLOSURE_FACT_LIMIT + 1);
     assert_eq!(report.shared_mapping_rows, shared_rows);
     let census = report.closure_census().unwrap();
-    assert_eq!(census.imported_arenas(), 6);
+    assert_eq!(census.imported_arenas(), 4 + leaf_count);
     assert_eq!(census.imported_local_visits(), report.imported_visits());
     assert_eq!(census.source_references(), 3);
     assert_eq!(census.imported_source_body_facts(), 3 * source_facts);

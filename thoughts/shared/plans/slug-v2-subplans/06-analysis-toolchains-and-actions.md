@@ -257,8 +257,10 @@ pays full shared work recursively through owners/imports. Consumer encounters,
 depth and memo checks remain paid, with raw-first work never refunded or promoted
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
-producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. The cached limit of 131072
-counts imports and owners after shared-backing reuse, plus C. Raw local V,
+producer W=checked(V-O-C)<=65536 and 0<=C<=S<=65536. Local arena and owner
+bodies admit up to 131072 facts. A completed closure admits up to 196608
+certified facts after exact backing reuse, including imports, owners and C.
+Comparator work and refusal census reads have independent bounds. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
 census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified

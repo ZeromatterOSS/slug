@@ -693,7 +693,7 @@ mod tests {
     }
 
     #[test]
-    fn checked_mapping_owner_seal_keeps_the_complete_fact_limit() {
+    fn checked_mapping_owner_seal_keeps_the_local_fact_limit() {
         let count = (RETAINED_FACT_LIMIT - NODE_LIMIT + 256).div_ceil(VISITS_PER_ENTRY);
         let entries = (0..count)
             .map(|index| {
@@ -737,7 +737,7 @@ mod tests {
             } else {
                 assert!(matches!(
                     result,
-                    Err(PublishedValueError::OwnerRetainedVisitBudget(_))
+                    Err(PublishedValueError::Limit("local owner retained facts"))
                 ));
             }
         }

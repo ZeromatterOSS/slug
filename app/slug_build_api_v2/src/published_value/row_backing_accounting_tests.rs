@@ -1832,17 +1832,16 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
     install(&mut a, &first_owner, &separate_output);
     let a = finish(a).unwrap();
     assert_eq!(a.0.row_backings.entries.len(), 2);
-    assert_eq!(
-        a.0.row_backings
-            .backing_words
-            .iter()
-            .map(|(key, bits)| {
-                assert_eq!(key.kind, BackingWordKind::ArtifactOutput);
-                bits.count_ones()
-            })
-            .sum::<u32>(),
-        2,
-    );
+    let mut outputs = 0;
+    let mut values = 0;
+    for (key, bits) in &a.0.row_backings.backing_words {
+        match key.kind {
+            BackingWordKind::ArtifactOutput => outputs += bits.count_ones(),
+            BackingWordKind::DerivedArtifactValue => values += bits.count_ones(),
+            _ => panic!("unexpected derived artifact backing"),
+        }
+    }
+    assert_eq!((outputs, values), (2, 2));
     assert_eq!(a.0.row_backings.repeated_visits, 7);
     assert_eq!(a.shape().visits + 7, a.0.local_shape.visits);
 

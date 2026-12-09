@@ -142,8 +142,7 @@ fn deeper_owner_and_arena_memo_hits_recheck_depth_and_poison_failure() {
 }
 #[test]
 fn constructor_preflights_complete_dependency_closure_before_publishing_owner() {
-    // Two D=N-22 bodies plus a genuine D44 body keep full O=F while
-    // each constructor retains positive completion-work headroom.
+    // Independent bounded owner certificates fill the aggregate.
     let part = |id, visits| {
         Arc::new(ShapePart {
             id,
@@ -154,25 +153,27 @@ fn constructor_preflights_complete_dependency_closure_before_publishing_owner() 
             },
         })
     };
-    let large = FunctionEvaluationOwner::new(
-        FunctionOwnerDomain::BzlLoad,
-        part(1, (NODE_LIMIT - 22) / 2),
-        part(2, (NODE_LIMIT - 22) / 2),
-    )
-    .unwrap();
-    let second = FunctionEvaluationOwner::new(
-        FunctionOwnerDomain::BzlLoad,
-        part(4, (NODE_LIMIT - 22) / 2),
-        part(5, (NODE_LIMIT - 22) / 2),
-    )
-    .unwrap();
-    let tail = FunctionEvaluationOwner::new(FunctionOwnerDomain::BzlLoad, part(6, 22), part(7, 22))
-        .unwrap();
+    let count = RETAINED_CLOSURE_FACT_LIMIT / NODE_LIMIT;
+    let mut owners = (0..count)
+        .map(|index| {
+            FunctionEvaluationOwner::new(
+                FunctionOwnerDomain::BzlLoad,
+                part(1 + 2 * index as u8, (NODE_LIMIT - 22) / 2),
+                part(2 + 2 * index as u8, (NODE_LIMIT - 22) / 2),
+            )
+            .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let tail = part(0, 11 * count);
+    owners.push(
+        FunctionEvaluationOwner::new(FunctionOwnerDomain::BzlLoad, tail.clone(), tail).unwrap(),
+    );
     assert_eq!(
-        large.intrinsic_shape().visits
-            + second.intrinsic_shape().visits
-            + tail.intrinsic_shape().visits,
-        RETAINED_FACT_LIMIT
+        owners
+            .iter()
+            .map(|owner| owner.intrinsic_shape().visits)
+            .sum::<usize>(),
+        RETAINED_CLOSURE_FACT_LIMIT
     );
     let key = Arc::new(ShapePart {
         id: 3,
@@ -183,7 +184,7 @@ fn constructor_preflights_complete_dependency_closure_before_publishing_owner() 
         },
     });
     let dependencies = Arc::new(Dependencies {
-        owners: vec![large, second, tail],
+        owners,
         arenas: vec![],
     });
     let key_weak = Arc::downgrade(&key);
@@ -194,6 +195,8 @@ fn constructor_preflights_complete_dependency_closure_before_publishing_owner() 
     let PublishedValueError::OwnerRetainedVisitBudget(report) = error else {
         panic!("expected final owner refusal, got {error:?}");
     };
+    let work = report.producer_work().unwrap();
+    assert!(work < NODE_LIMIT);
     assert_eq!(
         (
             report.domain(),
@@ -214,17 +217,17 @@ fn constructor_preflights_complete_dependency_closure_before_publishing_owner() 
             1,
             1,
             2,
-            RETAINED_FACT_LIMIT + 60,
-            RETAINED_FACT_LIMIT,
+            RETAINED_CLOSURE_FACT_LIMIT + work,
+            RETAINED_CLOSURE_FACT_LIMIT,
             0,
             0,
             0,
-            Some(60),
-            RETAINED_FACT_LIMIT + 5,
-            RETAINED_FACT_LIMIT
+            Some(work),
+            RETAINED_CLOSURE_FACT_LIMIT + count + 3,
+            RETAINED_CLOSURE_FACT_LIMIT
         )
     );
-    assert_eq!(report.declaration_reference_visits(), 3);
+    assert_eq!(report.declaration_reference_visits(), count + 1);
     let cloned = report.clone();
     assert_eq!(report, cloned);
     assert!(key_weak.upgrade().is_none());

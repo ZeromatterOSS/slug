@@ -150,7 +150,7 @@ impl PublishedValueArenaBuilder {
                 adjusted_owners,
                 Some(this.certified_shared_visits),
             );
-            if checked_total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT) {
+            if checked_total.is_some_and(|cached| cached <= RETAINED_CLOSURE_FACT_LIMIT) {
                 Ok(())
             } else {
                 Err(this.refuse_import_visits(

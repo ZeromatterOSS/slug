@@ -110,7 +110,9 @@ pub(super) fn checked_cached_total(
     owners: Option<usize>,
     certified_shared: Option<usize>,
 ) -> Option<usize> {
-    imports?.checked_add(owners?)?.checked_add(certified_shared?)
+    imports?
+        .checked_add(owners?)?
+        .checked_add(certified_shared?)
 }
 
 /// Admission-origin facts, not unique physical storage or producer history.
@@ -188,7 +190,7 @@ impl PublishedValueArenaBuilder {
             adjusted_owners,
             certified_shared_facts: self.certified_shared_visits,
             checked_total_facts,
-            limit_facts: RETAINED_FACT_LIMIT,
+            limit_facts: RETAINED_CLOSURE_FACT_LIMIT,
             regional_phase: None,
             regional_census: None,
         }))
@@ -214,7 +216,7 @@ impl PublishedValueArenaBuilder {
             certified_shared_facts: self.certified_shared_visits,
             shared_mapping_rows,
             checked_total_facts: checked_total,
-            limit_facts: RETAINED_FACT_LIMIT,
+            limit_facts: RETAINED_CLOSURE_FACT_LIMIT,
         }))
     }
 }

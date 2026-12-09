@@ -111,7 +111,7 @@ impl PublishedValueArenaBuilder {
                     certified_shared,
                 );
                 let facts = certified_shared
-                    .filter(|_| checked_total.is_some_and(|n| n <= RETAINED_FACT_LIMIT))
+                    .filter(|_| checked_total.is_some_and(|n| n <= RETAINED_CLOSURE_FACT_LIMIT))
                     .ok_or_else(|| {
                         PublishedValueError::SharedCertificateVisitBudget(Box::new(
                             PublicationSharedCertificateVisitRefusal {
@@ -122,7 +122,7 @@ impl PublishedValueArenaBuilder {
                                 incoming_shared_facts: shape.visits,
                                 adjusted_certified_shared_facts: certified_shared,
                                 checked_total_facts: checked_total,
-                                limit_facts: RETAINED_FACT_LIMIT,
+                                limit_facts: RETAINED_CLOSURE_FACT_LIMIT,
                             },
                         ))
                     })?;

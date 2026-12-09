@@ -362,7 +362,8 @@ impl PublishedValueArenaBuilder {
         );
         let next_owner_visits = owner_visits
             .filter(|_| {
-                legacy_visits.is_some() && total.is_some_and(|cached| cached <= RETAINED_FACT_LIMIT)
+                legacy_visits.is_some()
+                    && total.is_some_and(|cached| cached <= RETAINED_CLOSURE_FACT_LIMIT)
             })
             .ok_or_else(|| {
                 self.failed_budget = true;
@@ -377,7 +378,7 @@ impl PublishedValueArenaBuilder {
                         certified_shared_facts: self.certified_shared_visits,
                         checked_total_facts: total,
                         checked_legacy_visits: legacy_visits,
-                        limit_facts: RETAINED_FACT_LIMIT,
+                        limit_facts: RETAINED_CLOSURE_FACT_LIMIT,
                     },
                 ))
             })?;

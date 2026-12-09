@@ -1,4 +1,5 @@
 //! Own a regional draft through exact certification and original binding.
+use std::fmt::Write;
 use std::mem::size_of;
 
 use super::region_body_accounting::RegionBodyPayments;
@@ -12,6 +13,7 @@ use super::row_backing_accounting::RegionRowBackingIndex;
 use super::source_preparation::RelocatedSources;
 use super::*;
 use crate::published_value::region_import_census::census;
+use crate::published_value::region_import_census::selected_census;
 
 pub struct RegionRootSlots {
     pub slots: Vec<(PublishedNodeId, PublishedRootSlot)>,
@@ -56,7 +58,9 @@ fn import_refusal_phase(
 
 fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueArena) -> String {
     let mut seen = [0u64; NODE_LIMIT.div_ceil(u64::BITS as usize)];
-    let mut counts = [0usize; 3];
+    let mut counts = [0usize; 5];
+    let mut first_provider = None;
+    let mut first_node = None;
     let mut work = 16_384usize;
     let complete = region
         .rows
@@ -90,10 +94,18 @@ fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueA
                     let word = &mut seen[node.index() / u64::BITS as usize];
                     if *word & bit == 0 {
                         *word |= bit;
+                        first_node.get_or_insert(node);
                         counts[match value {
                             PublishedNode::SourceArtifact(_) => 0,
                             PublishedNode::Depset(_) => 1,
-                            _ => 2,
+                            PublishedNode::Provider(provider) => {
+                                if let Some(id) = provider.identity.as_ref().user_id() {
+                                    first_provider.get_or_insert((id.exported_name(), node));
+                                }
+                                2
+                            }
+                            PublishedNode::FileTarget(_) => 3,
+                            _ => 4,
                         }] += 1;
                     }
                     Ok(())
@@ -102,10 +114,20 @@ fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueA
         })
         .is_ok();
     let suffix = if complete { "" } else { "+" };
-    format!(
-        "file/depset/other demands {}/{}/{}{suffix}",
-        counts[0], counts[1], counts[2]
-    )
+    let mut demand = format!(
+        "demands(file/depset/provider/target/other)={}/{}/{}/{}/{}{suffix}",
+        counts[0], counts[1], counts[2], counts[3], counts[4]
+    );
+    let selected = if let Some((name, node)) = first_provider {
+        let _ = write!(demand, " provider={name:.32}");
+        Some(node)
+    } else {
+        first_node
+    };
+    if let Some(node) = selected {
+        let _ = write!(demand, " first {}", selected_census(arena, node));
+    }
+    demand
 }
 
 struct GroupedImportSeed {

@@ -191,29 +191,33 @@ fn same_backing_shares_model_facts_and_preserves_joint_wrapper_aliases() {
 
 #[test]
 fn import_at_limit_requires_exact_model_backing_reuse() {
-    use crate::published_value::builder::import_accounting::tests::leaf;
+    use crate::published_value::builder::import_accounting::tests::fact_leaves;
 
     let (shared, _) = graph(false, false);
     let (distinct, _) = graph(true, false);
-    let filler = RETAINED_FACT_LIMIT - shared.shape().visits;
-    let left = leaf(NODE_LIMIT);
-    let right = leaf(filler - NODE_LIMIT);
+    let filler = RETAINED_CLOSURE_FACT_LIMIT - shared.shape().visits;
+    let leaves = fact_leaves(filler, 0).collect::<Vec<_>>();
     let mut builder = PublishedValueArenaBuilder::new();
-    builder.import(left.clone()).unwrap();
-    builder.import(right.clone()).unwrap();
-    let raw = left.0.local_shape.visits + right.0.local_shape.visits + shared.0.local_shape.visits;
+    for leaf in &leaves {
+        builder.import(leaf.clone()).unwrap();
+    }
+    let raw = filler + shared.0.local_shape.visits;
     builder.import(shared).unwrap();
     assert_eq!(builder.import_visits, raw);
-    assert!(raw > RETAINED_FACT_LIMIT);
-    assert_eq!(builder.checked_cached_visits(), Some(RETAINED_FACT_LIMIT));
+    assert!(raw > RETAINED_CLOSURE_FACT_LIMIT);
+    assert_eq!(
+        builder.checked_cached_visits(),
+        Some(RETAINED_CLOSURE_FACT_LIMIT)
+    );
 
     let mut refused = PublishedValueArenaBuilder::new();
-    refused.import(left).unwrap();
-    refused.import(right).unwrap();
+    for leaf in leaves {
+        refused.import(leaf).unwrap();
+    }
     assert!(matches!(
         refused.import(distinct),
         Err(PublishedValueError::ImportRetainedVisitBudget(report))
-            if report.checked_total_facts.is_some_and(|total| total > RETAINED_FACT_LIMIT)
+            if report.checked_total_facts.is_some_and(|total| total > RETAINED_CLOSURE_FACT_LIMIT)
     ));
     assert_eq!(refused.import_visits, filler);
     assert!(refused.failed_budget);

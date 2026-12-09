@@ -649,7 +649,7 @@ impl PublishedValueArenaBuilder {
         self.observe_closure_depth(shape.depth)?;
         self.charge_closure_visit()?;
         self.charge_owner_edge()?;
-        if shape.visits > RETAINED_FACT_LIMIT || self.import_visits != 0 {
+        if shape.visits > RETAINED_CLOSURE_FACT_LIMIT || self.import_visits != 0 {
             return Err(PublishedValueError::Limit("regional closure seed facts"));
         }
         self.adopt_regional_import_shape(arena)?;
@@ -676,7 +676,7 @@ impl PublishedValueArenaBuilder {
             || !self.rows.is_empty()
             || self.import_visits != 0
             || self.retained_backings.regional_row_overlaps != Some(0)
-            || shape.visits > RETAINED_FACT_LIMIT
+            || shape.visits > RETAINED_CLOSURE_FACT_LIMIT
         {
             return Err(PublishedValueError::Invalid("regional import group seed"));
         }

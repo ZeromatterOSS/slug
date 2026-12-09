@@ -72,10 +72,14 @@ fn recipe(captured: AnalysisDepset) -> RetainedArgsRecipe {
     graph
         .set_original_slot(root, PublishedRootSlot::new(root.index()).unwrap())
         .unwrap();
-    let arena = graph.seal(Arc::new(DescriptorOriginals)).unwrap();
-    let mapper =
-        RetainedArgsMapper::from_published(arena.value(root).unwrap(), Arc::new(NeverRender))
-            .unwrap();
+    let arena = graph
+        .seal(Arc::new(DescriptorOriginals::default()))
+        .unwrap();
+    published_recipe(arena.value(root).unwrap())
+}
+
+fn published_recipe(callable: PublishedValueRef) -> RetainedArgsRecipe {
+    let mapper = RetainedArgsMapper::from_published(callable, Arc::new(NeverRender)).unwrap();
     RetainedArgsRecipe::new(
         vec![RetainedArgCall::AddAll(RetainedVectorArg::new(
             RetainedVectorSource::Mapped {
@@ -160,6 +164,144 @@ fn result_publication_preserves_cross_provider_and_multi_action_callback_aliases
     assert_ne!(original, provider_split);
     assert_ne!(original, action_split);
     assert_eq!(original, result(false, false));
+}
+
+#[test]
+fn configured_observation_equality_preserves_aliases_above_local_fact_limit() {
+    use dice::Key;
+    use slug_loading_v2::LoadingPreparationOutcome;
+    use starlark::environment::Module;
+    use starlark::values::Value;
+    use starlark::values::tuple::AllocTuple;
+
+    use crate::analysis_value::published::StarlarkPublishedOriginals;
+    use crate::dice::ConfiguredNodeAnalysisObservationKey;
+
+    const PAYLOAD: &str = "equal native strings with independent frozen occurrences";
+    let native = AnalysisValue::string(PAYLOAD);
+    let donor = || {
+        let module = Module::new();
+        // Each donor owns this real tuple, including the reserved root cells.
+        let mut roots = vec![Value::new_none(); NODE_LIMIT];
+        roots[0] = module.heap().alloc(PAYLOAD);
+        module.set_extra_value(module.heap().alloc(AllocTuple(roots)));
+
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft
+            .charge_bytes(2 * NODE_LIMIT * std::mem::size_of::<Value<'_>>())
+            .unwrap();
+        let node = draft.reserve().unwrap();
+        let atom = draft.native_atom_borrowed(&native).unwrap();
+        draft.set_node(node, PublishedNode::Native(atom)).unwrap();
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let frozen = module.freeze().unwrap();
+        let originals =
+            StarlarkPublishedOriginals::new(frozen.owned_extra_value().unwrap(), Arc::from([]))
+                .unwrap();
+        let arena = draft.seal(Arc::new(originals)).unwrap();
+        assert!(arena.shape().visits <= RETAINED_FACT_LIMIT);
+        arena.value(node).unwrap()
+    };
+
+    let seal_result = |split_provider| {
+        let values = [donor(), donor()];
+        let frozen_occurrence = |value: &PublishedValueRef| {
+            value
+                .arena()
+                .originals()
+                .anchored_occurrence(value.original_slot().unwrap())
+                .unwrap()
+        };
+        assert_ne!(frozen_occurrence(&values[0]), frozen_occurrence(&values[1]));
+
+        let mut draft = PublishedValueArenaBuilder::new();
+        let edges = values.each_ref().map(|value| PublishedEdge::Imported {
+            arena: draft.import(value.arena().clone()).unwrap(),
+            node: value.node_id(),
+        });
+        let edges = draft.compact_edges(&edges).unwrap();
+        let receiver = draft.reserve().unwrap();
+        draft
+            .set_node(receiver, PublishedNode::Tuple(edges))
+            .unwrap();
+        draft
+            .set_original_slot(receiver, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let callable = draft.reserve().unwrap();
+        draft
+            .set_node(
+                callable,
+                PublishedNode::Intrinsic(PublishedIntrinsic {
+                    api: NativeCallableApiId::new("test.result_mapper", 1).unwrap(),
+                    parameters: Arc::from([]),
+                    return_annotation: None,
+                    receiver: Some(PublishedEdge::Local(receiver)),
+                }),
+            )
+            .unwrap();
+        draft
+            .set_original_slot(callable, PublishedRootSlot::new(1).unwrap())
+            .unwrap();
+        let originals = DescriptorOriginals {
+            imports: draft.imports().to_vec(),
+        };
+        let arena = draft.seal(Arc::new(originals)).unwrap();
+        assert!(arena.shape().visits > RETAINED_FACT_LIMIT);
+        assert!(arena.shape().visits <= RETAINED_CLOSURE_FACT_LIMIT);
+
+        let capture = AnalysisValue::with_original_origin(
+            native.clone(),
+            values[usize::from(split_provider)].clone(),
+        )
+        .unwrap();
+        let provider = ProviderOccurrence::new(
+            ProviderIdentity::user(ProviderId::new("//:unrelated.bzl", "Info").unwrap()),
+            [("captured", capture)],
+        );
+        let providers =
+            ProviderCollection::from_values(vec![ProviderValue::Occurrence(provider)], false)
+                .unwrap();
+        let owner = key("subject");
+        let root =
+            DerivedArtifactRoot::bin(owner.configuration().slug_configuration().unwrap().clone())
+                .unwrap();
+        let context =
+            Arc::new(ConfiguredActionOwnerContext::unresolved_default(owner.clone()).unwrap());
+        let mut result =
+            ConfiguredNodeResult::new_rule(owner, providers, None, RunfilesPackageDepset::empty());
+        result.actions = Arc::from([ConfiguredAction {
+            spec: ActionSpec::args_write(ArgsWriteSpec::new(
+                ActionOutput::new(root, "wide.params", ActionOutputKind::File),
+                published_recipe(arena.value(callable).unwrap()),
+                false,
+            )),
+            context,
+        }]);
+        result
+    };
+
+    let original = seal_result(false);
+    let restored = seal_result(false);
+    let split = seal_result(true);
+    assert_eq!(original.providers, split.providers);
+    assert_eq!(original.actions, split.actions);
+    let outcome = |value| LoadingPreparationOutcome::Complete(Ok(Arc::new(Ok(Arc::new(value)))));
+    let original = outcome(original);
+    let restored = outcome(restored);
+    let split = outcome(split);
+    assert!(ConfiguredNodeAnalysisObservationKey::validity(&original));
+    assert!(ConfiguredNodeAnalysisObservationKey::validity(&split));
+    assert!(ConfiguredNodeAnalysisObservationKey::equality(
+        &original, &restored
+    ));
+    assert!(!ConfiguredNodeAnalysisObservationKey::equality(
+        &original, &split
+    ));
+    assert!(!ConfiguredNodeAnalysisObservationKey::equality(
+        &split, &restored
+    ));
 }
 
 fn changed(
@@ -262,8 +404,10 @@ fn result_joint_publication_keeps_non_args_fields_action_context_and_count() {
 
 // This test never invokes callbacks. The binding supplies only descriptor root
 // slots; the fail-on-render driver above enforces that publication stays native.
-#[derive(Debug)]
-struct DescriptorOriginals;
+#[derive(Debug, Default)]
+struct DescriptorOriginals {
+    imports: Vec<PublishedValueArena>,
+}
 impl PublishedOriginalBinding for DescriptorOriginals {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -272,6 +416,6 @@ impl PublishedOriginalBinding for DescriptorOriginals {
         2
     }
     fn imported_arenas(&self) -> &[PublishedValueArena] {
-        &[]
+        &self.imports
     }
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::published_value::builder::import_accounting::tests::fact_leaves;
 
 fn maximum() -> PublicationNativeRetentionCensus {
     let stat = PublicationNativeStatistics {
@@ -37,21 +38,20 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
     let model_weak = Arc::downgrade(f.model());
     let (feature, _) = native_arena(vec![AnalysisValue::cc_toolchain_features(f)]);
     let arena_weak = Arc::downgrade(&feature.0);
-    // Two intrinsic records and four explicit arena references.
-    // Completion, one source header, two source backing probes, the
-    // feature row and probe, and the file summary and probe.
-    let work = 6usize + 22 + 1 + 2 + 2 + 2;
     let facts = channel.0.local_shape.visits + feature.0.local_shape.visits;
     let shared_rows = channel.sources()[0].data().root.repository_mapping.len();
     let shared_files = 1; // Both file certificates contain the canonical empty store.
-    let padding =
-        RETAINED_FACT_LIMIT + 1 + shared_rows + shared_files - 2 - 4 - facts - (NODE_LIMIT - 1);
+    let padding = RETAINED_CLOSURE_FACT_LIMIT + 1 + shared_rows + shared_files - 2 - 2 - facts;
+    let leaves = fact_leaves(padding, 1);
+    let references = 2 + leaves.len();
+    // Intrinsic records, arena encounters, completion, and backing probes.
+    let work = 2 + references + 22 + 1 + 2 + 2 + 2;
     let key = part(40, 1, vec![], vec![]);
     let validity = part(
         41,
         1,
         vec![],
-        vec![channel, feature, leaf(NODE_LIMIT - 1), leaf(padding)],
+        [channel, feature].into_iter().chain(leaves).collect(),
     );
     let key_weak = Arc::downgrade(&key);
     let validity_weak = Arc::downgrade(&validity);
@@ -63,10 +63,10 @@ fn real_final_refusal_retains_only_scalars_and_complete_format_layout_is_bounded
     let PublishedValueError::OwnerRetainedVisitBudget(mut report) = error else {
         panic!("expected final refusal: {error:?}")
     };
-    assert_eq!(report.complete_visits(), RETAINED_FACT_LIMIT + 1);
+    assert_eq!(report.complete_visits(), RETAINED_CLOSURE_FACT_LIMIT + 1);
     assert_eq!(report.shared_mapping_rows, shared_rows);
     assert_eq!(report.producer_work(), Some(work));
-    assert_eq!(report.declaration_reference_visits(), 4);
+    assert_eq!(report.declaration_reference_visits(), references);
     let native = report.closure_census().unwrap().native_retention().unwrap();
     assert!(native.feature_selected());
     assert_eq!(native.feature_occurrences(), 1);

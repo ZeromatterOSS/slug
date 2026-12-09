@@ -54,6 +54,28 @@ pub(in crate::published_value::builder) fn leaf(facts: usize) -> PublishedValueA
     assert_eq!(arena.shape().visits, facts);
     arena
 }
+
+/// Fill an aggregate with independent genuine leaves, including any stored
+/// references the enclosing certificate will retain for each leaf.
+pub(in crate::published_value::builder) fn fact_leaves(
+    facts: usize,
+    references_per_leaf: usize,
+) -> impl ExactSizeIterator<Item = PublishedValueArena> {
+    let count = facts.div_ceil(NODE_LIMIT + references_per_leaf);
+    let local = facts - count * references_per_leaf;
+    (0..count).map(move |index| leaf(local / count + usize::from(index < local % count)))
+}
+
+pub(in crate::published_value::builder) fn arena_with_facts(facts: usize) -> PublishedValueArena {
+    let mut builder = PublishedValueArenaBuilder::new();
+    for leaf in fact_leaves(facts, 1) {
+        builder.import(leaf).unwrap();
+    }
+    let arena = finish(builder).unwrap();
+    assert_eq!(arena.shape().visits, facts);
+    arena
+}
+
 pub(in crate::published_value::builder) fn finish(
     mut b: PublishedValueArenaBuilder,
 ) -> Result<PublishedValueArena, PublishedValueError> {
@@ -319,8 +341,8 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
         assert_eq!(import(&separate_page), (resident, facts - 4));
         assert_eq!(import(&second), (resident - 2, facts - 6));
 
-        let filler = RETAINED_FACT_LIMIT - facts + 2;
-        let leaves = [leaf(NODE_LIMIT), leaf(filler - NODE_LIMIT)];
+        let filler = RETAINED_CLOSURE_FACT_LIMIT - facts + 2;
+        let leaves = fact_leaves(filler, 0).collect::<Vec<_>>();
         let bound = |other: &PublishedValueArena| {
             let mut draft = PublishedValueArenaBuilder::new();
             for arena in &leaves {
@@ -335,11 +357,14 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
             draft.import(imports[1].clone())?;
             Ok::<_, PublishedValueError>(draft.cached_import_visits())
         };
-        assert_eq!(bound(&partial_page).unwrap(), Some(RETAINED_FACT_LIMIT));
+        assert_eq!(
+            bound(&partial_page).unwrap(),
+            Some(RETAINED_CLOSURE_FACT_LIMIT)
+        );
         assert!(matches!(
             bound(&equal),
             Err(PublishedValueError::ImportRetainedVisitBudget(report))
-                if report.checked_total_facts == Some(RETAINED_FACT_LIMIT + 2)
+                if report.checked_total_facts == Some(RETAINED_CLOSURE_FACT_LIMIT + 2)
         ));
     }
 }
@@ -573,13 +598,17 @@ fn sealed_import_work_and_fact_limits_are_independent_and_body_failure_commits_n
     for extra in [0, 1] {
         let other = leaf(NODE_LIMIT + extra);
         let mut b = PublishedValueArenaBuilder::new();
-        b.import(leaf(NODE_LIMIT)).unwrap();
+        let prior_facts = RETAINED_CLOSURE_FACT_LIMIT - NODE_LIMIT;
+        for leaf in fact_leaves(prior_facts, 0) {
+            b.import(leaf).unwrap();
+        }
+        let before_imports = b.imports.len();
         let before_bytes = b.charged_bytes();
         let before_active = b.arena_active.len();
         let result = b.import(other);
         assert_eq!(result.is_ok(), extra == 0);
         if extra == 0 {
-            assert_eq!(b.import_visits, RETAINED_FACT_LIMIT);
+            assert_eq!(b.import_visits, RETAINED_CLOSURE_FACT_LIMIT);
         } else {
             let Err(PublishedValueError::ImportRetainedVisitBudget(report)) = result else {
                 panic!("expected import visit refusal");
@@ -587,26 +616,26 @@ fn sealed_import_work_and_fact_limits_are_independent_and_body_failure_commits_n
             assert_eq!(
                 *report,
                 PublicationImportVisitRefusal {
-                    prior_raw_imports: NODE_LIMIT,
+                    prior_raw_imports: prior_facts,
                     incoming_local_facts: NODE_LIMIT + 1,
-                    adjusted_imports: Some(RETAINED_FACT_LIMIT + 1),
+                    adjusted_imports: Some(RETAINED_CLOSURE_FACT_LIMIT + 1),
                     raw_owner_facts: 0,
                     adjusted_owners: Some(0),
                     certified_shared_facts: 0,
-                    checked_total_facts: Some(RETAINED_FACT_LIMIT + 1),
-                    limit_facts: RETAINED_FACT_LIMIT,
+                    checked_total_facts: Some(RETAINED_CLOSURE_FACT_LIMIT + 1),
+                    limit_facts: RETAINED_CLOSURE_FACT_LIMIT,
                     regional_phase: None,
                     regional_census: None,
                 }
             );
-            assert_eq!(b.import_visits, NODE_LIMIT);
+            assert_eq!(b.import_visits, prior_facts);
             assert_eq!(
                 b.charged_bytes(),
                 before_bytes,
                 "I refusal precedes body/key growth"
             );
             assert_eq!(b.arena_active.len(), before_active);
-            assert_eq!(b.imports.len(), 1);
+            assert_eq!(b.imports.len(), before_imports);
             assert!(b.charge_bytes(0).is_err());
         }
     }
@@ -693,7 +722,7 @@ fn part(
 #[test]
 fn seal_caps_full_import_owner_shared_and_local_facts_independently_of_work() {
     for extra in [0, 1] {
-        let prior = pair(RETAINED_FACT_LIMIT - 8 + extra);
+        let prior = arena_with_facts(RETAINED_CLOSURE_FACT_LIMIT - 8 + extra);
         let owner = FunctionEvaluationOwner::new(
             FunctionOwnerDomain::ConfiguredRule,
             part(1, vec![], vec![]),
@@ -713,13 +742,13 @@ fn seal_caps_full_import_owner_shared_and_local_facts_independently_of_work() {
         assert!(b.charged_visits() < 32);
         let result = finish(b);
         if extra == 0 {
-            assert_eq!(result.unwrap().shape().visits, RETAINED_FACT_LIMIT);
+            assert_eq!(result.unwrap().shape().visits, RETAINED_CLOSURE_FACT_LIMIT);
         } else {
             assert!(matches!(
                 result,
                 Err(PublishedValueError::RetainedFactBudget(ref report))
-                    if report.checked_total_facts() == Some(RETAINED_FACT_LIMIT + 1)
-                        && report.limit_facts() == RETAINED_FACT_LIMIT
+                    if report.checked_total_facts() == Some(RETAINED_CLOSURE_FACT_LIMIT + 1)
+                        && report.limit_facts() == RETAINED_CLOSURE_FACT_LIMIT
             ));
         }
     }
@@ -728,9 +757,9 @@ fn seal_caps_full_import_owner_shared_and_local_facts_independently_of_work() {
 #[test]
 fn owner_constructor_checks_complete_work_plus_import_facts_before_retaining_parts() {
     for extra in [0, 1] {
-        // Constructor policy counts original D2 +one root reference R1;
-        // all three real arena bodies remain complete I. Work stays separate.
-        let prior = pair(RETAINED_FACT_LIMIT - 3 + extra);
+        let prior = arena_with_facts(RETAINED_CLOSURE_FACT_LIMIT - 3 + extra);
+        // Pay two intrinsic visits, one encounter per arena, and completion.
+        let constructor_work = 2 + 1 + prior.imports().len() + 22;
         let prior_weak = Arc::downgrade(&prior.0);
         let a = part(3, vec![], vec![]);
         let b = part(4, vec![prior], vec![]);
@@ -741,7 +770,7 @@ fn owner_constructor_checks_complete_work_plus_import_facts_before_retaining_par
         if extra == 0 {
             assert_eq!(
                 result.as_ref().unwrap().retained_shape().visits,
-                RETAINED_FACT_LIMIT
+                RETAINED_CLOSURE_FACT_LIMIT
             );
             assert_eq!(Arc::strong_count(&a), before.0 + 1);
         } else {
@@ -768,14 +797,14 @@ fn owner_constructor_checks_complete_work_plus_import_facts_before_retaining_par
                     1,
                     1,
                     2,
-                    27,
+                    constructor_work,
                     0,
-                    RETAINED_FACT_LIMIT - 3 + 1,
+                    RETAINED_CLOSURE_FACT_LIMIT - 3 + 1,
                     0,
                     0,
-                    Some(27),
-                    RETAINED_FACT_LIMIT + 1,
-                    RETAINED_FACT_LIMIT
+                    Some(constructor_work),
+                    RETAINED_CLOSURE_FACT_LIMIT + 1,
+                    RETAINED_CLOSURE_FACT_LIMIT
                 )
             );
             assert_eq!(report.declaration_reference_visits(), 1);
@@ -792,15 +821,5 @@ fn owner_constructor_checks_complete_work_plus_import_facts_before_retaining_par
     }
 }
 
-// Compose genuine sealed leaves; two actual stored import references are part
-// of the requested certificate. No shape/count is overwritten.
-fn pair(facts: usize) -> PublishedValueArena {
-    let mut b = PublishedValueArenaBuilder::new();
-    b.import(leaf(NODE_LIMIT - 1)).unwrap();
-    b.import(leaf(facts - (NODE_LIMIT - 1) - 2)).unwrap();
-    let arena = finish(b).unwrap();
-    assert_eq!(arena.shape().visits, facts);
-    arena
-}
 #[path = "sealed_import_tests/retained_limit_tests.rs"]
 mod retained_limit_tests;
