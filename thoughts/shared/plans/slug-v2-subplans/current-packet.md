@@ -131,12 +131,12 @@ Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 470 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
-Derived File pages share exact descriptor groups in 32-output ordinal
-ranges. The paired extended replay credits 36,903 descriptor rows across
-admissions. The 12,662-row draft moves from a 131,122-fact import refusal
-to producer visits. Two earlier import closures still refuse, including
-a 3,486-row import at 137,070 facts. Both lanes reach 386 Archives and
-433 finalizations. The 131,072-fact and 27 s self-cquery gates remain open.
+Derived File pages credit 36,903 descriptor rows across import admissions.
+The 12,662-row O3 draft begins binding at 59,638 visits and binds 53 regions.
+The next import walk spends 3,161 visits, including 786–787 packed-word
+encounters and 518–523 inherited guard probes. Across three samples, both
+sites refuse at 65,536 visits. Other import closures still hit the fact cap.
+The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
 
