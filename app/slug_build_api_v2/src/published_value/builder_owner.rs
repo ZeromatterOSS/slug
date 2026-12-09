@@ -41,13 +41,31 @@ impl PublishedValueArenaBuilder {
         for _ in 0..c.visits {
             self.charge_visit()?;
         }
-        self.owner_nodes = self
-            .owner_nodes
+        let owner_nodes = self.owner_nodes;
+        let refuse = |builder: &Self| {
+            let local_rows = builder.rows.len();
+            let imported_resident_nodes = builder.imported_resident_nodes;
+            let checked_joint_total = owner_nodes
+                .checked_add(c.nodes)
+                .and_then(|nodes| nodes.checked_add(local_rows))
+                .and_then(|nodes| nodes.checked_add(imported_resident_nodes));
+            PublishedValueError::StorageNodeBudget(Box::new(PublicationStorageNodeRefusal {
+                context: PublicationStorageNodeContext::Storage,
+                local_rows,
+                owner_nodes,
+                imported_logical_nodes: builder.imported_nodes,
+                imported_resident_nodes,
+                requested_nodes: c.nodes,
+                checked_joint_total,
+                limit_nodes: NODE_LIMIT,
+            }))
+        };
+        self.owner_nodes = owner_nodes
             .checked_add(c.nodes)
-            .ok_or(PublishedValueError::Limit("storage nodes"))?;
+            .ok_or_else(|| refuse(self))?;
         if self.resident_node_count(self.rows.len()) > NODE_LIMIT {
             self.failed_budget = true;
-            return Err(PublishedValueError::Limit("storage nodes"));
+            return Err(refuse(self));
         }
         Ok(())
     }

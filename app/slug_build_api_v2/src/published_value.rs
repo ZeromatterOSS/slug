@@ -96,6 +96,7 @@ pub enum PublishedValueError {
     Limit(&'static str),
     ByteBudget(Box<PublicationByteRefusal>),
     EdgeBudget(Box<PublicationEdgeRefusal>),
+    StorageNodeBudget(Box<PublicationStorageNodeRefusal>),
     RetainedFactBudget(Box<PublicationRetainedFactRefusal>),
     ImportRetainedVisitBudget(Box<PublicationImportVisitRefusal>),
     OwnerCertificateVisitBudget(Box<PublicationOwnerCertificateVisitRefusal>),
@@ -116,6 +117,12 @@ impl fmt::Display for PublishedValueError {
                 write!(
                     f,
                     "published value: owner edges admission refused: {refusal:?}"
+                )
+            }
+            Self::StorageNodeBudget(refusal) => {
+                write!(
+                    f,
+                    "published value: storage nodes admission refused: {refusal:?}"
                 )
             }
             Self::RetainedFactBudget(refusal) => {
@@ -157,6 +164,42 @@ impl fmt::Display for PublishedValueError {
             Self::RegionalWork(refusal) => write!(f, "{refusal}"),
             _ => write!(f, "published value: {self:?}"),
         }
+    }
+}
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum PublicationStorageNodeContext {
+    Storage,
+    ImportBody {
+        depth: usize,
+        logical_nodes: usize,
+        certified_resident_nodes: usize,
+        reused_descriptors: usize,
+    },
+    RegionalSeed {
+        logical_nodes: usize,
+    },
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PublicationStorageNodeRefusal {
+    context: PublicationStorageNodeContext,
+    local_rows: usize,
+    owner_nodes: usize,
+    imported_logical_nodes: usize,
+    imported_resident_nodes: usize,
+    requested_nodes: usize,
+    checked_joint_total: Option<usize>,
+    limit_nodes: usize,
+}
+
+impl PublishedValueError {
+    fn with_storage_node_context(mut self, context: PublicationStorageNodeContext) -> Self {
+        if let Self::StorageNodeBudget(refusal) = &mut self
+            && refusal.context == PublicationStorageNodeContext::Storage
+        {
+            refusal.context = context;
+        }
+        self
     }
 }
 impl std::error::Error for PublishedValueError {

@@ -95,6 +95,7 @@ impl PublishedValueError {
             Self::Limit(_)
                 | Self::ByteBudget(_)
                 | Self::EdgeBudget(_)
+                | Self::StorageNodeBudget(_)
                 | Self::RetainedFactBudget(_)
                 | Self::ImportRetainedVisitBudget(_)
                 | Self::OwnerCertificateVisitBudget(_)

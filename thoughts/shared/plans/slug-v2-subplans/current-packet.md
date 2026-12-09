@@ -273,7 +273,9 @@ Charging ordinary occurrences to their native record clears capture. All 68
 selected O3 Analysis tests pass. Logical edge certification clears the
 `starlark` frozen-bind edge refusal. All 482 O3 Build API tests pass.
 The full diagnostic query reaches the resident-node limit in that bind at
-625.93 s and 3,898,548 KiB peak RSS. The self-query gate remains open.
+625.93 s and 3,898,548 KiB peak RSS. The narrow query measures 65,475 admitted
+resident nodes and 119 incoming distinct nodes from sealed imports, with zero
+local rows or owner nodes. The self-query gate remains open.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

@@ -170,26 +170,59 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         )
     );
 
-    let at_capacity = || {
+    let with_room = |room| {
         let mut builder = PublishedValueArenaBuilder::new();
         builder
             .charge_storage(crate::DepsetStorageCharge {
-                nodes: NODE_LIMIT - descriptors,
+                nodes: NODE_LIMIT - descriptors - room,
                 ..Default::default()
             })
             .unwrap();
         builder.import(first.clone()).unwrap();
         builder
     };
-    let mut admitted = at_capacity();
+    let mut admitted = with_room(0);
     admitted.import(second).unwrap();
     let admitted = finish(admitted).unwrap();
     assert_eq!(admitted.shape().nodes, NODE_LIMIT - descriptors + 264);
     assert_eq!(admitted.0.resident_nodes as usize, NODE_LIMIT);
-    assert!(matches!(
-        at_capacity().import(independent),
-        Err(PublishedValueError::Limit("storage nodes"))
-    ));
+
+    let requested = independent.0.local_resident_nodes as usize;
+    assert_eq!(requested, descriptors);
+    let mut rejected = with_room(requested - 1);
+    let (prior_bytes, prior_visits) = (rejected.import_bytes, rejected.import_visits);
+    let PublishedValueError::StorageNodeBudget(refusal) = rejected.import(independent).unwrap_err()
+    else {
+        panic!("expected resident node refusal");
+    };
+    assert_eq!(
+        refusal.context,
+        PublicationStorageNodeContext::ImportBody {
+            depth: 0,
+            logical_nodes: 132,
+            certified_resident_nodes: requested,
+            reused_descriptors: 0,
+        }
+    );
+    assert_eq!(refusal.local_rows, 0);
+    assert_eq!(
+        refusal.owner_nodes,
+        NODE_LIMIT - descriptors - requested + 1
+    );
+    assert_eq!(refusal.imported_logical_nodes, 132);
+    assert_eq!(refusal.imported_resident_nodes, descriptors);
+    assert_eq!(refusal.requested_nodes, requested);
+    assert_eq!(refusal.checked_joint_total, Some(NODE_LIMIT + 1));
+    assert_eq!(refusal.limit_nodes, NODE_LIMIT);
+    assert_eq!(rejected.imports.len(), 1);
+    assert!(rejected.matches_import(PublishedImportId::new(0).unwrap(), &first));
+    assert_eq!(rejected.imported_nodes, 132);
+    assert_eq!(rejected.imported_resident_nodes, descriptors);
+    assert_eq!(
+        (rejected.import_bytes, rejected.import_visits),
+        (prior_bytes, prior_visits)
+    );
+    assert!(rejected.charge_visit().is_err());
 }
 
 #[test]

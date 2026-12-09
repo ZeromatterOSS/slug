@@ -395,12 +395,17 @@ impl PublishedValueArenaBuilder {
             bytes: shape.bytes,
             visits: 0,
         };
-        if paid {
+        let result = if paid {
             self.retain_relocated_bytes(shape.bytes)?;
-            self.charge_storage_shape(charge)?;
+            self.charge_storage_shape(charge)
         } else {
-            self.charge_storage(charge)?;
-        }
+            self.charge_storage(charge)
+        };
+        result.map_err(|error| {
+            error.with_storage_node_context(PublicationStorageNodeContext::RegionalSeed {
+                logical_nodes: shape.nodes,
+            })
+        })?;
         self.record_import_storage(shape.nodes, charge)?;
         self.import_visits += shape.visits;
         self.import_depth = self.import_depth.max(shape.depth);

@@ -214,6 +214,12 @@ impl PublishedValueArenaBuilder {
             error
                 .with_byte_context(PublicationByteContext::ImportBody)
                 .with_edge_context(PublicationEdgeContext::ImportBody)
+                .with_storage_node_context(PublicationStorageNodeContext::ImportBody {
+                    depth,
+                    logical_nodes: shape.nodes,
+                    certified_resident_nodes: arena.0.local_resident_nodes as usize,
+                    reused_descriptors: repeated_descriptors,
+                })
         })?;
         self.record_import_storage(shape.nodes, storage)?;
         // Commit only after the complete body storage admission. A later
