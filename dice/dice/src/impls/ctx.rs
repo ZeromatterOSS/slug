@@ -179,6 +179,26 @@ impl BaseComputeCtx {
             .activation_closure(self.get_version(), roots, None)
     }
 
+    pub(crate) fn activation_node_diagnostic(
+        &self,
+        node: DiceNodeId,
+    ) -> Option<(&'static str, &'static str)> {
+        let evaluator = &self.data.0.0.ctx_data().async_evaluator;
+        if node.engine() != evaluator.dice.state_handle.engine_id() {
+            return None;
+        }
+        let key = DiceKey { index: node.node() };
+        let key_type = evaluator.dice.key_index.try_get(key)?.key_type_name();
+        let state = match evaluator.per_live_version_ctx.cache.get_finished(key) {
+            Some(Ok(value)) if !value.value().validity().is_transient() => "persistent",
+            Some(Ok(value)) if value.value().activation_deps().is_some() => "retained-transient",
+            Some(Ok(_)) => "unretained-transient",
+            Some(Err(_)) => "cancelled",
+            None => "no-completed-value",
+        };
+        Some((key_type, state))
+    }
+
     pub(crate) async fn activation_closure_with_transient_root(
         &self,
         completion: RootActivation,

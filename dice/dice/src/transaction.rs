@@ -73,6 +73,13 @@ impl DiceTransactionImpl {
             .await
     }
 
+    pub(crate) fn activation_node_diagnostic(
+        &self,
+        node: DiceNodeId,
+    ) -> Option<(&'static str, &'static str)> {
+        self.0.activation_node_diagnostic(node)
+    }
+
     #[cfg(test)]
     pub(crate) fn activation_history_len(
         &self,

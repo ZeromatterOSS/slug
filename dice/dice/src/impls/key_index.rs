@@ -171,11 +171,14 @@ impl DiceKeyIndex {
     }
 
     pub(crate) fn get(&self, key: DiceKey) -> &DiceKeyErased {
+        self.try_get(key).unwrap()
+    }
+
+    pub(crate) fn try_get(&self, key: DiceKey) -> Option<&DiceKeyErased> {
         let unpack = DiceKeyUnpacked::unpack(key);
         self.shards[unpack.shard_index as usize]
             .key_by_index
             .get(unpack.index_in_shard as usize)
-            .unwrap()
     }
 }
 

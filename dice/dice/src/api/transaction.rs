@@ -165,6 +165,16 @@ impl DiceTransaction {
             .await
     }
 
+    /// Returns the key type and completed-cache state of a node in this engine.
+    /// This observation never computes the node or establishes activation provenance.
+    #[doc(hidden)]
+    pub fn activation_node_diagnostic(
+        &self,
+        node: DiceNodeId,
+    ) -> Option<(&'static str, &'static str)> {
+        self.0.activation_node_diagnostic(node)
+    }
+
     #[cfg(test)]
     pub(crate) async fn activation_history_len(&self, node: DiceNodeId) -> usize {
         self.0.activation_history_len(node).await

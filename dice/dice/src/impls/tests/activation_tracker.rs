@@ -1266,6 +1266,19 @@ async fn transient_activation_closure_fences_root_receipts_and_unmarked_dependen
     let mut old = updater.commit().await;
     assert_eq!(old.compute(&key).await?, -2);
     let root = tracker.completed.lock().unwrap()[0].0.activation;
+    assert_eq!(
+        old.activation_node_diagnostic(root.node()),
+        Some((RetainedTransientKey::key_type_name(), "retained-transient"))
+    );
+    let injected = node_for(&tracker, Kind::Injected);
+    assert_eq!(
+        old.activation_node_diagnostic(injected),
+        Some((Injected::key_type_name(), "persistent"))
+    );
+    assert_eq!(
+        old.activation_node_diagnostic(DiceNodeId::new(root.node().engine(), u32::MAX)),
+        None
+    );
     let old_context = old.live_context_id();
     let closure = old
         .activation_closure_with_transient_root(root, old_context)
@@ -1305,6 +1318,10 @@ async fn transient_activation_closure_fences_root_receipts_and_unmarked_dependen
     let mut reopened = dice.updater_with_data(user_data(&tracker)).commit().await;
     assert_eq!(reopened.version(), root.version());
     assert_ne!(reopened.live_context_id(), old_context);
+    assert_eq!(
+        reopened.activation_node_diagnostic(root.node()),
+        Some((RetainedTransientKey::key_type_name(), "no-completed-value"))
+    );
     assert_eq!(reopened.compute(&key).await?, -2);
     let reopened_root = tracker.completed.lock().unwrap()[0].0.activation;
     assert_eq!(
@@ -1323,6 +1340,10 @@ async fn transient_activation_closure_fences_root_receipts_and_unmarked_dependen
 
     let other = Dice::builder().build(DetectCycles::Enabled);
     let other_transaction = other.updater().commit().await;
+    assert_eq!(
+        other_transaction.activation_node_diagnostic(root.node()),
+        None
+    );
     assert_eq!(
         other_transaction
             .activation_closure_with_transient_root(root, other_transaction.live_context_id())
@@ -1356,6 +1377,10 @@ async fn transient_activation_closure_fences_root_receipts_and_unmarked_dependen
     );
     let includes_unmarked = tracker.completed.lock().unwrap()[0].0.activation;
     let unmarked = node_for(&tracker, Kind::Transient);
+    assert_eq!(
+        newer.activation_node_diagnostic(unmarked),
+        Some((TransientKey::key_type_name(), "unretained-transient"))
+    );
     assert_eq!(
         newer
             .activation_closure_with_transient_root(includes_unmarked, newer.live_context_id())

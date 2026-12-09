@@ -1366,6 +1366,29 @@ struct QualificationGraphProgress {
     last_need: Option<QualificationNeed>,
 }
 
+fn bounded_terminal_diagnostic(error: &impl fmt::Display) -> String {
+    struct OneLine(String);
+
+    impl fmt::Write for OneLine {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            for ch in text.chars() {
+                let ch = if ch.is_control() { ' ' } else { ch };
+                if self.0.len() + ch.len_utf8() > 512 {
+                    return Err(fmt::Error);
+                }
+                self.0.push(ch);
+            }
+            Ok(())
+        }
+    }
+
+    let mut message = OneLine(String::new());
+    if fmt::write(&mut message, format_args!("{error}")).is_err() {
+        message.0.push_str("...");
+    }
+    message.0
+}
+
 impl QualificationGraphProgress {
     fn start_root(&mut self) {
         self.phase = QualificationGraphPhase::Root;
@@ -1735,6 +1758,10 @@ trait NativeCommandRoot: Clone {
 
     fn requires_completed_transient_root(&self, _terminal: &Self::Terminal) -> bool {
         false
+    }
+
+    fn qualification_terminal_diagnostic(&self, _terminal: &Self::Terminal) -> Option<String> {
+        None
     }
 
     async fn compute(
@@ -2383,6 +2410,16 @@ impl NativeCommandRoot for SingletonRootSingleBuildCommandKey {
 #[async_trait]
 impl NativeCommandRoot for CqueryCommandRoot {
     type Terminal = CqueryCommandTerminal;
+
+    fn qualification_terminal_diagnostic(&self, terminal: &Self::Terminal) -> Option<String> {
+        Some(match terminal.result.as_ref() {
+            Ok(_) => "cquery computed a successful result".to_owned(),
+            Err(error) => format!(
+                "cquery computed an error: {}",
+                bounded_terminal_diagnostic(error)
+            ),
+        })
+    }
 
     #[cfg(all(test, feature = "native-probe-observer"))]
     fn profile_root_frontiers(&self) -> bool {
@@ -7550,15 +7587,18 @@ impl WorkspaceRuntime {
                         let terminal_root_count = sealed.root_count();
                         let ordinary = guard.command().is_ordinary_extension_command();
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
-                        let selected = if attempt_root.requires_completed_transient_root(&terminal)
+                        let (selection, root_mode) = if attempt_root.requires_completed_transient_root(&terminal)
                             || ordinary && sealed.sealed.has_single_transient_root()
                         {
-                            sealed
-                                .select_with_transient_root(
-                                    &transaction,
-                                    Some(transaction.live_context_id()),
-                                )
-                                .await?
+                            (
+                                sealed
+                                    .select_with_transient_root(
+                                        &transaction,
+                                        Some(transaction.live_context_id()),
+                                    )
+                                    .await,
+                                "single transient root",
+                            )
                         } else if ordinary
                             && !allows_unavailable_roots
                             && (replaying_ordinary_extension
@@ -7569,14 +7609,37 @@ impl WorkspaceRuntime {
                                     &transaction,
                                     transaction.live_context_id(),
                                 )
-                                .await?;
+                                .await;
                             #[cfg(test)]
-                            self.native_demand_sessions
-                                .record_trace(NativeDemandTestTrace::CompletedRootClosureSelected);
-                            selected
+                            if selected.is_ok() {
+                                self.native_demand_sessions
+                                    .record_trace(NativeDemandTestTrace::CompletedRootClosureSelected);
+                            }
+                            (selected, "completed root batch")
                         } else {
-                            sealed.select(&transaction).await?
+                            (sealed.select(&transaction).await, "persistent roots")
                         };
+                        let selected = selection.map_err(|error| {
+                            if guard.qualification_graph.is_some()
+                                && let Some(outcome) = attempt_root.qualification_terminal_diagnostic(&terminal)
+                            {
+                                let mut message = format!(
+                                    "{error} ({root_mode}, {terminal_root_count} roots), {outcome}"
+                                );
+                                if let NativeDemandSessionError::Effect(CommandEffectError::Closure(
+                                    dice::ActivationClosureError::NotVerified { node, .. },
+                                )) = &error
+                                    && let Some((key, status)) = transaction.activation_node_diagnostic(*node)
+                                {
+                                    use fmt::Write as _;
+                                    let _ = write!(message, " (DICE key {key:.128}, live value {status})");
+                                }
+                                return NativeDemandSessionError::Computation(
+                                    anyhow::Error::new(error).context(message),
+                                );
+                            }
+                            error
+                        })?;
                         finish_probe_phase!(selection_phase);
                         begin_probe_phase!(preparation_phase, self, AcceptancePreparation);
                         let mut prepared = match guard
