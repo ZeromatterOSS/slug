@@ -290,7 +290,9 @@ most two bitmaps. When composing with a prior pair, it borrows the denser bitmap
 and pays to fold the sparser bitmap into its local mask. It omits the optional
 filter when visits run short. One closure bitmap covers typed keys for arenas,
 owners, shared inputs and callable sources. It merges occupied words and
-includes the prior root. Every possible match checks the exact guard.
+includes the prior root. The same filter keeps the highest arena admission
+ordinal for that suffix. Later ordinals exclude the suffix, while every
+possible match checks the exact guard.
 Guard lookup can follow one predecessor across an empty table of the queried
 kind. An arena anchor remains a candidate even when its table is empty.
 Admitted table capacity can memoize inherited arena and backing hits.

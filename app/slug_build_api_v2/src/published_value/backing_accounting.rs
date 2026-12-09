@@ -267,8 +267,12 @@ const CLOSURE_PRESENCE_WORDS: usize = u16::BITS as usize;
 #[derive(Debug, Default, Allocative)]
 pub(super) struct ClosurePresence {
     words: [u64; CLOSURE_PRESENCE_WORDS],
+    newest_arena: u32,
     occupied: u16,
 }
+
+const _: () =
+    assert!(size_of::<ClosurePresence>() == size_of::<([u64; CLOSURE_PRESENCE_WORDS], u64)>());
 
 impl ClosurePresence {
     fn bits(key: ClosureKey<'_>) -> [(usize, u64); 2] {
@@ -280,13 +284,21 @@ impl ClosurePresence {
     }
 
     fn insert(&mut self, key: ClosureKey<'_>) {
+        if let ClosureKey::Arena(arena) = key {
+            self.newest_arena = self.newest_arena.max(arena.0.0.admission_ordinal);
+        }
         for (word, bit) in Self::bits(key) {
             self.words[word] |= bit;
             self.occupied |= 1 << word;
         }
     }
 
-    fn might_contain(&self, bits: [(usize, u64); 2]) -> bool {
+    fn might_contain(&self, key: ClosureKey<'_>, bits: [(usize, u64); 2]) -> bool {
+        if let ClosureKey::Arena(arena) = key
+            && arena.0.0.admission_ordinal > self.newest_arena
+        {
+            return false;
+        }
         bits.into_iter()
             .all(|(word, bit)| self.words[word] & bit != 0)
     }
@@ -429,6 +441,7 @@ impl PublishedValueArenaBuilder {
                 presence.words[word] |= prior.words[word];
             }
             presence.occupied |= prior.occupied;
+            presence.newest_arena = presence.newest_arena.max(prior.newest_arena);
             if let Some(arena) = &previous.arena {
                 self.charge_visit()?;
                 presence.insert(ClosureKey::Arena(&arena.identity()));
@@ -530,7 +543,7 @@ impl PublishedValueArenaBuilder {
                             .lookup
                             .closure_presence
                             .as_ref()
-                            .is_none_or(|presence| presence.might_contain(bits)))
+                            .is_none_or(|presence| presence.might_contain(key, bits)))
             },
             |index| find(index, index.lookup.closure.as_ref()?),
         )
@@ -1665,6 +1678,58 @@ mod tests {
         assert_eq!(shared.remove_from(4), Some(0));
         assert_eq!(shared.backing_bytes, 32);
         assert!(child.retained_backings.seen.is_empty());
+    }
+
+    #[test]
+    fn sealed_arena_ordinals_reject_newer_guards_even_when_the_filter_matches() {
+        use super::super::import_accounting::tests::leaf;
+
+        let local = leaf(4);
+        let inherited = leaf(4);
+        let anchor = leaf(4);
+        let newer = leaf(4);
+        let seal = |arena: &PublishedValueArena, previous, anchor| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.track_regional_row_overlaps();
+            draft.keep_region_row_backing_index = true;
+            draft.retained_backings.first_row_index = previous;
+            draft.record_admitted_arena(arena.identity());
+            let mut lookup = draft
+                .take_region_row_backing_index(&Default::default())
+                .unwrap()
+                .unwrap();
+            let presence = Arc::get_mut(&mut lookup)
+                .unwrap()
+                .closure_presence
+                .as_mut()
+                .unwrap();
+            presence.words.fill(u64::MAX);
+            presence.occupied = u16::MAX;
+            draft.bind_region_closure_index(&mut lookup);
+            ImportedRowIndex {
+                arena: anchor,
+                lookup,
+                full_closure: true,
+            }
+        };
+        let previous = seal(&inherited, None, Some(anchor.clone()));
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.retained_backings.first_row_index = Some(seal(&local, Some(previous), None));
+        for arena in [&local, &inherited, &anchor] {
+            assert!(
+                draft
+                    .inherited_guard(ClosureKey::Arena(&arena.identity()))
+                    .unwrap()
+            );
+        }
+        draft.visits = NODE_LIMIT;
+        assert!(
+            !draft
+                .inherited_guard(ClosureKey::Arena(&newer.identity()))
+                .unwrap()
+        );
+        assert_eq!(draft.charged_visits(), NODE_LIMIT);
+        assert!(!draft.failed_budget);
     }
 
     #[test]

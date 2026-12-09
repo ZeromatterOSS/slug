@@ -128,14 +128,14 @@ Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 wor
 Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 470 Build API, 234 Analysis and eight pinned Bazel comparisons.
+O3 passes 471 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
 Derived File pages credit 36,903 descriptor rows across import admissions.
 The 12,662-row O3 draft begins binding at 59,638 visits and binds 53 regions.
-The next import walk spends 3,161 visits, including 786–787 packed-word
-encounters and 518–523 inherited guard probes. Across three samples, both
-sites refuse at 65,536 visits. Other import closures still hit the fact cap.
+Absent arenas cost 453–458 probes. Memos and full word tables could save
+six and eight visits. An ordinal bound cuts guard probes from 517–522 to
+396 and reaches 390 arena encounters before the 65,536-visit refusal.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

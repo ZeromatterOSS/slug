@@ -1516,6 +1516,7 @@ impl PublishedValueArenaBuilder {
                 resident_nodes: resident_nodes as u32,
                 local_resident_nodes: local_resident_nodes as u32,
                 file_rows,
+                admission_ordinal: 0,
                 owners: self.owner_roots.into(),
                 rows,
                 edges,

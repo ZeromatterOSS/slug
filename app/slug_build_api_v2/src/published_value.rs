@@ -259,6 +259,7 @@ pub enum ArenaFileRows {
 struct PublishedValueArenaStorage {
     rows: ArenaRows,
     file_rows: ArenaFileRows,
+    admission_ordinal: u32,
     edges: ArenaEdges,
     depset_inputs: Vec<u64>,
     imports: Arc<[PublishedValueArena]>,
@@ -332,7 +333,16 @@ impl PreparedPublishedValueArena {
         Ok(self.bind_checked(originals))
     }
 
-    fn bind_checked(self, originals: Arc<dyn PublishedOriginalBinding>) -> PublishedValueArena {
+    fn bind_checked(mut self, originals: Arc<dyn PublishedOriginalBinding>) -> PublishedValueArena {
+        use std::sync::atomic::AtomicU32;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        // Only an admitted arena can appear in a guard. Saturation leaves
+        // that arena and all later arenas conservatively in range.
+        static NEXT_ORDINAL: AtomicU32 = AtomicU32::new(1);
+        self.storage.admission_ordinal = NEXT_ORDINAL
+            .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+            .unwrap_or(u32::MAX);
         PublishedValueArena(Arc::new(PublishedValueArenaData {
             originals,
             storage: self.storage,
