@@ -447,7 +447,7 @@ impl RequestRevisionRuntime {
         observe: F,
     ) -> Result<(), RequestRevisionError>
     where
-        F: FnOnce(Vec<PathObservationDemand>) -> Result<PathObservationEpoch, RequestRevisionError>,
+        F: FnOnce(&PathObservationEpoch) -> Result<PathObservationEpoch, RequestRevisionError>,
     {
         let _owner = self.owner.lock().await;
         let current = self.dice.updater().existing_state().await;
@@ -456,14 +456,7 @@ impl RequestRevisionRuntime {
         }
         drop(current);
         validate_certificate_association(full_epoch, certificate)?;
-        let observed = observe(
-            certificate
-                .observations()
-                .observations()
-                .keys()
-                .cloned()
-                .collect(),
-        )?;
+        let observed = observe(certificate.observations())?;
         validate_reobserved_certificate(certificate, &observed)?;
         if !certificate
             .observations()
@@ -487,7 +480,7 @@ impl RequestRevisionRuntime {
         observe: F,
     ) -> Result<NativeFinalization, RequestRevisionError>
     where
-        F: FnOnce(Vec<PathObservationDemand>) -> Result<PathObservationEpoch, RequestRevisionError>,
+        F: FnOnce(&PathObservationEpoch) -> Result<PathObservationEpoch, RequestRevisionError>,
     {
         self.finalize_native_with_publication(
             terminal,
@@ -513,7 +506,7 @@ impl RequestRevisionRuntime {
         publish: P,
     ) -> Result<NativeFinalization, RequestRevisionError>
     where
-        F: FnOnce(Vec<PathObservationDemand>) -> Result<PathObservationEpoch, RequestRevisionError>,
+        F: FnOnce(&PathObservationEpoch) -> Result<PathObservationEpoch, RequestRevisionError>,
         P: FnOnce() -> std::io::Result<()>,
     {
         // Read transport identity before taking the publication owner. This
@@ -556,14 +549,7 @@ impl RequestRevisionRuntime {
         }
 
         validate_certificate_association(full_epoch, certificate)?;
-        let observed = observe(
-            certificate
-                .observations()
-                .observations()
-                .keys()
-                .cloned()
-                .collect(),
-        )?;
+        let observed = observe(certificate.observations())?;
         validate_reobserved_certificate(certificate, &observed)?;
         let unchanged = certificate
             .observations()
@@ -1167,7 +1153,7 @@ mod tests {
     }
 
     fn observe_certificate(
-        demands: Vec<PathObservationDemand>,
+        certificate: &PathObservationEpoch,
     ) -> Result<PathObservationEpoch, RequestRevisionError> {
         super::super::path_observation::observe_native(
             &(),
@@ -1175,7 +1161,7 @@ mod tests {
                 slug_workspace_v2::PathObservationInstanceId,
                 NormalizedAbsolutePath,
             )>(),
-            demands,
+            certificate.observations().keys().cloned(),
         )
         .map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))
     }

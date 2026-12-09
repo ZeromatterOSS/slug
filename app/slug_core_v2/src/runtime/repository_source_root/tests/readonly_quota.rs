@@ -917,6 +917,7 @@ fn native_source_contraction_cannot_borrow_another_reservations_claim() {
 #[ignore = "actual CLI Source snapshot and certified read through its selected owner"]
 fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
     use slug_workspace_v2::NormalizedAbsolutePath;
+    use slug_workspace_v2::PathObservationNamespace;
     use slug_workspace_v2::PathObservationOperation;
     use slug_workspace_v2::PathObservationResult;
     use slug_workspace_v2::PathOperationResult;
@@ -987,12 +988,43 @@ fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
         ))),
     )])
     .unwrap();
-    let fallback = certify(vec![bytes.clone()], &wrong).unwrap();
+    // Unrelated Host paths exceed the Source partition's path budget. A missing
+    // first component keeps these metadata observations cheap.
+    let component = "p".repeat(224);
+    let missing_host = (0..16).fold(workspace.path().join("missing"), |path, _| {
+        path.join(&component)
+    });
+    let mut mixed_demands = (0..1_200)
+        .map(|suffix| {
+            PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                NormalizedAbsolutePath::new(missing_host.join(suffix.to_string())).unwrap(),
+                PathObservationOperation::Lstat,
+            )
+        })
+        .collect::<Vec<_>>();
+    let host_path_bytes = mixed_demands
+        .iter()
+        .map(|demand| demand.path().as_path().as_os_str().len())
+        .sum::<usize>();
+    assert!(host_path_bytes > 4 * 1024 * 1024);
+    mixed_demands.push(bytes.clone());
+    let mixed_count = mixed_demands.len();
+    let fallback = certify(mixed_demands, &wrong).unwrap();
+    assert_eq!(fallback.observations().len(), mixed_count);
     assert_eq!(fallback.get(&bytes), first.get(&bytes));
+    assert!(fallback.observations().iter().all(|(demand, result)| {
+        demand.namespace() != PathObservationNamespace::Host
+            || matches!(
+                result.as_ref(),
+                PathObservationResult::Lstat(PathOperationResult::Missing)
+            )
+    }));
     assert_eq!(
         fixture.scope.snapshot().source_attempts,
         after.source_attempts + 1
     );
+    drop(fallback);
 
     let charged = fixture.scope.snapshot().source_attempts;
     let limit = fixture.scope.limits().source_attempts;

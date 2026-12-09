@@ -308,6 +308,15 @@ pub(super) fn reserve_capacity<T>(
     if capacity <= rows.len() {
         return Err(refusal());
     }
+    reserve_capacity_exact(rows, credit, resources, capacity)
+}
+
+pub(super) fn reserve_capacity_exact<T>(
+    rows: &mut Vec<T>,
+    credit: &mut Option<ResourceCredit>,
+    resources: &Arc<RepositoryRootResources>,
+    capacity: usize,
+) -> Result<(), RepositorySessionError> {
     let bytes = capacity
         .checked_mul(std::mem::size_of::<T>())
         .and_then(|n| n.checked_add(64))

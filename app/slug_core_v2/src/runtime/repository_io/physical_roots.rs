@@ -1082,6 +1082,7 @@ impl RepositoryMaterializer {
         ),
         RepositorySessionError,
     > {
+        const MAX_DEMANDS: usize = 131_072;
         let resources = {
             let state = self
                 .state
@@ -1095,14 +1096,46 @@ impl RepositoryMaterializer {
         };
         let mut credit = None;
         let mut rows = Vec::new();
+        let demands = demands.into_iter();
+        let (lower, upper) = demands.size_hint();
+        if lower > MAX_DEMANDS {
+            return Err(RepositorySessionError::NativeWorkspace(
+                "native observation demand limit".into(),
+            ));
+        }
+        if let Some(resources) = &resources
+            && lower != 0
+            && upper == Some(lower)
+        {
+            super::reservations::reserve_capacity_exact(&mut rows, &mut credit, resources, lower)
+                .map_err(|_| {
+                RepositorySessionError::NativeWorkspace(
+                    format!("native observation input storage refused for {lower} rows").into(),
+                )
+            })?;
+        }
         for demand in demands {
-            if rows.len() == 131072 {
+            if rows.len() == MAX_DEMANDS {
                 return Err(RepositorySessionError::NativeWorkspace(
                     "native observation demand limit".into(),
                 ));
             }
             if let Some(resources) = &resources {
-                super::reservations::reserve_capacity(&mut rows, &mut credit, resources, 131072)?;
+                super::reservations::reserve_capacity(
+                    &mut rows,
+                    &mut credit,
+                    resources,
+                    MAX_DEMANDS,
+                )
+                .map_err(|_| {
+                    RepositorySessionError::NativeWorkspace(
+                        format!(
+                            "native observation input growth refused after {} rows",
+                            rows.len()
+                        )
+                        .into(),
+                    )
+                })?;
             }
             rows.push(demand);
         }
@@ -1111,7 +1144,7 @@ impl RepositoryMaterializer {
     pub(super) fn split_physical_demands(
         &self,
         token: RepositorySessionToken,
-        demands: Vec<PathObservationDemand>,
+        mut demands: Vec<PathObservationDemand>,
     ) -> Result<PhysicalObservationBatch, RepositorySessionError> {
         let scope = self.command_source_scope(token)?;
         // Need frontiers already group rows by namespace. Other callers may
@@ -1120,14 +1153,16 @@ impl RepositoryMaterializer {
         let requested = |instance| {
             let namespace = PathObservationNamespace::Materialization(instance);
             if grouped {
-                demands
-                    .binary_search_by_key(&namespace, PathObservationDemand::namespace)
-                    .is_ok()
+                let start = demands.partition_point(|demand| demand.namespace() < namespace);
+                demands[start..].partition_point(|demand| demand.namespace() == namespace)
             } else {
-                demands.iter().any(|demand| demand.namespace() == namespace)
+                demands
+                    .iter()
+                    .filter(|demand| demand.namespace() == namespace)
+                    .count()
             }
         };
-        let (credit, rows) = {
+        let (credit, rows, matched) = {
             let state = self
                 .state
                 .lock()
@@ -1138,20 +1173,36 @@ impl RepositoryMaterializer {
                     SourceServiceError::ForeignScope,
                 ));
             }
-            let eligible = |row: &RetainedRepositoryRoot| {
-                row.root.is_physical()
-                    && requested(row.observation_instance)
+            let matching = |row: &RetainedRepositoryRoot| {
+                if !row.root.is_physical() {
+                    return 0;
+                }
+                let count = requested(row.observation_instance);
+                if count != 0
                     && active.entries.iter().any(|entry| {
                         Arc::ptr_eq(&entry.request, &row.request)
                             && row_matches_result(row, &entry.result)
                     })
+                {
+                    count
+                } else {
+                    0
+                }
             };
-            let count = state
+            let (count, matched) = state
                 .accepted_roots
                 .iter()
                 .chain(&active.provisional_roots)
-                .filter(|row| eligible(row))
-                .count();
+                .map(matching)
+                .filter(|count| *count != 0)
+                .try_fold((0usize, 0usize), |(roots, matched), count| {
+                    Some((roots.checked_add(1)?, matched.checked_add(count)?))
+                })
+                .ok_or_else(|| {
+                    RepositorySessionError::NativeWorkspace(
+                        "physical observation count overflow".into(),
+                    )
+                })?;
             if count == 0 {
                 return Ok(PhysicalObservationBatch {
                     legacy: demands,
@@ -1163,40 +1214,63 @@ impl RepositoryMaterializer {
             let domain = state.claim_domain.as_ref().ok_or_else(|| {
                 RepositorySessionError::NativeWorkspace("missing physical selection domain".into())
             })?;
-            let bytes = demands
-                .len()
-                .checked_mul(4 * std::mem::size_of::<PathObservationDemand>() + 256)
+            let passthrough = demands.len().checked_sub(matched).ok_or_else(|| {
+                RepositorySessionError::NativeWorkspace(
+                    "physical observation count exceeds input".into(),
+                )
+            })?;
+            // Prepay the matched demand vectors and duplicate set. Unmatched
+            // rows stay in the input's original, already admitted vector.
+            let bytes = matched
+                .checked_mul(2 * std::mem::size_of::<PathObservationDemand>() + 64)
                 .and_then(|n| {
-                    n.checked_add(
-                        count
-                            * (std::mem::size_of::<RetainedRepositoryRoot>() * 4
-                                + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
-                                + 128),
-                    )
+                    n.checked_add(count.checked_mul(
+                        std::mem::size_of::<RetainedRepositoryRoot>() * 4
+                            + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
+                            + 128,
+                    )?)
+                })
+                .and_then(|n| {
+                    n.checked_add(crate::runtime::path_observation::native_batch_merge_bytes(
+                        demands.len(),
+                        count.checked_add(usize::from(passthrough != 0))?,
+                    )?)
                 })
                 .ok_or_else(|| {
                     RepositorySessionError::NativeWorkspace(
                         "physical observation storage overflow".into(),
                     )
                 })?;
-            let credit = domain.reserve_observation(bytes)?;
-            let rows = state
-                .accepted_roots
-                .iter()
-                .map(|row| (row, false))
-                .chain(
-                    active
-                        .provisional_roots
-                        .iter()
-                        .map(|row| (row, staged_provisional_root(row, active))),
+            let credit = domain.reserve_observation(bytes).map_err(|_| {
+                let live = domain.resources().snapshot().retained_bytes;
+                RepositorySessionError::NativeWorkspace(
+                    format!(
+                        "physical observation reservation refused (roots={count}, matched={matched}, passthrough={passthrough}, requested_bytes={bytes}, live_bytes={live})"
+                    )
+                    .into(),
                 )
-                .filter(|(row, _)| eligible(row))
-                .map(|(row, staged)| (row.clone(), staged))
-                .collect::<Vec<_>>();
-            (credit, rows)
+            })?;
+            let mut rows = Vec::with_capacity(count);
+            rows.extend(
+                state
+                    .accepted_roots
+                    .iter()
+                    .map(|row| (row, false))
+                    .chain(
+                        active
+                            .provisional_roots
+                            .iter()
+                            .map(|row| (row, staged_provisional_root(row, active))),
+                    )
+                    .filter_map(|(row, staged)| {
+                        let count = matching(row);
+                        (count != 0).then(|| (row.clone(), staged, count))
+                    }),
+            );
+            (credit, rows, matched)
         };
         let mut physical = Vec::with_capacity(rows.len());
-        for (row, staged) in rows {
+        for (row, staged, count) in rows {
             let RetainedRootOwner::Physical(root) = &row.root else {
                 unreachable!()
             };
@@ -1227,18 +1301,24 @@ impl RepositoryMaterializer {
             }
             physical.push(PhysicalObservationRoot {
                 row,
-                demands: Vec::new(),
+                demands: Vec::with_capacity(count),
                 staged,
             });
         }
-        let mut legacy = Vec::new();
         let mut paths = 0usize;
-        let mut seen = starlark_map::small_set::SmallSet::new();
-        for demand in demands {
-            if let Some(owner) = physical.iter_mut().find(|physical| {
+        let mut seen = starlark_map::small_set::SmallSet::with_capacity(matched);
+        let mut result = Ok(());
+        demands.retain(|demand| {
+            if result.is_err() {
+                return true;
+            }
+            let Some(owner) = physical.iter_mut().find(|physical| {
                 PathObservationNamespace::Materialization(physical.row.observation_instance)
                     == demand.namespace()
-            }) {
+            }) else {
+                return true;
+            };
+            result = (|| {
                 let row = &owner.row;
                 let path = demand.path().as_path();
                 paths = paths
@@ -1265,11 +1345,12 @@ impl RepositoryMaterializer {
                         "physical demand refused before IO".into(),
                     ));
                 }
-                owner.demands.push(demand);
-            } else {
-                legacy.push(demand);
-            }
-        }
+                owner.demands.push(demand.clone());
+                Ok(())
+            })();
+            false
+        });
+        result?;
         physical.retain(|physical| !physical.demands.is_empty());
         for physical in &physical {
             let batch = &physical.demands;
@@ -1305,7 +1386,7 @@ impl RepositoryMaterializer {
             }
         }
         Ok(PhysicalObservationBatch {
-            legacy,
+            legacy: demands,
             physical,
             scope,
             _credit: Some(credit),

@@ -17,10 +17,10 @@ fn finalize_epoch_for_test(
             .unwrap();
         runtime
             .request_revision
-            .finalize_native(&terminal, certificate, selected, epoch, |demands| {
+            .finalize_native(&terminal, certificate, selected, epoch, |certificate| {
                 runtime
                     .repository_materializer
-                    .observe_native(token, demands)
+                    .observe_native(token, certificate.observations().keys().cloned())
                     .map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))
             })
             .await

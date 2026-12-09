@@ -263,32 +263,28 @@ and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
 Offline Bazel returns the self-query label. Installed O3 locked Generate captures
-903 entries. The 196,608-fact closure limit clears the CrateInfo retained gate.
-One fresh work ledger for native binding clears the `starlark_syntax` bind
-refusal. All 481 O3 Build API tests pass. The full diagnostic query reaches
-`starlark` provider 3 at 627.56 s and 3,861,608 KiB peak RSS. Compiled inspection
-preserves unused host work credit. All 66 selected O3 Analysis tests pass.
-Typed File and transitive depset reuse advances the narrow `DepInfo` capture.
-Charging ordinary occurrences to their native record clears capture. All 68
-selected O3 Analysis tests pass. Logical edge certification clears the
-`starlark` frozen-bind edge refusal. All 482 O3 Build API tests pass.
-The narrow query measured 65,594 resident nodes from distinct sealed imports
-with zero local rows or owner nodes. Separate local and closure admission
-clears that refusal. All 483 O3 Build API tests pass. The full diagnostic
-refuses 197,496 facts against 196,608 at 624.00 s and 3,945,672 KiB peak RSS.
-Exact File and native Label reuse shrinks the demanded `DepInfo` guard to
-165,465 facts. A fixed 262,144-fact closure envelope clears that refusal.
-All 484 O3 Build API tests and the wider configured alias comparison pass.
-The full query now reaches `slug_starlark_v2` `DepInfo` capture. It refuses
-at 65,536 native visits with 7,717 host visits left, 625.80 s elapsed and
-3,978,320 KiB peak RSS. The narrow O3 probe locates the first refusal in
-`transitive_crates` at an ordinary value record after 8,834 prior visits.
-Configured capture and emission now share an explicit work bank. All 487 O3
-Build API and 68 selected Analysis tests pass. The narrow query clears capture
-and reaches the frozen-bind edge limit at 400.58 s and 2,619,684 KiB peak RSS.
-Separate local and logical edge ledgers clear that bind. All 489 O3 Build API
-tests pass. Request revision now refuses a native reservation during Host file
-revalidation at 401.98 s and 2,621,632 KiB peak RSS.
+903 entries. Exact File and Label reuse, separate resident closure admission,
+and a 262,144-fact certificate envelope clear `starlark` freeze admission.
+A dedicated configured capture work bank and independent backing and logical
+edge ledgers clear `slug_starlark_v2` capture and bind. The focused query reaches
+request revision at 401.98 s and 2,621,632 KiB peak RSS. The latest O3 cohorts
+pass 489 Build API and 68 selected Analysis tests.
+
+Late revalidation applies the 4 MiB Source path limit only to matched Source
+demands. General roots pay for their routed rows, and mixed merges pay for
+shared descriptors. The revision owner supplies a borrowed certificate and
+the observer reserves one input vector. Five focused Core tests and three
+installed checks pass at O3, including mixed Host and Source demand admission
+and late Host mutation before publication.
+
+The full locked O3 self-query returns all 903 Generate entries and reaches
+`slug_bzlmod_v2` `DepInfo` capture. It refuses 48 bytes against 41 remaining
+in the 128 MiB local publication bank, with 123,738,345 bytes attributed to
+producer scratch and no imports or owner bytes. Elapsed time is 627.61 s and
+peak RSS is 4,210,352 KiB. Resolve capture admission before comparative tuning.
+
+The [prior freeze and capture receipts](https://github.com/ZeromatterOSS/slug/blob/d750b0422fa62e8e4849040122d7997f85f9969d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L291)
+retain intermediate failure counts and timings.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

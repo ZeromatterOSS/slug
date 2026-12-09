@@ -304,6 +304,18 @@ pub(super) fn merge_native_batches<'a>(
     ))
 }
 
+#[cfg(target_os = "linux")]
+pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<usize> {
+    if batches <= 1 {
+        return Some(0);
+    }
+    let entry = std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>();
+    // A growing input vector can overlap its replacement. The stable sort or
+    // the final sorted map can coexist with that vector, in separate phases.
+    // Reserve the map's hashes and index in addition to its entry cells.
+    rows.max(4).checked_mul(3 * entry + 64)?.checked_add(512)
+}
+
 fn observe_with(
     retained: &RetainedMaterializationRoots<'_>,
     demands: impl IntoIterator<Item = PathObservationDemand>,

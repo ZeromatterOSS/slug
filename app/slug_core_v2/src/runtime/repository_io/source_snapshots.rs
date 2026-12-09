@@ -341,30 +341,75 @@ impl RepositoryMaterializer {
     pub(super) fn split_source_demands(
         &self,
         token: RepositorySessionToken,
-        demands: Vec<PathObservationDemand>,
+        mut demands: Vec<PathObservationDemand>,
     ) -> Result<SourceObservationBatch, RepositorySessionError> {
+        const MAX_ROOTS: usize = slug_bzlmod_v2::REPOSITORY_WORKSPACE_MAX_READ_VIEWS;
+        const MAX_PATH_BYTES: usize = 4 * 1024 * 1024;
+
+        let passthrough = |legacy, scope| {
+            Ok(SourceObservationBatch {
+                legacy,
+                rows: Vec::new(),
+                scope,
+                _credit: None,
+            })
+        };
         let scope = self.command_source_scope(token)?;
-        let (rows, credit) = {
+        let (credit, mut rows) = {
             let state = self.state.lock().map_err(|_| refusal())?;
             let active = matching_active(&state, token)?;
             if active.source_snapshots.is_empty() {
-                return Ok(SourceObservationBatch {
-                    legacy: demands,
-                    rows: Vec::new(),
-                    scope,
-                    _credit: None,
-                });
+                return passthrough(demands, scope);
+            }
+            let mut per_root = [0usize; MAX_ROOTS];
+            let mut matching = 0usize;
+            let mut paths = 0usize;
+            for demand in &demands {
+                let namespace = demand.namespace();
+                if namespace == PathObservationNamespace::Host {
+                    continue;
+                }
+                let Some(index) = active
+                    .source_snapshots
+                    .iter()
+                    .position(|row| row.root.anchor().namespace() == namespace)
+                else {
+                    continue;
+                };
+                matching += 1;
+                let count = per_root.get_mut(index).ok_or_else(|| {
+                    RepositorySessionError::NativeWorkspace("Source observation root limit".into())
+                })?;
+                *count += 1;
+                paths = demand
+                    .path()
+                    .retained_storage_bytes()
+                    .and_then(|bytes| paths.checked_add(bytes))
+                    .ok_or_else(|| {
+                        RepositorySessionError::NativeWorkspace(
+                            format!(
+                                "Source observation path forecast overflow after {matching} demands"
+                            )
+                            .into(),
+                        )
+                    })?;
+            }
+            if matching == 0 {
+                return passthrough(demands, scope);
+            }
+            let roots = per_root.iter().filter(|count| **count != 0).count();
+            if paths > MAX_PATH_BYTES {
+                return Err(RepositorySessionError::NativeWorkspace(
+                    format!("Source observation path limit: {paths}/{MAX_PATH_BYTES} bytes, {matching} demands, {roots} roots").into(),
+                ));
             }
             let general = active.general.as_ref().ok_or_else(refusal)?;
-            let paths = demands.iter().try_fold(0usize, |n, d| {
-                n.checked_add(d.path().retained_storage_bytes().ok_or_else(refusal)?)
-                    .ok_or_else(refusal)
-            })?;
-            if paths > 4 * 1024 * 1024 {
-                return Err(refusal());
-            }
-            let bytes = demands
-                .len()
+            let forecast_refusal = || {
+                RepositorySessionError::NativeWorkspace(
+                    format!("Source observation metadata forecast overflow: {matching} demands, {roots} roots").into(),
+                )
+            };
+            let source_bytes = matching
                 .checked_mul(
                     8 * std::mem::size_of::<PathObservationDemand>()
                         + 8 * std::mem::size_of::<Arc<PathObservationResult>>()
@@ -373,45 +418,69 @@ impl RepositoryMaterializer {
                 .and_then(|n| n.checked_add(paths.checked_mul(8)?))
                 .and_then(|n| {
                     n.checked_add(
-                        active.source_snapshots.len()
-                            * (4 * std::mem::size_of::<SourceSnapshotRow>() + 256)
-                            + 4096,
+                        roots * (4 * std::mem::size_of::<SourceSnapshotRow>() + 256) + 4096,
                     )
                 })
-                .ok_or_else(refusal)?;
-            let credit = general
-                .resources()
-                .reserve(bytes, 0, 0)
-                .map_err(|_| refusal())?;
-            (active.source_snapshots.clone(), credit)
+                .ok_or_else(forecast_refusal)?;
+            // A mixed merge clones descriptor rows for all contributing
+            // epochs. It does not clone their paths or observation bodies.
+            let merge_bytes = super::super::path_observation::native_batch_merge_bytes(
+                demands.len(),
+                roots + usize::from(matching != demands.len()),
+            )
+            .ok_or_else(forecast_refusal)?;
+            let bytes = source_bytes
+                .checked_add(merge_bytes)
+                .ok_or_else(forecast_refusal)?;
+            let credit = general.resources().reserve(bytes, 0, 0).map_err(|_| {
+                RepositorySessionError::NativeWorkspace(
+                    format!("Source observation metadata reservation refused: {bytes} bytes ({merge_bytes} merge), {matching} demands, {roots} roots").into(),
+                )
+            })?;
+            let mut rows = Vec::with_capacity(roots);
+            for (row, count) in active.source_snapshots.iter().zip(per_root) {
+                if count != 0 {
+                    rows.push((row.clone(), Vec::with_capacity(count)));
+                }
+            }
+            (credit, rows)
         };
         let current_scope = scope.as_ref().ok_or_else(refusal)?;
-        let mut rows = rows
-            .into_iter()
-            .map(|row| (row, Vec::new()))
-            .collect::<Vec<_>>();
-        let mut legacy = Vec::new();
-        for demand in demands {
-            if let Some((_, batch)) = rows
-                .iter_mut()
-                .find(|(row, _)| demand.namespace() == row.root.anchor().namespace())
-            {
-                batch.push(demand);
-            } else {
-                legacy.push(demand);
-            }
+        let mut namespaces = [PathObservationNamespace::Host; MAX_ROOTS];
+        for (namespace, (row, _)) in namespaces.iter_mut().zip(&rows) {
+            *namespace = row.root.anchor().namespace();
         }
-        rows.retain(|(_, batch)| !batch.is_empty());
+        let namespaces = &namespaces[..rows.len()];
+        let route = |namespace| {
+            if namespace == PathObservationNamespace::Host {
+                return None;
+            }
+            namespaces
+                .iter()
+                .position(|candidate| *candidate == namespace)
+        };
+        for demand in demands.extract_if(.., |demand| route(demand.namespace()).is_some()) {
+            let index = route(demand.namespace()).ok_or_else(refusal)?;
+            rows[index].1.push(demand);
+        }
         for (row, batch) in &rows {
             let _ = self.source_row_current(token, row, current_scope)?;
             crate::runtime::path_observation::rooted::validate_rooted_demands(
                 row.root.anchor(),
                 batch,
             )
-            .map_err(|_| refusal())?;
+            .map_err(|_| {
+                RepositorySessionError::NativeWorkspace(
+                    format!(
+                        "Source observation rooted admission refused: {} demands",
+                        batch.len()
+                    )
+                    .into(),
+                )
+            })?;
         }
         Ok(SourceObservationBatch {
-            legacy,
+            legacy: demands,
             rows,
             scope,
             _credit: Some(credit),

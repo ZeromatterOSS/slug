@@ -1637,7 +1637,7 @@ impl NativeCommandCompletionContext<'_, '_> {
                 self.transaction,
                 certificate,
                 &self.command.path_observations,
-                |demands| {
+                |certificate| {
                     let materializer = &self.command.runtime.repository_materializer;
                     #[cfg(all(test, target_os = "linux"))]
                     let context = super::source_attempt_context::SourceAttemptContext::certificate_precheck(
@@ -1646,8 +1646,8 @@ impl NativeCommandCompletionContext<'_, '_> {
                     materializer
                         .observe_native_certificate(
                             self.command.repository_session,
-                            demands,
-                            certificate.observations(),
+                            certificate.observations().keys().cloned(),
+                            certificate,
                             #[cfg(all(test, target_os = "linux"))]
                             &mut |demand| context.report(demand),
                             #[cfg(all(test, target_os = "linux"))]
@@ -7725,7 +7725,7 @@ impl WorkspaceRuntime {
                                     &source_certificate,
                                     selected_updater,
                                     &full_epoch,
-                                    |demands| {
+                                    |certificate| {
                                         #[cfg(all(test, target_os = "linux"))]
                                         let context = super::source_attempt_context::SourceAttemptContext::certificate_finalize(
                                             self.repository_materializer.workspace(), Some(&prepared.snapshot.repository_results),
@@ -7733,8 +7733,8 @@ impl WorkspaceRuntime {
                                         self.repository_materializer
                                             .observe_native_certificate(
                                                 repository_session,
-                                                demands,
-                                                source_certificate.observations(),
+                                                certificate.observations().keys().cloned(),
+                                                certificate,
                                                 #[cfg(all(test, target_os = "linux"))]
                                                 &mut |demand| context.report(demand),
                                                 #[cfg(all(test, target_os = "linux"))]

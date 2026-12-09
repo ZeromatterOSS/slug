@@ -1307,7 +1307,7 @@ impl RepositoryMaterializer {
     pub(super) fn observe_native_certificate(
         &self,
         token: RepositorySessionToken,
-        demands: Vec<PathObservationDemand>,
+        demands: impl IntoIterator<Item = PathObservationDemand>,
         certificate: &PathObservationEpoch,
         #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
             &PathObservationDemand,
@@ -1390,7 +1390,7 @@ impl RepositoryMaterializer {
         };
         let roots = normalize_retained_roots(&root_owners)?;
         #[cfg(target_os = "linux")]
-        let (demands, _native_input_credit) = self.collect_native_demands(token, demands)?;
+        let (demands, native_input_credit) = self.collect_native_demands(token, demands)?;
         #[cfg(target_os = "linux")]
         let mut sources = self.split_source_demands(token, demands)?;
         #[cfg(target_os = "linux")]
@@ -1416,6 +1416,8 @@ impl RepositoryMaterializer {
             self.source_scope.as_ref(),
         )
         .map_err(native_observation_error);
+        #[cfg(target_os = "linux")]
+        drop(native_input_credit);
         #[cfg(target_os = "linux")]
         let observed = observed
             .and_then(|legacy| physical.observe(self, token, legacy, certificate))
