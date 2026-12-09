@@ -569,16 +569,22 @@ impl CaptureOrigins {
             |edge, value, charge| {
                 let origin = original.arena().resolve(edge).map_err(|e| e.to_string())?;
                 if let PublishedNode::Depset(depset) = origin.node()
-                    && self_contained_depset(depset)
+                    && (self_contained_depset(depset)
+                        || depset.element_type == AnalysisValueType::Struct)
                 {
                     let frozen = value
                         .unpack_frozen()
                         .ok_or("original depset field is mutable")?;
                     let view = slug_loading_v2::provider::StarlarkDepset::borrow_from_value(value)
                         .ok_or("original depset field changed kind")?;
+                    let inputs = origin
+                        .arena()
+                        .depset_inputs(depset)
+                        .map_err(|e| e.to_string())?;
                     if view.order != depset.order
                         || view.depth != depset.depth
                         || !view.occurrence.shares_with(&depset.occurrence)
+                        || view.successor_count() != inputs.len()
                     {
                         return Err("original depset field changed occurrence".into());
                     }

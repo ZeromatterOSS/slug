@@ -26,10 +26,23 @@ struct CheckedNames {
     body: NameBody,
 }
 
+#[derive(Debug)]
+struct RecentNames {
+    canonical: CheckedNames,
+    source: Option<CheckedNameSource>,
+}
+
+#[derive(Debug)]
+struct CheckedNameSource {
+    names: NameTable,
+    bytes: usize,
+}
+
 pub(super) struct PreparedRowNames {
     slot: Option<usize>,
     body: NameBody,
     table: PreparedNameTable,
+    source_bytes: usize,
 }
 
 enum PreparedNameTable {
@@ -71,7 +84,7 @@ pub(super) struct LocalNameTables {
     entries: NameIndex,
     // The content index keeps every allocation named by this table alive.
     canonical: fxhash::FxHashMap<usize, NameBody>,
-    recent: [Option<CheckedNames>; RECENT_NAME_TABLES],
+    recent: [Option<RecentNames>; RECENT_NAME_TABLES],
     relocated: Option<Box<fxhash::FxHashSet<usize>>>,
     recent_relocated: [Option<NonZeroUsize>; 8],
     pub(super) repeated_records: usize,
@@ -230,12 +243,13 @@ impl PublishedValueArenaBuilder {
         other_bytes: usize,
     ) -> Result<PreparedRowNames, PublishedValueError> {
         self.charge_name_memo(1, 0)?;
-        let ready = |prior: CheckedNames, slot| {
+        let ready = |prior: CheckedNames, slot, source_bytes| {
             usage.check_order(prior.body.ordered)?;
             Ok(PreparedRowNames {
                 slot,
                 body: prior.body,
                 table: PreparedNameTable::Shared(prior.names),
+                source_bytes,
             })
         };
         if let Some(&body) = self.name_tables.canonical.get(&name_address(names)) {
@@ -245,15 +259,24 @@ impl PublishedValueArenaBuilder {
                     body,
                 },
                 None,
+                0,
             );
         }
 
         self.charge_name_memo(1, 0)?;
         let slot = recent_slot(names);
-        if let Some(prior) = self.name_tables.recent[slot].clone()
-            && self.name_tables_equal(&prior.names, names)?
-        {
-            return ready(prior, Some(slot));
+        if let Some(recent) = &self.name_tables.recent[slot] {
+            let prior = recent.canonical.clone();
+            if recent
+                .source
+                .as_ref()
+                .is_some_and(|source| Arc::ptr_eq(&source.names, names))
+            {
+                return ready(prior, None, 0);
+            }
+            if let Some(source_bytes) = self.name_tables_equal(&prior.names, names)? {
+                return ready(prior, Some(slot), source_bytes);
+            }
         }
 
         self.charge_name_memo(names.len(), 0)?;
@@ -265,8 +288,8 @@ impl PublishedValueArenaBuilder {
         let entries = std::mem::take(&mut self.name_tables.entries);
         let result = self.find_name_table(&entries, key.hash(), names);
         self.name_tables.entries = entries;
-        if let Some(prior) = result? {
-            return ready(prior, Some(slot));
+        if let Some((prior, source_bytes)) = result? {
+            return ready(prior, Some(slot), source_bytes);
         }
 
         let ordered = names.windows(2).all(|pair| pair[0] < pair[1]);
@@ -288,6 +311,7 @@ impl PublishedValueArenaBuilder {
                 ordered,
             },
             table: PreparedNameTable::New(key),
+            source_bytes: 0,
         })
     }
 
@@ -296,15 +320,17 @@ impl PublishedValueArenaBuilder {
         entries: &NameIndex,
         hash: starlark_map::StarlarkHashValue,
         names: &NameTable,
-    ) -> Result<Option<CheckedNames>, PublishedValueError> {
+    ) -> Result<Option<(CheckedNames, usize)>, PublishedValueError> {
         let mut shared = None;
         let builder = RefCell::new(self);
         let body = entries
             .get_hashed_bounded(
                 hash,
                 |prior| {
-                    if builder.borrow_mut().name_tables_equal(prior, names)? {
-                        shared = Some(prior.clone());
+                    if let Some(source_bytes) =
+                        builder.borrow_mut().name_tables_equal(prior, names)?
+                    {
+                        shared = Some((prior.clone(), source_bytes));
                         Ok(true)
                     } else {
                         Ok(false)
@@ -313,9 +339,9 @@ impl PublishedValueArenaBuilder {
                 |work, bytes| builder.borrow_mut().charge_name_memo(work, bytes),
             )
             .map_err(name_memo_error)?;
-        Ok(shared
-            .zip(body)
-            .map(|(names, body)| CheckedNames { names, body: *body }))
+        Ok(shared.zip(body).map(|((names, source_bytes), body)| {
+            (CheckedNames { names, body: *body }, source_bytes)
+        }))
     }
 
     fn commit_name_table(
@@ -323,12 +349,18 @@ impl PublishedValueArenaBuilder {
         names: &mut NameTable,
         prepared: PreparedRowNames,
     ) -> Result<bool, PublishedValueError> {
-        let PreparedRowNames { slot, body, table } = prepared;
+        let PreparedRowNames {
+            slot,
+            body,
+            table,
+            source_bytes,
+        } = prepared;
+        let mut source = None;
         let inserted = match table {
             PreparedNameTable::New(key) => {
                 if self.name_tables.entries.is_empty() {
                     self.producer_scratch()
-                        .charge_bytes(size_of::<[Option<CheckedNames>; RECENT_NAME_TABLES]>())?;
+                        .charge_bytes(size_of::<[Option<RecentNames>; RECENT_NAME_TABLES]>())?;
                 }
                 let mut entries = std::mem::take(&mut self.name_tables.entries);
                 let result = entries.try_insert_unique_hashed_bounded(key, body, |work, bytes| {
@@ -343,17 +375,53 @@ impl PublishedValueArenaBuilder {
                 // Every row pays the full draft body before canonicalization.
                 self.name_tables.repeated_records += names.len();
                 self.producer_scratch_bytes += body.bytes as usize;
-                *names = shared;
+                let original = std::mem::replace(names, shared);
+                source = (source_bytes != 0).then_some(original);
                 false
             }
         };
         if let Some(slot) = slot {
-            self.name_tables.recent[slot] = Some(CheckedNames {
-                names: names.clone(),
-                body,
-            });
+            self.remember_recent_names(slot, names, body, source, source_bytes)?;
         }
         Ok(inserted)
+    }
+
+    fn remember_recent_names(
+        &mut self,
+        slot: usize,
+        names: &NameTable,
+        body: NameBody,
+        source: Option<NameTable>,
+        source_bytes: usize,
+    ) -> Result<(), PublishedValueError> {
+        if let Some(prior) = self.name_tables.recent[slot].take()
+            && let Some(prior) = prior.source
+        {
+            let bytes = prior.bytes;
+            drop(prior);
+            self.bytes -= bytes;
+            self.producer_scratch_bytes -= bytes;
+        }
+        let mut checked_source = None;
+        // This guard keeps the input alive after the row adopts the canonical
+        // names. Pay its full backing separately while the guard is cached.
+        if let Some(source) = source
+            && source_bytes <= BYTE_LIMIT - self.charged_bytes()
+        {
+            self.producer_scratch().charge_bytes(source_bytes)?;
+            checked_source = Some(CheckedNameSource {
+                names: source,
+                bytes: source_bytes,
+            });
+        }
+        self.name_tables.recent[slot] = Some(RecentNames {
+            canonical: CheckedNames {
+                names: names.clone(),
+                body,
+            },
+            source: checked_source,
+        });
+        Ok(())
     }
 
     fn record_canonical_names(
@@ -375,22 +443,27 @@ impl PublishedValueArenaBuilder {
         &mut self,
         prior: &NameTable,
         names: &NameTable,
-    ) -> Result<bool, PublishedValueError> {
+    ) -> Result<Option<usize>, PublishedValueError> {
         if Arc::ptr_eq(prior, names) {
-            return Ok(true);
+            return Ok(Some(0));
         }
         if prior.len() != names.len() {
-            return Ok(false);
+            return Ok(None);
         }
+        let mut bytes = 2 * size_of::<usize>() + size_of_val(names.as_ref());
         for (a, b) in prior.iter().zip(names.iter()) {
             self.charge_visit()?;
             if a != b {
-                return Ok(false);
+                return Ok(None);
+            }
+            if b.is_heap_allocated() {
+                bytes = bytes.saturating_add(b.capacity());
             }
         }
-        Ok(true)
+        Ok(Some(bytes))
     }
 
+    #[track_caller]
     fn charge_name_memo(&mut self, work: usize, bytes: usize) -> Result<(), PublishedValueError> {
         for _ in 0..work {
             self.charge_visit()?;
@@ -448,12 +521,88 @@ mod tests {
         intern(&mut builder, &mut first);
         assert_eq!(builder.charged_visits() - before, 1);
 
-        let mut again: NameTable = Arc::from(a.as_ref());
+        let source: NameTable = Arc::from(a.as_ref());
+        let mut again = source.clone();
         intern(&mut builder, &mut again);
         assert!(Arc::ptr_eq(&first, &again));
         let before = builder.charged_visits();
+        let mut same_source = source.clone();
+        intern(&mut builder, &mut same_source);
+        assert_eq!(builder.charged_visits() - before, 2);
+        assert!(Arc::ptr_eq(&first, &same_source));
+        let before = builder.charged_visits();
         intern(&mut builder, &mut again);
         assert_eq!(builder.charged_visits() - before, 1);
+
+        let before = builder.charged_visits();
+        let mut fresh: NameTable = Arc::from(a.as_ref());
+        intern(&mut builder, &mut fresh);
+        assert_eq!(builder.charged_visits() - before, 2 + a.len());
+        assert!(Arc::ptr_eq(&first, &fresh));
+    }
+
+    #[test]
+    fn recent_name_source_uses_exact_scratch_and_falls_back_when_full() {
+        let text = "heap name longer than the inline representation";
+        let canonical: NameTable = Arc::from([text.into()]);
+        let source = |capacity| -> NameTable {
+            let mut name = CompactString::with_capacity(capacity);
+            name.push_str(text);
+            Arc::from([name])
+        };
+        let expected_bytes = |names: &NameTable| {
+            2 * size_of::<usize>() + size_of_val(names.as_ref()) + names[0].capacity()
+        };
+        let prepare = |builder: &mut PublishedValueArenaBuilder, names: &NameTable| {
+            let prepared = builder
+                .prepare_name_table(names, NameUse::Field, 0)
+                .unwrap();
+            builder.charge_bytes(prepared.bytes()).unwrap();
+            prepared
+        };
+        let slot = recent_slot(&canonical);
+        for short in [0, 1] {
+            let mut builder = PublishedValueArenaBuilder::new();
+            let mut names = canonical.clone();
+            let prepared = prepare(&mut builder, &names);
+            builder.commit_name_table(&mut names, prepared).unwrap();
+
+            let mut names = source(128);
+            let first_bytes = expected_bytes(&names);
+            let weak = Arc::downgrade(&names);
+            let prepared = prepare(&mut builder, &names);
+            builder.commit_name_table(&mut names, prepared).unwrap();
+            assert!(weak.upgrade().is_some());
+
+            let mut names = source(256);
+            let second_bytes = expected_bytes(&names);
+            let prepared = prepare(&mut builder, &names);
+            builder
+                .charge_bytes(
+                    BYTE_LIMIT - builder.charged_bytes() - (second_bytes - first_bytes - short),
+                )
+                .unwrap();
+            let scratch = builder.producer_scratch_bytes;
+            builder.commit_name_table(&mut names, prepared).unwrap();
+            assert!(weak.upgrade().is_none());
+            assert!(Arc::ptr_eq(&names, &canonical));
+            let admitted = builder.name_tables.recent[slot]
+                .as_ref()
+                .and_then(|recent| recent.source.as_ref())
+                .map(|source| source.bytes);
+            assert_eq!(admitted, (short == 0).then_some(second_bytes));
+            assert_eq!(
+                builder.producer_scratch_bytes,
+                scratch + name_bytes(&names) - first_bytes + admitted.unwrap_or(0)
+            );
+            let final_bytes = if short == 0 {
+                BYTE_LIMIT
+            } else {
+                BYTE_LIMIT - second_bytes + 1
+            };
+            assert_eq!(builder.charged_bytes(), final_bytes);
+            assert!(!builder.failed_budget);
+        }
     }
 
     #[test]

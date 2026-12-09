@@ -582,7 +582,9 @@ when cheaper. Before freeze, the producer drops redundant tuple references to
 exact children of earlier list, tuple, provider, target and depset roots.
 Ranked bitmaps preserve logical slots and direct executable roots. With the
 arena's frozen owner alive, bounded replay recovers omitted occurrences in
-reservation order. Depset rows inline small successor spans and arithmetic
+reservation order. Restored provider fields can reuse exact sealed Struct
+depsets after checking occurrence, order, depth and successor count. Depset
+rows inline small successor spans and arithmetic
 runs. Larger spans use width-sized lanes or up to eight same-relation runs
 when the runs use fewer words. Both share the arena word array. Retained facts
 count stored words, and replay checks every decoded link in frozen order.

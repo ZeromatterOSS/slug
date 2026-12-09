@@ -225,6 +225,12 @@ fn restored_depset_member_import_preserves_a_child_also_captured_locally() {
 
 #[tokio::test]
 async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
+    for (expression, element_type) in [("'source'", "string"), ("Leaf(value='source')", "struct")] {
+        check_restored_provider_depset(expression, element_type).await;
+    }
+}
+
+async fn check_restored_provider_depset(expression: &str, element_type: &str) {
     use slug_build_api_v2::AnalysisDepsetOccurrence;
     use slug_build_api_v2::DepsetOrder;
     use slug_loading_v2::provider::StarlarkDepsetSuccessorGen;
@@ -232,10 +238,8 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
 
     use crate::analysis_value::AnalysisValueMaterializer;
 
-    let loaded = support::LoadedSource::new(concat!(
-        "P = provider(fields=['sources'])\n",
-        "def entry(ctx):\n",
-        "    return P(sources=depset(['source']))\n",
+    let loaded = support::LoadedSource::new(&format!(
+        "Leaf = provider(fields=['value'])\nP = provider(fields=['sources'])\ndef entry(ctx):\n    return P(sources=depset([{expression}]))\n"
     ))
     .await;
     let source = Module::new();
@@ -250,8 +254,27 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
         super::super::FrozenPublisher::from_draft(draft, source.owned_extra_value().unwrap())
             .unwrap();
     let original = sealed.value(root).unwrap();
+    let prior = sealed.published(root).unwrap();
+    let PublishedNode::Provider(provider) = prior.node() else {
+        panic!("expected the published provider");
+    };
+    let prior_sources = prior
+        .arena()
+        .resolve(
+            prior
+                .arena()
+                .edges(provider.values)
+                .unwrap()
+                .get(0)
+                .unwrap(),
+        )
+        .unwrap();
 
-    let publish = |reuse: bool| {
+    let independent = Module::new();
+    independent.set("other", loaded.invoke(&independent, Value::new_none()));
+    let independent = independent.freeze().unwrap().get("other").unwrap();
+
+    let publish = |reuse: bool, separate: bool| {
         let consumer = Module::new();
         let heap = consumer.frozen_heap();
         let mut materializer = AnalysisValueMaterializer::new(heap);
@@ -259,25 +282,33 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
             materializer.track_capture_origins();
         }
         let restored = materializer.value(&original).unwrap();
+        let selected = if separate {
+            independent.owned_value(heap)
+        } else {
+            restored.to_value()
+        };
         let mut sources = None;
-        visit_provider_fields(restored.to_value(), &mut |name, child| {
+        visit_provider_fields(selected, &mut |name, child| {
             assert_eq!(name, "sources");
             sources = child.unpack_frozen();
             Ok(())
         })
         .unwrap();
+        let sources = sources.unwrap();
         let depset = alloc_starlark_depset_parts(
             heap,
             DepsetOrder::Default,
-            Some("string".into()),
+            Some(element_type.into()),
             AnalysisDepsetOccurrence::new(),
             None,
             2,
-            vec![StarlarkDepsetSuccessorGen::Transitive(sources.unwrap())],
+            vec![StarlarkDepsetSuccessorGen::Transitive(sources)],
         );
         let mut origins = materializer.into_capture_origins();
-        if reuse {
-            let captured = origins.get(sources.unwrap().to_value()).unwrap();
+        let should_import = reuse && !separate;
+        let captured = origins.get(sources.to_value());
+        assert_eq!(captured.is_some(), should_import);
+        if let Some(captured) = captured {
             let mut probe = PublishedValueArenaBuilder::new();
             probe.track_retention_regions().unwrap();
             let edge = origins.import_edge(captured, &mut probe).unwrap();
@@ -289,12 +320,12 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
         publisher.attach_capture_origins(origins).unwrap();
         let mut lowerer = AnalysisValueLowerer::default();
         let row = publisher.capture(depset.to_value(), &mut lowerer).unwrap();
-        if reuse {
+        if should_import {
             let host_left = std::mem::replace(&mut publisher.graph.remaining, 0);
             let native_before = publisher.graph.producer_visits();
             let edge = publisher
                 .graph
-                .reuse_captured_value(sources.unwrap().to_value(), 1, false)
+                .reuse_captured_value(sources.to_value(), 1, false)
                 .unwrap();
             assert!(matches!(edge, Some(PublishedEdge::Imported { .. })));
             assert_eq!(publisher.graph.remaining, 0);
@@ -316,11 +347,26 @@ async fn restored_provider_depset_is_reused_as_a_transitive_successor() {
         assert!(successor.is_transitive());
         assert_eq!(
             matches!(successor.edge(), PublishedEdge::Imported { .. }),
-            reuse
+            should_import
         );
+        let child = value.arena().resolve(successor.edge()).unwrap();
+        assert_eq!(child.same_original(&prior_sources), should_import);
+        if separate && element_type == "struct" {
+            let PublishedNode::Depset(depset) = child.node() else {
+                panic!("expected the locally captured depset");
+            };
+            let inputs = child.arena().depset_inputs(depset).unwrap();
+            let direct = inputs.get(0).unwrap();
+            assert!(!direct.is_transitive());
+            assert!(matches!(direct.edge(), PublishedEdge::Local(_)));
+            let leaf = child.arena().resolve(direct.edge()).unwrap();
+            assert!(matches!(leaf.node(), PublishedNode::Provider(_)));
+        }
         frozen.value(row).unwrap()
     };
-    assert!(publish(true).publication_eq(&publish(false)));
+    let exact = publish(true, false);
+    assert!(exact.publication_eq(&publish(false, false)));
+    assert!(exact.publication_eq(&publish(true, true)));
 }
 
 #[test]
