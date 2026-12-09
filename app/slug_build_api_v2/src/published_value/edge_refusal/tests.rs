@@ -60,9 +60,8 @@ fn prior(stored: bool) -> PublishedValueArena {
     .unwrap()
 }
 
-fn wide_prior() -> PublishedValueArena {
+fn wide_prior(uses: usize) -> PublishedValueArena {
     const WIDTH: usize = 1024;
-    let uses = RETAINED_CLOSURE_EDGE_LIMIT - EDGE_LIMIT;
     let mut b = PublishedValueArenaBuilder::new();
     let leaf = b.reserve().unwrap();
     let atom = b.native_atom(AnalysisValue::none()).unwrap();
@@ -83,10 +82,16 @@ fn wide_prior() -> PublishedValueArena {
     arena
 }
 
+fn wide_priors() -> [PublishedValueArena; 2] {
+    // Each donor retains its own checked backing within the local limit.
+    let uses = (RETAINED_CLOSURE_EDGE_LIMIT - EDGE_LIMIT) / 2;
+    [wide_prior(uses), wide_prior(uses)]
+}
+
 #[test]
 fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
-    let wide = wide_prior();
-    let wide_uses = wide.0.local_shape.edges;
+    let wide = wide_priors();
+    let wide_uses = RETAINED_CLOSURE_EDGE_LIMIT - EDGE_LIMIT;
     for stored in [false, true] {
         let arena = prior(stored);
         assert_eq!(arena.0.local_shape.edges, 1);
@@ -94,9 +99,12 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
 
         let at_limit = || {
             let mut b = PublishedValueArenaBuilder::new();
-            b.import(wide.clone()).unwrap();
+            for donor in &wide {
+                b.import(donor.clone()).unwrap();
+            }
             // The member and stored declaration each count once.
-            b.charge_owner_edges(EDGE_LIMIT - 3).unwrap();
+            b.charge_owner_edges(EDGE_LIMIT - b.owner_edges - 2)
+                .unwrap();
             let id = b.import(arena.clone()).unwrap();
             (b, id)
         };
@@ -106,7 +114,7 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
         let visits = exact.charged_visits();
         exact.audit_arena_closure(&arena, 0).unwrap();
         assert_eq!(exact.import(arena.clone()).unwrap(), id);
-        assert_eq!(exact.imports().len(), 2);
+        assert_eq!(exact.imports().len(), wide.len() + 1);
         assert!(exact.charged_visits() > visits);
         assert_eq!(
             finish(exact).unwrap().shape().edges,
@@ -130,7 +138,7 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
             Some(RETAINED_CLOSURE_EDGE_LIMIT + 1)
         );
         assert_eq!(over.imported_edges, wide_uses + 1);
-        assert_eq!(over.imports().len(), 2);
+        assert_eq!(over.imports().len(), wide.len() + 1);
         assert!(over.matches_import(id, &arena));
         assert!(over.charge_visit().is_err());
     }
@@ -204,7 +212,9 @@ fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
 #[test]
 fn stored_row_membership_fits_the_joint_limit_without_recounting_backing() {
     let mut b = tuple_builder(true);
-    b.import(wide_prior()).unwrap();
+    for donor in wide_priors() {
+        b.import(donor).unwrap();
+    }
     b.import(prior(true)).unwrap();
     b.import(prior(true)).unwrap();
     let PublishedNode::Tuple(range) = b.node(PublishedNodeId::new(1).unwrap()).unwrap() else {
@@ -399,8 +409,10 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
     let body = o.intrinsic_shape().edges;
     let imported = arena.0.local_shape.edges;
     let mut b = PublishedValueArenaBuilder::new();
-    let wide = wide_prior();
-    let wide_id = b.import(wide.clone()).unwrap();
+    let wide = wide_priors();
+    let wide_ids = wide
+        .each_ref()
+        .map(|donor| b.import(donor.clone()).unwrap());
     let prior_import_visits = b.import_visits;
     b.charge_owner_edges(EDGE_LIMIT - b.owner_edges - 1 - body - 1)
         .unwrap();
@@ -413,11 +425,13 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
         Some(RETAINED_CLOSURE_EDGE_LIMIT + 1)
     );
     assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body + 1, 0));
-    assert_eq!(s.imported_edges(), wide.0.local_shape.edges);
+    assert_eq!(s.imported_edges(), RETAINED_CLOSURE_EDGE_LIMIT - EDGE_LIMIT);
     assert_eq!(b.import_visits, prior_import_visits);
-    assert_eq!(b.imports().len(), 1);
-    assert!(b.matches_import(wide_id, &wide));
-    assert_eq!(b.closure_seen.len(), 1);
+    assert_eq!(b.imports().len(), wide.len());
+    for (id, donor) in wide_ids.into_iter().zip(&wide) {
+        assert!(b.matches_import(id, donor));
+    }
+    assert_eq!(b.closure_seen.len(), wide.len());
     assert!(b.owner_seen.is_empty() && b.owner_roots.is_empty());
     assert!(b.charge_visit().is_err());
     drop((o, arena));

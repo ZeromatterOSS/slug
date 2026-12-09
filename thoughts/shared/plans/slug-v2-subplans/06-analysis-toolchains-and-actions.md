@@ -217,11 +217,12 @@ wrapper and artifact fact proof. A charged borrowed pass indexes multi-leaf
 stores. Singleton label and output proofs and strict audit counts remain.
 Native Labels and source Files share exact repository, package and scoped
 target text backings. Derived owner labels retain their whole-label proof.
-The local node limit covers 65,536 live draft rows and owner charges. A
-98,304-node closure limit includes those residents and authenticated sealed
-imports. Exact page guards count each shared descriptor body once. Regional
-seeds use the same resident subtotal as walked imports, and the publication
-shape records logical rows. Arena coordinates keep their local width.
+The local node limit covers 65,536 live draft rows and owner charges. The
+131,072-node closure limit allows two local descriptor envelopes across the
+active draft and authenticated sealed imports. Exact page guards count each
+shared descriptor body once. Regional seeds use the same resident subtotal as
+walked imports. The shape records logical rows, and arena coordinates keep
+their local width.
 Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
 equality, ordering and hashing. Configured source targets share text in a
@@ -277,8 +278,8 @@ and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C) fits the active work bank and 0<=C<=S<=65536.
 Local arena and owner bodies admit up to 131,072 facts. The immutable closure
-uses the doubled fact allowance at its 98,304-descriptor scale. It admits up to
-393,216 certified facts after exact backing reuse, including imports, owners
+uses the doubled fact allowance at its 131,072-descriptor scale. It admits up to
+524,288 certified facts after exact backing reuse, including imports, owners
 and C. The raw strict audit and local count keep their limits.
 Comparator work and refusal census reads have independent bounds. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
@@ -286,7 +287,7 @@ census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
 The local edge limit stays at 524,288 for active backing and local references.
-The authenticated closure admits 786,432 logical references, using the same
+The authenticated closure admits 1,048,576 logical references, using the same
 sizing ratio against its larger resident-node envelope. Backing storage stays
 paid in bytes and retained facts across ordinary, packed and inline encodings.
 Each logical row use and stored declaration counts once. Owner and shared

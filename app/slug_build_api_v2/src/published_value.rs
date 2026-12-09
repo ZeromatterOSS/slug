@@ -81,8 +81,8 @@ pub use runfiles::*;
 pub use shared_input::ImmutablePublicationInput;
 pub use shared_input::SharedPublicationInput;
 pub const NODE_LIMIT: usize = 65_536;
-/// Resident descriptors across the draft and its authenticated sealed imports.
-const RETAINED_CLOSURE_NODE_LIMIT: usize = NODE_LIMIT * 3 / 2;
+/// Two local descriptor envelopes for the active draft and sealed inputs.
+const RETAINED_CLOSURE_NODE_LIMIT: usize = 2 * NODE_LIMIT;
 const _: () = assert!(RETAINED_CLOSURE_NODE_LIMIT <= u32::MAX as usize);
 const RETAINED_FACT_BUDGET_PER_NODE: usize = 2;
 /// Retained facts in one publication draft or owner body, before their closure.
