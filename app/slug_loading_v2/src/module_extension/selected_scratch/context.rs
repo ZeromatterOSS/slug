@@ -296,12 +296,17 @@ impl CheckpointRecorder {
             .map_or(0, SelectedExtensionReplay::completed);
         let reached = failed && state.boundary;
         let valid = match mode {
-            EvaluationMode::Checkpoint => reached,
+            EvaluationMode::Checkpoint
+            | EvaluationMode::Discover {
+                checkpoint_only: true,
+                ..
+            } => reached,
             EvaluationMode::ReplayTerminal => !state.boundary && expected != 0,
             // An unmaterialized scratch path cannot enter a terminal RepoSpec.
-            EvaluationMode::Discover(_) => {
-                expected == 0 && (reached || !state.boundary && (!state.used_scratch || failed))
-            }
+            EvaluationMode::Discover {
+                checkpoint_only: false,
+                ..
+            } => reached || !state.boundary && (expected != 0 || !state.used_scratch || failed),
         };
         if state.completed != expected || !valid {
             return Err(if self.replay.is_some() {

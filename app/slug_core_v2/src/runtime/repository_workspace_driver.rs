@@ -1054,7 +1054,6 @@ mod native {
             self.scope.source_attempt_budget_at_refusal()
         }
 
-        #[cfg(test)]
         pub(in crate::runtime::dice) fn execute_native_selected_view(
             &mut self,
             runtime: &WorkspaceRuntime,
@@ -1082,7 +1081,6 @@ mod native {
             Ok(observation)
         }
 
-        #[cfg(test)]
         pub(in crate::runtime::dice) fn authorize_selected_process_replay(
             &self,
             runtime: &WorkspaceRuntime,

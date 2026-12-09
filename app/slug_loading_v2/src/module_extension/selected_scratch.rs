@@ -2,6 +2,7 @@
 use std::time::Duration;
 use std::time::Instant;
 
+use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::ObservedSelectedLabelSource;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshotKey;
@@ -62,9 +63,11 @@ impl HostSelectedExtensionScratchPrefixKey {
         workspace: NormalizedAbsolutePath,
         owner: Arc<HostSelectedExtensionOwner>,
         policy: SelectedScratchPolicy,
+        process_index: u8,
     ) -> Self {
         Self {
             mode: CheckpointMode::Ordinary,
+            process_index,
             ..Self::new(workspace, owner, policy)
         }
     }
@@ -73,12 +76,12 @@ impl HostSelectedExtensionScratchPrefixKey {
     }
     pub fn after_process(&self) -> Option<Self> {
         let process_index = self.process_index + 1;
-        (!self.is_ordinary()
-            && usize::from(process_index) < slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES)
-            .then(|| Self {
+        (!self.is_ordinary() && usize::from(process_index) < MAX_SELECTED_SCRATCH_PROCESSES).then(
+            || Self {
                 process_index,
                 ..self.clone()
-            })
+            },
+        )
     }
     pub fn process_index(&self) -> usize {
         self.process_index.into()
@@ -301,6 +304,16 @@ impl ObservedSelectedExtensionScratchPrefix {
         matches!(&self.0.get().origin, CheckpointOrigin::Ordinary(origin)
             if origin == &authority.origin)
     }
+
+    pub(crate) fn matches_ordinary_checkpoint(
+        &self,
+        key: &HostSelectedExtensionScratchPrefixKey,
+        authority: &SelectedExtensionDiscovery,
+    ) -> bool {
+        self.matches_key(key)
+            && self.matches_discovery(authority)
+            && authority.matches_predecessor(self.prefix())
+    }
 }
 
 pub(crate) async fn require_replay(
@@ -329,12 +342,22 @@ pub(crate) enum Evaluation {
 enum EvaluationMode<'a> {
     Checkpoint,
     ReplayTerminal,
-    Discover(&'a SelectedExtensionCommandOrigin),
+    Discover {
+        authority: &'a SelectedExtensionDiscovery,
+        checkpoint_only: bool,
+    },
 }
 
 impl EvaluationMode<'_> {
     fn can_complete_owner(self) -> bool {
-        !matches!(self, Self::Checkpoint)
+        matches!(
+            self,
+            Self::ReplayTerminal
+                | Self::Discover {
+                    checkpoint_only: false,
+                    ..
+                }
+        )
     }
 }
 
@@ -364,7 +387,10 @@ impl Key for ExtensionDiscoveryKey {
             ctx,
             &self.0,
             cancellation,
-            EvaluationMode::Discover(&authority.origin),
+            EvaluationMode::Discover {
+                authority: &authority,
+                checkpoint_only: self.0.process_index() < authority.completed(self.0.owner()),
+            },
         )
         .await
     }
@@ -403,7 +429,7 @@ async fn active_discovery(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
 ) -> Result<Arc<SelectedExtensionDiscovery>, SelectedScratchPrefixError> {
-    if !key.is_ordinary() || key.process_index() != 0 {
+    if !key.is_ordinary() {
         return Err(ReplayError::Foreign.into());
     }
     let input = ctx
@@ -419,6 +445,7 @@ async fn active_discovery(
         .get::<SelectedExtensionProcessInput>();
     if discovery.workspace == key.workspace
         && discovery.policy == key.policy
+        && key.process_index() <= discovery.completed(key.owner())
         && matches!(authority, Ok(SelectedExtensionProcessInput::Discover(authority))
             if Arc::ptr_eq(authority, &discovery))
     {
@@ -440,14 +467,17 @@ async fn compute_extension_discovery(
         .get::<SelectedScratchResources>()
         .map_err(|_| SelectedScratchPrefixError::operational())?
         .dupe();
-    let outcome = crate::dependency_cycle::compute_guarded(ctx, &ExtensionDiscoveryKey(key))
-        .await
-        .map_err(|_| SelectedScratchPrefixError::operational())?;
+    let outcome =
+        crate::dependency_cycle::compute_guarded(ctx, &ExtensionDiscoveryKey(key.clone()))
+            .await
+            .map_err(|_| SelectedScratchPrefixError::operational())?;
     if Instant::now() >= deadline {
         return Err(SelectedScratchPrefixError::operational());
     }
     if let Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))) = &outcome {
-        if !observed.same_resources(&resources) || !observed.matches_discovery(authority) {
+        if !observed.same_resources(&resources)
+            || !observed.matches_ordinary_checkpoint(&key, authority)
+        {
             return Err(ReplayError::Foreign.into());
         }
     }
@@ -472,10 +502,23 @@ pub(crate) async fn ordinary_checkpoint_authority(
     key: &HostSelectedExtensionScratchPrefixKey,
 ) -> Result<Option<(Arc<SelectedExtensionDiscovery>, Instant)>, SelectedScratchPrefixError> {
     if key.is_ordinary() {
-        let authority = active_discovery(ctx, key).await?;
+        let authority = active_ordinary_checkpoint(ctx, key).await?;
         return Ok(Some((authority, discovery_deadline(ctx)?)));
     }
     Ok(None)
+}
+
+async fn active_ordinary_checkpoint(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionScratchPrefixKey,
+) -> Result<Arc<SelectedExtensionDiscovery>, SelectedScratchPrefixError> {
+    let authority = active_discovery(ctx, key).await?;
+    if key.process_index() != authority.completed(key.owner())
+        || key.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
+    {
+        return Err(ReplayError::Foreign.into());
+    }
+    Ok(authority)
 }
 
 pub(crate) async fn reobserve_ordinary_checkpoint(
@@ -483,19 +526,26 @@ pub(crate) async fn reobserve_ordinary_checkpoint(
     key: &HostSelectedExtensionScratchPrefixKey,
     expected_authority: Option<&SelectedExtensionProcessInput>,
 ) -> Result<Outcome, SelectedScratchPrefixError> {
-    let authority = active_discovery(ctx, key).await?;
+    let authority = active_ordinary_checkpoint(ctx, key).await?;
     if expected_authority.is_some_and(|expected| {
         !matches!(expected, SelectedExtensionProcessInput::Discover(expected)
             if Arc::ptr_eq(expected, &authority))
     }) {
         return Err(ReplayError::Inactive.into());
     }
-    let outcome = compute_extension_discovery(ctx, key.clone(), &authority).await?;
+    observe_ordinary_at(ctx, key, &authority).await
+}
+
+// Replay may inspect earlier ordinals without granting preparation authority for them.
+async fn observe_ordinary_at(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionScratchPrefixKey,
+    authority: &SelectedExtensionDiscovery,
+) -> Result<Outcome, SelectedScratchPrefixError> {
+    let outcome = compute_extension_discovery(ctx, key.clone(), authority).await?;
     match outcome {
         SourcePreparationOutcome::Need(need) => Ok(SourcePreparationOutcome::Need(need)),
-        SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))
-            if observed.matches_key(key) =>
-        {
+        SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed)) => {
             Ok(SourcePreparationOutcome::Complete(Ok(observed)))
         }
         _ => Err(ReplayError::Foreign.into()),
@@ -509,13 +559,11 @@ pub async fn claim_discovered_extension_checkpoint(
     authority: &SelectedExtensionProcessInput,
     prefix: &SelectedScratchPrefix,
 ) -> Result<ObservedSelectedExtensionScratchPrefix, SelectedScratchPrefixError> {
-    if prefix.process_index() != 0 || prefix.predecessor().is_some() {
-        return Err(ReplayError::Foreign.into());
-    }
     let key = HostSelectedExtensionScratchPrefixKey::ordinary(
         prefix.workspace().normalized_ref().dupe(),
         prefix.owner().dupe(),
         *prefix.policy(),
+        u8::try_from(prefix.process_index()).map_err(|_| ReplayError::Foreign)?,
     );
     match reobserve_ordinary_checkpoint(ctx, &key, Some(authority)).await? {
         SourcePreparationOutcome::Complete(Ok(observed))
@@ -562,6 +610,7 @@ pub(super) async fn compute_observed_owner(
                     owner.workspace.dupe(),
                     owner.owner.clone(),
                     discovery.policy,
+                    discovery.completed(&owner.owner) as u8,
                 );
                 compute_extension_discovery(ctx, key, &discovery).await
             }
@@ -672,7 +721,11 @@ async fn evaluate(
     cancellation: &CancellationContext,
     mode: EvaluationMode<'_>,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
-    let discovering = matches!(mode, EvaluationMode::Discover(_));
+    let ordinary = match mode {
+        EvaluationMode::Discover { authority, .. } => Some(authority),
+        _ => None,
+    };
+    let discovering = ordinary.is_some();
     if key.is_ordinary() != discovering {
         return Err(ReplayError::Foreign.into());
     }
@@ -697,7 +750,7 @@ async fn evaluate(
     if !active() {
         return Err(SelectedScratchPrefixError::operational());
     }
-    let replay = match replay::authorize(ctx, key, &resources).await? {
+    let replay = match replay::authorize(ctx, key, &resources, ordinary).await? {
         SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(replay) => replay,
     };
@@ -922,7 +975,7 @@ async fn evaluate(
             observations = merge_checkpoint_frontier(&mut credit, &observations, &bytes)?;
             continue;
         }
-        if !mode.can_complete_owner() && !calls.is_empty() {
+        if matches!(mode, EvaluationMode::Checkpoint) && !calls.is_empty() {
             return Err(SelectedScratchPrefixError::unsupported());
         }
         let recorded = recorder.take(returned.is_err(), mode)?;
@@ -1007,11 +1060,9 @@ async fn evaluate(
                 prefix: recorded
                     .prefix
                     .ok_or_else(SelectedScratchPrefixError::operational)?,
-                origin: match mode {
-                    EvaluationMode::Discover(authority) => {
-                        CheckpointOrigin::Ordinary(authority.dupe())
-                    }
-                    _ => CheckpointOrigin::Private,
+                origin: match ordinary {
+                    Some(authority) => CheckpointOrigin::Ordinary(authority.origin.dupe()),
+                    None => CheckpointOrigin::Private,
                 },
                 inputs,
                 first,

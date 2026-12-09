@@ -1036,7 +1036,7 @@ fn package_graph_from_loaded(
                 let labels = srcs
                     .iter()
                     .cloned()
-                    .map(QueryLabel::from_canonical)
+                    .map(QueryLabel::from_external_actual)
                     .collect::<Vec<_>>();
                 let mut seen = SmallSet::new();
                 let ordinary = labels

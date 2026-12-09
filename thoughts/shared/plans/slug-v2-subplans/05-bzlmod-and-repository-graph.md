@@ -54,22 +54,20 @@ Core serves the Need on a confined command-owned scratch root after draining
 the DICE attempt. Exact replay completes ordinary repository declarations and
 events. Retire scratch on completion, refusal or cancellation.
 
-Loading records Execute zero under tracked authority and a live deadline.
-Core claims the same observation, rejects mixed Needs, and drains before
-preparing tools on the same writer and source scope. Installed O3 fixtures
-accept a process-free query and launch a digest-verified ELF with typed Label
-data. Warm tool facts retain their command origin. The installed private
-replay authorizes both results on the launching writer. Ordinary successor and
-terminal replay remain open.
+Loading retains exact per-owner replay under a tracked stage and command
+origin. Core drains each claim and resumes the original query on its writer.
+The writer owns and retires retained native bases.
+The protected O3 two-owner query replays three native launches and matches
+Bazel 9.2 query labels, generated values and once-only prints. It exercises
+scratch and typed Label reads and refuses an equal-length watched input edit
+before any acceptance. Configured cquery and public admission remain open.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are
 Slug-native. Networking, repin and cross-command process replay stay deferred.
-Reuse the [private handoff][ordinary-handoff] and [terminal replay][ordinary-terminal]
-proofs. The first protected command gate compares two independent extension
-owners with File, nonzero Execute, Read, another Execute and repository
-registration against pinned Bazel. Check warm input changes and failure
-cleanup before the public Slug self-cquery gate.
+The [private handoff][ordinary-handoff] and [terminal replay][ordinary-terminal]
+proofs still cover private callers. Reuse the protected ordinary replay
+through configured cquery, then run the public Slug self-cquery gate.
 
 The setup helper transfers its attached root and detached clone, then exits
 before rooted File and Download replay. The setup-only tmpfs is noexec and

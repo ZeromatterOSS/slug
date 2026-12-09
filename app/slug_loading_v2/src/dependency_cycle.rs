@@ -95,7 +95,9 @@ impl Node {
         if let Some(key) = key.downcast_ref::<crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey>() {
             return Some(Self::SelectedScratchPrefix(Arc::new(key.clone())));
         }
-        if let Some(key) = key.downcast_ref::<crate::module_extension::selected_scratch::ExtensionDiscoveryKey>() {
+        if let Some(key) =
+            key.downcast_ref::<crate::module_extension::selected_scratch::ExtensionDiscoveryKey>()
+        {
             return Some(Self::ExtensionDiscovery(Arc::new(key.clone())));
         }
         if let Some(key) = key.downcast_ref::<slug_bzlmod_v2::SelectedLabelSourceKey>() {
@@ -586,8 +588,8 @@ pub async fn compute_selected_scratch_prefix(
     ctx: &mut DiceComputations<'_>,
     key: &crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey,
 ) -> Result<<crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey as Key>::Value, crate::module_extension::selected_scratch::SelectedScratchPrefixError>{
-    use crate::module_extension::selected_scratch::reobserve_ordinary_checkpoint;
     use crate::module_extension::selected_scratch::SelectedScratchPrefixError;
+    use crate::module_extension::selected_scratch::reobserve_ordinary_checkpoint;
     if key.is_ordinary() {
         return reobserve_ordinary_checkpoint(ctx, key, None).await;
     }
@@ -627,7 +629,7 @@ where
     if let Some((authority, deadline)) = authority {
         if std::time::Instant::now() >= deadline
             || matches!(&value, SourcePreparationOutcome::Complete(Ok(value))
-                if !prefix(value).matches_discovery(&authority))
+                if !prefix(value).matches_ordinary_checkpoint(checkpoint, &authority))
         {
             return Err(SelectedScratchPrefixError::operational());
         }

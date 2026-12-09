@@ -19,6 +19,8 @@ use super::super::mount_lease::archive_read_group::PackArchiveReadGroup;
 use super::super::mount_lease::domain::NativeMountDomain;
 use super::super::mount_lease::quota::VerifiedProcessQuota;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use super::super::mount_lease::selected_runtime_volume::SelectedRuntimeBaseSlot;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveLower;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::grow_bound_archive;
@@ -364,6 +366,8 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     mount_domain: Option<Arc<NativeMountDomain>>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     archive_lower: Option<(SealedArchiveLower, Arc<RepositoryWorkspaceReservation>)>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    selected_runtime_base: SelectedRuntimeBaseSlot,
     // Semantic epoch payloads retire before the source-data lifetime union.
     source_dependencies: Arc<NativeReadViewDependencies>,
     scope: Arc<SourceServiceScope>,
@@ -512,6 +516,8 @@ impl RepositoryWorkspaceCommand {
             mount_domain: None,
             #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
             archive_lower: None,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            selected_runtime_base: SelectedRuntimeBaseSlot::default(),
             epoch: CreditedEpoch { epoch, credit },
             source_dependencies: dependencies,
             scope,
@@ -648,6 +654,7 @@ impl RepositoryWorkspaceCommand {
         let resources = self.resources.clone();
         let domain = self.mount_domain.take();
         let launcher = self.launcher.clone();
+        self.selected_runtime_base.clear();
         let deadline = tokio::time::Instant::from_std(scope.work_deadline());
         let drain = runtime
             .block_on(async {
@@ -835,7 +842,7 @@ impl RepositoryWorkspaceCommand {
             active,
         )
         .await?
-        .into_process_observation(&self.scope, active)
+        .into_process_observation(&self.scope, active, None)
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -863,7 +870,8 @@ impl RepositoryWorkspaceCommand {
     > {
         let (result, restored) = super::mount_lease::selected_runtime_volume::execute_view(
             view,
-            replay,
+            replay.as_deref(),
+            &self.selected_runtime_base,
             keep_base,
             None,
             &self.scope,

@@ -119,6 +119,7 @@ pub(super) struct SelectedExtensionCheckpoint<'scope> {
 pub(super) struct ClaimedExtensionCheckpoint<'a> {
     pub(super) guard: NativeDemandAbortGuard<'a>,
     pub(super) observed: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+    pub(super) previous_images: [Option<input_image::CapturedInputImageLease>; 3],
 }
 
 impl<'a> ClaimedExtensionCheckpoint<'a> {
@@ -131,12 +132,14 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
         self,
         tool_policy: slug_bzlmod_v2::SelectedToolSourcesPolicy,
     ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
-        let Self { guard, observed } = self;
+        let Self {
+            guard,
+            observed,
+            previous_images,
+        } = self;
         let command = guard.command();
         let runtime = command.runtime;
-        if !command.is_discovering_extension_process()
-            || !observed.same_resources(&runtime.scratch_resources)
-        {
+        if !observed.same_resources(&runtime.scratch_resources) {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
         let stage_parent = command
@@ -151,11 +154,12 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
                     tool_policy,
                 ),
             ));
-        FirstSelectedPreparation::new(command, key, stage_parent)?.finish(runtime, guard, &observed)
+        SelectedExtensionPreparation::new(command, key, stage_parent, previous_images)?
+            .finish(runtime, guard, &observed)
     }
 }
 
-pub(super) struct FirstSelectedPreparation {
+pub(super) struct SelectedExtensionPreparation {
     work: Option<(
         slug_loading_v2::SelectedExtensionToolSourcesKey,
         selected_tool_source::PreparationMode,
@@ -165,7 +169,7 @@ pub(super) struct FirstSelectedPreparation {
     deadline: Instant,
 }
 
-impl FirstSelectedPreparation {
+impl SelectedExtensionPreparation {
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -175,6 +179,7 @@ impl FirstSelectedPreparation {
         command: &NativeDemandCommand<'_>,
         key: SelectedGuestNamespaceFactsKey,
         stage_parent: input_image::CaptureStageParent,
+        previous_images: [Option<input_image::CapturedInputImageLease>; 3],
     ) -> Result<Self, NativeDemandSessionError> {
         let runtime = command.runtime;
         let scope = command.extension_discovery_scope()?;
@@ -184,9 +189,6 @@ impl FirstSelectedPreparation {
             request.runtime_sources.as_ref().map(Dupe::dupe),
             request.guest_namespace,
         )?;
-        if tools.checkpoint().process_index() != 0 {
-            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
-        }
         let mut stages = selected_tool_source::prepare::setup::Stages::new(
             runtime,
             *tools.checkpoint().policy(),
@@ -195,6 +197,7 @@ impl FirstSelectedPreparation {
             Some(&stage_parent),
         )?;
         stages.bind_namespace_scope(scope);
+        stages.previous_images = previous_images;
         Ok(Self {
             work: Some((tools, mode, stages)),
             stage_parent,
@@ -208,7 +211,7 @@ impl FirstSelectedPreparation {
         mut guard: NativeDemandAbortGuard<'a>,
         observed: &slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
     ) -> Result<ActiveSelectedExtension<'a>, NativeDemandSessionError> {
-        let (tools, mode, mut stages) = self.work.take().expect("one first-process preparation");
+        let (tools, mode, mut stages) = self.work.take().expect("one process preparation");
         let view = prepare_in_command(
             runtime,
             &mut guard,
@@ -235,7 +238,11 @@ pub(super) struct ActiveSelectedExtension<'a> {
     stage_parent: input_image::CaptureStageParent,
 }
 impl<'a> ActiveSelectedExtension<'a> {
-    #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     pub(super) fn execute_native_selected_view(
         &mut self,
         replay: Option<&mut SelectedProcessReplay>,
@@ -263,7 +270,6 @@ impl<'a> ActiveSelectedExtension<'a> {
     }
 
     #[cfg(all(
-        test,
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
@@ -331,6 +337,9 @@ impl<'a> ActiveSelectedExtension<'a> {
         replay: &SelectedProcessReplay,
     ) -> Result<Self, NativeDemandSessionError> {
         let command = self.guard.command();
+        if command.is_ordinary_extension_command() {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         let runtime = command.runtime;
         let scope = replay.command_scope();
         let records = self.verify_replay(replay)?;
@@ -364,7 +373,10 @@ impl<'a> ActiveSelectedExtension<'a> {
         // Scratch and the other private captures stay specific to the
         // completed process. Only exact tool image candidates carry forward.
         drop(self.view);
-        Self::install_replay(&mut self.guard, records)?;
+        Self::install_process_input(
+            &mut self.guard,
+            slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
+        )?;
         let view = prepare_in_command(
             runtime,
             &mut self.guard,
@@ -381,14 +393,72 @@ impl<'a> ActiveSelectedExtension<'a> {
         })
     }
 
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn resume_ordinary<R: NativeCommandRoot>(
+        mut self,
+        root: R,
+        replay: &SelectedProcessReplay,
+    ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
+        let records = self.verify_replay(replay)?;
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        let input = command
+            .selected_extension_process
+            .as_ref()
+            .filter(|_| command.is_ordinary_extension_command())
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?
+            .advance_ordinary(records, &runtime.scratch_resources)
+            .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        Self::install_process_input(&mut self.guard, input)?;
+        self.guard
+            .command
+            .as_mut()
+            .expect("active selected command")
+            .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())?;
+
+        let previous_images = if self.view.is_valid() {
+            self.view.0.get().sources.tools().captured_images()
+        } else {
+            [None, None, None]
+        };
+        drop(self.view);
+        let mut outcome = runtime.drive_guarded_command_attempts(
+            root,
+            self.guard,
+            Some(replay.command_scope()),
+            None,
+            None,
+        )?;
+        if let NativeCommandOutcome::Claimed(claim) = &mut outcome
+            && claim
+                .observed
+                .prefix()
+                .predecessor()
+                .is_some_and(|previous| previous.same_instance(records.result()))
+        {
+            claim.previous_images = previous_images;
+        }
+        Ok(outcome)
+    }
+
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn finish<R: NativeCommandRoot>(
         mut self,
         root: R,
         replay: &SelectedProcessReplay,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        if self.guard.command().is_ordinary_extension_command() {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         let records = self.verify_replay(replay)?;
-        Self::install_replay(&mut self.guard, records)?;
+        Self::install_process_input(
+            &mut self.guard,
+            slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
+        )?;
         let command = self.guard.command();
         let runtime = command.runtime;
         // The immutable replay is installed on this command. An owned writer
@@ -430,9 +500,9 @@ impl<'a> ActiveSelectedExtension<'a> {
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-    fn install_replay(
+    fn install_process_input(
         guard: &mut NativeDemandAbortGuard<'a>,
-        records: &slug_loading_v2::SelectedExtensionReplay,
+        input: slug_loading_v2::SelectedExtensionProcessInput,
     ) -> Result<(), NativeDemandSessionError> {
         let command = guard.command.as_mut().unwrap();
         let runtime = command.runtime;
@@ -450,9 +520,7 @@ impl<'a> ActiveSelectedExtension<'a> {
             runtime.wait_source_idle()?;
             command.scratch_metadata = None;
         }
-        command.selected_extension_process = Some(
-            slug_loading_v2::SelectedExtensionProcessInput::Replay(records.dupe()),
-        );
+        command.selected_extension_process = Some(input);
         Ok(())
     }
 }
@@ -751,9 +819,13 @@ impl WorkspaceRuntime {
             .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
         runtime.validate_selected_command_scope(&scope)?;
         let checkpoint = key.profile_key().tool_sources_key().checkpoint().clone();
+        if checkpoint.process_index() != 0 {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         let stage_parent = input_image::CaptureStageParent::new(&runtime.image_resources)
             .map_err(NativeDemandSessionError::InputImage)?;
-        let mut preparation = FirstSelectedPreparation::new(command, key, stage_parent)?;
+        let mut preparation =
+            SelectedExtensionPreparation::new(command, key, stage_parent, [None, None, None])?;
         guard.command.as_mut().unwrap().selected_extension_process = Some(
             slug_loading_v2::SelectedExtensionProcessInput::First(Arc::new(checkpoint)),
         );
@@ -850,10 +922,42 @@ impl WorkspaceRuntime {
 }
 
 impl NativeDemandCommand<'_> {
-    pub(super) fn is_discovering_extension_process(&self) -> bool {
-        matches!(
-            &self.selected_extension_process,
-            Some(slug_loading_v2::SelectedExtensionProcessInput::Discover(_))
+    pub(super) fn is_ordinary_extension_command(&self) -> bool {
+        self.extension_stage_parent.is_some()
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn refresh_ordinary_extension_inputs(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<(), NativeDemandSessionError> {
+        // Preparation's image observations belong to the completed process.
+        // Keep its captured images under their leases and refresh only raw paths.
+        let observations = self.path_observations.observations();
+        let raw = || {
+            observations.iter().filter(|(demand, _)| {
+                !matches!(demand.operation(), PathObservationOperation::InputImage(_))
+            })
+        };
+        let credit = selected_tool_source::demand_credit(self, raw().map(|(demand, _)| demand))?;
+        let baseline = PathObservationEpoch::from_shared(
+            raw().map(|(demand, result)| (demand.dupe(), result.dupe())),
+        )
+        .map_err(NativeDemandSessionError::PathEpoch)?;
+        self.path_observations = baseline;
+        drop(credit);
+        // Preparation can commit cells after the last ordinary attempt was
+        // confirmed. A full injection revokes all known process-only cells.
+        self.path_input_ledger.forget_attempt();
+        selected_scratch_source::refresh_after_progress(
+            self,
+            deadline,
+            #[cfg(test)]
+            None,
         )
     }
 
@@ -874,9 +978,11 @@ impl NativeDemandCommand<'_> {
         prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
     ) -> Result<slug_loading_v2::ObservedSelectedExtensionScratchPrefix, NativeDemandSessionError>
     {
-        if let Some(input @ slug_loading_v2::SelectedExtensionProcessInput::Discover(_)) =
-            &self.selected_extension_process
-        {
+        if self.is_ordinary_extension_command() {
+            let input = self
+                .selected_extension_process
+                .as_ref()
+                .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
             let scope = self.extension_discovery_scope()?;
             if !prefix.same_resources(&self.runtime.scratch_resources) {
                 return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);

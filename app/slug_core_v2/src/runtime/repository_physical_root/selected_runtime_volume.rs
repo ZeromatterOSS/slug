@@ -3,6 +3,7 @@ use std::ffi::CStr;
 use std::ffi::CString;
 use std::os::fd::AsFd;
 use std::os::fd::BorrowedFd;
+use std::sync::Mutex;
 
 use dupe::Dupe;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
@@ -92,11 +93,50 @@ struct RuntimeBase {
     tool_layout: ToolLayout,
 }
 
+/// Only the originating writer retains the detachable base. Replay receipts
+/// can outlive it without keeping native retirement open.
+#[derive(Default)]
+pub(in crate::runtime::repository_physical_root) struct SelectedRuntimeBaseSlot(
+    Mutex<Option<(SelectedScratchProcessResult, RuntimeBase)>>,
+);
+
+impl SelectedRuntimeBaseSlot {
+    fn take(&self) -> Option<(SelectedScratchProcessResult, RuntimeBase)> {
+        self.0
+            .lock()
+            .expect("selected runtime base mutex poisoned")
+            .take()
+    }
+
+    pub(in crate::runtime::repository_physical_root) fn clear(&self) {
+        drop(self.take());
+    }
+
+    fn take_for(&self, predecessor: Option<&SelectedScratchProcessResult>) -> Option<RuntimeBase> {
+        let retained = self.take();
+        retained.and_then(|(result, base)| {
+            predecessor
+                .is_some_and(|predecessor| predecessor.same_instance(&result))
+                .then_some(base)
+        })
+    }
+
+    fn store(&self, result: &SelectedScratchProcessResult, base: RuntimeBase) {
+        let replaced = self
+            .0
+            .lock()
+            .expect("selected runtime base mutex poisoned")
+            .replace((result.dupe(), base));
+        drop(replaced);
+    }
+}
+
 type ToolLayout = [Option<u64>; wire::MAX_SELECTED_TOOL_VIEWS];
 
 pub(in crate::runtime::repository_physical_root) async fn execute_view(
     view: PreparedGuestNamespaceViewLease,
-    replay: Option<&mut SelectedProcessReplay>,
+    replay: Option<&SelectedProcessReplay>,
+    base_slot: &SelectedRuntimeBaseSlot,
     keep_base: bool,
     inputs: Option<SelectedViewInputs>,
     scope: &Arc<SourceServiceScope>,
@@ -111,22 +151,19 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
     }
     let tool_layout = tool_layout(inputs.as_ref())?;
     let prefix = view.facts().profile().tool_sources().prefix();
-    let base = match replay {
-        Some(replay) => {
-            replay.verify_next(scope, prefix, active)?;
-            match replay.base.take() {
-                Some(base)
-                    if base.tool_layout == tool_layout
-                        && view
-                            .extends_runtime(&base.facts, &|| check(scope, active).is_ok())? =>
-                {
-                    Some(base)
-                }
-                _ => None,
-            }
-        }
+    match replay {
+        Some(replay) => replay.verify_next(scope, prefix, active)?,
         None if prefix.prefix().process_index() != 0 => return Err(PhysicalRootError::Reservation),
-        None => None,
+        None => {}
+    }
+    let base = match base_slot.take_for(prefix.prefix().predecessor()) {
+        Some(base)
+            if base.tool_layout == tool_layout
+                && view.extends_runtime(&base.facts, &|| check(scope, active).is_ok())? =>
+        {
+            Some(base)
+        }
+        _ => None,
     };
     let mode = if base.is_some() {
         RunMode::ExecuteSelectedLayeredWorkspace
@@ -151,10 +188,8 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
     )
     .await?;
     let restored = attached.take_restored_views();
-    let mut result = attached.into_process_observation(scope, active)?;
-    if !keep_base {
-        result.base = None;
-    }
+    let result =
+        attached.into_process_observation(scope, active, keep_base.then_some(base_slot))?;
     Ok((result, restored))
 }
 
@@ -411,7 +446,6 @@ pub(in crate::runtime) struct SelectedProcessObservation {
     facts: ObservedGuestNamespaceFacts,
     scope: Arc<SourceServiceScope>,
     result: SelectedScratchProcessResult,
-    base: Option<RuntimeBase>,
 }
 
 /// Carries replay authority only while the originating native scope is live.
@@ -419,7 +453,6 @@ pub(in crate::runtime) struct SelectedProcessObservation {
 pub(in crate::runtime) struct SelectedProcessReplay {
     scope: Arc<SourceServiceScope>,
     records: slug_loading_v2::SelectedExtensionReplay,
-    base: Option<RuntimeBase>,
 }
 
 #[allow(dead_code)]
@@ -443,7 +476,10 @@ impl SelectedProcessReplay {
     ) -> Result<(), PhysicalRootError> {
         require_selected_scope(&self.scope, scope, active)?;
         if prefix.prefix().process_index() != self.records.completed()
-            || prefix.prefix().predecessor() != Some(self.records.result())
+            || !prefix
+                .prefix()
+                .predecessor()
+                .is_some_and(|prior| prior.same_instance(self.records.result()))
         {
             return Err(PhysicalRootError::Reservation);
         }
@@ -490,7 +526,6 @@ impl SelectedProcessObservation {
         Ok(SelectedProcessReplay {
             scope: scope.clone(),
             records,
-            base: self.base.take(),
         })
     }
 }
@@ -515,6 +550,7 @@ impl SelectedWorkspace {
         mut self,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        base_slot: Option<&SelectedRuntimeBaseSlot>,
     ) -> Result<SelectedProcessObservation, PhysicalRootError> {
         require_selected_scope(&self._scope, scope, active)?;
         let capture = self
@@ -545,11 +581,13 @@ impl SelectedWorkspace {
             _ => return Err(PhysicalRootError::Mode),
         };
         check(scope, active)?;
+        if let (Some(slot), Some(base)) = (base_slot, base) {
+            slot.store(&result, base);
+        }
         Ok(SelectedProcessObservation {
             facts: self._facts,
             scope: self._scope,
             result,
-            base,
         })
     }
 }

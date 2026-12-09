@@ -558,10 +558,16 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
 
     let foreign =
         SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());
+    let SelectedExtensionProcessInput::Discover(stage) = &discover else {
+        unreachable!();
+    };
+    let same_origin_wrong_stage =
+        SelectedExtensionProcessInput::Discover(Arc::new(stage.as_ref().clone()));
     let expired = std::time::Instant::now() - std::time::Duration::from_secs(1);
     for (authority, deadline) in [
         (None, Some(deadline)),
         (Some(foreign), Some(deadline)),
+        (Some(same_origin_wrong_stage), Some(deadline)),
         (Some(discover.dupe()), None),
         (Some(discover.dupe()), Some(expired)),
     ] {

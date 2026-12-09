@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::process::Command;
 
 use super::*;
@@ -8,6 +9,8 @@ use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 
+#[path = "execute_probe/ordinary_bazel.rs"]
+mod ordinary_bazel;
 #[path = "execute_probe/staged_replay.rs"]
 mod staged_replay;
 
@@ -609,10 +612,14 @@ ext=module_extension(implementation=impl)
 }
 
 fn assemble_selected_probe(directory: &Path) -> PathBuf {
+    assemble_probe_source(directory, PROBE)
+}
+
+fn assemble_probe_source(directory: &Path, probe: &str) -> PathBuf {
     let source = directory.join("probe.S");
     let object = directory.join("probe.o");
     let elf = directory.join("generator");
-    fs::write(&source, PROBE).unwrap();
+    fs::write(&source, probe).unwrap();
     for (program, args) in [
         (
             "/usr/bin/as",
@@ -1754,6 +1761,325 @@ ext = module_extension(implementation=_ext)
     assert!(scope.check().is_err());
     assert_selected_process_input_revoked(&fixture);
     fixture.restored();
+}
+
+const ORDINARY_REPLAY_EXTENSION: &str = r#"
+def _repo(ctx):
+    ctx.file('BUILD.bazel', "exports_files(['value'])\n", executable=False)
+    ctx.file('value', ctx.attr.value, executable=False)
+    if ctx.attr.inputs:
+        ctx.file('inputs.bzl', "deps = ['@other//:value']\n", executable=False)
+repo = repository_rule(implementation=_repo, attrs={'value': attr.string(), 'inputs': attr.bool()})
+
+def _tool(ctx):
+    tool = ctx.path('bin').get_child('generator')
+    ctx.download(url='https://selected-generator.invalid/generator', output=tool, sha256='{sha}', executable=True)
+    return tool
+
+def _proof(ctx):
+    label = Label('//:marker')
+    ctx.watch(label)
+    tool = _tool(ctx)
+    result = ctx.path('result')
+    ctx.file(result, 'first', executable=False)
+    ctx.file('discard', 'removed', executable=False)
+    marker = ctx.path(label)
+    first = ctx.execute([tool, marker, 'write', result, ctx.path('fresh')])
+    if first.return_code != 37 or first.stdout != 'certified' or first.stderr != 'certified':
+        fail('first process result changed')
+    body = ctx.read(result)
+    if body != 'certified' or ctx.read('output/final', watch='no') != body or ctx.read(marker) != body:
+        fail('process output tree changed')
+    ctx.file(result, 'replacement', executable=False)
+    second = ctx.execute([tool, result, 'replay', ctx.path(Label('//:next_marker'))])
+    if second.return_code != 23 or second.stdout != 'replacement' or second.stderr:
+        fail('second process result changed')
+    repo(name='proof', value=second.stdout + ':' + body, inputs=True)
+    print('ordinary proof completed')
+
+def _other(ctx):
+    tool = _tool(ctx)
+    result = ctx.path('result')
+    ctx.file(result, 'replacement', executable=False)
+    completed = ctx.execute([tool, result, 'replay', ctx.path(Label('//:next_marker'))])
+    if completed.return_code != 23 or completed.stdout != 'replacement' or completed.stderr:
+        fail('other process result changed')
+    repo(name='other', value=completed.stdout)
+    print('ordinary other completed')
+
+ext = module_extension(implementation=_proof)
+other_ext = module_extension(implementation=_other)
+"#;
+
+#[test]
+#[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
+fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
+    let input = tempfile::tempdir().unwrap();
+    // The relative path makes this same probe usable in Bazel's working directory.
+    let probe = PROBE.replace("/__slug_module/output", "output");
+    let elf = assemble_probe_source(input.path(), &probe);
+    let sha = hex::encode(sha2::Sha256::digest(fs::read(elf).unwrap()));
+    let mut fixture = Fixture::new(&ORDINARY_REPLAY_EXTENSION.replace("{sha}", &sha));
+    enable_ordinary_test_workspaces(&mut fixture);
+    let workspace = fixture.workspace.path();
+    fs::OpenOptions::new()
+        .append(true)
+        .open(workspace.join("MODULE.bazel"))
+        .unwrap()
+        .write_all(b"o=use_extension('//:ext.bzl','other_ext')\nuse_repo(o, 'other')\n")
+        .unwrap();
+    fs::write(
+        workspace.join("BUILD.bazel"),
+        "exports_files(['marker', 'next_marker'])\n",
+    )
+    .unwrap();
+    fs::write(workspace.join("marker"), b"certified").unwrap();
+    fs::write(workspace.join("next_marker"), b"delta").unwrap();
+    fs::create_dir(workspace.join("use")).unwrap();
+    fs::write(
+        workspace.join("use/BUILD.bazel"),
+        "load('@proof//:inputs.bzl', 'deps')\nfilegroup(name='value', srcs=deps)\n",
+    )
+    .unwrap();
+
+    let runtime = &fixture.runtime;
+    let request = NativeDemandRequestInputBundle {
+        lockfile_mode: LockfileMode::Off,
+        runtime_sources: Some(host_leaf_policy(runtime, &[], &[], &[])),
+        guest_namespace: Some(
+            guest(11)
+                .with_label_data(slug_bzlmod_v2::GuestLabelDataPolicy::IssuedFileLeaves {
+                    max_witnesses: 8,
+                })
+                .unwrap(),
+        ),
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy::from_request(
+            workspace,
+            &[input.path().to_str().unwrap().to_owned()],
+        )
+        .unwrap(),
+        ..NativeDemandRequestInputBundle::normalized_initial()
+    };
+    let query = RootQueryCommandObservationKey::new(
+        fixture.key.workspace().dupe(),
+        "deps(//use:value)",
+        QueryOrder::Auto,
+        QueryPolicy::default(),
+        QueryOutputCompletion::Standard,
+    )
+    .unwrap();
+    let tool_policy = selected_tool_source::tests::key(&fixture).policy();
+    runtime.native_demand_sessions.take_trace();
+    let unpublished = || {
+        assert!(
+            !runtime
+                .native_demand_sessions
+                .take_trace()
+                .contains(&NativeDemandTestTrace::MaterializerAccepted)
+        );
+    };
+    let NativeCommandOutcome::Claimed(first) = runtime
+        .drive_ordinary_extension_discovery(request.clone(), query.clone(), *fixture.key.policy())
+        .unwrap_or_else(|error| panic!("ordinary initial claim: {error:#?}"))
+    else {
+        panic!("the query must stop at the proof extension's first Execute");
+    };
+    let scope = first
+        .guard
+        .command()
+        .extension_discovery_scope()
+        .unwrap()
+        .clone();
+    let writer = first.guard.command().repository_session;
+    let prefix = first.observed.prefix();
+    assert_eq!(prefix.owner(), fixture.key.owner());
+    assert_eq!(prefix.process_index(), 0);
+    unpublished();
+    let mut first = first.prepare(tool_policy).unwrap();
+    let mut observation = first.execute_native_selected_view(None, true).unwrap();
+    assert_eq!(
+        process_output(observation.result()),
+        (37, b"certified".as_slice(), b"certified".as_slice())
+    );
+    assert_eq!(
+        observation
+            .result()
+            .entry("output/final")
+            .unwrap()
+            .blob()
+            .unwrap()
+            .bytes(),
+        b"certified"
+    );
+    let mut first_replay = first
+        .authorize_selected_process_replay(&mut observation, None)
+        .unwrap();
+
+    let NativeCommandOutcome::Claimed(second) = first
+        .resume_ordinary(query.clone(), &first_replay)
+        .unwrap_or_else(|error| panic!("ordinary successor claim: {error:#?}"))
+    else {
+        panic!("the proof extension must resume through Read to its second Execute");
+    };
+    let prefix = second.observed.prefix();
+    assert_eq!(prefix.owner(), fixture.key.owner());
+    assert_eq!(prefix.process_index(), 1);
+    assert_eq!(prefix.predecessor(), Some(observation.result()));
+    assert_eq!(second.guard.command().repository_session, writer);
+    unpublished();
+    let mut second = second.prepare(tool_policy).unwrap();
+    let mut observation = second
+        .execute_native_selected_view(Some(&mut first_replay), false)
+        .unwrap();
+    assert_eq!(
+        process_output(observation.result()),
+        (23, b"replacement".as_slice(), b"".as_slice())
+    );
+    let proof_replay = second
+        .authorize_selected_process_replay(&mut observation, Some(&first_replay))
+        .unwrap();
+
+    let other = match second
+        .resume_ordinary(query.clone(), &proof_replay)
+        .unwrap_or_else(|error| panic!("ordinary independent owner claim: {error:#?}"))
+    {
+        NativeCommandOutcome::Claimed(other) => other,
+        NativeCommandOutcome::Complete(done) => panic!(
+            "the generated inputs must select the other extension before acceptance: {:#?}",
+            done.accepted.terminal_for_test().result()
+        ),
+        NativeCommandOutcome::Prepared(_) => panic!("independent owner requires its own claim"),
+    };
+    let prefix = other.observed.prefix();
+    assert_ne!(prefix.owner(), fixture.key.owner());
+    assert_eq!(prefix.process_index(), 0);
+    assert!(prefix.predecessor().is_none());
+    assert_eq!(other.guard.command().repository_session, writer);
+    unpublished();
+    let mut other = other.prepare(tool_policy).unwrap();
+    let mut observation = other.execute_native_selected_view(None, true).unwrap();
+    assert_eq!(
+        process_output(observation.result()),
+        (23, b"replacement".as_slice(), b"".as_slice())
+    );
+    let other_replay = other
+        .authorize_selected_process_replay(&mut observation, None)
+        .unwrap();
+
+    let NativeCommandOutcome::Complete(result) = other
+        .resume_ordinary(query.clone(), &other_replay)
+        .unwrap_or_else(|error| panic!("ordinary terminal replay: {error:#?}"))
+    else {
+        panic!("all three process results must yield the original query terminal");
+    };
+    let output = result
+        .accepted
+        .terminal_for_test()
+        .result()
+        .as_ref()
+        .as_ref()
+        .unwrap();
+    let mut labels = output
+        .labels
+        .iter()
+        .map(|label| label.as_str())
+        .collect::<Vec<_>>();
+    labels.sort_unstable();
+    assert_eq!(labels, ["//use:value", "@@+other_ext+other//:value"]);
+    for expected in ["ordinary proof completed", "ordinary other completed"] {
+        assert_eq!(result.accepted.batches_for_test().iter().flat_map(slug_events_v2::EventBatch::events)
+            .filter(|event| matches!(event, EvaluationEvent::StarlarkPrint { text, .. } if text == expected)).count(), 1);
+    }
+    assert!(
+        runtime
+            .native_demand_sessions
+            .take_trace()
+            .contains(&NativeDemandTestTrace::MaterializerAccepted)
+    );
+    let native = runtime.native_demand_sessions.state.lock().unwrap();
+    for (name, expected) in [
+        ("+ext+proof", b"replacement:certified".as_slice()),
+        ("+other_ext+other", b"replacement".as_slice()),
+    ] {
+        let entry = native
+            .accepted
+            .repository_results
+            .entry_for_repository(&slug_identity_v2::CanonicalRepoName::new(name).unwrap())
+            .unwrap_or_else(|| panic!("missing accepted repository {name}"));
+        let slug_bzlmod_v2::RepositoryMaterializationResult::Success(
+            slug_bzlmod_v2::RepositoryMaterializationSuccess::Immutable {
+                generation_root, ..
+            },
+        ) = &entry.result
+        else {
+            panic!(
+                "expected immutable publication for {name}: {:?}",
+                entry.result
+            );
+        };
+        match &entry.request.kind {
+            slug_bzlmod_v2::RepositoryMaterializationKind::GeneratedFileEffects(_) => {
+                assert_eq!(fs::read(generation_root.join("value")).unwrap(), expected);
+            }
+            slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) => {
+                let node = realization.final_state().entry("value").unwrap().node();
+                let slug_bzlmod_v2::RepositoryWorkspaceNode::File(body) = node else {
+                    panic!("expected an accepted value file for {name}");
+                };
+                let mut bytes = vec![0; expected.len()];
+                assert_eq!(body.len(), bytes.len());
+                assert!(body.copy_into(0, &mut bytes));
+                assert_eq!(bytes, expected);
+            }
+            kind => panic!("unexpected accepted request for {name}: {kind:?}"),
+        }
+    }
+    let accepted_paths = native.accepted.path_observations.dupe();
+    let accepted_repositories = native.accepted.repository_results.dupe();
+    drop(native);
+    assert!(scope.check().is_err());
+    assert!(proof_replay.records().is_err());
+    assert!(other_replay.records().is_err());
+    assert_selected_process_input_revoked(&fixture);
+    ordinary_bazel::check(&fixture, input.path());
+
+    let NativeCommandOutcome::Claimed(warm) = runtime
+        .drive_ordinary_extension_discovery(request, query.clone(), *fixture.key.policy())
+        .unwrap_or_else(|error| panic!("warm ordinary initial claim: {error:#?}"))
+    else {
+        panic!("a warm command must still claim its own first Execute");
+    };
+    assert_eq!(warm.observed.prefix().owner(), fixture.key.owner());
+    assert_eq!(warm.observed.prefix().process_index(), 0);
+    let mut warm = warm.prepare(tool_policy).unwrap();
+    let mut observation = warm.execute_native_selected_view(None, true).unwrap();
+    assert_eq!(observation.result().stdout(), b"certified");
+    let replay = warm
+        .authorize_selected_process_replay(&mut observation, None)
+        .unwrap();
+    let work_deadline = replay.command_scope().work_deadline();
+    let marker = workspace.join("marker");
+    fs::write(&marker, b"CERTIFIED").unwrap();
+    let resumed = warm.resume_ordinary(query, &replay);
+    fs::write(&marker, b"certified").unwrap();
+    let Err(refusal) = resumed else {
+        panic!("a changed watched source must refuse replay");
+    };
+    assert!(Instant::now() < work_deadline, "{refusal:#?}");
+    unpublished();
+    assert!(replay.command_scope().check().is_err());
+    assert!(replay.records().is_err());
+    drop(replay);
+    assert_selected_process_input_revoked(&fixture);
+    {
+        let native = runtime.native_demand_sessions.state.lock().unwrap();
+        assert_eq!(native.accepted.path_observations, accepted_paths);
+        assert_eq!(native.accepted.repository_results, accepted_repositories);
+    }
+    let preflight = runtime.begin_native_demand_command().unwrap();
+    NativeDemandAbortGuard::new(preflight.into_command())
+        .discard()
+        .unwrap();
 }
 
 fn prepare_first_from_query<'a>(

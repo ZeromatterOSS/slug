@@ -182,6 +182,12 @@ impl SelectedScratchProcessResult {
     pub fn prefix(&self) -> &SelectedScratchPrefix {
         &self.0.get().prefix
     }
+
+    #[doc(hidden)]
+    pub fn same_instance(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.get(), other.0.get())
+    }
+
     pub fn return_code(&self) -> i32 {
         self.0.get().code.into()
     }

@@ -1,4 +1,4 @@
-//! Private process checkpoint and replay input for live Core attempts.
+//! Process checkpoint and replay input for live Core attempts.
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
@@ -31,14 +31,24 @@ impl SelectedExtensionReplay {
     ) -> Result<Self, SelectedScratchPrefixError> {
         let observed = facts.profile().tool_sources().prefix();
         let prefix = result.prefix();
-        if observed.0.get().origin.mode() != CheckpointMode::Private
-            || !facts.same_resources(resources)
+        let origin = &observed.0.get().origin;
+        let exact_call = match origin {
+            CheckpointOrigin::Private => {
+                observed.prefix() == prefix && prefix.predecessor() == previous.map(Self::result)
+            }
+            CheckpointOrigin::Ordinary(_) => {
+                observed.prefix().same_instance(prefix)
+                    && Self::matches_predecessor(previous, prefix)
+            }
+        };
+        if !facts.same_resources(resources)
             || !prefix.same_resources(resources)
-            || observed.prefix() != prefix
+            || !exact_call
             || prefix.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
             || prefix.process_index() != previous.map_or(0, Self::completed)
-            || prefix.predecessor() != previous.map(Self::result)
-            || previous.is_some_and(|p| !p.same_resources(resources))
+            || previous.is_some_and(|p| {
+                !p.same_resources(resources) || &p.observed().0.get().origin != origin
+            })
         {
             return Err(SelectedScratchPrefixError::operational());
         }
@@ -68,6 +78,14 @@ impl SelectedExtensionReplay {
 
     pub fn result(&self) -> &SelectedScratchProcessResult {
         &self.0.get().result
+    }
+
+    fn matches_predecessor(previous: Option<&Self>, prefix: &SelectedScratchPrefix) -> bool {
+        match (previous, prefix.predecessor()) {
+            (Some(record), Some(predecessor)) => record.result().same_instance(predecessor),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {
@@ -150,12 +168,45 @@ pub enum SelectedExtensionProcessInput {
     Discover(Arc<SelectedExtensionDiscovery>),
 }
 
-/// Command authority for observing the first process of a demanded owner.
-#[derive(Debug, Allocative)]
+/// Immutable authority for the current stage of an ordinary command.
+#[derive(Debug, Clone, Allocative)]
 pub struct SelectedExtensionDiscovery {
     pub(super) workspace: NormalizedAbsolutePath,
     pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
     pub(super) origin: SelectedExtensionCommandOrigin,
+    histories: Option<BudgetedImageBlock<Vec<SelectedExtensionReplay>>>,
+}
+
+impl SelectedExtensionDiscovery {
+    fn histories(&self) -> &[SelectedExtensionReplay] {
+        self.histories
+            .as_ref()
+            .map_or(&[], |rows| rows.get().as_slice())
+    }
+
+    fn owner_slot(&self, owner: &HostSelectedExtensionOwner) -> Option<usize> {
+        self.histories()
+            .iter()
+            .position(|history| history.result().prefix().owner().as_ref() == owner)
+    }
+
+    fn history(&self, owner: &HostSelectedExtensionOwner) -> Option<&SelectedExtensionReplay> {
+        self.owner_slot(owner).map(|slot| &self.histories()[slot])
+    }
+
+    pub(super) fn completed(&self, owner: &HostSelectedExtensionOwner) -> usize {
+        self.history(owner)
+            .map_or(0, SelectedExtensionReplay::completed)
+    }
+
+    pub(super) fn matches_predecessor(&self, prefix: &SelectedScratchPrefix) -> bool {
+        let prior = prefix.process_index().checked_sub(1).and_then(|index| {
+            self.history(prefix.owner())
+                .and_then(|history| history.at(index))
+        });
+        (prefix.process_index() == 0 || prior.is_some())
+            && SelectedExtensionReplay::matches_predecessor(prior, prefix)
+    }
 }
 
 /// Provenance common to all preparation stages of one command.
@@ -178,7 +229,66 @@ impl SelectedExtensionProcessInput {
             workspace,
             policy,
             origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            histories: None,
         }))
+    }
+
+    #[doc(hidden)]
+    pub fn advance_ordinary(
+        &self,
+        next: &SelectedExtensionReplay,
+        resources: &SelectedScratchResources,
+    ) -> Result<Self, SelectedScratchPrefixError> {
+        let Self::Discover(discovery) = self else {
+            return Err(ReplayError::Inactive.into());
+        };
+        let prefix = next.result().prefix();
+        if prefix.workspace().normalized_ref() != &discovery.workspace
+            || prefix.policy() != &discovery.policy
+            || !next.observed().matches_discovery(discovery)
+            || !next.same_resources(resources)
+            || discovery
+                .histories
+                .as_ref()
+                .is_some_and(|histories| !histories.same_budget(resources.descriptor_budget()))
+        {
+            return Err(ReplayError::Foreign.into());
+        }
+        let slot = discovery.owner_slot(prefix.owner());
+        let prior = discovery.histories();
+        match (slot.map(|slot| &prior[slot]), &next.0.get().previous) {
+            (Some(current), Some(previous)) if current.same_instance(previous) => {}
+            (None, None) => {}
+            _ => return Err(ReplayError::Foreign.into()),
+        }
+        let len = prior
+            .len()
+            .checked_add(usize::from(slot.is_none()))
+            .ok_or_else(SelectedScratchPrefixError::operational)?;
+        let bytes = len
+            .checked_mul(std::mem::size_of::<SelectedExtensionReplay>())
+            .ok_or_else(SelectedScratchPrefixError::operational)?;
+        let credit = resources
+            .descriptor_budget()
+            .try_reserve(bytes)
+            .map_err(|_| SelectedScratchPrefixError::operational())?;
+        let mut histories = Vec::new();
+        histories
+            .try_reserve_exact(len)
+            .map_err(|_| SelectedScratchPrefixError::operational())?;
+        histories.extend(prior.iter().map(Dupe::dupe));
+        if let Some(slot) = slot {
+            histories[slot] = next.dupe();
+        } else {
+            histories.push(next.dupe());
+        }
+        let mut stage = discovery.as_ref().clone();
+        stage.histories = Some(
+            credit
+                .freeze(histories)
+                .map_err(|_| SelectedScratchPrefixError::operational())?,
+        );
+        Ok(Self::Discover(Arc::new(stage)))
     }
 
     pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {
@@ -254,6 +364,7 @@ pub(in crate::module_extension) async fn live(
     if !injected
         .as_ref()
         .is_some_and(|other| other.same_instance(&input))
+        || epoch.observed().0.get().origin.mode() != CheckpointMode::Private
         || !epoch.same_resources(resources)
         || epoch.completed() < key.process_index()
     {
@@ -268,11 +379,18 @@ pub(super) async fn authorize(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
     resources: &SelectedScratchResources,
+    ordinary: Option<&SelectedExtensionDiscovery>,
 ) -> Result<SourcePreparationOutcome<Option<SelectedExtensionReplay>>, SelectedScratchPrefixError> {
     if key.process_index == 0 {
         return Ok(SourcePreparationOutcome::Complete(None));
     }
-    let epoch = live(ctx, key, resources).await?;
+    let epoch = match ordinary {
+        Some(discovery) => discovery
+            .history(&key.owner)
+            .ok_or(ReplayError::Foreign)?
+            .dupe(),
+        None => live(ctx, key, resources).await?,
+    };
     let previous = HostSelectedExtensionScratchPrefixKey {
         process_index: key.process_index - 1,
         ..key.clone()
@@ -283,7 +401,10 @@ pub(super) async fn authorize(
             record.same_resources(resources) && record.observed().matches_key(&previous)
         })
         .ok_or(ReplayError::Foreign)?;
-    let result = crate::dependency_cycle::compute_selected_scratch_prefix(ctx, &previous).await?;
+    let result = match ordinary {
+        Some(discovery) => super::observe_ordinary_at(ctx, &previous, discovery).await?,
+        None => crate::dependency_cycle::compute_selected_scratch_prefix(ctx, &previous).await?,
+    };
     let observed = match result {
         SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(result) => result?,

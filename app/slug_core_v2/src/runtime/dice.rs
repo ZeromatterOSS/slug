@@ -7127,7 +7127,7 @@ impl WorkspaceRuntime {
             slug_loading_v2::SelectedExtensionProcessInput,
             &Arc<source_service::SourceServiceScope>,
         )>,
-        first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
+        first_preparation: Option<&mut guest_namespace::SelectedExtensionPreparation>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError>
     where
@@ -7162,7 +7162,7 @@ impl WorkspaceRuntime {
         root: R,
         mut guard: NativeDemandAbortGuard<'a>,
         selected_scope: Option<&Arc<source_service::SourceServiceScope>>,
-        mut first_preparation: Option<&mut guest_namespace::FirstSelectedPreparation>,
+        mut first_preparation: Option<&mut guest_namespace::SelectedExtensionPreparation>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
         if root.requires_workspace_status_inputs() {
@@ -7190,6 +7190,10 @@ impl WorkspaceRuntime {
         let mut revision_retries = 0usize;
         let mut revision_events = None;
         let prepares_first = first_preparation.is_some();
+        // A new checkpoint can still use the preceding process's native replay.
+        // Keep its writer scope live while the ordinary graph decides what it needs.
+        let keeps_writer_scope = prepares_first
+            || selected_scope.is_some() && guard.command().is_ordinary_extension_command();
         loop {
             attempts += 1;
             if let Some(scope) = selected_scope {
@@ -7208,7 +7212,7 @@ impl WorkspaceRuntime {
             let command = guard.command();
             let command_scope = (command.owns_command_scope
                 || selected_scope.is_some()
-                || command.is_discovering_extension_process())
+                || command.is_ordinary_extension_command())
             .then(|| command.command_scope.clone())
             .flatten();
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
@@ -7257,7 +7261,7 @@ impl WorkspaceRuntime {
                                 .command()
                                 .observe_selected_extension_handoff(&mut transaction, prefix)
                                 .await?;
-                            if guard.command().is_discovering_extension_process() {
+                            if guard.command().is_ordinary_extension_command() {
                                 guard.seal_retry()?;
                                 return Ok(CommandAttemptResult::ClaimExtension(observed));
                             }
@@ -7310,11 +7314,11 @@ impl WorkspaceRuntime {
                             guard.seal_terminal()?
                         };
                         let terminal_root_count = sealed.root_count();
-                        // An ordinary discovery can finish without a process. Its
-                        // transient receipt belongs to this exact transaction.
+                        // Ordinary extension results can remain scoped to the
+                        // exact transaction that completed the root.
                         let transient_root_context = (attempt_root
                             .requires_completed_transient_root(&terminal)
-                            || guard.command().is_discovering_extension_process()
+                            || guard.command().is_ordinary_extension_command()
                                 && sealed.sealed.has_completed_transient_root())
                         .then(|| transaction.live_context_id());
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
@@ -7495,7 +7499,11 @@ impl WorkspaceRuntime {
                         return guard.abort(error);
                     }
                     return Ok(NativeCommandOutcome::Claimed(
-                        guest_namespace::ClaimedExtensionCheckpoint { guard, observed },
+                        guest_namespace::ClaimedExtensionCheckpoint {
+                            guard,
+                            observed,
+                            previous_images: [None, None, None],
+                        },
                     ));
                 }
                 CommandAttemptResult::PrepareSelected(observed) => {
@@ -7516,15 +7524,15 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
-                    let progress = if prepares_first {
+                    let progress = if keeps_writer_scope {
                         guard.progress(&needs)
                     } else {
                         guard.progress_graph_retry(&needs)
                     };
                     let progress = progress.and_then(|progress| {
-                        if prepares_first {
+                        if keeps_writer_scope {
                             let scope = selected_scope
-                                .expect("selected preparation requires a command scope");
+                                .expect("fixed writer progress requires a command scope");
                             selected_tool_source::refresh_baseline_after_progress(
                                 &mut guard, progress, scope.work_deadline(),
                             )?;
@@ -8671,7 +8679,7 @@ impl NativeDemandCommand<'_> {
         if let Some(input) = &self.selected_extension_process {
             data.data.set(input.dupe());
         }
-        if self.is_discovering_extension_process() {
+        if self.is_ordinary_extension_command() {
             let scope = self.extension_discovery_scope()?;
             data.data
                 .set(slug_loading_v2::SelectedScratchPreparationDeadline::new(
@@ -9950,6 +9958,9 @@ impl<'a> NativeDemandAbortGuard<'a> {
             .native_demand_sessions
             .record_trace(NativeDemandTestTrace::MaterializerAccepted);
         self.phase = NativeDemandAbortPhase::Irreversible;
+        // Publication ends this command's authority even if a replay handle
+        // still retains the source scope.
+        self.command().cancel_owned_command_scope();
 
         let replace = {
             let command = self.command();

@@ -61,7 +61,8 @@ impl RepositoryWorkspaceCommand {
         let inputs = self.take_selected_tool_views(&prepared, active)?;
         let (observation, views) = selected_runtime_volume::execute_view(
             prepared,
-            replay,
+            replay.as_deref(),
+            &self.selected_runtime_base,
             keep_base,
             inputs,
             &self.scope,
