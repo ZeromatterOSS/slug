@@ -45,11 +45,11 @@ fn genuine_child_context_propagates_first_actual_pair_without_retaining_upstream
         parent.effective_reachable(),
         child.effective_reachable()
     ));
-    let overhead = p.declarations()[0].intrinsic_shape().visits + 4;
-    assert_eq!(audit_after(child.certified_sources(), p), overhead);
+    let fresh_table = p.declarations()[0].intrinsic_shape().visits + 2;
+    assert_eq!(audit_after(child.certified_sources(), p), fresh_table + 1);
     assert_eq!(
         audit_after(other.certified_sources(), p),
-        overhead + super::oracle::mapping(&raw[0].1.identity.repository_mapping).visits
+        fresh_table + 2 + super::oracle::mapping(&raw[0].1.identity.repository_mapping).visits
     );
     let mut changed = manifest.clone();
     let mut sources = changed.reachable.to_vec();
@@ -159,7 +159,7 @@ async fn original_environment_defining_contexts_supply_actual_mapping_guards() {
     let mut expected = context.certified_sources().declarations()[0]
         .intrinsic_shape()
         .visits
-        + 2 * (1 + context.sources().len());
+        + 2;
     let body_address = |input: &SharedPublicationInput| {
         input.downcast_ref::<mapping::Body>().unwrap() as *const mapping::Body
     };
@@ -170,8 +170,9 @@ async fn original_environment_defining_contexts_supply_actual_mapping_guards() {
         .map(body_address)
         .collect();
     for input in context.certified_sources().mapping_inputs() {
+        expected += 1;
         if bodies.insert(body_address(input)) {
-            expected += input.retained_shape().visits;
+            expected += 1 + input.retained_shape().visits;
         }
     }
     assert_eq!(audit.local_shape().visits - before, expected);

@@ -446,12 +446,15 @@ fn shared_fact_certificates_reuse_actual_rows_and_separate_payload_from_referenc
         separate.audit_owner_shape(&independent).unwrap();
         let separate = separate.local_shape();
         assert_eq!(separate.nodes - shared.nodes, fact.nodes);
+        // A foreign row adds its body frame. Its key and environment each add
+        // a reference visit and a body frame, all beyond their retained facts.
+        let extra_work = 1 + 2 * 2;
         assert_eq!(
             separate.visits - shared.visits,
             c.rows[0].intrinsic_shape().visits
                 + c.rows[0].key.intrinsic_shape().visits
                 + c.rows[0].key.environment.intrinsic_shape().visits
-                + 4 // A fresh row follows its key and environment; a row hit stops.
+                + extra_work
         );
         assert!(separate.bytes - shared.bytes >= fact.bytes);
     }
@@ -774,9 +777,12 @@ fn stable_owner_declares_the_same_complete_root_and_keeps_strict_foreign_account
     // Completion retains every full row/key/env body and every declaration
     // cell, with only the row stored directly. Encounter work stays
     // separately checked by the strict audit below.
-    let shared = root.intrinsic_shape().visits
-        + root.key.intrinsic_shape().visits
-        + root.key.environment.intrinsic_shape().visits;
+    let bodies = [
+        root.intrinsic_shape(),
+        root.key.intrinsic_shape(),
+        root.key.environment.intrinsic_shape(),
+    ];
+    let shared = bodies.iter().map(|body| body.visits).sum::<usize>();
     let references = stable.shared_inputs().len()
         + p.shared_inputs.len()
         + root.shared_inputs().len()
@@ -801,16 +807,19 @@ fn stable_owner_declares_the_same_complete_root_and_keeps_strict_foreign_account
     let mut actual = DefaultHasher::new();
     stable.hash_part(&mut actual);
     assert_eq!(actual.finish(), expected.finish());
+    // Owner lookup and root declaration each pay once, as do every shared
+    // reference and each distinct body frame.
+    let work = 2 + references + bodies.len();
     for (a, b) in [(&first, &foreign), (&foreign, &first)] {
         let mut audit = PublishedValueArenaBuilder::new();
         audit.audit_owner_shape(a).unwrap();
-        assert_eq!(audit.charged_visits(), 10);
-        assert_eq!(audit.local_shape().visits, intrinsic.visits + shared + 10);
+        assert_eq!(audit.charged_visits(), work);
+        assert_eq!(audit.local_shape().visits, intrinsic.visits + shared + work);
         audit.audit_owner_shape(b).unwrap();
-        assert_eq!(audit.charged_visits(), 20);
+        assert_eq!(audit.charged_visits(), 2 * work);
         assert_eq!(
             audit.local_shape().visits,
-            2 * (intrinsic.visits + shared) + 20
+            2 * (intrinsic.visits + shared + work)
         );
         assert_eq!(audit.local_shape().nodes, 2 * root.shape.nodes);
     }

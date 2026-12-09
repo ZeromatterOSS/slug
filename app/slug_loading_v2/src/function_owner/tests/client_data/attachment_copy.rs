@@ -80,7 +80,7 @@ fn effective_attachment_fixed_copy_exact_allowances_precede_actual_context_clone
                 identity_audit
                     .audit_shared_input_at_depth(&attached.certified_sources().declarations()[0], 1)
                     .unwrap();
-                assert_eq!(identity_audit.charged_visits() - prior, 2);
+                assert_eq!(identity_audit.charged_visits() - prior, 1);
             } else {
                 assert!(module.client_data().is_none());
                 assert_eq!(
@@ -128,7 +128,7 @@ fn effective_attachment_freeze_keeps_same_descriptor_until_last_module_and_audit
         .unwrap();
     assert_eq!(
         audit.charged_visits() - before,
-        2,
+        1,
         "actual descriptor guard, not an equal newly allocated table"
     );
     let function = frozen.get("f").unwrap();

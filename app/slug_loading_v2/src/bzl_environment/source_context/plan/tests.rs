@@ -436,8 +436,10 @@ fn completed_mapping_row_dispatch_preserves_general_full_facts_and_exact_work() 
             );
             let before = audit.charged_visits();
             audit.audit_shared_input_at_depth(leaf, 2).unwrap();
+            // Every declaration pays a reference visit. Only a new exact
+            // body also pays for its frame and retained payload.
             let expected = if index == 0 || index == 2 {
-                2
+                1
             } else {
                 2 + leaf.intrinsic_shape().visits
             };
@@ -723,7 +725,7 @@ fn inherited_copy_forecast_preserves_full_retained_volume_and_genuine_context_fi
             2,
         )
         .unwrap();
-    assert_eq!(audit.charged_visits() - prior, 2);
+    assert_eq!(audit.charged_visits() - prior, 1);
     assert!(Arc::strong_count(&raw.root.repository_mapping) > guards);
     drop(bank);
     drop(child);

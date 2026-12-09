@@ -76,7 +76,14 @@ fn repeated_mapping_backing_is_one_leaf_but_each_ordered_row_keeps_its_declarati
             .audit_shared_input_at_depth(&table.declarations()[0], 1)
             .unwrap();
         let actual = audit.local_shape();
-        assert_eq!(actual.visits - before.visits, union.visits + 6);
+        let mappings = table.mapping_inputs().len();
+        let mapping_frames = if bodies(table) { 1 } else { mappings };
+        let references = 1 + mappings;
+        let frames = 1 + mapping_frames;
+        assert_eq!(
+            actual.visits - before.visits,
+            union.visits + references + frames
+        );
         assert_eq!(actual.depth, 6);
     }
     let mut alias_audit = PublishedValueArenaBuilder::new();

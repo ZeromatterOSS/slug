@@ -58,7 +58,9 @@ fn same_closed_body(new: &[SharedPublicationInput], old: &[SharedPublicationInpu
             b.audit_shared_input_at_depth(input, 1).unwrap();
         }
         assert_eq!(body(&b), expected);
-        assert_eq!(b.charged_visits() - before, 2 * second.len());
+        // The first pass admits every body. The second still pays each exact
+        // reference without entering another body frame.
+        assert_eq!(b.charged_visits() - before, second.len());
         assert_eq!(expected, body(&audit(second)));
     }
 }
@@ -101,7 +103,7 @@ async fn row_only_actual_array_closes_foreign_catalogs_with_exact_reference_cell
         let before = b.charged_visits();
         b.audit_shared_input_at_depth(&SharedPublicationInput::new(row.clone()), 1)
             .unwrap();
-        assert_eq!(b.charged_visits() - before, 2);
+        assert_eq!(b.charged_visits() - before, 1);
     }
     drop(b);
     assert_eq!(old.len() - new.len(), k + e + c);
@@ -171,7 +173,7 @@ fn row_only_uninjected_root_keeps_complete_depth_before_every_memo_hit() {
     let mut b = audit(&v.shared_inputs);
     let before = b.charged_visits();
     b.audit_shared_input_at_depth(input, exact).unwrap();
-    assert_eq!(b.charged_visits() - before, 2);
+    assert_eq!(b.charged_visits() - before, 1);
     assert_eq!(b.local_shape().depth, DEPTH_LIMIT);
     assert!(b.audit_shared_input_at_depth(input, exact + 1).is_err());
     // Failure poisons even a shallow already-completed actual guard.
