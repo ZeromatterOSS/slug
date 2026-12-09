@@ -340,8 +340,8 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
     assert_eq!(s.context(), PublicationEdgeContext::SharedBody);
     assert_eq!(s.requested_edges(), 3);
     assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
-    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body, 0));
-    assert_eq!(b.owner_payload.edges, body);
+    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body + 1, 0));
+    assert_eq!(b.owner_payload.edges, body + 1);
     assert!(b.shared_seen.is_empty() && b.owner_seen.is_empty() && b.owner_roots.is_empty());
     assert_eq!(Arc::strong_count(&fact), strong);
     drop((o, fact, b));
@@ -359,7 +359,7 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
     assert_eq!(s.context(), PublicationEdgeContext::ImportBody);
     assert_eq!(s.requested_edges(), imported);
     assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
-    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body, 0));
+    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body + 1, 0));
     assert_eq!(s.imported_edges(), 0);
     assert_eq!(b.import_visits, 0);
     assert!(

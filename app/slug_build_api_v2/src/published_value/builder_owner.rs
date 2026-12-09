@@ -21,7 +21,30 @@ impl SeenOwner {
     }
 }
 
+/// The body that retains an independently charged declaration reference.
+#[derive(Clone, Copy)]
+pub(super) enum DeclarationEdge {
+    Local,
+    Owner,
+    Shared,
+}
+
 impl PublishedValueArenaBuilder {
+    pub(super) fn charge_declaration_edge(
+        &mut self,
+        source: DeclarationEdge,
+    ) -> Result<(), PublishedValueError> {
+        self.charge_owner_edge()?;
+        // These counters are subsets of owner_edges. Keep recursive
+        // declarations with the body that retains them at arena seal.
+        match source {
+            DeclarationEdge::Local => {}
+            DeclarationEdge::Owner => self.owner_payload.edges += 1,
+            DeclarationEdge::Shared => self.shared_payload.edges += 1,
+        }
+        Ok(())
+    }
+
     pub fn charge_storage(
         &mut self,
         c: crate::DepsetStorageCharge,
@@ -359,7 +382,7 @@ impl PublishedValueArenaBuilder {
         let result = (|| {
             // This path names an owner from a new local reference, independently
             // of the owner table declaration installed on the first use.
-            let rooted = self.walk_owner(owner, enclosing_depth, true)?;
+            let rooted = self.walk_owner(owner, enclosing_depth, Some(DeclarationEdge::Local))?;
             if !rooted {
                 // Only the first direct declaration promotes the completed
                 // guard and grows the ordered root array.
@@ -396,11 +419,11 @@ impl PublishedValueArenaBuilder {
         &mut self,
         owner: &FunctionEvaluationOwner,
         depth: usize,
-        count_reference: bool,
+        declaration: Option<DeclarationEdge>,
     ) -> Result<bool, PublishedValueError> {
         self.charge_closure_visit()?;
-        if count_reference {
-            self.charge_owner_edge()?;
+        if let Some(source) = declaration {
+            self.charge_declaration_edge(source)?;
         }
         self.observe_closure_depth(depth.saturating_add(owner.retained_shape().depth))?;
         let key = owner.storage_identity();
@@ -478,10 +501,19 @@ impl PublishedValueArenaBuilder {
             self.audit_owner_shared_input(input, depth.saturating_add(1))?;
         }
         for dependency in owner.retained_owners() {
-            self.walk_owner(dependency, depth.saturating_add(1), true)?;
+            self.walk_owner(
+                dependency,
+                depth.saturating_add(1),
+                Some(DeclarationEdge::Owner),
+            )?;
         }
         for arena in owner.imported_arenas() {
-            self.audit_owner_arena_declaration(arena, depth.saturating_add(1))?;
+            self.audit_arena_closure_storage(
+                arena,
+                depth.saturating_add(1),
+                false,
+                Some(DeclarationEdge::Owner),
+            )?;
             if self.retained_backings.regional_row_overlaps.is_none() {
                 // Regional row emission registers every addressed import in
                 // order. The retained owner already guards these inputs.

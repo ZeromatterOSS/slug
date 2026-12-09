@@ -1,3 +1,4 @@
+use super::owner_accounting::DeclarationEdge;
 use super::*;
 use crate::published_value::owner::OwnerSharedAudit;
 
@@ -34,13 +35,17 @@ impl PublishedValueArenaBuilder {
         admission: SharedAdmission<'_>,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        let (input, certified) = match admission {
-            SharedAdmission::Raw(input) => (input, false),
-            SharedAdmission::Owner(witness) => (witness.input(), !self.strict_shared_audit),
+        let (input, certified, source) = match admission {
+            SharedAdmission::Raw(input) => (input, false, DeclarationEdge::Local),
+            SharedAdmission::Owner(witness) => (
+                witness.input(),
+                !self.strict_shared_audit,
+                DeclarationEdge::Owner,
+            ),
         };
         let result = self
             .charge_shared_reference()
-            .and_then(|()| self.audit_shared_reference(input, depth, certified));
+            .and_then(|()| self.audit_shared_reference(input, depth, certified, source));
         if result.is_err() {
             self.failed_budget = true;
         }
@@ -55,8 +60,9 @@ impl PublishedValueArenaBuilder {
         input: &SharedPublicationInput,
         depth: usize,
         certified: bool,
+        source: DeclarationEdge,
     ) -> Result<(), PublishedValueError> {
-        self.charge_owner_edge()?;
+        self.charge_declaration_edge(source)?;
         let full = input.retained_shape();
         self.observe_closure_depth(
             depth
@@ -170,7 +176,12 @@ impl PublishedValueArenaBuilder {
             while index < children.len() {
                 self.charge_shared_reference()?;
                 let child = &children[index];
-                self.audit_shared_reference(child, child_depth, certified)?;
+                self.audit_shared_reference(
+                    child,
+                    child_depth,
+                    certified,
+                    DeclarationEdge::Shared,
+                )?;
                 index += 1;
             }
             self.shared_seen.insert(key, input.clone());

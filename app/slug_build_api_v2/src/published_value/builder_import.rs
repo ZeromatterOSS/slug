@@ -1,4 +1,5 @@
 //! One bounded immutable owner/arena retention graph. Identity keys own guards.
+use super::owner_accounting::DeclarationEdge;
 use super::*;
 
 impl PublishedValueArenaBuilder {
@@ -88,7 +89,7 @@ impl PublishedValueArenaBuilder {
         arena: &PublishedValueArena,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        self.audit_arena_closure_storage(arena, depth, false, false)
+        self.audit_arena_closure_storage(arena, depth, false, None)
     }
 
     pub(in crate::published_value) fn audit_owner_arena_declaration(
@@ -96,7 +97,7 @@ impl PublishedValueArenaBuilder {
         arena: &PublishedValueArena,
         depth: usize,
     ) -> Result<(), PublishedValueError> {
-        self.audit_arena_closure_storage(arena, depth, false, true)
+        self.audit_arena_closure_storage(arena, depth, false, Some(DeclarationEdge::Local))
     }
 
     /// Cite a prior import of the emitting draft or an already bound sibling.
@@ -106,15 +107,15 @@ impl PublishedValueArenaBuilder {
         &mut self,
         arena: &PublishedValueArena,
     ) -> Result<(), PublishedValueError> {
-        self.audit_arena_closure_storage(arena, 0, true, false)
+        self.audit_arena_closure_storage(arena, 0, true, None)
     }
 
-    fn audit_arena_closure_storage(
+    pub(super) fn audit_arena_closure_storage(
         &mut self,
         arena: &PublishedValueArena,
         depth: usize,
         prepaid: bool,
-        owner_declaration: bool,
+        declaration: Option<DeclarationEdge>,
     ) -> Result<(), PublishedValueError> {
         self.charge_closure_visit()?;
         let key = arena.identity();
@@ -129,8 +130,8 @@ impl PublishedValueArenaBuilder {
         // Traversal is paid work. Each containing arena already owns and
         // charges its import declarations in its intrinsic edge shape.
         // An owner's structural part declares its arena reference separately.
-        if owner_declaration {
-            self.charge_owner_edge()?;
+        if let Some(source) = declaration {
+            self.charge_declaration_edge(source)?;
         }
         self.observe_closure_depth(depth.saturating_add(arena.shape().depth))?;
         if seen {
@@ -243,10 +244,10 @@ impl PublishedValueArenaBuilder {
         self.retained_backings.imported = shared;
         self.import_depth = self.import_depth.max(depth.saturating_add(shape.depth));
         for owner in arena.owners() {
-            self.walk_owner(owner, depth.saturating_add(1), false)?;
+            self.walk_owner(owner, depth.saturating_add(1), None)?;
         }
         for imported in arena.imports() {
-            self.audit_arena_closure_storage(imported, depth.saturating_add(1), prepaid, false)?;
+            self.audit_arena_closure_storage(imported, depth.saturating_add(1), prepaid, None)?;
         }
         self.charge_bytes(std::mem::size_of::<PublishedArenaIdentity>() * 3)?;
         self.arena_active.remove(&key);

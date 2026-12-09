@@ -97,6 +97,37 @@ fn imported_arenas_and_owners_share_one_guarded_accounting_graph() {
     }
 }
 #[test]
+fn nested_owner_declarations_stay_in_the_exact_owner_body() {
+    let child = counted_owner();
+    let parent = dependent(vec![child.clone(), child], vec![]);
+    let donor = || {
+        let mut b = PublishedValueArenaBuilder::new();
+        b.audit_owner_shape(&parent).unwrap();
+        seal(b, 0)
+    };
+    let (left, right) = (donor(), donor());
+    assert_ne!(left.identity(), right.identity());
+    assert_eq!(left.0.local_shape.edges, 2);
+    assert_eq!(right.0.local_shape.edges, 2);
+
+    // Two local edges in each donor, two new import declarations, two
+    // owner-part declarations and one four-edge child body.
+    for extra in 0..=1 {
+        let mut b = PublishedValueArenaBuilder::new();
+        b.charge_owner_edges(EDGE_LIMIT - 12 + extra).unwrap();
+        b.import(left.clone()).unwrap();
+        let result = b.import(right.clone());
+        if extra == 0 {
+            result.unwrap();
+            assert_eq!(seal(b, 0).shape().edges, EDGE_LIMIT);
+        } else {
+            assert!(matches!(result, Err(PublishedValueError::EdgeBudget(_))));
+            assert!(b.charge_visit().is_err());
+        }
+    }
+}
+
+#[test]
 fn deeper_owner_and_arena_memo_hits_recheck_depth_and_poison_failure() {
     let owner = counted_owner();
     let mut b = PublishedValueArenaBuilder::new();
