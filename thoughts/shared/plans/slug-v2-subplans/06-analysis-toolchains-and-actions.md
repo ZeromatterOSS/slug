@@ -287,7 +287,8 @@ C++ feature models and sealed file-store bodies once across the closure.
 Separate 524,288-edge limits cover active local backing plus local references
 and logical references across the authenticated import closure. Backing
 storage stays paid in bytes and retained facts across ordinary, packed and
-inline encodings. Each logical row use and declaration counts once.
+inline encodings. Each logical row use and stored declaration counts once.
+Closure proof encounters spend producer visits under the existing work bound.
 Configured capture, regional emission and original-slot preparation share one
 131,072-visit work bank. Other producers keep 65,536 visits. Arena coordinates
 and strict native bodies keep their existing limits. Consuming the emitted

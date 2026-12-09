@@ -357,7 +357,9 @@ impl PublishedValueArenaBuilder {
         explicit: bool,
     ) -> Result<(), PublishedValueError> {
         let result = (|| {
-            let rooted = self.walk_owner(owner, enclosing_depth)?;
+            // This path names an owner from a new local reference, independently
+            // of the owner table declaration installed on the first use.
+            let rooted = self.walk_owner(owner, enclosing_depth, true)?;
             if !rooted {
                 // Only the first direct declaration promotes the completed
                 // guard and grows the ordered root array.
@@ -387,14 +389,19 @@ impl PublishedValueArenaBuilder {
         }
         result
     }
-    /// Admit the occurrence and report whether its owner is already a direct root.
+    /// Walk an audited owner body and report whether it is already a direct root.
+    /// The caller accounts for any new reference. An imported arena's sealed
+    /// edge certificate already includes its declared owner roots.
     pub(super) fn walk_owner(
         &mut self,
         owner: &FunctionEvaluationOwner,
         depth: usize,
+        count_reference: bool,
     ) -> Result<bool, PublishedValueError> {
         self.charge_closure_visit()?;
-        self.charge_owner_edge()?;
+        if count_reference {
+            self.charge_owner_edge()?;
+        }
         self.observe_closure_depth(depth.saturating_add(owner.retained_shape().depth))?;
         let key = owner.storage_identity();
         if let Some(seen) = self.owner_seen.get(&key) {
@@ -471,10 +478,10 @@ impl PublishedValueArenaBuilder {
             self.audit_owner_shared_input(input, depth.saturating_add(1))?;
         }
         for dependency in owner.retained_owners() {
-            self.walk_owner(dependency, depth.saturating_add(1))?;
+            self.walk_owner(dependency, depth.saturating_add(1), true)?;
         }
         for arena in owner.imported_arenas() {
-            self.audit_arena_closure(arena, depth.saturating_add(1))?;
+            self.audit_owner_arena_declaration(arena, depth.saturating_add(1))?;
             if self.retained_backings.regional_row_overlaps.is_none() {
                 // Regional row emission registers every addressed import in
                 // order. The retained owner already guards these inputs.

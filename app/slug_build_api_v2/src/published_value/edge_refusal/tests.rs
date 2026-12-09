@@ -67,14 +67,20 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
         assert_eq!(arena.shape().edges, 1);
 
         let mut exact = PublishedValueArenaBuilder::new();
-        // One member plus the traversal and declaration references.
-        exact.charge_owner_edges(EDGE_LIMIT - 3).unwrap();
-        exact.import(arena.clone()).unwrap();
+        // The member and stored declaration each count once.
+        exact.charge_owner_edges(EDGE_LIMIT - 2).unwrap();
+        let id = exact.import(arena.clone()).unwrap();
         assert_eq!(exact.imported_edges, 1);
         assert_eq!(exact.complete_shape().unwrap().edges, EDGE_LIMIT);
+        let visits = exact.charged_visits();
+        exact.audit_arena_closure(&arena, 0).unwrap();
+        assert_eq!(exact.import(arena.clone()).unwrap(), id);
+        assert_eq!(exact.imports().len(), 1);
+        assert_eq!(exact.complete_shape().unwrap().edges, EDGE_LIMIT);
+        assert!(exact.charged_visits() > visits);
 
         let mut over = PublishedValueArenaBuilder::new();
-        over.charge_owner_edges(EDGE_LIMIT - 1).unwrap();
+        over.charge_owner_edges(EDGE_LIMIT).unwrap();
         let refusal = refusal(over.import(arena).unwrap_err());
         assert_eq!(refusal.context(), PublicationEdgeContext::ImportBody);
         assert_eq!(refusal.requested_edges(), 1);
@@ -85,6 +91,35 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
         assert!(over.imports.is_empty());
         assert!(over.charge_visit().is_err());
     }
+}
+
+#[test]
+fn sealed_import_diamond_counts_each_declaration_and_the_shared_body_once() {
+    use super::super::import_accounting::tests::finish;
+
+    let branch = |leaf: PublishedValueArena| {
+        let mut b = PublishedValueArenaBuilder::new();
+        b.import(leaf).unwrap();
+        let arena = finish(b).unwrap();
+        assert_eq!(arena.0.local_shape.edges, 1);
+        assert_eq!(arena.shape().edges, 2);
+        arena
+    };
+    let leaf = prior(true);
+    let left = branch(leaf.clone());
+    let right = branch(leaf);
+    let join = |right| {
+        let mut b = PublishedValueArenaBuilder::new();
+        b.import(left.clone()).unwrap();
+        b.import(right).unwrap();
+        finish(b).unwrap()
+    };
+    let shared = join(right);
+    let distinct = join(branch(prior(true)));
+    assert_eq!(shared.0.local_shape.edges, 2);
+    assert_eq!(distinct.0.local_shape.edges, 2);
+    assert_eq!(shared.shape().edges, 5);
+    assert_eq!(distinct.shape().edges, 6);
 }
 
 #[test]

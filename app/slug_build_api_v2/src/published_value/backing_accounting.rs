@@ -700,7 +700,6 @@ impl PublishedValueArenaBuilder {
         let shape = index.arena.as_ref().unwrap().shape();
         self.observe_closure_depth(shape.depth)?;
         self.charge_closure_visit()?;
-        self.charge_owner_edge()?;
         if shape.visits > RETAINED_CLOSURE_FACT_LIMIT || self.import_visits != 0 {
             return Err(PublishedValueError::Limit("regional closure seed facts"));
         }

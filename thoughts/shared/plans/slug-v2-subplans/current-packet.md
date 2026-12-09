@@ -262,42 +262,22 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Offline Bazel returns the self-query label. Installed O3 locked Generate captures
-903 entries. Exact File and Label reuse, separate resident closure admission,
-and a 262,144-fact certificate envelope clear `starlark` freeze admission.
-A dedicated configured capture work bank and independent backing and logical
-edge ledgers clear `slug_starlark_v2` capture and bind. The focused query reaches
-request revision at 401.98 s and 2,621,632 KiB peak RSS. The latest O3 cohorts
-pass 489 Build API and 68 selected Analysis tests.
+Offline Bazel returns the self-query label. Protected O3 runs reproduce all
+903 locked Generate entries. Live projection and memo accounting clear the
+prior byte refusals. The narrow Bzlmod query then reaches frozen binding and
+requires 524,939 logical edges against 524,288.
 
-Late revalidation applies the 4 MiB Source path limit only to matched Source
-demands. General roots pay for their routed rows, and mixed merges pay for
-shared descriptors. The revision owner supplies a borrowed certificate and
-the observer reserves one input vector. Five focused Core tests and three
-installed checks pass at O3, including mixed Host and Source demand admission
-and late Host mutation before publication.
+Sealed import and owner declarations count once. Repeated closure proofs
+spend bounded producer work. All 495 O3 Build API and 59 selected Analysis
+tests pass, including exact and one-over-limit admission and a shared import
+diamond with a distinct-body control.
 
-The full locked O3 self-query returns all 903 Generate entries and reaches
-`slug_bzlmod_v2` `DepInfo` capture at the 128 MiB publication limit
-(627.61 s and 4,210,352 KiB peak RSS). Reused depset scratch retains paid
-buffers across siblings and keeps nested captures separate. All 490 O3
-Build API and 35 selected Analysis tests pass, including exact and one-byte
-short admissions. The focused O3 query still reaches the byte limit
-(416.61 s and 2,608,648 KiB peak RSS). Exact deferred backing reuse passes all
-490 O3 Build API tests. It avoids 3,196,799 repeated bytes in the focused
-query. The paid import bodies cover 201,233 rows. Seals now carry resident
-storage and projection pays for demanded wrappers. Configured function
-owner equality retains sealed provider references while recording actual
-retained native allocations. All 493 O3 Build API and 59 selected Analysis
-tests pass. The focused query advances to `slug_starlark_v2` provider binding
-at 417.78 s and 2,607,796 KiB peak RSS. A 77,552-byte construction request
-meets 134,124,767 retained and 52,608 temporary bytes under the 128 MiB cap.
-Live memo accounting clears that refusal. The O3 map test, 494 Build API
-tests and 59 selected Analysis tests pass. The same narrow query reaches
-`slug_bzlmod_v2` frozen bind at 417.13 s and 2,611,800 KiB peak RSS. Its
-certified import closure asks for 524,939 logical edges against 524,288.
+The full protected O3 self-query reaches Bzlmod frozen binding at 629.51 s
+and 4,218,972 KiB peak RSS. It reproduces all 903 Generate entries and refuses
+at 543,479 joint logical edges, including 70 local edges. The edge guard
+holds at 524,288 and the supervised scratch is removed.
 
-The [prior freeze and capture receipts](https://github.com/ZeromatterOSS/slug/blob/d750b0422fa62e8e4849040122d7997f85f9969d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L291)
+The [prior freeze, capture and revision receipts](https://github.com/ZeromatterOSS/slug/blob/b81f11642864165d3d8dfa5a061b5d36eee3b589/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L302)
 retain intermediate failure counts and timings.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.

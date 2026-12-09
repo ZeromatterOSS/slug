@@ -150,7 +150,7 @@ impl FunctionEvaluationOwner {
                 audit.audit_owner_shape_at_depth(owner, 1)?;
             }
             for arena in part.imported_arenas() {
-                audit.audit_arena_closure(arena, 1)?;
+                audit.audit_owner_arena_declaration(arena, 1)?;
             }
         }
         let completion =
