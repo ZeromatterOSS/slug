@@ -67,6 +67,7 @@ fn exact_byte_boundary_and_overflow_preserve_the_refused_request_and_poison() {
     assert!(b.rows.is_empty());
     b.charge_bytes(BYTE_LIMIT - former_limit - 1).unwrap();
     b.charge_bytes(0).unwrap();
+    let refusal_line = line!() + 1;
     let error = b.charge_bytes(1).unwrap_err();
     let snapshot = refusal(error.clone());
     assert_eq!(snapshot.context(), PublicationByteContext::Local);
@@ -76,6 +77,8 @@ fn exact_byte_boundary_and_overflow_preserve_the_refused_request_and_poison() {
     assert_eq!(snapshot.checked_total_bytes(), Some(BYTE_LIMIT + 1));
     assert!(!snapshot.prior_poisoned());
     assert_eq!(snapshot.producer_work(), Some(0));
+    assert_eq!(snapshot.deferred_import_prepaid_bytes(), 0);
+    assert_eq!(snapshot.source_site(), ("tests.rs", refusal_line));
     assert_eq!(snapshot.import_bytes(), 0);
     assert_eq!(snapshot.owner_bytes(), 0);
     assert_eq!(snapshot.shared_bytes(), 0);
@@ -142,17 +145,51 @@ fn record_and_atomic_scratch_refusals_keep_full_paid_bytes_and_classification() 
         .unwrap();
     let scratch = b.producer_scratch_bytes;
     let mut record = b.begin_record(0).unwrap();
+    let refusal_line = line!() + 1;
     let snapshot = refusal(record.producer_scratch().charge_parts(1, 1).unwrap_err());
     assert_eq!(snapshot.used_bytes(), BYTE_LIMIT - 1);
     assert_eq!(snapshot.requested_bytes(), 2);
     assert_eq!(snapshot.checked_total_bytes(), Some(BYTE_LIMIT + 1));
     assert_eq!(snapshot.producer_scratch_bytes(), scratch);
+    assert_eq!(snapshot.source_site(), ("tests.rs", refusal_line));
     assert_eq!(snapshot.producer_work(), Some(1));
     record.abort();
     assert_eq!(b.producer_scratch_bytes, scratch);
     assert_eq!(b.charged_bytes(), BYTE_LIMIT - 1);
     assert_eq!((b.rows.len(), b.slots.len()), (0, 0));
     assert!(b.begin_record(0).is_err());
+}
+
+#[test]
+fn deferred_import_payment_survives_transfer_from_scratch_to_bound_body() {
+    use super::super::import_accounting::tests::leaf;
+
+    let arena = leaf(4096);
+    let mut draft = PublishedValueArenaBuilder::new();
+    draft.track_retention_regions().unwrap();
+    draft.import(arena.clone()).unwrap();
+    let prepaid = draft.deferred_import_prepaid_bytes();
+    assert!(prepaid >= arena.0.local_shape.bytes);
+    assert!(prepaid <= draft.producer_scratch_bytes);
+    assert_eq!(draft.import_bytes, 0);
+
+    let payments = draft.take_region_body_payments().unwrap();
+    let debt = draft.charged_bytes();
+    let mut child = PublishedValueArenaBuilder {
+        bytes: debt,
+        producer_scratch_bytes: debt,
+        region_body_payments: Some(payments),
+        ..PublishedValueArenaBuilder::default()
+    };
+    child.audit_prepaid_arena_closure(&arena).unwrap();
+    assert!(child.producer_scratch_bytes < debt);
+    let snapshot = refusal(child.charge_bytes(BYTE_LIMIT).unwrap_err());
+    assert_eq!(snapshot.deferred_import_prepaid_bytes(), prepaid);
+    assert_eq!(
+        snapshot.producer_scratch_bytes(),
+        child.producer_scratch_bytes
+    );
+    assert_eq!(snapshot.import_bytes(), arena.0.local_shape.bytes);
 }
 
 #[test]

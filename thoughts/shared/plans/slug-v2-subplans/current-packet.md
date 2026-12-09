@@ -278,10 +278,14 @@ installed checks pass at O3, including mixed Host and Source demand admission
 and late Host mutation before publication.
 
 The full locked O3 self-query returns all 903 Generate entries and reaches
-`slug_bzlmod_v2` `DepInfo` capture. It refuses 48 bytes against 41 remaining
-in the 128 MiB local publication bank, with 123,738,345 bytes attributed to
-producer scratch and no imports or owner bytes. Elapsed time is 627.61 s and
-peak RSS is 4,210,352 KiB. Resolve capture admission before comparative tuning.
+`slug_bzlmod_v2` `DepInfo` capture at the 128 MiB publication limit
+(627.61 s and 4,210,352 KiB peak RSS). Reused depset scratch retains paid
+buffers across siblings and keeps nested captures separate. All 490 O3
+Build API and 35 selected Analysis tests pass, including exact and one-byte
+short admissions. The focused O3 query still reaches the byte limit
+(416.61 s and 2,608,648 KiB peak RSS). Deferred import prepayment accounts
+for 107,163,002 of 121,520,929 producer scratch bytes. Reuse exact backing
+proofs during prepayment before comparative tuning.
 
 The [prior freeze and capture receipts](https://github.com/ZeromatterOSS/slug/blob/d750b0422fa62e8e4849040122d7997f85f9969d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L291)
 retain intermediate failure counts and timings.

@@ -522,6 +522,7 @@ impl PublishedValueArenaBuilder {
             .get_or_insert(std::panic::Location::caller());
         PublishedValueError::Limit("visits")
     }
+    #[track_caller]
     pub fn charge_bytes(&mut self, n: usize) -> Result<(), PublishedValueError> {
         match self.bytes.checked_add(n).filter(|n| *n <= BYTE_LIMIT) {
             Some(n) if !self.failed_budget => {

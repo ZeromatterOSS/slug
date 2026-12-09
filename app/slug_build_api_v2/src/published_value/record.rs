@@ -38,6 +38,7 @@ impl PublishedValueArenaBuilder {
 
 impl PublicationRecord<'_> {
     /// Admit caller storage before allocating it or reserving the optional row.
+    #[track_caller]
     pub fn charge_bytes(&mut self, bytes: usize) -> Result<(), PublishedValueError> {
         self.builder.charge_bytes(bytes)
     }

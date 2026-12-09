@@ -20,6 +20,7 @@ pub(in crate::published_value) struct RegionBodyPayments {
     arenas: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     owners: fxhash::FxHashMap<usize, SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
+    deferred_import_prepaid_bytes: usize,
 }
 
 /// Live storage held by a projection across all of its sealed roots.
@@ -449,8 +450,15 @@ impl PublishedValueArenaBuilder {
         self.closure_walk_visits += admitted_work;
         self.bytes += admitted_bytes;
         self.producer_scratch_bytes += admitted_bytes;
+        payments.deferred_import_prepaid_bytes += admitted_bytes;
         self.region_body_payments = Some(payments);
         result
+    }
+
+    pub(super) fn deferred_import_prepaid_bytes(&self) -> usize {
+        self.region_body_payments
+            .as_ref()
+            .map_or(0, |payments| payments.deferred_import_prepaid_bytes)
     }
 
     pub(super) fn take_region_body_payments(
@@ -461,6 +469,7 @@ impl PublishedValueArenaBuilder {
             arenas: std::mem::take(&mut self.closure_seen),
             owners: std::mem::take(&mut self.owner_seen),
             shared: std::mem::take(&mut self.shared_seen),
+            deferred_import_prepaid_bytes: 0,
         };
         let Some(mut payments) = self.region_body_payments.take() else {
             self.producer_scratch()

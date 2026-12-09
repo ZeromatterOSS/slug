@@ -11,7 +11,9 @@ use starlark::eval::Evaluator;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
 use starlark::values::FrozenHeap;
+use starlark::values::FrozenValue;
 use starlark::values::ValueLike;
+use starlark::values::structs::AllocStruct;
 
 use super::*;
 
@@ -249,6 +251,137 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
         if !allowed {
             assert!(builder.graph.charge_bytes(0).is_err());
         }
+    }
+}
+
+#[test]
+fn sequential_depset_drafts_reuse_paid_storage_and_admit_growth_before_writing() {
+    let heap = FrozenHeap::new();
+    let members = ["one", "two", "three", "four", "five"].map(|value| heap.alloc(value));
+    let depset = |members: &[FrozenValue]| {
+        alloc_starlark_depset_parts(
+            &heap,
+            DepsetOrder::Preorder,
+            Some("string".into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            1,
+            members.iter().copied().map(Direct).collect(),
+        )
+    };
+    let small = depset(&members[..1]);
+    let equal_shape = depset(&members[1..2]);
+    let wide = depset(&members);
+    let module = Module::new();
+    let setup = || {
+        let mut builder = PublicationBuilder::new(&module);
+        let mut lowerer = AnalysisValueLowerer::default();
+        for member in members {
+            builder.add_value(member.to_value(), &mut lowerer).unwrap();
+        }
+        let first = builder.graph.reserve().unwrap();
+        let next = builder.graph.reserve().unwrap();
+        (builder, lowerer, first, next)
+    };
+    let (mut control, mut lowerer, first, next) = setup();
+    let baseline = control.graph.charged_bytes();
+    assert!(
+        control
+            .depset(small.to_value(), first, &mut lowerer, 0)
+            .unwrap()
+    );
+    let warm_bytes = control.graph.charged_bytes();
+    assert!(
+        control
+            .depset(wide.to_value(), next, &mut lowerer, 0)
+            .unwrap()
+    );
+    let first_bytes = warm_bytes - baseline;
+    let growth_bytes = control.graph.charged_bytes() - warm_bytes;
+    assert!(first_bytes > 0 && growth_bytes > 0);
+
+    for (warm, required) in [(false, first_bytes), (true, growth_bytes)] {
+        for deficit in 0..=1 {
+            let (mut builder, mut lowerer, first, next) = setup();
+            let (value, destination) = if warm {
+                assert!(
+                    builder
+                        .depset(small.to_value(), first, &mut lowerer, 0)
+                        .unwrap()
+                );
+                (wide, next)
+            } else {
+                (small, first)
+            };
+            let edges_before = builder.graph.local_shape().edges;
+            builder
+                .graph
+                .charge_bytes(BYTE_LIMIT - builder.graph.charged_bytes() - required + deficit)
+                .unwrap();
+            let result = builder.depset(value.to_value(), destination, &mut lowerer, 0);
+            if deficit == 0 {
+                assert!(result.unwrap());
+                assert_eq!(builder.graph.charged_bytes(), BYTE_LIMIT);
+                if !warm {
+                    assert!(
+                        builder
+                            .depset(equal_shape.to_value(), next, &mut lowerer, 0)
+                            .unwrap()
+                    );
+                    assert_eq!(builder.graph.charged_bytes(), BYTE_LIMIT);
+                }
+            } else {
+                assert!(result.is_err());
+                assert!(builder.graph.node(destination).is_err());
+                assert_eq!(builder.graph.local_shape().edges, edges_before);
+                assert!(builder.graph.charge_bytes(0).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn nested_depset_drafts_preserve_both_ordered_successor_spans() {
+    let heap = FrozenHeap::new();
+    let depset = |element_type: &str, members: [FrozenValue; 2]| {
+        alloc_starlark_depset_parts(
+            &heap,
+            DepsetOrder::Preorder,
+            Some(element_type.into()),
+            AnalysisDepsetOccurrence::new(),
+            None,
+            1,
+            members.into_iter().map(Direct).collect(),
+        )
+    };
+    let strings = [heap.alloc("first"), heap.alloc("second")];
+    let inner = depset("string", strings);
+    let structs = [
+        heap.alloc(AllocStruct([("nested", inner)])),
+        heap.alloc(AllocStruct([("nested", strings[0])])),
+    ];
+    let outer = depset("struct", structs);
+    let module = Module::new();
+    let mut builder = PublicationBuilder::new(&module);
+    let outer_id = builder
+        .add_value(outer.to_value(), &mut AnalysisValueLowerer::default())
+        .unwrap();
+    let id = |value: FrozenValue| builder.values[&value.to_value().identity()];
+    let expected = [(outer_id, structs.map(id)), (id(inner), strings.map(id))];
+    let (graph, roots) = builder.finish();
+    let arena = graph.seal(Arc::new(Originals(roots.len()))).unwrap();
+    for (node, members) in expected {
+        let PublishedNode::Depset(row) = arena.node(node).unwrap() else {
+            panic!("expected a depset row");
+        };
+        assert!(
+            arena
+                .depset_inputs(row)
+                .unwrap()
+                .iter()
+                .eq(members
+                    .map(|member| PublishedDepsetInput::direct(PublishedEdge::Local(member))))
+        );
     }
 }
 

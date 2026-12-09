@@ -48,6 +48,44 @@ struct Draft<'v> {
     source_coverage_credit: storage::PeakCredit,
 }
 
+/// Each live capture owns a separate draft. Sequential siblings reuse its
+/// empty buffers and the same peak credits without refunding the builder.
+#[derive(Default)]
+pub(super) struct DraftPool<'v> {
+    slots: Vec<Option<Draft<'v>>>,
+    active: usize,
+    slot_credit: storage::PeakCredit,
+}
+
+impl<'v> DraftPool<'v> {
+    fn take(&mut self, graph: &mut PublishedValueArenaBuilder) -> Result<Draft<'v>, String> {
+        let slot = self.active;
+        if slot == self.slots.len() {
+            self.slot_credit
+                .vector::<Option<Draft<'v>>>(&mut graph.producer_scratch(), slot + 1)?;
+            self.slots.push(None);
+        }
+        self.active += 1;
+        Ok(self.slots[slot].take().unwrap_or_default())
+    }
+
+    fn finish(&mut self, draft: Option<Draft<'v>>) {
+        self.active -= 1;
+        self.slots[self.active] = draft.map(|mut draft| {
+            debug_assert!(draft.frames.is_empty());
+            debug_assert!(draft.successors.is_empty());
+            debug_assert!(draft.edges.is_empty());
+            // A retained hash table can make a later tiny File batch scan the
+            // earlier batch's entire capacity. Keep its existing local lifetime.
+            draft.source_members = UnorderedMap::new();
+            draft.source_coverage = UnorderedMap::new();
+            draft.source_members_credit = storage::PeakCredit::default();
+            draft.source_coverage_credit = storage::PeakCredit::default();
+            draft
+        });
+    }
+}
+
 impl<'v> PublicationBuilder<'v> {
     pub(super) fn depset(
         &mut self,
@@ -60,12 +98,25 @@ impl<'v> PublicationBuilder<'v> {
             return Ok(false);
         };
         self.host_visit()?;
-        let mut draft = Draft::default();
-        self.open_depset(&mut draft, root_id, view)?;
+        let mut draft = self.depset_drafts.take(&mut self.graph)?;
+        let result = self.capture_depset(&mut draft, root_id, view, lowerer, depth);
+        self.depset_drafts.finish(result.is_ok().then_some(draft));
+        result.map(|()| true)
+    }
+
+    fn capture_depset(
+        &mut self,
+        draft: &mut Draft<'v>,
+        root_id: PublishedNodeId,
+        view: StarlarkDepsetView<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        depth: usize,
+    ) -> Result<(), String> {
+        self.open_depset(draft, root_id, view)?;
         while let Some(frame) = draft.frames.last_mut() {
             if frame.next == frame.view.successor_count() {
                 let frame = draft.frames.pop().unwrap();
-                self.finish_depset(&mut draft, frame, lowerer, depth)?;
+                self.finish_depset(draft, frame, lowerer, depth)?;
                 continue;
             }
 
@@ -126,12 +177,12 @@ impl<'v> PublicationBuilder<'v> {
                         draft.successors.push(PendingSuccessor::Resolved(input));
                     }
                     if let Some((id, view)) = child {
-                        self.open_depset(&mut draft, id, view)?;
+                        self.open_depset(draft, id, view)?;
                     }
                 }
             }
         }
-        Ok(true)
+        Ok(())
     }
 
     fn open_depset(

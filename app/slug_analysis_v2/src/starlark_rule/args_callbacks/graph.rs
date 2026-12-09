@@ -58,6 +58,7 @@ pub(super) struct PublicationBuilder<'v> {
     original_block_credit: storage::PeakCredit,
     original_witnesses: Option<Vec<RootWitness>>,
     witness_credit: storage::PeakCredit,
+    depset_drafts: depset::DraftPool<'v>,
 }
 enum ValueRecord {
     Ready(PublishedNodeId),
@@ -109,6 +110,7 @@ impl<'v> PublicationBuilder<'v> {
             original_block_credit: storage::PeakCredit::default(),
             original_witnesses: None,
             witness_credit: storage::PeakCredit::default(),
+            depset_drafts: depset::DraftPool::default(),
         }
     }
     pub(super) fn track_retention_regions(&mut self) -> Result<(), String> {
@@ -196,6 +198,7 @@ impl<'v> PublicationBuilder<'v> {
     pub(super) fn finish_publication(
         mut self,
     ) -> Result<(PublishedValueArenaBuilder, Vec<Value<'v>>, RootLayout), String> {
+        drop(self.depset_drafts);
         let layout = RootLayout::pack(self.original_blocks, &mut self.roots, &mut self.graph)?;
         Ok((self.graph, self.roots, layout))
     }
@@ -210,8 +213,10 @@ impl<'v> PublicationBuilder<'v> {
             mut capture_origins,
             roots,
             original_witnesses,
+            depset_drafts,
             ..
         } = self;
+        drop(depset_drafts);
         let witnesses = original_witnesses.ok_or("missing original carrier witnesses")?;
         let index = capture_origins.registered_file_cover(&mut graph)?;
         let emitted = if let Some(index) = &index {

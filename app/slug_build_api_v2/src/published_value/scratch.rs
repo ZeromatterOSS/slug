@@ -27,11 +27,13 @@ impl PublicationScratch<'_> {
     }
 
     /// Pay and classify a wholly temporary construction allocation forecast.
+    #[track_caller]
     pub fn charge_bytes(&mut self, scratch: usize) -> Result<(), PublishedValueError> {
         self.charge_parts(0, scratch)
     }
 
     /// Atomically admit a mixed forecast; classify only its temporary portion.
+    #[track_caller]
     pub fn charge_parts(
         &mut self,
         retained: usize,
