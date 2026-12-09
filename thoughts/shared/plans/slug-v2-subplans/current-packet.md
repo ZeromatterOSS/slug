@@ -132,10 +132,10 @@ O3 passes 467 Build API, 234 Analysis and eight pinned Bazel comparisons.
 The largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses
 and ordered child proofs leave 26,313 representatives at 926,106 visits.
 Capture-local reuse reaches zero cross-arena provider or depset collisions.
-At the second node refusal, sealed packing has encoded 608 scalar rows and
-admitted 680 container page descriptors, with 340 shared across arenas.
-The paired fact refusal moves from 132,011 to 131,999. Both node refusals
-remain at 65,542 and 65,720, with 59,638 visits before the largest bind.
+The two node refusals remain at 65,542 and 65,720. Their imported closures
+hold 49,050 and 60,248 resident descriptors across 72,848 and 90,904 logical
+rows. Numeric pages store zero descriptors at the three sampled refusals
+and raise the fact refusal from 132,057 to 132,104. Retire the numeric trial.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
