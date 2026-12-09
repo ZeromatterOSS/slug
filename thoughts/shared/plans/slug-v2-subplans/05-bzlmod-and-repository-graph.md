@@ -58,8 +58,9 @@ Loading records Execute zero under tracked authority and a live deadline.
 Core claims the same observation, rejects mixed Needs, and drains before
 preparing tools on the same writer and source scope. Installed O3 fixtures
 accept a process-free query and launch a digest-verified ELF with typed Label
-data. Carry command identity through warm tool facts and the ordinary recorder
-through successor and terminal replay.
+data. Warm tool facts retain their command origin. The installed private
+replay authorizes both results on the launching writer. Ordinary successor and
+terminal replay remain open.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are

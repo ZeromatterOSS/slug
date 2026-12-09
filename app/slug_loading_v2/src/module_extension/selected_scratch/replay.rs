@@ -31,7 +31,7 @@ impl SelectedExtensionReplay {
     ) -> Result<Self, SelectedScratchPrefixError> {
         let observed = facts.profile().tool_sources().prefix();
         let prefix = result.prefix();
-        if observed.0.get().mode != CheckpointMode::Private
+        if observed.0.get().origin.mode() != CheckpointMode::Private
             || !facts.same_resources(resources)
             || !prefix.same_resources(resources)
             || observed.prefix() != prefix
@@ -155,14 +155,30 @@ pub enum SelectedExtensionProcessInput {
 pub struct SelectedExtensionDiscovery {
     pub(super) workspace: NormalizedAbsolutePath,
     pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
+    pub(super) origin: SelectedExtensionCommandOrigin,
 }
+
+/// Provenance common to all preparation stages of one command.
+#[derive(Debug, Clone, Allocative, Dupe)]
+pub(super) struct SelectedExtensionCommandOrigin(Arc<()>);
+
+impl PartialEq for SelectedExtensionCommandOrigin {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for SelectedExtensionCommandOrigin {}
 
 impl SelectedExtensionProcessInput {
     pub fn discover(
         workspace: NormalizedAbsolutePath,
         policy: slug_bzlmod_v2::SelectedScratchPolicy,
     ) -> Self {
-        Self::Discover(Arc::new(SelectedExtensionDiscovery { workspace, policy }))
+        Self::Discover(Arc::new(SelectedExtensionDiscovery {
+            workspace,
+            policy,
+            origin: SelectedExtensionCommandOrigin(Arc::new(())),
+        }))
     }
 
     pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {

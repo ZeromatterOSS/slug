@@ -93,7 +93,7 @@ ext = module_extension(implementation=impl)
     fixture
         .runtime
         .enable_general_repository_workspaces_for_test(
-            resources.clone(),
+            resources,
             RepositoryWorkspaceRetentionLimits::new(2, 16 << 20, 1 << 30).unwrap(),
         )
         .unwrap();
@@ -123,15 +123,6 @@ ext = module_extension(implementation=impl)
     assert!(guard.command().owns_command_scope);
     assert!(!source_scope.limits().allow_network);
     let writer = guard.command().current_workspace_epoch().lease().unwrap();
-    let command = RepositoryWorkspaceCommand::new(
-        source_scope.workspace().dupe(),
-        writer,
-        RepositoryWorkspaceRetentionLimits::new(1, 1 << 20, 1 << 20).unwrap(),
-        resources,
-        source_scope.clone(),
-        &|| true,
-    )
-    .unwrap();
 
     let mut active = WorkspaceRuntime::prepare_selected_extension_in_command(
         guard,
@@ -141,8 +132,8 @@ ext = module_extension(implementation=impl)
     .unwrap_or_else(|error| panic!("selected Query preparation: {error:#?}"));
     let mut query = active.execute_native_selected_view(None, true).unwrap();
     assert_eq!(query.result().return_code(), 81);
-    let mut prior = command
-        .authorize_selected_process_replay(&mut query, None, &runtime.scratch_resources, &|| true)
+    let mut prior = active
+        .authorize_selected_process_replay(&mut query, None)
         .unwrap();
     let next = SelectedGuestNamespaceFactsKey::new(RuntimeSourceProfileKey::new(
         SelectedExtensionToolSourceRequestsKey::new(
@@ -155,13 +146,8 @@ ext = module_extension(implementation=impl)
         .execute_native_selected_view(Some(&mut prior), false)
         .unwrap();
     assert_eq!(generate.result().return_code(), 71);
-    let completed = command
-        .authorize_selected_process_replay(
-            &mut generate,
-            Some(&prior),
-            &runtime.scratch_resources,
-            &|| true,
-        )
+    let completed = active
+        .authorize_selected_process_replay(&mut generate, Some(&prior))
         .unwrap();
     assert_eq!(completed.records().unwrap().completed(), 2);
 

@@ -262,6 +262,30 @@ impl<'a> ActiveSelectedExtension<'a> {
         )
     }
 
+    #[cfg(all(
+        test,
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn authorize_selected_process_replay(
+        &self,
+        observation: &mut crate::runtime::repository_physical_root::SelectedProcessObservation,
+        previous: Option<&SelectedProcessReplay>,
+    ) -> Result<SelectedProcessReplay, NativeDemandSessionError> {
+        let command = self.guard.command();
+        let progress = command
+            .workspace_progress
+            .as_ref()
+            .ok_or_else(|| failure("selected replay requires the native workspace command"))?;
+        progress.authorize_selected_process_replay(
+            command.runtime,
+            command.repository_session,
+            observation,
+            previous,
+        )
+    }
+
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     pub(super) fn attach_native_tool_trees(
         &mut self,

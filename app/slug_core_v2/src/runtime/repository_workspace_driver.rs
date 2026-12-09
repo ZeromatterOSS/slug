@@ -1083,6 +1083,31 @@ mod native {
         }
 
         #[cfg(test)]
+        pub(in crate::runtime::dice) fn authorize_selected_process_replay(
+            &self,
+            runtime: &WorkspaceRuntime,
+            token: super::super::super::repository_io::RepositorySessionToken,
+            observation: &mut crate::runtime::repository_physical_root::SelectedProcessObservation,
+            previous: Option<&crate::runtime::repository_physical_root::SelectedProcessReplay>,
+        ) -> Result<
+            crate::runtime::repository_physical_root::SelectedProcessReplay,
+            NativeDemandSessionError,
+        > {
+            let command = self
+                .command
+                .as_ref()
+                .ok_or_else(|| refusal("workspace command was consumed"))?;
+            command
+                .authorize_selected_process_replay(
+                    observation,
+                    previous,
+                    &runtime.scratch_resources,
+                    &|| runtime.repository_materializer.session_is_active(token),
+                )
+                .map_err(physical)
+        }
+
+        #[cfg(test)]
         pub(in crate::runtime::dice) fn attach_native_tool_trees(
             &mut self,
             runtime: &WorkspaceRuntime,

@@ -23,6 +23,8 @@ pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
 use context::RecordingContext;
+use replay::SelectedExtensionCommandOrigin;
+use replay::SelectedExtensionDiscovery;
 pub use replay::SelectedExtensionProcessInput;
 pub use replay::SelectedExtensionProcessInputKey;
 pub use replay::SelectedExtensionReplay;
@@ -217,7 +219,7 @@ impl SelectedScratchLabelSource {
 #[derive(Debug, PartialEq, Eq, Allocative)]
 struct PrefixInner {
     prefix: SelectedScratchPrefix,
-    mode: CheckpointMode,
+    origin: CheckpointOrigin,
     inputs: Arc<HostSelectedExtensionOwnerInputs>,
     first: Arc<OwnerProjection>,
     factors: Arc<SelectedExtensionEvalFactors>,
@@ -226,6 +228,22 @@ struct PrefixInner {
     labels: Vec<SelectedScratchLabelSource>,
     downloads: Vec<Arc<SelectedExtensionDownloadRequest>>,
 }
+
+#[derive(Debug, PartialEq, Eq, Allocative)]
+enum CheckpointOrigin {
+    Private,
+    Ordinary(SelectedExtensionCommandOrigin),
+}
+
+impl CheckpointOrigin {
+    fn mode(&self) -> CheckpointMode {
+        match self {
+            Self::Private => CheckpointMode::Private,
+            Self::Ordinary(_) => CheckpointMode::Ordinary,
+        }
+    }
+}
+
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct ObservedSelectedExtensionScratchPrefix(BudgetedImageBlock<PrefixInner>);
@@ -259,11 +277,11 @@ impl ObservedSelectedExtensionScratchPrefix {
             policy: *prefix.policy(),
             process_index: u8::try_from(prefix.process_index())
                 .expect("checkpoint ordinal is bounded by its key"),
-            mode: self.0.get().mode,
+            mode: self.0.get().origin.mode(),
         }
     }
     pub fn matches_key(&self, key: &HostSelectedExtensionScratchPrefixKey) -> bool {
-        self.0.get().mode == key.mode
+        self.0.get().origin.mode() == key.mode
             && self.prefix().workspace().as_path() == key.workspace.as_path()
             && self.prefix().owner() == &key.owner
             && self.prefix().policy() == &key.policy
@@ -277,6 +295,11 @@ impl ObservedSelectedExtensionScratchPrefix {
                 .label_sources()
                 .iter()
                 .all(|label| label.selection().same_budget(resources.descriptor_budget()))
+    }
+
+    pub(crate) fn matches_discovery(&self, authority: &SelectedExtensionDiscovery) -> bool {
+        matches!(&self.0.get().origin, CheckpointOrigin::Ordinary(origin)
+            if origin == &authority.origin)
     }
 }
 
@@ -302,16 +325,16 @@ pub(crate) enum Evaluation {
     Owner(OwnerPureDriver),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum EvaluationMode {
+#[derive(Clone, Copy)]
+enum EvaluationMode<'a> {
     Checkpoint,
     ReplayTerminal,
-    Discover,
+    Discover(&'a SelectedExtensionCommandOrigin),
 }
 
-impl EvaluationMode {
+impl EvaluationMode<'_> {
     fn can_complete_owner(self) -> bool {
-        self != Self::Checkpoint
+        !matches!(self, Self::Checkpoint)
     }
 }
 
@@ -336,8 +359,14 @@ impl Key for ExtensionDiscoveryKey {
         ctx: &mut DiceComputations,
         cancellation: &CancellationContext,
     ) -> Self::Value {
-        active_discovery(ctx, &self.0).await?;
-        evaluate(ctx, &self.0, cancellation, EvaluationMode::Discover).await
+        let authority = active_discovery(ctx, &self.0).await?;
+        evaluate(
+            ctx,
+            &self.0,
+            cancellation,
+            EvaluationMode::Discover(&authority.origin),
+        )
+        .await
     }
 
     fn equality(_: &Self::Value, _: &Self::Value) -> bool {
@@ -373,7 +402,7 @@ impl Key for ExtensionDiscoveryKey {
 async fn active_discovery(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
-) -> Result<SelectedExtensionProcessInput, SelectedScratchPrefixError> {
+) -> Result<Arc<SelectedExtensionDiscovery>, SelectedScratchPrefixError> {
     if !key.is_ordinary() || key.process_index() != 0 {
         return Err(ReplayError::Foreign.into());
     }
@@ -381,20 +410,19 @@ async fn active_discovery(
         .compute(&SelectedExtensionProcessInputKey::new(key.workspace.dupe()))
         .await
         .map_err(|_| SelectedScratchPrefixError::operational())?;
-    let Some(input) = input else {
+    let Some(SelectedExtensionProcessInput::Discover(discovery)) = input else {
         return Err(ReplayError::Inactive.into());
     };
-    if matches!(
-        &input,
-        SelectedExtensionProcessInput::Discover(discovery)
-            if discovery.workspace == key.workspace && discovery.policy == key.policy
-    ) && ctx
+    let authority = ctx
         .per_transaction_data()
         .data
-        .get::<SelectedExtensionProcessInput>()
-        .is_ok_and(|authority| authority.same_instance(&input))
+        .get::<SelectedExtensionProcessInput>();
+    if discovery.workspace == key.workspace
+        && discovery.policy == key.policy
+        && matches!(authority, Ok(SelectedExtensionProcessInput::Discover(authority))
+            if Arc::ptr_eq(authority, &discovery))
     {
-        Ok(input)
+        Ok(discovery)
     } else {
         Err(ReplayError::Inactive.into())
     }
@@ -403,6 +431,7 @@ async fn active_discovery(
 async fn compute_extension_discovery(
     ctx: &mut DiceComputations<'_>,
     key: HostSelectedExtensionScratchPrefixKey,
+    authority: &SelectedExtensionDiscovery,
 ) -> DiscoveryOutcome {
     let deadline = discovery_deadline(ctx)?;
     let resources = ctx
@@ -418,7 +447,7 @@ async fn compute_extension_discovery(
         return Err(SelectedScratchPrefixError::operational());
     }
     if let Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))) = &outcome {
-        if !observed.same_resources(&resources) {
+        if !observed.same_resources(&resources) || !observed.matches_discovery(authority) {
             return Err(ReplayError::Foreign.into());
         }
     }
@@ -438,13 +467,13 @@ fn discovery_deadline(ctx: &DiceComputations<'_>) -> Result<Instant, SelectedScr
     Ok(deadline)
 }
 
-pub(crate) async fn ordinary_checkpoint_deadline(
+pub(crate) async fn ordinary_checkpoint_authority(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
-) -> Result<Option<Instant>, SelectedScratchPrefixError> {
+) -> Result<Option<(Arc<SelectedExtensionDiscovery>, Instant)>, SelectedScratchPrefixError> {
     if key.is_ordinary() {
-        active_discovery(ctx, key).await?;
-        return discovery_deadline(ctx).map(Some);
+        let authority = active_discovery(ctx, key).await?;
+        return Ok(Some((authority, discovery_deadline(ctx)?)));
     }
     Ok(None)
 }
@@ -455,10 +484,13 @@ pub(crate) async fn reobserve_ordinary_checkpoint(
     expected_authority: Option<&SelectedExtensionProcessInput>,
 ) -> Result<Outcome, SelectedScratchPrefixError> {
     let authority = active_discovery(ctx, key).await?;
-    if expected_authority.is_some_and(|expected| !expected.same_instance(&authority)) {
+    if expected_authority.is_some_and(|expected| {
+        !matches!(expected, SelectedExtensionProcessInput::Discover(expected)
+            if Arc::ptr_eq(expected, &authority))
+    }) {
         return Err(ReplayError::Inactive.into());
     }
-    let outcome = compute_extension_discovery(ctx, key.clone()).await?;
+    let outcome = compute_extension_discovery(ctx, key.clone(), &authority).await?;
     match outcome {
         SourcePreparationOutcome::Need(need) => Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))
@@ -531,7 +563,7 @@ pub(super) async fn compute_observed_owner(
                     owner.owner.clone(),
                     discovery.policy,
                 );
-                compute_extension_discovery(ctx, key).await
+                compute_extension_discovery(ctx, key, &discovery).await
             }
         },
         _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {
@@ -611,7 +643,7 @@ impl Key for HostSelectedExtensionScratchPrefixKey {
 
 fn lower(
     outcome: OwnerPureDriver,
-    mode: EvaluationMode,
+    mode: EvaluationMode<'_>,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
     if mode.can_complete_owner() {
         return Ok(match outcome {
@@ -638,9 +670,10 @@ async fn evaluate(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
     cancellation: &CancellationContext,
-    mode: EvaluationMode,
+    mode: EvaluationMode<'_>,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
-    if key.is_ordinary() != (mode == EvaluationMode::Discover) {
+    let discovering = matches!(mode, EvaluationMode::Discover(_));
+    if key.is_ordinary() != discovering {
         return Err(ReplayError::Foreign.into());
     }
     let resources = ctx
@@ -655,7 +688,7 @@ async fn evaluate(
         .get::<SelectedScratchPreparationDeadline>()
     {
         Ok(deadline) => deadline.deadline(),
-        Err(_) if mode == EvaluationMode::Discover => {
+        Err(_) if discovering => {
             return Err(SelectedScratchPrefixError::operational());
         }
         Err(_) => Instant::now() + Duration::from_secs(60),
@@ -746,7 +779,7 @@ async fn evaluate(
                     .with_selected_path(path.clone())
                     .with_selected_getenv(getenv.clone());
             let context = CheckpointContext::new(base, recorder.clone(), observations.dupe());
-            let context = if mode == EvaluationMode::Discover {
+            let context = if discovering {
                 invocation.heap().alloc_simple(RecordingContext(context))
             } else {
                 invocation.heap().alloc_simple(context)
@@ -889,7 +922,7 @@ async fn evaluate(
             observations = merge_checkpoint_frontier(&mut credit, &observations, &bytes)?;
             continue;
         }
-        if mode == EvaluationMode::Checkpoint && !calls.is_empty() {
+        if !mode.can_complete_owner() && !calls.is_empty() {
             return Err(SelectedScratchPrefixError::unsupported());
         }
         let recorded = recorder.take(returned.is_err(), mode)?;
@@ -946,7 +979,7 @@ async fn evaluate(
                 returned,
                 root_usage,
             );
-            if mode == EvaluationMode::Discover || result.is_ok() {
+            if discovering || result.is_ok() {
                 if let Some(capture) = capture {
                     ctx.store_evaluation_data(capture.into_batch())
                         .expect("selected terminal replay stores one event batch");
@@ -974,7 +1007,12 @@ async fn evaluate(
                 prefix: recorded
                     .prefix
                     .ok_or_else(SelectedScratchPrefixError::operational)?,
-                mode: key.mode,
+                origin: match mode {
+                    EvaluationMode::Discover(authority) => {
+                        CheckpointOrigin::Ordinary(authority.dupe())
+                    }
+                    _ => CheckpointOrigin::Private,
+                },
                 inputs,
                 first,
                 factors: invocation_factors,

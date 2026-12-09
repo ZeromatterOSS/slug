@@ -11,9 +11,15 @@ use dice::DiceComputations;
 use dice::DynKey;
 use dice::Key;
 use dice::UserCycleDetectorGuard;
+use slug_bzlmod_v2::SourcePreparationOutcome;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 use tokio::sync::watch;
+
+use crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey;
+use crate::module_extension::selected_scratch::ObservedSelectedExtensionScratchPrefix;
+use crate::module_extension::selected_scratch::SelectedScratchPrefixError;
+use crate::module_extension::selected_scratch::ordinary_checkpoint_authority;
 
 /// Every variant stores the complete concrete key, including mode and source route.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -605,20 +611,26 @@ pub async fn compute_selected_scratch_prefix(
     Ok(outcome)
 }
 
-async fn compute_with_checkpoint<K: Key>(
+async fn compute_with_checkpoint<K, T, E>(
     ctx: &mut DiceComputations<'_>,
     key: &K,
-    checkpoint: &crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey,
-) -> Result<K::Value, crate::module_extension::selected_scratch::SelectedScratchPrefixError> {
-    use crate::module_extension::selected_scratch::SelectedScratchPrefixError;
-    use crate::module_extension::selected_scratch::ordinary_checkpoint_deadline;
-
-    let deadline = ordinary_checkpoint_deadline(ctx, checkpoint).await?;
+    checkpoint: &HostSelectedExtensionScratchPrefixKey,
+    prefix: impl FnOnce(&T) -> &ObservedSelectedExtensionScratchPrefix,
+) -> Result<K::Value, SelectedScratchPrefixError>
+where
+    K: Key<Value = SourcePreparationOutcome<Result<T, E>>>,
+{
+    let authority = ordinary_checkpoint_authority(ctx, checkpoint).await?;
     let value = compute_guarded(ctx, key)
         .await
         .map_err(|_| SelectedScratchPrefixError::operational())?;
-    if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
-        return Err(SelectedScratchPrefixError::operational());
+    if let Some((authority, deadline)) = authority {
+        if std::time::Instant::now() >= deadline
+            || matches!(&value, SourcePreparationOutcome::Complete(Ok(value))
+                if !prefix(value).matches_discovery(&authority))
+        {
+            return Err(SelectedScratchPrefixError::operational());
+        }
     }
     Ok(value)
 }
@@ -632,7 +644,7 @@ pub async fn compute_selected_tool_source_requests(
     crate::module_extension::selected_tools::SelectedToolSourcesError,
 > {
     use crate::module_extension::selected_tools::SelectedToolSourcesError;
-    let outcome = compute_with_checkpoint(ctx, key, key.checkpoint())
+    let outcome = compute_with_checkpoint(ctx, key, key.checkpoint(), |value| value.prefix())
         .await
         .map_err(|_| SelectedToolSourcesError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &outcome {
@@ -656,7 +668,7 @@ pub async fn compute_selected_tool_sources(
     crate::module_extension::selected_tools::SelectedToolSourcesError,
 > {
     use crate::module_extension::selected_tools::SelectedToolSourcesError;
-    let outcome = compute_with_checkpoint(ctx, key, key.checkpoint())
+    let outcome = compute_with_checkpoint(ctx, key, key.checkpoint(), |value| value.prefix())
         .await
         .map_err(|_| SelectedToolSourcesError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &outcome {
@@ -689,9 +701,11 @@ pub async fn compute_runtime_source_requests(
     crate::module_extension::runtime_sources::RuntimeSourcesError,
 > {
     use crate::module_extension::runtime_sources::RuntimeSourcesError;
-    let outcome = compute_with_checkpoint(ctx, key, key.tool_requests_key().checkpoint())
-        .await
-        .map_err(|_| RuntimeSourcesError::operational())?;
+    let checkpoint = key.tool_requests_key().checkpoint();
+    let outcome =
+        compute_with_checkpoint(ctx, key, checkpoint, |value| value.tool_requests().prefix())
+            .await
+            .map_err(|_| RuntimeSourcesError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &outcome {
         let resources = ctx
             .per_transaction_data()
@@ -723,9 +737,11 @@ pub async fn compute_runtime_source_profile(
     crate::module_extension::runtime_sources::RuntimeSourcesError,
 > {
     use crate::module_extension::runtime_sources::RuntimeSourcesError;
-    let outcome = compute_with_checkpoint(ctx, key, key.requests_key().tool_requests_key().checkpoint())
-        .await
-        .map_err(|_| RuntimeSourcesError::operational())?;
+    let checkpoint = key.requests_key().tool_requests_key().checkpoint();
+    let outcome =
+        compute_with_checkpoint(ctx, key, checkpoint, |value| value.tool_sources().prefix())
+            .await
+            .map_err(|_| RuntimeSourcesError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &outcome {
         let resources = ctx
             .per_transaction_data()
@@ -762,10 +778,16 @@ pub async fn compute_selected_guest_namespace_facts(
     crate::module_extension::guest_namespace::GuestNamespaceFactsError,
 > {
     use crate::module_extension::guest_namespace::GuestNamespaceFactsError;
-    let checkpoint = key.profile_key().requests_key().tool_requests_key().checkpoint();
-    let outcome = compute_with_checkpoint(ctx, key, checkpoint)
-        .await
-        .map_err(|_| GuestNamespaceFactsError::operational())?;
+    let checkpoint = key
+        .profile_key()
+        .requests_key()
+        .tool_requests_key()
+        .checkpoint();
+    let outcome = compute_with_checkpoint(ctx, key, checkpoint, |value| {
+        value.profile().tool_sources().prefix()
+    })
+    .await
+    .map_err(|_| GuestNamespaceFactsError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &outcome {
         let r = ctx
             .per_transaction_data()
@@ -807,9 +829,11 @@ pub async fn compute_selected_data_label_requests(
 > {
     use crate::module_extension::selected_label_data as data;
     let checkpoint = key.runtime_requests_key().tool_requests_key().checkpoint();
-    let v = compute_with_checkpoint(ctx, key, checkpoint)
-        .await
-        .map_err(|_| data::SelectedDataLabelError::operational())?;
+    let v = compute_with_checkpoint(ctx, key, checkpoint, |value| {
+        value.runtime_requests().tool_requests().prefix()
+    })
+    .await
+    .map_err(|_| data::SelectedDataLabelError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &v {
         if !value.matches_key(key) {
             return Err(data::SelectedDataLabelError::operational());
@@ -827,10 +851,16 @@ pub async fn compute_selected_data_label_sources(
     crate::module_extension::selected_label_data::SelectedDataLabelError,
 > {
     use crate::module_extension::selected_label_data as data;
-    let checkpoint = key.profile_key().requests_key().tool_requests_key().checkpoint();
-    let v = compute_with_checkpoint(ctx, key, checkpoint)
-        .await
-        .map_err(|_| data::SelectedDataLabelError::operational())?;
+    let checkpoint = key
+        .profile_key()
+        .requests_key()
+        .tool_requests_key()
+        .checkpoint();
+    let v = compute_with_checkpoint(ctx, key, checkpoint, |value| {
+        value.profile().tool_sources().prefix()
+    })
+    .await
+    .map_err(|_| data::SelectedDataLabelError::operational())?;
     if let slug_bzlmod_v2::SourcePreparationOutcome::Complete(Ok(value)) = &v {
         if !value.matches_key(key) {
             return Err(data::SelectedDataLabelError::operational());

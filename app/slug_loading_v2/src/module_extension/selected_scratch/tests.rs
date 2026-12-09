@@ -368,12 +368,15 @@ async fn set_scratch_test_process(
 async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
     use slug_bzlmod_v2::SelectedScratchOperation;
     use slug_bzlmod_v2::SelectedScratchPolicy;
+    use slug_bzlmod_v2::SelectedToolOperand;
+    use slug_bzlmod_v2::SelectedToolRole;
+    use slug_bzlmod_v2::SelectedToolSourcesPolicy;
 
     let extension = format!(
         "repo = repository_rule(lambda ctx: None)\n{}",
         SCRATCH_TEST_EXTENSION.replace(
-            "    ctx.execute",
-            "    if type(ctx) != 'module_ctx' or getattr(ctx, 'absent', 'fallback') != 'fallback':\n        fail('the checkpoint must use the ordinary module receiver')\n    repo(name='proof')\n    ctx.execute",
+            "    ctx.execute(['generator'",
+            "    if type(ctx) != 'module_ctx' or getattr(ctx, 'absent', 'fallback') != 'fallback':\n        fail('the checkpoint must use the ordinary module receiver')\n    repo(name='proof')\n    ctx.execute([p",
         )
     );
     let (mut tx, key, tracker, resources) =
@@ -414,7 +417,27 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
         .unwrap();
     let reobserved = scratch_test_value(&reobserved);
     assert!(reobserved.prefix().same_instance(prefix));
+    assert_eq!(reobserved, &claimed);
     assert!(reobserved.matches_key(&checkpoint));
+    let tools_key = crate::SelectedExtensionToolSourceRequestsKey::new(
+        checkpoint.clone(),
+        SelectedToolSourcesPolicy::new(
+            &[SelectedToolOperand {
+                role: SelectedToolRole::Generator,
+                argument_index: 0,
+            }],
+            slug_workspace_v2::ElfMetadataPolicy::default(),
+        )
+        .unwrap(),
+    );
+    let tools = crate::compute_selected_tool_source_requests(&mut tx, &tools_key)
+        .await
+        .unwrap();
+    let SourcePreparationOutcome::Complete(Ok(tools)) = tools else {
+        panic!("ordinary tool requests must complete: {tools:?}");
+    };
+    assert_eq!(tools.prefix(), &claimed);
+    assert!(tools.prefix().prefix().same_instance(prefix));
     assert!(checkpoint.after_process().is_none());
     let private = super::selected_scratch::HostSelectedExtensionScratchPrefixKey::new(
         checkpoint.workspace().dupe(),
@@ -475,7 +498,11 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
             .iter()
             .map(|arg| arg.spelling())
             .collect::<Vec<_>>(),
-        ["generator", "query", "/__slug_module/crate/config.json"]
+        [
+            "/__slug_module/crate/config.json",
+            "query",
+            "/__slug_module/crate/config.json"
+        ]
     );
     assert_eq!(
         prefix
@@ -516,11 +543,18 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
     let reobserved = crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
         .await
         .unwrap();
-    assert!(
-        scratch_test_value(&reobserved)
-            .prefix()
-            .same_instance(equal_prefix)
-    );
+    let reobserved = scratch_test_value(&reobserved);
+    assert!(reobserved.prefix().same_instance(equal_prefix));
+    assert_ne!(reobserved, &claimed);
+    let next_tools = crate::compute_selected_tool_source_requests(&mut tx, &tools_key)
+        .await
+        .unwrap();
+    let SourcePreparationOutcome::Complete(Ok(next_tools)) = next_tools else {
+        panic!("fresh command tool requests must complete: {next_tools:?}");
+    };
+    assert_eq!(next_tools.prefix(), reobserved);
+    assert!(next_tools.prefix().prefix().same_instance(equal_prefix));
+    assert_ne!(tools, next_tools);
 
     let foreign =
         SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());

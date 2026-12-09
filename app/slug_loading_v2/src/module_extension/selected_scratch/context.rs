@@ -281,7 +281,7 @@ impl CheckpointRecorder {
     pub(super) fn take(
         &self,
         failed: bool,
-        mode: EvaluationMode,
+        mode: EvaluationMode<'_>,
     ) -> Result<RecordedCheckpoint, SelectedScratchPrefixError> {
         let mut state = self
             .state
@@ -299,7 +299,7 @@ impl CheckpointRecorder {
             EvaluationMode::Checkpoint => reached,
             EvaluationMode::ReplayTerminal => !state.boundary && expected != 0,
             // An unmaterialized scratch path cannot enter a terminal RepoSpec.
-            EvaluationMode::Discover => {
+            EvaluationMode::Discover(_) => {
                 expected == 0 && (reached || !state.boundary && (!state.used_scratch || failed))
             }
         };
