@@ -133,9 +133,9 @@ Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The retired
 alias trial routes a 243-row shard and grows three inherited seeds by 1,223,
 276 and 502 source Files. The exact census reconciles each charged node total.
 The O3 consumer walk needs 79,872 of 79,911, 72,767 of 72,848 and 90,865 of
-90,904 held rows. Storage ties add zero rows. The demanded rows represent
-19,600, 18,798 and 22,708 distinct frozen occurrences by descriptor kind.
-Prove native descriptor equivalence before reusing storage for repeats.
+90,904 held rows. Exact frozen witnesses, native payloads and ordered child
+proofs leave 22,627, 21,103 and 26,313 representatives. The largest proof
+takes 926,106 visits. Build and reuse descriptor proofs at producer seal.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
