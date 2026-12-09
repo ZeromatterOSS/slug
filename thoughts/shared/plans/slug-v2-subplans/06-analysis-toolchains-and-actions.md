@@ -276,9 +276,10 @@ depth and memo checks remain paid, with raw-first work never refunded or promote
 and distinct foreign allocations independently admitted. With legacy total V,
 owner facts O, full shared facts S, imported facts I and certified subset C,
 producer W=checked(V-O-C) fits the active work bank and 0<=C<=S<=65536.
-Local arena and owner bodies admit up to 131072 facts. An immutable arena or owner closure
-admits up to twice that count, 262144, after exact backing reuse. This includes
-imports, owners and C. The raw strict audit and local count keep their limits.
+Local arena and owner bodies admit up to 131,072 facts. The immutable closure
+uses the doubled fact allowance at its 98,304-descriptor scale. It admits up to
+393,216 certified facts after exact backing reuse, including imports, owners
+and C. The raw strict audit and local count keep their limits.
 Comparator work and refusal census reads have independent bounds. Raw local V,
 intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
 census uses cached admission and a fixed maximum read allowance. Import

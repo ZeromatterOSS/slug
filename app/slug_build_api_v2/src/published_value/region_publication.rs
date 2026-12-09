@@ -730,8 +730,8 @@ impl EmittedPublishedValueRegions {
                     if let PublishedValueError::ImportRetainedVisitBudget(report) = &mut error {
                         report.regional_census = Some(format!(
                             "{}, {}",
-                            import_demands(&region, position, arena),
                             census(roots.iter()),
+                            import_demands(&region, position, arena),
                         ));
                     }
                     error

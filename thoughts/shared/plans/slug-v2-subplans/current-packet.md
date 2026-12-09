@@ -276,6 +276,14 @@ The full protected O3 self-query reproduces all 903 Generate entries. The
 524,288 active limit intact. At 628.93 s and 4,331,868 KiB peak RSS, Bzlmod
 frozen `DepInfo` binding refuses at 263,699 retained facts against 262,144.
 The supervised scratch is removed.
+The three default O3 CLI checks pass for Execute refusal, configured label
+restoration and daemon recovery.
+
+At the 393,216-fact closure limit, 497 Build API and 59 selected Analysis
+tests pass at O3. The protected self-query clears the fact refusal and reaches
+101,027 resident descriptors against 98,304. The active bind has zero local
+rows and the incoming import adds 3,171 resident descriptors. The run takes
+627.77 s at 4,188,520 KiB peak RSS and removes its scratch.
 
 The [prior traversal receipt](https://github.com/ZeromatterOSS/slug/blob/f9f7673222693fd70994500378b73a282779fd41/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L269-L280)
 records the original full edge refusal.

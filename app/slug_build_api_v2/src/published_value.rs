@@ -84,10 +84,13 @@ pub const NODE_LIMIT: usize = 65_536;
 /// Resident descriptors across the draft and its authenticated sealed imports.
 const RETAINED_CLOSURE_NODE_LIMIT: usize = NODE_LIMIT * 3 / 2;
 const _: () = assert!(RETAINED_CLOSURE_NODE_LIMIT <= u32::MAX as usize);
+const RETAINED_FACT_BUDGET_PER_NODE: usize = 2;
 /// Retained facts in one publication draft or owner body, before their closure.
-pub const RETAINED_FACT_LIMIT: usize = 2 * NODE_LIMIT;
+pub const RETAINED_FACT_LIMIT: usize = NODE_LIMIT * RETAINED_FACT_BUDGET_PER_NODE;
 /// Full certified facts in an arena or owner closure, after exact backing reuse.
-pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 2 * RETAINED_FACT_LIMIT;
+/// Preserve the doubled fact allowance at the closure's descriptor scale.
+pub const RETAINED_CLOSURE_FACT_LIMIT: usize =
+    2 * RETAINED_CLOSURE_NODE_LIMIT * RETAINED_FACT_BUDGET_PER_NODE;
 // Give both edge envelopes the same sizing relative to their resident-node
 // envelopes. The edge checks remain independent of the actual node count.
 const EDGE_BUDGET_PER_NODE: usize = 8;

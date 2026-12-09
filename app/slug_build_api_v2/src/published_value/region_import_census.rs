@@ -44,7 +44,11 @@ impl fmt::Display for RegionalImportCensus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "roots/arenas/imports/pins={}/{}/{}/{} rows(f/d/p/n/o)={}/{}/{}/{}/{} slots={} words(all/shared/equal)={}/{}/{}{}",
+            "words(all/shared/equal)={}/{}/{}{} roots/arenas/imports/pins={}/{}/{}/{} rows(f/d/p/n/o)={}/{}/{}/{}/{} slots={}",
+            self.successor_words,
+            self.shared_words,
+            self.equal_words,
+            if self.incomplete { " incomplete" } else { "" },
             self.roots,
             self.arenas,
             self.direct_imports,
@@ -55,10 +59,6 @@ impl fmt::Display for RegionalImportCensus {
             self.native,
             self.other,
             self.original_slots,
-            self.successor_words,
-            self.shared_words,
-            self.equal_words,
-            if self.incomplete { " incomplete" } else { "" },
         )
     }
 }
@@ -548,7 +548,9 @@ mod tests {
 
         let capped = census(std::iter::repeat_n(&parent, ROOT_LIMIT + 1));
         assert_eq!((capped.roots, capped.arenas), (ROOT_LIMIT, 2));
-        assert!(capped.to_string().ends_with(" incomplete"));
+        let displayed = capped.to_string();
+        assert!(displayed.starts_with("words(all/shared/equal)="));
+        assert!(displayed.contains(" incomplete roots/"));
     }
 
     #[test]
