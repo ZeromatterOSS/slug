@@ -1116,7 +1116,9 @@ impl EmittedPublishedValueRegions {
             .ok_or(PublishedValueError::Invalid("regional import group facts"))?,
             ..complete
         };
-        let resident_nodes = proof.resident_node_count(0);
+        let resident_nodes = proof
+            .checked_resident_node_count(0)
+            .ok_or(PublishedValueError::Limit("regional resident certificate"))?;
         let index = proof.regional_work(
             "finish grouped import seed",
             None,

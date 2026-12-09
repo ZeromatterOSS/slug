@@ -170,7 +170,7 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         )
     );
 
-    let wide_nodes = RETAINED_CLOSURE_NODE_LIMIT - NODE_LIMIT;
+    let wide_nodes = NODE_LIMIT;
     let mut wide = PublishedValueArenaBuilder::new();
     wide.charge_storage(crate::DepsetStorageCharge {
         nodes: wide_nodes,
@@ -195,55 +195,90 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
     let mut admitted = with_room(0);
     admitted.import(second).unwrap();
     let admitted = finish(admitted).unwrap();
-    assert_eq!(
-        admitted.shape().nodes,
-        RETAINED_CLOSURE_NODE_LIMIT - descriptors + 264
-    );
-    assert_eq!(
-        admitted.0.resident_nodes as usize,
-        RETAINED_CLOSURE_NODE_LIMIT
-    );
+    assert_eq!(admitted.shape().nodes, 2 * NODE_LIMIT - descriptors + 264);
+    assert_eq!(admitted.0.resident_nodes as usize, 2 * NODE_LIMIT);
 
     let requested = independent.0.local_resident_nodes as usize;
     assert_eq!(requested, descriptors);
-    let mut rejected = with_room(requested - 1);
-    let (prior_bytes, prior_visits) = (rejected.import_bytes, rejected.import_visits);
-    let PublishedValueError::StorageNodeBudget(refusal) = rejected.import(independent).unwrap_err()
+    let mut distinct = with_room(requested - 1);
+    let id = distinct.import(independent.clone()).unwrap();
+    assert!(distinct.matches_import(id, &independent));
+    let distinct = finish(distinct).unwrap();
+    assert_eq!(distinct.0.resident_nodes as usize, 2 * NODE_LIMIT + 1);
+}
+
+#[test]
+fn resident_import_certificate_checks_representation_without_touching_prior_bodies() {
+    let prior = leaf(4);
+    let donor = leaf(4);
+    let at_limit = || {
+        let mut b = PublishedValueArenaBuilder::new();
+        let prior_id = b.import(prior.clone()).unwrap();
+        // Exercise the counter width without allocating billions of descriptors.
+        b.imported_resident_nodes = MAX_CERTIFIED_RESIDENT_NODES - 1;
+        b.imported_nodes = b.imported_resident_nodes;
+        let donor_id = b.import(donor.clone()).unwrap();
+        assert_eq!(b.imported_resident_nodes, MAX_CERTIFIED_RESIDENT_NODES);
+        assert_eq!(b.import(donor.clone()).unwrap(), donor_id);
+        (b, prior_id, donor_id)
+    };
+
+    let (exact, _, _) = at_limit();
+    let exact = finish(exact).unwrap();
+    assert_eq!(exact.0.resident_nodes, u32::MAX);
+
+    let (mut rejected, prior_id, donor_id) = at_limit();
+    let before = (
+        rejected.import_bytes,
+        rejected.import_visits,
+        rejected.imported_edges,
+    );
+    let incoming = leaf(4);
+    let weak = Arc::downgrade(&incoming.0);
+    let PublishedValueError::StorageNodeBudget(refusal) = rejected.import(incoming).unwrap_err()
     else {
-        panic!("expected resident node refusal");
+        panic!("expected resident certificate representation refusal");
     };
     assert_eq!(
         refusal.context,
         PublicationStorageNodeContext::ImportBody {
             depth: 0,
-            logical_nodes: 132,
-            certified_resident_nodes: requested,
+            logical_nodes: 1,
+            certified_resident_nodes: 1,
             reused_descriptors: 0,
         }
     );
-    assert_eq!(refusal.local_rows, 0);
+    assert_eq!((refusal.local_rows, refusal.owner_nodes), (0, 0));
+    assert_eq!(refusal.imported_logical_nodes, MAX_CERTIFIED_RESIDENT_NODES);
     assert_eq!(
-        refusal.owner_nodes,
-        NODE_LIMIT - descriptors - requested + 1
+        refusal.imported_resident_nodes,
+        MAX_CERTIFIED_RESIDENT_NODES
     );
-    assert_eq!(refusal.imported_logical_nodes, wide_nodes + 132);
-    assert_eq!(refusal.imported_resident_nodes, wide_nodes + descriptors);
-    assert_eq!(refusal.requested_nodes, requested);
+    assert_eq!(refusal.requested_nodes, 1);
     assert_eq!(
         refusal.checked_joint_total,
-        Some(RETAINED_CLOSURE_NODE_LIMIT + 1)
+        MAX_CERTIFIED_RESIDENT_NODES.checked_add(1)
     );
-    assert_eq!(refusal.limit_nodes, RETAINED_CLOSURE_NODE_LIMIT);
+    assert_eq!(refusal.limit_nodes, MAX_CERTIFIED_RESIDENT_NODES);
     assert_eq!(rejected.imports.len(), 2);
-    assert!(rejected.matches_import(PublishedImportId::new(0).unwrap(), &first));
-    assert!(rejected.matches_import(PublishedImportId::new(1).unwrap(), &wide));
-    assert_eq!(rejected.imported_nodes, wide_nodes + 132);
-    assert_eq!(rejected.imported_resident_nodes, wide_nodes + descriptors);
+    assert!(rejected.matches_import(prior_id, &prior));
+    assert!(rejected.matches_import(donor_id, &donor));
+    assert_eq!(rejected.imported_nodes, MAX_CERTIFIED_RESIDENT_NODES);
     assert_eq!(
-        (rejected.import_bytes, rejected.import_visits),
-        (prior_bytes, prior_visits)
+        rejected.imported_resident_nodes,
+        MAX_CERTIFIED_RESIDENT_NODES
+    );
+    assert_eq!(
+        (
+            rejected.import_bytes,
+            rejected.import_visits,
+            rejected.imported_edges
+        ),
+        before
     );
     assert!(rejected.charge_visit().is_err());
+    drop(rejected);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]
@@ -368,16 +403,21 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
     let shared = values();
     let distinct = values();
     let scope = Arc::new(PackedEdgeStorage::default());
-    let make = |files: &[AnalysisValue; 2], reverse: bool, scope: Arc<PackedEdgeStorage>| {
+    let make = |files: &[AnalysisValue], reverse: bool, scope: Arc<PackedEdgeStorage>| {
         let mut draft = PublishedValueArenaBuilder::new();
         draft.use_packed_edge_storage(Some(scope));
-        let atoms = [0, 1].map(|index| draft.native_atom_borrowed(&files[index]).unwrap());
+        let atoms = files
+            .iter()
+            .map(|file| draft.native_atom_borrowed(file).unwrap())
+            .collect::<Vec<_>>();
         for index in 0..64 {
             let row = draft.reserve().unwrap();
             draft
                 .set_node(
                     row,
-                    PublishedNode::Native(atoms[(index + usize::from(reverse)) % 2].clone()),
+                    PublishedNode::Native(
+                        atoms[(index + usize::from(reverse)) % atoms.len()].clone(),
+                    ),
                 )
                 .unwrap();
             draft
@@ -386,6 +426,37 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
         }
         finish(draft).unwrap()
     };
+    let singleton = make(&shared[..1], false, scope.clone());
+    let same_singleton = make(&shared[..1], true, scope.clone());
+    let fresh_singleton = make(&distinct[..1], false, scope.clone());
+    let mut full = PackedEdgeStorage::default();
+    full.literals = shared_slices::SharedSlices::new(0);
+    let dense_singleton = make(&shared[..1], false, Arc::new(full));
+    assert_eq!(singleton.0.local_resident_nodes, 1);
+    assert_eq!(dense_singleton.0.local_resident_nodes, 64);
+    let descriptor = singleton.node(PublishedNodeId::new(0).unwrap()).unwrap();
+    for (id, row) in singleton.local_nodes() {
+        assert!(std::ptr::eq(row, descriptor));
+        assert!(std::ptr::eq(row, same_singleton.node(id).unwrap()));
+        assert!(!std::ptr::eq(row, fresh_singleton.node(id).unwrap()));
+        assert_eq!(
+            singleton.original_slot(id),
+            PublishedRootSlot::new(id.index()).ok()
+        );
+        assert_eq!(
+            singleton.original_slot(id),
+            dense_singleton.original_slot(id)
+        );
+    }
+    for (other, expected) in [(&same_singleton, 1), (&fresh_singleton, 2)] {
+        for arenas in [[&singleton, other], [other, &singleton]] {
+            let mut draft = PublishedValueArenaBuilder::new();
+            for arena in arenas {
+                draft.import(arena.clone()).unwrap();
+            }
+            assert_eq!(draft.imported_resident_nodes, expected);
+        }
+    }
     let first = make(&shared, false, scope.clone());
     let second = make(&shared, true, scope.clone());
     let partial = [shared[0].clone(), distinct[1].clone()];

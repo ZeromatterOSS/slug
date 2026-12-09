@@ -224,7 +224,9 @@ pub(super) fn derived_file_ordinal(row: &PublishedNode) -> Option<u32> {
 fn file_groups(files: &[FileRow]) -> impl Iterator<Item = &[FileRow]> {
     files
         .chunk_by(|left, right| left.key.page() == right.key.page())
-        .filter(|group| group.len() > 1)
+        // One exact descriptor can serve several logical rows. Each selected
+        // page still needs at least two offered rows for the scratch bound.
+        .filter(|group| group.len() > 1 || group[0].offered > 1)
 }
 
 fn insert_file(

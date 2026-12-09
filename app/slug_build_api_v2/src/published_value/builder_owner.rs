@@ -92,7 +92,7 @@ impl PublishedValueArenaBuilder {
             .and_then(|nodes| nodes.checked_add(self.imported_resident_nodes))
             .and_then(|nodes| nodes.checked_add(c.nodes));
         if local_limit_exceeded
-            || checked_joint_total.is_none_or(|nodes| nodes > RETAINED_CLOSURE_NODE_LIMIT)
+            || checked_joint_total.is_none_or(|nodes| nodes > MAX_CERTIFIED_RESIDENT_NODES)
         {
             self.failed_budget = true;
             return Err(PublishedValueError::StorageNodeBudget(Box::new(
@@ -107,7 +107,7 @@ impl PublishedValueArenaBuilder {
                     limit_nodes: if local_limit_exceeded {
                         NODE_LIMIT
                     } else {
-                        RETAINED_CLOSURE_NODE_LIMIT
+                        MAX_CERTIFIED_RESIDENT_NODES
                     },
                 },
             )));
@@ -122,13 +122,15 @@ impl PublishedValueArenaBuilder {
 
     pub(super) fn fits_resident_nodes(&self, local_rows: usize) -> bool {
         local_rows.saturating_add(self.owner_nodes) <= NODE_LIMIT
-            && self.resident_node_count(local_rows) <= RETAINED_CLOSURE_NODE_LIMIT
+            && self
+                .checked_resident_node_count(local_rows)
+                .is_some_and(|nodes| nodes <= MAX_CERTIFIED_RESIDENT_NODES)
     }
 
-    pub(super) fn resident_node_count(&self, local_rows: usize) -> usize {
+    pub(super) fn checked_resident_node_count(&self, local_rows: usize) -> Option<usize> {
         local_rows
-            .saturating_add(self.owner_nodes)
-            .saturating_add(self.imported_resident_nodes)
+            .checked_add(self.owner_nodes)?
+            .checked_add(self.imported_resident_nodes)
     }
 
     // Commit the preflighted resident and edge charges after the complete body

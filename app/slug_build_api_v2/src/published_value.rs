@@ -81,21 +81,14 @@ pub use runfiles::*;
 pub use shared_input::ImmutablePublicationInput;
 pub use shared_input::SharedPublicationInput;
 pub const NODE_LIMIT: usize = 65_536;
-/// Two local descriptor envelopes for the active draft and sealed inputs.
-const RETAINED_CLOSURE_NODE_LIMIT: usize = 2 * NODE_LIMIT;
-const _: () = assert!(RETAINED_CLOSURE_NODE_LIMIT <= u32::MAX as usize);
-const RETAINED_FACT_BUDGET_PER_NODE: usize = 2;
+/// Maximum value of the sealed aggregate resident count.
+const MAX_CERTIFIED_RESIDENT_NODES: usize = u32::MAX as usize;
 /// Retained facts in one publication draft or owner body, before their closure.
-pub const RETAINED_FACT_LIMIT: usize = NODE_LIMIT * RETAINED_FACT_BUDGET_PER_NODE;
+pub const RETAINED_FACT_LIMIT: usize = 2 * NODE_LIMIT;
 /// Full certified facts in an arena or owner closure, after exact backing reuse.
-/// Preserve the doubled fact allowance at the closure's descriptor scale.
-pub const RETAINED_CLOSURE_FACT_LIMIT: usize =
-    2 * RETAINED_CLOSURE_NODE_LIMIT * RETAINED_FACT_BUDGET_PER_NODE;
-// Give both edge envelopes the same sizing relative to their resident-node
-// envelopes. The edge checks remain independent of the actual node count.
-const EDGE_BUDGET_PER_NODE: usize = 8;
-pub const EDGE_LIMIT: usize = NODE_LIMIT * EDGE_BUDGET_PER_NODE;
-const RETAINED_CLOSURE_EDGE_LIMIT: usize = RETAINED_CLOSURE_NODE_LIMIT * EDGE_BUDGET_PER_NODE;
+pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 4 * RETAINED_FACT_LIMIT;
+pub const EDGE_LIMIT: usize = 8 * NODE_LIMIT;
+const RETAINED_CLOSURE_EDGE_LIMIT: usize = 2 * EDGE_LIMIT;
 /// Fixed aggregate publication forecast policy, shared by construction,
 /// retained owner/import/shared closure and post-seal projection admission.
 /// Independent source/token, runtime and Engine limits are unchanged.

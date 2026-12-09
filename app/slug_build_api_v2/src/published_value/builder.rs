@@ -1590,11 +1590,19 @@ impl PublishedValueArenaBuilder {
             shared.additional_descriptor_rows(self.retained_backings.imported)?;
         let local_descriptors = rows.resident_descriptors();
         let local_resident_nodes = intrinsic_shape.nodes - (rows.len() - local_descriptors);
-        let resident_nodes = self.imported_resident_nodes
-            + self.owner_nodes
-            + local_descriptors
-                .checked_sub(repeated_descriptors)
-                .ok_or(PublishedValueError::Invalid("local descriptor reuse proof"))?;
+        let new_descriptors = local_descriptors
+            .checked_sub(repeated_descriptors)
+            .ok_or(PublishedValueError::Invalid("local descriptor reuse proof"))?;
+        let resident_nodes = self
+            .imported_resident_nodes
+            .checked_add(self.owner_nodes)
+            .and_then(|nodes| nodes.checked_add(new_descriptors))
+            .and_then(|nodes| u32::try_from(nodes).ok())
+            .ok_or(PublishedValueError::Limit(
+                "resident descriptor certificate",
+            ))?;
+        let local_resident_nodes = u32::try_from(local_resident_nodes)
+            .map_err(|_| PublishedValueError::Limit("local resident descriptor certificate"))?;
         let retained_bytes = intrinsic_shape
             .bytes
             .checked_sub(self.producer_scratch_bytes)
@@ -1641,8 +1649,8 @@ impl PublishedValueArenaBuilder {
                 shape: complete_shape,
                 local_shape: intrinsic_shape,
                 projection_rows,
-                resident_nodes: resident_nodes as u32,
-                local_resident_nodes: local_resident_nodes as u32,
+                resident_nodes,
+                local_resident_nodes,
                 file_rows,
                 admission_ordinal: 0,
                 owners: self.owner_roots.into(),
