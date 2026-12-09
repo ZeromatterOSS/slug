@@ -289,11 +289,14 @@ The local edge limit stays at 524,288 for active backing and local references.
 The authenticated closure admits 1,048,576 logical references. Backing storage stays
 paid in bytes and retained facts across ordinary, packed and inline encodings.
 Each logical row use and stored declaration counts once. Owner and shared
-bodies retain their own declaration debits. Closure proof encounters spend
-producer visits under the existing work bound.
+bodies retain their own declaration debits. Each closure proof encounter is
+metered.
 Configured capture, regional emission and original-slot preparation share one
-131,072-visit work bank. Other producers keep 65,536 visits. Arena coordinates
-and strict native bodies keep their existing limits. Consuming the emitted
+131,072-visit work bank. Deferred immutable import payments and projection
+storage each use the same bounded 524,288-visit proof policy. Their storage
+still pays the publication byte ledger. Other producers keep 65,536 visits.
+Arena coordinates and strict native bodies keep their existing limits.
+Consuming the emitted
 draft starts a separate 65,536-visit bank for binding all regions and seeds.
 The byte ledger spans both phases.
 Binding attaches already-frozen originals and uses the import order checked

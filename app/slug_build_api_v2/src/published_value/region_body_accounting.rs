@@ -7,7 +7,10 @@ use super::backing_accounting::PrepaidArenaBacking;
 use super::backing_accounting::prepaid_arena_backing_work;
 use super::backing_accounting::visit_prepaid_arena_backings;
 use super::owner_accounting::SeenOwner;
+use super::region_publication::DeferredImportWork;
 use super::*;
+
+const IMMUTABLE_CLOSURE_PROOF_WORK_LIMIT: usize = 524_288;
 
 #[derive(Clone, Copy)]
 pub(super) enum RegionBody<'a> {
@@ -24,6 +27,7 @@ pub(in crate::published_value) struct RegionBodyPayments {
     owners: fxhash::FxHashMap<usize, SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     deferred_import_prepaid_bytes: usize,
+    deferred_import_proof_work: usize,
     arena_backings: ArenaBackingPayments,
 }
 
@@ -39,28 +43,49 @@ impl ArenaBackingPayments {
     fn reusable_bytes(
         &mut self,
         arena: &PublishedValueArena,
-        charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+        charge: &mut impl FnMut(&'static str, usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<usize, PublishedValueError> {
         let mut reused = 0usize;
-        charge(prepaid_arena_backing_work(arena), 0)?;
+        charge("backing forecast", prepaid_arena_backing_work(arena), 0)?;
         visit_prepaid_arena_backings(arena, |key, bytes| {
-            charge(1, 0)?;
-            if let Some(&prior) = self.paid.get(&key) {
-                if prior != bytes {
-                    return Err(PublishedValueError::Invalid("retained backing byte proof"));
-                }
-                reused = reused
-                    .checked_add(bytes)
-                    .ok_or(PublishedValueError::Limit("retained backing bytes"))?;
-            } else {
-                // The encounter above paid the lookup. Debit the insertion
-                // and a possible rehash before creating a payment entry.
-                charge(1, payment_growth_bytes(&self.paid))?;
-                self.paid.insert(key, bytes);
-            }
+            reused = reused
+                .checked_add(self.record_backing(key, bytes, charge)?)
+                .ok_or(PublishedValueError::Limit("retained backing bytes"))?;
             Ok(())
         })?;
         Ok(reused)
+    }
+
+    fn record_backing(
+        &mut self,
+        key: PrepaidArenaBacking,
+        bytes: usize,
+        charge: &mut impl FnMut(&'static str, usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<usize, PublishedValueError> {
+        charge("backing lookup", 1, 0)?;
+        let growth = payment_growth_bytes(&self.paid);
+        let prior = if growth != 0 {
+            // Probe a full table before any insertion that might grow it.
+            if let Some(&prior) = self.paid.get(&key) {
+                prior
+            } else {
+                charge("backing insert", 1, growth)?;
+                self.paid.insert(key, bytes);
+                return Ok(0);
+            }
+        } else {
+            match self.paid.entry(key) {
+                Entry::Occupied(slot) => *slot.get(),
+                Entry::Vacant(slot) => {
+                    slot.insert(bytes);
+                    return Ok(0);
+                }
+            }
+        };
+        if prior != bytes {
+            return Err(PublishedValueError::Invalid("retained backing byte proof"));
+        }
+        Ok(bytes)
     }
 }
 
@@ -84,19 +109,21 @@ impl PublishedProjectionStorage {
         }
         let limit = available.min(BYTE_LIMIT);
         let mut remaining = limit;
-        let result =
-            self.payments
-                .admit_union(RegionBody::Arena(arena), &|_| false, &mut |work, bytes| {
-                    self.work = self
-                        .work
-                        .checked_add(work)
-                        .filter(|n| *n <= EDGE_LIMIT)
-                        .ok_or(PublishedValueError::Limit("projection storage traversal"))?;
-                    remaining = remaining
-                        .checked_sub(bytes)
-                        .ok_or(PublishedValueError::Limit("projection storage bytes"))?;
-                    Ok(())
-                });
+        let result = self.payments.admit_union(
+            RegionBody::Arena(arena),
+            &|_| false,
+            &mut |_, work, bytes| {
+                self.work = self
+                    .work
+                    .checked_add(work)
+                    .filter(|n| *n <= IMMUTABLE_CLOSURE_PROOF_WORK_LIMIT)
+                    .ok_or(PublishedValueError::Limit("projection storage traversal"))?;
+                remaining = remaining
+                    .checked_sub(bytes)
+                    .ok_or(PublishedValueError::Limit("projection storage bytes"))?;
+                Ok(())
+            },
+        );
         self.failed = result.is_err();
         result.map(|()| limit - remaining)
     }
@@ -107,7 +134,7 @@ impl RegionBodyPayments {
         &mut self,
         body: RegionBody<'_>,
         already_paid: &impl Fn(RegionBody<'_>) -> bool,
-        charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+        charge: &mut impl FnMut(&'static str, usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         let mut backings = std::mem::take(&mut self.arena_backings);
         let result = self.admit_closure(body, 0, already_paid, &mut backings, charge);
@@ -125,14 +152,14 @@ impl RegionBodyPayments {
         depth: usize,
         already_paid: &impl Fn(RegionBody<'_>) -> bool,
         backings: &mut ArenaBackingPayments,
-        charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+        charge: &mut impl FnMut(&'static str, usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         // Charge every declaration encounter, including hits. The sealed
         // closure already checked the graph structure and complete depths.
         if depth > DEPTH_LIMIT {
             return Err(PublishedValueError::Limit("closure storage depth"));
         }
-        charge(1, 0)?;
+        charge("body lookup", 1, 0)?;
         let new_payment = self.record_if_absent(body, |work, table_bytes| {
             if already_paid(body) {
                 return Ok(false);
@@ -151,6 +178,7 @@ impl RegionBodyPayments {
                 RegionBody::Shared(shared) => (shared.intrinsic_shape().bytes, 0, 0),
             };
             charge(
+                "body admission",
                 work,
                 bytes
                     .checked_add(table_bytes)
@@ -198,6 +226,81 @@ impl RegionBodyPayments {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arena_backing_payment_uses_one_probe_until_growth() {
+        use super::super::import_accounting::tests::finish;
+
+        let mut draft = PublishedValueArenaBuilder::new();
+        let leaf = draft.reserve().unwrap();
+        let none = draft.none_leaf().unwrap();
+        draft.set_node(leaf, none).unwrap();
+        draft
+            .set_original_slot(leaf, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let values = PublishedEdgeRange::pack_inline(&[PublishedEdge::Local(leaf)]).unwrap();
+        for index in 1..=8 {
+            let row = draft.reserve().unwrap();
+            let names = Arc::from([format!("field{index}").into()]);
+            draft
+                .set_node(row, PublishedNode::Struct { names, values })
+                .unwrap();
+            draft
+                .set_original_slot(row, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        let arena = finish(draft).unwrap();
+        let mut items = Vec::new();
+        visit_prepaid_arena_backings(&arena, |key, bytes| {
+            items.push((key, bytes));
+            Ok(())
+        })
+        .unwrap();
+        let mut items = items.into_iter();
+        let record = |payments: &mut ArenaBackingPayments, (key, bytes)| {
+            let mut charges = Vec::new();
+            let result = payments.record_backing(key, bytes, &mut |_, work, bytes| {
+                charges.push((work, bytes));
+                Ok(())
+            });
+            (result, charges)
+        };
+        let mut payments = ArenaBackingPayments::default();
+        let first = items.next().unwrap();
+        let cold = payment_growth_bytes(&payments.paid);
+        let (result, charges) = record(&mut payments, first);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(charges, [(1, 0), (1, cold)]);
+        while payments.paid.len() < payments.paid.capacity() {
+            let (result, charges) = record(&mut payments, items.next().unwrap());
+            assert_eq!(result.unwrap(), 0);
+            assert_eq!(charges, [(1, 0)]);
+        }
+        let (result, charges) = record(&mut payments, first);
+        assert_eq!(result.unwrap(), first.1);
+        assert_eq!(charges, [(1, 0)]);
+        assert!(matches!(
+            record(&mut payments, (first.0, first.1 + 1)).0,
+            Err(PublishedValueError::Invalid("retained backing byte proof"))
+        ));
+        let next = items.next().unwrap();
+        let growth = payment_growth_bytes(&payments.paid);
+        assert!(
+            payments
+                .record_backing(next.0, next.1, &mut |_, _, bytes| {
+                    if bytes == 0 {
+                        Ok(())
+                    } else {
+                        Err(PublishedValueError::Limit("backing growth test"))
+                    }
+                })
+                .is_err()
+        );
+        assert!(!payments.paid.contains_key(&next.0));
+        let (result, charges) = record(&mut payments, next);
+        assert_eq!(result.unwrap(), 0);
+        assert_eq!(charges, [(1, 0), (1, growth)]);
+    }
 
     #[test]
     fn missing_payment_uses_the_paid_bucket_and_grows_only_after_admission() {
@@ -300,6 +403,79 @@ mod tests {
         assert_eq!(prepaid.shape().edges, ordinary.shape().edges);
         assert_eq!(prepaid.shape().visits, ordinary.shape().visits);
         assert_eq!(prepaid.shape().depth, ordinary.shape().depth);
+    }
+
+    #[test]
+    fn configured_deferred_import_uses_its_own_exact_work_allowance() {
+        use super::super::import_accounting::tests::leaf;
+
+        let prior = leaf(4096);
+        let capture = |proof_work| {
+            let mut draft = PublishedValueArenaBuilder::new_configured_capture();
+            draft.track_retention_regions().unwrap();
+            draft
+                .producer_scratch()
+                .charge_bytes(size_of::<RegionBodyPayments>())
+                .unwrap();
+            draft.region_body_payments = Some(Box::new(RegionBodyPayments {
+                deferred_import_proof_work: proof_work,
+                ..RegionBodyPayments::default()
+            }));
+            draft
+        };
+        let mut measured = capture(0);
+        measured.import(prior.clone()).unwrap();
+        let proof_work = measured
+            .region_body_payments
+            .as_ref()
+            .unwrap()
+            .deferred_import_proof_work;
+        assert!(proof_work > 1);
+        let exact_start = IMMUTABLE_CLOSURE_PROOF_WORK_LIMIT - proof_work;
+
+        let mut exact = capture(exact_start);
+        let active = exact.remaining_producer_work();
+        let id = exact.import(prior.clone()).unwrap();
+        assert_eq!(exact.remaining_producer_work(), active - 1);
+        assert_eq!(exact.closure_walk_visits, 0);
+        assert!(exact.matches_import(id, &prior));
+        let payments = exact.region_body_payments.as_ref().unwrap();
+        assert!(payments.contains(RegionBody::Arena(&prior)));
+        assert_eq!(
+            payments.deferred_import_proof_work,
+            IMMUTABLE_CLOSURE_PROOF_WORK_LIMIT
+        );
+        let paid = exact.charged_bytes();
+        assert_eq!(paid, measured.charged_bytes());
+        assert_eq!(exact.import(prior.clone()).unwrap(), id);
+        assert_eq!(exact.remaining_producer_work(), active - 2);
+        assert_eq!(exact.charged_bytes(), paid);
+
+        let mut refused = capture(exact_start + 1);
+        let error = refused.import(prior.clone()).unwrap_err();
+        assert!(error.is_limit());
+        let PublishedValueError::RegionalWork(report) = error else {
+            panic!("expected the deferred import work receipt");
+        };
+        assert_eq!(
+            report.source(),
+            &PublishedValueError::Limit("region publication visits")
+        );
+        assert!(
+            report
+                .to_string()
+                .contains("body admission bank=immutable closure")
+        );
+        assert_eq!(refused.remaining_producer_work(), active - 1);
+        assert!(refused.imports().is_empty());
+        assert!(
+            !refused
+                .region_body_payments
+                .as_ref()
+                .unwrap()
+                .contains(RegionBody::Arena(&prior))
+        );
+        assert!(refused.charge_visit().is_err());
     }
 
     #[test]
@@ -499,9 +675,23 @@ impl PublishedValueArenaBuilder {
                 Box::default()
             }
         };
-        let available_work = self.remaining_producer_work();
+        let (bank, work_limit, entry_work) = if self.configured_capture_work {
+            (
+                "immutable closure",
+                IMMUTABLE_CLOSURE_PROOF_WORK_LIMIT,
+                payments.deferred_import_proof_work,
+            )
+        } else {
+            (
+                "producer",
+                self.producer_work_limit(),
+                self.charged_visits(),
+            )
+        };
+        let available_work = work_limit.saturating_sub(entry_work);
         let mut work_left = available_work;
         let mut bytes_left = BYTE_LIMIT - self.bytes;
+        let mut refused = None;
         let result = payments.admit_union(
             RegionBody::Arena(arena),
             &|body| match body {
@@ -511,17 +701,58 @@ impl PublishedValueArenaBuilder {
                     self.shared_seen.contains_key(&shared.storage_identity())
                 }
             },
-            &mut |work, bytes| {
-                region_publication::debit(&mut work_left, &mut bytes_left, work, bytes)
+            &mut |phase, work, bytes| {
+                let result =
+                    region_publication::debit(&mut work_left, &mut bytes_left, work, bytes);
+                if matches!(
+                    result,
+                    Err(PublishedValueError::Limit("region publication visits"))
+                ) {
+                    refused = Some((phase, work, bytes));
+                }
+                result
             },
         );
         let admitted_bytes = BYTE_LIMIT - bytes_left - self.bytes;
         let admitted_work = available_work - work_left;
-        self.visits += admitted_work;
-        self.closure_walk_visits += admitted_work;
+        if self.configured_capture_work {
+            payments.deferred_import_proof_work += admitted_work;
+        } else {
+            self.visits += admitted_work;
+            self.closure_walk_visits += admitted_work;
+        }
         self.bytes += admitted_bytes;
         self.producer_scratch_bytes += admitted_bytes;
         payments.deferred_import_prepaid_bytes += admitted_bytes;
+        let result = match refused {
+            Some((phase, work, bytes)) => result.map_err(|cause| {
+                let shape = arena.shape();
+                PublicationRegionalWorkRefusal::deferred_import(
+                    cause,
+                    entry_work,
+                    DeferredImportWork {
+                        bank,
+                        phase,
+                        work_limit,
+                        remaining: (work_left, bytes_left),
+                        requested: (work, bytes),
+                        guard: (
+                            arena.0.rows.len(),
+                            arena.imports().len(),
+                            shape.visits,
+                            shape.bytes,
+                        ),
+                        paid: (
+                            payments.arenas.len(),
+                            payments.arena_backings.arena_rows,
+                            payments.deferred_import_prepaid_bytes,
+                            payments.arena_backings.reused_bytes,
+                        ),
+                    },
+                )
+            }),
+            None => result,
+        };
         self.region_body_payments = Some(payments);
         result
     }
@@ -550,6 +781,7 @@ impl PublishedValueArenaBuilder {
             owners: std::mem::take(&mut self.owner_seen),
             shared: std::mem::take(&mut self.shared_seen),
             deferred_import_prepaid_bytes: 0,
+            deferred_import_proof_work: 0,
             arena_backings: ArenaBackingPayments::default(),
         };
         let Some(mut payments) = self.region_body_payments.take() else {

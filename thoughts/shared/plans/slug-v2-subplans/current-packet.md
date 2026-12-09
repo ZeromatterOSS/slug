@@ -279,13 +279,16 @@ The supervised scratch is removed.
 The three default O3 CLI checks pass for Execute refusal, configured label
 restoration and daemon recovery.
 
-Exact restored depset and name proofs clear Loading's `DepInfo` capture.
-Checked C++ header DAG certificates clear its `CcInfo` capture. All 501 O3
-Build API and both configured header integration tests pass. The full
-protected O3 self-query reproduces 903 Generate entries and reaches
-`slug_core_v2` `CrateInfo` capture at 624.33 s and 4,169,872 KiB peak RSS.
-Regional admission consumes its 131,072 native visits. Scratch is removed.
+All 503 O3 Build API tests pass with independent immutable import proof
+work and one paid backing probe when capacity is available. The protected
+O3 self-query clears Core's `CrateInfo` capture, reproduces all 903 Generate
+entries and reaches `vendored_protoc_inputs`. The native filegroup refuses
+the external `bin/protoc` source on visibility. The run takes 622.06 s at
+4,284,008 KiB peak RSS and removes its scratch.
 
+The [prior Core capture refusal](https://github.com/ZeromatterOSS/slug/blob/8985d69b3422b085dca61d84c0439c0e08151559/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
+records the active producer-work limit. The two configured C++ header
+integration tests passed with the preceding exact HeaderInfo fix.
 The [prior Loading CcInfo refusal](https://github.com/ZeromatterOSS/slug/blob/2b576e5be56aa5f7d8567d871cb6ab63bf96a45e/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
 records the earlier strict native certificate limit.
 The [prior Loading name refusal](https://github.com/ZeromatterOSS/slug/blob/0f38d11c4ee7fda5c5fc09a9c006712f7fcf82e8/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)

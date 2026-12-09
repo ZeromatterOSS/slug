@@ -48,7 +48,7 @@ struct RegionBinding {
 
 type PendingRegion = Option<(RebasedRegion, RegionRootSlots)>;
 
-/// Failure-only context for work spent binding a region or its import seed.
+/// Failure-only context for regional capture and binding work.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PublicationRegionalWorkRefusal {
     cause: PublishedValueError,
@@ -57,6 +57,18 @@ pub struct PublicationRegionalWorkRefusal {
     entry_work: usize,
     progress: Option<(usize, usize, usize)>,
     region: Option<(usize, usize, u64, usize)>,
+    deferred_import: Option<DeferredImportWork>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(super) struct DeferredImportWork {
+    pub(super) bank: &'static str,
+    pub(super) phase: &'static str,
+    pub(super) work_limit: usize,
+    pub(super) remaining: (usize, usize),
+    pub(super) requested: (usize, usize),
+    pub(super) guard: (usize, usize, usize, usize),
+    pub(super) paid: (usize, usize, usize, usize),
 }
 
 impl PublicationRegionalWorkRefusal {
@@ -87,6 +99,23 @@ impl PublicationRegionalWorkRefusal {
                 )
             }),
             region: None,
+            deferred_import: None,
+        }))
+    }
+
+    pub(super) fn deferred_import(
+        cause: PublishedValueError,
+        entry_work: usize,
+        debit: DeferredImportWork,
+    ) -> PublishedValueError {
+        PublishedValueError::RegionalWork(Box::new(Self {
+            cause,
+            phase: "deferred import",
+            ordinal: None,
+            entry_work,
+            progress: None,
+            region: None,
+            deferred_import: Some(debit),
         }))
     }
 
@@ -122,6 +151,19 @@ impl fmt::Display for PublicationRegionalWorkRefusal {
             write!(
                 f,
                 " work={work} closure_work={closure_work} arenas={arenas}"
+            )?;
+        }
+        if let Some(debit) = &self.deferred_import {
+            write!(
+                f,
+                " {} bank={} limit={} left(work/bytes)={:?} ask={:?} guard(rows/imports/facts/bytes)={:?} paid(arenas/rows/bytes/reuse)={:?}",
+                debit.phase,
+                debit.bank,
+                debit.work_limit,
+                debit.remaining,
+                debit.requested,
+                debit.guard,
+                debit.paid,
             )?;
         }
         write!(f, ": {:?}", self.cause)
