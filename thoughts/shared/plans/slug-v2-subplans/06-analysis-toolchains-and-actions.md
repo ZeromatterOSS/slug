@@ -180,8 +180,10 @@ selects a guarded page or a private word range. Complete paged buffers share
 their exact directory. Two 256 KiB weak caches cover pages and directories.
 One hash drives the whole and paged lookups. The producer pays each attempt's
 actual work and inserts a flat fallback only after declining page selection.
-Seal pays the directory, page references and words. Import proofs credit each
-repeated allocation while its admitted arena guards the backing.
+Seal pays the directory, page references and words. First admission checks
+each page. An exact repeat of the complete directory credits its page totals
+in the directory lookup. Distinct directories check their shared pages by
+guarded allocation.
 Source-only regions bound the span of leaf anchors while keeping aliases with
 their anchors. A direct File depset can import such a region when its members
 cover every exact frozen occurrence in it. The import keeps the actual arena
@@ -268,7 +270,8 @@ placement order within a bucket. Identity slot maps derive slots from row IDs
 and arena bounds. Offset and sparse maps count their stored records, and
 every original root counts separately.
 Body payments and local row backings check and insert with one probe within
-admitted capacity. Backing tables prepay their first buckets directly.
+admitted capacity. A nonzero local overlap tally pays one visit. Backing
+tables prepay their first buckets directly.
 A miss in a populated full table pays an extra probe before growth. Inline
 caches reuse exact local row and packed-word proofs through dense ordinals.
 Each packed-word kind keeps eight ordinals and promotes an exact hit.

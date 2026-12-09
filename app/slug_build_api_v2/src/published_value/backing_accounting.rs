@@ -179,6 +179,20 @@ impl SharedBackingReuse {
         }
         Ok(())
     }
+
+    fn repeat_edge_pages(&mut self, directory: &EdgePages) -> Result<(), PublishedValueError> {
+        let words = self
+            .edge_words
+            .checked_add(directory.shared_words())
+            .ok_or(PublishedValueError::Limit("shared edge words"))?;
+        let bytes = self
+            .backing_bytes
+            .checked_add(directory.shared_bytes())
+            .ok_or(PublishedValueError::Limit("shared edge bytes"))?;
+        self.edge_words = words;
+        self.backing_bytes = bytes;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Allocative)]
@@ -879,6 +893,7 @@ impl PublishedValueArenaBuilder {
         }
         if let Some(pages) = edges.pages() {
             let directory = &pages[0];
+            let prior_words = shared.edge_words;
             self.charge_visit()?;
             self.admit_backing(
                 shared,
@@ -887,15 +902,23 @@ impl PublishedValueArenaBuilder {
                 directory.directory_bytes(),
                 BackingRoute::Arena,
             )?;
+            // An admitted directory guards every page in its complete
+            // immutable array. A failed first admission poisons the builder.
+            if shared.edge_words != prior_words {
+                return shared.repeat_edge_pages(directory);
+            }
             for (allocation, words, bytes) in directory.page_backings() {
-                self.charge_visit()?;
-                self.admit_backing(
-                    shared,
-                    Backing::PackedEdges(allocation),
-                    words,
-                    bytes,
-                    BackingRoute::Arena,
-                )?;
+                self.charge_visit()
+                    .and_then(|()| {
+                        self.admit_backing(
+                            shared,
+                            Backing::PackedEdges(allocation),
+                            words,
+                            bytes,
+                            BackingRoute::Arena,
+                        )
+                    })
+                    .inspect_err(|_| self.failed_budget = true)?;
             }
         }
         Ok(())
@@ -1264,7 +1287,7 @@ impl PublishedValueArenaBuilder {
         rows: &RowBackings,
         shared: &mut SharedBackingReuse,
     ) -> Result<(), PublishedValueError> {
-        if !rows.is_empty() {
+        if rows.repeated_visits != 0 {
             self.charge_visit()?;
             shared.row_backing_visits = shared
                 .row_backing_visits
@@ -1532,11 +1555,12 @@ mod tests {
             .2
             .artifact
             .unwrap();
-        // Reading the local repeat total costs one visit.
-        draft.visits = NODE_LIMIT - 1;
+        // This seal can transfer the paid index with no repeat records to add.
+        draft.visits = NODE_LIMIT;
         let mut shared = SharedBackingReuse::default();
         draft.match_local_rows(&rows, &mut shared).unwrap();
-        assert_eq!(shared.row_backing_visits, rows.repeated_visits);
+        assert_eq!(rows.repeated_visits, 0);
+        assert_eq!(shared.row_backing_visits, 0);
         assert_eq!(draft.charged_visits(), NODE_LIMIT);
         let ClosureBackingWords::Local(index) =
             draft.freeze_region_closure_index(None).backing_words

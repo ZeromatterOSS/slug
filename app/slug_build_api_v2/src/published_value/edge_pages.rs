@@ -136,13 +136,19 @@ impl EdgePages {
     }
 
     pub(super) fn records(&self) -> usize {
-        self.directory_records() + self.len - self.private.len()
+        self.directory_records() + self.shared_words()
     }
 
     pub(super) fn bytes(&self) -> usize {
-        self.directory_bytes()
-            + Self::word_bytes(self.len - self.private.len())
-            + 2 * size_of::<usize>() * self.pages.len()
+        self.directory_bytes() + self.shared_bytes()
+    }
+
+    pub(super) fn shared_words(&self) -> usize {
+        self.len - self.private.len()
+    }
+
+    pub(super) fn shared_bytes(&self) -> usize {
+        Self::word_bytes(self.shared_words()) + 2 * size_of::<usize>() * self.pages.len()
     }
 
     pub(super) fn page_backings(&self) -> impl Iterator<Item = (usize, usize, usize)> + '_ {

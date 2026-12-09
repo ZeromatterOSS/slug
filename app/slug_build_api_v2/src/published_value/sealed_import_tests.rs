@@ -435,6 +435,19 @@ fn packed_edge_pages_share_exact_words_and_preserve_coordinates() {
         first.0.local_shape.bytes + second.0.local_shape.bytes
             - shared.iter().map(|page| page.2).sum::<usize>()
     );
+    let facts = consumer.cached_import_visits().unwrap();
+    let bytes = consumer.import_bytes;
+    let work = consumer.charged_visits();
+    consumer.import(repeat.clone()).unwrap();
+    assert_eq!(
+        consumer.cached_import_visits(),
+        Some(facts + repeat.0.local_shape.visits - right[0].records())
+    );
+    assert_eq!(
+        consumer.import_bytes,
+        bytes + repeat.0.local_shape.bytes - right[0].bytes()
+    );
+    assert_eq!(consumer.charged_visits() - work, 3);
 }
 
 fn branch(prior: &PublishedValueArena) -> PublishedValueArena {

@@ -131,11 +131,11 @@ Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 471 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
-Shared File pages also credit the guarded artifact record. In O3 replay,
-the 3,486-row import refuses at 133,545 facts, down from 136,985. The other
-refusal advances from a 478-row import to 3,464 rows. The 12,662-row draft
-binds 53 regions and still hits 65,536 visits. Its ordinal bound cuts
-inherited guard probes from 517–522 to 396.
+Shared File pages cut the 3,486-row import refusal from 136,985 to 133,545
+facts at O3. The other closure advances from a 478-row to a 3,464-row import.
+Directory reuse cuts the largest draft's page probes from 113 to 55.
+Skipping empty overlaps cuts those visits from 148 to 97. Arena encounters
+rise from 400 to 405 before the same 65,536-visit refusal after 53 binds.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
