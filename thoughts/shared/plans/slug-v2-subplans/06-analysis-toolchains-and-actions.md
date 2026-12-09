@@ -210,8 +210,8 @@ hashes from inspection, with exact ordered comparison before sharing.
 Derived File pages group output ordinals in blocks of 32. The page compares
 each exact native allocation and its complete certificate. A packed ordinal
 addresses the page by its first row, and each arena keeps its original slots.
-A repeated File page credits its resident descriptors and one artifact record
-per entry. Label and output path charges retain their own exact backing proofs.
+A repeated File page credits its resident descriptors, embedded native handles
+and artifact records. Label and output paths retain their exact backing proofs.
 Node admission counts each live draft row, each owner charge and the
 certified resident nodes of sealed imports. Exact page guards count a shared
 descriptor body once. Regional seeds carry the same resident subtotal as

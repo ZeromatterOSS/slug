@@ -303,7 +303,7 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
     };
     let (resident, facts) = import(&equal);
     assert_eq!(import(&separate_page), (resident, facts));
-    assert_eq!(import(&second), (resident - 2, facts - 4));
+    assert_eq!(import(&second), (resident - 2, facts - 6));
 }
 
 #[test]

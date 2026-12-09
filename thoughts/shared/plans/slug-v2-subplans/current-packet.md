@@ -132,11 +132,11 @@ and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
 Shared File pages cut the 3,486-row import refusal from 136,985 to 133,545
 facts at O3. The other closure advances from a 478-row to a 3,464-row import.
 Recent imported words reuse 92 masks, raising arena encounters to 426.
-The 12,662-row draft spends 57,972 visits in capture and 1,323 in placement
-and emission. One inline source store inspection replaces the general audit
-for 1,251 stores. The paired O3 replay saves 5,114 capture visits and reaches
-131,143 of 131,072 retained facts where the control exhausts producer work.
-Both replay 903 Generate entries, 386 Archives and 433 finalizations.
+Direct proofs for 1,251 inline source stores save 5,114 capture visits for the
+12,662-row draft. The paired O3 replay moves the first refusal from producer
+work to 131,143 retained facts. Exact derived File pages share native handles
+and artifacts. The replay admits 4,468 more raw import facts and refuses at
+131,086 of 131,072. All lanes replay 903 Generate entries and 386 Archives.
 
 ### Retained Build and profiling
 
