@@ -237,6 +237,9 @@ impl<'v> PublicationBuilder<'v> {
     ) -> Result<PublishedNodeId, String> {
         self.value(value, lowerer, 0)
     }
+    pub(super) fn producer_visits(&self) -> usize {
+        self.graph.charged_visits()
+    }
     fn step(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
         self.graph.charge_visit().map_err(|e| e.to_string())?;

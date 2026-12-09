@@ -12,10 +12,14 @@ impl<'v> PublicationBuilder<'v> {
     ) -> Result<PublishedFunctionSymbol, String> {
         let inspected =
             starlark::eval::inspect_function_symbol(value).ok_or("missing actual Def symbol")?;
-        let owner = slug_loading_v2::function_owner::function_symbol_owner_ref(value)
-            .map_err(|e| e.to_string())?
-            .ok_or("missing modeled function owner")?;
         let entry_visits = self.graph.charged_visits();
+        let owner = slug_loading_v2::function_owner::function_symbol_owner_ref(value)
+            .map_err(|error| {
+                format!(
+                    "function symbol owner resolution (publisher visits {entry_visits}): {error}"
+                )
+            })?
+            .ok_or("missing modeled function owner")?;
         self.graph.audit_function_row_owner_at_depth(owner, depth).map_err(|error| {
             format!("actual function owner publication quota: {error}; domain={:?}; owner={:?}; aggregate_visits={}; local={:?}; entry_visits={entry_visits}; accepted_delta={}; intrinsic={:?}; stable_key={:?}; input_validity={:?}", owner.domain(), owner.retained_shape(), self.graph.charged_visits(), self.graph.local_shape(), self.graph.charged_visits().saturating_sub(entry_visits), owner.intrinsic_shape(), owner.stable_key().retained_shape(), owner.input_validity().retained_shape())
         })?;

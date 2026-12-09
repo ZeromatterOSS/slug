@@ -224,30 +224,42 @@ impl<'v> Publisher<'v> {
                 RetainedArgCall::AddAll(vector)
             }));
         };
+        let callable_entry_visits = self.graph.producer_visits();
         let node = self
             .graph
             .add_callable(callback, lowerer)
-            .map_err(anyhow::Error::msg)?;
+            .map_err(|error| {
+                anyhow::Error::msg(error).context(format!(
+                    "mapped Args callable (producer visits at entry {callable_entry_visits})"
+                ))
+            })?;
+        let input_entry_visits = self.graph.producer_visits();
         let inputs = match value.source {
             EvaluatorVectorSourceGen::Sequence(values) => {
                 anyhow::ensure!(
                     values.len() <= CALLABLE_GRAPH_NODE_LIMIT,
-                    "Args input count limit exceeded"
+                    "Args input count limit exceeded for mapped Args sequence (producer visits at entry {input_entry_visits})"
                 );
                 DraftInputs::Sequence(
                     values
                         .into_iter()
                         .map(|value| self.graph.add_value(value, lowerer))
                         .collect::<Result<Vec<_>, _>>()
-                        .map_err(anyhow::Error::msg)?
+                        .map_err(|error| {
+                            anyhow::Error::msg(error).context(format!(
+                                "mapped Args sequence input (producer visits at entry {input_entry_visits})"
+                            ))
+                        })?
                         .into(),
                 )
             }
-            EvaluatorVectorSourceGen::Depset(value) => DraftInputs::Depset(
-                self.graph
-                    .add_value(value, lowerer)
-                    .map_err(anyhow::Error::msg)?,
-            ),
+            EvaluatorVectorSourceGen::Depset(value) => {
+                DraftInputs::Depset(self.graph.add_value(value, lowerer).map_err(|error| {
+                    anyhow::Error::msg(error).context(format!(
+                        "mapped Args depset input (producer visits at entry {input_entry_visits})"
+                    ))
+                })?)
+            }
         };
         let draft = DraftVector {
             inputs,

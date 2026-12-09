@@ -244,6 +244,20 @@ impl FunctionSymbolOwnerAdmission for OwnerInputs {
     }
 }
 
+fn audit_owner_phase<T>(
+    audit: &mut Audit,
+    phase: &'static str,
+    run: impl FnOnce(&mut Audit) -> Result<T, String>,
+) -> Result<T, String> {
+    let entry_visits = audit.native.charged_visits();
+    run(audit).map_err(|error| {
+        let visits = audit.native.charged_visits();
+        format!(
+            "configured function owner {phase} (visits {entry_visits} through {visits}): {error}"
+        )
+    })
+}
+
 fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
     let OwnerInputs {
         implementation,
@@ -259,48 +273,61 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
         original_heaps,
     } = inputs;
     let mut audit = Audit::default();
-    audit.row::<StableKey>()?;
-    audit.key(&key)?;
+    audit_owner_phase(&mut audit, "stable key", |audit| {
+        audit.row::<StableKey>()?;
+        audit.key(&key)
+    })?;
     let stable_shape = audit.intrinsic_shape();
-    audit.row::<InputValidity>()?;
-    audit.row::<AnalysisValue>()?; // enclosing joint tuple
-    implementation.visit_owner_intrinsic_metadata(&mut audit.native)?;
-    for input in implementation.owner_shared_inputs() {
-        audit
-            .native
-            .audit_shared_input_at_depth(input, 1)
-            .map_err(|e| e.to_string())?;
-    }
-    for callable in implementation_callables(&implementation) {
-        audit.callable(callable?)?;
-    }
-    audit.dependency_inputs(&dependencies, &configured_attributes, &resolved_attributes)?;
-    audit.execution_inputs(&exec_groups)?;
-    audit.configuration_inputs(
-        &platform_cpu,
-        &workspace_status,
-        &runfiles_packages,
-        &cc_context,
-    )?;
+    audit_owner_phase(&mut audit, "implementation", |audit| {
+        audit.row::<InputValidity>()?;
+        audit.row::<AnalysisValue>()?; // enclosing joint tuple
+        implementation.visit_owner_intrinsic_metadata(&mut audit.native)?;
+        for input in implementation.owner_shared_inputs() {
+            audit
+                .native
+                .audit_shared_input_at_depth(input, 1)
+                .map_err(|error| error.to_string())?;
+        }
+        for callable in implementation_callables(&implementation) {
+            audit.callable(callable?)?;
+        }
+        Ok(())
+    })?;
+    audit_owner_phase(&mut audit, "dependency inputs", |audit| {
+        audit.dependency_inputs(&dependencies, &configured_attributes, &resolved_attributes)
+    })?;
+    audit_owner_phase(&mut audit, "execution inputs", |audit| {
+        audit.execution_inputs(&exec_groups)
+    })?;
+    audit_owner_phase(&mut audit, "configuration inputs", |audit| {
+        audit.configuration_inputs(
+            &platform_cpu,
+            &workspace_status,
+            &runfiles_packages,
+            &cc_context,
+        )
+    })?;
 
     // The snapshots below own separate handle arrays. The declared prior
     // owners/arenas keep their own full structural identity, and the shared
     // publication walker accounts for their payloads independently.
-    let owner_count = audit.native.owners().len();
-    let import_count = audit.native.imports().len();
-    audit
-        .native
-        .charge_owner_edges(owner_count.saturating_add(import_count))
-        .map_err(|e| e.to_string())?;
-    audit.bytes(
-        owner_count
-            .saturating_mul(size_of::<FunctionEvaluationOwner>())
-            .saturating_add(import_count.saturating_mul(size_of::<PublishedValueArena>())),
-    )?;
-    let backings = audit
-        .native
-        .finish_owner_backings()
-        .map_err(|e| e.to_string())?;
+    let backings = audit_owner_phase(&mut audit, "backing certification", |audit| {
+        let owner_count = audit.native.owners().len();
+        let import_count = audit.native.imports().len();
+        audit
+            .native
+            .charge_owner_edges(owner_count.saturating_add(import_count))
+            .map_err(|error| error.to_string())?;
+        audit.bytes(
+            owner_count
+                .saturating_mul(size_of::<FunctionEvaluationOwner>())
+                .saturating_add(import_count.saturating_mul(size_of::<PublishedValueArena>())),
+        )?;
+        audit
+            .native
+            .finish_owner_backings()
+            .map_err(|error| error.to_string())
+    })?;
 
     // Everything below retains immutable data only after the complete borrowed
     // audit, including all imported publication closures, has succeeded.
@@ -322,9 +349,11 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
     if let Some(toolchain) = cc_context.owner_default_execution().toolchain() {
         append_toolchain_values(&mut values, toolchain);
     }
-    let callables = implementation_callables(&implementation)
-        .map(|function| witness(function?))
-        .collect::<Result<_, _>>()?;
+    let callables = audit_owner_phase(&mut audit, "callable witnesses", |_| {
+        implementation_callables(&implementation)
+            .map(|function| witness(function?))
+            .collect()
+    })?;
     let validity = InputValidity {
         implementation,
         callables,
@@ -366,6 +395,7 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
         },
         _original_heaps: original_heaps,
     };
+    let seal_entry_visits = audit.native.charged_visits();
     drop(audit);
     FunctionEvaluationOwner::new_configured_rule(
         Arc::new(StableKey {
@@ -375,7 +405,12 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
         Arc::new(validity),
         backings,
     )
-    .map_err(|e| format!("{e} (configured rule {})", key.label()))
+    .map_err(|error| {
+        format!(
+            "configured function owner seal (entry visits {seal_entry_visits}) for {}: {error}",
+            key.label()
+        )
+    })
 }
 
 #[cfg(test)]
