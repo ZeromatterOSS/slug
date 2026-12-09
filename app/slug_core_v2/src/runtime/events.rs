@@ -1215,6 +1215,10 @@ impl SealedCommandAttempt {
         self.roots.len()
     }
 
+    pub(super) fn has_completed_transient_root(&self) -> bool {
+        self.single_transient_root.is_some()
+    }
+
     pub(super) async fn select(
         self,
         transaction: &DiceTransaction,

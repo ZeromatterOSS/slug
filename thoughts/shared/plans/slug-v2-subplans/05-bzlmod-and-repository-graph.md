@@ -54,10 +54,11 @@ Core serves the Need on a confined command-owned scratch root after draining
 the DICE attempt. Exact replay completes ordinary repository declarations and
 events. Retire scratch on completion, refusal or cancellation.
 
-Loading now discovers Execute zero on the ordinary observed owner under exact
-tracked authority and a live deadline. The typed Need keeps partial declarations
-and prints private. Process-free invocations without scratch paths retain their
-terminal events. Core claim and successor replay remain open.
+Loading records Execute zero under exact tracked authority and a live deadline.
+Core claims the same observation in the live DICE attempt, rejects mixed Needs,
+and drains before handing off the command lease. The O3 fixture also accepts
+a subsequent process-free query with its original print. Tool preparation and
+confined replay must carry the ordinary recorder mode.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are

@@ -1502,6 +1502,147 @@ fn proof_query(fixture: &Fixture) -> RootQueryCommandObservationKey {
     .unwrap()
 }
 
+fn claimed_ordinary_checkpoint_fixture() -> Fixture {
+    const SOURCE: &str = r#"
+def _repo(ctx):
+    ctx.file('BUILD.bazel', 'filegroup(name="value")')
+repo = repository_rule(implementation=_repo)
+def _ext(ctx):
+    if type(ctx) != 'module_ctx':
+        fail('the ordinary recorder must own the invocation')
+    print('unfulfilled extension checkpoint')
+    p = ctx.path('config').get_child('input')
+    ctx.file(p, 'ordinary bytes', executable=False)
+    repo(name='proof')
+    ctx.execute(['generator', p])
+    fail('the process has no result')
+ext = module_extension(implementation=_ext)
+"#;
+    let mut fixture = Fixture::new(SOURCE);
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+    )
+    .unwrap();
+    fixture
+        .runtime
+        .enable_general_repository_workspaces_for_test(
+            resources,
+            repository_workspace_retention_limits().unwrap(),
+        )
+        .unwrap();
+    let runtime = &fixture.runtime;
+    runtime.native_demand_sessions.take_trace();
+    let request = NativeDemandRequestInputBundle {
+        lockfile_mode: LockfileMode::Off,
+        ..NativeDemandRequestInputBundle::normalized_initial()
+    };
+    let mut claim = match runtime
+        .drive_ordinary_extension_discovery(
+            request,
+            proof_query(&fixture),
+            slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+        )
+        .unwrap()
+    {
+        NativeCommandOutcome::Claimed(claim) => claim,
+        _ => panic!("normal query must claim the demanded extension checkpoint"),
+    };
+    assert!(claim.guard.attempt.is_none());
+    assert!(claim.guard.command().owns_command_scope);
+    let scope = claim
+        .guard
+        .command()
+        .extension_discovery_scope()
+        .unwrap()
+        .clone();
+    assert_eq!(scope.workspace(), fixture.key.workspace());
+    let prefix = claim.observed.prefix();
+    assert_eq!(prefix.owner(), fixture.key.owner());
+    assert_eq!(prefix.process_index(), 0);
+    assert!(prefix.predecessor().is_none());
+    assert_eq!(
+        prefix.process().arguments()[1].spelling(),
+        "/__slug_module/config/input"
+    );
+    let mut files = prefix.seed_files();
+    let (name, contents, mode) = files.next().unwrap();
+    assert_eq!(
+        (name, contents.bytes(), mode),
+        ("config/input", b"ordinary bytes".as_slice(), 0o644)
+    );
+    assert!(files.next().is_none());
+    drop(files);
+    assert!(matches!(
+        runtime.begin_native_demand_command(),
+        Err(NativeDemandSessionError::Busy)
+    ));
+    assert!(
+        !runtime
+            .native_demand_sessions
+            .take_trace()
+            .contains(&NativeDemandTestTrace::MaterializerAccepted)
+    );
+    claim.guard.discard().unwrap();
+    assert!(scope.check().is_err());
+    drop(claim);
+    assert_selected_process_input_revoked(&fixture);
+    fixture.restored();
+    fixture
+}
+
+#[test]
+fn ordinary_query_claims_the_live_extension_checkpoint() {
+    claimed_ordinary_checkpoint_fixture();
+}
+
+#[test]
+#[ignore = "actual compiled CLI and finite native workspace supervisor required"]
+fn ordinary_query_accepts_process_free_extension_after_claim() {
+    let fixture = claimed_ordinary_checkpoint_fixture();
+    fixture.replace(
+        r#"
+def _repo(ctx):
+    ctx.file('BUILD.bazel', 'filegroup(name="value")')
+repo = repository_rule(implementation=_repo)
+def _ext(ctx):
+    print('completed ordinary extension')
+    repo(name='proof')
+ext = module_extension(implementation=_ext)
+"#,
+    );
+    let request = NativeDemandRequestInputBundle {
+        lockfile_mode: LockfileMode::Off,
+        ..NativeDemandRequestInputBundle::normalized_initial()
+    };
+    let outcome = fixture
+        .runtime
+        .drive_ordinary_extension_discovery(
+            request,
+            proof_query(&fixture),
+            slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+        )
+        .unwrap();
+    let NativeCommandOutcome::Complete(command) = outcome else {
+        panic!("process-free extension must complete through the normal query");
+    };
+    let query = command.accepted.terminal().result();
+    assert!(
+        query
+            .as_ref()
+            .as_ref()
+            .unwrap()
+            .stdout()
+            .contains("//:value")
+    );
+    assert_eq!(
+        command.accepted.batches_for_test().iter().flat_map(|batch| batch.events()).filter(
+            |event| matches!(event, EvaluationEvent::StarlarkPrint { text, .. } if text.as_str() == "completed ordinary extension")
+        ).count(),
+        1
+    );
+    assert_selected_process_input_revoked(&fixture);
+}
+
 fn prepare_first_from_query<'a>(
     fixture: &'a Fixture,
     request: &NativeDemandRequestInputBundle,

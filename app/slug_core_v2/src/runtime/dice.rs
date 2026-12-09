@@ -1364,6 +1364,7 @@ const MAX_NATIVE_REVISION_RETRIES: usize = 8;
 enum CommandAttemptResult<T> {
     Retry(slug_bzlmod_v2::SourcePreparationNeeds),
     PrepareSelected(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
+    ClaimExtension(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     RevisionRetry {
         epoch: Option<Box<PathObservationEpoch>>,
         events: ProvisionalEventEpoch,
@@ -1374,6 +1375,7 @@ enum CommandAttemptResult<T> {
 enum NativeCommandOutcome<'a, T> {
     Complete(DrivenCommand<T>),
     Prepared(guest_namespace::ActiveSelectedExtension<'a>),
+    Claimed(guest_namespace::ClaimedExtensionCheckpoint<'a>),
 }
 
 type SyntheticCommandResult = DrivenCommand<Result<SyntheticCommandValue, SyntheticCommandError>>;
@@ -7109,7 +7111,9 @@ impl WorkspaceRuntime {
     {
         match self.drive_command_attempts(request, root, selected_process, None, callback_output)? {
             NativeCommandOutcome::Complete(command) => Ok(command),
-            NativeCommandOutcome::Prepared(_) => unreachable!("command lacks a preparation plan"),
+            NativeCommandOutcome::Prepared(_) | NativeCommandOutcome::Claimed(_) => {
+                unreachable!("command did not request a checkpoint handoff")
+            }
         }
     }
 
@@ -7199,9 +7203,12 @@ impl WorkspaceRuntime {
             let attempt_root = root.clone();
             // Fixed Diagnostic acquisition owns its own scoped waits. Use the
             // command clock for fresh and shared native scopes across retries.
-            let command_scope = (guard.command().owns_command_scope || selected_scope.is_some())
-                .then(|| guard.command().command_scope.clone())
-                .flatten();
+            let command = guard.command();
+            let command_scope = (command.owns_command_scope
+                || selected_scope.is_some()
+                || command.is_discovering_extension_process())
+            .then(|| command.command_scope.clone())
+            .flatten();
             let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
                 begin_probe_phase!(attempt_phase, self, AttemptInjectionRevision);
                 let data = guard.attempt_user_computation_data()?;
@@ -7241,10 +7248,17 @@ impl WorkspaceRuntime {
                             if !needs.repository_executes().is_empty() {
                                 return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
                             }
+                            if needs.only_selected_extension_process_request().is_none() {
+                                return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                            }
                             let observed = guard
                                 .command()
                                 .observe_selected_extension_handoff(&mut transaction, prefix)
                                 .await?;
+                            if guard.command().is_discovering_extension_process() {
+                                guard.seal_retry()?;
+                                return Ok(CommandAttemptResult::ClaimExtension(observed));
+                            }
                             if prepares_first {
                                 guard.seal_retry()?;
                                 return Ok(CommandAttemptResult::PrepareSelected(observed));
@@ -7269,10 +7283,6 @@ impl WorkspaceRuntime {
                         ))]
                         guard.command().retire_registry_for_terminal().await?;
                         let mut terminal = terminal.clone();
-                        // Bind any transient receipt to the transaction that returned this terminal.
-                        let transient_root_context = attempt_root
-                            .requires_completed_transient_root(&terminal)
-                            .then(|| transaction.live_context_id());
                         let source_certificate =
                             attempt_root.source_certificate(&terminal).cloned();
                         let terminal_demands = matches!(
@@ -7298,6 +7308,13 @@ impl WorkspaceRuntime {
                             guard.seal_terminal()?
                         };
                         let terminal_root_count = sealed.root_count();
+                        // An ordinary discovery can finish without a process. Its
+                        // transient receipt belongs to this exact transaction.
+                        let transient_root_context = (attempt_root
+                            .requires_completed_transient_root(&terminal)
+                            || guard.command().is_discovering_extension_process()
+                                && sealed.sealed.has_completed_transient_root())
+                        .then(|| transaction.live_context_id());
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
                         let selected = sealed
                             .select_with_transient_root(&transaction, transient_root_context)
@@ -7471,6 +7488,14 @@ impl WorkspaceRuntime {
                 return guard.abort(error);
             }
             match attempt {
+                CommandAttemptResult::ClaimExtension(observed) => {
+                    if let Err(error) = guard.command().extension_discovery_scope() {
+                        return guard.abort(error);
+                    }
+                    return Ok(NativeCommandOutcome::Claimed(
+                        guest_namespace::ClaimedExtensionCheckpoint { guard, observed },
+                    ));
+                }
                 CommandAttemptResult::PrepareSelected(observed) => {
                     let preparation = first_preparation
                         .take()
@@ -8643,6 +8668,13 @@ impl NativeDemandCommand<'_> {
         }
         if let Some(input) = &self.selected_extension_process {
             data.data.set(input.dupe());
+        }
+        if self.is_discovering_extension_process() {
+            let scope = self.extension_discovery_scope()?;
+            data.data
+                .set(slug_loading_v2::SelectedScratchPreparationDeadline::new(
+                    scope.work_deadline(),
+                ));
         }
         runtime_sources::install_declaration_transaction(
             &mut data,

@@ -115,6 +115,12 @@ pub(super) struct SelectedExtensionCheckpoint<'scope> {
     scope: &'scope Arc<source_service::SourceServiceScope>,
 }
 
+/// The claimed observation and the drained command that still owns its sources.
+pub(super) struct ClaimedExtensionCheckpoint<'a> {
+    pub(super) guard: NativeDemandAbortGuard<'a>,
+    pub(super) observed: slug_loading_v2::ObservedSelectedExtensionScratchPrefix,
+}
+
 pub(super) struct FirstSelectedPreparation {
     work: Option<(
         slug_loading_v2::SelectedExtensionToolSourcesKey,
@@ -302,7 +308,9 @@ impl<'a> ActiveSelectedExtension<'a> {
             None,
         )? {
             NativeCommandOutcome::Complete(command) => Ok(command),
-            NativeCommandOutcome::Prepared(_) => unreachable!("command lacks a preparation plan"),
+            NativeCommandOutcome::Prepared(_) | NativeCommandOutcome::Claimed(_) => {
+                unreachable!("command did not request a checkpoint handoff")
+            }
         }
     }
 
@@ -402,6 +410,34 @@ impl PreparedGuestNamespaceViewLease {
     }
 }
 impl WorkspaceRuntime {
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn drive_ordinary_extension_discovery<R: NativeCommandRoot>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        policy: slug_bzlmod_v2::SelectedScratchPolicy,
+    ) -> Result<NativeCommandOutcome<'_, R::Terminal>, NativeDemandSessionError> {
+        if self.repository_workspace_policy()
+            != slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicy::LinuxReadOnlyHostV1
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        let preflight = self.begin_native_demand_command_with_inputs(request)?;
+        let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
+        let command = guard.command.as_mut().expect("live discovery command");
+        let scope = command.extension_discovery_scope()?;
+        command.selected_extension_process =
+            Some(slug_loading_v2::SelectedExtensionProcessInput::discover(
+                scope.workspace().dupe(),
+                policy,
+            ));
+        self.drive_guarded_command_attempts(root, guard, None, None, None)
+    }
+
     pub(super) fn validate_selected_command_scope(
         &self,
         scope: &Arc<source_service::SourceServiceScope>,
@@ -655,7 +691,7 @@ impl WorkspaceRuntime {
                 runtime.validate_selected_command_scope(&scope)?;
                 Ok(view)
             }
-            NativeCommandOutcome::Complete(_) => {
+            NativeCommandOutcome::Complete(_) | NativeCommandOutcome::Claimed(_) => {
                 unreachable!("first process must precede publication")
             }
         }
@@ -737,12 +773,44 @@ impl WorkspaceRuntime {
 }
 
 impl NativeDemandCommand<'_> {
+    pub(super) fn is_discovering_extension_process(&self) -> bool {
+        matches!(
+            &self.selected_extension_process,
+            Some(slug_loading_v2::SelectedExtensionProcessInput::Discover(_))
+        )
+    }
+
+    pub(super) fn extension_discovery_scope(
+        &self,
+    ) -> Result<&Arc<source_service::SourceServiceScope>, NativeDemandSessionError> {
+        let scope = self
+            .command_scope
+            .as_ref()
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        self.runtime.validate_selected_command_scope(scope)?;
+        Ok(scope)
+    }
+
     pub(super) async fn observe_selected_extension_handoff(
         &self,
         transaction: &mut dice::DiceComputations<'_>,
         prefix: &slug_bzlmod_v2::SelectedScratchPrefix,
     ) -> Result<slug_loading_v2::ObservedSelectedExtensionScratchPrefix, NativeDemandSessionError>
     {
+        if let Some(input @ slug_loading_v2::SelectedExtensionProcessInput::Discover(_)) =
+            &self.selected_extension_process
+        {
+            let scope = self.extension_discovery_scope()?;
+            if !prefix.same_resources(&self.runtime.scratch_resources) {
+                return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+            }
+            let observed =
+                slug_loading_v2::claim_discovered_extension_checkpoint(transaction, input, prefix)
+                    .await
+                    .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+            self.runtime.validate_selected_command_scope(scope)?;
+            return Ok(observed);
+        }
         let Some(slug_loading_v2::SelectedExtensionProcessInput::First(key)) =
             &self.selected_extension_process
         else {
