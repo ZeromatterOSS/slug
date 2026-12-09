@@ -23,6 +23,7 @@ mod native;
 mod owner;
 mod packed_rows;
 pub(crate) mod projection;
+mod region_import_census;
 mod regions;
 mod rows;
 mod runfiles;
@@ -123,7 +124,7 @@ impl fmt::Display for PublishedValueError {
             Self::ImportRetainedVisitBudget(refusal) => {
                 write!(
                     f,
-                    "published value: import visits admission refused: {refusal:?}"
+                    "published value: import visits admission refused: {refusal}"
                 )
             }
             Self::OwnerCertificateVisitBudget(refusal) => {

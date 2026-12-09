@@ -596,6 +596,7 @@ fn sealed_import_work_and_fact_limits_are_independent_and_body_failure_commits_n
                     checked_total_facts: Some(RETAINED_FACT_LIMIT + 1),
                     limit_facts: RETAINED_FACT_LIMIT,
                     regional_phase: None,
+                    regional_census: None,
                 }
             );
             assert_eq!(b.import_visits, NODE_LIMIT);

@@ -1,0 +1,299 @@
+//! Failure-only census over borrowed, sealed regional import guards.
+use std::fmt;
+use std::hash::Hash;
+use std::mem::size_of;
+use std::sync::Arc;
+
+use super::PublishedNode;
+use super::PublishedValueArena;
+
+const ROOT_LIMIT: usize = 1_024;
+const ARENA_LIMIT: usize = 4_096;
+const TABLE_SLOTS: usize = 2 * ARENA_LIMIT;
+const WORK_LIMIT: usize = 262_144;
+const _: () = assert!(
+    TABLE_SLOTS * (2 * size_of::<Option<(usize, ())>>() + size_of::<Option<(u64, &[u64])>>())
+        + ARENA_LIMIT * size_of::<&PublishedValueArena>()
+        <= 512 * 1024
+);
+
+#[derive(Debug, Default, Clone, Eq, PartialEq)]
+pub(super) struct RegionalImportCensus {
+    roots: usize,
+    arenas: usize,
+    direct_imports: usize,
+    authority_pins: usize,
+    files: usize,
+    depsets: usize,
+    providers: usize,
+    native: usize,
+    other: usize,
+    original_slots: usize,
+    successor_words: usize,
+    shared_words: usize,
+    equal_words: usize,
+    incomplete: bool,
+}
+
+impl fmt::Display for RegionalImportCensus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "roots/arenas/imports/pins={}/{}/{}/{} rows(f/d/p/n/o)={}/{}/{}/{}/{} slots={} words(all/shared/equal)={}/{}/{}{}",
+            self.roots,
+            self.arenas,
+            self.direct_imports,
+            self.authority_pins,
+            self.files,
+            self.depsets,
+            self.providers,
+            self.native,
+            self.other,
+            self.original_slots,
+            self.successor_words,
+            self.shared_words,
+            self.equal_words,
+            if self.incomplete { " incomplete" } else { "" },
+        )
+    }
+}
+
+// Each table reserves exactly TABLE_SLOTS slots at entry. Together with
+// ARENA_LIMIT borrowed stack entries, the scratch forecast is under 512 KiB
+// on 64-bit hosts. Nothing grows, clones a guard, or copies a word stream.
+struct Walk<'a> {
+    pending: Vec<&'a PublishedValueArena>,
+    arenas: Index<usize, ()>,
+    word_storage: Index<usize, ()>,
+    word_contents: Index<u64, &'a [u64]>,
+    work: usize,
+}
+
+struct Index<K, V>(Vec<Option<(K, V)>>);
+
+fn spend(work: &mut usize, visits: usize) -> Option<()> {
+    *work = work.checked_sub(visits)?;
+    Some(())
+}
+
+impl<K: Copy + Eq + Hash, V: Copy> Index<K, V> {
+    fn new() -> Option<Self> {
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(TABLE_SLOTS).ok()?;
+        slots.resize(TABLE_SLOTS, None);
+        Some(Self(slots))
+    }
+
+    fn offer(&mut self, key: K, value: V, work: &mut usize) -> Option<Option<V>> {
+        spend(work, 1)?;
+        let start = fxhash::hash64(&key) as usize;
+        for offset in 0..TABLE_SLOTS {
+            spend(work, 1)?;
+            let slot = &mut self.0[start.wrapping_add(offset) % TABLE_SLOTS];
+            match *slot {
+                Some((prior, value)) if prior == key => return Some(Some(value)),
+                None => {
+                    *slot = Some((key, value));
+                    return Some(None);
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+impl<'a> Walk<'a> {
+    fn new() -> Option<Self> {
+        let mut pending = Vec::new();
+        pending.try_reserve_exact(ARENA_LIMIT).ok()?;
+        Some(Self {
+            pending,
+            arenas: Index::new()?,
+            word_storage: Index::new()?,
+            word_contents: Index::new()?,
+            work: WORK_LIMIT,
+        })
+    }
+
+    fn schedule(&mut self, arena: &'a PublishedValueArena, scheduled: &mut usize) -> Option<()> {
+        let key = Arc::as_ptr(&arena.0) as usize;
+        if self.arenas.offer(key, (), &mut self.work)?.is_none() {
+            if *scheduled == ARENA_LIMIT {
+                return None;
+            }
+            *scheduled += 1;
+            self.pending.push(arena);
+        }
+        Some(())
+    }
+
+    fn words(&mut self, words: &'a [u64], out: &mut RegionalImportCensus) -> Option<()> {
+        if words.is_empty() {
+            return Some(());
+        }
+        out.successor_words += words.len();
+        let address = words.as_ptr() as usize;
+        if self
+            .word_storage
+            .offer(address, (), &mut self.work)?
+            .is_some()
+        {
+            out.shared_words += words.len();
+            return Some(());
+        }
+        spend(&mut self.work, 1 + words.len())?;
+        let fingerprint = fxhash::hash64(words);
+        if let Some(prior) = self
+            .word_contents
+            .offer(fingerprint, words, &mut self.work)?
+        {
+            spend(&mut self.work, words.len())?;
+            if prior == words {
+                out.equal_words += words.len();
+            } else {
+                // A collision cannot authenticate storage. Later matches
+                // against this distinct stream will be conservatively missed.
+                out.incomplete = true;
+            }
+        }
+        Some(())
+    }
+
+    fn observe(
+        &mut self,
+        roots: impl Iterator<Item = &'a PublishedValueArena>,
+        out: &mut RegionalImportCensus,
+    ) -> Option<()> {
+        let mut scheduled = 0;
+        for root in roots.take(ROOT_LIMIT + 1) {
+            if out.roots == ROOT_LIMIT {
+                out.incomplete = true;
+                break;
+            }
+            out.roots += 1;
+            self.schedule(root, &mut scheduled)?;
+        }
+        while let Some(arena) = self.pending.pop() {
+            let rows = arena.local_nodes();
+            spend(&mut self.work, 1 + rows.len() + arena.imports().len())?;
+            out.arenas += 1;
+            out.direct_imports += arena.imports().len();
+            out.authority_pins +=
+                usize::from(!arena.owners().is_empty() || !arena.sources().is_empty());
+            out.original_slots += arena.0.original_slots.record_count();
+            for (_, row) in rows {
+                match row {
+                    PublishedNode::SourceArtifact(_) | PublishedNode::FileTarget(_) => {
+                        out.files += 1
+                    }
+                    PublishedNode::Native(atom)
+                        if matches!(atom.value().kind(), crate::AnalysisValueKind::Artifact(_)) =>
+                    {
+                        out.files += 1
+                    }
+                    PublishedNode::Depset(_) => out.depsets += 1,
+                    PublishedNode::Provider(_) => out.providers += 1,
+                    PublishedNode::Native(_) => out.native += 1,
+                    _ => out.other += 1,
+                }
+            }
+            self.words(arena.0.depset_inputs.as_ref(), out)?;
+            for child in arena.imports() {
+                self.schedule(child, &mut scheduled)?;
+            }
+        }
+        Some(())
+    }
+}
+
+pub(super) fn census<'a>(
+    roots: impl Iterator<Item = &'a PublishedValueArena>,
+) -> RegionalImportCensus {
+    let mut out = RegionalImportCensus::default();
+    if Walk::new()
+        .and_then(|mut walk| walk.observe(roots, &mut out))
+        .is_none()
+    {
+        out.incomplete = true;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::any::Any;
+
+    use super::super::PublishedOriginalBinding;
+    use super::super::PublishedRootSlot;
+    use super::super::PublishedValueArenaBuilder;
+    use super::*;
+    use crate::AnalysisValue;
+
+    #[derive(Debug)]
+    struct Originals(Vec<PublishedValueArena>);
+
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            2
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &self.0
+        }
+    }
+
+    fn arena(imports: &[PublishedValueArena]) -> PublishedValueArena {
+        let mut b = PublishedValueArenaBuilder::new();
+        for import in imports {
+            b.import(import.clone()).unwrap();
+        }
+        let row = b.reserve().unwrap();
+        let atom = b.native_atom(AnalysisValue::none()).unwrap();
+        b.set_node(row, PublishedNode::Native(atom)).unwrap();
+        b.set_original_slot(row, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        b.seal(Arc::new(Originals(imports.to_vec()))).unwrap()
+    }
+
+    #[test]
+    fn census_counts_one_guard_per_exact_allocation_and_reports_root_limit() {
+        let child = arena(&[]);
+        let parent = arena(std::slice::from_ref(&child));
+        let out = census([&parent, &child, &parent].into_iter());
+        assert_eq!(
+            (out.roots, out.arenas, out.direct_imports, out.native),
+            (3, 2, 1, 2)
+        );
+        assert_eq!(
+            out.original_slots,
+            parent.0.original_slots.record_count() + child.0.original_slots.record_count()
+        );
+        assert!(!out.incomplete);
+
+        let capped = census(std::iter::repeat_n(&parent, ROOT_LIMIT + 1));
+        assert_eq!((capped.roots, capped.arenas), (ROOT_LIMIT, 2));
+        assert!(capped.to_string().ends_with(" incomplete"));
+    }
+
+    #[test]
+    fn census_distinguishes_equal_independent_words_from_shared_storage() {
+        let first = Box::new([1, 2, 3]);
+        let equal = Box::new([1, 2, 3]);
+        let different = Box::new([1, 2, 4]);
+        let mut out = RegionalImportCensus::default();
+        let mut walk = Walk::new().unwrap();
+        for words in [&first, &equal, &different, &equal] {
+            walk.words(words.as_slice(), &mut out).unwrap();
+        }
+        assert_eq!(
+            (out.successor_words, out.shared_words, out.equal_words),
+            (12, 3, 3)
+        );
+        assert!(!out.incomplete);
+        walk.work = 0;
+        assert!(walk.words(first.as_slice(), &mut out).is_none());
+    }
+}

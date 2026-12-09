@@ -11,6 +11,7 @@ use super::regions::edges::RepeatedPriorImports;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::source_preparation::RelocatedSources;
 use super::*;
+use crate::published_value::region_import_census::census;
 
 pub struct RegionRootSlots {
     pub slots: Vec<(PublishedNodeId, PublishedRootSlot)>,
@@ -51,6 +52,60 @@ fn import_refusal_phase(
         report.regional_phase = Some(phase);
     }
     error
+}
+
+fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueArena) -> String {
+    let mut seen = [0u64; NODE_LIMIT.div_ceil(u64::BITS as usize)];
+    let mut counts = [0usize; 3];
+    let mut work = 16_384usize;
+    let complete = region
+        .rows
+        .iter()
+        .flatten()
+        .try_for_each(|row| {
+            work = work
+                .checked_sub(1)
+                .ok_or(PublishedValueError::Limit("import demand census"))?;
+            projection::visit_edges(
+                row,
+                region.edges.view(),
+                &region.depset_inputs,
+                false,
+                |edge| {
+                    work = work
+                        .checked_sub(1)
+                        .ok_or(PublishedValueError::Limit("import demand census"))?;
+                    let PublishedEdge::Imported {
+                        arena: referenced,
+                        node,
+                    } = edge
+                    else {
+                        return Ok(());
+                    };
+                    if referenced.index() != import {
+                        return Ok(());
+                    }
+                    let value = arena.node(node)?;
+                    let bit = 1u64 << (node.index() % u64::BITS as usize);
+                    let word = &mut seen[node.index() / u64::BITS as usize];
+                    if *word & bit == 0 {
+                        *word |= bit;
+                        counts[match value {
+                            PublishedNode::SourceArtifact(_) => 0,
+                            PublishedNode::Depset(_) => 1,
+                            _ => 2,
+                        }] += 1;
+                    }
+                    Ok(())
+                },
+            )
+        })
+        .is_ok();
+    let suffix = if complete { "" } else { "+" };
+    format!(
+        "file/depset/other demands {}/{}/{}{suffix}",
+        counts[0], counts[1], counts[2]
+    )
 }
 
 struct GroupedImportSeed {
@@ -454,6 +509,32 @@ impl EmittedPublishedValueRegions {
                 }
                 child.append_import(arena)?;
             }
+            let import_error =
+                |error, position, arena: &PublishedValueArena, roots: &[PublishedValueArena]| {
+                    let (consumers, _) = self.layout.regions().nth(index).unwrap();
+                    let mut error = import_refusal_phase(
+                        error,
+                        PublicationRegionalImportPhase::Binding {
+                            region: index,
+                            consumers,
+                            import: position,
+                            import_count: region.imports.len(),
+                            sibling: matches!(region.imports[position], RegionImport::Region(_)),
+                            guard_facts: arena.shape().visits,
+                            guard_imports: arena.imports().len(),
+                            guard_owners: arena.owners().len(),
+                            guard_sources: arena.sources().len(),
+                        },
+                    );
+                    if let PublishedValueError::ImportRetainedVisitBudget(report) = &mut error {
+                        report.regional_census = Some(format!(
+                            "{}, {}",
+                            import_demands(&region, position, arena),
+                            census(roots.iter()),
+                        ));
+                    }
+                    error
+                };
             // Reference coordinates require the original import order. The
             // closure walk can seed its index from the largest checked import.
             let first = if let Some(group) = group {
@@ -465,7 +546,9 @@ impl EmittedPublishedValueRegions {
                 None
             } else if let Some((position, row_index, _)) = first_index {
                 let arena = child.imports[position].clone();
-                child.audit_first_regional_import(&arena, &row_index)?;
+                child
+                    .audit_first_regional_import(&arena, &row_index)
+                    .map_err(|error| import_error(error, position, &arena, &child.imports))?;
                 Some(position)
             } else {
                 None
@@ -476,19 +559,9 @@ impl EmittedPublishedValueRegions {
                 );
                 if !covered && Some(position) != first {
                     let arena = child.imports[position].clone();
-                    child.audit_prepaid_arena_closure(&arena).map_err(|error| {
-                        let (consumers, _) = self.layout.regions().nth(index).unwrap();
-                        import_refusal_phase(
-                            error,
-                            PublicationRegionalImportPhase::Binding {
-                                region: index,
-                                consumers,
-                                import: position,
-                                import_count: region.imports.len(),
-                                sibling: matches!(import, RegionImport::Region(_)),
-                            },
-                        )
-                    })?;
+                    child
+                        .audit_prepaid_arena_closure(&arena)
+                        .map_err(|error| import_error(error, position, &arena, &child.imports))?;
                 }
             }
             for owner in &self.owners {

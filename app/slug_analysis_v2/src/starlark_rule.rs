@@ -2563,7 +2563,7 @@ pub(crate) fn evaluate_loaded_rule(
     let publication_error = |phase: fmt::Arguments<'_>, cause: &dyn fmt::Display| {
         let label = key.label().to_string();
         LoadedRuleError::Message(format!(
-            "{cause:#} during publication {phase} for {label:.128}"
+            "publication {phase} for {label:.128}: {cause:#}"
         ))
     };
     let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)

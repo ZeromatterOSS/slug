@@ -264,8 +264,8 @@ final review precedes activation.
 
 Installed O3 locked Generate captures 903 entries. `allocative` returns its
 label in 262.19 s after the mapping proof. Offline Bazel returns the self-query
-label. After exact derived File reuse, Slug's `starlark_syntax` reproducer still
-refuses 131,126 of 131,072 retained import facts in region 1 at 352.21 s.
+label. Slug's `starlark_syntax` probe refuses 131,115 of 131,072 retained facts.
+The refused guard holds 43,307 facts for one direct row in the regional bind.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

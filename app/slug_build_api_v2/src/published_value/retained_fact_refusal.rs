@@ -13,6 +13,10 @@ pub enum PublicationRegionalImportPhase {
         import: usize,
         import_count: usize,
         sibling: bool,
+        guard_facts: usize,
+        guard_imports: usize,
+        guard_owners: usize,
+        guard_sources: usize,
     },
 }
 
@@ -28,6 +32,49 @@ pub struct PublicationImportVisitRefusal {
     pub checked_total_facts: Option<usize>,
     pub limit_facts: usize,
     pub regional_phase: Option<PublicationRegionalImportPhase>,
+    pub regional_census: Option<String>,
+}
+
+impl fmt::Display for PublicationImportVisitRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "total {:?}/{}, imports {}+{} adjusted {:?}, owners {} adjusted {:?}, shared {}",
+            self.checked_total_facts,
+            self.limit_facts,
+            self.prior_raw_imports,
+            self.incoming_local_facts,
+            self.adjusted_imports,
+            self.raw_owner_facts,
+            self.adjusted_owners,
+            self.certified_shared_facts,
+        )?;
+        match &self.regional_phase {
+            Some(PublicationRegionalImportPhase::Binding {
+                region,
+                consumers,
+                import,
+                import_count,
+                sibling,
+                guard_facts,
+                guard_imports,
+                guard_owners,
+                guard_sources,
+            }) => {
+                let kind = if *sibling { "sibling" } else { "prior" };
+                write!(
+                    f,
+                    ", region {region} mask {consumers:#x} {kind} {import}/{import_count}, guard {guard_facts} facts, {guard_imports}/{guard_owners}/{guard_sources} imports/owners/sources"
+                )?;
+            }
+            Some(phase) => write!(f, ", regional phase {phase:?}")?,
+            None => {}
+        }
+        if let Some(census) = &self.regional_census {
+            write!(f, ", {census}")?;
+        }
+        Ok(())
+    }
 }
 
 /// Prospective retained facts at a certified owner body admission.
@@ -143,6 +190,7 @@ impl PublishedValueArenaBuilder {
             checked_total_facts,
             limit_facts: RETAINED_FACT_LIMIT,
             regional_phase: None,
+            regional_census: None,
         }))
     }
 
