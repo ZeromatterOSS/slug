@@ -2747,35 +2747,56 @@ fn platform_semantic_fact(
     }
 }
 
-fn package_declares_source_label(package: &LoadedPackage, label: &CanonicalLabel) -> bool {
-    package.targets.iter().any(|target| match &target.kind {
-        PackageTargetKind::StarlarkRule(rule) => rule.dependencies().contains(label),
-        PackageTargetKind::Filegroup { srcs, .. } => {
-            if srcs.contains(label) {
-                return true;
+fn package_declares_source_label(
+    package: &LoadedPackage,
+    label: &CanonicalLabel,
+    include_rule: impl Fn(usize) -> bool,
+) -> bool {
+    package.targets.iter().enumerate().any(|(index, target)| {
+        include_rule(index)
+            && match &target.kind {
+                PackageTargetKind::StarlarkRule(rule) => rule.dependencies().contains(label),
+                PackageTargetKind::Filegroup { srcs, .. } => {
+                    if srcs.contains(label) {
+                        return true;
+                    }
+                    if package.macro_origin_at(index).is_some()
+                        || package
+                            .macro_instances
+                            .iter()
+                            .any(|instance| instance.name.as_str() == label.target().as_str())
+                    {
+                        return false;
+                    }
+                    let mut found = false;
+                    if let Some((_, data)) = package
+                        .native_attributes_at(index)
+                        .and_then(|attributes| attributes.get("data"))
+                    {
+                        data.value.visit_labels(&mut |candidate| {
+                            found = found || candidate == label;
+                        });
+                    }
+                    found
+                }
+                PackageTargetKind::LabelFlag(flag) => flag.default() == label,
+                _ => false,
             }
-            if package.macro_origin(&target.name).is_some()
-                || package
-                    .macro_instances
-                    .iter()
-                    .any(|instance| instance.name.as_str() == label.target().as_str())
-            {
-                return false;
-            }
-            let mut found = false;
-            if let Some((_, data)) = package
-                .native_attributes(&target.name)
-                .and_then(|attributes| attributes.get("data"))
-            {
-                data.value.visit_labels(&mut |candidate| {
-                    found = found || candidate == label;
-                });
-            }
-            found
-        }
-        PackageTargetKind::LabelFlag(flag) => flag.default() == label,
-        _ => false,
     })
+}
+
+fn package_declares_ordinary_source_label(package: &LoadedPackage, label: &CanonicalLabel) -> bool {
+    // Bazel 9.2 creates implicit input targets for exact same-package
+    // dependencies of ordinary rules. A macro declaration with this name
+    // suppresses that implicit target.
+    package.runfiles_package().package() == label.package()
+        && !package
+            .macro_instances
+            .iter()
+            .any(|instance| instance.name.as_str() == label.target().as_str())
+        && package_declares_source_label(package, label, |index| {
+            package.macro_origin_at(index).is_none()
+        })
 }
 
 fn require_root_delegating_reference(
@@ -5513,7 +5534,8 @@ impl ConfiguredNodeAnalysisKey {
         let implementation = match (&self.node, target.map(|target| &target.kind)) {
             (ConfiguredNodeKey::Null(_), source_kind)
                 if matches!(source_kind, Some(PackageTargetKind::ExportedFile))
-                    || (source_kind.is_none() && package_declares_source_label(package, label)) =>
+                    || (source_kind.is_none()
+                        && package_declares_source_label(package, label, |_| true)) =>
             {
                 let resolved = match source_file::resolve_source_input(
                     ctx,

@@ -102,7 +102,6 @@ exports_files(['subtree.txt'],visibility=['//:__subpackages__'])\n",
         name: &str,
         config: ConfigurationKey,
     ) -> Result<Arc<ConfiguredNodeResult>, String> {
-        let repo = if external { "dep+" } else { "" };
         let epoch = root_epoch_with_missing(
             &self.0,
             [&self.0, &self.0.join("dep")]
@@ -113,6 +112,20 @@ exports_files(['subtree.txt'],visibility=['//:__subpackages__'])\n",
                 })
                 .filter(|path| !path.exists()),
         );
+        self.request_with_epoch(dice, observed, external, name, config, epoch)
+            .await
+    }
+
+    async fn request_with_epoch(
+        &self,
+        dice: &Arc<Dice>,
+        observed: bool,
+        external: bool,
+        name: &str,
+        config: ConfigurationKey,
+        epoch: PathObservationEpoch,
+    ) -> Result<Arc<ConfiguredNodeResult>, String> {
+        let repo = if external { "dep+" } else { "" };
         if !observed {
             return root_target_request_with_inputs(
                 dice,
@@ -511,5 +524,108 @@ async fn native_visibility_cycles_cardinality_and_unsupported_modes_fail_closed(
                 .await
                 .is_ok()
         );
+    }
+}
+
+#[tokio::test]
+async fn native_cross_repository_filegroup_uses_visibility_of_admitted_implicit_sources() {
+    let workspace = Workspace::new();
+    let dep = workspace.0.join("dep");
+    fs::write(
+        workspace.0.join("BUILD.bazel"),
+        r#"
+filegroup(name = "tool", srcs = ["@dep//:nested/protoc"])
+filegroup(name = "tool_data", data = ["@dep//:nested/protoc"])
+filegroup(name = "private_export", srcs = ["@dep//:nested/private"])
+filegroup(name = "unused", srcs = ["@dep//:nested/unused"])
+filegroup(name = "macro_only", srcs = ["@dep//:nested/macro-only"])
+filegroup(name = "foreign_grant", srcs = ["@dep//other:restricted.txt"])
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dep.join("BUILD.bazel"),
+        r#"
+load(":defs.bzl", "library", "library_macro")
+package(default_visibility = ["//visibility:public"])
+exports_files(["nested/private"], visibility = ["//visibility:private"])
+library(name = "crate", compile_data = glob(["nested/*"], exclude = ["nested/unused", "nested/macro-only"]))
+library_macro(name = "symbolic")
+filegroup(name = "own_grant", srcs = ["//other:restricted.txt"])
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dep.join("defs.bzl"),
+        r#"
+def _library(ctx):
+    return [DefaultInfo(files = depset(ctx.files.compile_data))]
+
+library = rule(implementation = _library, attrs = {"compile_data": attr.label_list(allow_files = True)})
+
+def _library_macro(name, visibility):
+    library(name = name, compile_data = ["nested/macro-only"], visibility = visibility)
+
+library_macro = macro(implementation = _library_macro)
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dep.join("other/BUILD.bazel"),
+        r#"
+package(default_visibility = ["//:__pkg__"])
+filegroup(name = "declares", srcs = ["restricted.txt"])
+"#,
+    )
+    .unwrap();
+    for source in ["protoc", "private", "unused", "macro-only"] {
+        fs::write(dep.join("nested").join(source), "present input\n").unwrap();
+    }
+
+    let epoch = root_epoch_with_listings(&workspace.0, &[dep.join("nested")]);
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let base = configuration(&[]);
+    for observed in [false, true] {
+        let request = |external, name| {
+            workspace.request_with_epoch(
+                &dice,
+                observed,
+                external,
+                name,
+                base.clone(),
+                epoch.dupe(),
+            )
+        };
+        let tool = request(false, "tool").await.unwrap();
+        assert_eq!(
+            paths(info(&tool).files()),
+            source_paths(true, &["nested/protoc"])
+        );
+        let data = request(false, "tool_data").await.unwrap();
+        assert_eq!(
+            paths(&info(&data).data_runfiles().files),
+            source_paths(true, &["nested/protoc"])
+        );
+        let granted = request(true, "own_grant").await.unwrap();
+        assert_eq!(
+            paths(info(&granted).files()),
+            source_paths(true, &["other/restricted.txt"])
+        );
+        for (label, source, reasons) in [
+            ("private_export", "nested/private", &["visibility"][..]),
+            ("unused", "nested/unused", &["was not found"][..]),
+            (
+                "macro_only",
+                "nested/macro-only",
+                &["was not found", "visibility"][..],
+            ),
+            ("foreign_grant", "other:restricted.txt", &["visibility"][..]),
+        ] {
+            let error = request(false, label).await.unwrap_err();
+            assert!(
+                error.contains(source) && reasons.iter().any(|&reason| error.contains(reason)),
+                "{label}: {error}",
+            );
+        }
     }
 }

@@ -691,8 +691,10 @@ Slug-native, with Bazel raw duplicate-row/progress inspection remaining deferred
 
 Ordinary native filegroup consumers use Bazel 9.2's same-package admission
 for ordinary prerequisites and honor direct `__pkg__` and `__subpackages__`
-grants. Root and external fixtures cover both grants, a restricted local
-source export, and cross-package and symbolic macro refusals.
+grants. A directly resolved implicit source named by an ordinary rule in its
+owning package inherits that package's default visibility. Explicit source
+exports keep their declared grants. Root and external fixtures cover both
+grants, unreferenced files, and symbolic macro refusals.
 
 WP846 admits one Bazel 9.2 package-default legacy license case in configured
 native filegroup analysis: a Default-provenance singleton `licenses=["notice"]`

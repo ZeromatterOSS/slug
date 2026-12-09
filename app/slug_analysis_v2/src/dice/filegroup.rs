@@ -339,6 +339,7 @@ async fn prepare(
                 target.label(),
                 dependency_package,
                 label,
+                child,
                 attribute,
             ) {
                 return analysis_semantic_complete(Err(AnalysisError::message(e)));
@@ -427,15 +428,25 @@ fn admit_visibility(
     owner: &CanonicalLabel,
     package: &LoadedPackage,
     label: &CanonicalLabel,
+    child: &ConfiguredNodeResult,
     attribute: &str,
 ) -> Result<(), String> {
     let declaration = package
         .targets
         .iter()
         .find(|t| t.name == label.target().as_str());
-    let visibility = declaration
-        .and_then(|t| package.effective_visibility(t))
-        .unwrap_or(RuleVisibility::Private);
+    let visibility = match declaration {
+        Some(target) => package.effective_visibility(target).unwrap_or_default(),
+        None if *child.kind() == ConfiguredNodeKind::SourceFile
+            && child.key().label() == label
+            && package_declares_ordinary_source_label(package, label) =>
+        {
+            // The Bazel 9.2 default lets implicit input targets inherit
+            // package visibility. Explicit file exports are handled above.
+            package.default_visibility.clone()
+        }
+        None => RuleVisibility::Private,
+    };
     if visibility.is_public() {
         return Ok(());
     }
