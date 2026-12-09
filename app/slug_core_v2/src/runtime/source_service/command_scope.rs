@@ -16,6 +16,15 @@ impl From<SourceServiceLimits> for SourceWorkBudget {
 }
 
 impl SourceWorkBudget {
+    /// Cumulative allowance carried across the protected cquery writer stages.
+    pub(in crate::runtime) fn staged_cquery_qualification() -> Self {
+        let mut work = Self::from(SourceServiceLimits::default());
+        work.0[SourceCounter::SourceAttempts as usize] = 512;
+        work.0[SourceCounter::DecodedBytes as usize] = 6 << 30;
+        work.0[SourceCounter::WrittenBytes as usize] = 6 << 30;
+        work
+    }
+
     pub(super) fn remaining(&self, counter: SourceCounter) -> u64 {
         self.0[counter as usize]
     }

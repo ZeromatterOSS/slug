@@ -58,7 +58,9 @@ fn sealed_archive_digest(
     opened: &libc::stat,
 ) -> Option<FileContentDigest> {
     match &source._pin {
-        ImageSourcePin::Physical { root, .. } => root.archive_image_digest(relative, opened),
+        ImageSourcePin::Physical { authority, .. } => {
+            authority.root().archive_image_digest(relative, opened)
+        }
         _ => None,
     }
 }

@@ -262,8 +262,8 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Installed O3 authorizes locked Generate with 903 entries and reaches
-`WorkDeadline` at 27.15 s while resuming the configured graph.
+Installed O3 authorizes locked Generate with 903 entries. A protected 54 s
+run reaches `WorkDeadline` after one writer handoff and 96 source attempts.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

@@ -798,6 +798,70 @@ impl StagedWorkspaceRead<'_> {
     }
 }
 
+/// A materializer-validated image pin keeps its exact root and acquisition scope.
+#[cfg(target_os = "linux")]
+pub(in crate::runtime) struct PhysicalImageAuthority {
+    root: Arc<RepositoryPhysicalRoot>,
+    scope: Arc<SourceServiceScope>,
+    staged: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl PhysicalImageAuthority {
+    pub(super) fn new(
+        root: &Arc<RepositoryPhysicalRoot>,
+        scope: &Arc<SourceServiceScope>,
+        staged: bool,
+    ) -> Self {
+        Self {
+            root: root.clone(),
+            scope: scope.clone(),
+            staged,
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::runtime) fn original(
+        root: &Arc<RepositoryPhysicalRoot>,
+        scope: &Arc<SourceServiceScope>,
+    ) -> Self {
+        Self::new(root, scope, false)
+    }
+
+    pub(in crate::runtime) fn root(&self) -> &RepositoryPhysicalRoot {
+        &self.root
+    }
+
+    pub(in crate::runtime) fn scope(&self) -> &Arc<SourceServiceScope> {
+        &self.scope
+    }
+
+    pub(in crate::runtime) fn staged_read(&self) -> Option<StagedWorkspaceRead<'_>> {
+        self.staged.then_some(StagedWorkspaceRead {
+            root: &self.root,
+            scope: &self.scope,
+        })
+    }
+}
+
+// Adoption mints a provisional row with the then-current writer lease.
+// Only a checked stage rotation can advance that lease in this same command.
+pub(super) fn staged_provisional_root(
+    row: &RetainedRepositoryRoot,
+    active: &ActiveRepositorySession,
+) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        matches!(&row.root, RetainedRootOwner::Physical(root)
+            if root.reservation().lease() != active.workspace_lease)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (row, active);
+        false
+    }
+}
+
 #[cfg(target_os = "linux")]
 struct PhysicalObservationRoot {
     row: RetainedRepositoryRoot,
@@ -1120,13 +1184,12 @@ impl RepositoryMaterializer {
                 .accepted_roots
                 .iter()
                 .map(|row| (row, false))
-                .chain(active.provisional_roots.iter().map(|row| {
-                    // Adoption minted the row with the then-current writer
-                    // lease. Only a checked rotation can advance that lease.
-                    let staged = matches!(&row.root, RetainedRootOwner::Physical(root)
-                        if root.reservation().lease() != active.workspace_lease);
-                    (row, staged)
-                }))
+                .chain(
+                    active
+                        .provisional_roots
+                        .iter()
+                        .map(|row| (row, staged_provisional_root(row, active))),
+                )
                 .filter(|(row, _)| eligible(row))
                 .map(|(row, staged)| (row.clone(), staged))
                 .collect::<Vec<_>>();

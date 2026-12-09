@@ -238,6 +238,38 @@ impl SelectedExtensionProcessInput {
         matches!(self, Self::Discover(discovery) if !discovery.histories().is_empty())
     }
 
+    /// Borrow the current owner's replay for an already claimed ordinary checkpoint.
+    /// The caller supplies the claim from its active command scope.
+    #[doc(hidden)]
+    pub fn ordinary_predecessor(
+        &self,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+        resources: &SelectedScratchResources,
+    ) -> Result<Option<&SelectedExtensionReplay>, SelectedScratchPrefixError> {
+        let Self::Discover(discovery) = self else {
+            return Err(ReplayError::Inactive.into());
+        };
+        let key = observed.checkpoint_key();
+        let previous = discovery.history(key.owner());
+        if key.workspace() != &discovery.workspace
+            || key.policy() != &discovery.policy
+            || key.process_index() >= MAX_SELECTED_SCRATCH_PROCESSES
+            || key.process_index() != previous.map_or(0, SelectedExtensionReplay::completed)
+            || !observed.matches_key(&key)
+            || !observed.matches_discovery(discovery)
+            || !SelectedExtensionReplay::matches_predecessor(previous, observed.prefix())
+            || !observed.same_resources(resources)
+            || discovery
+                .histories
+                .as_ref()
+                .is_some_and(|histories| !histories.same_budget(resources.descriptor_budget()))
+            || previous.is_some_and(|previous| !previous.same_resources(resources))
+        {
+            return Err(ReplayError::Foreign.into());
+        }
+        Ok(previous)
+    }
+
     #[doc(hidden)]
     pub fn advance_ordinary(
         &self,

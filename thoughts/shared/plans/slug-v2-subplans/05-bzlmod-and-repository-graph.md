@@ -45,8 +45,8 @@ is inferred.
 ### Ordinary command checkpoint
 
 The installed O3 self-cquery authorizes locked Query and Generate. Generate
-exits zero with 903 captured entries. The resumed configured graph reaches
-`WorkDeadline` at 27.15 s with 453 verified crate archives.
+exits zero with 903 captured entries. The protected 54 s run reaches
+`WorkDeadline` after one writer handoff and 96 cumulative source attempts.
 [Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed
@@ -59,6 +59,8 @@ events. Retire scratch on completion, refusal or cancellation.
 Loading retains exact per-owner replay under a tracked stage and command
 origin. Core drains each claim and resumes the original query on its writer.
 The writer owns and retires retained native bases.
+The O3 handoff fixture revokes the old scope, rebinds the exact predecessor,
+reads two certified archive leaves, and publishes `81:71` in configured query.
 The protected O3 two-owner query and cquery replay three native launches
 and match Bazel 9.2 labels, generated values and once-only prints. Both
 refuse an equal-length watched input edit and retain the accepted snapshot.

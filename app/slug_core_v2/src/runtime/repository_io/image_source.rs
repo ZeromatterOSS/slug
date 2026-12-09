@@ -1,4 +1,7 @@
 //! Exact selected image authority with no ambient open for physical roots.
+#[cfg(target_os = "linux")]
+use super::physical_roots::PhysicalImageAuthority;
+use super::physical_roots::staged_provisional_root;
 use super::*;
 
 impl RepositoryMaterializer {
@@ -30,11 +33,17 @@ impl RepositoryMaterializer {
                         .iter()
                         .find(|entry| entry.request.id == request.id)
                         .ok_or(RepositorySessionError::InvalidImageAuthority)?;
-                    let row = state
+                    let (row, staged) = state
                         .accepted_roots
                         .iter()
-                        .chain(&active.provisional_roots)
-                        .find(|row| {
+                        .map(|row| (row, false))
+                        .chain(
+                            active
+                                .provisional_roots
+                                .iter()
+                                .map(|row| (row, staged_provisional_root(row, active))),
+                        )
+                        .find(|(row, _)| {
                             row.observation_instance == instance
                                 && Arc::ptr_eq(&row.request, &entry.request)
                         })
@@ -42,7 +51,7 @@ impl RepositoryMaterializer {
                     if !image_binding_matches(entry, row) {
                         return Err(RepositorySessionError::InvalidImageAuthority);
                     }
-                    Some(row.clone())
+                    Some((row.clone(), staged))
                 }
                 _ => return Err(RepositorySessionError::InvalidImageAuthority),
             };
@@ -61,7 +70,7 @@ impl RepositoryMaterializer {
             command_scope.as_deref(),
             &active,
         )?;
-        if let Some(row) = &pin {
+        if let Some((row, _)) = &pin {
             let (request, expected) =
                 selected.ok_or(RepositorySessionError::InvalidImageAuthority)?;
             let slug_bzlmod_v2::RepositoryMaterialization::Immutable {
@@ -100,21 +109,22 @@ impl RepositoryMaterializer {
                 _ => return Err(RepositorySessionError::InvalidImageAuthority),
             }
         }
-        let source = match pin.as_ref().map(|row| &row.root) {
+        let source = match pin.as_ref().map(|(row, staged)| (&row.root, *staged)) {
             #[cfg(target_os = "linux")]
-            Some(RetainedRootOwner::Physical(root)) => {
+            Some((RetainedRootOwner::Physical(root), staged)) => {
                 if !root.state().source_bindings().is_empty() {
                     return Err(RepositorySessionError::InvalidImageAuthority);
                 }
                 let scope = command_scope
                     .as_ref()
                     .ok_or(RepositorySessionError::InvalidImageAuthority)?;
-                root.image_source(scope, &|| self.session_is_active(token))
+                PhysicalImageAuthority::new(root, scope, staged)
+                    .image_source(&active)
                     .map_err(|_| RepositorySessionError::InvalidImageAuthority)?
             }
             named => {
                 let owner = match named {
-                    Some(RetainedRootOwner::Legacy(root)) => Some(root.clone()),
+                    Some((RetainedRootOwner::Legacy(root), _)) => Some(root.clone()),
                     _ => None,
                 };
                 let file = super::super::input_image::open_image_anchor(anchor)
@@ -146,7 +156,7 @@ impl RepositoryMaterializer {
         if !super::command_scope::scope_is_current(active, command_scope.as_ref()) {
             return Err(RepositorySessionError::InvalidImageAuthority);
         }
-        if let Some(row) = &pin {
+        if let Some((row, staged)) = &pin {
             let entry = active
                 .entries
                 .iter()
@@ -156,9 +166,11 @@ impl RepositoryMaterializer {
                 || !state
                     .accepted_roots
                     .iter()
+                    .filter(|_| !*staged)
                     .chain(&active.provisional_roots)
                     .any(|now| {
-                        now.observation_instance == row.observation_instance
+                        (!*staged || staged_provisional_root(now, active))
+                            && now.observation_instance == row.observation_instance
                             && now.generation == row.generation
                             && Arc::ptr_eq(&now.request, &row.request)
                             && now.source_identity == row.source_identity

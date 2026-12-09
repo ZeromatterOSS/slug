@@ -6619,10 +6619,17 @@ impl WorkspaceRuntime {
             .map(super::installed_cquery_admission::InstalledCqueryAdmission::parse)
             .transpose()
             .context("reading installed cquery admission")?;
-        let installed = repository_workspace_driver::GeneralWorkspaceRuntime::installed(
-            helper,
-            retain_decoded_archives,
-        )
+        let installed = if admission.is_some() {
+            repository_workspace_driver::GeneralWorkspaceRuntime::installed_with_cquery_staging(
+                helper,
+                retain_decoded_archives,
+            )
+        } else {
+            repository_workspace_driver::GeneralWorkspaceRuntime::installed(
+                helper,
+                retain_decoded_archives,
+            )
+        }
         .context("acquiring the installed repository launcher")?;
         let mut runtime = Self::initialize(
             workspace,
@@ -7238,10 +7245,12 @@ impl WorkspaceRuntime {
         let mut revision_retries = 0usize;
         let mut revision_events = None;
         let prepares_first = first_preparation.is_some();
-        // A new checkpoint can still use the preceding process's native replay.
-        // Keep its writer scope live while the ordinary graph decides what it needs.
-        let keeps_writer_scope = prepares_first
-            || selected_scope.is_some() && guard.command().is_ordinary_extension_command();
+        let ordinary = guard.command().is_ordinary_extension_command();
+        let keeps_writer_scope = prepares_first || selected_scope.is_some() && ordinary;
+        let refreshes_replayed_sources = ordinary
+            && guard.command().selected_extension_process.as_ref().is_some_and(
+                slug_loading_v2::SelectedExtensionProcessInput::has_ordinary_replay,
+            );
         loop {
             attempts += 1;
             if let Some(scope) = selected_scope {
@@ -7606,11 +7615,13 @@ impl WorkspaceRuntime {
                         guard.progress_graph_retry(&needs)
                     };
                     let progress = progress.and_then(|progress| {
-                        if keeps_writer_scope {
-                            let scope = selected_scope
-                                .expect("fixed writer progress requires a command scope");
+                        if keeps_writer_scope || refreshes_replayed_sources {
+                            let deadline = match selected_scope {
+                                Some(scope) => scope.work_deadline(),
+                                None => guard.command().extension_discovery_scope()?.work_deadline(),
+                            };
                             selected_tool_source::refresh_baseline_after_progress(
-                                &mut guard, progress, scope.work_deadline(),
+                                &mut guard, progress, deadline,
                             )?;
                         }
                         Ok(progress)

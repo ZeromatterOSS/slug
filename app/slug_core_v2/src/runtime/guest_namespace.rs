@@ -128,6 +128,29 @@ impl<'a> ClaimedExtensionCheckpoint<'a> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
+    fn predecessor(&self) -> Result<Option<SelectedProcessReplay>, NativeDemandSessionError> {
+        let command = self.guard.command();
+        let runtime = command.runtime;
+        let scope = command.extension_discovery_scope()?;
+        let input = command
+            .selected_extension_process
+            .as_ref()
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        SelectedProcessReplay::for_ordinary_checkpoint(
+            scope,
+            input,
+            &self.observed,
+            &runtime.scratch_resources,
+            &|| runtime.repository_materializer.session_is_active(command.repository_session),
+        )
+        .map_err(NativeDemandSessionError::RepositoryWorkspace)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     pub(super) fn prepare(
         self,
         tool_policy: slug_bzlmod_v2::SelectedToolSourcesPolicy,
@@ -406,6 +429,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         let records = self.verify_replay(replay)?;
         let command = self.guard.command();
         let runtime = command.runtime;
+        let borrowed_scope = (!command.owns_command_scope).then(|| replay.command_scope());
         let input = command
             .selected_extension_process
             .as_ref()
@@ -429,7 +453,7 @@ impl<'a> ActiveSelectedExtension<'a> {
         let mut outcome = runtime.drive_guarded_command_attempts(
             root,
             self.guard,
-            Some(replay.command_scope()),
+            borrowed_scope,
             None,
             None,
         )?;
@@ -595,10 +619,6 @@ impl WorkspaceRuntime {
             root.clone(),
             slug_bzlmod_v2::SelectedScratchPolicy::plain(),
         )?;
-        let mut replay_credit = budget
-            .try_reserve(0)
-            .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?;
-        let mut replays = SmallMap::<Arc<HostSelectedExtensionOwner>, SelectedProcessReplay>::new();
         loop {
             let claim = match outcome {
                 NativeCommandOutcome::Complete(command) => return Ok(command),
@@ -615,40 +635,18 @@ impl WorkspaceRuntime {
                     format!("{step} Execute {ordinal} for {}: {error}", owner.unique_name());
                 NativeDemandSessionError::Computation(anyhow::Error::new(error).context(message))
             };
-            let mut previous = replays.get_mut(&owner);
-            match (
-                prefix.process_index(),
-                prefix.predecessor(),
-                previous.as_deref(),
-            ) {
-                (0, None, None) => replay_credit
-                    .try_grow(
-                        4 * std::mem::size_of::<(
-                            Arc<HostSelectedExtensionOwner>,
-                            SelectedProcessReplay,
-                        )>(),
-                    )
-                    .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?,
-                (index, Some(predecessor), Some(replay)) if index != 0 => {
-                    let records = replay
-                        .records()
-                        .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
-                    if records.completed() != index || !records.result().same_instance(predecessor)
-                    {
-                        return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
-                    }
-                }
-                _ => return Err(NativeDemandSessionError::SelectedExtensionProcessRefused),
-            }
+            let mut previous = claim
+                .predecessor()
+                .map_err(|error| step_error("checking the predecessor of", error))?;
             let tool_policy = admission.tool_policy(&claim.observed)?;
             let mut active = claim
                 .prepare(tool_policy)
                 .map_err(|error| step_error("preparing", error))?;
             let mut observation = active
-                .execute_native_selected_view(previous.as_deref_mut(), true)
+                .execute_native_selected_view(previous.as_mut(), true)
                 .map_err(|error| step_error("running or capturing", error))?;
             let replay = active
-                .authorize_selected_process_replay(&mut observation, previous.as_deref())
+                .authorize_selected_process_replay(&mut observation, previous.as_ref())
                 .map_err(|error| step_error("authorizing", error))?;
             let result = observation.result();
             let completion = (
@@ -667,7 +665,6 @@ impl WorkspaceRuntime {
                     error,
                 )
             })?;
-            replays.insert(owner, replay);
         }
     }
 

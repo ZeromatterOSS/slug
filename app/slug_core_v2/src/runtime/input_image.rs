@@ -198,8 +198,7 @@ enum ImageSourcePin {
     Legacy(Arc<super::repository_io::physical_roots::LegacyRootOwner>),
     #[cfg(target_os = "linux")]
     Physical {
-        root: Arc<super::repository_physical_root::RepositoryPhysicalRoot>,
-        scope: Arc<super::repository_io::source_service::SourceServiceScope>,
+        authority: super::repository_io::physical_roots::PhysicalImageAuthority,
         // Source File closes before root and then lifetime credit retire.
         _credit: super::repository_physical_root::ResourceCredit,
     },
@@ -230,7 +229,9 @@ impl ScopedImageSource {
     #[cfg(target_os = "linux")]
     fn admit_read(&self) -> Result<ImageRead<'_>, InputImageCaptureError> {
         let credit = match &self._pin {
-            ImageSourcePin::Physical { root, .. } => Some(root.reserve_image_read()?),
+            ImageSourcePin::Physical { authority, .. } => {
+                Some(authority.root().reserve_image_read()?)
+            }
             _ => None,
         };
         Ok(ImageRead {
@@ -242,17 +243,15 @@ impl ScopedImageSource {
     #[cfg(target_os = "linux")]
     pub(super) fn from_physical(
         file: File,
-        root: Arc<super::repository_physical_root::RepositoryPhysicalRoot>,
-        scope: Arc<super::repository_io::source_service::SourceServiceScope>,
+        authority: super::repository_io::physical_roots::PhysicalImageAuthority,
         credit: super::repository_physical_root::ResourceCredit,
     ) -> Result<Self, InputImageCaptureError> {
         let source = Self {
-            namespace: root.anchor().namespace(),
-            anchor: root.anchor().root().clone(),
+            namespace: authority.root().anchor().namespace(),
+            anchor: authority.root().anchor().root().clone(),
             root: file,
             _pin: ImageSourcePin::Physical {
-                root,
-                scope,
+                authority,
                 _credit: credit,
             },
         };
@@ -355,13 +354,14 @@ impl ScopedImageSource {
         }
         #[cfg(target_os = "linux")]
         {
-            if let ImageSourcePin::Physical { root, scope, .. } = &self._pin {
+            if let ImageSourcePin::Physical { authority, .. } = &self._pin {
+                let root = authority.root();
                 if self.namespace != root.anchor().namespace()
                     || &self.anchor != root.anchor().root()
                 {
                     return Err(InputImageCaptureError::Unauthorized);
                 }
-                return root.validate_image_directory(&self.root, scope, active);
+                return authority.validate_image_directory(&self.root, active);
             }
             let opened = linux::fd_stat(&self.root)?;
             let named = linux::fd_stat(&open_image_anchor(&self.anchor)?)?;

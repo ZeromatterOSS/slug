@@ -987,6 +987,20 @@ mod native {
         pub(super) probe: Option<GeneralWorkspaceProbe>,
     }
     impl GeneralWorkspaceRuntime {
+        pub(in crate::runtime::dice) fn installed_with_cquery_staging(
+            helper: &'static [u8],
+            retain_decoded_archives: bool,
+        ) -> anyhow::Result<Self> {
+            let mut runtime = Self::installed(helper, retain_decoded_archives)?;
+            runtime.workspace_staging = Some(WorkspaceStaging {
+                target: const { NonZeroUsize::new(24).unwrap() },
+                publications: const { NonZeroUsize::new(512).unwrap() },
+                work: source_service::SourceWorkBudget::staged_cquery_qualification(),
+                allow_network: false,
+            });
+            Ok(runtime)
+        }
+
         pub(in crate::runtime::dice) fn installed(
             helper: &'static [u8],
             retain_decoded_archives: bool,

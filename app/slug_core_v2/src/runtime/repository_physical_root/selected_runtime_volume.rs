@@ -9,6 +9,7 @@ use dupe::Dupe;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::SelectedScratchProcessCall;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
+use slug_bzlmod_v2::SelectedScratchResources;
 use slug_bzlmod_v2::SelectedToolRole;
 use slug_loading_v2::GuestNamespaceBinding;
 use slug_loading_v2::GuestNamespaceNodeKind;
@@ -16,6 +17,7 @@ use slug_loading_v2::GuestNamespaceOperation;
 use slug_loading_v2::ObservedGuestNamespaceFacts;
 use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_loading_v2::ObservedSelectedToolSource;
+use slug_loading_v2::SelectedExtensionProcessInput;
 use slug_workspace_v2::ElfMetadataOutcome;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
@@ -448,7 +450,7 @@ pub(in crate::runtime) struct SelectedProcessObservation {
     result: SelectedScratchProcessResult,
 }
 
-/// Carries replay authority only while the originating native scope is live.
+/// Carries replay authority for its live native scope.
 #[allow(dead_code)]
 pub(in crate::runtime) struct SelectedProcessReplay {
     scope: Arc<SourceServiceScope>,
@@ -457,6 +459,35 @@ pub(in crate::runtime) struct SelectedProcessReplay {
 
 #[allow(dead_code)]
 impl SelectedProcessReplay {
+    /// Bind the command's immutable predecessor receipt to the current writer scope.
+    pub(in crate::runtime) fn for_ordinary_checkpoint(
+        scope: &Arc<SourceServiceScope>,
+        input: &SelectedExtensionProcessInput,
+        observed: &ObservedSelectedExtensionScratchPrefix,
+        resources: &SelectedScratchResources,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>, PhysicalRootError> {
+        check(scope, active)?;
+        if scope.command_resources().is_none()
+            || observed.prefix().workspace().normalized_ref() != scope.workspace()
+        {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let predecessor = input
+            .ordinary_predecessor(observed, resources)
+            .map_err(|_| PhysicalRootError::Reservation)?;
+        let Some(records) = predecessor else {
+            check(scope, active)?;
+            return Ok(None);
+        };
+        let replay = Self {
+            scope: scope.dupe(),
+            records: records.dupe(),
+        };
+        replay.verify_next(scope, observed, active)?;
+        Ok(Some(replay))
+    }
+
     pub(in crate::runtime) fn records(
         &self,
     ) -> Result<&slug_loading_v2::SelectedExtensionReplay, PhysicalRootError> {
@@ -508,7 +539,7 @@ impl SelectedProcessObservation {
         &mut self,
         scope: &Arc<SourceServiceScope>,
         previous: Option<&SelectedProcessReplay>,
-        resources: &slug_bzlmod_v2::SelectedScratchResources,
+        resources: &SelectedScratchResources,
         active: &dyn Fn() -> bool,
     ) -> Result<SelectedProcessReplay, PhysicalRootError> {
         self.check_scope(scope, active)?;
