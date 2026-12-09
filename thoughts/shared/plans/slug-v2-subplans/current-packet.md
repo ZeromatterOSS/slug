@@ -132,19 +132,19 @@ and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
 Shared File pages cut the 3,486-row import refusal from 136,985 to 133,545
 facts at O3. The other closure advances from a 478-row to a 3,464-row import.
 Recent imported words reuse 92 masks, raising arena encounters to 426.
-The 54.079 s extended O3 trace spends 57,972 visits in capture, 81 in
-placement and 1,242 in emission for the 12,662-row draft. Record encounters
-cost 27,509 visits, graph steps 5,981 and File/depset storage 5,016.
-Prior body payment costs 4,513. Inline source store audits are the next
-target. The 65,536-visit, 131,072-fact and 27 s gates remain open.
+The 12,662-row draft spends 57,972 visits in capture and 1,323 in placement
+and emission. One inline source store inspection replaces the general audit
+for 1,251 stores. The paired O3 replay saves 5,114 capture visits and reaches
+131,143 of 131,072 retained facts where the control exhausts producer work.
+Both replay 903 Generate entries, 386 Archives and 433 finalizations.
 
 ### Retained Build and profiling
 
 The [retained Build runner](../../../../tools/v2_oracle/README.md) primes both
-daemons. All four lanes match pinned CrateInfo and the live Bazel executable
-bytes. Each preserves its cache records on repeat. Slug O3 at `23d37ad64`
-takes 5.24–5.25 s on first Build and 2.58 s on repeat. Bazel 9.2 takes
-2.88–3.08 s and 42–45 ms. First Build is 1.71–1.82× against the 1.25× gate.
+daemons. All four lanes match pinned CrateInfo and Bazel executable bytes.
+Slug O3 at `23d37ad64` takes 5.24–5.25 s on first Build and 2.58 s on repeat.
+Bazel 9.2 takes 2.88–3.08 s and 42–45 ms. Finish correctness before further
+comparative tuning. Recheck each matched lane against the current 10× bar.
 [Retained Build profiles][retained-build-history] identify rooted Archive
 verification and CAS SHA-256 readback. In two O3 profiles at `e4c63f6da`, the
 first executor connection occurs at 2.49–2.50 s. Packed decoding takes
@@ -262,9 +262,8 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Six-archive, General glob and [O3 recheck][installed-quota] passed. [Protected
-correctness][installed-sweep] reviewed. Broader Rust and Slug closure [open][readiness].
-Count shared address spaces once.
+[Public self-cquery][public-self-query] stops at the ordinary extension
+scratch path. Route the demanded original through a command-owned checkpoint.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 
@@ -288,6 +287,7 @@ and their source and fixture links.
 [file-cover-history]: https://github.com/ZeromatterOSS/slug/blob/e8c155698641b48c55d4fd8818a18d7c74c5e293/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L17-L80
 [retained-build-history]: https://github.com/ZeromatterOSS/slug/blob/0e282de98d9dac5a3b2165f8f9a9d8619a92bf3d/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L325-L375
 [critical-profile]: wp1225-current-critical-profile.json
+[public-self-query]: wp1225-generated-route-diagnostic-2026-11-30.json
 [api]: wp1225-repository-api-source-contract.md
 [stage5]: 05-bzlmod-and-repository-graph.md
 [stage9]: 09-v1-extraction-ledger.md

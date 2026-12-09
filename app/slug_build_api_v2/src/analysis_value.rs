@@ -1270,6 +1270,12 @@ impl AnalysisDepset {
         self.0.inline_leaf()
     }
 
+    pub(crate) fn inline_leaf_storage(
+        &self,
+    ) -> Option<(&AnalysisValue, crate::DepsetStorageCharge)> {
+        self.0.inline_leaf_storage()
+    }
+
     pub(crate) fn sole_local_leaf(&self) -> Option<&AnalysisValue> {
         self.0.sole_local_leaf()
     }

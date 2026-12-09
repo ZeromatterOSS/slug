@@ -118,11 +118,23 @@ impl<T, M> Depset<T, M> {
         mut visitor: impl FnMut(AccountedStorageEvent<'a, T, M>) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.store.external_depsets().is_empty() && self.store.external_rows().is_empty() {
-            visitor(store_charge(&self.store, false))?;
+            let (retained, extra_work) = store_charge(&self.store, false);
+            visitor(AccountedStorageEvent::Charge {
+                retained,
+                extra_work,
+            })?;
             return visit_store_contents(&self.store, 0, &mut visitor);
         }
         inspect(self, &mut DepsetStorageVisitSet::new(), 0, &mut visitor)
     }
+
+    /// A singleton stores its only node and leaf inline, with no foreign rows.
+    pub(crate) fn inline_leaf_storage(&self) -> Option<(&T, DepsetStorageCharge)> {
+        let leaf = self.inline_leaf()?;
+        let (retained, _) = store_charge(&self.store, false);
+        Some((leaf, retained))
+    }
+
     /// Reuse a physical audit session across roots. The enclosing depth is an
     /// audit context, not a semantic depset identity. At a greater enclosing
     /// depth ALL metadata/payload callbacks replay, charging bounded work but
@@ -215,7 +227,11 @@ fn discover<'a, T, M, E>(
             extra_work: 1,
         });
     }
-    visitor(store_charge(store, previous.is_some()))?;
+    let (retained, extra_work) = store_charge(store, previous.is_some());
+    visitor(AccountedStorageEvent::Charge {
+        retained,
+        extra_work,
+    })?;
     if let Some(entry) = seen.stores.get_mut(&identity) {
         entry.enclosing_depth = enclosing_depth;
     } else {
@@ -234,7 +250,7 @@ fn discover<'a, T, M, E>(
 fn store_charge<T, M>(
     store: &DenseDepsetStore<T, M>,
     previously_seen: bool,
-) -> AccountedStorageEvent<'_, T, M> {
+) -> (DepsetStorageCharge, usize) {
     let foreign = store
         .external_depsets()
         .len()
@@ -263,10 +279,7 @@ fn store_charge<T, M>(
         store.successors().len() - store.successors().retained_records() + store.inline_records()
     };
     charge.visits -= extra_work;
-    AccountedStorageEvent::Charge {
-        retained: charge,
-        extra_work,
-    }
+    (charge, extra_work)
 }
 
 #[cfg(test)]

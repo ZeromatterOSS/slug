@@ -201,6 +201,39 @@ impl OwnerFileStores {
 }
 
 impl PublishedValueArenaBuilder {
+    pub(in crate::published_value) fn audit_inline_source_file_store(
+        &mut self,
+        files: &AnalysisDepset,
+        depth: usize,
+    ) -> Result<bool, PublishedValueError> {
+        if self.strict_replayed_visits.is_none() {
+            return Ok(false);
+        }
+        let Some((leaf, storage)) = files.inline_leaf_storage() else {
+            return Ok(false);
+        };
+        let Some((_, label)) = leaf.source_artifact_backing() else {
+            return Ok(false);
+        };
+        self.audit_file_store(FileStore::Files(files), depth, |builder| {
+            // The inline layout has one checked leaf and an implicit successor.
+            // Its full retained facts still contribute to the strict certificate.
+            builder.charge_closure_visit()?;
+            builder.observe_depth(depth.saturating_add(1))?;
+            builder.charge_storage(DepsetStorageCharge {
+                visits: 0,
+                ..storage
+            })?;
+            builder.charge_bytes(std::mem::size_of::<crate::AnalysisValue>())?;
+            super::super::native::charge_label_storage(builder, label)?;
+            builder.record_strict_native_visits(
+                storage.visits + source_artifact_visits(label) as usize,
+            )?;
+            Ok(true)
+        })?;
+        Ok(true)
+    }
+
     pub(super) fn finish_audited_file_stores(
         &mut self,
     ) -> Result<(Box<[AuditedFileStore]>, usize), PublishedValueError> {
@@ -425,6 +458,41 @@ mod tests {
             separate.file_store_backing(3),
             FileStoreBacking::Address
         ));
+    }
+
+    #[test]
+    fn inline_source_proof_preserves_general_store_audit_shape() {
+        for label in ["@@//:source", "@@//pkg:source", "@@dep//deep/pkg:source"] {
+            let label = slug_identity_v2::CanonicalLabel::parse(label).unwrap();
+            let file = AnalysisValue::artifact(AnalysisArtifact::Source(label));
+            let files = AnalysisDepset::new(DepsetOrder::Default, vec![file], vec![]).unwrap();
+            let mut general = PublishedValueArenaBuilder::new();
+            let audited = general
+                .strict_pure_certificate(|builder| {
+                    super::super::super::native::files(builder, &files, 1)
+                })
+                .unwrap();
+            let mut inline = PublishedValueArenaBuilder::new();
+            let certified = inline
+                .strict_pure_certificate(|builder| {
+                    assert!(builder.audit_inline_source_file_store(&files, 1)?);
+                    Ok(())
+                })
+                .unwrap();
+            assert_eq!(audited.visits(), certified.visits());
+            assert_eq!(audited.ordinary_depth(), certified.ordinary_depth());
+            let expected = general.local_shape();
+            let actual = inline.local_shape();
+            assert!(actual.visits < expected.visits);
+            assert_eq!(actual.nodes, expected.nodes);
+            assert_eq!(actual.edges, expected.edges);
+            assert_eq!(actual.bytes, expected.bytes);
+            assert_eq!(actual.depth, expected.depth);
+            assert_eq!(
+                inline.checked_file_store_depth(&files).unwrap(),
+                general.checked_file_store_depth(&files).unwrap(),
+            );
+        }
     }
 
     #[test]
