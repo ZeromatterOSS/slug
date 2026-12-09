@@ -239,6 +239,8 @@ Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
 A paid scalar reservation writes the complete row and counts its checked facts.
 It admits string bytes before copying and pays the extra host leaf inspection.
+Compiled inspection uses the smaller available host and native work allowance.
+Both ledgers pay the visits performed and retain their unused allowance.
 Guarded source-proof caches and fixed source-switch inspection avoid repeated
 work while charging every incoming lookup/encounter. Source certificates are not
 span traces; original functions retain complete runtime and definition spans.

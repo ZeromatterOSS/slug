@@ -265,9 +265,11 @@ final review precedes activation.
 Offline Bazel returns the self-query label. Installed O3 locked Generate captures
 903 entries. The 196,608-fact closure limit clears the CrateInfo retained gate.
 One fresh work ledger for native binding clears the `starlark_syntax` bind
-refusal. All 481 O3 Build API tests pass. The full diagnostic query reaches Args
-callable inspection in `starlark` provider 3 and exits 2 without a label at
-627.56 s and 3,861,608 KiB peak RSS. Keep the default work clocks.
+refusal. All 481 O3 Build API tests pass. The full diagnostic query reaches
+`starlark` provider 3 at 627.56 s and 3,861,608 KiB peak RSS. Compiled inspection
+preserves unused host work credit. All 66 selected O3 Analysis tests pass.
+The narrow query identifies `DepInfo` exhausting host work with 18,796 native
+visits available at 389.11 s and 2,302,768 KiB peak RSS.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

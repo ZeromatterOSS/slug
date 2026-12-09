@@ -108,6 +108,27 @@ impl<'v> Publisher<'v> {
         self.graph.set_retention_group(None)?;
         result
     }
+    pub(super) fn capture_returned_provider(
+        &mut self,
+        value: Value<'v>,
+        lowerer: &mut AnalysisValueLowerer<'v>,
+        group: Option<usize>,
+    ) -> Result<PublishedNodeId, String> {
+        let host_before = self.graph.host_visits_remaining();
+        let native_before = self.graph.producer_visits();
+        let result = match group {
+            Some(group) => self.capture_provider(value, lowerer, group),
+            None => self.capture(value, lowerer),
+        };
+        result.map_err(|error| {
+            let provider = graph::provider_capture_identity(value);
+            let host_after = self.graph.host_visits_remaining();
+            let native_after = self.graph.producer_visits();
+            format!(
+                "{error} (provider {provider}, host visits remaining {host_before} -> {host_after}, native visits charged {native_before} -> {native_after})"
+            )
+        })
+    }
     pub(super) fn attach_capture_origins(
         &mut self,
         origins: crate::analysis_value::published::CaptureOrigins,

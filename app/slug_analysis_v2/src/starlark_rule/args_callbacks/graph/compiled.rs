@@ -134,10 +134,13 @@ impl<'v> PublicationBuilder<'v> {
                 events.len()
             )
         })?;
-        for _ in budget.remaining_nodes..remaining_nodes {
+        let consumed = remaining_nodes - budget.remaining_nodes;
+        for _ in 0..consumed {
             self.graph.charge_visit().map_err(|e| e.to_string())?;
         }
-        self.remaining = budget.remaining_nodes;
+        // The tighter ledger caps the Engine walk, but both ledgers pay only
+        // for the work performed. Preserve Host credit for Host-only reads.
+        self.remaining -= consumed;
         let mut dependencies = Vec::new();
         let mut globals = Vec::new();
         for event in events {

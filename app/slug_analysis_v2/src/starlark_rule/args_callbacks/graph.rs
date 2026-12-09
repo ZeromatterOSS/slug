@@ -240,6 +240,9 @@ impl<'v> PublicationBuilder<'v> {
     pub(super) fn producer_visits(&self) -> usize {
         self.graph.charged_visits()
     }
+    pub(super) fn host_visits_remaining(&self) -> usize {
+        self.remaining
+    }
     fn step(&mut self, depth: usize) -> Result<(), String> {
         self.graph.observe_depth(depth).map_err(|e| e.to_string())?;
         self.graph.charge_visit().map_err(|e| e.to_string())?;
@@ -800,6 +803,17 @@ use diagnostic::host_error;
 pub(super) use diagnostic::provider_fields;
 use diagnostic::provider_header;
 use diagnostic::visit_provider_fields;
+
+pub(super) fn provider_capture_identity(value: Value<'_>) -> String {
+    let Some((identity, ..)) = provider_header(value) else {
+        return format!("{:.96}", value.get_type());
+    };
+    let identity = identity.as_ref();
+    match identity.user_id() {
+        Some(id) => format!("{:.128}%{:.96}", id.source_label(), id.exported_name()),
+        None => format!("{:.96}", identity.name()),
+    }
+}
 
 #[cfg(test)]
 mod tests;

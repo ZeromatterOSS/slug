@@ -2562,9 +2562,7 @@ pub(crate) fn evaluate_loaded_rule(
 
     let publication_error = |phase: fmt::Arguments<'_>, cause: &dyn fmt::Display| {
         let label = key.label().to_string();
-        LoadedRuleError::Message(format!(
-            "publication {phase} for {label:.128}: {cause:#}"
-        ))
+        LoadedRuleError::Message(format!("publication {phase} for {label:.128}: {cause:#}"))
     };
     let mut publisher = args_callbacks::Publisher::with_resource_sets(&module)
         .map_err(|cause| publication_error(format_args!("resource setup"), &cause))?;
@@ -2629,12 +2627,12 @@ pub(crate) fn evaluate_loaded_rule(
             }
             provider_values.push(Some(ProviderValue::OutputGroupInfo(groups)));
         } else {
-            let node = if track_provider_regions {
-                publisher.capture_provider(value, &mut lowerer, original_providers.len())
-            } else {
-                publisher.capture(value, &mut lowerer)
-            }
-            .map_err(|cause| publication_error(format_args!("provider {index} capture"), &cause))?;
+            let group = track_provider_regions.then_some(original_providers.len());
+            let node = publisher
+                .capture_returned_provider(value, &mut lowerer, group)
+                .map_err(|cause| {
+                    publication_error(format_args!("provider {index} capture"), &cause)
+                })?;
             original_providers.push((provider_values.len(), node));
             // Complete this placeholder only after the actual module freezes.
             provider_values.push(None);

@@ -231,6 +231,60 @@ fn value_record_literal_and_memo_keep_host_and_native_work_distinct() {
     }
 }
 
+#[tokio::test]
+async fn compiled_inspection_debits_both_budgets_without_spending_host_headroom() {
+    use starlark::eval::DefDependency;
+    use starlark::eval::InspectionBudget;
+
+    let loaded = loaded_source::LoadedSource::new(
+        "def callback(value): return value\ndef entry(ctx): return callback\n",
+    )
+    .await;
+    let module = Module::new();
+    let callback = loaded.invoke(&module, Value::new_none());
+    let code = inspect_def(callback, Some(&module)).unwrap().code();
+    let mut builder = PublicationBuilder::new(&module);
+    builder
+        .sources
+        .authority(
+            code.original_module_client_data(),
+            code.source(),
+            &mut builder.graph,
+            &mut builder.remaining,
+        )
+        .unwrap();
+
+    let mut budget = InspectionBudget {
+        remaining_nodes: CALLABLE_GRAPH_NODE_LIMIT,
+        maximum_depth: CALLABLE_GRAPH_DEPTH_LIMIT,
+    };
+    let mut source_checks = 0;
+    code.visit_dependencies(&mut budget, &mut |event| {
+        assert!(matches!(event, DefDependency::Source(_)));
+        source_checks += 1;
+        Ok(())
+    })
+    .unwrap();
+    let inspected = CALLABLE_GRAPH_NODE_LIMIT - budget.remaining_nodes;
+    assert!(inspected > 0);
+    // Enter the code and look up its primed authority before walking the body.
+    let code_visits = 2 + inspected + source_checks;
+    let native_before = NODE_LIMIT - code_visits - 1;
+    while builder.graph.charged_visits() < native_before {
+        builder.graph.charge_visit().unwrap();
+    }
+    let host_before = builder.remaining;
+    let mut lowerer = AnalysisValueLowerer::default();
+    builder.code(code, &mut lowerer, 0).unwrap();
+    assert_eq!(builder.graph.charged_visits() - native_before, code_visits);
+    assert_eq!(host_before - builder.remaining, code_visits);
+
+    // A new scalar uses the final native visit and a second host-only visit.
+    builder.add_value(Value::new_none(), &mut lowerer).unwrap();
+    assert_eq!(builder.graph.charged_visits(), NODE_LIMIT);
+    assert_eq!(host_before - builder.remaining, code_visits + 2);
+}
+
 #[test]
 fn value_record_real_list_aliases_and_in_progress_cycle_keep_actual_ids() {
     let module = Module::new();
