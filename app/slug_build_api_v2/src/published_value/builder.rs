@@ -103,20 +103,37 @@ impl PublishedValueArenaBuilder {
         let rows = self.rows.len();
         let literals = self.row_counts.literals;
         let mut literal_storage = None;
-        if literals > 1
-            && let Some(storage) = self.edge_storage.clone()
-        {
-            let work = literal_rows::LiteralDraft::work(rows, literals);
-            let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals);
-            if work <= optional_work
-                && self.packed_backings_fit(work, scratch, literal_rows::GROUPS)
+        if let Some(storage) = self.edge_storage.clone() {
+            let candidate = |templates| {
+                if literals + templates <= 1 {
+                    return None;
+                }
+                let groups = literal_rows::LiteralDraft::group_limit(templates);
+                let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals, templates);
+                let work = literal_rows::LiteralDraft::work(rows, literals + templates);
+                let shift_limit = self
+                    .packed_backing_work_left(scratch, groups)?
+                    .min(optional_work)
+                    .checked_sub(work)?;
+                Some((templates, groups, scratch, work, shift_limit))
+            };
+            if let Some((templates, groups, scratch, work, shift_limit)) =
+                candidate(self.row_counts.templates).or_else(|| candidate(0))
             {
                 self.producer_scratch().charge_bytes(scratch)?;
                 for _ in 0..work {
                     self.charge_visit()?;
                 }
-                let draft = literal_rows::LiteralDraft::inspect(&self.rows, literals);
-                if self.packed_backings_fit(0, draft.bytes, literal_rows::GROUPS) {
+                let draft = literal_rows::LiteralDraft::inspect(
+                    &self.rows,
+                    literals,
+                    templates,
+                    shift_limit,
+                );
+                for _ in 0..draft.shift_work {
+                    self.charge_visit()?;
+                }
+                if self.packed_backings_fit(0, draft.bytes, groups) {
                     let page_bytes = draft.bytes;
                     self.charge_bytes(page_bytes)?;
                     let mut retained = 0;
@@ -127,11 +144,7 @@ impl PublishedValueArenaBuilder {
                             BYTE_LIMIT - self.charged_bytes() + selected.bytes,
                             Some(&selected),
                         )
-                        && self.packed_backings_fit(
-                            0,
-                            layout.bytes() - selected.bytes,
-                            literal_rows::GROUPS,
-                        )
+                        && self.packed_backings_fit(0, layout.bytes() - selected.bytes, groups)
                         && facts.is_some_and(|facts| {
                             layout.retained_records(facts) <= facts.max(RETAINED_FACT_LIMIT)
                         })

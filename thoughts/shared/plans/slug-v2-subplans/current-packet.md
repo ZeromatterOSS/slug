@@ -128,14 +128,14 @@ Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 wor
 Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
-Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The retired
-alias trial grows inherited seeds by 1,223, 276 and 502 source Files. The
-largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses,
-native payloads and ordered child proofs leave 26,313 representatives at
-926,106 visits. The capture trial passes 466 Build API, 235 Analysis and
-eight pinned Bazel checks at O3. Self-cquery reaches zero cross-arena
-provider or depset collisions there. Retire it and move proof to producer seal.
+O3 passes 467 Build API, 234 Analysis and eight pinned Bazel comparisons.
+The largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses
+and ordered child proofs leave 26,313 representatives at 926,106 visits.
+Capture-local reuse reaches zero cross-arena provider or depset collisions.
+At the second node refusal, sealed packing has encoded 608 scalar rows and
+admitted 680 container page descriptors, with 340 shared across arenas.
+The paired fact refusal moves from 132,011 to 131,999. Both node refusals
+remain at 65,542 and 65,720, with 59,638 visits before the largest bind.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

@@ -31,34 +31,32 @@ impl TargetBounds {
     }
 }
 
-#[derive(Clone, Copy)]
-enum EmptyContainer {
-    List,
-    Tuple,
-    Set,
-    Dictionary,
-}
+struct StaticDescriptor;
 
-impl EmptyContainer {
-    fn of(row: &PublishedNode) -> Option<Self> {
+impl StaticDescriptor {
+    fn tag(row: &PublishedNode) -> Option<u8> {
         let (kind, range) = match row {
-            PublishedNode::List(range) => (Self::List, range),
-            PublishedNode::Tuple(range) => (Self::Tuple, range),
-            PublishedNode::Set(range) => (Self::Set, range),
-            PublishedNode::Dictionary(range) => (Self::Dictionary, range),
+            PublishedNode::List(range) => (0, range),
+            PublishedNode::Tuple(range) => (1, range),
+            PublishedNode::Set(range) => (2, range),
+            PublishedNode::Dictionary(range) => (3, range),
+            PublishedNode::Leaf(leaf) => return leaf.fixed_descriptor_tag().map(|tag| tag + 4),
             _ => return None,
         };
         (range.len == 0).then_some(kind)
     }
 
-    fn descriptor(tag: usize) -> Option<&'static PublishedNode> {
+    fn get(tag: usize) -> Option<&'static PublishedNode> {
         const EMPTY: PublishedEdgeRange = PublishedEdgeRange { start: 0, len: 0 };
         // Empty ranges reference no edges regardless of their checked offset.
-        static ROWS: [PublishedNode; 4] = [
+        static ROWS: [PublishedNode; 7] = [
             PublishedNode::List(EMPTY),
             PublishedNode::Tuple(EMPTY),
             PublishedNode::Set(EMPTY),
             PublishedNode::Dictionary(EMPTY),
+            PublishedNode::Leaf(PublishedLeaf::NONE),
+            PublishedNode::Leaf(PublishedLeaf::FALSE),
+            PublishedNode::Leaf(PublishedLeaf::TRUE),
         ];
         ROWS.get(tag)
     }
@@ -68,9 +66,10 @@ impl EmptyContainer {
 struct RowEncoding {
     target_base: i32,
     relative_targets: bool,
-    // Source targets precede rebased empty tags and literal ordinals.
-    empty_start: u32,
-    empty_first: Option<u8>,
+    // Source targets precede rebased static tags and literal ordinals.
+    static_start: u32,
+    static_first: Option<u8>,
+    static_last: u8,
     literal_start: u32,
     bits: u8,
 }
@@ -79,24 +78,25 @@ impl RowEncoding {
     fn new(
         targets: Option<TargetBounds>,
         relative_targets: bool,
-        empty: Option<TargetBounds>,
+        fixed: Option<TargetBounds>,
         literals: u32,
     ) -> Self {
-        let empty_start = targets.map_or(0, |bounds| (bounds.maximum - bounds.minimum + 1) as u32);
+        let static_start = targets.map_or(0, |bounds| (bounds.maximum - bounds.minimum + 1) as u32);
         let codes =
-            empty_start + empty.map_or(0, |bounds| (bounds.maximum - bounds.minimum + 1) as u32);
+            static_start + fixed.map_or(0, |bounds| (bounds.maximum - bounds.minimum + 1) as u32);
         Self {
             target_base: targets.map_or(0, |bounds| bounds.minimum),
             relative_targets,
-            empty_start,
-            empty_first: empty.map(|bounds| bounds.minimum as u8),
+            static_start,
+            static_first: fixed.map(|bounds| bounds.minimum as u8),
+            static_last: fixed.map_or(0, |bounds| bounds.maximum as u8),
             literal_start: if literals == 0 { u32::MAX } else { codes },
             bits: bit_width((codes + literals).saturating_sub(1)),
         }
     }
 
     fn has_aliases(self) -> bool {
-        self.empty_start != 0
+        self.static_start != 0
     }
 
     fn base_at(self, index: usize) -> i32 {
@@ -115,16 +115,18 @@ impl RowEncoding {
             )) = row
         {
             let code = (anchor.0 as i32 - self.base_at(index)) as u32;
-            debug_assert!(code < self.empty_start);
+            debug_assert!(code < self.static_start);
             return Some(code);
         }
-        let first = self.empty_first?;
-        let kind = EmptyContainer::of(row)?;
-        Some(self.empty_start + u32::from(kind as u8 - first))
+        let first = self.static_first?;
+        let kind = StaticDescriptor::tag(row)?;
+        (first..=self.static_last)
+            .contains(&kind)
+            .then(|| self.static_start + u32::from(kind - first))
     }
 
     fn target(self, index: usize, code: u32) -> Option<usize> {
-        (code < self.empty_start).then(|| (self.base_at(index) + code as i32) as usize)
+        (code < self.static_start).then(|| (self.base_at(index) + code as i32) as usize)
     }
 }
 
@@ -167,16 +169,42 @@ impl RowSpan {
 }
 
 #[derive(Clone, Copy, Debug, Default)]
+struct StaticRows {
+    count: usize,
+    span: RowSpan,
+    kinds: TargetBounds,
+}
+
+impl StaticRows {
+    fn observe(&mut self, index: usize, kind: u8) {
+        self.count += 1;
+        self.span.observe(index);
+        self.kinds.observe(i32::from(kind));
+    }
+
+    fn combine(self, other: Self) -> Self {
+        Self {
+            count: self.count + other.count,
+            span: self.span.include(other.span),
+            kinds: TargetBounds {
+                minimum: self.kinds.minimum.min(other.kinds.minimum),
+                maximum: self.kinds.maximum.max(other.kinds.maximum),
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct RowCounts {
     aliases: u32,
     alias_rows: RowSpan,
     absolute: TargetBounds,
     relative: TargetBounds,
-    empty_count: u32,
-    empty_rows: RowSpan,
-    empty_kinds: TargetBounds,
+    empty: StaticRows,
+    scalars: StaticRows,
     source_artifacts: u32,
     pub(super) literals: usize,
+    pub(super) templates: usize,
     file_targets: bool,
 }
 
@@ -192,12 +220,17 @@ impl RowCounts {
             }
         } else if matches!(row, PublishedNode::FileTarget(_)) {
             self.file_targets = true;
-        } else if let Some(kind) = EmptyContainer::of(row) {
-            self.empty_count += 1;
-            self.empty_rows.observe(id.index());
-            self.empty_kinds.observe(kind as i32);
+        } else if let Some(kind) = StaticDescriptor::tag(row) {
+            let rows = if kind < 4 {
+                &mut self.empty
+            } else {
+                &mut self.scalars
+            };
+            rows.observe(id.index(), kind);
         } else if let PublishedNode::Leaf(leaf) = row {
             self.literals += usize::from(leaf.literal().is_some());
+        } else if super::literal_rows::container_template(row).is_some() {
+            self.templates += 1;
         }
     }
 
@@ -268,64 +301,54 @@ impl RowPacking {
         literals: Option<&SelectedLiterals>,
     ) -> Option<Self> {
         let aliases = counts.aliases as usize;
-        let empty_count = counts.empty_count as usize;
         let literal_count = literals.map_or(0, |draft| draft.packed);
         let literal_codes = literals.map_or(0, |draft| draft.unique as u32);
         let literal_rows = literals.map_or_else(RowSpan::default, |draft| draft.span);
-        debug_assert!(aliases + empty_count + literal_count <= rows && rows <= NODE_LIMIT);
-        let alias_encoding = |empty| {
-            let absolute = RowEncoding::new(Some(counts.absolute), false, empty, literal_codes);
-            let relative = RowEncoding::new(Some(counts.relative), true, empty, literal_codes);
+        let fixed_rows = counts.empty.combine(counts.scalars);
+        debug_assert!(aliases + fixed_rows.count + literal_count <= rows && rows <= NODE_LIMIT);
+        let with_aliases = |fixed| {
+            let absolute = RowEncoding::new(Some(counts.absolute), false, fixed, literal_codes);
+            let relative = RowEncoding::new(Some(counts.relative), true, fixed, literal_codes);
             if relative.bits < absolute.bits {
                 relative
             } else {
                 absolute
             }
         };
-        let empty = Some(counts.empty_kinds);
-        // The selected families share one rank index. Layouts with literal
-        // pages also count all page contents and guards in the local seal.
+        // A distant scalar must not expand the mask for densely packed empty
+        // rows. Keep each family available independently as well as together.
         [
-            (literal_count != 0).then(|| {
-                Self::new(
-                    rows,
-                    literal_count,
-                    literal_rows,
-                    RowEncoding::new(None, false, None, literal_codes),
-                    literals,
-                )
-            }),
-            (aliases != 0).then(|| {
-                Self::new(
-                    rows,
-                    aliases + literal_count,
-                    literal_rows.include(counts.alias_rows),
-                    alias_encoding(None),
-                    literals,
-                )
-            }),
-            (empty_count != 0).then(|| {
-                Self::new(
-                    rows,
-                    empty_count + literal_count,
-                    literal_rows.include(counts.empty_rows),
-                    RowEncoding::new(None, false, empty, literal_codes),
-                    literals,
-                )
-            }),
-            (aliases != 0 && empty_count != 0).then(|| {
-                Self::new(
-                    rows,
-                    aliases + empty_count + literal_count,
-                    literal_rows
-                        .include(counts.alias_rows)
-                        .include(counts.empty_rows),
-                    alias_encoding(empty),
-                    literals,
-                )
-            }),
+            StaticRows::default(),
+            fixed_rows,
+            counts.empty,
+            counts.scalars,
         ]
         .into_iter()
+        .flat_map(|fixed| {
+            let kinds = (fixed.count != 0).then_some(fixed.kinds);
+            let span = literal_rows.include(fixed.span);
+            let count = literal_count + fixed.count;
+            [
+                (count != 0).then(|| {
+                    Self::new(
+                        rows,
+                        count,
+                        span,
+                        RowEncoding::new(None, false, kinds, literal_codes),
+                        literals,
+                    )
+                }),
+                (aliases != 0).then(|| {
+                    Self::new(
+                        rows,
+                        count + aliases,
+                        span.include(counts.alias_rows),
+                        with_aliases(kinds),
+                        literals,
+                    )
+                }),
+            ]
+        })
         .flatten()
         .filter(|packing| packing.packed > packing.records() && packing.bytes() <= bytes_left)
         .min_by_key(|packing| (packing.retained_records(rows), packing.bytes()))
@@ -524,9 +547,9 @@ impl PackedRows {
             return None;
         }
         let Some(anchor) = self.encoding.target(index, code) else {
-            let tag = (code - self.encoding.empty_start) as usize
-                + usize::from(self.encoding.empty_first?);
-            return EmptyContainer::descriptor(tag);
+            let tag = (code - self.encoding.static_start) as usize
+                + usize::from(self.encoding.static_first?);
+            return StaticDescriptor::get(tag);
         };
         let (preceding, packed) = self.position(anchor);
         debug_assert!(

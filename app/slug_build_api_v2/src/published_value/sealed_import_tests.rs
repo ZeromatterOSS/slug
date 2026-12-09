@@ -139,6 +139,42 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
 }
 
 #[test]
+fn exact_container_pages_share_descriptors_and_resolve_arena_local_coordinates() {
+    let scope = Arc::new(PackedEdgeStorage::default());
+    let make = |value| {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder.use_packed_edge_storage(Some(scope.clone()));
+        let child = builder.reserve().unwrap();
+        let leaf = builder.boolean_leaf(value).unwrap();
+        builder.set_node(child, leaf).unwrap();
+        builder
+            .set_original_slot(child, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let edges = builder
+            .compact_edges(&[PublishedEdge::Local(child)])
+            .unwrap();
+        for index in 1..65 {
+            let node = builder.reserve().unwrap();
+            builder.set_node(node, PublishedNode::List(edges)).unwrap();
+            builder
+                .set_original_slot(node, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        finish(builder).unwrap()
+    };
+    let a = make(true);
+    let b = make(false);
+    let root = PublishedNodeId::new(64).unwrap();
+    let a = a.value(root).unwrap();
+    let b = b.value(root).unwrap();
+    assert!(std::ptr::eq(a.node(), b.node()));
+    assert!(!a.same_original(&b));
+    assert!(!a.publication_eq(&b));
+    assert_eq!(a.original_slot(), PublishedRootSlot::new(64).ok());
+    assert_eq!(b.original_slot(), PublishedRootSlot::new(64).ok());
+}
+
+#[test]
 fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     let storage = Arc::new(PackedEdgeStorage::default());
     let first_leaf = leaf(4);

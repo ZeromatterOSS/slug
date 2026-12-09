@@ -75,6 +75,19 @@ impl PublishedValueArenaBuilder {
 }
 
 impl PublishedLeaf {
+    pub(super) fn fixed_descriptor_tag(&self) -> Option<u8> {
+        match self.0 {
+            Leaf::None => Some(0),
+            Leaf::Boolean(false) => Some(1),
+            Leaf::Boolean(true) => Some(2),
+            _ => None,
+        }
+    }
+
+    pub(super) const NONE: Self = Self(Leaf::None);
+    pub(super) const FALSE: Self = Self(Leaf::Boolean(false));
+    pub(super) const TRUE: Self = Self(Leaf::Boolean(true));
+
     pub(super) fn literal(&self) -> Option<&CompactString> {
         match &self.0 {
             Leaf::String(value) => Some(value),

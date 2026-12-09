@@ -196,10 +196,12 @@ The native File index cites the anchor and recent alias in one bucket.
 Other aliases use the original identity lookup. Reservation joins each alias
 to its anchor's retention component. At seal, ranked masks and encoded rows
 share one word allocation. Alias codes address anchors through the narrower
-absolute or relative range. Empty container codes borrow a descriptor of
-the exact kind. Selection counts the dense rows, header and words, and
-admission charges both live buffers. Every row keeps its ID and original
-slot, and source aliases keep their storage edges to anchors.
+absolute or relative range. Empty containers, None and booleans use static
+descriptors. Separate spans keep distant scalars from widening empty rows.
+Sealed pages can share ordinary container descriptors with the same kind and
+encoded edge range. Each arena resolves the range in its own coordinates and
+keeps its original slots. Selection counts dense rows, headers and words,
+and the producer pays both live buffers and template ordinal shifts.
 Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
 equality, ordering and hashing. Configured source targets share text in a

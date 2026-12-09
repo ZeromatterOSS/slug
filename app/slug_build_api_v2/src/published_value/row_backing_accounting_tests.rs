@@ -2309,6 +2309,40 @@ fn packed_empty_containers_preserve_kinds_roots_and_source_aliases() {
 }
 
 #[test]
+fn packed_closed_scalars_keep_their_original_slots_and_values() {
+    let build = |pack: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        for index in 0..64 {
+            let scalar = match index % 3 {
+                0 => draft.none_leaf(),
+                1 => draft.boolean_leaf(false),
+                _ => draft.boolean_leaf(true),
+            }
+            .unwrap();
+            row(&mut draft, scalar);
+        }
+        if !pack {
+            draft.row_counts = Default::default();
+        }
+        finish(draft).unwrap()
+    };
+    let packed = build(true);
+    let dense = build(false);
+    assert!(matches!(packed.0.rows, ArenaRows::Packed(_)));
+    assert_eq!(packed.shape().nodes, dense.shape().nodes);
+    // Three static tags require two bits per code. The dense span needs
+    // two code words and a header.
+    assert_eq!(dense.shape().visits - packed.shape().visits, 64 - 3);
+    assert!(packed.shape().bytes < dense.shape().bytes);
+    for (id, _) in packed.local_nodes() {
+        let value = packed.value(id).unwrap();
+        let original = dense.value(id).unwrap();
+        assert!(value.publication_eq(&original));
+        assert_eq!(value.original_slot(), original.original_slot());
+    }
+}
+
+#[test]
 fn packed_uniform_empty_lists_retain_only_the_layout_header() {
     let build = |pack: bool| {
         let mut draft = PublishedValueArenaBuilder::new();
