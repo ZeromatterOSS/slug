@@ -131,12 +131,12 @@ Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 465 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Scalar reservation cuts pre-binding visits from 60,645 to 59,638. The first
 node refusal adds 26 novel Files. Of 9,427 admitted File rows, 2,361 repeat
-an exact occurrence and backing. The other guards independently cover each
-of 31 shards, totaling 3,213 candidate rows. Registered descendant coordinates
-route zero Files. New coordinates route a 243-row shard and move the first
-node refusal from 65,542 to 65,538. The second rises from 65,720 to 65,996 and
-facts rise from 131,426 to 132,290. Retire the trial and trace which downstream
-imports add rows and facts. The 131,072-fact and 27 s gates remain open.
+an exact occurrence and backing. Other guards individually cover 31 shards.
+The retired alias trial routes a 243-row shard. Its three matched inherited
+seeds grow by 1,223, 276 and 502 rows, all source Files. The exact closure
+census agrees with the charged nodes. The control's second refusal still has
+21,246 reachable rows, for at least 86,495 nodes. Measure consumer demand.
+The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
 
