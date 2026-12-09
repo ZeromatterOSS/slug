@@ -4,8 +4,8 @@ use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
 use super::edge_backing::PackedEdgeWords;
 use super::edge_pages::EdgePages;
-use super::edge_pages::EdgeSharingWork;
 use super::rows::NativeCertificate;
+use super::shared_slices::PackingWork;
 use super::*;
 use crate::AnalysisValue;
 use crate::FilesToRunProvider;
@@ -106,39 +106,40 @@ impl PublishedValueArenaBuilder {
         let mut literal_storage = None;
         if let Some(storage) = self.edge_storage.clone() {
             let candidate = |templates| {
-                if literals + templates <= 1 {
+                let descriptors = literals + templates;
+                if descriptors <= 1 {
                     return None;
                 }
                 let groups = literal_rows::LiteralDraft::group_limit(templates);
                 let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals, templates);
-                let work = literal_rows::LiteralDraft::work(rows, literals + templates);
-                let shift_limit = self
+                let limit = self
                     .packed_backing_work_left(scratch, groups)?
-                    .min(optional_work)
-                    .checked_sub(work)?;
-                Some((templates, groups, scratch, work, shift_limit))
+                    .min(optional_work);
+                let minimum = literal_rows::LiteralDraft::attempt_work(rows, descriptors);
+                (minimum <= limit).then_some((templates, groups, scratch, limit))
             };
-            if let Some((templates, groups, scratch, work, shift_limit)) =
+            if let Some((templates, groups, scratch, limit)) =
                 candidate(self.row_counts.templates).or_else(|| candidate(0))
             {
                 self.producer_scratch().charge_bytes(scratch)?;
-                for _ in 0..work {
+                let work = PackingWork::new(limit);
+                let draft =
+                    literal_rows::LiteralDraft::inspect(&self.rows, literals, templates, &work);
+                for _ in 0..limit - work.remaining() {
                     self.charge_visit()?;
                 }
-                let draft = literal_rows::LiteralDraft::inspect(
-                    &self.rows,
-                    literals,
-                    templates,
-                    shift_limit,
-                );
-                for _ in 0..draft.shift_work {
-                    self.charge_visit()?;
-                }
-                if self.packed_backings_fit(0, draft.bytes, groups) {
+                if let Some(draft) = draft
+                    && self.packed_backings_fit(0, draft.bytes, groups)
+                {
                     let page_bytes = draft.bytes;
                     self.charge_bytes(page_bytes)?;
+                    let available = work.remaining();
+                    let selected = draft.seal(&self.rows, &storage.literals, &work);
+                    for _ in 0..available - work.remaining() {
+                        self.charge_visit()?;
+                    }
                     let mut retained = 0;
-                    if let Some(selected) = draft.seal(&self.rows, &storage.literals)
+                    if let Some(selected) = selected
                         && let Some(layout) = packed_rows::RowPacking::select(
                             rows,
                             self.row_counts,
@@ -728,7 +729,7 @@ impl PublishedValueArenaBuilder {
         self.charge_bytes(forecast)?;
         let flat = packed.as_ref().or(self.relocated_edges.as_ref()).unwrap();
         let replaced = flat.relocated_bytes();
-        let work = EdgeSharingWork::new(limit);
+        let work = PackingWork::new(limit);
         let chosen = flat.share_backing(&storage, allow_pages, &work);
         for _ in 0..limit - work.remaining() {
             self.charge_visit()?;

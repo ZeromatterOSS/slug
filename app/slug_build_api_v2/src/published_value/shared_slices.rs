@@ -1,9 +1,36 @@
 //! Weak reuse of checked immutable slices within a workspace.
 
+use std::cell::Cell;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
+
+pub(super) struct PackingWork(Cell<usize>);
+
+impl PackingWork {
+    pub(super) fn new(remaining: usize) -> Self {
+        Self(Cell::new(remaining))
+    }
+
+    pub(super) fn remaining(&self) -> usize {
+        self.0.get()
+    }
+
+    pub(super) fn pay(&self, visits: usize) -> Option<()> {
+        self.0.set(self.remaining().checked_sub(visits)?);
+        Some(())
+    }
+
+    pub(super) fn equal(&self, left: &[u64], right: &[u64]) -> bool {
+        std::ptr::eq(left, right)
+            || (left.len() == right.len()
+                && left
+                    .iter()
+                    .zip(right)
+                    .all(|(a, b)| self.pay(1).is_some() && a == b))
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct SharedSlices<T> {

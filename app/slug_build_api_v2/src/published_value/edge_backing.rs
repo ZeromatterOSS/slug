@@ -2,9 +2,9 @@
 use std::ops::Range;
 
 use super::edge_pages::EdgePages;
-use super::edge_pages::EdgeSharingWork;
 use super::ids::EdgeRun;
 use super::ids::SharedArenaEdges;
+use super::shared_slices::PackingWork;
 use super::shared_slices::SharedSlices;
 use super::*;
 
@@ -987,7 +987,7 @@ impl PackedEdgeWords {
         &self,
         storage: &PackedEdgeStorage,
         allow_pages: bool,
-        work: &EdgeSharingWork,
+        work: &PackingWork,
     ) -> Option<Self> {
         let WordView::Flat(words) = self.words.view() else {
             return None;
@@ -1584,7 +1584,7 @@ impl Default for PackedEdgeStorage {
 }
 
 impl PackedEdgeStorage {
-    fn share_pages(&self, hash: u64, words: &[u64], work: &EdgeSharingWork) -> Option<EdgeWords> {
+    fn share_pages(&self, hash: u64, words: &[u64], work: &PackingWork) -> Option<EdgeWords> {
         work.pay(1)?;
         if let Some(flat) = self.words.find(hash, |prior| work.equal(prior, words)) {
             return Some(EdgeWords::Shared(flat));
@@ -1641,16 +1641,16 @@ fn whole_word_matches_pay_one_hash_and_one_exact_comparison() {
         },
         shared: false,
     };
-    let insert = EdgeSharingWork::new(33);
+    let insert = PackingWork::new(33);
     let first = candidate().share_backing(&storage, false, &insert).unwrap();
     assert_eq!(insert.remaining(), 0);
-    let too_short = EdgeSharingWork::new(64);
+    let too_short = PackingWork::new(64);
     assert!(
         candidate()
             .share_backing(&storage, true, &too_short)
             .is_none()
     );
-    let exact = EdgeSharingWork::new(65);
+    let exact = PackingWork::new(65);
     let second = candidate().share_backing(&storage, true, &exact).unwrap();
     assert_eq!(exact.remaining(), 0);
     assert_eq!(second.shared_backing(), first.shared_backing());

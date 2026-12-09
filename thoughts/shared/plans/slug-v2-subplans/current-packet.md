@@ -128,14 +128,14 @@ Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 wor
 Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 467 Build API, 234 Analysis and eight pinned Bazel comparisons.
+O3 passes 469 Build API, 234 Analysis and eight pinned Bazel comparisons.
 The largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses
 and ordered child proofs leave 26,313 representatives at 926,106 visits.
 Capture-local reuse reaches zero cross-arena provider or depset collisions.
-Resident admission clears both prior storage-node refusals. The O3 replay
-stops at 131,074 retained import facts after 65,046 producer visits.
-The three refusals in the paired O3 slot trial contain no multi-span or
-dense maps. Both lanes hit retained-fact refusals. Retire the ranked layout.
+Resident admission clears both prior storage-node refusals. Linked row codes
+and shared page digests cut descriptor work from 1,312,219 to 1,081,222 visits
+across the paired O3 replay. The largest draft refuses at 131,125 retained
+import facts and 65,149 producer visits.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

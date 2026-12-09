@@ -200,8 +200,11 @@ absolute or relative range. Empty containers, None and booleans use static
 descriptors. Separate spans keep distant scalars from widening empty rows.
 Sealed pages can share ordinary container descriptors with the same kind and
 encoded edge range. Each arena resolves the range in its own coordinates and
-keeps its original slots. Selection counts dense rows, headers and words,
-and the producer pays both live buffers and template ordinal shifts.
+keeps its original slots. Selection counts dense rows, headers and words.
+Inspection links exact duplicates in the code buffer. Accepted pages assign
+the linked ordinals using the same allocation. A bounded work bank pays
+scans, probes, comparisons, copies and shifts. Page digests reuse the key
+hashes from inspection, with exact ordered comparison before sharing.
 Node admission counts each live draft row, each owner charge and the
 certified resident nodes of sealed imports. Exact page guards count a shared
 descriptor body once. Regional seeds carry the same resident subtotal as

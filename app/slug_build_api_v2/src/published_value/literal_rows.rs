@@ -1,10 +1,10 @@
 //! Exact sealed descriptor pages. Coordinates and original slots belong to the arena.
 
-use std::hash::Hash;
-use std::hash::Hasher;
+use std::cmp::Ordering;
 use std::mem::size_of;
 
 use super::packed_rows::RowSpan;
+use super::shared_slices::PackingWork;
 use super::shared_slices::SharedSlices;
 use super::*;
 
@@ -25,19 +25,122 @@ impl LiteralPage {
 }
 
 pub(super) struct LiteralDraft {
-    groups: [Vec<u16>; GROUPS],
-    offered: [usize; GROUPS],
+    groups: [LiteralGroup; GROUPS],
+    codes: Box<[LiteralCode]>,
     pub(super) bytes: usize,
-    pub(super) shift_work: usize,
 }
 
 pub(super) struct SelectedLiterals {
-    pub(super) codes: Box<[u32]>,
+    pub(super) codes: Box<[LiteralCode]>,
     pub(super) pages: Box<[LiteralPage]>,
     pub(super) packed: usize,
     pub(super) span: RowSpan,
     pub(super) unique: usize,
     pub(super) bytes: usize,
+}
+
+// During inspection a representative links to its duplicates. Sealing a page
+// replaces the complete chain with its ordinal in the same buffer.
+#[derive(Clone, Copy)]
+pub(super) struct LiteralCode(u32);
+
+impl LiteralCode {
+    const LINK: u32 = 1 << 31;
+    const UNSELECTED: Self = Self(u32::MAX);
+
+    pub(super) fn ordinal(self) -> Option<u32> {
+        (self.0 < Self::LINK).then_some(self.0)
+    }
+
+    fn next(self) -> Option<usize> {
+        (self.0 != Self::UNSELECTED.0).then_some((self.0 & !Self::LINK) as usize)
+    }
+}
+
+struct LiteralGroup {
+    representatives: Vec<Representative>,
+    hash_sum: u64,
+    hash_xor: u64,
+    offered: usize,
+    bytes: usize,
+    copy_work: usize,
+    declined: bool,
+}
+
+// The high half routes sorted probes before reading the exact descriptor.
+// The low half indexes its checked row for every potential match.
+#[derive(Clone, Copy)]
+struct Representative(u32);
+
+impl Representative {
+    fn new(fingerprint: u16, row: u16) -> Self {
+        Self((u32::from(fingerprint) << u16::BITS) | u32::from(row))
+    }
+
+    fn row(self) -> usize {
+        usize::from(self.0 as u16)
+    }
+
+    fn fingerprint(self) -> u16 {
+        (self.0 >> u16::BITS) as u16
+    }
+}
+
+impl LiteralGroup {
+    fn new(capacity: usize) -> Self {
+        Self {
+            representatives: Vec::with_capacity(capacity),
+            hash_sum: 0,
+            hash_xor: 0,
+            offered: 0,
+            bytes: 2 * size_of::<usize>(),
+            copy_work: 0,
+            declined: false,
+        }
+    }
+
+    fn page(
+        &self,
+        rows: &[Option<PublishedNode>],
+        storage: &SharedSlices<PublishedNode>,
+        templates: bool,
+        work: &PackingWork,
+    ) -> Option<Arc<[PublishedNode]>> {
+        let group = &self.representatives;
+        if group.is_empty() || self.offered > work.remaining() {
+            return None;
+        }
+        // Equal descriptor sets have the same sorted page and digest,
+        // irrespective of their encounter order or duplicate counts.
+        work.pay(2)?;
+        let hash = fxhash::hash64(&(templates, group.len(), self.hash_sum, self.hash_xor));
+        let keys = || {
+            group
+                .iter()
+                .map(|representative| key_at(rows, representative.row()))
+        };
+        let equal = |nodes: &[PublishedNode]| {
+            nodes.len() == group.len()
+                && nodes.iter().zip(keys()).all(|(row, key)| {
+                    descriptor(row, true).and_then(|prior| prior.compare(key, work))
+                        == Some(Ordering::Equal)
+                })
+        };
+        if templates && group.len() == self.offered {
+            // Unique templates can cite a previously sealed exact body.
+            storage.find(hash, equal)
+        } else {
+            storage.try_share(hash, self.bytes, equal, || {
+                work.pay(self.copy_work)?;
+                Some(
+                    group
+                        .iter()
+                        .map(|representative| rows[representative.row()].as_ref().unwrap().clone())
+                        .collect(),
+                )
+            })
+        }
+    }
 }
 
 impl LiteralDraft {
@@ -46,13 +149,13 @@ impl LiteralDraft {
     }
 
     pub(super) fn scratch_bytes(rows: usize, strings: usize, templates: usize) -> usize {
-        rows * size_of::<u32>()
-            + (STRING_GROUPS * strings + TEMPLATE_GROUPS * templates) * size_of::<u16>()
+        rows * size_of::<LiteralCode>()
+            + (STRING_GROUPS * strings + TEMPLATE_GROUPS * templates) * size_of::<Representative>()
     }
 
-    pub(super) fn work(rows: usize, descriptors: usize) -> usize {
-        // Scan every row on both passes. Each candidate pays for sorted lookup,
-        // hashing and the exact page comparison or its construction.
+    pub(super) fn attempt_work(rows: usize, descriptors: usize) -> usize {
+        // Screen optional attempts with the descriptor forecast. Individual
+        // operations debit the bank as they execute.
         let probes = (usize::BITS - descriptors.leading_zeros()) as usize + 1;
         2 * rows + descriptors * (2 * probes + 7)
     }
@@ -61,141 +164,125 @@ impl LiteralDraft {
         rows: &[Option<PublishedNode>],
         strings: usize,
         templates: usize,
-        shift_limit: usize,
-    ) -> Self {
-        let mut groups = std::array::from_fn(|i| {
-            Vec::with_capacity(if i < STRING_GROUPS {
+        work: &PackingWork,
+    ) -> Option<Self> {
+        work.pay(
+            rows.len()
+                .div_ceil(size_of::<u64>() / size_of::<LiteralCode>()),
+        )?;
+        let mut codes = vec![LiteralCode::UNSELECTED; rows.len()].into_boxed_slice();
+        let mut groups = std::array::from_fn(|index| {
+            LiteralGroup::new(if index < STRING_GROUPS {
                 strings
             } else {
                 templates
             })
         });
-        let mut offered = [0; GROUPS];
-        let mut declined = [false; TEMPLATE_GROUPS];
-        let mut shift_work = 0;
         for (index, row) in rows.iter().enumerate() {
+            work.pay(1)?;
             let Some(key) = row.as_ref().and_then(|row| descriptor(row, templates != 0)) else {
                 continue;
             };
-            let lane = key.group();
-            let template = lane.checked_sub(STRING_GROUPS);
-            if template.is_some_and(|i| declined[i]) {
+            work.pay(key.content_work())?;
+            let hash = key.bucket_hash();
+            let fingerprint = (hash >> 2) as u16;
+            let group = &mut groups[key.group(hash)];
+            if group.declined {
                 continue;
             }
-            offered[lane] += 1;
-            let group = &mut groups[lane];
-            if let Err(position) = lookup(group, rows, key) {
-                if let Some(template) = template {
-                    // Insertion shifts the packed ordinals. Pay this separately
-                    // so accepting template pages cannot exhaust the seal bank.
-                    let shifts =
-                        (group.len() - position).div_ceil(size_of::<u64>() / size_of::<u16>());
-                    if shifts > shift_limit - shift_work {
-                        declined[template] = true;
-                        group.clear();
+            let representatives = &mut group.representatives;
+            match lookup(representatives, rows, key, fingerprint, work)? {
+                Ok(position) => {
+                    work.pay(1)?;
+                    let leader = representatives[position].row();
+                    codes[index] = std::mem::replace(
+                        &mut codes[leader],
+                        LiteralCode(LiteralCode::LINK | index as u32),
+                    );
+                }
+                Err(position) => {
+                    let shifts = (representatives.len() - position)
+                        .div_ceil(size_of::<u64>() / size_of::<Representative>());
+                    if work.pay(1 + shifts).is_none() {
+                        group.declined = true;
+                        representatives.clear();
                         continue;
                     }
-                    shift_work += shifts;
+                    representatives.insert(
+                        position,
+                        Representative::new(
+                            fingerprint,
+                            u16::try_from(index).expect("checked descriptor row"),
+                        ),
+                    );
+                    group.bytes += size_of::<PublishedNode>()
+                        + row
+                            .as_ref()
+                            .and_then(literal)
+                            .filter(|text| text.is_heap_allocated())
+                            .map_or(0, |text| text.capacity());
+                    group.hash_sum = group.hash_sum.wrapping_add(hash);
+                    group.hash_xor ^= hash;
+                    group.copy_work += key.content_work();
                 }
-                group.insert(
-                    position,
-                    u16::try_from(index).expect("checked descriptor row"),
-                );
             }
+            group.offered += 1;
         }
         let bytes = groups
             .iter()
-            .filter(|group| !group.is_empty())
-            .map(|group| page_bytes(group, rows) + size_of::<LiteralPage>())
+            .filter(|group| !group.representatives.is_empty())
+            .map(|group| group.bytes + size_of::<LiteralPage>())
             .sum();
-        Self {
+        Some(Self {
             groups,
-            offered,
+            codes,
             bytes,
-            shift_work,
-        }
+        })
     }
 
     pub(super) fn seal(
-        self,
+        mut self,
         rows: &[Option<PublishedNode>],
         storage: &SharedSlices<PublishedNode>,
+        work: &PackingWork,
     ) -> Option<SelectedLiterals> {
         let mut accepted: [Option<LiteralPage>; GROUPS] = std::array::from_fn(|_| None);
-        let mut offsets = [None; GROUPS];
         let mut unique = 0;
         let mut bytes = 0;
         let mut page_count = 0;
+        let mut packed = 0;
+        let mut span = RowSpan::default();
         for (index, group) in self.groups.iter().enumerate() {
-            if group.is_empty() {
+            let Some(page) = group.page(rows, storage, index >= STRING_GROUPS, work) else {
+                continue;
+            };
+            if work.pay(group.offered).is_none() {
                 continue;
             }
-            let keys = || group.iter().map(|&index| key_at(rows, index));
-            let create = || {
-                group
-                    .iter()
-                    .map(|&index| rows[usize::from(index)].as_ref().unwrap().clone())
-                    .collect::<Arc<[_]>>()
-            };
-            let mut hash = fxhash::FxHasher64::default();
-            group.len().hash(&mut hash);
-            for key in keys() {
-                key.hash(&mut hash);
+            for (offset, head) in group.representatives.iter().enumerate() {
+                let code = LiteralCode((unique + offset) as u32);
+                let mut next = Some(head.row());
+                while let Some(row) = next {
+                    span.observe(row);
+                    next = std::mem::replace(&mut self.codes[row], code).next();
+                }
             }
-            let page_bytes = page_bytes(group, rows);
-            let hash = hash.finish();
-            let equal = |nodes: &[PublishedNode]| {
-                nodes.len() == group.len()
-                    && nodes
-                        .iter()
-                        .zip(keys())
-                        .all(|(row, key)| descriptor(row, true) == Some(key))
-            };
-            let prior = if index >= STRING_GROUPS && group.len() == self.offered[index] {
-                // A page of unique templates earns its code lane only when a
-                // sealed producer already owns the exact body.
-                storage.find(hash, equal)
-            } else {
-                storage.share(hash, page_bytes, equal, create)
-            };
-            if let Some(page) = prior {
-                offsets[index] = Some(unique);
-                unique += page.len();
-                page_count += 1;
-                bytes += page_bytes + size_of::<LiteralPage>();
-                accepted[index] = Some(LiteralPage {
-                    rows: page,
-                    bytes: page_bytes,
-                });
-            }
+            packed += group.offered;
+            unique += page.len();
+            page_count += 1;
+            bytes += group.bytes + size_of::<LiteralPage>();
+            accepted[index] = Some(LiteralPage {
+                rows: page,
+                bytes: group.bytes,
+            });
         }
         if page_count == 0 {
             return None;
         }
-        let mut packed = 0;
-        let mut span = RowSpan::default();
-        let codes = rows
-            .iter()
-            .enumerate()
-            .map(|(row_index, row)| {
-                let Some(key) = row.as_ref().and_then(|row| descriptor(row, true)) else {
-                    return 0;
-                };
-                let group = key.group();
-                let Some(offset) = offsets[group] else {
-                    return 0;
-                };
-                let index =
-                    lookup(&self.groups[group], rows, key).expect("checked descriptor lookup");
-                packed += 1;
-                span.observe(row_index);
-                (offset + index + 1) as u32
-            })
-            .collect();
         let mut pages = Vec::with_capacity(page_count);
         pages.extend(accepted.into_iter().flatten());
         Some(SelectedLiterals {
-            codes,
+            codes: self.codes,
             pages: pages.into_boxed_slice(),
             packed,
             span,
@@ -219,12 +306,42 @@ enum Descriptor<'a> {
 }
 
 impl Descriptor<'_> {
-    fn group(self) -> usize {
+    fn content_work(self) -> usize {
         match self {
-            Self::String(text) => fxhash::hash64(text.as_bytes()) as usize & (STRING_GROUPS - 1),
-            Self::Container(..) => {
-                STRING_GROUPS + (fxhash::hash64(&self) as usize & (TEMPLATE_GROUPS - 1))
+            Self::String(text) => text.len().div_ceil(size_of::<u64>()).max(1),
+            Self::Container(..) => 1,
+        }
+    }
+
+    fn compare(self, other: Self, work: &PackingWork) -> Option<Ordering> {
+        let visits = match (self, other) {
+            (Self::String(left), Self::String(right)) => {
+                if std::ptr::eq(left, right) {
+                    work.pay(1)?;
+                    return Some(Ordering::Equal);
+                }
+                left.len()
+                    .min(right.len())
+                    .div_ceil(size_of::<u64>())
+                    .max(1)
             }
+            _ => 1,
+        };
+        work.pay(visits)?;
+        Some(self.cmp(&other))
+    }
+
+    fn bucket_hash(self) -> u64 {
+        match self {
+            Self::String(text) => fxhash::hash64(text.as_bytes()),
+            Self::Container(..) => fxhash::hash64(&self),
+        }
+    }
+
+    fn group(self, hash: u64) -> usize {
+        match self {
+            Self::String(_) => hash as usize & (STRING_GROUPS - 1),
+            Self::Container(..) => STRING_GROUPS + (hash as usize & (TEMPLATE_GROUPS - 1)),
         }
     }
 }
@@ -253,28 +370,82 @@ fn descriptor(row: &PublishedNode, templates: bool) -> Option<Descriptor<'_>> {
     None
 }
 
-fn key_at(rows: &[Option<PublishedNode>], index: u16) -> Descriptor<'_> {
-    rows[usize::from(index)]
+fn key_at(rows: &[Option<PublishedNode>], index: usize) -> Descriptor<'_> {
+    rows[index]
         .as_ref()
         .and_then(|row| descriptor(row, true))
         .expect("checked descriptor row")
 }
 
 fn lookup(
-    group: &[u16],
+    group: &[Representative],
     rows: &[Option<PublishedNode>],
     key: Descriptor<'_>,
-) -> Result<usize, usize> {
-    group.binary_search_by(|&index| key_at(rows, index).cmp(&key))
+    fingerprint: u16,
+    work: &PackingWork,
+) -> Option<Result<usize, usize>> {
+    let mut start = 0;
+    let mut end = group.len();
+    while start < end {
+        let mid = start + (end - start) / 2;
+        work.pay(1)?;
+        let representative = group[mid];
+        let order = match representative.fingerprint().cmp(&fingerprint) {
+            Ordering::Equal => key_at(rows, representative.row()).compare(key, work)?,
+            order => order,
+        };
+        match order {
+            Ordering::Less => start = mid + 1,
+            Ordering::Equal => return Some(Ok(mid)),
+            Ordering::Greater => end = mid,
+        }
+    }
+    Some(Err(start))
 }
 
-fn page_bytes(group: &[u16], rows: &[Option<PublishedNode>]) -> usize {
-    2 * size_of::<usize>()
-        + group.len() * size_of::<PublishedNode>()
-        + group
+#[test]
+fn sealing_one_page_keeps_other_duplicate_chains_unselected() {
+    let bucket = |text| {
+        let descriptor = Descriptor::String(text);
+        descriptor.group(descriptor.bucket_hash())
+    };
+    let first = bucket("a");
+    let other = ["b", "c", "d", "e"]
+        .into_iter()
+        .find(|text| bucket(text) != first)
+        .unwrap();
+    let rows = ["a", other, "a", other, "a", other]
+        .map(|text| Some(PublishedScalar::String(text).into_node()));
+    let draft = LiteralDraft::inspect(&rows, rows.len(), 0, &PackingWork::new(100)).unwrap();
+    // One digest, lookup and copy followed by three ordinal writes.
+    let work = PackingWork::new(6);
+    let selected = draft.seal(&rows, &SharedSlices::new(4096), &work).unwrap();
+    assert_eq!(work.remaining(), 0);
+    assert_eq!(selected.packed, 3);
+    assert_eq!(selected.unique, 1);
+    let a = (first < bucket(other)).then_some(0);
+    let b = a.is_none().then_some(0);
+    assert_eq!(
+        selected
+            .codes
             .iter()
-            .filter_map(|&index| rows[usize::from(index)].as_ref().and_then(literal))
-            .filter(|text| text.is_heap_allocated())
-            .map(|text| text.capacity())
-            .sum::<usize>()
+            .map(|code| code.ordinal())
+            .collect::<Vec<_>>(),
+        [a, b, a, b, a, b]
+    );
+}
+
+#[test]
+fn matching_fingerprints_still_require_equal_descriptors() {
+    let rows = ["alpha", "omega"].map(|text| Some(PublishedScalar::String(text).into_node()));
+    let group = [Representative::new(19, 0), Representative::new(19, 1)];
+    let work = PackingWork::new(20);
+    assert_eq!(
+        lookup(&group, &rows, Descriptor::String("omega"), 19, &work),
+        Some(Ok(1))
+    );
+    assert_eq!(
+        lookup(&group, &rows, Descriptor::String("between"), 19, &work),
+        Some(Err(1))
+    );
 }

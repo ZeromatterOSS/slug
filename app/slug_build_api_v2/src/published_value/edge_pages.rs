@@ -1,40 +1,14 @@
 //! Preserve the numerical word sequence while sharing immutable pages.
 
-use std::cell::Cell;
 use std::mem::size_of;
 
+use super::shared_slices::PackingWork;
 use super::shared_slices::SharedSlices;
 use super::*;
 
 const PAGE_WORDS: usize = 16;
 const RANK_BITS: usize = 16;
 const PAGES_PER_MASK: usize = u64::BITS as usize - RANK_BITS;
-
-pub(super) struct EdgeSharingWork(Cell<usize>);
-
-impl EdgeSharingWork {
-    pub(super) fn new(remaining: usize) -> Self {
-        Self(Cell::new(remaining))
-    }
-
-    pub(super) fn remaining(&self) -> usize {
-        self.0.get()
-    }
-
-    pub(super) fn pay(&self, visits: usize) -> Option<()> {
-        self.0.set(self.remaining().checked_sub(visits)?);
-        Some(())
-    }
-
-    pub(super) fn equal(&self, left: &[u64], right: &[u64]) -> bool {
-        std::ptr::eq(left, right)
-            || (left.len() == right.len()
-                && left
-                    .iter()
-                    .zip(right)
-                    .all(|(a, b)| self.pay(1).is_some() && a == b))
-    }
-}
 
 #[derive(Debug, Allocative)]
 pub(super) struct EdgePages {
@@ -70,7 +44,7 @@ impl EdgePages {
     pub(super) fn pack(
         words: &[u64],
         storage: &SharedSlices<u64>,
-        work: &EdgeSharingWork,
+        work: &PackingWork,
     ) -> Option<Self> {
         let page_count = Self::page_count(words.len());
         assert!(page_count <= u16::MAX as usize);
@@ -141,7 +115,7 @@ impl EdgePages {
         }
     }
 
-    pub(super) fn matches(&self, words: &[u64], work: &EdgeSharingWork) -> bool {
+    pub(super) fn matches(&self, words: &[u64], work: &PackingWork) -> bool {
         self.len == words.len()
             && words
                 .iter()
@@ -200,7 +174,7 @@ fn shared_pages_and_private_words_cross_directory_and_tail_boundaries() {
             }
         })
         .collect();
-    let work = EdgeSharingWork::new(100_000);
+    let work = PackingWork::new(100_000);
     let pages = EdgePages::pack(&words, &storage, &work).unwrap();
     assert_eq!(pages.masks.len(), 2);
     assert!(!pages.pages.is_empty() && pages.private.len() > 3);

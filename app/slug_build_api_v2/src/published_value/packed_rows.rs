@@ -3,6 +3,7 @@
 use std::mem::size_of;
 
 use super::edge_backing::PackedEdgeWords;
+use super::literal_rows::LiteralCode;
 use super::literal_rows::LiteralPage;
 use super::literal_rows::SelectedLiterals;
 use super::*;
@@ -262,7 +263,7 @@ pub(super) struct RowPacking {
 
 pub(super) struct PreparedRowPacking {
     pub(super) layout: RowPacking,
-    pub(super) literal_codes: Box<[u32]>,
+    pub(super) literal_codes: Box<[LiteralCode]>,
     pub(super) literals: Box<[LiteralPage]>,
 }
 
@@ -385,7 +386,7 @@ impl RowPacking {
     pub(super) fn pack(
         self,
         draft: Vec<Option<PublishedNode>>,
-        literal_codes: &[u32],
+        literal_codes: &[LiteralCode],
         literals: Box<[LiteralPage]>,
     ) -> Result<Box<PackedRows>, PublishedValueError> {
         if draft.len() != self.rows {
@@ -406,8 +407,11 @@ impl RowPacking {
                 block = (packed as u64) << rows_per_block;
             }
             let mut row = row.ok_or(PublishedValueError::Invalid("incomplete row"))?;
-            let literal = literal_codes.get(index).copied().unwrap_or(0);
-            let code = match literal.checked_sub(1) {
+            let literal = literal_codes
+                .get(index)
+                .copied()
+                .and_then(LiteralCode::ordinal);
+            let code = match literal {
                 Some(code) => Some(self.encoding.literal_start + code),
                 None => self.encoding.encode(index, &row),
             };
