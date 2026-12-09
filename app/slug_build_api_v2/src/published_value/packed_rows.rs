@@ -206,6 +206,7 @@ pub(super) struct RowCounts {
     source_artifacts: u32,
     pub(super) literals: usize,
     pub(super) templates: usize,
+    pub(super) derived_files: usize,
     file_targets: bool,
 }
 
@@ -232,6 +233,8 @@ impl RowCounts {
             self.literals += usize::from(leaf.literal().is_some());
         } else if super::literal_rows::container_template(row).is_some() {
             self.templates += 1;
+        } else if super::literal_rows::derived_file_ordinal(row).is_some() {
+            self.derived_files += 1;
         }
     }
 
@@ -550,14 +553,9 @@ impl PackedRows {
         }
         let code = self.code(ordinal);
         if let Some(literal) = code.checked_sub(self.encoding.literal_start) {
-            let mut index = literal as usize;
-            for page in &self.literals {
-                if index < page.rows.len() {
-                    return page.rows.get(index);
-                }
-                index -= page.rows.len();
-            }
-            return None;
+            let page = self.literals.partition_point(|page| page.first <= literal);
+            let page = self.literals.get(page.checked_sub(1)?)?;
+            return page.rows.get((literal - page.first) as usize);
         }
         let Some(anchor) = self.encoding.target(index, code) else {
             let tag = (code - self.encoding.static_start) as usize

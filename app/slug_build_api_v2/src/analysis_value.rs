@@ -1940,6 +1940,11 @@ impl AnalysisValue {
         Arc::ptr_eq(&self.projected().0, &other.projected().0)
     }
 
+    /// Address for comparing guarded native descriptors within publication.
+    pub(crate) fn storage_address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     /// Retain a phase-local identity key for an ordinary native container.
     /// Shared keys allow materializers to restore aliases across publication
     /// roots. FrozenHeap may canonically intern empty lists and tuples; this

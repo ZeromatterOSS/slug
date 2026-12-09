@@ -128,15 +128,15 @@ Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 wor
 Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 469 Build API, 234 Analysis and eight pinned Bazel comparisons.
+O3 passes 470 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
-The largest consumer needs 90,865 of 90,904 rows. Its 8,964 native File
-rows hold derived outputs and repeat 8,294 times across arenas and twice
-locally. Across 32-output ordinal ranges, 635 of 935 multirow pages repeat
-exactly and cover 6,237 duplicate slots. Use this layout for the next
-shared descriptor trial. Retire HeaderInfo after equal packed credit in
-paired O3 runs. The 131,072-fact and 27 s self-cquery gates remain open.
+Derived File pages share exact descriptor groups in 32-output ordinal
+ranges. The paired extended replay credits 36,903 descriptor rows across
+admissions. The 12,662-row draft moves from a 131,122-fact import refusal
+to producer visits. Two earlier import closures still refuse, including
+a 3,486-row import at 137,070 facts. Both lanes reach 386 Archives and
+433 finalizations. The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
 

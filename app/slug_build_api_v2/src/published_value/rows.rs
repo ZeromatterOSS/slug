@@ -314,7 +314,7 @@ pub struct PublishedCcVariables {
 }
 /// Complete successful strict-audit facts, independent of producer history.
 /// Depth is relative ordinary containment, never typed depset DAG height.
-#[derive(Debug, Clone, Copy, Allocative)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub(super) struct NativeCertificate {
     visits: u32,
     feature_model_visits: u32,

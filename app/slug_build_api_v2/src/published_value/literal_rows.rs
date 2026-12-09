@@ -1,6 +1,8 @@
 //! Exact sealed descriptor pages. Coordinates and original slots belong to the arena.
 
 use std::cmp::Ordering;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::mem::size_of;
 
 use super::packed_rows::RowSpan;
@@ -11,28 +13,38 @@ use super::*;
 const STRING_GROUPS: usize = 4;
 const TEMPLATE_GROUPS: usize = 4;
 const GROUPS: usize = STRING_GROUPS + TEMPLATE_GROUPS;
+const DERIVED_OUTPUTS_PER_PAGE: u32 = 32;
+
+const _: () = assert!(BYTE_LIMIT <= u32::MAX as usize);
 
 #[derive(Debug, Allocative)]
 pub(super) struct LiteralPage {
     pub(super) rows: Arc<[PublishedNode]>,
-    bytes: usize,
+    pub(super) first: u32,
+    bytes: u32,
 }
 
 impl LiteralPage {
     pub(super) fn backing(&self) -> (usize, usize, usize) {
-        (self.rows.as_ptr() as usize, self.rows.len(), self.bytes)
+        (
+            self.rows.as_ptr() as usize,
+            self.rows.len(),
+            self.bytes as usize,
+        )
     }
 }
 
 pub(super) struct LiteralDraft {
     groups: [LiteralGroup; GROUPS],
+    files: Vec<FileRow>,
     codes: Box<[LiteralCode]>,
     pub(super) bytes: usize,
+    pub(super) page_bound: usize,
 }
 
 pub(super) struct SelectedLiterals {
     pub(super) codes: Box<[LiteralCode]>,
-    pub(super) pages: Box<[LiteralPage]>,
+    pub(super) pages: Vec<LiteralPage>,
     pub(super) packed: usize,
     pub(super) span: RowSpan,
     pub(super) unique: usize,
@@ -54,6 +66,10 @@ impl LiteralCode {
 
     fn next(self) -> Option<usize> {
         (self.0 != Self::UNSELECTED.0).then_some((self.0 & !Self::LINK) as usize)
+    }
+
+    fn link(codes: &mut [Self], leader: usize, row: usize) {
+        codes[row] = std::mem::replace(&mut codes[leader], Self(Self::LINK | row as u32));
     }
 }
 
@@ -143,27 +159,159 @@ impl LiteralGroup {
     }
 }
 
-impl LiteralDraft {
-    pub(super) fn group_limit(templates: usize) -> usize {
-        STRING_GROUPS + TEMPLATE_GROUPS * usize::from(templates != 0)
+#[derive(Clone, Copy, Eq, Hash, Ord, PartialEq, PartialOrd)]
+struct FileKey {
+    output: u32,
+    allocation: usize,
+    certificate: NativeCertificate,
+}
+
+impl FileKey {
+    fn of(row: &PublishedNode) -> Option<Self> {
+        let PublishedNode::Native(atom) = row else {
+            return None;
+        };
+        Some(Self {
+            output: file_ordinal(atom)?,
+            allocation: atom.value().storage_address(),
+            certificate: atom.1,
+        })
     }
 
-    pub(super) fn scratch_bytes(rows: usize, strings: usize, templates: usize) -> usize {
+    fn page(self) -> u32 {
+        self.output / DERIVED_OUTPUTS_PER_PAGE
+    }
+}
+
+// Keep each arena's file keys in one short scratch vector. The sealed page
+// owns its AnalysisValues, so the allocation keys stay guarded on every hit.
+struct FileRow {
+    key: FileKey,
+    leader: u32,
+    offered: u32,
+}
+
+fn file_ordinal(atom: &PurePublishedAtom) -> Option<u32> {
+    let crate::AnalysisValueKind::Artifact(crate::AnalysisArtifact::Derived { output, .. }) =
+        atom.value().kind()
+    else {
+        return None;
+    };
+    Some(output.backing_ordinal()?.get())
+}
+
+pub(super) fn derived_file_ordinal(row: &PublishedNode) -> Option<u32> {
+    match row {
+        PublishedNode::Native(atom) => file_ordinal(atom),
+        _ => None,
+    }
+}
+
+fn file_groups(files: &[FileRow]) -> impl Iterator<Item = &[FileRow]> {
+    files
+        .chunk_by(|left, right| left.key.page() == right.key.page())
+        .filter(|group| group.len() > 1)
+}
+
+fn insert_file(
+    files: &mut Vec<FileRow>,
+    codes: &mut [LiteralCode],
+    key: FileKey,
+    row: usize,
+    work: &PackingWork,
+) -> Option<()> {
+    work.pay(1 + probe_bound(files.len()))?;
+    match files.binary_search_by_key(&key, |file| file.key) {
+        Ok(index) => {
+            let file = &mut files[index];
+            LiteralCode::link(codes, file.leader as usize, row);
+            file.offered += 1;
+        }
+        Err(index) => {
+            let shifts = (files.len() - index) * size_of::<FileRow>();
+            work.pay(shifts.div_ceil(size_of::<u64>()))?;
+            files.insert(
+                index,
+                FileRow {
+                    key,
+                    leader: row as u32,
+                    offered: 1,
+                },
+            );
+        }
+    }
+    Some(())
+}
+
+fn probe_bound(len: usize) -> usize {
+    (usize::BITS - len.leading_zeros()) as usize + 1
+}
+
+fn file_page(
+    group: &[FileRow],
+    rows: &[Option<PublishedNode>],
+    storage: &SharedSlices<PublishedNode>,
+    bytes: usize,
+    work: &PackingWork,
+) -> Option<Arc<[PublishedNode]>> {
+    work.pay(2 + group.len())?;
+    let mut hash = fxhash::FxHasher64::default();
+    (DERIVED_OUTPUTS_PER_PAGE, group.len()).hash(&mut hash);
+    for file in group {
+        file.key.hash(&mut hash);
+    }
+    storage.try_share(
+        hash.finish(),
+        bytes,
+        |prior| {
+            prior.len() == group.len()
+                && prior
+                    .iter()
+                    .zip(group)
+                    .all(|(row, file)| work.pay(1).is_some() && FileKey::of(row) == Some(file.key))
+        },
+        || {
+            work.pay(group.len())?;
+            Some(
+                group
+                    .iter()
+                    .map(|file| rows[file.leader as usize].as_ref().unwrap().clone())
+                    .collect(),
+            )
+        },
+    )
+}
+
+impl LiteralDraft {
+    pub(super) fn group_limit(strings: usize, templates: usize) -> usize {
+        STRING_GROUPS * usize::from(strings != 0) + TEMPLATE_GROUPS * usize::from(templates != 0)
+    }
+
+    pub(super) fn scratch_bytes(
+        rows: usize,
+        strings: usize,
+        templates: usize,
+        files: usize,
+    ) -> usize {
         rows * size_of::<LiteralCode>()
             + (STRING_GROUPS * strings + TEMPLATE_GROUPS * templates) * size_of::<Representative>()
+            + files * size_of::<FileRow>()
+            + (Self::group_limit(strings, templates) + files / 2) * size_of::<LiteralPage>()
     }
 
-    pub(super) fn attempt_work(rows: usize, descriptors: usize) -> usize {
+    pub(super) fn attempt_work(rows: usize, descriptors: usize, files: usize) -> usize {
         // Screen optional attempts with the descriptor forecast. Individual
         // operations debit the bank as they execute.
-        let probes = (usize::BITS - descriptors.leading_zeros()) as usize + 1;
-        2 * rows + descriptors * (2 * probes + 7)
+        2 * rows
+            + descriptors * (2 * probe_bound(descriptors) + 7)
+            + files * (probe_bound(files) + 7)
     }
 
     pub(super) fn inspect(
         rows: &[Option<PublishedNode>],
         strings: usize,
         templates: usize,
+        files: usize,
         work: &PackingWork,
     ) -> Option<Self> {
         work.pay(
@@ -171,6 +319,8 @@ impl LiteralDraft {
                 .div_ceil(size_of::<u64>() / size_of::<LiteralCode>()),
         )?;
         let mut codes = vec![LiteralCode::UNSELECTED; rows.len()].into_boxed_slice();
+        let mut file_rows = Vec::with_capacity(files);
+        let mut collect_files = files != 0;
         let mut groups = std::array::from_fn(|index| {
             LiteralGroup::new(if index < STRING_GROUPS {
                 strings
@@ -180,6 +330,13 @@ impl LiteralDraft {
         });
         for (index, row) in rows.iter().enumerate() {
             work.pay(1)?;
+            if collect_files && let Some(key) = row.as_ref().and_then(FileKey::of) {
+                if insert_file(&mut file_rows, &mut codes, key, index, work).is_none() {
+                    file_rows.clear();
+                    collect_files = false;
+                }
+                continue;
+            }
             let Some(key) = row.as_ref().and_then(|row| descriptor(row, templates != 0)) else {
                 continue;
             };
@@ -195,10 +352,7 @@ impl LiteralDraft {
                 Ok(position) => {
                     work.pay(1)?;
                     let leader = representatives[position].row();
-                    codes[index] = std::mem::replace(
-                        &mut codes[leader],
-                        LiteralCode(LiteralCode::LINK | index as u32),
-                    );
+                    LiteralCode::link(&mut codes, leader, index);
                 }
                 Err(position) => {
                     let shifts = (representatives.len() - position)
@@ -228,67 +382,107 @@ impl LiteralDraft {
             }
             group.offered += 1;
         }
-        let bytes = groups
-            .iter()
-            .filter(|group| !group.representatives.is_empty())
-            .map(|group| group.bytes + size_of::<LiteralPage>())
-            .sum();
+        let mut bytes = 0;
+        let mut page_bound = 0;
+        for group in &groups {
+            if !group.representatives.is_empty() {
+                bytes += group.bytes + size_of::<LiteralPage>();
+                page_bound += 1;
+            }
+        }
+        if work.pay(2 * file_rows.len()).is_some() {
+            for group in file_groups(&file_rows) {
+                bytes += file_page_bytes(group.len()) + size_of::<LiteralPage>();
+                page_bound += 1;
+            }
+        } else {
+            file_rows.clear();
+        }
         Some(Self {
             groups,
+            files: file_rows,
             codes,
             bytes,
+            page_bound,
         })
     }
 
     pub(super) fn seal(
-        mut self,
+        self,
         rows: &[Option<PublishedNode>],
         storage: &SharedSlices<PublishedNode>,
         work: &PackingWork,
     ) -> Option<SelectedLiterals> {
-        let mut accepted: [Option<LiteralPage>; GROUPS] = std::array::from_fn(|_| None);
-        let mut unique = 0;
-        let mut bytes = 0;
-        let mut page_count = 0;
-        let mut packed = 0;
-        let mut span = RowSpan::default();
+        let mut selected = SelectedLiterals {
+            codes: self.codes,
+            pages: Vec::with_capacity(self.page_bound),
+            packed: 0,
+            span: RowSpan::default(),
+            unique: 0,
+            bytes: 0,
+        };
         for (index, group) in self.groups.iter().enumerate() {
             let Some(page) = group.page(rows, storage, index >= STRING_GROUPS, work) else {
                 continue;
             };
-            if work.pay(group.offered).is_none() {
-                continue;
-            }
-            for (offset, head) in group.representatives.iter().enumerate() {
-                let code = LiteralCode((unique + offset) as u32);
-                let mut next = Some(head.row());
-                while let Some(row) = next {
-                    span.observe(row);
-                    next = std::mem::replace(&mut self.codes[row], code).next();
-                }
-            }
-            packed += group.offered;
-            unique += page.len();
-            page_count += 1;
-            bytes += group.bytes + size_of::<LiteralPage>();
-            accepted[index] = Some(LiteralPage {
-                rows: page,
-                bytes: group.bytes,
-            });
+            selected.push(
+                page,
+                group.bytes,
+                group.offered,
+                group.representatives.iter().map(|row| row.row()),
+                work,
+            );
         }
-        if page_count == 0 {
-            return None;
+        for group in file_groups(&self.files) {
+            let bytes = file_page_bytes(group.len());
+            if let Some(page) = file_page(group, rows, storage, bytes, work) {
+                let offered = group.iter().map(|file| file.offered as usize).sum();
+                selected.push(
+                    page,
+                    bytes,
+                    offered,
+                    group.iter().map(|file| file.leader as usize),
+                    work,
+                );
+            }
         }
-        let mut pages = Vec::with_capacity(page_count);
-        pages.extend(accepted.into_iter().flatten());
-        Some(SelectedLiterals {
-            codes: self.codes,
-            pages: pages.into_boxed_slice(),
-            packed,
-            span,
-            unique,
-            bytes,
-        })
+        (!selected.pages.is_empty()).then_some(selected)
+    }
+}
+
+fn file_page_bytes(rows: usize) -> usize {
+    2 * size_of::<usize>() + rows * size_of::<PublishedNode>()
+}
+
+impl SelectedLiterals {
+    fn push(
+        &mut self,
+        page: Arc<[PublishedNode]>,
+        bytes: usize,
+        offered: usize,
+        representatives: impl Iterator<Item = usize>,
+        work: &PackingWork,
+    ) {
+        if work.pay(offered).is_none() {
+            return;
+        }
+        for (offset, head) in representatives.enumerate() {
+            let code = LiteralCode((self.unique + offset) as u32);
+            let mut next = Some(head);
+            while let Some(row) = next {
+                self.span.observe(row);
+                next = std::mem::replace(&mut self.codes[row], code).next();
+            }
+        }
+        let first = self.unique as u32;
+        self.packed += offered;
+        self.unique += page.len();
+        self.bytes += bytes + size_of::<LiteralPage>();
+        self.pages.push(LiteralPage {
+            rows: page,
+            first,
+            bytes: bytes as u32,
+        });
     }
 }
 
@@ -416,7 +610,7 @@ fn sealing_one_page_keeps_other_duplicate_chains_unselected() {
         .unwrap();
     let rows = ["a", other, "a", other, "a", other]
         .map(|text| Some(PublishedScalar::String(text).into_node()));
-    let draft = LiteralDraft::inspect(&rows, rows.len(), 0, &PackingWork::new(100)).unwrap();
+    let draft = LiteralDraft::inspect(&rows, rows.len(), 0, 0, &PackingWork::new(100)).unwrap();
     // One digest, lookup and copy followed by three ordinal writes.
     let work = PackingWork::new(6);
     let selected = draft.seal(&rows, &SharedSlices::new(4096), &work).unwrap();

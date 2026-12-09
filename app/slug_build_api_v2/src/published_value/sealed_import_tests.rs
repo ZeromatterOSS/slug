@@ -207,6 +207,104 @@ fn exact_container_pages_share_descriptors_and_resolve_arena_local_coordinates()
 }
 
 #[test]
+fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+
+    use crate::ActionOutput;
+    use crate::ActionOutputKind;
+    use crate::AnalysisArtifact;
+    use crate::AnalysisConfiguredTargetKey;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let config = slug_configuration_v2::SlugConfiguration::default_target(&host).unwrap();
+    let root = crate::DerivedArtifactRoot::bin(config.clone()).unwrap();
+    let owner = AnalysisConfiguredTargetKey::new(
+        slug_identity_v2::CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+        config.shared_canonical_bytes(),
+    );
+    let outputs = (0..64)
+        .map(|index| {
+            ActionOutput::new(
+                root.clone(),
+                format!("pkg/{index}.o"),
+                ActionOutputKind::File,
+            )
+        })
+        .collect::<Vec<_>>();
+    let selected = outputs
+        .windows(2)
+        .find(|pair| {
+            pair[0].backing_ordinal().unwrap().get() / 32
+                == pair[1].backing_ordinal().unwrap().get() / 32
+        })
+        .unwrap();
+    let values = || {
+        [&selected[0], &selected[1]].map(|output| {
+            AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner: owner.clone(),
+                output: output.clone(),
+            })
+        })
+    };
+    let shared = values();
+    let distinct = values();
+    let scope = Arc::new(PackedEdgeStorage::default());
+    let make = |files: &[AnalysisValue; 2], reverse: bool| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.use_packed_edge_storage(Some(scope.clone()));
+        let atoms = [0, 1].map(|index| draft.native_atom_borrowed(&files[index]).unwrap());
+        for index in 0..64 {
+            let row = draft.reserve().unwrap();
+            draft
+                .set_node(
+                    row,
+                    PublishedNode::Native(atoms[(index + usize::from(reverse)) % 2].clone()),
+                )
+                .unwrap();
+            draft
+                .set_original_slot(row, PublishedRootSlot::new(index).unwrap())
+                .unwrap();
+        }
+        finish(draft).unwrap()
+    };
+    let first = make(&shared, false);
+    let second = make(&shared, true);
+    let equal = make(&distinct, true);
+    let row = PublishedNodeId::new(1).unwrap();
+    let moved = PublishedNodeId::new(0).unwrap();
+    assert!(std::ptr::eq(
+        first.node(row).unwrap(),
+        second.node(moved).unwrap()
+    ));
+    assert!(!std::ptr::eq(
+        first.node(row).unwrap(),
+        equal.node(moved).unwrap()
+    ));
+    assert_ne!(first.original_slot(row), second.original_slot(moved));
+    assert_eq!(first.0.local_resident_nodes, 2);
+    let import = |other: &PublishedValueArena| {
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.import(first.clone()).unwrap();
+        draft.import(other.clone()).unwrap();
+        (
+            draft.imported_resident_nodes,
+            draft.cached_import_visits().unwrap(),
+        )
+    };
+    let (resident, facts) = import(&equal);
+    assert_eq!(import(&second), (resident - 2, facts - 2));
+}
+
+#[test]
 fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
     let storage = Arc::new(PackedEdgeStorage::default());
     let first_leaf = leaf(4);

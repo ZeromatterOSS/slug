@@ -105,37 +105,48 @@ impl PublishedValueArenaBuilder {
         let literals = self.row_counts.literals;
         let mut literal_storage = None;
         if let Some(storage) = self.edge_storage.clone() {
-            let candidate = |templates| {
+            let candidate = |(templates, files)| {
                 let descriptors = literals + templates;
-                if descriptors <= 1 {
+                if descriptors + files <= 1 {
                     return None;
                 }
-                let groups = literal_rows::LiteralDraft::group_limit(templates);
-                let scratch = literal_rows::LiteralDraft::scratch_bytes(rows, literals, templates);
+                let groups = literal_rows::LiteralDraft::group_limit(literals, templates);
+                let scratch =
+                    literal_rows::LiteralDraft::scratch_bytes(rows, literals, templates, files);
                 let limit = self
                     .packed_backing_work_left(scratch, groups)?
                     .min(optional_work);
-                let minimum = literal_rows::LiteralDraft::attempt_work(rows, descriptors);
-                (minimum <= limit).then_some((templates, groups, scratch, limit))
+                let minimum = literal_rows::LiteralDraft::attempt_work(rows, descriptors, files);
+                (minimum <= limit).then_some((templates, files, scratch, limit))
             };
-            if let Some((templates, groups, scratch, limit)) =
-                candidate(self.row_counts.templates).or_else(|| candidate(0))
+            let templates = self.row_counts.templates;
+            let files = self.row_counts.derived_files;
+            if let Some((templates, files, scratch, limit)) =
+                [(templates, files), (templates, 0), (0, files), (0, 0)]
+                    .into_iter()
+                    .find_map(candidate)
             {
                 self.producer_scratch().charge_bytes(scratch)?;
                 let work = PackingWork::new(limit);
-                let draft =
-                    literal_rows::LiteralDraft::inspect(&self.rows, literals, templates, &work);
+                let draft = literal_rows::LiteralDraft::inspect(
+                    &self.rows, literals, templates, files, &work,
+                );
                 for _ in 0..limit - work.remaining() {
                     self.charge_visit()?;
                 }
                 if let Some(draft) = draft
-                    && self.packed_backings_fit(0, draft.bytes, groups)
+                    && self.packed_backings_fit(0, draft.bytes, draft.page_bound)
                 {
+                    let groups = draft.page_bound;
                     let page_bytes = draft.bytes;
                     self.charge_bytes(page_bytes)?;
-                    let available = work.remaining();
-                    let selected = draft.seal(&self.rows, &storage.literals, &work);
-                    for _ in 0..available - work.remaining() {
+                    let available = work.remaining().min(
+                        self.packed_backing_work_left(0, groups)
+                            .expect("descriptor backing admission forecast"),
+                    );
+                    let seal_work = PackingWork::new(available);
+                    let selected = draft.seal(&self.rows, &storage.literals, &seal_work);
+                    for _ in 0..available - seal_work.remaining() {
                         self.charge_visit()?;
                     }
                     let mut retained = 0;
@@ -157,7 +168,7 @@ impl PublishedValueArenaBuilder {
                         literal_storage = Some(packed_rows::PreparedRowPacking {
                             layout,
                             literal_codes: selected.codes,
-                            literals: selected.pages,
+                            literals: selected.pages.into_boxed_slice(),
                         });
                     }
                     self.producer_scratch_bytes += page_bytes - retained;
