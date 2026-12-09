@@ -265,7 +265,8 @@ final review precedes activation.
 Installed O3 locked Generate captures 903 entries. Offline Bazel returns the
 self-query label. The 196,608-fact closure limit clears the CrateInfo retained
 gate. Slug's full O3 query reaches the 65,536 producer-visit limit in
-`starlark_syntax` frozen binding at 626.47 s and 3,826,704 KiB peak RSS.
+`starlark_syntax` frozen binding at 626.47 s. The narrow probe locates the
+failure at import 38 of 49 after 7,522 closure visits in region 1.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

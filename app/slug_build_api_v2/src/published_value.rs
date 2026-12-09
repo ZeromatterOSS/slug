@@ -49,6 +49,7 @@ pub use builder::PublicationOwnerDomainCensus;
 pub use builder::PublicationOwnerRetainedVisitRefusal;
 pub use builder::PublicationRecord;
 pub use builder::PublicationRegionalImportPhase;
+pub use builder::PublicationRegionalWorkRefusal;
 pub use builder::PublicationRetainedCertificateWorkRefusal;
 pub use builder::PublicationRetainedFactRefusal;
 pub use builder::PublicationRowKind;
@@ -100,6 +101,7 @@ pub enum PublishedValueError {
     OwnerCertificateVisitBudget(Box<PublicationOwnerCertificateVisitRefusal>),
     SharedCertificateVisitBudget(Box<PublicationSharedCertificateVisitRefusal>),
     RetainedCertificateWork(Box<PublicationRetainedCertificateWorkRefusal>),
+    RegionalWork(Box<PublicationRegionalWorkRefusal>),
     OwnerRetainedVisitBudget(Box<PublicationOwnerRetainedVisitRefusal>),
     Invalid(&'static str),
     Unsupported(&'static str),
@@ -152,11 +154,19 @@ impl fmt::Display for PublishedValueError {
                     "published value: owner retained visits admission refused: {refusal:?}"
                 )
             }
+            Self::RegionalWork(refusal) => write!(f, "{refusal}"),
             _ => write!(f, "published value: {self:?}"),
         }
     }
 }
-impl std::error::Error for PublishedValueError {}
+impl std::error::Error for PublishedValueError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::RegionalWork(refusal) => Some(refusal.source()),
+            _ => None,
+        }
+    }
+}
 pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn root_count(&self) -> usize;

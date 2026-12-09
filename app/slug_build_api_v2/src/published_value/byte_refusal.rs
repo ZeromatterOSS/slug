@@ -100,6 +100,7 @@ impl PublishedValueError {
                 | Self::OwnerCertificateVisitBudget(_)
                 | Self::SharedCertificateVisitBudget(_)
                 | Self::RetainedCertificateWork(_)
+                | Self::RegionalWork(_)
                 | Self::OwnerRetainedVisitBudget(_)
         )
     }

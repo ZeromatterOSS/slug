@@ -1631,6 +1631,7 @@ pub(super) mod original_slots;
 mod region_publication;
 pub use region_publication::BoundPublishedValueRegions;
 pub use region_publication::EmittedPublishedValueRegions;
+pub use region_publication::PublicationRegionalWorkRefusal;
 pub use region_publication::RegionRootSlots;
 
 #[path = "region_body_accounting.rs"]

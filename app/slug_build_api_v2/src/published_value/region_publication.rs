@@ -1,4 +1,5 @@
 //! Own a regional draft through exact certification and original binding.
+use std::fmt;
 use std::fmt::Write;
 use std::mem::size_of;
 
@@ -46,6 +47,100 @@ struct RegionBinding {
 
 type PendingRegion = Option<(RebasedRegion, RegionRootSlots)>;
 
+/// Failure-only context for work spent binding a region or its import seed.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct PublicationRegionalWorkRefusal {
+    cause: PublishedValueError,
+    phase: &'static str,
+    ordinal: Option<usize>,
+    entry_work: usize,
+    progress: Option<(usize, usize, usize)>,
+    region: Option<(usize, usize, u64, usize)>,
+}
+
+impl PublicationRegionalWorkRefusal {
+    pub(in crate::published_value) fn source(&self) -> &PublishedValueError {
+        &self.cause
+    }
+
+    fn annotate(
+        cause: PublishedValueError,
+        phase: &'static str,
+        ordinal: Option<usize>,
+        entry_work: usize,
+        builder: Option<&PublishedValueArenaBuilder>,
+    ) -> PublishedValueError {
+        if !matches!(cause, PublishedValueError::Limit("visits")) {
+            return cause;
+        }
+        PublishedValueError::RegionalWork(Box::new(Self {
+            cause,
+            phase,
+            ordinal,
+            entry_work,
+            progress: builder.map(|builder| {
+                (
+                    builder.charged_visits(),
+                    builder.closure_walk_visits,
+                    builder.closure_seen.len(),
+                )
+            }),
+            region: None,
+        }))
+    }
+
+    fn in_region(
+        mut error: PublishedValueError,
+        layout: &PublishedValueRegions,
+        index: usize,
+        order: usize,
+        imports: usize,
+    ) -> PublishedValueError {
+        if let PublishedValueError::RegionalWork(report) = &mut error {
+            let (consumers, _) = layout.regions().nth(index).unwrap();
+            report.region = Some((index, order, consumers, imports));
+        }
+        error
+    }
+}
+
+impl fmt::Display for PublicationRegionalWorkRefusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "published value: {}", self.phase)?;
+        if let Some((region, order, consumers, imports)) = self.region {
+            write!(
+                f,
+                " region={region} order={order} consumers={consumers:#x} imports={imports}"
+            )?;
+        }
+        if let Some(ordinal) = self.ordinal {
+            write!(f, " ordinal={ordinal}")?;
+        }
+        write!(f, " entry_work={}", self.entry_work)?;
+        if let Some((work, closure_work, arenas)) = self.progress {
+            write!(
+                f,
+                " work={work} closure_work={closure_work} arenas={arenas}"
+            )?;
+        }
+        write!(f, ": {:?}", self.cause)
+    }
+}
+
+impl PublishedValueArenaBuilder {
+    fn regional_work<T>(
+        &mut self,
+        phase: &'static str,
+        ordinal: Option<usize>,
+        operation: impl FnOnce(&mut Self) -> Result<T, PublishedValueError>,
+    ) -> Result<T, PublishedValueError> {
+        let entry_work = self.charged_visits();
+        operation(self).map_err(|error| {
+            PublicationRegionalWorkRefusal::annotate(error, phase, ordinal, entry_work, Some(self))
+        })
+    }
+}
+
 fn import_refusal_phase(
     mut error: PublishedValueError,
     phase: PublicationRegionalImportPhase,
@@ -54,6 +149,30 @@ fn import_refusal_phase(
         report.regional_phase = Some(phase);
     }
     error
+}
+
+#[cfg(test)]
+#[test]
+fn regional_work_refusal_preserves_the_limit_and_paid_progress() {
+    let mut builder = PublishedValueArenaBuilder {
+        visits: NODE_LIMIT - 1,
+        ..PublishedValueArenaBuilder::default()
+    };
+    let error = builder
+        .regional_work("audit import", Some(4), |builder| {
+            builder.charge_closure_visit()?;
+            builder.charge_visit()
+        })
+        .unwrap_err();
+    assert!(error.is_limit());
+    let PublishedValueError::RegionalWork(report) = error else {
+        panic!("expected regional work refusal");
+    };
+    assert_eq!(report.source(), &PublishedValueError::Limit("visits"));
+    assert_eq!(report.phase, "audit import");
+    assert_eq!(report.ordinal, Some(4));
+    assert_eq!(report.entry_work, NODE_LIMIT - 1);
+    assert_eq!(report.progress, Some((NODE_LIMIT, 1, 0)));
 }
 
 fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueArena) -> String {
@@ -458,18 +577,47 @@ impl EmittedPublishedValueRegions {
             // regions can bind before paying to plan those shared proofs.
             if seed_consumers != 0 && seed_consumers & (1 << index) != 0 {
                 seed = self.prepare_import_seed(Some(&pending)).map_err(|error| {
-                    import_refusal_phase(error, PublicationRegionalImportPhase::RepeatedSeed)
+                    let error =
+                        import_refusal_phase(error, PublicationRegionalImportPhase::RepeatedSeed);
+                    let imports = pending[index].as_ref().unwrap().0.imports.len();
+                    PublicationRegionalWorkRefusal::in_region(
+                        error,
+                        &self.layout,
+                        index,
+                        position,
+                        imports,
+                    )
                 })?;
                 seed_consumers = 0;
             }
             let (region, roots) = pending[index].take().expect("each region appears once");
+            let imports = region.imports.len();
             seed = match seed {
                 Some(ImportSeed::DeferredGroup(plan)) if plan.regions & (1 << index) != 0 => {
                     self.build_grouped_import_seed(plan).map_err(|error| {
-                        import_refusal_phase(error, PublicationRegionalImportPhase::GroupedSeed)
+                        let error = import_refusal_phase(
+                            error,
+                            PublicationRegionalImportPhase::GroupedSeed,
+                        );
+                        PublicationRegionalWorkRefusal::in_region(
+                            error,
+                            &self.layout,
+                            index,
+                            position,
+                            imports,
+                        )
                     })?
                 }
                 pending => pending,
+            };
+            let at_region = |error| {
+                PublicationRegionalWorkRefusal::in_region(
+                    error,
+                    &self.layout,
+                    index,
+                    position,
+                    imports,
+                )
             };
             let (grouped_seed, prior_seed) = match &seed {
                 Some(ImportSeed::Group(group)) => (Some(group), None),
@@ -501,7 +649,15 @@ impl EmittedPublishedValueRegions {
             child.charge_bytes(2 * region.imports.len() * size_of::<PublishedValueArena>())?;
             child.imports.reserve_exact(region.imports.len());
             for (position, import) in region.imports.iter().enumerate() {
-                child.charge_visit()?;
+                child.charge_visit().map_err(|error| {
+                    at_region(PublicationRegionalWorkRefusal::annotate(
+                        error,
+                        "register imports",
+                        Some(position),
+                        work_debt,
+                        Some(&child),
+                    ))
+                })?;
                 let (arena, row_index) = match *import {
                     RegionImport::Prior(id) => self.prior.get(id.index()).map(|arena| {
                         let index = arena
@@ -535,7 +691,7 @@ impl EmittedPublishedValueRegions {
                 |error, position, arena: &PublishedValueArena, roots: &[PublishedValueArena]| {
                     let (consumers, _) = self.layout.regions().nth(index).unwrap();
                     let mut error = import_refusal_phase(
-                        error,
+                        at_region(error),
                         PublicationRegionalImportPhase::Binding {
                             region: index,
                             consumers,
@@ -560,16 +716,22 @@ impl EmittedPublishedValueRegions {
             // Reference coordinates require the original import order. The
             // closure walk can seed its index from the largest checked import.
             let first = if let Some(group) = group {
-                child.audit_grouped_regional_import(
-                    &group.index,
-                    group.shape,
-                    group.resident_nodes,
-                )?;
+                child
+                    .regional_work("adopt grouped seed", None, |child| {
+                        child.audit_grouped_regional_import(
+                            &group.index,
+                            group.shape,
+                            group.resident_nodes,
+                        )
+                    })
+                    .map_err(at_region)?;
                 None
             } else if let Some((position, row_index, _)) = first_index {
                 let arena = child.imports[position].clone();
                 child
-                    .audit_first_regional_import(&arena, &row_index)
+                    .regional_work("adopt first import", Some(position), |child| {
+                        child.audit_first_regional_import(&arena, &row_index)
+                    })
                     .map_err(|error| import_error(error, position, &arena, &child.imports))?;
                 Some(position)
             } else {
@@ -582,21 +744,41 @@ impl EmittedPublishedValueRegions {
                 if !covered && Some(position) != first {
                     let arena = child.imports[position].clone();
                     child
-                        .audit_prepaid_arena_closure(&arena)
+                        .regional_work("audit import", Some(position), |child| {
+                            child.audit_prepaid_arena_closure(&arena)
+                        })
                         .map_err(|error| import_error(error, position, &arena, &child.imports))?;
                 }
             }
-            for owner in &self.owners {
-                child.audit_owner_shape(owner)?;
+            for (ordinal, owner) in self.owners.iter().enumerate() {
+                child
+                    .regional_work("audit explicit owner", Some(ordinal), |child| {
+                        child.audit_owner_shape(owner)
+                    })
+                    .map_err(at_region)?;
             }
             child.adopt_rebased_edges(region.edges, region.depset_inputs)?;
             child.adopt_rebased_rows(region.rows)?;
             for (row, slot) in roots.slots {
                 child.set_original_slot(row, slot)?;
             }
-            child.certify_rebased_rows(&self.sources)?;
-            let mut prepared =
-                child.prepare_for_originals(roots.root_count, roots.retained_root_records)?;
+            child
+                .regional_work("certify rebased rows", None, |child| {
+                    child.certify_rebased_rows(&self.sources)
+                })
+                .map_err(at_region)?;
+            let prepare_work = child.charged_visits();
+            let mut prepared = child
+                .prepare_for_originals(roots.root_count, roots.retained_root_records)
+                .map_err(|error| {
+                    at_region(PublicationRegionalWorkRefusal::annotate(
+                        error,
+                        "prepare seal",
+                        None,
+                        prepare_work,
+                        None,
+                    ))
+                })?;
             let (work, bytes) = prepared.preparation_cost;
             self.work_left = NODE_LIMIT - work;
             self.bytes_left = BYTE_LIMIT - bytes;
@@ -604,12 +786,14 @@ impl EmittedPublishedValueRegions {
             let row_index = prepared.region_row_backing_index.clone();
             self.body_payments = prepared.region_body_payments.take();
             let arena = prepared.bind(originals)?;
-            self.body_payments
-                .as_mut()
-                .expect("regional certificate owns payments")
-                .record_new_arena(&arena, |work, bytes| {
-                    debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
-                })?;
+            if region.has_regional_users {
+                self.body_payments
+                    .as_mut()
+                    .expect("regional certificate owns payments")
+                    .record_new_arena(&arena, |work, bytes| {
+                        debit(&mut self.work_left, &mut self.bytes_left, work, bytes)
+                    })?;
+            }
             bound[index] = Some(RegionBinding { arena, row_index });
         }
         Ok(BoundPublishedValueRegions {
@@ -864,7 +1048,9 @@ impl EmittedPublishedValueRegions {
         proof.track_regional_row_overlaps();
         if let Some(position) = sealed_seed {
             let arena = &self.prior[position];
-            proof.check_prepaid_arena(arena)?;
+            proof.regional_work("check sealed group anchor", Some(position), |proof| {
+                proof.check_prepaid_arena(arena)
+            })?;
             let index = arena
                 .0
                 .sealed_row_index
@@ -872,7 +1058,9 @@ impl EmittedPublishedValueRegions {
                 .unwrap()
                 .clone()
                 .owned_proof();
-            proof.audit_first_regional_import(arena, &index)?;
+            proof.regional_work("adopt sealed group anchor", Some(position), |proof| {
+                proof.audit_first_regional_import(arena, &index)
+            })?;
         }
         let audit = |index| -> Result<(), PublishedValueError> {
             let mask: &mut u64 = &mut masks[index];
@@ -881,7 +1069,9 @@ impl EmittedPublishedValueRegions {
                 if sealed_only && sealed_import_coverage(arena).is_none() {
                     *mask = 0;
                 } else {
-                    proof.audit_prepaid_arena_closure(arena)?;
+                    proof.regional_work("build grouped import seed", Some(index), |proof| {
+                        proof.audit_prepaid_arena_closure(arena)
+                    })?;
                 }
             }
             Ok(())
@@ -903,7 +1093,11 @@ impl EmittedPublishedValueRegions {
             ..complete
         };
         let resident_nodes = proof.resident_node_count(0);
-        let index = proof.finish_regional_import_seed()?;
+        let index = proof.regional_work(
+            "finish grouped import seed",
+            None,
+            PublishedValueArenaBuilder::finish_regional_import_seed,
+        )?;
         self.work_left = NODE_LIMIT - proof.charged_visits();
         self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
         self.body_payments = proof.region_body_payments.take();
@@ -984,9 +1178,15 @@ impl EmittedPublishedValueRegions {
             ..PublishedValueArenaBuilder::default()
         };
         proof.track_regional_row_overlaps();
-        proof.audit_prepaid_arena_closure(arena)?;
+        proof.regional_work("build prior import seed", Some(position), |proof| {
+            proof.audit_prepaid_arena_closure(arena)
+        })?;
         let index = proof
-            .finish_regional_import_seed()?
+            .regional_work(
+                "finish prior import seed",
+                Some(position),
+                PublishedValueArenaBuilder::finish_regional_import_seed,
+            )?
             .map(|index| ImportSeed::Prior(id, index));
         self.work_left = NODE_LIMIT - proof.charged_visits();
         self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
