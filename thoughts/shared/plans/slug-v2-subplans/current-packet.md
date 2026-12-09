@@ -69,11 +69,9 @@ The header dependency summary skips walking children when their direct
 references account for the full count. The 255- and 256-child cases retain
 all references with at most two producer visits. A completed shared-input
 guard needs one reference visit plus any inherited proof searches.
-The 8,504-row O3 draft spends 44,625 visits before placement, including 18,511
-record admissions and 11,129 graph steps. File cover spends 10,422 visits.
-Direct lookup of the other witness in a pair cuts File cover to 9,798 visits
-and routes 2,552 edges instead of 1,577. The projected depset ledger now
-releases construction credit and retains the completed dense store bytes.
+Direct lookup of paired witnesses cuts File cover from 10,422 visits to
+9,798 and routes 2,552 edges instead of 1,577. The depset projector releases
+construction credit and retains the completed dense store bytes.
 One O3 projector completes 3,580 batches with 0.92 MB of stores across
 62.63 MB of construction forecasts. The replay clears the projection byte
 refusal. Relocation records the final import users as it emits coordinates.
@@ -133,10 +131,12 @@ Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
 Shared File pages cut the 3,486-row import refusal from 136,985 to 133,545
 facts at O3. The other closure advances from a 478-row to a 3,464-row import.
-Directory reuse cuts page probes from 113 to 55. Omitting empty tallies
-cuts overlap visits from 148 to 97. Recent imported words reuse 92 masks.
-Arena encounters rise from 408 to 426 at the 65,536-visit limit.
-The 131,072-fact and 27 s self-cquery gates remain open.
+Recent imported words reuse 92 masks, raising arena encounters to 426.
+The 54.079 s extended O3 trace spends 57,972 visits in capture, 81 in
+placement and 1,242 in emission for the 12,662-row draft. Record encounters
+cost 27,509 visits, graph steps 5,981 and File/depset storage 5,016.
+Prior body payment costs 4,513. Inline source store audits are the next
+target. The 65,536-visit, 131,072-fact and 27 s gates remain open.
 
 ### Retained Build and profiling
 
