@@ -151,6 +151,35 @@ impl WorkspaceRuntime {
         }
         Ok((None, false))
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn new_installed_cquery_source_scope(
+        &self,
+    ) -> Result<(Option<Arc<source_service::SourceServiceScope>>, bool), NativeDemandSessionError>
+    {
+        let config = self
+            .general_workspaces
+            .as_ref()
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        let staging = config
+            .workspace_staging
+            .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+        let scope = source_service::SourceServiceScope::new_installed_cquery_command(
+            self.repository_materializer.workspace().dupe(),
+            source_service::SourceServiceLimits {
+                allow_network: staging.allow_network,
+                ..source_service::SourceServiceLimits::default()
+            },
+            staging.work,
+            config.resources.dupe(),
+        )
+        .map_err(NativeDemandSessionError::SourceService)?;
+        Ok((Some(scope), true))
+    }
     #[cfg(all(
         test,
         target_os = "linux",
@@ -869,8 +898,11 @@ pub(super) async fn command_source_work<T>(
         return future.await;
     };
     let mut outcome = None;
+    let remaining = scope
+        .work_deadline()
+        .saturating_duration_since(std::time::Instant::now());
     let completion = scope
-        .during(std::time::Duration::from_secs(27), async {
+        .during(remaining, async {
             outcome = Some(future.await);
             Ok(())
         })
@@ -987,6 +1019,11 @@ mod native {
         pub(super) probe: Option<GeneralWorkspaceProbe>,
     }
     impl GeneralWorkspaceRuntime {
+        pub(in crate::runtime::dice) fn has_installed_cquery_staging(&self) -> bool {
+            self.workspace_staging.is_some()
+                && matches!(self.launcher, RepositoryWorkspaceLauncher::Installed(_))
+        }
+
         pub(in crate::runtime::dice) fn installed_with_cquery_staging(
             helper: &'static [u8],
             retain_decoded_archives: bool,

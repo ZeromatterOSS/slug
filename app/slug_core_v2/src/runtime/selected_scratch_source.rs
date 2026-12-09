@@ -511,7 +511,9 @@ pub(super) fn refresh_after_progress(
     }
     // Only transport facts change. The next guarded compute derives a NEW
     // normal certificate from this complete epoch; no completed prefix is patched.
-    command.path_observations = fresh;
+    if &fresh != previous {
+        command.path_observations = super::preserve_equal_observation_arcs(previous, &fresh);
+    }
     Ok(())
 }
 

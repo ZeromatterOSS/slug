@@ -46,7 +46,8 @@ is inferred.
 
 The installed O3 self-cquery authorizes locked Query and Generate. Generate
 exits zero with 903 captured entries. The protected 54 s run reaches
-`WorkDeadline` after one writer handoff and 96 cumulative source attempts.
+`WorkDeadline` after one writer handoff and 17 cumulative source attempts
+with up to eight DICE workers and source verification at replay boundaries.
 [Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed
@@ -66,6 +67,8 @@ and match Bazel 9.2 labels, generated values and once-only prints. Both
 refuse an equal-length watched input edit and retain the accepted snapshot.
 Configured terminal and Execute preparation selection verify ordered live and
 persistent root completions in the same DICE context.
+The selected terminal source certificate rejects a same-length watched Host
+edit after configured labels are computed and preserves the accepted snapshot.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are

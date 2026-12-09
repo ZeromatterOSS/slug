@@ -1882,10 +1882,63 @@ fn installed_ordinary_extension_replays_configured_query() {
     );
 }
 
-fn ordinary_extension_replay<R: NativeCommandRoot>(
+#[derive(Clone)]
+struct LateHostEdit<R: NativeCommandRoot> {
+    root: R,
+    marker: std::path::PathBuf,
+    edited: Arc<AtomicBool>,
+    terminal_labels: fn(&R::Terminal) -> Result<String, String>,
+}
+
+#[async_trait]
+impl<R: NativeCommandRoot + Sync> NativeCommandRoot for LateHostEdit<R> {
+    type Terminal = R::Terminal;
+
+    fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
+        self.root.observations(terminal)
+    }
+
+    fn observed_selection_association(&self) -> ObservedSelectionAssociation {
+        self.root.observed_selection_association()
+    }
+
+    fn allows_empty_terminal(&self) -> bool {
+        self.root.allows_empty_terminal()
+    }
+
+    fn allows_unavailable_terminal_roots(&self, terminal: &Self::Terminal) -> bool {
+        self.root.allows_unavailable_terminal_roots(terminal)
+    }
+
+    fn complete<'a>(
+        &'a self,
+        terminal: &'a mut Self::Terminal,
+        context: NativeCommandCompletionContext<'a, '_>,
+    ) -> impl std::future::Future<Output = Result<(), NativeDemandSessionError>> + 'a {
+        async move {
+            self.root.complete(terminal, context).await?;
+            if !self.edited.swap(true, Ordering::Relaxed) {
+                assert!(!(self.terminal_labels)(terminal).unwrap().is_empty());
+                assert_eq!(fs::read(&self.marker).unwrap(), b"certified");
+                fs::write(&self.marker, b"CERTIFIED").unwrap();
+            }
+            Ok(())
+        }
+    }
+
+    async fn compute(
+        &self,
+        transaction: &mut dice::DiceTransaction,
+    ) -> Result<slug_bzlmod_v2::SourcePreparationOutcome<Self::Terminal>, NativeDemandSessionError>
+    {
+        self.root.compute(transaction).await
+    }
+}
+
+fn ordinary_extension_replay<R: NativeCommandRoot + Sync>(
     configured: bool,
     root: impl FnOnce(&Fixture) -> R,
-    terminal_labels: impl Fn(&R::Terminal) -> Result<String, String>,
+    terminal_labels: fn(&R::Terminal) -> Result<String, String>,
 ) {
     let input = tempfile::tempdir().unwrap();
     // The relative path makes this same probe usable in Bazel's working directory.
@@ -2159,8 +2212,42 @@ fn ordinary_extension_replay<R: NativeCommandRoot>(
         .unwrap();
     let work_deadline = replay.command_scope().work_deadline();
     let marker = workspace.join("marker");
-    fs::write(&marker, b"CERTIFIED").unwrap();
-    let resumed = warm.resume_ordinary(query, &replay);
+    let resumed = if configured {
+        let late_query = LateHostEdit {
+            root: query,
+            marker: marker.clone(),
+            edited: Arc::new(AtomicBool::new(false)),
+            terminal_labels,
+        };
+        let mut resumed = warm.resume_ordinary(late_query.clone(), &replay);
+        for process_index in [1, 0] {
+            let claim = match resumed {
+                Ok(NativeCommandOutcome::Claimed(claim)) => claim,
+                other => {
+                    resumed = other;
+                    break;
+                }
+            };
+            assert_eq!(claim.observed.prefix().process_index(), process_index);
+            let mut predecessor = claim.predecessor().unwrap();
+            let mut active = claim.prepare(tool_policy).unwrap();
+            let mut observation = active
+                .execute_native_selected_view(predecessor.as_mut(), true)
+                .unwrap();
+            let next = active
+                .authorize_selected_process_replay(&mut observation, predecessor.as_ref())
+                .unwrap();
+            resumed = active.resume_ordinary(late_query.clone(), &next);
+        }
+        assert!(
+            late_query.edited.load(Ordering::Relaxed),
+            "configured replay must reach terminal completion before editing the watched source"
+        );
+        resumed
+    } else {
+        fs::write(&marker, b"CERTIFIED").unwrap();
+        warm.resume_ordinary(query, &replay)
+    };
     fs::write(&marker, b"certified").unwrap();
     let refusal = match resumed {
         Err(refusal) => refusal,

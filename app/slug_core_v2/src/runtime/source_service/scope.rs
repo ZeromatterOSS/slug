@@ -240,6 +240,33 @@ struct ScopeState {
     census: Option<super::source_charge_census::CensusState>,
 }
 
+#[derive(Clone, Copy)]
+enum SourceCommandClock {
+    Default,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    InstalledCqueryQualification,
+}
+
+impl SourceCommandClock {
+    const CLEANUP: Duration = Duration::from_secs(3);
+
+    fn work(self) -> Duration {
+        match self {
+            Self::Default => Duration::from_secs(27),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::InstalledCqueryQualification => Duration::from_secs(54),
+        }
+    }
+}
+
 pub(in crate::runtime) struct SourceServiceScope {
     workspace: NormalizedAbsolutePath,
     work_deadline: Instant,
@@ -315,7 +342,23 @@ impl SourceServiceScope {
         cleanup_deadline: Instant,
         limits: SourceServiceLimits,
     ) -> Result<Arc<Self>, SourceServiceError> {
-        Self::validate(work_deadline, cleanup_deadline, limits)?;
+        Self::new_with_clock(
+            workspace,
+            work_deadline,
+            cleanup_deadline,
+            limits,
+            SourceCommandClock::Default,
+        )
+    }
+
+    fn new_with_clock(
+        workspace: NormalizedAbsolutePath,
+        work_deadline: Instant,
+        cleanup_deadline: Instant,
+        limits: SourceServiceLimits,
+        clock: SourceCommandClock,
+    ) -> Result<Arc<Self>, SourceServiceError> {
+        Self::validate(work_deadline, cleanup_deadline, limits, clock)?;
         Ok(Arc::new(Self {
             workspace,
             work_deadline,
@@ -347,15 +390,16 @@ impl SourceServiceScope {
         work_deadline: Instant,
         cleanup_deadline: Instant,
         limits: SourceServiceLimits,
+        clock: SourceCommandClock,
     ) -> Result<(), SourceServiceError> {
         let now = Instant::now();
         if !limits.valid()
             || work_deadline <= now
-            || work_deadline > now + Duration::from_secs(27)
+            || work_deadline > now + clock.work()
             || cleanup_deadline < work_deadline
             || cleanup_deadline
                 > work_deadline
-                    .checked_add(Duration::from_secs(3))
+                    .checked_add(SourceCommandClock::CLEANUP)
                     .ok_or(SourceServiceError::InvalidLimits)?
         {
             return Err(SourceServiceError::InvalidLimits);

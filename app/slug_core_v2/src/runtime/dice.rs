@@ -1236,6 +1236,17 @@ struct NativeDemandPreflight<'a> {
     command: NativeDemandCommand<'a>,
 }
 
+enum NativeDemandSourceScope<'a> {
+    Default,
+    Shared(&'a Arc<source_service::SourceServiceScope>),
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    InstalledCquery,
+}
+
 #[allow(dead_code)]
 struct NativeDemandAttempt {
     effects: Arc<CommandEffectOwner>,
@@ -6700,17 +6711,39 @@ impl WorkspaceRuntime {
             workspace.clone(),
         ));
         let loader = BzlModuleEvaluator::new(&workspace)?;
-        let mut runtime_builder = tokio::runtime::Builder::new_current_thread();
+        let workers = None;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let workers = general_workspaces
+            .as_ref()
+            .filter(|workspace| workspace.has_installed_cquery_staging())
+            .map(|_| std::thread::available_parallelism().map_or(1, |count| count.get().min(8)))
+            .or(workers);
         #[cfg(all(test, target_os = "linux", feature = "native-probe-observer"))]
-        if let Some(workers) = std::env::var_os("SLUG_TEST_NATIVE_DICE_WORKERS") {
-            let workers = workers
-                .to_str()
-                .and_then(|value| value.parse::<usize>().ok())
-                .filter(|count| (2..=16).contains(count))
-                .context("expected 2 to 16 test DICE workers")?;
-            runtime_builder = tokio::runtime::Builder::new_multi_thread();
-            runtime_builder.worker_threads(workers);
-        }
+        let workers = if workers.is_none()
+            && let Some(test_workers) = std::env::var_os("SLUG_TEST_NATIVE_DICE_WORKERS")
+        {
+            Some(
+                test_workers
+                    .to_str()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .filter(|count| (2..=16).contains(count))
+                    .context("expected 2 to 16 test DICE workers")?,
+            )
+        } else {
+            workers
+        };
+        let mut runtime_builder = match workers {
+            Some(workers) if workers > 1 => {
+                let mut builder = tokio::runtime::Builder::new_multi_thread();
+                builder.worker_threads(workers);
+                builder
+            }
+            _ => tokio::runtime::Builder::new_current_thread(),
+        };
         runtime_builder.enable_all();
         // Only the explicit Linux test diagnostic bounds the shared blocking
         // pool. Queueing may select a deadline; running OS DNS remains join-owned.
@@ -6948,13 +6981,32 @@ impl WorkspaceRuntime {
         request: NativeDemandRequestInputBundle,
         shared_scope: Option<&Arc<source_service::SourceServiceScope>>,
     ) -> Result<NativeDemandPreflight<'_>, NativeDemandSessionError> {
-        if let Some(scope) = shared_scope {
+        let source = shared_scope.map_or(
+            NativeDemandSourceScope::Default,
+            NativeDemandSourceScope::Shared,
+        );
+        self.begin_native_demand_command_with_source(request, source)
+    }
+
+    fn begin_native_demand_command_with_source(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        source: NativeDemandSourceScope<'_>,
+    ) -> Result<NativeDemandPreflight<'_>, NativeDemandSessionError> {
+        let shares_scope = matches!(source, NativeDemandSourceScope::Shared(_));
+        if let NativeDemandSourceScope::Shared(scope) = source {
             self.validate_selected_command_scope(scope)?;
         }
         let (lease, prior) = self.native_demand_sessions.acquire()?;
-        let scope = match shared_scope {
-            Some(scope) => Ok((Some(scope.clone()), false)),
-            None => self.new_command_source_scope(),
+        let scope = match source {
+            NativeDemandSourceScope::Shared(scope) => Ok((Some(scope.clone()), false)),
+            NativeDemandSourceScope::Default => self.new_command_source_scope(),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            NativeDemandSourceScope::InstalledCquery => self.new_installed_cquery_source_scope(),
         };
         let (command_scope, owns_command_scope) = match scope {
             Ok(scope) => scope,
@@ -6981,7 +7033,7 @@ impl WorkspaceRuntime {
                 ),
             },
         };
-        let repository_session = match if owns_command_scope || shared_scope.is_some() {
+        let repository_session = match if owns_command_scope || shares_scope {
             self.repository_materializer
                 .begin_with_command_scope(command_scope.clone())
         } else {
@@ -7444,6 +7496,21 @@ impl WorkspaceRuntime {
                                 attempt_root.terminal_observed_selection_association(&terminal),
                             )?;
                         }
+                        let source_certificate = if replaying_ordinary_extension
+                            && source_certificate.is_none()
+                            && !prepared.snapshot.path_observations.observations().is_empty()
+                        {
+                            // Cquery has no source certificate of its own. Use
+                            // the exact closure-selected rows for publication.
+                            Some(
+                                SourceCertificate::from_epoch(
+                                    prepared.snapshot.path_observations.dupe(),
+                                )
+                                .map_err(NativeDemandSessionError::Revision)?,
+                            )
+                        } else {
+                            source_certificate
+                        };
                         attempt_root
                             .complete(
                                 &mut terminal,
@@ -7580,8 +7647,35 @@ impl WorkspaceRuntime {
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
-                    if let Err(error) = guard.command().extension_discovery_scope() {
-                        return guard.abort(error);
+                    let deadline = match guard.command().extension_discovery_scope() {
+                        Ok(scope) => scope.work_deadline(),
+                        Err(error) => return guard.abort(error),
+                    };
+                    if refreshes_replayed_sources {
+                        // The drained graph can reuse its raw epoch between
+                        // retries. A new launch needs a fresh claim, including
+                        // the parent graph that reached this checkpoint.
+                        let command = guard.command.as_mut().expect("live discovery command");
+                        let prior = command.path_observations.dupe();
+                        let result = selected_scratch_source::refresh_after_progress(
+                            command,
+                            deadline,
+                            #[cfg(test)]
+                            None,
+                        );
+                        if let Err(error) = result {
+                            return guard.abort(error);
+                        }
+                        if !prior.shares_observations(&command.path_observations) {
+                            command.forget_attempt_inputs();
+                            revision_retries += 1;
+                            if revision_retries >= MAX_NATIVE_REVISION_RETRIES {
+                                return guard.abort(
+                                    NativeDemandSessionError::RevisionInternalNonProgress,
+                                );
+                            }
+                            continue;
+                        }
                     }
                     return Ok(NativeCommandOutcome::Claimed(
                         guest_namespace::ClaimedExtensionCheckpoint {
@@ -7615,7 +7709,7 @@ impl WorkspaceRuntime {
                         guard.progress_graph_retry(&needs)
                     };
                     let progress = progress.and_then(|progress| {
-                        if keeps_writer_scope || refreshes_replayed_sources {
+                        if keeps_writer_scope && !refreshes_replayed_sources {
                             let deadline = match selected_scope {
                                 Some(scope) => scope.work_deadline(),
                                 None => guard.command().extension_discovery_scope()?.work_deadline(),
@@ -9876,6 +9970,26 @@ impl<'a> NativeDemandAbortGuard<'a> {
             self.phase = NativeDemandAbortPhase::FailClosed;
             return Err(original);
         }
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let original = if matches!(
+            original,
+            NativeDemandSessionError::SourceService(source_service::SourceServiceError::WorkDeadline)
+        ) && let Some((stages, attempts)) = self
+            .command()
+            .command_scope
+            .as_ref()
+            .and_then(|scope| scope.installed_cquery_progress())
+        {
+            let message =
+                format!("{original} after {stages} writer handoffs and {attempts} source attempts");
+            NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
+        } else {
+            original
+        };
         let suppression = self.suppress_attempt();
         let restoration = self
             .command

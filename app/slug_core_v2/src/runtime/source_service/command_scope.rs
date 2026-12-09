@@ -52,6 +52,9 @@ impl SourceWorkBudget {
 pub(super) struct CommandScope {
     pub(super) resources: Arc<RepositoryRootResources>,
     pub(super) work: SourceWorkBudget,
+    clock: SourceCommandClock,
+    retired_stages: u64,
+    retired_source_attempts: u64,
     // The scope payload and bank reference retire before their control credit.
     _control: ResourceCredit,
 }
@@ -82,18 +85,62 @@ impl SourceServiceScope {
         work: SourceWorkBudget,
         resources: Arc<RepositoryRootResources>,
     ) -> Result<Arc<Self>, SourceServiceError> {
-        Self::validate(work_deadline, cleanup_deadline, limits)?;
+        Self::new_owned_command(
+            workspace,
+            work_deadline,
+            cleanup_deadline,
+            limits,
+            work,
+            resources,
+            SourceCommandClock::Default,
+        )
+    }
+
+    /// Own the fixed longer clock used only by installed cquery qualification.
+    pub(in crate::runtime) fn new_installed_cquery_command(
+        workspace: NormalizedAbsolutePath,
+        limits: SourceServiceLimits,
+        work: SourceWorkBudget,
+        resources: Arc<RepositoryRootResources>,
+    ) -> Result<Arc<Self>, SourceServiceError> {
+        let clock = SourceCommandClock::InstalledCqueryQualification;
+        let work_deadline = Instant::now() + clock.work();
+        Self::new_owned_command(
+            workspace,
+            work_deadline,
+            work_deadline + SourceCommandClock::CLEANUP,
+            limits,
+            work,
+            resources,
+            clock,
+        )
+    }
+
+    fn new_owned_command(
+        workspace: NormalizedAbsolutePath,
+        work_deadline: Instant,
+        cleanup_deadline: Instant,
+        limits: SourceServiceLimits,
+        work: SourceWorkBudget,
+        resources: Arc<RepositoryRootResources>,
+        clock: SourceCommandClock,
+    ) -> Result<Arc<Self>, SourceServiceError> {
+        Self::validate(work_deadline, cleanup_deadline, limits, clock)?;
         let bytes = command_control_bytes(&workspace)?;
         // Keep the allowance armed before Scope Arc/watch construction begins.
         let control = resources
             .reserve(bytes, 0, 0)
             .map_err(|_| SourceServiceError::Allocation)?;
-        let mut scope = Self::new(workspace, work_deadline, cleanup_deadline, limits)?;
+        let mut scope =
+            Self::new_with_clock(workspace, work_deadline, cleanup_deadline, limits, clock)?;
         Arc::get_mut(&mut scope)
             .expect("new command scope is uniquely owned")
             .command = Some(CommandScope {
             resources,
             work,
+            clock,
+            retired_stages: 0,
+            retired_source_attempts: 0,
             _control: control,
         });
         Ok(scope)
@@ -106,13 +153,14 @@ impl SourceServiceScope {
             .as_ref()
             .ok_or(SourceServiceError::ForeignScope)?;
         self.check()?;
-        let scope = Self::new_command_with_work_budget(
+        let scope = Self::new_owned_command(
             self.workspace.clone(),
             self.work_deadline,
             self.cleanup_deadline,
             self.limits,
             command.work,
             command.resources.clone(),
+            command.clock,
         )?;
         Ok(PendingSourceStage {
             previous: self,
@@ -122,6 +170,20 @@ impl SourceServiceScope {
 
     pub(in crate::runtime) fn command_resources(&self) -> Option<&Arc<RepositoryRootResources>> {
         self.command.as_ref().map(|command| &command.resources)
+    }
+
+    pub(in crate::runtime) fn installed_cquery_progress(&self) -> Option<(u64, u64)> {
+        let command = self.command.as_ref()?;
+        if !matches!(
+            command.clock,
+            SourceCommandClock::InstalledCqueryQualification
+        ) {
+            return None;
+        }
+        Some((
+            command.retired_stages,
+            command.retired_source_attempts + self.snapshot().source_attempts,
+        ))
     }
 
     #[cfg(all(test, feature = "native-probe-observer"))]
@@ -172,6 +234,10 @@ impl PendingSourceStage<'_> {
             let mut state = self.previous.state();
             self.previous.check_locked(&mut state, false)?;
             successor.work.debit(&mut state.counters)?;
+            let previous = self.previous.command.as_ref().expect("staged native scope");
+            successor.retired_stages = previous.retired_stages + 1;
+            successor.retired_source_attempts =
+                previous.retired_source_attempts + state.counters.source_attempts;
             SourceServiceScope::poison_locked(
                 &mut state,
                 SourceServiceError::Cancelled,
@@ -201,6 +267,79 @@ fn command_control_bytes(workspace: &NormalizedAbsolutePath) -> Result<usize, So
         .checked_add(watch)
         .and_then(|bytes| bytes.checked_add(workspace.retained_storage_bytes()?))
         .ok_or(SourceServiceError::Allocation)
+}
+
+#[test]
+fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+
+    let workspace = NormalizedAbsolutePath::new("/installed-cquery-clock").unwrap();
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 16, 1).unwrap())
+            .unwrap();
+    let limits = SourceServiceLimits::default();
+    let start = Instant::now();
+    let scope = SourceServiceScope::new_installed_cquery_command(
+        workspace.clone(),
+        limits,
+        SourceWorkBudget::staged_cquery_qualification(),
+        resources.clone(),
+    )
+    .unwrap();
+    let work = scope.work_deadline();
+    let cleanup = scope.cleanup_deadline();
+    assert!(
+        (start + Duration::from_secs(54)..=Instant::now() + Duration::from_secs(54))
+            .contains(&work)
+    );
+    assert_eq!(cleanup - work, Duration::from_secs(3));
+    let clock = SourceCommandClock::InstalledCqueryQualification;
+    let overshoot = Instant::now() + Duration::from_secs(55);
+    assert!(matches!(
+        SourceServiceScope::new_with_clock(
+            workspace.clone(),
+            overshoot,
+            overshoot + Duration::from_secs(3),
+            limits,
+            clock,
+        ),
+        Err(SourceServiceError::InvalidLimits)
+    ));
+    assert!(matches!(
+        SourceServiceScope::new_with_clock(
+            workspace.clone(),
+            work,
+            cleanup + Duration::from_secs(1),
+            limits,
+            clock,
+        ),
+        Err(SourceServiceError::InvalidLimits)
+    ));
+    assert!(matches!(
+        SourceServiceScope::new_command(workspace.clone(), work, cleanup, limits, resources),
+        Err(SourceServiceError::InvalidLimits)
+    ));
+    assert!(matches!(
+        SourceServiceScope::for_repository_helper(workspace, work, cleanup),
+        Err(SourceServiceError::InvalidLimits)
+    ));
+
+    scope.charge(SourceCounter::SourceAttempts, 8).unwrap();
+    let successor = scope.prepare_successor_stage().unwrap().activate().unwrap();
+    assert_eq!(successor.work_deadline(), work);
+    assert_eq!(successor.cleanup_deadline(), cleanup);
+    assert_eq!(successor.limits().source_attempts, limits.source_attempts);
+    assert_eq!(successor.installed_cquery_progress(), Some((1, 8)));
+    assert_eq!(
+        successor
+            .command
+            .as_ref()
+            .unwrap()
+            .work
+            .remaining(SourceCounter::SourceAttempts),
+        504
+    );
+    assert_eq!(scope.check(), Err(SourceServiceError::Cancelled));
 }
 
 #[cfg(test)]

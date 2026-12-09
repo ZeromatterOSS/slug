@@ -614,10 +614,11 @@ impl WorkspaceRuntime {
         request.runtime_sources = Some(runtime_policy);
         request.guest_namespace = Some(guest_policy);
 
-        let mut outcome = self.drive_ordinary_extension_discovery(
+        let mut outcome = self.drive_ordinary_extension_discovery_with_source(
             request,
             root.clone(),
             slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+            NativeDemandSourceScope::InstalledCquery,
         )?;
         loop {
             let claim = match outcome {
@@ -679,12 +680,32 @@ impl WorkspaceRuntime {
         root: R,
         policy: slug_bzlmod_v2::SelectedScratchPolicy,
     ) -> Result<NativeCommandOutcome<'_, R::Terminal>, NativeDemandSessionError> {
+        self.drive_ordinary_extension_discovery_with_source(
+            request,
+            root,
+            policy,
+            NativeDemandSourceScope::Default,
+        )
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn drive_ordinary_extension_discovery_with_source<R: NativeCommandRoot>(
+        &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        policy: slug_bzlmod_v2::SelectedScratchPolicy,
+        source: NativeDemandSourceScope<'_>,
+    ) -> Result<NativeCommandOutcome<'_, R::Terminal>, NativeDemandSessionError> {
         if self.repository_workspace_policy()
             != slug_bzlmod_v2::RepositoryWorkspaceExecutionPolicy::LinuxReadOnlyHostV1
         {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }
-        let preflight = self.begin_native_demand_command_with_inputs(request)?;
+        let preflight = self.begin_native_demand_command_with_source(request, source)?;
         let mut guard = NativeDemandAbortGuard::new(preflight.into_command());
         let command = guard.command.as_mut().expect("live discovery command");
         let scope = command.extension_discovery_scope()?;
