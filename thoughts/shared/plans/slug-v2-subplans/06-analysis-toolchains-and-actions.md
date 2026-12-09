@@ -284,9 +284,10 @@ intrinsic V-O-S and aggregate V+I retain full counts for audit. The refusal
 census uses cached admission and a fixed maximum read allowance. Import
 admission, owner completion and seal count exact source mappings, certified
 C++ feature models and sealed file-store bodies once across the closure.
-The active edge ledger still charges storage slots and row references. A sealed
-arena certifies each logical row use and declaration once. Its backing stays
-paid in bytes and retained facts across ordinary, packed and inline encodings.
+Separate 524,288-edge limits cover active local backing plus local references
+and logical references across the authenticated import closure. Backing
+storage stays paid in bytes and retained facts across ordinary, packed and
+inline encodings. Each logical row use and declaration counts once.
 Configured capture, regional emission and original-slot preparation share one
 131,072-visit work bank. Other producers keep 65,536 visits. Arena coordinates
 and strict native bodies keep their existing limits. Consuming the emitted

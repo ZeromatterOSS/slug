@@ -48,7 +48,11 @@ impl PublishedValueArenaBuilder {
         c: crate::DepsetStorageCharge,
         imported: bool,
     ) -> Result<(), PublishedValueError> {
-        self.charge_owner_edges(c.edges)?;
+        if imported {
+            self.check_edge_capacity(edge_refusal::EdgeDebit::Import, c.edges)?;
+        } else {
+            self.charge_owner_edges(c.edges)?;
+        }
         if c.visits > NODE_LIMIT {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("storage visits"));
@@ -104,8 +108,8 @@ impl PublishedValueArenaBuilder {
             .saturating_add(self.imported_resident_nodes)
     }
 
-    // Record preflighted residents and move the edge charge once the complete
-    // body is paid.
+    // Commit the preflighted resident and edge charges after the complete body
+    // is paid.
     pub(super) fn record_import_storage(
         &mut self,
         logical_nodes: usize,
@@ -118,7 +122,6 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("logical import nodes")
             })?;
-        self.owner_edges -= charge.edges;
         self.imported_resident_nodes += charge.nodes;
         self.imported_edges += charge.edges;
         self.import_bytes += charge.bytes;

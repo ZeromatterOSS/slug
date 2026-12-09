@@ -286,6 +286,9 @@ at 65,536 native visits with 7,717 host visits left, 625.80 s elapsed and
 Configured capture and emission now share an explicit work bank. All 487 O3
 Build API and 68 selected Analysis tests pass. The narrow query clears capture
 and reaches the frozen-bind edge limit at 400.58 s and 2,619,684 KiB peak RSS.
+Separate local and logical edge ledgers clear that bind. All 489 O3 Build API
+tests pass. Request revision now refuses a native reservation during Host file
+revalidation at 401.98 s and 2,621,632 KiB peak RSS.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

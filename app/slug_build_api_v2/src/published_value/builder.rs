@@ -1,4 +1,5 @@
 use self::backing_accounting::ClosureKey;
+use self::edge_refusal::EdgeDebit;
 use super::depset_backing::SuccessorSummary;
 use super::edge_backing::EdgeBackingOrdinals;
 use super::edge_backing::EdgeView;
@@ -476,23 +477,22 @@ impl PublishedValueArenaBuilder {
         self.charge_owner_edges(1)
     }
     pub fn charge_owner_edges(&mut self, count: usize) -> Result<(), PublishedValueError> {
-        let next = self.owner_edges.checked_add(count).filter(|n| {
-            n.saturating_add(self.edge_view().len())
-                .saturating_add(self.inline_edges)
-                .saturating_add(self.imported_edges)
-                <= EDGE_LIMIT
-        });
-        match next {
-            Some(next) if !self.failed_budget => {
-                self.owner_edges = next;
-                Ok(())
-            }
-            _ => {
-                let prior_poisoned = self.failed_budget;
-                self.failed_budget = true;
-                Err(self.edge_refusal(count, prior_poisoned))
-            }
+        self.check_edge_capacity(EdgeDebit::Owner, count)?;
+        self.owner_edges += count;
+        Ok(())
+    }
+
+    pub(super) fn check_edge_capacity(
+        &mut self,
+        debit: EdgeDebit,
+        count: usize,
+    ) -> Result<(), PublishedValueError> {
+        let prior_poisoned = self.failed_budget;
+        if prior_poisoned || !self.edge_totals(debit, count).fits() {
+            self.failed_budget = true;
+            return Err(self.edge_refusal_for(debit, count, prior_poisoned));
         }
+        Ok(())
     }
     #[track_caller]
     pub fn charge_visit(&mut self) -> Result<(), PublishedValueError> {
@@ -655,20 +655,7 @@ impl PublishedValueArenaBuilder {
         edges: &[PublishedEdge],
         compact: bool,
     ) -> Result<PublishedEdgeRange, PublishedValueError> {
-        let end = self
-            .edges
-            .len()
-            .checked_add(edges.len())
-            .ok_or(PublishedValueError::Limit("edges"))?;
-        if end
-            .saturating_add(self.inline_edges)
-            .saturating_add(self.imported_edges)
-            .saturating_add(self.owner_edges)
-            > EDGE_LIMIT
-        {
-            self.failed_budget = true;
-            return Err(PublishedValueError::Limit("edges"));
-        }
+        self.check_edge_capacity(EdgeDebit::Backing, edges.len())?;
         let mut ordinals = self.backing_ordinals;
         let mut run = (compact && edges.len() > PublishedEdgeRange::INLINE_MAX)
             .then(|| ids::EdgeRun::new(edges[0]));
@@ -812,18 +799,7 @@ impl PublishedValueArenaBuilder {
     }
 
     fn check_inline_edge_capacity(&mut self, edges: usize) -> Result<(), PublishedValueError> {
-        if self
-            .inline_edges
-            .saturating_add(edges)
-            .saturating_add(self.edge_view().len())
-            .saturating_add(self.imported_edges)
-            .saturating_add(self.owner_edges)
-            > EDGE_LIMIT
-        {
-            self.failed_budget = true;
-            return Err(PublishedValueError::Limit("edges"));
-        }
-        Ok(())
+        self.check_edge_capacity(EdgeDebit::Row, edges)
     }
 
     pub fn set_depset(
@@ -1295,13 +1271,7 @@ impl PublishedValueArenaBuilder {
             || cached > RETAINED_CLOSURE_FACT_LIMIT
             || self.shared_payload.visits > NODE_LIMIT
             || !self.fits_resident_nodes(self.rows.len())
-            || self
-                .edge_view()
-                .len()
-                .saturating_add(self.inline_edges)
-                .saturating_add(self.imported_edges)
-                .saturating_add(self.owner_edges)
-                > EDGE_LIMIT
+            || !self.edge_totals(EdgeDebit::Row, 0).fits()
         {
             return Err(PublishedValueError::Limit("poisoned publication budget"));
         }

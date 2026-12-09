@@ -117,10 +117,7 @@ impl fmt::Display for PublishedValueError {
                 write!(f, "published value: bytes admission refused: {refusal:?}")
             }
             Self::EdgeBudget(refusal) => {
-                write!(
-                    f,
-                    "published value: owner edges admission refused: {refusal:?}"
-                )
+                write!(f, "published value: edges admission refused: {refusal:?}")
             }
             Self::StorageNodeBudget(refusal) => {
                 write!(

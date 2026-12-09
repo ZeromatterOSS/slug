@@ -1,16 +1,46 @@
-//! Fixed scalar context for an existing owner-edge admission refusal.
+//! Checked local and closure edge admission with fixed refusal context.
 use super::*;
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum EdgeDebit {
+    Backing,
+    Row,
+    Owner,
+    Import,
+}
+
+impl EdgeDebit {
+    fn apply(self, counter: Self, used: usize, requested: usize) -> Option<usize> {
+        used.checked_add(if self == counter { requested } else { 0 })
+    }
+}
+
+pub(super) struct EdgeTotals {
+    checked_owner: Option<usize>,
+    checked_local: Option<usize>,
+    checked_joint: Option<usize>,
+}
+
+impl EdgeTotals {
+    pub(super) fn fits(&self) -> bool {
+        self.checked_local.is_some_and(|total| total <= EDGE_LIMIT)
+            && self.checked_joint.is_some_and(|total| total <= EDGE_LIMIT)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 pub enum PublicationEdgeContext {
     Local,
+    RowReferences,
+    DirectBacking,
     ImportBody,
     OwnerBody,
     SharedBody,
 }
 
-/// Admission ledger values, not a physical-graph decomposition. Body fields
-/// are explanatory subsets of owner edges, never extra terms in joint totals.
+/// Local admission includes the active edge backing and every local reference.
+/// Joint admission includes logical references in the local and imported bodies.
+/// Body fields describe subsets of owner edges within both totals.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PublicationEdgeRefusal {
     context: PublicationEdgeContext,
@@ -21,6 +51,8 @@ pub struct PublicationEdgeRefusal {
     direct_edges: usize,
     inline_edges: usize,
     imported_edges: usize,
+    checked_local_before: Option<usize>,
+    checked_local_total: Option<usize>,
     checked_joint_before: Option<usize>,
     checked_joint_total: Option<usize>,
     prior_poisoned: bool,
@@ -52,6 +84,12 @@ impl PublicationEdgeRefusal {
     pub fn imported_edges(&self) -> usize {
         self.imported_edges
     }
+    pub fn checked_local_before(&self) -> Option<usize> {
+        self.checked_local_before
+    }
+    pub fn checked_local_total(&self) -> Option<usize> {
+        self.checked_local_total
+    }
     pub fn checked_joint_before(&self) -> Option<usize> {
         self.checked_joint_before
     }
@@ -69,31 +107,46 @@ impl PublicationEdgeRefusal {
     }
 }
 impl PublishedValueArenaBuilder {
-    // Only called after the unchanged refusal arm has poisoned this builder.
-    pub(super) fn edge_refusal(
+    pub(super) fn edge_totals(&self, debit: EdgeDebit, requested: usize) -> EdgeTotals {
+        let direct = debit.apply(EdgeDebit::Backing, self.edge_view().len(), requested);
+        let rows = debit.apply(EdgeDebit::Row, self.inline_edges, requested);
+        let checked_owner = debit.apply(EdgeDebit::Owner, self.owner_edges, requested);
+        let imports = debit.apply(EdgeDebit::Import, self.imported_edges, requested);
+        let local_references = rows.and_then(|rows| rows.checked_add(checked_owner?));
+        EdgeTotals {
+            checked_owner,
+            checked_local: local_references.and_then(|local| local.checked_add(direct?)),
+            checked_joint: local_references.and_then(|local| local.checked_add(imports?)),
+        }
+    }
+
+    // Only called after the refusal arm has poisoned this builder.
+    pub(super) fn edge_refusal_for(
         &self,
+        debit: EdgeDebit,
         requested: usize,
         prior_poisoned: bool,
     ) -> PublishedValueError {
-        let direct_edges = self.edge_view().len();
-        let joint = |owner: usize| {
-            owner
-                .checked_add(direct_edges)
-                .and_then(|n| n.checked_add(self.inline_edges))
-                .and_then(|n| n.checked_add(self.imported_edges))
-        };
-        let checked_owner_total = self.owner_edges.checked_add(requested);
+        let before = self.edge_totals(debit, 0);
+        let after = self.edge_totals(debit, requested);
         PublishedValueError::EdgeBudget(Box::new(PublicationEdgeRefusal {
-            context: PublicationEdgeContext::Local,
+            context: match debit {
+                EdgeDebit::Backing => PublicationEdgeContext::DirectBacking,
+                EdgeDebit::Row => PublicationEdgeContext::RowReferences,
+                EdgeDebit::Owner => PublicationEdgeContext::Local,
+                EdgeDebit::Import => PublicationEdgeContext::ImportBody,
+            },
             used_owner_edges: self.owner_edges,
             requested_edges: requested,
             limit_edges: EDGE_LIMIT,
-            checked_owner_total,
-            direct_edges,
+            checked_owner_total: after.checked_owner,
+            direct_edges: self.edge_view().len(),
             inline_edges: self.inline_edges,
             imported_edges: self.imported_edges,
-            checked_joint_before: joint(self.owner_edges),
-            checked_joint_total: checked_owner_total.and_then(joint),
+            checked_local_before: before.checked_local,
+            checked_local_total: after.checked_local,
+            checked_joint_before: before.checked_joint,
+            checked_joint_total: after.checked_joint,
             prior_poisoned,
             owner_body_edges: self.owner_payload.edges,
             shared_body_edges: self.shared_payload.edges,

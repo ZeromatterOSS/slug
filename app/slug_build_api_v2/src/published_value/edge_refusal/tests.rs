@@ -78,6 +78,8 @@ fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
         let refusal = refusal(over.import(arena).unwrap_err());
         assert_eq!(refusal.context(), PublicationEdgeContext::ImportBody);
         assert_eq!(refusal.requested_edges(), 1);
+        assert_eq!(refusal.checked_owner_total(), Some(EDGE_LIMIT));
+        assert_eq!(refusal.checked_local_total(), Some(EDGE_LIMIT));
         assert_eq!(refusal.checked_joint_total(), Some(EDGE_LIMIT + 1));
         assert_eq!(over.imported_edges, 0);
         assert!(over.imports.is_empty());
@@ -90,8 +92,8 @@ fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
     let mut b = tuple_builder(true);
     b.import(prior(true)).unwrap();
     let (direct, inline, imported) = (b.edges.len(), b.inline_edges, b.imported_edges);
-    assert!(direct > 0 && inline > 0 && imported > 0);
-    let left = EDGE_LIMIT - direct - inline - imported - b.owner_edges;
+    assert_eq!((direct, inline, imported), (1, 1, 1));
+    let left = EDGE_LIMIT - inline - b.owner_edges - direct.max(imported);
     b.charge_owner_edges(left).unwrap();
     b.charge_owner_edges(0).unwrap();
     let before = b.owner_edges;
@@ -107,6 +109,8 @@ fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
         (direct, inline, imported)
     );
     assert_eq!(s.checked_owner_total(), Some(before + 1));
+    assert_eq!(s.checked_local_before(), Some(EDGE_LIMIT));
+    assert_eq!(s.checked_local_total(), Some(EDGE_LIMIT + 1));
     assert_eq!(s.checked_joint_before(), Some(EDGE_LIMIT));
     assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
     assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (0, 0));
@@ -114,10 +118,59 @@ fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
     assert_eq!(b.owner_edges, before);
     let poisoned = refusal(b.charge_owner_edges(0).unwrap_err());
     assert!(poisoned.prior_poisoned());
+    assert_eq!(poisoned.checked_local_total(), Some(EDGE_LIMIT));
     assert_eq!(poisoned.checked_joint_total(), Some(EDGE_LIMIT));
     assert_eq!(b.owner_edges, before);
     assert!(b.reserve().is_err());
     assert_eq!(error, error.clone());
+}
+
+#[test]
+fn stored_row_membership_fits_the_joint_limit_without_recounting_backing() {
+    let mut b = tuple_builder(true);
+    b.import(prior(true)).unwrap();
+    b.import(prior(true)).unwrap();
+    let PublishedNode::Tuple(range) = b.node(PublishedNodeId::new(1).unwrap()).unwrap() else {
+        panic!("expected stored tuple");
+    };
+    let range = *range;
+    let target = b.reserve().unwrap();
+    let padding = EDGE_LIMIT - b.inline_edges - b.owner_edges - b.imported_edges - 1;
+    b.charge_owner_edges(padding).unwrap();
+    b.set_node(target, PublishedNode::Tuple(range)).unwrap();
+    let local = b.edges.len() + b.inline_edges + b.owner_edges;
+    let joint = b.inline_edges + b.owner_edges + b.imported_edges;
+    assert_eq!(local, EDGE_LIMIT - 1);
+    assert_eq!(joint, EDGE_LIMIT);
+    assert_eq!(joint + b.edges.len(), EDGE_LIMIT + 1);
+
+    let next = b.reserve().unwrap();
+    let s = refusal(b.set_node(next, PublishedNode::Tuple(range)).unwrap_err());
+    assert_eq!(s.context(), PublicationEdgeContext::RowReferences);
+    assert_eq!(s.requested_edges(), 1);
+    assert_eq!(s.checked_local_before(), Some(EDGE_LIMIT - 1));
+    assert_eq!(s.checked_local_total(), Some(EDGE_LIMIT));
+    assert_eq!(s.checked_joint_before(), Some(EDGE_LIMIT));
+    assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
+    assert!(b.node(next).is_err());
+    assert_eq!(b.inline_edges, 2);
+    assert!(b.charge_visit().is_err());
+}
+
+#[test]
+fn direct_backing_refusal_leaves_the_logical_edge_total_unchanged() {
+    let mut b = tuple_builder(true);
+    b.charge_owner_edges(EDGE_LIMIT - 2).unwrap();
+    let leaf = PublishedEdge::Local(PublishedNodeId::new(0).unwrap());
+    let s = refusal(b.append_edges(&[leaf]).unwrap_err());
+    assert_eq!(s.context(), PublicationEdgeContext::DirectBacking);
+    assert_eq!(s.requested_edges(), 1);
+    assert_eq!(s.checked_local_before(), Some(EDGE_LIMIT));
+    assert_eq!(s.checked_local_total(), Some(EDGE_LIMIT + 1));
+    assert_eq!(s.checked_joint_before(), Some(EDGE_LIMIT - 1));
+    assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT - 1));
+    assert_eq!(b.edges, [leaf]);
+    assert!(b.charge_visit().is_err());
 }
 
 #[test]
@@ -126,6 +179,8 @@ fn scalar_overflow_is_distinct_from_threshold_and_stays_poisoned() {
     b.owner_edges = usize::MAX; // Explicit test-only impossible-size scalar state.
     let s = refusal(b.charge_owner_edge().unwrap_err());
     assert_eq!(s.checked_owner_total(), None);
+    assert_eq!(s.checked_local_before(), Some(usize::MAX));
+    assert_eq!(s.checked_local_total(), None);
     assert_eq!(s.checked_joint_before(), Some(usize::MAX));
     assert_eq!(s.checked_joint_total(), None);
     assert!(!s.prior_poisoned());
@@ -136,11 +191,21 @@ fn scalar_overflow_is_distinct_from_threshold_and_stays_poisoned() {
     b.inline_edges = usize::MAX;
     let s = refusal(b.charge_owner_edges(0).unwrap_err());
     assert_eq!(s.checked_owner_total(), Some(1));
+    assert_eq!(s.checked_local_before(), None);
+    assert_eq!(s.checked_local_total(), None);
     assert_eq!(s.checked_joint_before(), None);
     assert_eq!(s.checked_joint_total(), None);
     assert!(!s.prior_poisoned());
     assert_eq!((b.owner_edges, b.inline_edges), (1, usize::MAX));
     assert!(b.charge_visit().is_err());
+
+    let mut backing = tuple_builder(true);
+    backing.owner_edges = usize::MAX - 1;
+    let s = refusal(backing.charge_owner_edges(0).unwrap_err());
+    assert_eq!(s.checked_local_before(), None);
+    assert_eq!(s.checked_local_total(), None);
+    assert_eq!(s.checked_joint_before(), Some(usize::MAX));
+    assert_eq!(s.checked_joint_total(), Some(usize::MAX));
 }
 
 #[derive(Debug, Allocative)]
@@ -292,7 +357,7 @@ fn decoration_classification_display_and_current_enum_layout_stay_bounded() {
     assert!(
         error
             .to_string()
-            .starts_with("published value: owner edges admission refused:")
+            .starts_with("published value: edges admission refused:")
     );
     assert!(error.to_string().len() < 1024);
     let error = error
