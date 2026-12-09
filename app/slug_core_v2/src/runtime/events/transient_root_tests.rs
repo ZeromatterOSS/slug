@@ -31,6 +31,7 @@ enum Graph {
     Leaf,
     Parent,
     OtherParent,
+    Persistent,
 }
 impl fmt::Display for Graph {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -47,6 +48,7 @@ impl Key for Graph {
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> u8 {
         let value = match self {
             Self::Leaf => ctx.compute(&Mode).await.unwrap(),
+            Self::Persistent => 7,
             Self::Parent | Self::OtherParent => {
                 if *self == Self::OtherParent {
                     if let Ok(gate) = ctx.per_transaction_data().data.get::<Arc<Gate>>() {
@@ -70,7 +72,10 @@ impl Key for Graph {
         a == b
     }
     fn validity(value: &u8) -> bool {
-        *value != 1
+        !matches!(*value, 1 | 3)
+    }
+    fn retain_transient_activation(value: &u8) -> bool {
+        *value == 3
     }
 }
 
@@ -106,6 +111,40 @@ async fn prime(dice: &Arc<Dice>, owner: &Arc<CommandEffectOwner>) -> anyhow::Res
         .into_parts()
         .2
         .reset_to_idle()?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_root_selection_preserves_mixed_completion_order_and_events() -> anyhow::Result<()> {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let owner = CommandEffectOwner::new();
+    prime(&dice, &owner).await?;
+    let (tracker, mut transaction) = attempt(&dice, &owner, 3, None).await?;
+    assert_eq!(transaction.compute(&Graph::Parent).await?, 13);
+    assert_eq!(transaction.compute(&Graph::Persistent).await?, 7);
+    assert_eq!(transaction.compute(&Graph::Parent).await?, 13);
+    let sealed = tracker.seal_terminal()?;
+    assert_eq!(sealed.roots.len(), 3);
+    assert_ne!(sealed.roots[0], sealed.roots[1]);
+    assert_eq!(sealed.roots[0], sealed.roots[2]);
+    let roots = sealed.roots.clone();
+    let selected = sealed
+        .select_with_completed_roots(&transaction, transaction.live_context_id())
+        .await?;
+    let (events, _, terminal) = selected.into_parts();
+    assert_eq!(events.roots, roots);
+    let batches = events.reconcile(&AcceptedEventEpoch::empty()).0;
+    let text = batches
+        .batches()
+        .iter()
+        .flat_map(EventBatch::events)
+        .map(|event| match event {
+            EvaluationEvent::StarlarkPrint { text, .. } => text.as_str(),
+            _ => panic!("unexpected diagnostic"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(text, ["Leaf", "Parent", "Persistent"]);
+    terminal.reset_to_idle()?;
     Ok(())
 }
 
@@ -246,6 +285,37 @@ async fn allowed_transient_root_does_not_hide_an_uncompleted_dirty_root() -> any
             node: uncompleted,
             version: transaction.version()
         })
+    );
+    gate.release.notify_one();
+    Ok(())
+}
+
+#[tokio::test]
+async fn live_root_selection_requires_every_completion_receipt() -> anyhow::Result<()> {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let owner = CommandEffectOwner::new();
+    let gate = Arc::new(Gate {
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    let (tracker, mut transaction) = attempt(&dice, &owner, 1, Some(gate.clone())).await?;
+    transaction.compute(&Graph::Parent).await?;
+    {
+        let request = transaction.compute(&Graph::OtherParent);
+        tokio::pin!(request);
+        tokio::select! {
+            result = &mut request => panic!("gated root unexpectedly completed: {result:?}"),
+            _ = gate.entered.notified() => {}
+        }
+    }
+    let error = tracker
+        .seal_terminal_allowing_unavailable_roots()?
+        .select_with_completed_roots(&transaction, transaction.live_context_id())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CommandEffectError::MissingRootCompletion { ordinal: 1 }
     );
     gate.release.notify_one();
     Ok(())

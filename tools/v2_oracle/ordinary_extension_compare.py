@@ -7,7 +7,7 @@ import sys
 from tools.v2_oracle_lib.bounded_process import capture
 
 
-def check(bazel: Path, workspace: Path, distdir: Path, output: Path) -> None:
+def check(bazel: Path, workspace: Path, distdir: Path, output: Path, mode: str = "query") -> None:
     install = Path(os.environ["SLUG_V2_BAZEL_INSTALL_BASE"])
     registry = Path(os.environ["SLUG_V2_BAZEL_REGISTRY"])
     cache = Path(os.environ["SLUG_V2_BAZEL_REPOSITORY_CACHE"])
@@ -15,11 +15,17 @@ def check(bazel: Path, workspace: Path, distdir: Path, output: Path) -> None:
     version.check_returncode()
     if version.stdout.strip() != b"bazel 9.2.0":
         raise ValueError(f"ordinary extension comparison requires Bazel 9.2.0: {version.stdout!r}")
+    if mode == "cquery":
+        output_flags = ["--output=starlark", "--starlark:expr=str(target.label)", "--noimplicit_deps"]
+    elif mode == "query":
+        output_flags = ["--output=label", "--consistent_labels"]
+    else:
+        raise ValueError(f"unknown query mode: {mode!r}")
     result = capture(
         [
             str(bazel), "--ignore_all_rc_files", "--batch",
             f"--install_base={install}", f"--output_base={output}",
-            "query", "deps(//use:value)", "--output=label", "--consistent_labels",
+            mode, "deps(//use:value)", *output_flags,
             "--lockfile_mode=off", "--repository_disable_download", "--repo_contents_cache=",
             f"--registry={registry.as_uri()}", f"--repository_cache={cache}",
             f"--distdir={distdir}", "--show_progress=false", "--color=no", "--curses=no",
@@ -49,4 +55,5 @@ def check(bazel: Path, workspace: Path, distdir: Path, output: Path) -> None:
 
 
 if __name__ == "__main__":
-    check(*(Path(value) for value in sys.argv[1:]))
+    bazel, workspace, distdir, output, mode = sys.argv[1:]
+    check(Path(bazel), Path(workspace), Path(distdir), Path(output), mode)

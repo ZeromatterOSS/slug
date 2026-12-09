@@ -234,6 +234,11 @@ impl SelectedExtensionProcessInput {
     }
 
     #[doc(hidden)]
+    pub fn has_ordinary_replay(&self) -> bool {
+        matches!(self, Self::Discover(discovery) if !discovery.histories().is_empty())
+    }
+
+    #[doc(hidden)]
     pub fn advance_ordinary(
         &self,
         next: &SelectedExtensionReplay,

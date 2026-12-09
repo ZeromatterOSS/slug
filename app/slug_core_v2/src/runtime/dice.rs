@@ -1629,6 +1629,7 @@ enum NativeDemandTestTrace {
     OrderedFileWriteAdvanced,
     WorkspaceWriterStageAdvanced,
     WorkspaceWriterStageReserved,
+    CompletedRootClosureSelected,
     SelectedInjectionCommitted,
     TerminalTransactionDropped,
     MaterializerAccepted,
@@ -7306,7 +7307,17 @@ impl WorkspaceRuntime {
                         if let Some(observations) = attempt_root.observations(&terminal) {
                             guard.associate_terminal_observations(observations)?;
                         }
-                        let sealed = if attempt_root.allows_unavailable_terminal_roots(&terminal) {
+                        // A resumed command can publish only with evidence for
+                        // its replayed inputs, including on semantic terminals.
+                        let replaying_ordinary_extension = guard.command()
+                            .selected_extension_process
+                            .as_ref()
+                            .is_some_and(
+                                slug_loading_v2::SelectedExtensionProcessInput::has_ordinary_replay,
+                            );
+                        let allows_unavailable_roots = !replaying_ordinary_extension
+                            && attempt_root.allows_unavailable_terminal_roots(&terminal);
+                        let sealed = if allows_unavailable_roots {
                             guard.seal_terminal_allowing_unavailable_roots()?
                         } else if allows_empty_terminal {
                             guard.seal_terminal_allowing_empty_roots()?
@@ -7314,17 +7325,34 @@ impl WorkspaceRuntime {
                             guard.seal_terminal()?
                         };
                         let terminal_root_count = sealed.root_count();
-                        // Ordinary extension results can remain scoped to the
-                        // exact transaction that completed the root.
-                        let transient_root_context = (attempt_root
-                            .requires_completed_transient_root(&terminal)
-                            || guard.command().is_ordinary_extension_command()
-                                && sealed.sealed.has_completed_transient_root())
-                        .then(|| transaction.live_context_id());
+                        let ordinary = guard.command().is_ordinary_extension_command();
                         begin_probe_phase!(selection_phase, self, TerminalSelection);
-                        let selected = sealed
-                            .select_with_transient_root(&transaction, transient_root_context)
-                            .await?;
+                        let selected = if attempt_root.requires_completed_transient_root(&terminal)
+                            || ordinary && sealed.sealed.has_single_transient_root()
+                        {
+                            sealed
+                                .select_with_transient_root(
+                                    &transaction,
+                                    Some(transaction.live_context_id()),
+                                )
+                                .await?
+                        } else if ordinary
+                            && !allows_unavailable_roots
+                            && sealed.sealed.has_transient_completions()
+                        {
+                            let selected = sealed
+                                .select_with_completed_roots(
+                                    &transaction,
+                                    transaction.live_context_id(),
+                                )
+                                .await?;
+                            #[cfg(test)]
+                            self.native_demand_sessions
+                                .record_trace(NativeDemandTestTrace::CompletedRootClosureSelected);
+                            selected
+                        } else {
+                            sealed.select(&transaction).await?
+                        };
                         finish_probe_phase!(selection_phase);
                         begin_probe_phase!(preparation_phase, self, AcceptancePreparation);
                         let mut prepared = match guard
@@ -10097,6 +10125,22 @@ impl NativeDemandSealedAttempt {
         let sidecars = self
             .sealed
             .select_with_transient_root(transaction, expected_live_context)
+            .await
+            .map_err(NativeDemandSessionError::Effect)?;
+        Ok(NativeDemandTerminalSelection {
+            effects: self.effects,
+            sidecars,
+        })
+    }
+
+    async fn select_with_completed_roots(
+        self,
+        transaction: &dice::DiceTransaction,
+        expected_live_context: DiceLiveContextId,
+    ) -> Result<NativeDemandTerminalSelection, NativeDemandSessionError> {
+        let sidecars = self
+            .sealed
+            .select_with_completed_roots(transaction, expected_live_context)
             .await
             .map_err(NativeDemandSessionError::Effect)?;
         Ok(NativeDemandTerminalSelection {

@@ -145,6 +145,26 @@ impl DiceTransaction {
             .await
     }
 
+    /// Reads the exact-version activation closure of a tracked request's completed roots.
+    ///
+    /// Supply every `(activation, is_transient)` pair from `ActivationTracker::root_completed`
+    /// in root ordinal order, including repeated requests for the same node. DICE verifies
+    /// that the receipts belong to the expected live context. Persistent roots and their
+    /// dependencies require graph verification. Transient roots require retained, completed
+    /// values in that exact live cache. This never computes keys or waits for tasks.
+    pub async fn activation_closure_with_completed_roots(
+        &self,
+        roots: impl IntoIterator<Item = (RootActivation, bool)>,
+        expected_live_context: DiceLiveContextId,
+    ) -> Result<ActivationClosure, ActivationClosureError> {
+        self.0
+            .activation_closure_with_completed_roots(
+                roots.into_iter().collect(),
+                expected_live_context,
+            )
+            .await
+    }
+
     #[cfg(test)]
     pub(crate) async fn activation_history_len(&self, node: DiceNodeId) -> usize {
         self.0.activation_history_len(node).await

@@ -151,23 +151,7 @@ ext = module_extension(implementation=impl)
         .unwrap();
     assert_eq!(completed.records().unwrap().completed(), 2);
 
-    const LABEL: &str = "//:use";
-    let host = runtime.process_host.default_configuration_inputs().unwrap();
-    let root = CqueryCommandRoot {
-        expression: QueryExpression::parse("deps(//:use)").unwrap(),
-        workspace: source_scope.workspace().dupe(),
-        base_configuration: ConfigurationKey::from_slug(
-            SlugConfiguration::default_target(&host).unwrap(),
-        ),
-        configuration_overlay: CommandConfigurationOverlay::new(Arc::from([])),
-        roots: Arc::from([CqueryRootTarget {
-            requested: Arc::from(LABEL),
-            canonical: CanonicalLabel::parse("@@//:use").unwrap(),
-        }]),
-        literal_roots: Arc::from([(Arc::from(LABEL), 0)]),
-        include_implicit: false,
-        include_tool: true,
-    };
+    let root = configured_deps_root(runtime, "//:use");
     let result = active
         .finish(root, &completed)
         .unwrap_or_else(|error| panic!("configured replay after selected Generate: {error:#?}"));

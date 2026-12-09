@@ -53,7 +53,7 @@ struct ActiveCommandAttempt {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct AttemptRoot {
     activation: RootActivation,
-    completed_transient: bool,
+    completion: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -166,6 +166,7 @@ pub(super) struct SealedCommandAttempt {
     roots: Arc<[DiceNodeId]>,
     transient_roots: Vec<DiceNodeId>,
     single_transient_root: Option<RootActivation>,
+    live_roots: Option<Vec<AttemptRoot>>,
     allow_unavailable_roots: bool,
     armed: bool,
 }
@@ -782,6 +783,9 @@ pub(super) enum CommandEffectError {
     DemandOwnerExpired,
     NoTerminalRoots,
     NoCompletedTransientRoot,
+    MissingRootCompletion {
+        ordinal: u64,
+    },
     RootOrdinal {
         expected: u64,
         actual: u64,
@@ -821,6 +825,12 @@ impl fmt::Display for CommandEffectError {
             Self::NoTerminalRoots => f.write_str("the terminal attempt has no DICE roots"),
             Self::NoCompletedTransientRoot => {
                 f.write_str("the terminal attempt lacks one completed transient DICE root")
+            }
+            Self::MissingRootCompletion { ordinal } => {
+                write!(
+                    f,
+                    "terminal DICE root at ordinal {ordinal} did not complete"
+                )
             }
             Self::RootOrdinal { expected, actual } => {
                 write!(
@@ -958,7 +968,7 @@ impl CommandEffectOwner {
         }
         active.roots.push(AttemptRoot {
             activation,
-            completed_transient: false,
+            completion: None,
         });
     }
 
@@ -983,7 +993,7 @@ impl CommandEffectOwner {
             .iter_mut()
             .find(|root| root.activation == activation)
         {
-            root.completed_transient = is_transient;
+            root.completion = Some(is_transient);
         }
     }
 
@@ -1041,18 +1051,16 @@ impl CommandEffectOwner {
             return Err(CommandEffectError::MixedRootVersions);
         }
         let single_transient_root = match roots.as_slice() {
-            [root] if root.completed_transient => Some(root.activation),
+            [root] if root.completion == Some(true) => Some(root.activation),
             _ => None,
         };
-        let transient_roots = roots
+        let transient_roots: Vec<_> = roots
             .iter()
-            .filter(|root| root.completed_transient)
+            .filter(|root| root.completion == Some(true))
             .map(|root| root.activation.node())
             .collect();
-        let nodes = roots
-            .into_iter()
-            .map(|root| root.activation.node())
-            .collect();
+        let nodes = roots.iter().map(|root| root.activation.node()).collect();
+        let live_roots = (!transient_roots.is_empty()).then_some(roots);
         let demands = active
             .demands
             .clone()
@@ -1069,6 +1077,7 @@ impl CommandEffectOwner {
             roots: nodes,
             transient_roots,
             single_transient_root,
+            live_roots,
             allow_unavailable_roots,
             armed: true,
         })
@@ -1215,8 +1224,12 @@ impl SealedCommandAttempt {
         self.roots.len()
     }
 
-    pub(super) fn has_completed_transient_root(&self) -> bool {
+    pub(super) fn has_single_transient_root(&self) -> bool {
         self.single_transient_root.is_some()
+    }
+
+    pub(super) fn has_transient_completions(&self) -> bool {
+        self.live_roots.is_some()
     }
 
     pub(super) async fn select(
@@ -1252,9 +1265,46 @@ impl SealedCommandAttempt {
         } else {
             self.select_persistent_closure(transaction).await?
         };
-        let events = self.owner.select(&self, &closure)?;
+        self.select_closure(&closure, &demands)
+    }
+
+    pub(super) async fn select_with_completed_roots(
+        self,
+        transaction: &DiceTransaction,
+        expected_live_context: DiceLiveContextId,
+    ) -> Result<SelectedCommandSidecars, CommandEffectError> {
+        let demands = self
+            .demands
+            .upgrade()
+            .ok_or(CommandEffectError::DemandOwnerExpired)?;
+        let roots = self
+            .live_roots
+            .as_ref()
+            .ok_or(CommandEffectError::NoCompletedTransientRoot)?
+            .iter()
+            .map(|root| {
+                root.completion
+                    .map(|is_transient| (root.activation, is_transient))
+                    .ok_or(CommandEffectError::MissingRootCompletion {
+                        ordinal: root.activation.ordinal(),
+                    })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let closure = transaction
+            .activation_closure_with_completed_roots(roots, expected_live_context)
+            .await
+            .map_err(CommandEffectError::Closure)?;
+        self.select_closure(&closure, &demands)
+    }
+
+    fn select_closure(
+        mut self,
+        closure: &ActivationClosure,
+        demands: &WorkspaceDemandOwner,
+    ) -> Result<SelectedCommandSidecars, CommandEffectError> {
+        let events = self.owner.select(&self, closure)?;
         let selected_demands = demands
-            .select(&closure)
+            .select(closure)
             .map_err(CommandEffectError::Demand)?;
         let terminal = SelectedTerminalToken::new(self.owner.clone(), self.id);
         self.armed = false;
@@ -1456,6 +1506,7 @@ mod tests {
             roots: Arc::from([]),
             transient_roots: Vec::new(),
             single_transient_root: None,
+            live_roots: None,
             allow_unavailable_roots: true,
             armed: true,
         });

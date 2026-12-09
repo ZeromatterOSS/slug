@@ -109,14 +109,14 @@ impl StateProcessor {
             StateRequest::ActivationClosure {
                 version,
                 roots,
-                transient_epoch,
+                completed_root_modes,
                 resp,
             } => {
                 drop(resp.send(self.state.activation_closure(
                     self.engine,
                     version,
                     roots,
-                    transient_epoch,
+                    completed_root_modes,
                 )));
             }
             #[cfg(test)]

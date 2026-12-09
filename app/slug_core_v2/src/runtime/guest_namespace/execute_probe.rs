@@ -1811,9 +1811,72 @@ ext = module_extension(implementation=_proof)
 other_ext = module_extension(implementation=_other)
 "#;
 
+fn configured_deps_root(runtime: &WorkspaceRuntime, label: &str) -> CqueryCommandRoot {
+    let host = runtime.process_host.default_configuration_inputs().unwrap();
+    CqueryCommandRoot {
+        expression: QueryExpression::parse(&format!("deps({label})")).unwrap(),
+        workspace: runtime.repository_materializer.workspace().dupe(),
+        base_configuration: ConfigurationKey::from_slug(
+            SlugConfiguration::default_target(&host).unwrap(),
+        ),
+        configuration_overlay: CommandConfigurationOverlay::new(Arc::from([])),
+        roots: Arc::from([CqueryRootTarget {
+            requested: Arc::from(label),
+            canonical: CanonicalLabel::parse(&format!("@@{label}")).unwrap(),
+        }]),
+        literal_roots: Arc::from([(Arc::from(label), 0)]),
+        include_implicit: false,
+        include_tool: true,
+    }
+}
+
 #[test]
 #[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
 fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
+    ordinary_extension_replay(
+        false,
+        |fixture| {
+            RootQueryCommandObservationKey::new(
+                fixture.key.workspace().dupe(),
+                "deps(//use:value)",
+                QueryOrder::Auto,
+                QueryPolicy::default(),
+                QueryOutputCompletion::Standard,
+            )
+            .unwrap()
+        },
+        |terminal| {
+            terminal
+                .result()
+                .as_ref()
+                .as_ref()
+                .map(|output| output.stdout())
+                .map_err(ToString::to_string)
+        },
+    );
+}
+
+#[test]
+#[ignore = "requires the installed native helper, host GNU as/ld and a finite supervisor"]
+fn installed_ordinary_extension_replays_configured_query() {
+    ordinary_extension_replay(
+        true,
+        |fixture| configured_deps_root(&fixture.runtime, "//use:value"),
+        |terminal| {
+            terminal
+                .as_ref()
+                .as_ref()
+                .map(|output| output.starlark_label_stdout())
+                .map_err(ToString::to_string)
+        },
+    );
+}
+
+fn ordinary_extension_replay<R: NativeCommandRoot>(
+    configured: bool,
+    root: impl FnOnce(&Fixture) -> R,
+    terminal_labels: impl Fn(&R::Terminal) -> Result<String, String>,
+) {
     let input = tempfile::tempdir().unwrap();
     // The relative path makes this same probe usable in Bazel's working directory.
     let probe = PROBE.replace("/__slug_module/output", "output");
@@ -1835,6 +1898,11 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
     .unwrap();
     fs::write(workspace.join("marker"), b"certified").unwrap();
     fs::write(workspace.join("next_marker"), b"delta").unwrap();
+    fs::write(
+        workspace.join("platforms/host/BUILD.bazel"),
+        "exports_files(['constraints.bzl'])\nplatform(name='host', visibility=['//visibility:public'])\n",
+    )
+    .unwrap();
     fs::create_dir(workspace.join("use")).unwrap();
     fs::write(
         workspace.join("use/BUILD.bazel"),
@@ -1860,14 +1928,7 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
         .unwrap(),
         ..NativeDemandRequestInputBundle::normalized_initial()
     };
-    let query = RootQueryCommandObservationKey::new(
-        fixture.key.workspace().dupe(),
-        "deps(//use:value)",
-        QueryOrder::Auto,
-        QueryPolicy::default(),
-        QueryOutputCompletion::Standard,
-    )
-    .unwrap();
+    let query = root(&fixture);
     let tool_policy = selected_tool_source::tests::key(&fixture).policy();
     runtime.native_demand_sessions.take_trace();
     let unpublished = || {
@@ -1946,7 +2007,7 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
         NativeCommandOutcome::Claimed(other) => other,
         NativeCommandOutcome::Complete(done) => panic!(
             "the generated inputs must select the other extension before acceptance: {:#?}",
-            done.accepted.terminal_for_test().result()
+            terminal_labels(done.accepted.terminal_for_test())
         ),
         NativeCommandOutcome::Prepared(_) => panic!("independent owner requires its own claim"),
     };
@@ -1972,30 +2033,32 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
     else {
         panic!("all three process results must yield the original query terminal");
     };
-    let output = result
-        .accepted
-        .terminal_for_test()
-        .result()
-        .as_ref()
-        .as_ref()
-        .unwrap();
-    let mut labels = output
-        .labels
-        .iter()
-        .map(|label| label.as_str())
-        .collect::<Vec<_>>();
+    if configured {
+        assert!(
+            result.terminal_root_count > 1,
+            "configured acceptance must exercise multiple terminal roots"
+        );
+    }
+    let stdout = terminal_labels(result.accepted.terminal_for_test()).unwrap();
+    let mut labels = stdout.lines().collect::<Vec<_>>();
     labels.sort_unstable();
-    assert_eq!(labels, ["//use:value", "@@+other_ext+other//:value"]);
+    let root_label = if configured {
+        "@@//use:value"
+    } else {
+        "//use:value"
+    };
+    let mut expected = [root_label, "@@+other_ext+other//:value"];
+    expected.sort_unstable();
+    assert_eq!(labels, expected);
     for expected in ["ordinary proof completed", "ordinary other completed"] {
         assert_eq!(result.accepted.batches_for_test().iter().flat_map(slug_events_v2::EventBatch::events)
             .filter(|event| matches!(event, EvaluationEvent::StarlarkPrint { text, .. } if text == expected)).count(), 1);
     }
-    assert!(
-        runtime
-            .native_demand_sessions
-            .take_trace()
-            .contains(&NativeDemandTestTrace::MaterializerAccepted)
-    );
+    let trace = runtime.native_demand_sessions.take_trace();
+    assert!(trace.contains(&NativeDemandTestTrace::MaterializerAccepted));
+    if configured {
+        assert!(trace.contains(&NativeDemandTestTrace::CompletedRootClosureSelected));
+    }
     let native = runtime.native_demand_sessions.state.lock().unwrap();
     for (name, expected) in [
         ("+ext+proof", b"replacement:certified".as_slice()),
@@ -2041,7 +2104,7 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
     assert!(proof_replay.records().is_err());
     assert!(other_replay.records().is_err());
     assert_selected_process_input_revoked(&fixture);
-    ordinary_bazel::check(&fixture, input.path());
+    ordinary_bazel::check(&fixture, input.path(), configured);
 
     let NativeCommandOutcome::Claimed(warm) = runtime
         .drive_ordinary_extension_discovery(request, query.clone(), *fixture.key.policy())
@@ -2062,8 +2125,15 @@ fn installed_ordinary_extension_replays_successors_and_accepts_two_owners() {
     fs::write(&marker, b"CERTIFIED").unwrap();
     let resumed = warm.resume_ordinary(query, &replay);
     fs::write(&marker, b"certified").unwrap();
-    let Err(refusal) = resumed else {
-        panic!("a changed watched source must refuse replay");
+    let refusal = match resumed {
+        Err(refusal) => refusal,
+        Ok(NativeCommandOutcome::Complete(done)) => panic!(
+            "changed watched source reached terminal acceptance: {:#?}",
+            terminal_labels(done.accepted.terminal_for_test())
+        ),
+        Ok(NativeCommandOutcome::Claimed(_)) | Ok(NativeCommandOutcome::Prepared(_)) => {
+            panic!("changed watched source reached a successor process")
+        }
     };
     assert!(Instant::now() < work_deadline, "{refusal:#?}");
     unpublished();

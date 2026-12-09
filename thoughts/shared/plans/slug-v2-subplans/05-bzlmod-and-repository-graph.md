@@ -57,17 +57,18 @@ events. Retire scratch on completion, refusal or cancellation.
 Loading retains exact per-owner replay under a tracked stage and command
 origin. Core drains each claim and resumes the original query on its writer.
 The writer owns and retires retained native bases.
-The protected O3 two-owner query replays three native launches and matches
-Bazel 9.2 query labels, generated values and once-only prints. It exercises
-scratch and typed Label reads and refuses an equal-length watched input edit
-before any acceptance. Configured cquery and public admission remain open.
+The protected O3 two-owner query and cquery replay three native launches
+and match Bazel 9.2 labels, generated values and once-only prints. Both
+refuse an equal-length watched input edit and retain the accepted snapshot.
+Configured terminal selection verifies ordered live and persistent root
+completions in the same DICE context. Public admission remains open.
 
 Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
 observable process results. Scratch spelling, quotas and lease identity are
 Slug-native. Networking, repin and cross-command process replay stay deferred.
 The [private handoff][ordinary-handoff] and [terminal replay][ordinary-terminal]
-proofs still cover private callers. Reuse the protected ordinary replay
-through configured cquery, then run the public Slug self-cquery gate.
+proofs still cover private callers. The public Slug self-cquery gate requires
+installed runtime-source and tool admission through the same configured driver.
 
 The setup helper transfers its attached root and detached clone, then exits
 before rooted File and Download replay. The setup-only tmpfs is noexec and

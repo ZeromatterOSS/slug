@@ -184,26 +184,47 @@ impl BaseComputeCtx {
         completion: RootActivation,
         expected_live_context: DiceLiveContextId,
     ) -> Result<ActivationClosure, ActivationClosureError> {
+        self.activation_closure_with_completed_roots(
+            vec![(completion, true)],
+            expected_live_context,
+        )
+        .await
+    }
+
+    pub(crate) async fn activation_closure_with_completed_roots(
+        &self,
+        roots: Vec<(RootActivation, bool)>,
+        expected_live_context: DiceLiveContextId,
+    ) -> Result<ActivationClosure, ActivationClosureError> {
         let evaluator = &self.data.0.0.ctx_data().async_evaluator;
         let state = &evaluator.dice.state_handle;
-        let node = completion.node();
         let version = self.get_version();
-        if node.engine() != state.engine_id() {
-            return Err(ActivationClosureError::ForeignEngine { node });
-        }
-        if completion.ordinal() != 0
-            || completion.version() != version
-            || completion.live_context() != expected_live_context
-            || expected_live_context != self.live_context_id()
-        {
-            return Err(ActivationClosureError::NotVerified { node, version });
+        let mut nodes = Vec::with_capacity(roots.len());
+        let mut transient_roots = Vec::with_capacity(roots.len());
+        for (ordinal, (completion, is_transient)) in roots.into_iter().enumerate() {
+            let node = completion.node();
+            if node.engine() != state.engine_id() {
+                return Err(ActivationClosureError::ForeignEngine { node });
+            }
+            if u64::try_from(ordinal).ok() != Some(completion.ordinal())
+                || completion.version() != version
+                || completion.live_context() != expected_live_context
+                || expected_live_context != self.live_context_id()
+            {
+                return Err(ActivationClosureError::NotVerified { node, version });
+            }
+            nodes.push(node);
+            transient_roots.push(is_transient);
         }
 
         state
             .activation_closure(
                 version,
-                vec![node],
-                Some(evaluator.per_live_version_ctx.version_epoch),
+                nodes,
+                Some((
+                    evaluator.per_live_version_ctx.version_epoch,
+                    transient_roots,
+                )),
             )
             .await
     }

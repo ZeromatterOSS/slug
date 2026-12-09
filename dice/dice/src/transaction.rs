@@ -63,6 +63,16 @@ impl DiceTransactionImpl {
             .await
     }
 
+    pub(crate) async fn activation_closure_with_completed_roots(
+        &self,
+        roots: Vec<(RootActivation, bool)>,
+        expected_live_context: DiceLiveContextId,
+    ) -> Result<ActivationClosure, ActivationClosureError> {
+        self.0
+            .activation_closure_with_completed_roots(roots, expected_live_context)
+            .await
+    }
+
     #[cfg(test)]
     pub(crate) fn activation_history_len(
         &self,

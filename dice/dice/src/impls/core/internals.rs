@@ -201,7 +201,7 @@ impl CoreState {
         engine: u64,
         version: VersionNumber,
         roots: Vec<DiceNodeId>,
-        transient_epoch: Option<VersionEpoch>,
+        completed_root_modes: Option<(VersionEpoch, Vec<bool>)>,
     ) -> Result<ActivationClosure, ActivationClosureError> {
         for root in &roots {
             if root.engine() != engine {
@@ -217,26 +217,35 @@ impl CoreState {
                 version,
             });
         }
-        let live_cache = match transient_epoch {
-            Some(epoch) => Some(self.version_tracker.live_cache(version, epoch).ok_or(
-                ActivationClosureError::NotVerified {
-                    node: roots[0],
-                    version,
-                },
-            )?),
+        let completed_roots = match completed_root_modes {
+            Some((epoch, transient_roots)) => {
+                let cache = self.version_tracker.live_cache(version, epoch).ok_or(
+                    ActivationClosureError::NotVerified {
+                        node: roots[0],
+                        version,
+                    },
+                )?;
+                Some((cache, transient_roots))
+            }
             None => None,
         };
+        let completed_cache = completed_roots.as_ref().map(|(cache, _)| *cache);
 
         let mut visiting = HashSet::default();
         let mut visited = HashSet::default();
+        let mut visited_live = HashSet::default();
         let mut nodes = Vec::new();
         let mut stack = roots
             .iter()
+            .enumerate()
             .rev()
-            .map(|root| ActivationTraversalFrame::Enter {
+            .map(|(ordinal, root)| ActivationTraversalFrame::Enter {
                 key: DiceKey { index: root.node() },
                 is_root: true,
-                live_cache,
+                live_cache: completed_roots
+                    .as_ref()
+                    .filter(|(_, transient_roots)| transient_roots[ordinal])
+                    .map(|(cache, _)| *cache),
             })
             .collect::<Vec<_>>();
         while let Some(frame) = stack.pop() {
@@ -246,10 +255,31 @@ impl CoreState {
                     is_root,
                     live_cache,
                 } => {
+                    let node = DiceNodeId::new(engine, key.index);
+                    if is_root
+                        && live_cache.is_none()
+                        && completed_cache.is_some_and(|cache| {
+                            Self::contradicts_persistent_completion(cache, key)
+                        })
+                    {
+                        return Err(ActivationClosureError::NotVerified { node, version });
+                    }
                     if visited.contains(&key) {
+                        // A node is emitted once, but that evidence must be valid for
+                        // every path reaching it. A persistent edge cannot reuse a live
+                        // receipt, and a live root needs its own transient evidence.
+                        let conflicting = match (visited_live.contains(&key), live_cache) {
+                            (true, None) => true,
+                            (false, Some(cache)) => {
+                                is_root || Self::contradicts_persistent_completion(cache, key)
+                            }
+                            _ => false,
+                        };
+                        if conflicting {
+                            return Err(ActivationClosureError::NotVerified { node, version });
+                        }
                         continue;
                     }
-                    let node = DiceNodeId::new(engine, key.index);
                     if !visiting.insert(key) {
                         return Err(ActivationClosureError::Cycle { node });
                     }
@@ -264,6 +294,7 @@ impl CoreState {
                         key,
                         node,
                         dependency_ids,
+                        is_live: live_cache.is_some(),
                     });
                     stack.extend(dependencies.into_iter().rev().map(|key| {
                         ActivationTraversalFrame::Enter {
@@ -277,15 +308,27 @@ impl CoreState {
                     key,
                     node,
                     dependency_ids,
+                    is_live,
                 } => {
                     visiting.remove(&key);
                     if visited.insert(key) {
+                        if is_live {
+                            visited_live.insert(key);
+                        }
                         nodes.push(ActivationClosureNode::new(node, dependency_ids));
                     }
                 }
             }
         }
         Ok(ActivationClosure::new(version, roots, nodes))
+    }
+
+    fn contradicts_persistent_completion(cache: &SharedCache, key: DiceKey) -> bool {
+        match cache.get_finished(key) {
+            Some(Ok(value)) => value.value().validity().is_transient(),
+            Some(Err(_)) => true,
+            None => false,
+        }
     }
 
     fn closure_dependencies<'a>(
@@ -430,6 +473,7 @@ enum ActivationTraversalFrame<'a> {
         key: DiceKey,
         node: DiceNodeId,
         dependency_ids: Vec<DiceNodeId>,
+        is_live: bool,
     },
 }
 

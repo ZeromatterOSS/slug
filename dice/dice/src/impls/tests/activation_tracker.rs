@@ -38,6 +38,9 @@ use crate::api::key::Key;
 use crate::api::projection::DiceProjectionComputations;
 use crate::api::projection::ProjectionKey;
 use crate::api::user_data::UserComputationData;
+use crate::impls::core::graph::types::VersionedGraphKey;
+use crate::impls::deps::graph::SeriesParallelDeps;
+use crate::impls::key::DiceKey;
 use crate::impls::tests::spawner::CountingSpawner;
 
 #[derive(Default, Allocative)]
@@ -907,6 +910,159 @@ async fn activation_closure_preserves_roots_dependency_order_and_shared_dedup() 
     let empty = transaction.activation_closure([]).await?;
     assert!(empty.roots().is_empty());
     assert!(empty.nodes().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn completed_root_closure_keeps_order_kinds_and_live_epoch() -> anyhow::Result<()> {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let tracker = Arc::new(Tracker::new());
+    let mut updater = dice.updater_with_data(user_data(&tracker));
+    updater.changed_to(vec![(Injected, -2)])?;
+    let mut transaction = updater.commit().await;
+    transaction.compute(&GraphKey::Left).await?;
+    transaction
+        .compute(&RetainedTransientKey {
+            include_unmarked: false,
+        })
+        .await?;
+    transaction.compute(&GraphKey::Left).await?;
+    transaction.compute(&GraphKey::Right).await?;
+    let roots = tracker
+        .completed
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(root, transient)| (root.activation, *transient))
+        .collect::<Vec<_>>();
+    let &[
+        (left, false),
+        (retained, true),
+        (repeat, false),
+        (right, false),
+    ] = roots.as_slice()
+    else {
+        panic!("unexpected root completions: {roots:?}");
+    };
+    assert_eq!(left.node(), repeat.node());
+    let context = transaction.live_context_id();
+    let version = transaction.version();
+    let closure = transaction
+        .activation_closure_with_completed_roots(roots.iter().copied(), context)
+        .await?;
+    assert_eq!(
+        closure.roots(),
+        &[left.node(), retained.node(), left.node(), right.node()]
+    );
+    assert_eq!(closure.version(), version);
+    let [
+        shared,
+        left_node,
+        injected,
+        base,
+        projection,
+        terminal,
+        right_node,
+    ] = closure.nodes()
+    else {
+        panic!("unexpected closure: {closure:?}");
+    };
+    assert_eq!(
+        shared.node(),
+        node_for(&tracker, Kind::Graph(GraphKey::Shared))
+    );
+    assert_eq!(left_node.node(), left.node());
+    assert_eq!(left_node.dependencies(), &[shared.node()]);
+    assert_eq!(terminal.node(), retained.node());
+    assert_eq!(
+        terminal.dependencies(),
+        &[projection.node(), left.node(), injected.node()]
+    );
+    assert_eq!(projection.dependencies(), &[base.node()]);
+    assert_eq!(base.dependencies(), &[injected.node()]);
+    assert_eq!(right_node.node(), right.node());
+    assert_eq!(right_node.dependencies(), &[shared.node()]);
+
+    assert_eq!(
+        transaction
+            .activation_closure_with_completed_roots(
+                [roots[0], roots[2], roots[1], roots[3]],
+                context
+            )
+            .await
+            .unwrap_err(),
+        ActivationClosureError::NotVerified {
+            node: left.node(),
+            version,
+        }
+    );
+    assert_eq!(
+        transaction
+            .activation_closure_with_completed_roots(
+                [roots[0], (retained, false), roots[2], roots[3]],
+                context
+            )
+            .await
+            .unwrap_err(),
+        ActivationClosureError::NotVerified {
+            node: retained.node(),
+            version,
+        }
+    );
+
+    {
+        // Model a contradictory durable edge. The retained node was visited
+        // earlier, so node-only deduplication would miss the graph hole.
+        let (live, _guard) = dice.testing_shared_ctx(version).await;
+        let right_key = DiceKey {
+            index: right.node().node(),
+        };
+        let retained_key = DiceKey {
+            index: retained.node().node(),
+        };
+        dice.state_handle.record_consumed_match(
+            VersionedGraphKey::new(version, right_key),
+            live.testing_get_epoch(),
+            crate::arc::Arc::new(SeriesParallelDeps::One(retained_key)),
+        );
+        assert_eq!(
+            transaction
+                .activation_closure_with_completed_roots(roots.iter().copied(), context)
+                .await
+                .unwrap_err(),
+            ActivationClosureError::NotVerified {
+                node: retained.node(),
+                version,
+            }
+        );
+    }
+
+    transaction.remove_activation_history(shared.node()).await;
+    assert_eq!(
+        transaction
+            .activation_closure_with_completed_roots(roots.iter().copied(), context)
+            .await
+            .unwrap_err(),
+        ActivationClosureError::NotVerified {
+            node: shared.node(),
+            version,
+        }
+    );
+
+    drop(transaction);
+    let reopened = dice.updater().commit().await;
+    assert_eq!(reopened.version(), version);
+    assert_ne!(reopened.live_context_id(), context);
+    assert_eq!(
+        reopened
+            .activation_closure_with_completed_roots(roots, reopened.live_context_id())
+            .await
+            .unwrap_err(),
+        ActivationClosureError::NotVerified {
+            node: left.node(),
+            version,
+        }
+    );
     Ok(())
 }
 

@@ -3,7 +3,7 @@ use std::process::Command;
 
 use super::Fixture;
 
-pub(super) fn check(fixture: &Fixture, distdir: &Path) {
+pub(super) fn check(fixture: &Fixture, distdir: &Path, configured: bool) {
     let Some(bazel) = std::env::var_os("SLUG_V2_BAZEL") else {
         return;
     };
@@ -19,6 +19,7 @@ pub(super) fn check(fixture: &Fixture, distdir: &Path) {
         .arg(fixture.workspace.path())
         .arg(distdir)
         .arg(output.path())
+        .arg(if configured { "cquery" } else { "query" })
         .status()
         .unwrap();
     assert!(result.success(), "Bazel comparison failed: {result}");
