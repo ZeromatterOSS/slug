@@ -33,6 +33,27 @@ fn atom(b: &mut PublishedValueArenaBuilder, n: i64) -> PublishedNodeId {
 }
 
 #[test]
+fn producer_visit_refusal_preserves_the_first_scratch_caller() {
+    let mut builder = PublishedValueArenaBuilder::new();
+    builder
+        .charge_storage(crate::DepsetStorageCharge {
+            visits: NODE_LIMIT,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(builder.producer_visit_refusal().is_none());
+
+    let line = line!() + 1;
+    let error = builder.producer_scratch().charge_visit().unwrap_err();
+    assert_eq!(error, PublishedValueError::Limit("visits"));
+    let first = builder.producer_visit_refusal().unwrap();
+    assert_eq!((first.file(), first.line()), (file!(), line));
+    assert_eq!(builder.charge_visit().unwrap_err(), error);
+    assert_eq!(builder.producer_visit_refusal(), Some(first));
+    assert_eq!(builder.charged_visits(), NODE_LIMIT);
+}
+
+#[test]
 fn identity_original_slots_use_logical_row_ids_without_a_mapping_record() {
     let build = |first| {
         let mut builder = PublishedValueArenaBuilder::new();

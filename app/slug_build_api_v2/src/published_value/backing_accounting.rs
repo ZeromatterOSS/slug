@@ -1537,7 +1537,7 @@ impl PublishedValueArenaBuilder {
         for _ in 0..extra {
             self.charge_visit()?;
         }
-        result.inspect_err(|_| self.failed_budget = true)
+        result.map_err(|_| self.refuse_producer_visit())
     }
 }
 

@@ -43,6 +43,7 @@ pub struct PublishedValueArenaBuilder {
     // Classified subset of local construction bytes; never a live-budget refund.
     producer_scratch_bytes: usize,
     failed_budget: bool,
+    producer_visit_refusal: Option<&'static std::panic::Location<'static>>,
     // Legacy total includes producer work and full certified owner/shared facts.
     visits: usize,
     // Lookup and traversal work in the prior-owner, arena and shared-input DAG.
@@ -468,6 +469,7 @@ impl PublishedValueArenaBuilder {
             }
         }
     }
+    #[track_caller]
     pub fn charge_visit(&mut self) -> Result<(), PublishedValueError> {
         let next = self
             .checked_producer_work()
@@ -479,11 +481,21 @@ impl PublishedValueArenaBuilder {
                 self.visits = n;
                 Ok(())
             }
-            _ => {
-                self.failed_budget = true;
-                Err(PublishedValueError::Limit("visits"))
-            }
+            _ => Err(self.refuse_producer_visit()),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn producer_visit_refusal(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.producer_visit_refusal
+    }
+
+    #[track_caller]
+    pub(super) fn refuse_producer_visit(&mut self) -> PublishedValueError {
+        self.failed_budget = true;
+        self.producer_visit_refusal
+            .get_or_insert(std::panic::Location::caller());
+        PublishedValueError::Limit("visits")
     }
     pub fn charge_bytes(&mut self, n: usize) -> Result<(), PublishedValueError> {
         match self.bytes.checked_add(n).filter(|n| *n <= BYTE_LIMIT) {

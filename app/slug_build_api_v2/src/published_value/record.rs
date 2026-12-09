@@ -25,6 +25,7 @@ pub struct PublicationRecord<'a> {
 impl PublishedValueArenaBuilder {
     /// Observe depth and pay for one record before inspecting its memo entry.
     /// An optional row reservation through the returned record shares this unit.
+    #[track_caller]
     pub fn begin_record(
         &mut self,
         depth: usize,
@@ -47,6 +48,7 @@ impl PublicationRecord<'_> {
     }
 
     /// Pay a second lookup when an occurrence differs from its native anchor.
+    #[track_caller]
     pub fn charge_alias_lookup(&mut self) -> Result<(), PublishedValueError> {
         self.builder.charge_visit()
     }

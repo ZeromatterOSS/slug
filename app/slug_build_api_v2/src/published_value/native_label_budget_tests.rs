@@ -42,7 +42,7 @@ fn optional_label_mapping_identity_charges_full_bytes_and_one_text_visit_edge() 
     assert_ne!(plain, mapped); // Complete native label identity remains unchanged.
 }
 
-fn derived(label: CanonicalLabel) -> AnalysisValue {
+fn derived_root() -> crate::DerivedArtifactRoot {
     use slug_configuration_v2::native::host::AutoCpuToken;
     use slug_configuration_v2::native::host::HostConversionInputs;
     use slug_configuration_v2::native::host::HostPathFlavor;
@@ -55,14 +55,64 @@ fn derived(label: CanonicalLabel) -> AnalysisValue {
     )
     .unwrap();
     let configuration = slug_configuration_v2::SlugConfiguration::default_target(&host).unwrap();
+    crate::DerivedArtifactRoot::bin(configuration).unwrap()
+}
+
+fn derived(label: CanonicalLabel) -> AnalysisValue {
     AnalysisValue::artifact(AnalysisArtifact::Derived {
         owner: crate::AnalysisConfiguredTargetKey::new(label, b"cfg".as_slice()),
         output: crate::ActionOutput::new(
-            crate::DerivedArtifactRoot::bin(configuration).unwrap(),
+            derived_root(),
             "pkg/result",
             crate::ActionOutputKind::File,
         ),
     })
+}
+
+#[test]
+fn derived_file_reuses_only_the_exact_owner_configuration_audit() {
+    let label = CanonicalLabel::parse("@@//pkg:target").unwrap();
+    let output =
+        crate::ActionOutput::new(derived_root(), "pkg/result", crate::ActionOutputKind::File);
+    let shared = output.root().configuration().shared_canonical_bytes();
+    let separate: Arc<[u8]> = Arc::from(shared.as_ref());
+    assert!(!Arc::ptr_eq(&shared, &separate));
+    let file = |configuration| {
+        AnalysisValue::artifact(AnalysisArtifact::Derived {
+            owner: crate::AnalysisConfiguredTargetKey::new(label.clone(), configuration),
+            output: output.clone(),
+        })
+    };
+    let common = file(shared.clone());
+    let foreign = file(separate.clone());
+    assert_eq!(common, foreign);
+
+    let audit = |value: &AnalysisValue, warm| {
+        let mut b = PublishedValueArenaBuilder::new();
+        if warm {
+            for configuration in [&shared, &separate] {
+                b.audit_configuration_backing(configuration, false).unwrap();
+            }
+        }
+        let before = b.charged_visits();
+        let atom = b.native_atom_borrowed(value).unwrap();
+        (
+            b.charged_visits() - before,
+            b.local_shape(),
+            (atom.retained_visits(), atom.ordinary_depth()),
+        )
+    };
+    let (shared_work, shared_shape, shared_facts) = audit(&common, true);
+    let (foreign_work, foreign_shape, foreign_facts) = audit(&foreign, true);
+    assert_eq!(foreign_work, shared_work + 1);
+    assert_eq!(foreign_facts, shared_facts);
+    assert_eq!(foreign_shape.bytes, shared_shape.bytes);
+    assert_eq!(foreign_shape.edges, shared_shape.edges);
+    assert_eq!(foreign_shape.nodes, shared_shape.nodes);
+
+    let (_, shared_cold, _) = audit(&common, false);
+    let (_, foreign_cold, _) = audit(&foreign, false);
+    assert_eq!(foreign_cold.bytes, shared_cold.bytes + shared.len());
 }
 
 fn nested_source(label: CanonicalLabel) -> AnalysisValue {

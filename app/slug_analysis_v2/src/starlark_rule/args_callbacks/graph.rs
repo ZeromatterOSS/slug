@@ -1,4 +1,5 @@
 //! Phase-local descriptor assembly from actual Engine values, never source recipes.
+use std::panic::Location;
 use std::sync::Arc;
 
 use compact_str::CompactString;
@@ -46,6 +47,7 @@ pub(super) struct PublicationBuilder<'v> {
     values: UnorderedMap<ValueIdentity<'v>, PublishedNodeId>,
     capture_origins: CaptureOrigins,
     inside_depset_member: bool,
+    report_returned_provider_fields: bool,
     sources: SourceAuthorities<'v>,
     natives: NativeApis,
     remaining: usize,
@@ -91,6 +93,7 @@ impl<'v> PublicationBuilder<'v> {
             values: UnorderedMap::new(),
             capture_origins: CaptureOrigins::default(),
             inside_depset_member: false,
+            report_returned_provider_fields: false,
             sources: SourceAuthorities::default(),
             natives: NativeApis::new(),
             remaining: CALLABLE_GRAPH_NODE_LIMIT,
@@ -239,6 +242,12 @@ impl<'v> PublicationBuilder<'v> {
     }
     pub(super) fn producer_visits(&self) -> usize {
         self.graph.charged_visits()
+    }
+    pub(super) fn producer_visit_refusal(&self) -> Option<&'static Location<'static>> {
+        self.graph.producer_visit_refusal()
+    }
+    pub(super) fn report_returned_provider_fields(&mut self, report: bool) {
+        self.report_returned_provider_fields = report;
     }
     pub(super) fn host_visits_remaining(&self) -> usize {
         self.remaining
@@ -799,17 +808,30 @@ impl<'v> PublicationBuilder<'v> {
             });
             let mut names = shared_names.is_none().then(|| Vec::with_capacity(count));
             let mut edges = Vec::with_capacity(count);
+            // The returned provider is captured at depth zero and its
+            // container opens at depth one. Report a single outer field.
+            let report_field = depth == 1 && self.report_returned_provider_fields;
             for (name, child) in fields {
                 if let Some(names) = &mut names {
                     names.push(self.text(name)?);
                 }
-                edges.push(self.member_edge(
-                    Some(carrier),
-                    child,
-                    lowerer,
-                    depth + 1,
-                    self.inside_depset_member,
-                )?);
+                let field_entry = report_field.then(|| self.producer_visits());
+                let edge = self
+                    .member_edge(
+                        Some(carrier),
+                        child,
+                        lowerer,
+                        depth + 1,
+                        self.inside_depset_member,
+                    )
+                    .map_err(|error| match field_entry {
+                        Some(entry) if self.producer_visit_refusal().is_some() => format!(
+                            "{error} (field {name:.96}, type {:.64}, native visits at field entry {entry})",
+                            child.get_type(),
+                        ),
+                        _ => error,
+                    })?;
+                edges.push(edge);
             }
             let files_to_run = hidden
                 .map(|value| {

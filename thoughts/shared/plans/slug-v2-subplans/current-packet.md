@@ -281,7 +281,8 @@ Exact File and native Label reuse shrinks the demanded `DepInfo` guard to
 All 484 O3 Build API tests and the wider configured alias comparison pass.
 The full query now reaches `slug_starlark_v2` `DepInfo` capture. It refuses
 at 65,536 native visits with 7,717 host visits left, 625.80 s elapsed and
-3,978,320 KiB peak RSS.
+3,978,320 KiB peak RSS. The narrow O3 probe locates the first refusal in
+`transitive_crates` at an ordinary value record after 8,834 prior visits.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

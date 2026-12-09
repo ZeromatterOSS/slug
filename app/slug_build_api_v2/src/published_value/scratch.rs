@@ -21,6 +21,7 @@ impl PublishedValueArenaBuilder {
 
 impl PublicationScratch<'_> {
     /// Pay for an inspection of temporary construction state.
+    #[track_caller]
     pub fn charge_visit(&mut self) -> Result<(), PublishedValueError> {
         self.builder.charge_closure_visit()
     }

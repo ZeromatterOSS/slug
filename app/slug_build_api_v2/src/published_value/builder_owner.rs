@@ -175,6 +175,7 @@ impl PublishedValueArenaBuilder {
         shape
     }
 
+    #[track_caller]
     pub(super) fn charge_closure_visit(&mut self) -> Result<(), PublishedValueError> {
         self.charge_visit()?;
         self.closure_walk_visits += 1;

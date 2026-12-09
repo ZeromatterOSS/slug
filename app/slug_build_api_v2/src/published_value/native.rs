@@ -135,7 +135,12 @@ fn artifact_with_labels(
         AnalysisArtifact::Derived { owner, output } => {
             configured_key_with_labels(b, owner, audit_label)?;
             text(b, output.path())?;
-            b.audit_configuration_bytes(output.root().configuration())
+            let output_configuration = output.root().configuration().canonical_bytes_backing();
+            // The configured-key audit already admitted this exact allocation.
+            if !Arc::ptr_eq(owner.configuration_backing(), output_configuration) {
+                b.audit_configuration_backing(output_configuration, false)?;
+            }
+            Ok(())
         }
         AnalysisArtifact::WorkspaceStatus(a) => b.charge_bytes(
             a.root()

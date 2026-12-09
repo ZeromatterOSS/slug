@@ -1,5 +1,6 @@
 //! Evaluator-end Args publication. Registration snapshots are private phase state;
 //! only complete graphs and payload-owned original executables leave this module.
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use compact_str::CompactString;
@@ -116,17 +117,25 @@ impl<'v> Publisher<'v> {
     ) -> Result<PublishedNodeId, String> {
         let host_before = self.graph.host_visits_remaining();
         let native_before = self.graph.producer_visits();
+        self.graph.report_returned_provider_fields(true);
         let result = match group {
             Some(group) => self.capture_provider(value, lowerer, group),
             None => self.capture(value, lowerer),
         };
+        self.graph.report_returned_provider_fields(false);
         result.map_err(|error| {
             let provider = graph::provider_capture_identity(value);
             let host_after = self.graph.host_visits_remaining();
             let native_after = self.graph.producer_visits();
-            format!(
+            let mut message = format!(
                 "{error} (provider {provider}, host visits remaining {host_before} -> {host_after}, native visits charged {native_before} -> {native_after})"
-            )
+            );
+            if let Some(location) = self.graph.producer_visit_refusal() {
+                let path = location.file();
+                let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                let _ = write!(message, " (native charge {file}:{})", location.line());
+            }
+            message
         })
     }
     pub(super) fn attach_capture_origins(
