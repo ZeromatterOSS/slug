@@ -262,9 +262,10 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Installed O3 locked Generate captures 903 entries. Offline Bazel returns the
-self-cquery label. Slug's smaller reproducer still hits the libc Args mapper's
-owner visit cap after 7,306 mapping rows despite sharing ordered mapping arrays.
+Installed O3 locked Generate captures 903 entries. Checked mapping proofs
+clear the libc Args mapper and `allocative` returns its label in 262.19 s.
+Offline Bazel returns the self-query label. Slug reaches `starlark_syntax`
+frozen binding in 624.61 s and refuses 132,026 of 131,072 retained import facts.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

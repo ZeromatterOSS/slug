@@ -303,6 +303,10 @@ fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
     assert_ne!(a.view().mapping_context(), b.view().mapping_context());
     let rows = a.bzl_repository_mapping();
     assert!(Arc::ptr_eq(&rows, &b.bzl_repository_mapping()));
+    let a_checked = a.checked_runfiles_mapping().unwrap();
+    let b_checked = b.checked_runfiles_mapping().unwrap();
+    assert!(Arc::ptr_eq(&rows, a_checked.entries_owner()));
+    assert!(Arc::ptr_eq(&rows, b_checked.entries_owner()));
     assert_eq!(rows.as_ref(), expected);
     for (apparent, canonical) in rows.iter() {
         assert_eq!(a.mapping_target(apparent), Some(canonical));

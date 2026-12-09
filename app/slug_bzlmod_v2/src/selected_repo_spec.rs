@@ -33,6 +33,7 @@ use serde_json::Value;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
+use slug_identity_v2::CheckedRepositoryMappingEntries;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
@@ -1599,7 +1600,7 @@ pub(crate) struct HostSelectedRepositoryMapping {
 struct SelectedRepositoryMappingData {
     entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
     order: Box<[ApparentRepoName]>,
-    ordered: OnceLock<Arc<[(ApparentRepoName, CanonicalRepoName)]>>,
+    ordered: OnceLock<CheckedRepositoryMappingEntries>,
 }
 
 impl fmt::Debug for SelectedRepositoryMappingData {
@@ -1660,14 +1661,17 @@ impl HostSelectedRepositoryMapping {
     }
 
     fn ordered(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
-        self.data
-            .ordered
-            .get_or_init(|| {
+        self.checked_ordered().entries_owner().clone()
+    }
+
+    fn checked_ordered(&self) -> &CheckedRepositoryMappingEntries {
+        self.data.ordered.get_or_init(|| {
+            CheckedRepositoryMappingEntries::new(
                 self.iter()
                     .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-                    .collect()
-            })
-            .clone()
+                    .collect(),
+            )
+        })
     }
 }
 
@@ -3178,6 +3182,9 @@ impl<'a> HostCanonicalSelectedModuleDefinitionView<'a> {
     }
     pub(crate) fn ordered_mapping(self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
         self.route.mapping.ordered()
+    }
+    pub(crate) fn checked_ordered_mapping(self) -> CheckedRepositoryMappingEntries {
+        self.route.mapping.checked_ordered().clone()
     }
     pub fn repo_spec(self) -> Option<&'a RepoSpec> {
         match &self.route.entry.source {
@@ -6060,6 +6067,10 @@ impl<'a> HostRootRepositoryMappingView<'a> {
     /// Clone the selected producer's shared ordered entries for retention.
     pub fn ordered_mapping(self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
         self.mapping.ordered()
+    }
+
+    pub fn checked_ordered_mapping(self) -> CheckedRepositoryMappingEntries {
+        self.mapping.checked_ordered().clone()
     }
 }
 
@@ -11405,6 +11416,8 @@ repo(name="replacement")
         );
         let view = a_value.view().unwrap();
         let ordered = view.ordered_mapping();
+        let checked = view.checked_ordered_mapping();
+        assert!(Arc::ptr_eq(&ordered, checked.entries_owner()));
         assert!(
             ordered
                 .iter()

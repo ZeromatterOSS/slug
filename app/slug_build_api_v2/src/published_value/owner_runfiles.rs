@@ -81,6 +81,7 @@ pub struct AuditedOwnerBackings {
     native: Box<[OwnerBacking]>,
     files: Box<[AuditedFileStore]>,
     pub(in crate::published_value) visits: usize,
+    pub(in crate::published_value) certified_mapping_visits: usize,
 }
 
 impl AuditedOwnerBackings {
@@ -99,6 +100,7 @@ pub(super) struct OwnerBackingDraft {
     backings: SmallMap<OwnerBackingKey, OwnerBacking>,
     pending_mapping_rows: Option<usize>,
     visits: usize,
+    pub(super) certified_mapping_visits: usize,
     finished: bool,
     pub(super) scratch_bytes: usize,
 }
@@ -177,8 +179,9 @@ impl PublishedValueArenaBuilder {
         }
         let stores = self.audited_owner_runfiles_store_count();
         let pending = self.owner_backing_draft.pending_mapping_rows;
+        let checked = self.owner_backing_draft.certified_mapping_visits;
         format!(
-            "{stores} stores, {packages} packages, {rows} rows in {mappings} mappings, pending mapping width {pending:?}"
+            "{stores} stores, {packages} packages, {rows} rows in {mappings} mappings, {checked} checked mapping facts, pending mapping width {pending:?}"
         )
     }
 
@@ -238,19 +241,48 @@ impl PublishedValueArenaBuilder {
         self.owner_backing_draft.pending_mapping_rows = Some(entries.len());
         self.charge_visit()?;
         self.charge_bytes(2 * size_of::<usize>())?;
-        for (apparent, canonical) in entries.iter() {
-            for _ in 0..VISITS_PER_ENTRY {
-                self.charge_visit()?;
+        let certified_visits = if !self.strict_shared_audit
+            && self.strict_replayed_visits.is_none()
+            && let Some(entry_bytes) = mapping.checked_entry_storage_bytes()
+        {
+            let rows = entries.len();
+            let next = (|| {
+                let visits = rows.checked_mul(VISITS_PER_ENTRY)?;
+                let total = self
+                    .owner_backing_draft
+                    .certified_mapping_visits
+                    .checked_add(visits)
+                    .filter(|total| *total <= RETAINED_FACT_LIMIT)?;
+                let bytes = rows
+                    .checked_mul(size_of::<usize>())?
+                    .checked_add(entry_bytes)?;
+                Some((total, bytes))
+            })()
+            .ok_or_else(|| {
+                self.failed_budget = true;
+                PublishedValueError::Limit("checked runfiles mapping shape")
+            })?;
+            self.charge_closure_visit()?;
+            self.charge_owner_edges(rows)?;
+            self.charge_bytes(next.1)?;
+            next.0
+        } else {
+            for (apparent, canonical) in entries.iter() {
+                for _ in 0..VISITS_PER_ENTRY {
+                    self.charge_visit()?;
+                }
+                self.charge_owner_edge()?;
+                self.charge_bytes(
+                    size_of::<usize>()
+                        + size_of::<(ApparentRepoName, CanonicalRepoName)>()
+                        + apparent.retained_capacity_bytes()
+                        + canonical.retained_capacity_bytes(),
+                )?;
             }
-            self.charge_owner_edge()?;
-            self.charge_bytes(
-                size_of::<usize>()
-                    + size_of::<(ApparentRepoName, CanonicalRepoName)>()
-                    + apparent.retained_capacity_bytes()
-                    + canonical.retained_capacity_bytes(),
-            )?;
-        }
+            self.owner_backing_draft.certified_mapping_visits
+        };
         self.remember_owner_backing(key, || OwnerBacking::Entries(entries.clone()))?;
+        self.owner_backing_draft.certified_mapping_visits = certified_visits;
         self.owner_backing_draft.pending_mapping_rows = None;
         Ok(())
     }
@@ -414,6 +446,7 @@ impl PublishedValueArenaBuilder {
             native,
             files,
             visits: self.owner_backing_draft.visits + file_visits,
+            certified_mapping_visits: self.owner_backing_draft.certified_mapping_visits,
         })
     }
 }
@@ -578,6 +611,136 @@ mod tests {
             ApparentRepoName::new("dependency").unwrap(),
             CanonicalRepoName::new("dependency+").unwrap(),
         )])
+    }
+
+    #[test]
+    fn checked_mapping_admits_full_facts_and_matches_raw_identity() {
+        let rows: Entries = (0..4)
+            .map(|index| {
+                let mut name = String::with_capacity(128);
+                name.push_str(&format!("apparent{index}"));
+                (
+                    ApparentRepoName::new(name).unwrap(),
+                    CanonicalRepoName::new(format!("canonical+{index}")).unwrap(),
+                )
+            })
+            .collect();
+        let raw = RunfilesRepositoryMapping::new(rows.clone(), Some("group".into()));
+        let checked = RunfilesRepositoryMapping::new_checked(
+            slug_identity_v2::CheckedRepositoryMappingEntries::new(rows.clone()),
+            Some("group".into()),
+        );
+        assert_eq!(raw, checked);
+        assert_eq!(fxhash::hash64(&raw), fxhash::hash64(&checked));
+        let mut baseline = PublishedValueArenaBuilder::new();
+        baseline.audit_owner_runfiles_mapping_view(&raw).unwrap();
+        let required_bytes = baseline.charged_bytes();
+        let mut draft = PublishedValueArenaBuilder::new();
+        draft.audit_owner_runfiles_mapping_view(&checked).unwrap();
+        let actual = draft.owner_draft_shape();
+        let expected = baseline.owner_draft_shape();
+        assert_eq!(actual.nodes, expected.nodes);
+        assert_eq!(actual.edges, expected.edges);
+        assert_eq!(actual.bytes, expected.bytes);
+        assert_eq!(actual.visits, expected.visits);
+        assert_eq!(actual.depth, expected.depth);
+        assert_eq!(draft.charged_bytes(), required_bytes);
+        assert_eq!(
+            baseline.charged_visits() - draft.charged_visits(),
+            VISITS_PER_ENTRY * rows.len() - 1
+        );
+        let facts = VISITS_PER_ENTRY * rows.len();
+        let repeated = draft.owner_draft_shape().visits;
+        draft.audit_owner_runfiles_mapping(&raw).unwrap();
+        assert_eq!(draft.owner_draft_shape().visits, repeated);
+        assert_eq!(
+            draft
+                .finish_owner_backings()
+                .unwrap()
+                .certified_mapping_visits,
+            facts
+        );
+        baseline.audit_owner_runfiles_mapping(&checked).unwrap();
+        assert_eq!(
+            baseline
+                .finish_owner_backings()
+                .unwrap()
+                .certified_mapping_visits,
+            0
+        );
+
+        let mut strict = PublishedValueArenaBuilder::new_strict_shared_audit();
+        strict.audit_owner_runfiles_mapping_view(&checked).unwrap();
+        assert_eq!(
+            strict
+                .finish_owner_backings()
+                .unwrap()
+                .certified_mapping_visits,
+            0
+        );
+        for extra in [0, 1] {
+            let mut limited = PublishedValueArenaBuilder::new();
+            limited
+                .charge_bytes(BYTE_LIMIT - required_bytes + extra)
+                .unwrap();
+            let result = limited.audit_owner_runfiles_mapping_view(&checked);
+            assert_eq!(result.is_ok(), extra == 0);
+            assert_eq!(
+                limited.owner_backing_draft.certified_mapping_visits,
+                if extra == 0 { facts } else { 0 }
+            );
+        }
+    }
+
+    #[test]
+    fn checked_mapping_owner_seal_keeps_the_complete_fact_limit() {
+        let count = (RETAINED_FACT_LIMIT - NODE_LIMIT + 256).div_ceil(VISITS_PER_ENTRY);
+        let entries = (0..count)
+            .map(|index| {
+                (
+                    ApparentRepoName::new(format!("apparent{index}")).unwrap(),
+                    CanonicalRepoName::new(format!("canonical+{index}")).unwrap(),
+                )
+            })
+            .collect();
+        let mapping = RunfilesRepositoryMapping::new_checked(
+            slug_identity_v2::CheckedRepositoryMappingEntries::new(entries),
+            None,
+        );
+        for extra in [0, 1] {
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.audit_owner_runfiles_mapping(&mapping).unwrap();
+            let padding = RETAINED_FACT_LIMIT + extra - draft.owner_draft_shape().visits;
+            for _ in 0..padding {
+                draft.charge_visit().unwrap();
+            }
+            let backings = draft.finish_owner_backings().unwrap();
+            let shape = draft.owner_draft_shape();
+            assert_eq!(shape.visits, RETAINED_FACT_LIMIT + extra);
+            let result = FunctionEvaluationOwner::new_configured_rule(
+                Arc::new(Part {
+                    shape: PublicationShape::default(),
+                    parents: Vec::new(),
+                }),
+                Arc::new(Part {
+                    shape,
+                    parents: Vec::new(),
+                }),
+                backings,
+            );
+            if extra == 0 {
+                let owner = result.unwrap();
+                assert_eq!(owner.retained_shape().visits, RETAINED_FACT_LIMIT);
+                let mut consumer = PublishedValueArenaBuilder::new();
+                consumer.audit_owner_shape(&owner).unwrap();
+                assert!(consumer.charged_visits() < count);
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(PublishedValueError::OwnerRetainedVisitBudget(_))
+                ));
+            }
+        }
     }
 
     #[test]

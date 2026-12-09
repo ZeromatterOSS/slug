@@ -108,7 +108,7 @@ impl FunctionEvaluationOwner {
         if a.bytes != stable_key.retained_bytes() || b.bytes != input_validity.retained_bytes() {
             return Err(PublishedValueError::Invalid("owner shape bytes"));
         }
-        if backings.visits > b.visits {
+        if backings.certified_mapping_visits > backings.visits || backings.visits > b.visits {
             return Err(PublishedValueError::Invalid("owner backing shape"));
         }
         let intrinsic = super::PublicationShape {
@@ -133,7 +133,7 @@ impl FunctionEvaluationOwner {
             nodes: intrinsic.nodes,
             edges: intrinsic.edges,
             bytes: intrinsic.bytes,
-            visits: intrinsic.visits,
+            visits: intrinsic.visits - backings.certified_mapping_visits,
         })?;
         audit.observe_depth(intrinsic.depth)?;
         // Root backings can share with dependencies during the walk. Reuse

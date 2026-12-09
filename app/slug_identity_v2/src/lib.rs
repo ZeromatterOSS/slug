@@ -30,5 +30,6 @@ pub use pattern::TargetPattern;
 pub use pattern::TargetPatternWildcard;
 pub use repo::ApparentRepoName;
 pub use repo::CanonicalRepoName;
+pub use repo_mapping::CheckedRepositoryMappingEntries;
 pub use repo_mapping::RepositoryMapping;
 pub use repo_mapping::RepositoryMappingId;

@@ -10,6 +10,8 @@
 
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
+use std::mem::size_of_val;
+use std::sync::Arc;
 
 use allocative::Allocative;
 
@@ -25,6 +27,39 @@ impl Borrow<str> for ApparentRepoName {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Allocative)]
 pub struct RepositoryMappingId(SharedText);
+
+/// Ordered entries and checked storage for the exact immutable allocation.
+#[derive(Debug, Clone, Allocative)]
+pub struct CheckedRepositoryMappingEntries {
+    entries: Arc<[(ApparentRepoName, CanonicalRepoName)]>,
+    entry_storage_bytes: Option<usize>,
+}
+
+impl CheckedRepositoryMappingEntries {
+    pub fn new(entries: Arc<[(ApparentRepoName, CanonicalRepoName)]>) -> Self {
+        let entry_storage_bytes = entries.iter().try_fold(
+            size_of_val(entries.as_ref()),
+            |bytes, (apparent, canonical)| {
+                bytes
+                    .checked_add(apparent.retained_capacity_bytes())?
+                    .checked_add(canonical.retained_capacity_bytes())
+            },
+        );
+        Self {
+            entries,
+            entry_storage_bytes,
+        }
+    }
+
+    pub fn entries_owner(&self) -> &Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        &self.entries
+    }
+
+    /// Row storage and name capacities, excluding array headers and references.
+    pub fn entry_storage_bytes(&self) -> Option<usize> {
+        self.entry_storage_bytes
+    }
+}
 
 #[derive(Debug, Clone, Allocative)]
 pub struct RepositoryMapping {
@@ -172,4 +207,30 @@ fn bounded_utf16_distance(left: &str, right: &str, maximum: usize) -> Option<usi
         }
     }
     (row[right.len()] <= maximum).then_some(row[right.len()])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_mapping_storage_covers_the_owned_name_capacities() {
+        let mut name = String::with_capacity(192);
+        name.push_str("alias");
+        let apparent = ApparentRepoName::new(name).unwrap();
+        let canonical = CanonicalRepoName::new("canonical+").unwrap();
+        let names = apparent.retained_capacity_bytes() + canonical.retained_capacity_bytes();
+        assert!(apparent.retained_capacity_bytes() > apparent.as_str().len());
+        let entries: Arc<[_]> = Arc::from([
+            (apparent, canonical),
+            (ApparentRepoName::root(), CanonicalRepoName::root()),
+        ]);
+        let checked = CheckedRepositoryMappingEntries::new(entries.clone());
+        assert!(Arc::ptr_eq(&entries, checked.entries_owner()));
+        assert_eq!(
+            checked.entry_storage_bytes(),
+            Some(size_of_val(entries.as_ref()) + names),
+        );
+        assert!(Arc::ptr_eq(&entries, checked.clone().entries_owner()));
+    }
 }

@@ -1224,6 +1224,12 @@ impl PublishedValueArenaBuilder {
     }
 
     fn admit_seal(&mut self) -> Result<usize, PublishedValueError> {
+        if self.owner_backing_draft.certified_mapping_visits != 0 {
+            self.failed_budget = true;
+            return Err(PublishedValueError::Invalid(
+                "configured owner mapping proof in arena seal",
+            ));
+        }
         // The immutable outer allocation is independent of forecast row and
         // reference arrays. Charge before converting or publishing any storage.
         self.charge_bytes(

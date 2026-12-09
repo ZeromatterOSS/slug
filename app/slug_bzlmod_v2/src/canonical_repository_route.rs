@@ -17,6 +17,7 @@ use allocative::Allocative;
 use compact_str::CompactString;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
+use slug_identity_v2::CheckedRepositoryMappingEntries;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use starlark_map::StarlarkHasher;
 use starlark_map::small_map::SmallMap;
@@ -76,7 +77,7 @@ pub struct HostGeneratedRepositoryMappingEntries(Arc<GeneratedRepositoryMapping>
 #[derive(Allocative)]
 struct GeneratedRepositoryMapping {
     entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
-    ordered: OnceLock<Arc<[(ApparentRepoName, CanonicalRepoName)]>>,
+    ordered: OnceLock<CheckedRepositoryMappingEntries>,
 }
 
 impl fmt::Debug for HostGeneratedRepositoryMappingEntries {
@@ -140,15 +141,18 @@ impl HostGeneratedRepositoryMappingEntries {
     }
 
     fn ordered(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
-        self.0
-            .ordered
-            .get_or_init(|| {
+        self.checked_ordered().entries_owner().clone()
+    }
+
+    fn checked_ordered(&self) -> &CheckedRepositoryMappingEntries {
+        self.0.ordered.get_or_init(|| {
+            CheckedRepositoryMappingEntries::new(
                 self.as_ref()
                     .iter()
                     .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-                    .collect()
-            })
-            .clone()
+                    .collect(),
+            )
+        })
     }
 }
 
@@ -326,6 +330,20 @@ impl HostCanonicalRepositoryRoute {
                 definition.view().ordered_mapping()
             }
             HostCanonicalRepositoryRouteSource::Generated(generated) => generated.mapping.ordered(),
+        }
+    }
+
+    /// Share checked rows from the selected or generated mapping owner.
+    #[doc(hidden)]
+    pub fn checked_runfiles_mapping(&self) -> Option<CheckedRepositoryMappingEntries> {
+        match &self.source {
+            HostCanonicalRepositoryRouteSource::Builtin(_) => None,
+            HostCanonicalRepositoryRouteSource::Selected(definition) => {
+                Some(definition.view().checked_ordered_mapping())
+            }
+            HostCanonicalRepositoryRouteSource::Generated(generated) => {
+                Some(generated.mapping.checked_ordered().clone())
+            }
         }
     }
 }

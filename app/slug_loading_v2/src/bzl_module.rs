@@ -5190,9 +5190,18 @@ fn external_repository_mapping(
 fn external_runfiles_repository_mapping(
     route: &HostRepositorySourceRoute,
 ) -> Arc<RunfilesRepositoryMapping> {
+    let compact_group = route.runfiles_mapping_compact_group();
+    if let HostRepositorySourceRoute::Canonical(input) = route
+        && let Some(entries) = input.view().route().checked_runfiles_mapping()
+    {
+        return Arc::new(RunfilesRepositoryMapping::new_checked(
+            entries,
+            compact_group,
+        ));
+    }
     Arc::new(RunfilesRepositoryMapping::new(
         external_repository_mapping(route),
-        route.runfiles_mapping_compact_group(),
+        compact_group,
     ))
 }
 
@@ -6250,8 +6259,8 @@ async fn load_root_runfiles_repository_mapping(
             observations,
         ));
     }
-    Ok(Arc::new(RunfilesRepositoryMapping::new(
-        view.ordered_mapping(),
+    Ok(Arc::new(RunfilesRepositoryMapping::new_checked(
+        view.checked_ordered_mapping(),
         None,
     )))
 }

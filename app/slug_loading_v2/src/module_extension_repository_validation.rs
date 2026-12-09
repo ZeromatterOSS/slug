@@ -29,6 +29,7 @@ use slug_bzlmod_v2::ModuleExtensionRepositorySelection;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
+use slug_identity_v2::CheckedRepositoryMappingEntries;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::small_map::SmallMap;
@@ -245,7 +246,7 @@ fn replay_certificate_retained_bytes(result: &OwnerCertificateResult) -> Option<
         size_of_val(result.as_ref()),
         size_of_val(pure.as_ref()),
         size_of_val(mapping),
-        size_of::<OnceLock<Arc<[MappingEntry]>>>(),
+        size_of::<OnceLock<CheckedRepositoryMappingEntries>>(),
         allocative::size_of_unique_allocated_data(pure.as_ref()),
         allocative::size_of_unique_allocated_data(request),
         mapping_bytes,

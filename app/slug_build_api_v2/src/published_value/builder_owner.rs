@@ -119,7 +119,8 @@ impl PublishedValueArenaBuilder {
     /// draft has already paid the temporary work of walking those closures.
     pub fn owner_draft_shape(&self) -> PublicationShape {
         let mut shape = self.intrinsic_shape();
-        shape.visits -= self.closure_walk_visits;
+        shape.visits = shape.visits - self.closure_walk_visits
+            + self.owner_backing_draft.certified_mapping_visits;
         shape.bytes -= self.retained_backings.scratch_bytes
             + self.configuration_scratch_bytes
             + self.owner_file_stores.scratch_bytes
