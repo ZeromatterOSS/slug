@@ -18,6 +18,12 @@ pub(in crate::published_value) enum FileStore<'a> {
     Names(&'a FileDepset),
 }
 
+pub(super) enum FileStoreBackingProof {
+    LeafReads(usize),
+    Row(RowBacking),
+    Word(BackingWord),
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum StoreKey {
     Files(usize),
@@ -49,33 +55,41 @@ impl FileStore<'_> {
         }
     }
 
-    pub(super) fn backings(
+    pub(super) fn visit_backings(
         self,
         visits: u32,
-    ) -> Result<
-        (
-            impl Iterator<Item = RowBacking>,
-            ArtifactBackingBits,
-            Option<BackingWord>,
-        ),
-        PublishedValueError,
-    > {
+        include_source_names: bool,
+        mut visit: impl FnMut(FileStoreBackingProof) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
         // The full audit covers physical stores regardless of the logical
-        // root. Only partition a leaf selected by the allocation itself.
-        let leaf = match self {
-            Self::Files(files) => files.sole_local_leaf(),
-            _ => None,
+        // root. Partition only leaves held by this backing allocation.
+        let leaves = match self {
+            Self::Files(files) => files.local_leaves(),
+            _ => &[],
         };
-        let (artifacts, bits) = match leaf {
-            Some(file) => RowBacking::artifact(file)?,
-            None => ([None, None, None], ArtifactBackingBits::default()),
+        let (artifacts, bits) = match leaves {
+            [file] => RowBacking::artifact(file)?,
+            _ => ([None, None, None], ArtifactBackingBits::default()),
         };
-        let leaf_visits = artifacts
+        let mut leaf_visits = artifacts
             .iter()
             .flatten()
             .map(|row| row.body.visits)
             .sum::<u32>()
             + bits.visits();
+        if leaves.len() > 1 {
+            visit(FileStoreBackingProof::LeafReads(leaves.len()))?;
+            for value in leaves {
+                if let Some(word) = RowBacking::derived_value_word(value) {
+                    // Each audited position pays for the native header and
+                    // artifact. The union checks each exact allocation.
+                    leaf_visits = leaf_visits
+                        .checked_add(word.0.visits())
+                        .ok_or(PublishedValueError::Limit("file store leaf backing"))?;
+                    visit(FileStoreBackingProof::Word(word))?;
+                }
+            }
+        }
         let body = visits
             .checked_sub(leaf_visits)
             .ok_or(PublishedValueError::Invalid("file store leaf backing"))?;
@@ -102,11 +116,18 @@ impl FileStore<'_> {
                 ));
             }
         };
-        Ok((
-            store.into_iter().chain(artifacts.into_iter().flatten()),
-            bits,
-            word,
-        ))
+        for row in store.into_iter().chain(artifacts.into_iter().flatten()) {
+            visit(FileStoreBackingProof::Row(row))?;
+        }
+        for word in bits
+            .words(include_source_names)
+            .into_iter()
+            .chain([word])
+            .flatten()
+        {
+            visit(FileStoreBackingProof::Word(word))?;
+        }
+        Ok(())
     }
 
     fn certify_body_visits(self, visits: u32) -> bool {
@@ -178,15 +199,12 @@ pub(super) struct AuditedFileStore {
 }
 
 impl AuditedFileStore {
-    pub(super) fn backings(
+    pub(super) fn visit_backings(
         &self,
-    ) -> Result<(impl Iterator<Item = RowBacking>, [Option<BackingWord>; 3]), PublishedValueError>
-    {
+        visit: impl FnMut(FileStoreBackingProof) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
         // Owner certificates keep source name facts in their raw audit.
-        self.guard
-            .store()
-            .backings(self.visits)
-            .map(|(rows, bits, store)| (rows, [bits.artifact, bits.derived_value, store]))
+        self.guard.store().visit_backings(self.visits, false, visit)
     }
 }
 
@@ -200,6 +218,16 @@ impl OwnerFileStores {
 }
 
 impl PublishedValueArenaBuilder {
+    pub(super) fn charge_file_store_leaf_reads(
+        &mut self,
+        reads: usize,
+    ) -> Result<(), PublishedValueError> {
+        for _ in 0..reads {
+            self.charge_visit()?;
+        }
+        Ok(())
+    }
+
     pub(in crate::published_value) fn audit_inline_source_file_store(
         &mut self,
         files: &AnalysisDepset,

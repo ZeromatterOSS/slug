@@ -4,6 +4,7 @@ use std::mem::size_of;
 
 use starlark_map::StarlarkHashValue;
 
+use super::owner_file_stores::FileStoreBackingProof;
 use super::owner_runfiles::OwnerBackingKey;
 use super::owner_runfiles::VISITS_PER_ENTRY;
 use super::row_backing_accounting::BackingWord;
@@ -763,18 +764,24 @@ impl PublishedValueArenaBuilder {
                 self.admit_backing(&mut shared, backing, visits, 0, route)?;
             }
             for store in backings.file_stores() {
-                let (rows, source) = store.backings()?;
-                for row in rows {
-                    self.charge_visit()?;
-                    self.admit_backing(
-                        &mut shared,
-                        Backing::from(&row),
-                        row.body.visits as usize,
-                        0,
-                        route,
-                    )?;
-                }
-                self.count_backing_word_reuse(source.into_iter().flatten(), &mut shared, route)?;
+                store.visit_backings(|proof| match proof {
+                    FileStoreBackingProof::LeafReads(reads) => {
+                        self.charge_file_store_leaf_reads(reads)
+                    }
+                    FileStoreBackingProof::Row(row) => {
+                        self.charge_visit()?;
+                        self.admit_backing(
+                            &mut shared,
+                            Backing::from(&row),
+                            row.body.visits as usize,
+                            0,
+                            route,
+                        )
+                    }
+                    FileStoreBackingProof::Word(word) => {
+                        self.count_backing_word_reuse(std::iter::once(word), &mut shared, route)
+                    }
+                })?;
             }
             self.retained_backings.imported = shared;
             Ok(())

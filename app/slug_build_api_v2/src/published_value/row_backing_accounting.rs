@@ -10,6 +10,7 @@ use super::backing_accounting::ImportedRowIndex;
 use super::backing_accounting::RegionClosureIndex;
 use super::backing_accounting::table_storage_bytes;
 use super::owner_file_stores::FileStore;
+use super::owner_file_stores::FileStoreBackingProof;
 use super::*;
 use crate::AnalysisArtifact;
 use crate::AnalysisValue;
@@ -474,8 +475,16 @@ pub(super) struct ArtifactBackingBits {
 }
 
 impl ArtifactBackingBits {
+    pub(super) fn words(self, include_source_names: bool) -> [Option<BackingWord>; 3] {
+        [
+            self.artifact,
+            self.derived_value,
+            self.target.filter(|_| include_source_names),
+        ]
+    }
+
     pub(super) fn visits(self) -> u32 {
-        [self.artifact, self.derived_value, self.target]
+        self.words(true)
             .into_iter()
             .flatten()
             .map(|(key, _)| key.visits())
@@ -505,6 +514,13 @@ impl RowBacking {
 
     pub(super) fn file_store_word(ordinal: NonZeroU32, visits: u8) -> BackingWord {
         backing_bit((0, ordinal.get()), BackingWordKind::FileStore, visits)
+    }
+
+    pub(super) fn derived_value_word(value: &AnalysisValue) -> Option<BackingWord> {
+        // The native wrapper and artifact record own the same allocation.
+        value
+            .derived_artifact_ordinal()
+            .map(|ordinal| backing_bit((0, ordinal), BackingWordKind::DerivedArtifactValue, 2))
     }
 
     pub(super) fn source_artifact(
@@ -569,11 +585,7 @@ impl RowBacking {
                     ],
                     ArtifactBackingBits {
                         artifact: word,
-                        // The native wrapper and artifact record share this
-                        // allocation in both direct rows and file stores.
-                        derived_value: value.derived_artifact_ordinal().map(|ordinal| {
-                            backing_bit((0, ordinal), BackingWordKind::DerivedArtifactValue, 2)
-                        }),
+                        derived_value: Self::derived_value_word(value),
                         target: None,
                     },
                 ))
@@ -969,8 +981,11 @@ impl PublishedValueArenaBuilder {
         self.charge_visit()?;
         let visits = store.body_visits();
         if visits != 0 {
-            let (backings, bits, body) = store.backings(visits)?;
-            self.index_file_backings(backings, bits, body)?;
+            store.visit_backings(visits, true, |proof| match proof {
+                FileStoreBackingProof::LeafReads(reads) => self.charge_file_store_leaf_reads(reads),
+                FileStoreBackingProof::Row(row) => self.index_row_backing(row),
+                FileStoreBackingProof::Word(word) => self.index_backing_word(word),
+            })?;
         }
         Ok(())
     }
@@ -995,10 +1010,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         bits: ArtifactBackingBits,
     ) -> Result<(), PublishedValueError> {
-        for word in [bits.artifact, bits.derived_value, bits.target]
-            .into_iter()
-            .flatten()
-        {
+        for word in bits.words(true).into_iter().flatten() {
             self.index_backing_word(word)?;
         }
         Ok(())

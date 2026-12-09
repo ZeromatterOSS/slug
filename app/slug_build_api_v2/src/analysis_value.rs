@@ -1276,8 +1276,8 @@ impl AnalysisDepset {
         self.0.inline_leaf_storage()
     }
 
-    pub(crate) fn sole_local_leaf(&self) -> Option<&AnalysisValue> {
-        self.0.sole_local_leaf()
+    pub(crate) fn local_leaves(&self) -> &[AnalysisValue] {
+        self.0.local_leaves()
     }
 
     pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {

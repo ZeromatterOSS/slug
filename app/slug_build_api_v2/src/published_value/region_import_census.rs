@@ -4,6 +4,7 @@ use std::hash::Hash;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use super::EDGE_LIMIT;
 use super::NODE_LIMIT;
 use super::PublishedEdge;
 use super::PublishedNode;
@@ -225,11 +226,13 @@ pub(super) fn census<'a>(
     out
 }
 
-const SELECTED_ROW_LIMIT: usize = 16_384;
-const SELECTED_ROW_SLOTS: usize = 2 * SELECTED_ROW_LIMIT;
+const SELECTED_ROW_LIMIT: usize = NODE_LIMIT;
+const SELECTED_SPAN_ROWS: usize = 4 * NODE_LIMIT;
+const SELECTED_SPAN_WORDS: usize = SELECTED_SPAN_ROWS.div_ceil(u64::BITS as usize);
+const SELECTED_WORK_LIMIT: usize = 2 * EDGE_LIMIT;
 const _: () = assert!(
-    SELECTED_ROW_SLOTS * size_of::<Option<((usize, PublishedNodeId), ())>>()
-        + TABLE_SLOTS * size_of::<Option<(usize, ())>>()
+    SELECTED_SPAN_WORDS * size_of::<u64>()
+        + TABLE_SLOTS * size_of::<Option<(usize, usize)>>()
         + SELECTED_ROW_LIMIT * size_of::<(&PublishedValueArena, PublishedNodeId)>()
         <= 1_280 * 1024
 );
@@ -239,6 +242,9 @@ struct SelectedCensus {
     rows: usize,
     arenas: usize,
     edges: usize,
+    declared_rows: usize,
+    declared_arenas: usize,
+    declared_incomplete: bool,
     incomplete: bool,
 }
 
@@ -246,9 +252,13 @@ impl fmt::Display for SelectedCensus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "selected-rows/arenas/edges={}/{}/{}{}",
+            "deep-rows={}/{}{} arenas={}/{}{} edges={}{}",
             self.rows,
+            self.declared_rows,
+            if self.declared_incomplete { "+" } else { "" },
             self.arenas,
+            self.declared_arenas,
+            if self.declared_incomplete { "+" } else { "" },
             self.edges,
             if self.incomplete { " incomplete" } else { "" },
         )
@@ -259,7 +269,17 @@ pub(super) fn selected_census(
     arena: &PublishedValueArena,
     node: PublishedNodeId,
 ) -> impl fmt::Display {
-    let mut out = SelectedCensus::default();
+    let declared = census(std::iter::once(arena));
+    let mut out = SelectedCensus {
+        declared_rows: declared.files
+            + declared.depsets
+            + declared.providers
+            + declared.native
+            + declared.other,
+        declared_arenas: declared.arenas,
+        declared_incomplete: declared.incomplete,
+        ..Default::default()
+    };
     if observe_selected(arena, node, &mut out).is_none() {
         out.incomplete = true;
     }
@@ -274,37 +294,50 @@ fn observe_selected<'a>(
     // Fixed scratch owns only borrowed arena references and numeric keys.
     let mut pending = Vec::new();
     pending.try_reserve_exact(SELECTED_ROW_LIMIT).ok()?;
-    let mut arenas = Index::new(TABLE_SLOTS)?;
-    let mut rows = Index::new(SELECTED_ROW_SLOTS)?;
-    let mut work = WORK_LIMIT;
+    let mut arena_offsets = Index::new(TABLE_SLOTS)?;
+    let mut seen_rows = Vec::new();
+    seen_rows.try_reserve_exact(SELECTED_SPAN_WORDS).ok()?;
+    seen_rows.resize(SELECTED_SPAN_WORDS, 0);
+    let mut work = SELECTED_WORK_LIMIT;
     let mut scheduled = 0;
-    let mut enqueue =
-        |arena: &'a PublishedValueArena, node, pending: &mut Vec<_>, work: &mut usize| {
-            let address = Arc::as_ptr(&arena.0) as usize;
-            if rows.offer((address, node), (), work)?.is_none() {
-                if scheduled == SELECTED_ROW_LIMIT {
-                    return None;
-                }
-                scheduled += 1;
-                pending.push((arena, node));
-            }
-            Some(())
-        };
-    enqueue(arena, node, &mut pending, &mut work)?;
-    while let Some((arena, node)) = pending.pop() {
-        spend(&mut work, 1)?;
-        if node.index() >= arena.0.rows.len() {
+    let mut next_offset = 0usize;
+    let mut enqueue = |arena: &'a PublishedValueArena,
+                       node: PublishedNodeId,
+                       pending: &mut Vec<_>,
+                       work: &mut usize,
+                       selected_arenas: &mut usize| {
+        let len = arena.0.rows.len();
+        if node.index() >= len {
             return None;
         }
-        if arenas
-            .offer(Arc::as_ptr(&arena.0) as usize, (), &mut work)?
-            .is_none()
-        {
-            if out.arenas == ARENA_LIMIT {
+        let address = Arc::as_ptr(&arena.0) as usize;
+        // Unique guard allocations occupy disjoint dense bit spans.
+        let offset = match arena_offsets.offer(address, next_offset, work)? {
+            Some(offset) => offset,
+            None => {
+                if *selected_arenas == ARENA_LIMIT {
+                    return None;
+                }
+                let offset = next_offset;
+                next_offset = offset
+                    .checked_add(len)
+                    .filter(|end| *end <= SELECTED_SPAN_ROWS)?;
+                *selected_arenas += 1;
+                offset
+            }
+        };
+        if mark_coordinate(&mut seen_rows, offset + node.index())? {
+            if scheduled == SELECTED_ROW_LIMIT {
                 return None;
             }
-            out.arenas += 1;
+            scheduled += 1;
+            pending.push((arena, node));
         }
+        Some(())
+    };
+    enqueue(arena, node, &mut pending, &mut work, &mut out.arenas)?;
+    while let Some((arena, node)) = pending.pop() {
+        spend(&mut work, 1)?;
         out.rows += 1;
         let incomplete = || PublishedValueError::Limit("selected import census");
         arena
@@ -322,7 +355,8 @@ fn observe_selected<'a>(
                         node,
                     ),
                 };
-                enqueue(arena, node, &mut pending, &mut work).ok_or_else(incomplete)
+                enqueue(arena, node, &mut pending, &mut work, &mut out.arenas)
+                    .ok_or_else(incomplete)
             })
             .ok()?;
     }
@@ -330,10 +364,11 @@ fn observe_selected<'a>(
 }
 
 const LOCAL_FRONTIER_WORK_LIMIT: usize = 65_536;
+const LOCAL_FRONTIER_ROW_LIMIT: usize = 16_384;
 const LOCAL_FRONTIER_WORDS: usize = NODE_LIMIT.div_ceil(u64::BITS as usize);
 const _: () = assert!(
     2 * LOCAL_FRONTIER_WORDS * size_of::<u64>()
-        + SELECTED_ROW_LIMIT * size_of::<PublishedNodeId>()
+        + LOCAL_FRONTIER_ROW_LIMIT * size_of::<PublishedNodeId>()
         + size_of::<Vec<PublishedNodeId>>()
         <= 96 * 1024
 );
@@ -399,7 +434,7 @@ fn observe_local_frontier(
     root: PublishedNodeId,
     out: &mut LocalFrontier,
 ) -> Option<()> {
-    let capacity = out.total_rows.min(SELECTED_ROW_LIMIT);
+    let capacity = out.total_rows.min(LOCAL_FRONTIER_ROW_LIMIT);
     let mut pending = Vec::new();
     pending.try_reserve_exact(capacity).ok()?;
     let mut rows = [0; LOCAL_FRONTIER_WORDS];
@@ -543,7 +578,7 @@ mod tests {
         let parent = b.seal(Arc::new(Originals(vec![imported, unused]))).unwrap();
         assert_eq!(
             selected_census(&parent, root).to_string(),
-            "selected-rows/arenas/edges=3/2/4"
+            "deep-rows=3/5 arenas=2/3 edges=4"
         );
         assert_eq!(
             selected_local_frontier(&parent, root).to_string(),

@@ -875,12 +875,9 @@ impl<T, M> Depset<T, M> {
         }
     }
 
-    /// A leaf of the backing allocation, independent of the chosen root.
-    pub(crate) fn sole_local_leaf(&self) -> Option<&T> {
-        match self.store.leaves() {
-            [leaf] => Some(leaf),
-            _ => None,
-        }
+    /// Leaves of this backing allocation, independent of the chosen root.
+    pub(crate) fn local_leaves(&self) -> &[T] {
+        self.store.leaves()
     }
 
     pub(crate) fn certify_file_body_visits(&self, visits: u32) -> bool {

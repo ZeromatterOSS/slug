@@ -1552,8 +1552,16 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     assert_eq!(files.retained_visits() + 1, full.retained_visits());
     assert_eq!(files.ordinary_depth(), full.ordinary_depth());
     let ordinary_store = FileStore::Files(files.value());
-    let (_, _, ordinary_word) = ordinary_store
-        .backings(ordinary_store.body_visits())
+    let mut ordinary_word = None;
+    ordinary_store
+        .visit_backings(ordinary_store.body_visits(), true, |proof| {
+            if let FileStoreBackingProof::Word(word) = proof
+                && word.0.kind == BackingWordKind::FileStore
+            {
+                assert!(ordinary_word.replace(word).is_none());
+            }
+            Ok(())
+        })
         .unwrap();
     let ordinal = files.packed_store().expect("audited inline source word");
     assert_eq!(ordinary_word, Some(RowBacking::file_store_word(ordinal, 1)));
@@ -1886,7 +1894,7 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
         1,
     );
 
-    // A singleton File store can own the exact same native value as a direct
+    // A File store can own the exact same native value as a direct
     // File row. Keep two independent stores and the same labels and output.
     let file = || {
         AnalysisValue::artifact(AnalysisArtifact::Derived {
@@ -1900,66 +1908,94 @@ fn derived_artifacts_share_exact_owner_and_output_bodies_independently() {
         shared.derived_artifact_ordinal(),
         separate.derived_artifact_ordinal()
     );
-    let singleton = |value| AnalysisDepset::new(DepsetOrder::Default, vec![value], vec![]).unwrap();
-    let [exact, distinct] = [singleton(shared.clone()), singleton(separate)];
     let publish = |value| {
         let mut draft = PublishedValueArenaBuilder::new();
         let atom = draft.native_atom(value).unwrap();
         row(&mut draft, PublishedNode::Native(atom));
         finish(draft).unwrap()
     };
-    let visible = publish(shared);
-    let [exact_arena, distinct_arena] =
-        [&exact, &distinct].map(|files| publish(AnalysisValue::depset(files.clone())));
-    assert_eq!(
-        exact_arena.0.local_shape.visits,
-        distinct_arena.0.local_shape.visits
-    );
-
-    for store_first in [false, true] {
-        let across_arenas = |store: &PublishedValueArena| {
-            let mut importer = PublishedValueArenaBuilder::new();
-            let order = if store_first {
-                [store, &visible]
-            } else {
-                [&visible, store]
-            };
-            for arena in order {
-                importer.import(arena.clone()).unwrap();
-            }
-            importer.cached_import_visits().unwrap()
+    let visible = publish(shared.clone());
+    let extra = AnalysisValue::artifact(AnalysisArtifact::Derived {
+        owner: first_owner.clone(),
+        output: crate::ActionOutput::new(root.clone(), "pkg/extra", crate::ActionOutputKind::File),
+    });
+    for extra in [None, Some(extra)] {
+        let leaf_count = 1 + usize::from(extra.is_some());
+        let files = |value| {
+            let leaves = std::iter::once(value)
+                .chain(extra.iter().cloned())
+                .collect();
+            AnalysisDepset::new(DepsetOrder::Default, leaves, vec![]).unwrap()
         };
+        let [exact, distinct] = [files(shared.clone()), files(separate.clone())];
+        assert_eq!(exact.local_leaves().len(), leaf_count);
+        let [exact_arena, distinct_arena] =
+            [&exact, &distinct].map(|files| publish(AnalysisValue::depset(files.clone())));
         assert_eq!(
-            across_arenas(&distinct_arena) - across_arenas(&exact_arena),
-            2
+            exact_arena.0.local_shape.visits,
+            distinct_arena.0.local_shape.visits
         );
+        assert_eq!(exact_arena.shape().edges, distinct_arena.shape().edges);
+        if leaf_count > 1 {
+            let mut limited = PublishedValueArenaBuilder::new();
+            limited.visits = NODE_LIMIT - leaf_count;
+            assert!(limited.index_file_store(FileStore::Files(&exact)).is_err());
+            assert!(limited.local_row_backings.proofs.backing_words.is_empty());
+        }
 
-        let across_owner = |files: &AnalysisDepset| {
-            let mut owner = PublishedValueArenaBuilder::new();
-            owner
-                .audit_owner_native(&AnalysisValue::depset(files.clone()))
-                .unwrap();
-            let raw = owner.intrinsic_shape().visits;
-            let backings = owner.finish_owner_backings().unwrap();
-            let mut importer = PublishedValueArenaBuilder::new();
-            if store_first {
-                importer.count_root_owner_backing_reuse(&backings).unwrap();
-            }
-            importer.import(visible.clone()).unwrap();
-            if !store_first {
-                importer.count_root_owner_backing_reuse(&backings).unwrap();
-            }
-            let owner_facts = importer
-                .retained_backings
-                .imported
-                .remove_root_owner_visits(raw)
-                .unwrap();
-            (raw, importer.cached_import_visits().unwrap() + owner_facts)
-        };
-        let (exact_raw, exact_facts) = across_owner(&exact);
-        let (distinct_raw, distinct_facts) = across_owner(&distinct);
-        assert_eq!(exact_raw, distinct_raw);
-        assert_eq!(distinct_facts - exact_facts, 2);
+        for store_first in [false, true] {
+            let across_arenas = |store: &PublishedValueArena| {
+                let mut importer = PublishedValueArenaBuilder::new();
+                let order = if store_first {
+                    [store, &visible]
+                } else {
+                    [&visible, store]
+                };
+                for arena in order {
+                    importer.import(arena.clone()).unwrap();
+                }
+                (
+                    importer.complete_shape().unwrap().edges,
+                    importer.cached_import_visits().unwrap(),
+                )
+            };
+            let (exact_edges, exact_facts) = across_arenas(&exact_arena);
+            let (distinct_edges, distinct_facts) = across_arenas(&distinct_arena);
+            assert_eq!(exact_edges, distinct_edges);
+            assert_eq!(distinct_facts - exact_facts, 2);
+
+            let across_owner = |files: &AnalysisDepset| {
+                let mut owner = PublishedValueArenaBuilder::new();
+                owner
+                    .audit_owner_native(&AnalysisValue::depset(files.clone()))
+                    .unwrap();
+                let raw = owner.intrinsic_shape();
+                let backings = owner.finish_owner_backings().unwrap();
+                let mut importer = PublishedValueArenaBuilder::new();
+                if store_first {
+                    importer.count_root_owner_backing_reuse(&backings).unwrap();
+                }
+                importer.import(visible.clone()).unwrap();
+                if !store_first {
+                    importer.count_root_owner_backing_reuse(&backings).unwrap();
+                }
+                let owner_facts = importer
+                    .retained_backings
+                    .imported
+                    .remove_root_owner_visits(raw.visits)
+                    .unwrap();
+                (
+                    raw.visits,
+                    raw.edges,
+                    importer.cached_import_visits().unwrap() + owner_facts,
+                )
+            };
+            let (exact_raw, exact_edges, exact_facts) = across_owner(&exact);
+            let (distinct_raw, distinct_edges, distinct_facts) = across_owner(&distinct);
+            assert_eq!(exact_raw, distinct_raw);
+            assert_eq!(exact_edges, distinct_edges);
+            assert_eq!(distinct_facts - exact_facts, 2);
+        }
     }
 
     let mut b = PublishedValueArenaBuilder::new();

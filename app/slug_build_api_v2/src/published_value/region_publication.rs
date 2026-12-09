@@ -247,9 +247,9 @@ fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueA
     if let Some(node) = selected {
         let _ = write!(
             demand,
-            " {} first {}",
-            selected_local_frontier(arena, node),
-            selected_census(arena, node)
+            " {} {}",
+            selected_census(arena, node),
+            selected_local_frontier(arena, node)
         );
     }
     demand
@@ -1879,15 +1879,23 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
     assert!(promoted.storage.local_shape.bytes >= prefix_bytes);
     let dimensions =
         |shape: PublicationShape| (shape.nodes, shape.edges, shape.visits, shape.depth);
-    let expected_residents = 1 + arenas.iter().map(|arena| arena.0.resident_nodes).sum::<u32>();
+    let expected_residents = 1 + arenas
+        .iter()
+        .map(|arena| arena.0.resident_nodes)
+        .sum::<u32>();
     for prepared in [&regular, &prepaid, &seeded, &promoted] {
-        assert_eq!(dimensions(prepared.storage.shape), dimensions(regular.storage.shape));
+        assert_eq!(
+            dimensions(prepared.storage.shape),
+            dimensions(regular.storage.shape)
+        );
         assert_eq!(prepared.storage.resident_nodes, expected_residents);
-        assert!(prepared
-            .imported_arenas()
-            .iter()
-            .map(PublishedValueArena::identity)
-            .eq(arenas.iter().map(PublishedValueArena::identity)));
+        assert!(
+            prepared
+                .imported_arenas()
+                .iter()
+                .map(PublishedValueArena::identity)
+                .eq(arenas.iter().map(PublishedValueArena::identity))
+        );
     }
     assert!(seeded.preparation_cost.0 < regular.preparation_cost.0);
     NODE_LIMIT - emitted.work_left
