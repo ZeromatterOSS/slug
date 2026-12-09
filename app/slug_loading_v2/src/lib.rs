@@ -291,6 +291,8 @@ pub use module_extension::selected_label_data::SelectedDataLabelSourcesKey;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey;
 #[doc(hidden)]
+pub use module_extension::selected_scratch::ObservedExtensionExecuteSite;
+#[doc(hidden)]
 pub use module_extension::selected_scratch::ObservedSelectedExtensionScratchPrefix;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionReplay;

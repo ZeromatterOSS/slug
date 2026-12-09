@@ -41,6 +41,7 @@ use crate::attrs::CoercedAttributeValue;
 use crate::attrs::FileAdmissibility;
 use crate::bzl_module::BzlLoadManifest;
 use crate::bzl_module::BzlModuleIdentity;
+use crate::bzl_module::BzlModuleSourceProvenance;
 use crate::provider::BzlEvaluationContext;
 use crate::starlark_label::StarlarkLabel;
 
@@ -174,6 +175,23 @@ impl RepositoryRuleInvocationState {
                 .ok_or_else(|| anyhow::anyhow!("Label() has no recursive Bzl source manifest"))?
                 .source_identity_for_call(eval)
         })())
+    }
+
+    pub(crate) fn source_provenance_for_call<'a>(
+        eval: &'a Evaluator<'_, '_, '_>,
+        filename: &str,
+    ) -> anyhow::Result<&'a BzlModuleSourceProvenance> {
+        let context = Self::from_evaluator(eval)?
+            .bzl
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("module extension has no Bzl source manifest"))?;
+        let identity = context.source_identity_for_call(eval)?;
+        context
+            .source_identities_by_filename()
+            .iter()
+            .find(|(name, source)| *name == filename && &source.identity == identity)
+            .map(|(_, source)| source)
+            .ok_or_else(|| anyhow::anyhow!("call location disagrees with its defining Bzl source"))
     }
 
     pub(crate) fn records(&self) -> Arc<[RepositoryRuleCallRecord]> {

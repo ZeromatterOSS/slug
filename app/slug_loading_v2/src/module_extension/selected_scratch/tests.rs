@@ -141,6 +141,7 @@ async fn selected_scratch_normal_first_boundary_order_modes_and_raw_environment_
         .await
         .unwrap();
     let value = scratch_test_value(&a);
+    assert!(value.execute_site().is_none());
     assert_eq!(
         value.prefix().process().arguments()[2].spelling(),
         "/__slug_module/crate/config.json"
@@ -366,6 +367,8 @@ async fn set_scratch_test_process(
 
 #[tokio::test]
 async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
+    use sha2::Digest;
+    use sha2::Sha256;
     use slug_bzlmod_v2::SelectedScratchOperation;
     use slug_bzlmod_v2::SelectedScratchPolicy;
     use slug_bzlmod_v2::SelectedToolOperand;
@@ -411,6 +414,22 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
         .await
         .unwrap();
     assert!(claimed.prefix().same_instance(prefix));
+    let site = claimed
+        .execute_site()
+        .expect("ordinary Execute source proof");
+    assert_eq!(
+        site.label(),
+        &CanonicalLabel::parse("@@dep+//:ext.bzl").unwrap()
+    );
+    assert_eq!(
+        *site.source_digest(),
+        <[u8; 32]>::from(Sha256::digest(extension.as_bytes()))
+    );
+    let start = extension.find("ctx.execute(").unwrap() + "ctx.execute".len();
+    assert_eq!(
+        (site.start() as usize, site.end() as usize),
+        (start, start + 1)
+    );
     let checkpoint = claimed.checkpoint_key();
     let reobserved = crate::compute_selected_scratch_prefix(&mut tx, &checkpoint)
         .await

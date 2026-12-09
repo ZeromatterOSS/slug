@@ -223,6 +223,7 @@ impl SelectedScratchLabelSource {
 struct PrefixInner {
     prefix: SelectedScratchPrefix,
     origin: CheckpointOrigin,
+    execute_site: Option<ObservedExtensionExecuteSite>,
     inputs: Arc<HostSelectedExtensionOwnerInputs>,
     first: Arc<OwnerProjection>,
     factors: Arc<SelectedExtensionEvalFactors>,
@@ -230,6 +231,36 @@ struct PrefixInner {
     observations: PathObservationEpoch,
     labels: Vec<SelectedScratchLabelSource>,
     downloads: Vec<Arc<SelectedExtensionDownloadRequest>>,
+}
+
+/// The opening-parenthesis span of Execute in the observed defining Bzl source.
+#[doc(hidden)]
+#[derive(Debug, PartialEq, Eq, Allocative)]
+pub struct ObservedExtensionExecuteSite {
+    label: CanonicalLabel,
+    source_digest: [u8; 32],
+    start: u32,
+    end: u32,
+}
+
+impl ObservedExtensionExecuteSite {
+    pub fn label(&self) -> &CanonicalLabel {
+        &self.label
+    }
+
+    pub fn source_digest(&self) -> &[u8; 32] {
+        &self.source_digest
+    }
+
+    /// Inclusive byte offset in the exact source named by `source_digest`.
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+
+    /// Exclusive byte offset in the exact source named by `source_digest`.
+    pub fn end(&self) -> u32 {
+        self.end
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Allocative)]
@@ -253,6 +284,9 @@ pub struct ObservedSelectedExtensionScratchPrefix(BudgetedImageBlock<PrefixInner
 impl ObservedSelectedExtensionScratchPrefix {
     pub fn prefix(&self) -> &SelectedScratchPrefix {
         &self.0.get().prefix
+    }
+    pub fn execute_site(&self) -> Option<&ObservedExtensionExecuteSite> {
+        self.0.get().execute_site.as_ref()
     }
     pub fn inputs(&self) -> &Arc<HostSelectedExtensionOwnerInputs> {
         &self.0.get().inputs
@@ -1055,6 +1089,11 @@ async fn evaluate(
         if !active() {
             return Err(SelectedScratchPrefixError::operational());
         }
+        if let Some(site) = &recorded.execute_site {
+            credit
+                .try_grow(site.label().retained_text_bytes())
+                .map_err(|_| SelectedScratchPrefixError::operational())?;
+        }
         let output = credit
             .freeze(PrefixInner {
                 prefix: recorded
@@ -1064,6 +1103,7 @@ async fn evaluate(
                     Some(authority) => CheckpointOrigin::Ordinary(authority.origin.dupe()),
                     None => CheckpointOrigin::Private,
                 },
+                execute_site: recorded.execute_site,
                 inputs,
                 first,
                 factors: invocation_factors,

@@ -48,12 +48,14 @@ pub(super) struct IssuedLabel {
 }
 pub(super) struct RecordedCheckpoint {
     pub(super) prefix: Option<SelectedScratchPrefix>,
+    pub(super) execute_site: Option<ObservedExtensionExecuteSite>,
     pub(super) labels: BudgetedImageBlock<Vec<IssuedLabel>>,
 }
 #[derive(Debug, Allocative)]
 struct RecorderState {
     builder: Option<SelectedScratchPrefixBuilder>,
     prefix: Option<SelectedScratchPrefix>,
+    execute_site: Option<ObservedExtensionExecuteSite>,
     labels: Vec<IssuedLabel>,
     credit: Option<ImageDescriptorReservation>,
     text_credit: ImageDescriptorReservation,
@@ -92,6 +94,7 @@ pub(super) struct CheckpointRecorder {
     inherited: RepositoryEnvironmentSnapshot,
     policy: SelectedScratchPolicy,
     replay: Option<SelectedExtensionReplay>,
+    ordinary: bool,
     // Recorder/environment allocations outlive a transferred label block.
     _fixed_credit: ImageDescriptorReservation,
 }
@@ -134,6 +137,7 @@ impl CheckpointRecorder {
             state: Mutex::new(RecorderState {
                 builder: Some(builder),
                 prefix: None,
+                execute_site: None,
                 labels: Vec::new(),
                 credit: Some(credit),
                 text_credit: resources
@@ -148,6 +152,7 @@ impl CheckpointRecorder {
             }),
             inherited: inherited.clone(),
             policy: key.policy.clone(),
+            ordinary: key.is_ordinary(),
             replay: replay.map(Dupe::dupe),
             _fixed_credit: fixed_credit,
         }))
@@ -316,6 +321,7 @@ impl CheckpointRecorder {
             });
         }
         let prefix = state.prefix.take();
+        let execute_site = state.execute_site.take();
         let labels = std::mem::take(&mut state.labels);
         let credit = state
             .credit
@@ -324,8 +330,45 @@ impl CheckpointRecorder {
         let labels = credit
             .freeze(labels)
             .map_err(|_| SelectedScratchPrefixError::operational())?;
-        Ok(RecordedCheckpoint { prefix, labels })
+        Ok(RecordedCheckpoint {
+            prefix,
+            execute_site,
+            labels,
+        })
     }
+}
+
+fn observe_execute_site(
+    eval: &Evaluator<'_, '_, '_>,
+    credit: &mut ImageDescriptorReservation,
+) -> Result<ObservedExtensionExecuteSite, SelectedScratchPrefixError> {
+    let span = eval
+        .call_stack_top_location()
+        .ok_or_else(SelectedScratchPrefixError::operational)?;
+    let source = RepositoryRuleInvocationState::source_provenance_for_call(eval, span.filename())
+        .map_err(|_| SelectedScratchPrefixError::operational())?;
+    let start = span.span.begin().get();
+    // The evaluator locates native calls at the zero-width opening paren.
+    let end = start
+        .checked_add(1)
+        .ok_or_else(SelectedScratchPrefixError::operational)?;
+    let text = span.file.source();
+    let digest: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    if span.span.end().get() != start
+        || digest != source.source_digest
+        || text.get(start as usize..end as usize) != Some("(")
+    {
+        return Err(SelectedScratchPrefixError::operational());
+    }
+    credit
+        .try_grow(source.identity.label.retained_text_bytes())
+        .map_err(|_| SelectedScratchPrefixError::operational())?;
+    Ok(ObservedExtensionExecuteSite {
+        label: source.identity.label.clone(),
+        source_digest: digest,
+        start,
+        end,
+    })
 }
 
 #[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
@@ -860,7 +903,13 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
                 },
                 &this.recorder.inherited,
             )?;
+            let execute_site = this.recorder.ordinary
+                .then(|| observe_execute_site(eval, &mut state.text_credit))
+                .transpose()?;
             if let Some(record) = this.recorder.replay.as_ref().and_then(|replay| replay.at(state.completed)) {
+                if record.observed().execute_site() != execute_site.as_ref() {
+                    return Err(ReplayError::ChangedCall.into());
+                }
                 let result = record.result();
                 charge_text(&mut state.text_credit, result.stdout())?;
                 charge_text(&mut state.text_credit, result.stderr())?;
@@ -873,6 +922,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
                 return Ok(Some(result.dupe()));
             }
             state.prefix = Some(prefix);
+            state.execute_site = execute_site;
             state.boundary = true;
             Ok(None)
         })();
