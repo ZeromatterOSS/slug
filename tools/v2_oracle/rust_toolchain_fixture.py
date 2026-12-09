@@ -13,7 +13,9 @@ import hashlib
 from io import BytesIO
 import json
 import os
+import re
 import shutil
+import stat
 import sys
 import tomllib
 from pathlib import Path
@@ -34,6 +36,11 @@ CHUNK_BYTES = 64 << 10
 MAX_INVENTORY_BYTES = 64 << 10
 MAX_CACHE_ROWS = 32
 MAX_WORKSPACE_ROWS = 32
+MAX_CARGO_BAZEL_LOCK_BYTES = 4 << 20
+MAX_LOCKED_CRATE_ARCHIVES = 512
+MAX_LOCKED_CRATE_BYTES = 128 << 20
+CARGO_CRATE_ID = re.compile(r"([a-zA-Z0-9_-]+) ([a-zA-Z0-9.+-]+)")
+CARGO_BAZEL_SHA256 = "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
 
 
 def _integer(value: object, field: str) -> int:
@@ -205,6 +212,120 @@ def _copy(source_root: Path, item: configured.Object, destination: Path) -> None
             if source.read(1) or digest.hexdigest() != item.sha256:
                 raise configured.FixtureError(f"staged input size/SHA mismatch: {item.destination}")
     destination.chmod(0o644)
+
+
+def _locked_crate_archives(lockfile: Path) -> tuple[str, list[tuple[str, str, str]]]:
+    flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(lockfile, flags), "rb") as stream:
+        metadata = os.fstat(stream.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or not 0 < metadata.st_size <= MAX_CARGO_BAZEL_LOCK_BYTES:
+            raise configured.FixtureError("invalid Cargo.Bazel.lock kind or size")
+        content = stream.read(metadata.st_size + 1)
+        identity = configured._identity(metadata)
+        if (len(content) != metadata.st_size
+                or configured._identity(os.fstat(stream.fileno())) != identity
+                or configured._identity(lockfile.lstat()) != identity):
+            raise configured.FixtureError("Cargo.Bazel.lock changed during cache preparation")
+    crates = json.loads(content)["crates"]
+    if not isinstance(crates, dict):
+        raise configured.FixtureError("expected Cargo.Bazel.lock crate records")
+    archives = []
+    for crate, record in crates.items():
+        repository = record.get("repository")
+        if repository is None or repository.keys() == {"Git"}:
+            continue
+        if repository.keys() != {"Http"}:
+            raise configured.FixtureError(f"unsupported locked crate source: {crate}")
+        identity = CARGO_CRATE_ID.fullmatch(crate)
+        if identity is None:
+            raise configured.FixtureError(f"invalid locked crate identity: {crate}")
+        name, version = identity.groups()
+        url = f"https://static.crates.io/crates/{name}/{version}/download"
+        archive = repository["Http"]
+        if archive["url"] != url:
+            raise configured.FixtureError(f"unexpected locked crate URL: {crate}")
+        archives.append((f"{name}-{version}.crate", _digest(archive["sha256"]), url))
+        if len(archives) > MAX_LOCKED_CRATE_ARCHIVES:
+            raise configured.FixtureError("locked crate archive count exceeds its bound")
+    return hashlib.sha256(content).hexdigest(), archives
+
+
+def assemble_self_query_cache(
+    bazel_sha256: Path, cargo_cache: Path, lockfile: Path, destination: Path,
+) -> dict:
+    """Copy pinned self-query objects into a fresh Bazel repository cache."""
+    lock_sha256, crates = _locked_crate_archives(lockfile)
+    _, objects, _ = _load_inventory(variant="slug-self")
+    generator = configured.Object(
+        source=f"{CARGO_BAZEL_SHA256}/file",
+        destination="cargo-bazel-x86_64-unknown-linux-musl",
+        sha256=CARGO_BAZEL_SHA256,
+        size=19_234_336,
+        source_url=("https://github.com/bazelbuild/rules_rust/releases/download/0.73.0/"
+                    "cargo-bazel-x86_64-unknown-linux-musl"),
+        kind="tool_archive",
+    )
+    bazel_sha256 = bazel_sha256.absolute()
+    cargo_cache = cargo_cache.absolute()
+    destination = destination.absolute()
+    resolved_destination = destination.resolve()
+    if any(resolved_destination.is_relative_to(root.resolve()) for root in (bazel_sha256, cargo_cache)):
+        raise configured.FixtureError("self-query destination overlaps a source cache")
+    cache_root = destination / "content_addressable" / "sha256"
+    planned: dict[str, tuple[Path, configured.Object]] = {}
+    pinned_bytes = 0
+    for item in (*objects, generator):
+        if item.sha256 in planned:
+            if planned[item.sha256][1].size != item.size:
+                raise configured.FixtureError(f"conflicting cache sizes: {item.sha256}")
+            continue
+        metadata = (bazel_sha256 / item.source).lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != item.size:
+            raise configured.FixtureError(f"invalid pinned self-query object: {item.destination}")
+        planned[item.sha256] = (bazel_sha256, item)
+        pinned_bytes += item.size
+
+    crate_bytes = 0
+    for filename, digest, url in crates:
+        if digest in planned:
+            continue
+        root = bazel_sha256
+        source = f"{digest}/file"
+        try:
+            metadata = (root / source).lstat()
+        except FileNotFoundError:
+            root, source = cargo_cache, filename
+            metadata = (root / source).lstat()
+        if (not stat.S_ISREG(metadata.st_mode)
+                or not 0 < metadata.st_size <= configured.MAX_ARCHIVE_OBJECT_BYTES):
+            raise configured.FixtureError(f"invalid locked crate archive: {filename}")
+        crate_bytes += metadata.st_size
+        if crate_bytes > MAX_LOCKED_CRATE_BYTES:
+            raise configured.FixtureError("locked crate archives exceed their aggregate byte bound")
+        planned[digest] = (root, configured.Object(
+            source=source, destination=filename, sha256=digest, size=metadata.st_size,
+            source_url=url, kind="archive",
+        ))
+
+    destination.mkdir(mode=0o700)
+    try:
+        for digest, (root, item) in planned.items():
+            _copy(root, item, cache_root / digest / "file")
+        return {
+            "repository_cache": str(destination),
+            "cache_root": str(cache_root),
+            "cargo_bazel_lock_sha256": lock_sha256,
+            "crate_count": len(crates),
+            "object_count": len(planned),
+            "bytes": pinned_bytes + crate_bytes,
+            "generator": str(cache_root / CARGO_BAZEL_SHA256 / "file"),
+        }
+    except BaseException as error:
+        try:
+            shutil.rmtree(destination)
+        except OSError as cleanup:
+            error.add_note(f"retiring self-query cache {destination}: {cleanup}")
+        raise
 
 
 def _archive_objects(base_manifest: dict, objects: tuple[configured.Object, ...]) -> tuple[configured.Object, ...]:
