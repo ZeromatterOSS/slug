@@ -131,12 +131,12 @@ Empty-table routing cuts additional guard probes from 380–384 to 319.
 O3 passes 469 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
-The largest consumer needs 90,865 of 90,904 rows and repeats 8,296 exact
-File descriptors. Only two repeats are within one arena. All 470 import
-tables differ. Retire HeaderInfo payload sharing after equal packed credit
-and import refusals at 131,081 versus 131,127 facts in extended O3 replays.
-Both reach 386 Archives and 433 finalizations. Measure complete File
-descriptor pages across arenas. The 131,072-fact and 27 s gates remain open.
+The largest consumer needs 90,865 of 90,904 rows. Its 8,964 native File
+rows hold derived outputs and repeat 8,294 times across arenas and twice
+locally. Across 32-output ordinal ranges, 635 of 935 multirow pages repeat
+exactly and cover 6,237 duplicate slots. Use this layout for the next
+shared descriptor trial. Retire HeaderInfo after equal packed credit in
+paired O3 runs. The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling
 
