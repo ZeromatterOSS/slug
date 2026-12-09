@@ -170,6 +170,16 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         )
     );
 
+    let wide_nodes = RETAINED_CLOSURE_NODE_LIMIT - NODE_LIMIT;
+    let mut wide = PublishedValueArenaBuilder::new();
+    wide.charge_storage(crate::DepsetStorageCharge {
+        nodes: wide_nodes,
+        ..Default::default()
+    })
+    .unwrap();
+    let wide = finish(wide).unwrap();
+    assert_eq!(wide.0.local_resident_nodes as usize, wide_nodes);
+
     let with_room = |room| {
         let mut builder = PublishedValueArenaBuilder::new();
         builder
@@ -179,13 +189,20 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
             })
             .unwrap();
         builder.import(first.clone()).unwrap();
+        builder.import(wide.clone()).unwrap();
         builder
     };
     let mut admitted = with_room(0);
     admitted.import(second).unwrap();
     let admitted = finish(admitted).unwrap();
-    assert_eq!(admitted.shape().nodes, NODE_LIMIT - descriptors + 264);
-    assert_eq!(admitted.0.resident_nodes as usize, NODE_LIMIT);
+    assert_eq!(
+        admitted.shape().nodes,
+        RETAINED_CLOSURE_NODE_LIMIT - descriptors + 264
+    );
+    assert_eq!(
+        admitted.0.resident_nodes as usize,
+        RETAINED_CLOSURE_NODE_LIMIT
+    );
 
     let requested = independent.0.local_resident_nodes as usize;
     assert_eq!(requested, descriptors);
@@ -209,19 +226,57 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         refusal.owner_nodes,
         NODE_LIMIT - descriptors - requested + 1
     );
-    assert_eq!(refusal.imported_logical_nodes, 132);
-    assert_eq!(refusal.imported_resident_nodes, descriptors);
+    assert_eq!(refusal.imported_logical_nodes, wide_nodes + 132);
+    assert_eq!(refusal.imported_resident_nodes, wide_nodes + descriptors);
     assert_eq!(refusal.requested_nodes, requested);
-    assert_eq!(refusal.checked_joint_total, Some(NODE_LIMIT + 1));
-    assert_eq!(refusal.limit_nodes, NODE_LIMIT);
-    assert_eq!(rejected.imports.len(), 1);
+    assert_eq!(
+        refusal.checked_joint_total,
+        Some(RETAINED_CLOSURE_NODE_LIMIT + 1)
+    );
+    assert_eq!(refusal.limit_nodes, RETAINED_CLOSURE_NODE_LIMIT);
+    assert_eq!(rejected.imports.len(), 2);
     assert!(rejected.matches_import(PublishedImportId::new(0).unwrap(), &first));
-    assert_eq!(rejected.imported_nodes, 132);
-    assert_eq!(rejected.imported_resident_nodes, descriptors);
+    assert!(rejected.matches_import(PublishedImportId::new(1).unwrap(), &wide));
+    assert_eq!(rejected.imported_nodes, wide_nodes + 132);
+    assert_eq!(rejected.imported_resident_nodes, wide_nodes + descriptors);
     assert_eq!(
         (rejected.import_bytes, rejected.import_visits),
         (prior_bytes, prior_visits)
     );
+    assert!(rejected.charge_visit().is_err());
+}
+
+#[test]
+fn local_raw_storage_keeps_its_resident_node_limit() {
+    let at_limit = || {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder
+            .charge_storage(crate::DepsetStorageCharge {
+                nodes: NODE_LIMIT,
+                ..Default::default()
+            })
+            .unwrap();
+        builder
+    };
+    let exact = finish(at_limit()).unwrap();
+    assert_eq!(exact.0.local_resident_nodes as usize, NODE_LIMIT);
+    assert_eq!(exact.0.resident_nodes as usize, NODE_LIMIT);
+
+    let mut rejected = at_limit();
+    let error = rejected
+        .charge_storage(crate::DepsetStorageCharge {
+            nodes: 1,
+            ..Default::default()
+        })
+        .unwrap_err();
+    let PublishedValueError::StorageNodeBudget(refusal) = error else {
+        panic!("expected local resident node refusal");
+    };
+    assert_eq!(refusal.context, PublicationStorageNodeContext::Storage);
+    assert_eq!(refusal.owner_nodes, NODE_LIMIT);
+    assert_eq!(refusal.requested_nodes, 1);
+    assert_eq!(refusal.checked_joint_total, Some(NODE_LIMIT + 1));
+    assert_eq!(refusal.limit_nodes, NODE_LIMIT);
     assert!(rejected.charge_visit().is_err());
 }
 

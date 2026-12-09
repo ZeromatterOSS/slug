@@ -545,7 +545,7 @@ impl PublishedValueArenaBuilder {
         tied_to: Option<PublishedNodeId>,
         scalar: Option<PublishedScalar<'_>>,
     ) -> Result<PublishedNodeId, PublishedValueError> {
-        if self.resident_node_count(self.rows.len()) >= NODE_LIMIT {
+        if !self.fits_resident_nodes(self.rows.len() + 1) {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("nodes"));
         }
@@ -1257,7 +1257,7 @@ impl PublishedValueArenaBuilder {
             || work > NODE_LIMIT
             || cached > RETAINED_CLOSURE_FACT_LIMIT
             || self.shared_payload.visits > NODE_LIMIT
-            || self.resident_node_count(self.rows.len()) > NODE_LIMIT
+            || !self.fits_resident_nodes(self.rows.len())
             || self
                 .edge_view()
                 .len()

@@ -203,7 +203,7 @@ impl PublishedValueArenaBuilder {
         };
         let paid = if prepaid {
             self.retain_relocated_bytes(storage.bytes)
-                .and_then(|()| self.charge_storage_shape(storage))
+                .and_then(|()| self.charge_import_storage_shape(storage))
         } else {
             self.charge_region_body_storage(
                 region_body_accounting::RegionBody::Arena(arena),

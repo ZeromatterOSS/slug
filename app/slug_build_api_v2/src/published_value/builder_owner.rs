@@ -33,6 +33,21 @@ impl PublishedValueArenaBuilder {
         &mut self,
         c: crate::DepsetStorageCharge,
     ) -> Result<(), PublishedValueError> {
+        self.charge_storage_shape_in_scope(c, false)
+    }
+
+    pub(super) fn charge_import_storage_shape(
+        &mut self,
+        c: crate::DepsetStorageCharge,
+    ) -> Result<(), PublishedValueError> {
+        self.charge_storage_shape_in_scope(c, true)
+    }
+
+    fn charge_storage_shape_in_scope(
+        &mut self,
+        c: crate::DepsetStorageCharge,
+        imported: bool,
+    ) -> Result<(), PublishedValueError> {
         self.charge_owner_edges(c.edges)?;
         if c.visits > NODE_LIMIT {
             self.failed_budget = true;
@@ -41,33 +56,46 @@ impl PublishedValueArenaBuilder {
         for _ in 0..c.visits {
             self.charge_visit()?;
         }
-        let owner_nodes = self.owner_nodes;
-        let refuse = |builder: &Self| {
-            let local_rows = builder.rows.len();
-            let imported_resident_nodes = builder.imported_resident_nodes;
-            let checked_joint_total = owner_nodes
-                .checked_add(c.nodes)
-                .and_then(|nodes| nodes.checked_add(local_rows))
-                .and_then(|nodes| nodes.checked_add(imported_resident_nodes));
-            PublishedValueError::StorageNodeBudget(Box::new(PublicationStorageNodeRefusal {
-                context: PublicationStorageNodeContext::Storage,
-                local_rows,
-                owner_nodes,
-                imported_logical_nodes: builder.imported_nodes,
-                imported_resident_nodes,
-                requested_nodes: c.nodes,
-                checked_joint_total,
-                limit_nodes: NODE_LIMIT,
-            }))
-        };
-        self.owner_nodes = owner_nodes
-            .checked_add(c.nodes)
-            .ok_or_else(|| refuse(self))?;
-        if self.resident_node_count(self.rows.len()) > NODE_LIMIT {
+        let local_rows = self.rows.len();
+        let local_nodes = local_rows.checked_add(self.owner_nodes);
+        let local_limit_exceeded = local_nodes
+            .and_then(|nodes| nodes.checked_add(if imported { 0 } else { c.nodes }))
+            .is_none_or(|nodes| nodes > NODE_LIMIT);
+        let checked_joint_total = local_nodes
+            .and_then(|nodes| nodes.checked_add(self.imported_resident_nodes))
+            .and_then(|nodes| nodes.checked_add(c.nodes));
+        if local_limit_exceeded
+            || checked_joint_total.is_none_or(|nodes| nodes > RETAINED_CLOSURE_NODE_LIMIT)
+        {
             self.failed_budget = true;
-            return Err(refuse(self));
+            return Err(PublishedValueError::StorageNodeBudget(Box::new(
+                PublicationStorageNodeRefusal {
+                    context: PublicationStorageNodeContext::Storage,
+                    local_rows,
+                    owner_nodes: self.owner_nodes,
+                    imported_logical_nodes: self.imported_nodes,
+                    imported_resident_nodes: self.imported_resident_nodes,
+                    requested_nodes: c.nodes,
+                    checked_joint_total,
+                    limit_nodes: if local_limit_exceeded {
+                        NODE_LIMIT
+                    } else {
+                        RETAINED_CLOSURE_NODE_LIMIT
+                    },
+                },
+            )));
+        }
+        // The import caller records verified residents with the logical
+        // count. Only local bodies consume the local owner allowance.
+        if !imported {
+            self.owner_nodes += c.nodes;
         }
         Ok(())
+    }
+
+    pub(super) fn fits_resident_nodes(&self, local_rows: usize) -> bool {
+        local_rows.saturating_add(self.owner_nodes) <= NODE_LIMIT
+            && self.resident_node_count(local_rows) <= RETAINED_CLOSURE_NODE_LIMIT
     }
 
     pub(super) fn resident_node_count(&self, local_rows: usize) -> usize {
@@ -76,7 +104,8 @@ impl PublishedValueArenaBuilder {
             .saturating_add(self.imported_resident_nodes)
     }
 
-    // Move the charge to the import ledger once the complete body is paid.
+    // Record preflighted residents and move the edge charge once the complete
+    // body is paid.
     pub(super) fn record_import_storage(
         &mut self,
         logical_nodes: usize,
@@ -89,7 +118,6 @@ impl PublishedValueArenaBuilder {
                 self.failed_budget = true;
                 PublishedValueError::Limit("logical import nodes")
             })?;
-        self.owner_nodes -= charge.nodes;
         self.owner_edges -= charge.edges;
         self.imported_resident_nodes += charge.nodes;
         self.imported_edges += charge.edges;

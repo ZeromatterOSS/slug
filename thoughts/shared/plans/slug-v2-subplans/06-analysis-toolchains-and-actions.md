@@ -212,10 +212,11 @@ each exact native allocation and its complete certificate. A packed ordinal
 addresses the page by its first row, and each arena keeps its original slots.
 A repeated File page credits its resident descriptors, embedded native handles
 and artifact records. Label and output paths retain their exact backing proofs.
-Node admission counts each live draft row, each owner charge and the
-certified resident nodes of sealed imports. Exact page guards count a shared
-descriptor body once. Regional seeds carry the same resident subtotal as
-walked imports, and the publication shape records logical rows.
+The local node limit covers 65,536 live draft rows and owner charges. A
+98,304-node closure limit includes those residents and authenticated sealed
+imports. Exact page guards count each shared descriptor body once. Regional
+seeds use the same resident subtotal as walked imports, and the publication
+shape records logical rows. Arena coordinates keep their local width.
 Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
 equality, ordering and hashing. Configured source targets share text in a

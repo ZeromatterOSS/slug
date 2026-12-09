@@ -395,17 +395,18 @@ impl PublishedValueArenaBuilder {
             bytes: shape.bytes,
             visits: 0,
         };
-        let result = if paid {
-            self.retain_relocated_bytes(shape.bytes)?;
-            self.charge_storage_shape(charge)
+        let storage = if paid {
+            self.retain_relocated_bytes(shape.bytes)
         } else {
-            self.charge_storage(charge)
+            self.charge_bytes(shape.bytes)
         };
-        result.map_err(|error| {
-            error.with_storage_node_context(PublicationStorageNodeContext::RegionalSeed {
-                logical_nodes: shape.nodes,
-            })
-        })?;
+        storage
+            .and_then(|()| self.charge_import_storage_shape(charge))
+            .map_err(|error| {
+                error.with_storage_node_context(PublicationStorageNodeContext::RegionalSeed {
+                    logical_nodes: shape.nodes,
+                })
+            })?;
         self.record_import_storage(shape.nodes, charge)?;
         self.import_visits += shape.visits;
         self.import_depth = self.import_depth.max(shape.depth);
@@ -492,19 +493,27 @@ impl PublishedValueArenaBuilder {
         body: RegionBody<'_>,
         charge: crate::DepsetStorageCharge,
     ) -> Result<(), PublishedValueError> {
+        let charge_shape = |builder: &mut Self| match body {
+            RegionBody::Arena(_) => builder.charge_import_storage_shape(charge),
+            RegionBody::Owner(_) | RegionBody::Shared(_) => builder.charge_storage_shape(charge),
+        };
+        let charge_fresh_body = |builder: &mut Self| {
+            builder.charge_bytes(charge.bytes)?;
+            charge_shape(builder)
+        };
         let Some(mut payments) = self.region_body_payments.take() else {
-            return self.charge_storage(charge);
+            return charge_fresh_body(self);
         };
         let result = (|| {
             self.charge_closure_visit()?;
             let new_payment = payments.record_if_absent(body, |work, bytes| {
-                self.charge_storage(charge)?;
+                charge_fresh_body(self)?;
                 self.admit_payment_entry(work, bytes)?;
                 Ok(true)
             })?;
             if !new_payment {
                 self.retain_relocated_bytes(charge.bytes)?;
-                self.charge_storage_shape(charge)?;
+                charge_shape(self)?;
             }
             Ok(())
         })();
