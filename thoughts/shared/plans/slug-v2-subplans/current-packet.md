@@ -277,10 +277,11 @@ with zero local rows or owner nodes. Separate local and closure admission
 clears that refusal. All 483 O3 Build API tests pass. The full diagnostic
 refuses 197,496 facts against 196,608 at 624.00 s and 3,945,672 KiB peak RSS.
 Exact File and native Label reuse shrinks the demanded `DepInfo` guard to
-165,465 facts. All 484 O3 Build API tests pass. The full query refuses 196,630
-at 626.34 s and 3,925,832 KiB peak RSS after admitting another import body.
-The row reaches all 5,083 local rows and 336 direct imports. The bounded deep
-scan reaches at least 65,417 of 95,611 declared arena rows.
+165,465 facts. A fixed 262,144-fact closure envelope clears that refusal.
+All 484 O3 Build API tests and the wider configured alias comparison pass.
+The full query now reaches `slug_starlark_v2` `DepInfo` capture. It refuses
+at 65,536 native visits with 7,717 host visits left, 625.80 s elapsed and
+3,978,320 KiB peak RSS.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

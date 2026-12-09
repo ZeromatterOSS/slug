@@ -206,7 +206,7 @@ fn configured_observation_equality_preserves_aliases_above_local_fact_limit() {
     };
 
     let seal_result = |split_provider| {
-        let values = [donor(), donor()];
+        let values = [donor(), donor(), donor()];
         let frozen_occurrence = |value: &PublishedValueRef| {
             value
                 .arena()
@@ -214,7 +214,8 @@ fn configured_observation_equality_preserves_aliases_above_local_fact_limit() {
                 .anchored_occurrence(value.original_slot().unwrap())
                 .unwrap()
         };
-        assert_ne!(frozen_occurrence(&values[0]), frozen_occurrence(&values[1]));
+        let [first, second, third] = values.each_ref().map(frozen_occurrence);
+        assert!(first != second && first != third && second != third);
 
         let mut draft = PublishedValueArenaBuilder::new();
         let edges = values.each_ref().map(|value| PublishedEdge::Imported {
@@ -248,12 +249,12 @@ fn configured_observation_equality_preserves_aliases_above_local_fact_limit() {
             imports: draft.imports().to_vec(),
         };
         let arena = draft.seal(Arc::new(originals)).unwrap();
-        assert!(arena.shape().visits > RETAINED_FACT_LIMIT);
+        assert!(arena.shape().visits > RETAINED_FACT_LIMIT + NODE_LIMIT);
         assert!(arena.shape().visits <= RETAINED_CLOSURE_FACT_LIMIT);
 
         let capture = AnalysisValue::with_original_origin(
             native.clone(),
-            values[usize::from(split_provider)].clone(),
+            values[if split_provider { 2 } else { 0 }].clone(),
         )
         .unwrap();
         let provider = ProviderOccurrence::new(

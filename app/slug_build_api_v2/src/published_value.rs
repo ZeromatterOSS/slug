@@ -87,7 +87,7 @@ const _: () = assert!(RETAINED_CLOSURE_NODE_LIMIT <= u32::MAX as usize);
 /// Retained facts in one publication draft or owner body, before their closure.
 pub const RETAINED_FACT_LIMIT: usize = 2 * NODE_LIMIT;
 /// Full certified facts in an arena or owner closure, after exact backing reuse.
-pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 3 * NODE_LIMIT;
+pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 2 * RETAINED_FACT_LIMIT;
 pub const EDGE_LIMIT: usize = 524_288;
 /// Fixed aggregate publication forecast policy, shared by construction,
 /// retained owner/import/shared closure and post-seal projection admission.
