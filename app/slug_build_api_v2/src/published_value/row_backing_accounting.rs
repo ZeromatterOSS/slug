@@ -469,12 +469,13 @@ impl RecentImportedWords {
 #[derive(Clone, Copy, Default)]
 pub(super) struct ArtifactBackingBits {
     pub(super) artifact: Option<BackingWord>,
+    pub(super) derived_value: Option<BackingWord>,
     target: Option<BackingWord>,
 }
 
 impl ArtifactBackingBits {
     pub(super) fn visits(self) -> u32 {
-        [self.artifact, self.target]
+        [self.artifact, self.derived_value, self.target]
             .into_iter()
             .flatten()
             .map(|(key, _)| key.visits())
@@ -540,6 +541,7 @@ impl RowBacking {
                     artifact.body.visits as u8,
                 )
             }),
+            derived_value: None,
             target: target.map(|slot| backing_bit(slot, BackingWordKind::TargetName, 1)),
         };
         Some((artifact, [repository, package], bits))
@@ -567,6 +569,11 @@ impl RowBacking {
                     ],
                     ArtifactBackingBits {
                         artifact: word,
+                        // The native wrapper and artifact record share this
+                        // allocation in both direct rows and file stores.
+                        derived_value: value.derived_artifact_ordinal().map(|ordinal| {
+                            backing_bit((0, ordinal), BackingWordKind::DerivedArtifactValue, 2)
+                        }),
                         target: None,
                     },
                 ))
@@ -809,15 +816,6 @@ impl PublishedValueArenaBuilder {
                         self.index_row_backing(backing)?;
                     }
                     self.index_backing_words(bits)?;
-                    if let Some(ordinal) = atom.value().derived_artifact_ordinal() {
-                        // The native wrapper and the artifact record are held
-                        // by this exact value, independently of page placement.
-                        self.index_backing_word(backing_bit(
-                            (0, ordinal),
-                            BackingWordKind::DerivedArtifactValue,
-                            2,
-                        ))?;
-                    }
                 }
                 AnalysisValueKind::CcHeaderInfo(headers) => {
                     // The native wrapper and root inspection are independent
@@ -997,7 +995,10 @@ impl PublishedValueArenaBuilder {
         &mut self,
         bits: ArtifactBackingBits,
     ) -> Result<(), PublishedValueError> {
-        for word in [bits.artifact, bits.target].into_iter().flatten() {
+        for word in [bits.artifact, bits.derived_value, bits.target]
+            .into_iter()
+            .flatten()
+        {
             self.index_backing_word(word)?;
         }
         Ok(())

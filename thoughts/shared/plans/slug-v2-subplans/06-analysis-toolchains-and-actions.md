@@ -212,6 +212,8 @@ each exact native allocation and its complete certificate. A packed ordinal
 addresses the page by its first row, and each arena keeps its original slots.
 A repeated File page credits its resident descriptors, embedded native handles
 and artifact records. Label and output paths retain their exact backing proofs.
+Direct derived File rows and singleton File stores share the exact allocation's
+wrapper and artifact fact proof. Each strict audit still pays its full count.
 The local node limit covers 65,536 live draft rows and owner charges. A
 98,304-node closure limit includes those residents and authenticated sealed
 imports. Exact page guards count each shared descriptor body once. Regional

@@ -180,14 +180,13 @@ pub(super) struct AuditedFileStore {
 impl AuditedFileStore {
     pub(super) fn backings(
         &self,
-    ) -> Result<(impl Iterator<Item = RowBacking>, [Option<BackingWord>; 2]), PublishedValueError>
+    ) -> Result<(impl Iterator<Item = RowBacking>, [Option<BackingWord>; 3]), PublishedValueError>
     {
-        // Owner certificates keep source name facts in their raw audit and
-        // compose the allocation word for the File or derived output.
+        // Owner certificates keep source name facts in their raw audit.
         self.guard
             .store()
             .backings(self.visits)
-            .map(|(rows, bits, store)| (rows, [bits.artifact, store]))
+            .map(|(rows, bits, store)| (rows, [bits.artifact, bits.derived_value, store]))
     }
 }
 
