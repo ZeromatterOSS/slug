@@ -337,14 +337,19 @@ async fn compute_module_extension_certificate(ctx: &mut DiceComputations<'_>, ke
         return SourcePreparationOutcome::Complete(Ok((result, observations)));
     }
     let pure = Arc::new(pure.clone());
-    let instantiated = match instantiate_request(&pure.receipt) {
+    let mut instantiated = match instantiate_request(&pure.receipt) {
         Ok(value) => value,
         Err(error) => return SourcePreparationOutcome::Complete(Ok((Arc::new(Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Instantiation { pure, error }))), observations))),
     };
     let result = match validate_request(&pure.receipt, &instantiated) {
-        Ok(()) => Ok(HostSelectedExtensionOwnerCertificate {
-            kind: PrivateOwnerCertificate::ModuleExtension { pure, instantiated },
-        }),
+        Ok(()) => {
+            if let Some(memo) = replay_memo {
+                instantiated.reuse_mapping_entries(|mapping| memo.shared_generated_mapping(mapping));
+            }
+            Ok(HostSelectedExtensionOwnerCertificate {
+                kind: PrivateOwnerCertificate::ModuleExtension { pure, instantiated },
+            })
+        }
         Err(error) => Err(HostSelectedExtensionOwnerCertificateError(PrivateOwnerCertificateError::Validation { pure, instantiated, error })),
     };
     let result = Arc::new(result);

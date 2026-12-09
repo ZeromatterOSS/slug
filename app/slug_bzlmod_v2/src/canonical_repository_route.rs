@@ -111,6 +111,34 @@ impl PartialEq for HostGeneratedRepositoryMappingEntries {
 impl Eq for HostGeneratedRepositoryMappingEntries {}
 
 impl HostGeneratedRepositoryMappingEntries {
+    /// Include both the lookup table and its eventual ordered projection.
+    /// The fingerprint only selects a candidate for ordered comparison.
+    #[doc(hidden)]
+    pub fn ordered_fingerprint_and_retained_bytes(&self) -> Option<(u64, usize)> {
+        type Entry = (ApparentRepoName, CanonicalRepoName);
+        let entries = self.as_ref();
+        let mut bytes = std::mem::size_of::<GeneratedRepositoryMapping>()
+            .checked_add(4 * std::mem::size_of::<usize>())?
+            .checked_add(entries.retained_storage_bytes_upper_bound()?)?
+            .checked_add(entries.len().checked_mul(std::mem::size_of::<Entry>())?)?;
+        let mut hash = StarlarkHasher::new();
+        entries.len().hash(&mut hash);
+        for (apparent, canonical) in entries.iter() {
+            apparent.hash(&mut hash);
+            canonical.hash(&mut hash);
+            bytes = bytes
+                .checked_add(apparent.retained_capacity_bytes())?
+                .checked_add(apparent.as_str().len())?
+                .checked_add(canonical.retained_capacity_bytes())?;
+        }
+        Some((hash.finish(), bytes))
+    }
+
+    #[doc(hidden)]
+    pub fn same_ordered_entries(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_ref().iter().eq(other.as_ref().iter())
+    }
+
     fn ordered(&self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
         self.0
             .ordered

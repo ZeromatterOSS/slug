@@ -127,6 +127,17 @@ impl HostInstantiatedModuleExtensionRepositoriesForRequest {
     pub(crate) fn mapping_entries(&self) -> &HostGeneratedRepositoryMappingEntries {
         &self.mapping_entries
     }
+
+    pub(crate) fn reuse_mapping_entries(
+        &mut self,
+        intern: impl FnOnce(
+            &HostGeneratedRepositoryMappingEntries,
+        ) -> Option<HostGeneratedRepositoryMappingEntries>,
+    ) {
+        if let Some(mapping) = intern(&self.mapping_entries) {
+            self.mapping_entries = mapping;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]

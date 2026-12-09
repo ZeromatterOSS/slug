@@ -6056,6 +6056,11 @@ impl<'a> HostRootRepositoryMappingView<'a> {
             entries: self.mapping.entries(),
         }
     }
+
+    /// Clone the selected producer's shared ordered entries for retention.
+    pub fn ordered_mapping(self) -> Arc<[(ApparentRepoName, CanonicalRepoName)]> {
+        self.mapping.ordered()
+    }
 }
 
 #[doc(hidden)]
@@ -11399,6 +11404,13 @@ repo(name="replacement")
             .map(|(name, target)| (name.to_owned(), target.to_owned()))
         );
         let view = a_value.view().unwrap();
+        let ordered = view.ordered_mapping();
+        assert!(
+            ordered
+                .iter()
+                .map(|(name, target)| (name, target))
+                .eq(view.mapping())
+        );
         let (name, target) = view
             .mapping()
             .find(|(name, _)| name.as_str() == "first_alias")
@@ -11430,6 +11442,11 @@ repo(name="replacement")
             .await
             .unwrap();
         assert!(HostRootRepositoryMappingKey::equality(&a, &warm));
+        let SourcePreparationOutcome::Complete(warm_mapping) = &warm else {
+            panic!("warm root mapping must complete")
+        };
+        let warm_view = warm_mapping.as_ref().as_ref().unwrap().view().unwrap();
+        assert!(Arc::ptr_eq(&ordered, &warm_view.ordered_mapping()));
         assert_eq!(
             tracker.take_root_mapping(),
             [(ActivationKind::Reused, true)]
@@ -11440,6 +11457,11 @@ repo(name="replacement")
             compute_real_root_mapping(&dice, &source("plain_c", false, false, false), 81, true)
                 .await;
         assert!(!HostRootRepositoryMappingKey::equality(&a, &target_b));
+        let SourcePreparationOutcome::Complete(target_b_mapping) = &target_b else {
+            panic!("changed root mapping must complete")
+        };
+        let target_b_view = target_b_mapping.as_ref().as_ref().unwrap().view().unwrap();
+        assert!(!Arc::ptr_eq(&ordered, &target_b_view.ordered_mapping()));
         let target_a = compute_real_root_mapping(&dice, &baseline, 82, true).await;
         assert!(HostRootRepositoryMappingKey::equality(&a, &target_a));
         let order_b =

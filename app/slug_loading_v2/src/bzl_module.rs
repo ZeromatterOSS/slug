@@ -6251,10 +6251,7 @@ async fn load_root_runfiles_repository_mapping(
         ));
     }
     Ok(Arc::new(RunfilesRepositoryMapping::new(
-        view.mapping()
-            .map(|(apparent, canonical)| (apparent.clone(), canonical.clone()))
-            .collect::<Vec<_>>()
-            .into(),
+        view.ordered_mapping(),
         None,
     )))
 }

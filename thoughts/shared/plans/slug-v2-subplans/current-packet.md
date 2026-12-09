@@ -262,9 +262,9 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-Installed O3 authorizes locked Generate with 903 entries. Offline Bazel returns
-the self-cquery label. Slug reaches the libc build script's Args mapper and hits
-the publication visit limit while certifying the function owner's configuration.
+Installed O3 locked Generate captures 903 entries. Offline Bazel returns the
+self-cquery label. Slug's smaller reproducer still hits the libc Args mapper's
+owner visit cap after 7,306 mapping rows despite sharing ordered mapping arrays.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

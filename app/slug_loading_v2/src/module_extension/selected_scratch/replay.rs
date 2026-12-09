@@ -2,6 +2,7 @@
 use std::sync::Mutex;
 use std::sync::Weak;
 
+use slug_bzlmod_v2::HostGeneratedRepositoryMappingEntries;
 use slug_bzlmod_v2::MAX_SELECTED_SCRATCH_PROCESSES;
 use slug_bzlmod_v2::SelectedLabelSourceRecipe;
 use slug_bzlmod_v2::SelectedScratchProcessResult;
@@ -225,7 +226,7 @@ impl PartialEq for SelectedExtensionCommandOrigin {
 }
 impl Eq for SelectedExtensionCommandOrigin {}
 
-/// Optional pure-result and lowering reuse within a live Discover stage.
+/// Optional command-local mapping reuse and live-stage result reuse.
 #[doc(hidden)]
 #[derive(Debug, Clone, Allocative, Dupe)]
 pub struct SelectedExtensionReplayMemo(BudgetedImageBlock<ReplayMemo>);
@@ -241,12 +242,35 @@ struct ReplayMemo {
 struct MemoState {
     retired: bool,
     stage: Option<MemoStage>,
+    generated_mappings: GeneratedMappingMemo,
     admitted: usize,
     pure_reused: usize,
     certificate_hits: usize,
     eligible: usize,
     measurement_refused: usize,
     reservation_refused: usize,
+}
+
+// A single candidate per bucket bounds comparison work. A collision keeps
+// the incoming mapping independent.
+const GENERATED_MAPPING_BUCKETS: usize = 64;
+
+#[derive(Debug, Allocative)]
+struct GeneratedMappingCandidate {
+    fingerprint: u64,
+    mapping: HostGeneratedRepositoryMappingEntries,
+    _credit: ImageDescriptorReservation,
+}
+
+#[derive(Debug, Default, Allocative)]
+enum GeneratedMappingMemo {
+    #[default]
+    Uninitialized,
+    Refused,
+    Admitted {
+        rows: Vec<Option<GeneratedMappingCandidate>>,
+        _credit: ImageDescriptorReservation,
+    },
 }
 
 #[derive(Debug, Allocative)]
@@ -310,12 +334,15 @@ impl SelectedExtensionReplayMemo {
     }
 
     pub fn retire(&self) {
-        let stage = {
+        let (stage, mappings) = {
             let mut state = self.0.get().state.lock().expect("replay memo poisoned");
             state.retired = true;
-            state.stage.take()
+            (
+                state.stage.take(),
+                std::mem::take(&mut state.generated_mappings),
+            )
         };
-        drop(stage);
+        drop((stage, mappings));
     }
 
     pub fn counts(&self) -> (usize, usize) {
@@ -526,6 +553,59 @@ impl SelectedExtensionReplayMemo {
         Some(result)
     }
 
+    pub(crate) fn shared_generated_mapping(
+        &self,
+        mapping: &HostGeneratedRepositoryMappingEntries,
+    ) -> Option<HostGeneratedRepositoryMappingEntries> {
+        let (fingerprint, bytes) = mapping.ordered_fingerprint_and_retained_bytes()?;
+        let prior = {
+            let memo = self.0.get();
+            let mut state = memo.state.lock().expect("replay memo poisoned");
+            if state.retired {
+                return None;
+            }
+            if matches!(
+                state.generated_mappings,
+                GeneratedMappingMemo::Uninitialized
+            ) {
+                state.generated_mappings = self
+                    .reserve_generated_mapping_rows()
+                    .unwrap_or(GeneratedMappingMemo::Refused);
+            }
+            let GeneratedMappingMemo::Admitted { rows, .. } = &mut state.generated_mappings else {
+                return None;
+            };
+            let slot = &mut rows[fingerprint as usize % GENERATED_MAPPING_BUCKETS];
+            match slot {
+                Some(prior) if prior.fingerprint == fingerprint => prior.mapping.clone(),
+                Some(_) => return None,
+                None => {
+                    let credit = memo.budget.try_reserve(bytes).ok()?;
+                    *slot = Some(GeneratedMappingCandidate {
+                        fingerprint,
+                        mapping: mapping.clone(),
+                        _credit: credit,
+                    });
+                    return None;
+                }
+            }
+        };
+        prior.same_ordered_entries(mapping).then_some(prior)
+    }
+
+    fn reserve_generated_mapping_rows(&self) -> Option<GeneratedMappingMemo> {
+        let bytes =
+            GENERATED_MAPPING_BUCKETS * std::mem::size_of::<Option<GeneratedMappingCandidate>>();
+        let credit = self.0.get().budget.try_reserve(bytes).ok()?;
+        let mut rows = Vec::new();
+        rows.try_reserve_exact(GENERATED_MAPPING_BUCKETS).ok()?;
+        rows.resize_with(GENERATED_MAPPING_BUCKETS, || None);
+        Some(GeneratedMappingMemo::Admitted {
+            rows,
+            _credit: credit,
+        })
+    }
+
     pub(crate) fn remember_certificate(
         &self,
         owner: &HostSelectedExtensionOwner,
@@ -604,6 +684,72 @@ impl MemoStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_mapping_memo_reuses_exact_rows_and_releases_credit() {
+        fn mapping(rows: [(&str, &str); 2]) -> HostGeneratedRepositoryMappingEntries {
+            rows.into_iter()
+                .map(|(apparent, canonical)| {
+                    (
+                        slug_identity_v2::ApparentRepoName::new(apparent).unwrap(),
+                        slug_identity_v2::CanonicalRepoName::new(canonical).unwrap(),
+                    )
+                })
+                .collect::<starlark_map::small_map::SmallMap<_, _>>()
+                .into()
+        }
+
+        let rows = [("a", "tools+a"), ("b", "tools+b")];
+        let resources = SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(0),
+            ImageDescriptorBudget::new(0),
+        );
+        let memo = SelectedExtensionReplayMemo::new(&resources, 65536).unwrap();
+        let shell = memo.descriptor_usage().0;
+        let first = mapping(rows);
+        let second = mapping(rows);
+        assert!(!std::ptr::eq(first.as_ref(), second.as_ref()));
+        assert!(memo.shared_generated_mapping(&first).is_none());
+        let admitted = memo.descriptor_usage().0;
+        assert!(admitted > shell);
+
+        memo.0.get().state.lock().unwrap().stage = Some(MemoStage {
+            origin: SelectedExtensionCommandOrigin(Arc::new(())),
+            generation: 2,
+            authority: Weak::new(),
+            deadline: Instant::now(),
+            slots: None,
+        });
+        let shared = memo.shared_generated_mapping(&second).unwrap();
+        assert!(std::ptr::eq(first.as_ref(), shared.as_ref()));
+        assert_eq!(memo.descriptor_usage().0, admitted);
+
+        let reordered = mapping([rows[1], rows[0]]);
+        let changed = mapping([rows[0], ("b", "tools+c")]);
+        assert!(!first.same_ordered_entries(&reordered));
+        assert!(!first.same_ordered_entries(&changed));
+        let fingerprint = first.ordered_fingerprint_and_retained_bytes().unwrap().0;
+        {
+            let mut state = memo.0.get().state.lock().unwrap();
+            let GeneratedMappingMemo::Admitted { rows, .. } = &mut state.generated_mappings else {
+                panic!("expected the admitted mapping table");
+            };
+            // Force a fingerprint collision between equal unordered maps.
+            rows[fingerprint as usize % GENERATED_MAPPING_BUCKETS]
+                .as_mut()
+                .unwrap()
+                .mapping = reordered;
+        }
+        assert!(memo.shared_generated_mapping(&second).is_none());
+        memo.retire();
+        assert!(memo.shared_generated_mapping(&second).is_none());
+        assert_eq!(memo.descriptor_usage().0, shell);
+
+        let limited = SelectedExtensionReplayMemo::new(&resources, admitted - 1).unwrap();
+        assert!(limited.shared_generated_mapping(&first).is_none());
+        assert!(limited.shared_generated_mapping(&second).is_none());
+        assert!(limited.descriptor_usage().0 < admitted);
+    }
 
     #[test]
     fn replay_memo_budget_is_isolated_and_released() {

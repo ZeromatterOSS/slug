@@ -410,9 +410,16 @@ impl Audit {
     ) -> Result<(), String> {
         self.depth(depth)?;
         self.edge()?;
+        let entry_visits = self.native.charged_visits();
         self.native
             .audit_owner_runfiles_packages(packages, depth)
-            .map_err(|e| e.to_string())
+            .map_err(|error| {
+                let visits = self.native.charged_visits() - entry_visits;
+                let progress = self.native.owner_runfiles_audit_progress();
+                format!(
+                    "runfiles package audit after {visits} visits (draft has {progress}): {error}"
+                )
+            })
     }
 
     #[cfg(test)]

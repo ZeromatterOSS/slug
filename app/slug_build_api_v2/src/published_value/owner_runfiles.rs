@@ -97,6 +97,7 @@ impl AuditedOwnerBackings {
 pub(super) struct OwnerBackingDraft {
     stores: DepsetStorageVisitSet<Arc<RunfilesPackageMetadata>>,
     backings: SmallMap<OwnerBackingKey, OwnerBacking>,
+    pending_mapping_rows: Option<usize>,
     visits: usize,
     finished: bool,
     pub(super) scratch_bytes: usize,
@@ -158,6 +159,29 @@ impl PublishedValueArenaBuilder {
         self.owner_backing_draft.stores.len()
     }
 
+    /// Summarize the bounded draft when a runfiles audit fails.
+    #[doc(hidden)]
+    pub fn owner_runfiles_audit_progress(&self) -> String {
+        let mut packages = 0;
+        let mut mappings = 0;
+        let mut rows = 0;
+        for backing in self.owner_backing_draft.backings.values() {
+            match backing {
+                OwnerBacking::Package(_) => packages += 1,
+                OwnerBacking::Entries(entries) => {
+                    mappings += 1;
+                    rows += entries.len();
+                }
+                _ => {}
+            }
+        }
+        let stores = self.audited_owner_runfiles_store_count();
+        let pending = self.owner_backing_draft.pending_mapping_rows;
+        format!(
+            "{stores} stores, {packages} packages, {rows} rows in {mappings} mappings, pending mapping width {pending:?}"
+        )
+    }
+
     fn audit_owner_runfiles_package(
         &mut self,
         package: &Arc<RunfilesPackageMetadata>,
@@ -211,6 +235,7 @@ impl PublishedValueArenaBuilder {
         if self.has_owner_backing(key)? {
             return Ok(());
         }
+        self.owner_backing_draft.pending_mapping_rows = Some(entries.len());
         self.charge_visit()?;
         self.charge_bytes(2 * size_of::<usize>())?;
         for (apparent, canonical) in entries.iter() {
@@ -225,7 +250,9 @@ impl PublishedValueArenaBuilder {
                     + canonical.retained_capacity_bytes(),
             )?;
         }
-        self.remember_owner_backing(key, || OwnerBacking::Entries(entries.clone()))
+        self.remember_owner_backing(key, || OwnerBacking::Entries(entries.clone()))?;
+        self.owner_backing_draft.pending_mapping_rows = None;
+        Ok(())
     }
 
     fn ensure_owner_backing_draft_open(&mut self) -> Result<(), PublishedValueError> {
@@ -722,8 +749,7 @@ mod tests {
     fn configured_owners_share_package_bodies_by_allocation() {
         let make_package = |path, mapping| {
             Arc::new(RunfilesPackageMetadata::new(
-                slug_identity_v2::PackageIdentifier::parse_bazel_package_identifier(path)
-                    .unwrap(),
+                slug_identity_v2::PackageIdentifier::parse_bazel_package_identifier(path).unwrap(),
                 mapping,
             ))
         };
