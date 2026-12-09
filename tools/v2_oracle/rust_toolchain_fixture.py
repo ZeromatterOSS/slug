@@ -8,6 +8,8 @@ The existing configured fixture keeps its own independent byte limits.
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 from dataclasses import replace
 import hashlib
 from io import BytesIO
@@ -17,6 +19,7 @@ import re
 import shutil
 import stat
 import sys
+import tarfile
 import tomllib
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -39,8 +42,15 @@ MAX_WORKSPACE_ROWS = 32
 MAX_CARGO_BAZEL_LOCK_BYTES = 4 << 20
 MAX_LOCKED_CRATE_ARCHIVES = 512
 MAX_LOCKED_CRATE_BYTES = 128 << 20
+MAX_EMBEDDED_CRATE_ARCHIVES = 128
+MAX_EMBEDDED_CRATE_BYTES = 16 << 20
 CARGO_CRATE_ID = re.compile(r"([a-zA-Z0-9_-]+) ([a-zA-Z0-9.+-]+)")
 CARGO_BAZEL_SHA256 = "482b82fc521cf3bbc5b4b3946198c0f273608ee63f1691c54c2e7efc3bece656"
+CARGO_BAZEL_SIZE = 19_234_336
+RULES_RUST_ARCHIVE_SHA256 = "2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2"
+RULES_RUST_CARGO_LOCK = "./cargo/3rdparty/Cargo.Bazel.lock"
+RULES_RUST_CARGO_LOCK_SHA256 = "2f5d28f6258fcc1ec38cd37b290b94c9e7e06a349b5a9657981cc2a11525d6f1"
+CRATES_IO_CARGO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 def _integer(value: object, field: str) -> int:
@@ -250,72 +260,227 @@ def _locked_crate_archives(lockfile: Path) -> tuple[str, list[tuple[str, str, st
     return hashlib.sha256(content).hexdigest(), archives
 
 
+def _configured_manifest(raw: dict) -> Path:
+    manifest = configured.DEFAULT_FIXTURE_ROOT / "fixture.toml"
+    expected = raw["provenance"]["configured_fixture_manifest_sha256"]
+    if hashlib.sha256(manifest.read_bytes()).hexdigest() != expected:
+        raise configured.FixtureError("configured fixture manifest differs from Rust inventory provenance")
+    return manifest
+
+
+def _embedded_crate_archives(
+    bazel_sha256: Path, objects: tuple[configured.Object, ...],
+) -> list[tuple[str, str, str]]:
+    release = next((item for item in objects
+                    if item.kind == "archive" and item.sha256 == RULES_RUST_ARCHIVE_SHA256), None)
+    if release is None:
+        raise configured.FixtureError("pinned rules_rust release is missing from the inventory")
+    try:
+        with configured._held_archive(bazel_sha256, release) as (stream, _):
+            configured._stream_archive(stream, release)
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+                for member in archive:
+                    if member.name != RULES_RUST_CARGO_LOCK:
+                        continue
+                    if not member.isfile() or not 0 < member.size <= MAX_INVENTORY_BYTES:
+                        raise configured.FixtureError("invalid rules_rust embedded Cargo lock member")
+                    with archive.extractfile(member) as lock:
+                        content = lock.read(member.size + 1)
+                    if (len(content) != member.size
+                            or hashlib.sha256(content).hexdigest() != RULES_RUST_CARGO_LOCK_SHA256):
+                        raise configured.FixtureError("rules_rust embedded Cargo lock SHA-256 mismatch")
+                    break
+                else:
+                    raise configured.FixtureError("rules_rust embedded Cargo lock member is missing")
+        data = tomllib.loads(content.decode("utf-8"))
+    except (OSError, tarfile.TarError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise configured.FixtureError("cannot read the pinned rules_rust Cargo lock") from error
+    packages = data.get("package")
+    if data.get("version") != 4 or not isinstance(packages, list) or len(packages) > MAX_EMBEDDED_CRATE_ARCHIVES:
+        raise configured.FixtureError("invalid pinned rules_rust Cargo lock format or package count")
+    archives = []
+    seen = set()
+    for package in packages:
+        if not isinstance(package, dict):
+            raise configured.FixtureError("invalid rules_rust embedded Cargo package")
+        if "source" not in package:
+            continue
+        if package["source"] != CRATES_IO_CARGO_SOURCE:
+            raise configured.FixtureError("unsupported rules_rust embedded Cargo source")
+        name, version = package.get("name"), package.get("version")
+        if (not isinstance(name, str) or not isinstance(version, str)
+                or CARGO_CRATE_ID.fullmatch(f"{name} {version}") is None):
+            raise configured.FixtureError("invalid rules_rust embedded Cargo package identity")
+        filename = f"{name}-{version}.crate"
+        if filename in seen:
+            raise configured.FixtureError(f"duplicate rules_rust embedded Cargo package: {filename}")
+        seen.add(filename)
+        archives.append((filename, _digest(package.get("checksum")),
+                         f"https://static.crates.io/crates/{name}/{version}/download"))
+    if not archives:
+        raise configured.FixtureError("rules_rust embedded Cargo lock has no registry packages")
+    return archives
+
+
+def embedded_crate_archives(bazel_sha256: Path) -> list[tuple[str, str, str]]:
+    """Return verified embedded Cargo filenames, SHA-256 pins and exact HTTPS URLs."""
+    _, objects, _ = _load_inventory(variant="slug-self")
+    return _embedded_crate_archives(bazel_sha256.absolute(), objects)
+
+
+def _registry_digest(integrity: object) -> str:
+    if not isinstance(integrity, str) or not integrity.startswith("sha256-"):
+        raise configured.FixtureError("registry artifact integrity must be SHA-256")
+    try:
+        digest = base64.b64decode(integrity.removeprefix("sha256-"), validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise configured.FixtureError("invalid registry artifact integrity") from error
+    return _digest(digest.hex())
+
+
+def _supplemental_patch_archives(
+    base: configured.VerifiedFixture, objects: tuple[configured.Object, ...], bazel_sha256: Path,
+) -> tuple[configured.Object, ...]:
+    known = {item.sha256 for item in (*base.objects, *objects) if item.kind == "archive"}
+    descriptors = {item.destination: item for item in objects if item.kind == "registry"}
+    archives = []
+    archive_bytes = 0
+    for patch in objects:
+        if patch.kind != "patch":
+            continue
+        module, separator, patch_name = patch.destination.removeprefix("registry/").partition("/patches/")
+        if not separator or not patch_name:
+            raise configured.FixtureError(f"invalid supplemental patch destination: {patch.destination}")
+        source_path = f"{module}/source.json"
+        try:
+            source_bytes = base.registry_entries.get(source_path)
+            if source_bytes is None:
+                descriptor = descriptors[f"registry/{source_path}"]
+                if descriptor.size > MAX_INVENTORY_BYTES:
+                    raise configured.FixtureError(f"supplemental source descriptor exceeds its byte bound: {source_path}")
+                with configured._held_archive(bazel_sha256, descriptor) as (stream, _):
+                    source_bytes = stream.read(descriptor.size + 1)
+                    if (len(source_bytes) != descriptor.size
+                            or hashlib.sha256(source_bytes).hexdigest() != descriptor.sha256):
+                        raise configured.FixtureError(f"supplemental source descriptor differs: {source_path}")
+            source = json.loads(source_bytes)
+            patch_integrity = source["patches"][patch_name]
+            digest = _registry_digest(source["integrity"])
+            url = source["url"]
+        except (KeyError, TypeError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            raise configured.FixtureError(f"missing verified source for supplemental patch: {patch.destination}") from error
+        if _registry_digest(patch_integrity) != patch.sha256:
+            raise configured.FixtureError(f"supplemental patch integrity differs: {patch.destination}")
+        if digest in known:
+            continue
+        parsed = urlsplit(url) if isinstance(url, str) else None
+        if parsed is None or parsed.scheme != "https" or not parsed.netloc or parsed.query or parsed.fragment:
+            raise configured.FixtureError(f"invalid supplemental archive URL: {source_path}")
+        source = f"{digest}/file"
+        metadata = (bazel_sha256 / source).lstat()
+        if (not stat.S_ISREG(metadata.st_mode)
+                or not 0 < metadata.st_size <= configured.MAX_ARCHIVE_OBJECT_BYTES):
+            raise configured.FixtureError(f"invalid supplemental archive: {source_path}")
+        archive_bytes += metadata.st_size
+        if archive_bytes > configured.MAX_FIXTURE_BYTES:
+            raise configured.FixtureError("supplemental archives exceed the configured fixture byte bound")
+        archives.append(configured.Object(
+            source=source, destination=Path(parsed.path).name, sha256=digest,
+            size=metadata.st_size, source_url=url, kind="archive",
+        ))
+        known.add(digest)
+    return tuple(archives)
+
+
 def assemble_self_query_cache(
     bazel_sha256: Path, cargo_cache: Path, lockfile: Path, destination: Path,
+    *, extra_cargo_cache: Path | None = None,
 ) -> dict:
     """Copy pinned self-query objects into a fresh Bazel repository cache."""
     lock_sha256, crates = _locked_crate_archives(lockfile)
-    _, objects, _ = _load_inventory(variant="slug-self")
+    raw, objects, _ = _load_inventory(variant="slug-self")
+    base = configured.verify_fixture(_configured_manifest(raw).parent)
     generator = configured.Object(
         source=f"{CARGO_BAZEL_SHA256}/file",
         destination="cargo-bazel-x86_64-unknown-linux-musl",
         sha256=CARGO_BAZEL_SHA256,
-        size=19_234_336,
+        size=CARGO_BAZEL_SIZE,
         source_url=("https://github.com/bazelbuild/rules_rust/releases/download/0.73.0/"
                     "cargo-bazel-x86_64-unknown-linux-musl"),
         kind="tool_archive",
     )
     bazel_sha256 = bazel_sha256.absolute()
     cargo_cache = cargo_cache.absolute()
+    if extra_cargo_cache is not None:
+        extra_cargo_cache = extra_cargo_cache.absolute()
     destination = destination.absolute()
     resolved_destination = destination.resolve()
-    if any(resolved_destination.is_relative_to(root.resolve()) for root in (bazel_sha256, cargo_cache)):
+    if any(resolved_destination.is_relative_to(root.resolve())
+           for root in (base.root, bazel_sha256, cargo_cache, extra_cargo_cache) if root is not None):
         raise configured.FixtureError("self-query destination overlaps a source cache")
+    embedded = _embedded_crate_archives(bazel_sha256, objects)
     cache_root = destination / "content_addressable" / "sha256"
     planned: dict[str, tuple[Path, configured.Object]] = {}
     pinned_bytes = 0
-    for item in (*objects, generator):
+    base_artifacts = ((base.root, item) for item in base.objects if item.kind in {"archive", "patch"})
+    archives = _supplemental_patch_archives(base, objects, bazel_sha256)
+    supplemental = ((bazel_sha256, item) for item in (*objects, generator, *archives))
+    for root, item in (*base_artifacts, *supplemental):
         if item.sha256 in planned:
             if planned[item.sha256][1].size != item.size:
                 raise configured.FixtureError(f"conflicting cache sizes: {item.sha256}")
             continue
-        metadata = (bazel_sha256 / item.source).lstat()
+        metadata = (root / item.source).lstat()
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_size != item.size:
             raise configured.FixtureError(f"invalid pinned self-query object: {item.destination}")
-        planned[item.sha256] = (bazel_sha256, item)
+        planned[item.sha256] = (root, item)
         pinned_bytes += item.size
 
     crate_bytes = 0
-    for filename, digest, url in crates:
-        if digest in planned:
-            continue
-        root = bazel_sha256
-        source = f"{digest}/file"
-        try:
-            metadata = (root / source).lstat()
-        except FileNotFoundError:
-            root, source = cargo_cache, filename
-            metadata = (root / source).lstat()
-        if (not stat.S_ISREG(metadata.st_mode)
-                or not 0 < metadata.st_size <= configured.MAX_ARCHIVE_OBJECT_BYTES):
-            raise configured.FixtureError(f"invalid locked crate archive: {filename}")
-        crate_bytes += metadata.st_size
-        if crate_bytes > MAX_LOCKED_CRATE_BYTES:
-            raise configured.FixtureError("locked crate archives exceed their aggregate byte bound")
-        planned[digest] = (root, configured.Object(
-            source=source, destination=filename, sha256=digest, size=metadata.st_size,
-            source_url=url, kind="archive",
-        ))
+    for rows, byte_limit in ((crates, MAX_LOCKED_CRATE_BYTES), (embedded, MAX_EMBEDDED_CRATE_BYTES)):
+        added_bytes = 0
+        for filename, digest, url in rows:
+            if digest in planned:
+                continue
+            candidates = ((bazel_sha256, f"{digest}/file"), (cargo_cache, filename))
+            if extra_cargo_cache is not None:
+                candidates += ((extra_cargo_cache, filename),)
+            for root, source in candidates:
+                try:
+                    metadata = (root / source).lstat()
+                except FileNotFoundError:
+                    continue
+                break
+            else:
+                raise configured.FixtureError(f"missing locked crate archive: {filename} ({digest})")
+            if (not stat.S_ISREG(metadata.st_mode)
+                    or not 0 < metadata.st_size <= configured.MAX_ARCHIVE_OBJECT_BYTES):
+                raise configured.FixtureError(f"invalid locked crate archive: {filename}")
+            added_bytes += metadata.st_size
+            if added_bytes > byte_limit:
+                raise configured.FixtureError("locked crate archives exceed their aggregate byte bound")
+            planned[digest] = (root, configured.Object(
+                source=source, destination=filename, sha256=digest, size=metadata.st_size,
+                source_url=url, kind="archive",
+            ))
+        crate_bytes += added_bytes
 
     destination.mkdir(mode=0o700)
     try:
         for digest, (root, item) in planned.items():
             _copy(root, item, cache_root / digest / "file")
+        # Bazel's default canonical ID for a single URL is the URL itself.
+        # Associate only lock-authenticated URLs after verifying their payloads.
+        for digest, url in dict.fromkeys((digest, url) for _, digest, url in (*crates, *embedded)):
+            canonical_id = hashlib.sha256(url.encode("utf-8")).hexdigest()
+            (cache_root / digest / f"id-{canonical_id}").touch(exist_ok=False)
         return {
             "repository_cache": str(destination),
             "cache_root": str(cache_root),
             "cargo_bazel_lock_sha256": lock_sha256,
             "crate_count": len(crates),
+            "embedded_crate_count": len(embedded),
             "object_count": len(planned),
             "bytes": pinned_bytes + crate_bytes,
             "generator": str(cache_root / CARGO_BAZEL_SHA256 / "file"),
@@ -458,9 +623,7 @@ def assemble(cache_root: Path, destination: Path, *, variant: str = "original") 
     if destination.exists() or destination.is_symlink():
         raise configured.FixtureError("Rust staging destination already exists")
     # Refuse a changed base manifest before consuming any large external input.
-    manifest = configured.DEFAULT_FIXTURE_ROOT / "fixture.toml"
-    if hashlib.sha256(manifest.read_bytes()).hexdigest() != raw["provenance"]["configured_fixture_manifest_sha256"]:
-        raise configured.FixtureError("configured fixture manifest differs from Rust inventory provenance")
+    manifest = _configured_manifest(raw)
     with manifest.open("rb") as stream:
         base_manifest = tomllib.load(stream)
     # Validate the WHOLE base+extension set before creating any destination.

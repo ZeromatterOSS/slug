@@ -1099,6 +1099,30 @@ mod native {
     fn physical(error: PhysicalRootError) -> NativeDemandSessionError {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
+
+    fn physical_acquisition_error(
+        error: PhysicalRootError,
+        scope: &source_service::SourceServiceScope,
+        repository: &slug_identity_v2::CanonicalRepoName,
+        acquisition: impl FnOnce() -> String,
+    ) -> NativeDemandSessionError {
+        if !matches!(
+            error,
+            PhysicalRootError::SourceService(source_service::SourceServiceError::NetworkDisabled)
+        ) || scope.installed_cquery_progress().is_none()
+        {
+            return physical(error);
+        }
+        let error = physical(error);
+        let name = repository.as_str();
+        let suffix = if name.len() > 128 { "..." } else { "" };
+        let message = format!(
+            "{error} while acquiring {} for @@{name:.128}{suffix}",
+            acquisition()
+        );
+        NativeDemandSessionError::Computation(anyhow::Error::new(error).context(message))
+    }
+
     impl NativeWorkspaceProgress {
         #[cfg(all(test, feature = "native-probe-observer"))]
         pub(super) fn source_attempt_budget_at_refusal(&self) -> Option<(u64, u64, u64)> {
@@ -1734,6 +1758,7 @@ mod native {
                             runtime
                                 .native_demand_sessions
                                 .mark_workspace_stage("trusted_operation");
+                            let ordinal = request.index();
                             runtime
                                 .repository_materializer
                                 .apply_workspace_with_sources(
@@ -1750,7 +1775,24 @@ mod native {
                                     &self.scope,
                                     &|| runtime.repository_materializer.session_is_active(token),
                                 )
-                                .map_err(physical)?
+                                .map_err(|error| {
+                                    let RepositoryWorkspaceOperation::Archive(archive) = operation
+                                    else {
+                                        return physical(error);
+                                    };
+                                    physical_acquisition_error(
+                                        error,
+                                        &self.scope,
+                                        demand.request().reservation().repository(),
+                                        || {
+                                            let checksum = archive.expected_sha256().map_or_else(
+                                                || "omitted".to_owned(),
+                                                hex::encode,
+                                            );
+                                            format!("Workspace Archive ordinal={ordinal} checksum={checksum}")
+                                        },
+                                    )
+                                })?
                         },
                     );
                     let operation_advanced = self
@@ -1815,7 +1857,14 @@ mod native {
                         &self.scope,
                         &active,
                     )
-                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
+                    .map_err(|error| {
+                        physical_acquisition_error(
+                            error.with_source_cause(&self.scope),
+                            &self.scope,
+                            request.repository(),
+                            || "SourceSnapshot".to_owned(),
+                        )
+                    })?;
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(capture) = capture {
                     capture.finish();
