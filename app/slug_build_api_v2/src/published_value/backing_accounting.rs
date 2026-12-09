@@ -127,17 +127,7 @@ impl SharedBackingReuse {
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
             (_, Backing::PackedEdges(_) | Backing::EdgePageDirectory(_)) => &mut self.edge_words,
-            (_, Backing::LiteralPage(_)) => &mut self.descriptor_rows,
-            (_, Backing::DerivedFilePage(_)) => {
-                // An exact page shares each embedded AnalysisValue handle and
-                // its owned artifact record. Labels and paths retain their
-                // separate backing proofs.
-                self.row_backing_visits = facts
-                    .checked_mul(2)
-                    .and_then(|native| self.row_backing_visits.checked_add(native))
-                    .ok_or(PublishedValueError::Limit("shared derived File facts"))?;
-                &mut self.descriptor_rows
-            }
+            (_, Backing::LiteralPage(_) | Backing::DerivedFilePage(_)) => &mut self.descriptor_rows,
             (
                 _,
                 Backing::RunfilesEntries(_)

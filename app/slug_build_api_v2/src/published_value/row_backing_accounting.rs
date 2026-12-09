@@ -441,10 +441,11 @@ enum BackingWordKind {
     FileStore,
     ProviderIdentity,
     HeaderDependencies,
+    DerivedArtifactValue,
 }
 
 impl BackingWordKind {
-    const COUNT: usize = Self::HeaderDependencies as usize + 1;
+    const COUNT: usize = Self::DerivedArtifactValue as usize + 1;
 }
 
 pub(super) type BackingWord = (BackingWordKey, u64);
@@ -808,6 +809,15 @@ impl PublishedValueArenaBuilder {
                         self.index_row_backing(backing)?;
                     }
                     self.index_backing_words(bits)?;
+                    if let Some(ordinal) = atom.value().derived_artifact_ordinal() {
+                        // The native wrapper and the artifact record are held
+                        // by this exact value, independently of page placement.
+                        self.index_backing_word(backing_bit(
+                            (0, ordinal),
+                            BackingWordKind::DerivedArtifactValue,
+                            2,
+                        ))?;
+                    }
                 }
                 AnalysisValueKind::CcHeaderInfo(headers) => {
                     // The native wrapper and root inspection are independent

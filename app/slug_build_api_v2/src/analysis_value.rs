@@ -1714,7 +1714,20 @@ impl AnalysisValue {
     }
 
     pub fn artifact(value: AnalysisArtifact) -> Self {
-        Self::new(AnalysisValueData::Artifact(value, None))
+        let ordinal = if matches!(value, AnalysisArtifact::Derived { .. }) {
+            use std::sync::atomic::Ordering::Relaxed;
+
+            // An output can appear in independently allocated native values.
+            // Each value gets its own ordinal, and exhaustion never reuses one.
+            static NEXT_DERIVED_ARTIFACT: AtomicU32 = AtomicU32::new(1);
+            NEXT_DERIVED_ARTIFACT
+                .fetch_update(Relaxed, Relaxed, |next| next.checked_add(1))
+                .ok()
+                .and_then(|ordinal| NonZeroU64::new(u64::from(ordinal)))
+        } else {
+            None
+        };
+        Self::new(AnalysisValueData::Artifact(value, ordinal))
     }
 
     pub(crate) fn native_source_artifact(
@@ -1732,6 +1745,15 @@ impl AnalysisValue {
         match self.0.as_ref() {
             AnalysisValueData::Artifact(AnalysisArtifact::Source(_), Some(slot)) => {
                 Some(((slot.get() >> u32::BITS) as usize, slot.get() as u32))
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn derived_artifact_ordinal(&self) -> Option<u32> {
+        match self.0.as_ref() {
+            AnalysisValueData::Artifact(AnalysisArtifact::Derived { .. }, Some(slot)) => {
+                Some(slot.get() as u32)
             }
             _ => None,
         }

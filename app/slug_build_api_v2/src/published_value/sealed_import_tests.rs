@@ -278,6 +278,8 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
     };
     let first = make(&shared, false, scope.clone());
     let second = make(&shared, true, scope.clone());
+    let partial = [shared[0].clone(), distinct[1].clone()];
+    let partial_page = make(&partial, true, scope.clone());
     let equal = make(&distinct, true, scope);
     let separate_page = make(&shared, true, Arc::new(PackedEdgeStorage::default()));
     let row = PublishedNodeId::new(1).unwrap();
@@ -290,20 +292,56 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
         first.node(row).unwrap(),
         equal.node(moved).unwrap()
     ));
+    assert!(!std::ptr::eq(
+        first.node(moved).unwrap(),
+        partial_page.node(row).unwrap()
+    ));
     assert_ne!(first.original_slot(row), second.original_slot(moved));
     assert_eq!(first.0.local_resident_nodes, 2);
-    let import = |other: &PublishedValueArena| {
-        let mut draft = PublishedValueArenaBuilder::new();
-        draft.import(first.clone()).unwrap();
-        draft.import(other.clone()).unwrap();
-        (
-            draft.imported_resident_nodes,
-            draft.cached_import_visits().unwrap(),
-        )
-    };
-    let (resident, facts) = import(&equal);
-    assert_eq!(import(&separate_page), (resident, facts));
-    assert_eq!(import(&second), (resident - 2, facts - 6));
+    for reverse in [false, true] {
+        let import = |other: &PublishedValueArena| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            let imports = if reverse {
+                [other, &first]
+            } else {
+                [&first, other]
+            };
+            for arena in imports {
+                draft.import(arena.clone()).unwrap();
+            }
+            (
+                draft.imported_resident_nodes,
+                draft.cached_import_visits().unwrap(),
+            )
+        };
+        let (resident, facts) = import(&equal);
+        assert_eq!(import(&partial_page), (resident, facts - 2));
+        assert_eq!(import(&separate_page), (resident, facts - 4));
+        assert_eq!(import(&second), (resident - 2, facts - 6));
+
+        let filler = RETAINED_FACT_LIMIT - facts + 2;
+        let leaves = [leaf(NODE_LIMIT), leaf(filler - NODE_LIMIT)];
+        let bound = |other: &PublishedValueArena| {
+            let mut draft = PublishedValueArenaBuilder::new();
+            for arena in &leaves {
+                draft.import(arena.clone()).unwrap();
+            }
+            let imports = if reverse {
+                [other, &first]
+            } else {
+                [&first, other]
+            };
+            draft.import(imports[0].clone()).unwrap();
+            draft.import(imports[1].clone())?;
+            Ok::<_, PublishedValueError>(draft.cached_import_visits())
+        };
+        assert_eq!(bound(&partial_page).unwrap(), Some(RETAINED_FACT_LIMIT));
+        assert!(matches!(
+            bound(&equal),
+            Err(PublishedValueError::ImportRetainedVisitBudget(report))
+                if report.checked_total_facts == Some(RETAINED_FACT_LIMIT + 2)
+        ));
+    }
 }
 
 #[test]
@@ -557,6 +595,7 @@ fn sealed_import_work_and_fact_limits_are_independent_and_body_failure_commits_n
                     certified_shared_facts: 0,
                     checked_total_facts: Some(RETAINED_FACT_LIMIT + 1),
                     limit_facts: RETAINED_FACT_LIMIT,
+                    regional_phase: None,
                 }
             );
             assert_eq!(b.import_visits, NODE_LIMIT);

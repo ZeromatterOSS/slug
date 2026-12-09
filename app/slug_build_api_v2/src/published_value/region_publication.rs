@@ -43,6 +43,16 @@ struct RegionBinding {
 
 type PendingRegion = Option<(RebasedRegion, RegionRootSlots)>;
 
+fn import_refusal_phase(
+    mut error: PublishedValueError,
+    phase: PublicationRegionalImportPhase,
+) -> PublishedValueError {
+    if let PublishedValueError::ImportRetainedVisitBudget(ref mut report) = error {
+        report.regional_phase = Some(phase);
+    }
+    error
+}
+
 struct GroupedImportSeed {
     regions: u64,
     root_mask: u64,
@@ -353,7 +363,9 @@ impl EmittedPublishedValueRegions {
             .as_ref()
             .map_or(0, |uses| uses.repeated_consumers);
         let mut seed = if self.prior_uses.is_none() {
-            self.prepare_prior_import_seed()?
+            self.prepare_prior_import_seed().map_err(|error| {
+                import_refusal_phase(error, PublicationRegionalImportPhase::PriorSeed)
+            })?
         } else {
             None
         };
@@ -368,13 +380,17 @@ impl EmittedPublishedValueRegions {
             // The rebased masks identify every consumer of a repeat. Earlier
             // regions can bind before paying to plan those shared proofs.
             if seed_consumers != 0 && seed_consumers & (1 << index) != 0 {
-                seed = self.prepare_import_seed(Some(&pending))?;
+                seed = self.prepare_import_seed(Some(&pending)).map_err(|error| {
+                    import_refusal_phase(error, PublicationRegionalImportPhase::RepeatedSeed)
+                })?;
                 seed_consumers = 0;
             }
             let (region, roots) = pending[index].take().expect("each region appears once");
             seed = match seed {
                 Some(ImportSeed::DeferredGroup(plan)) if plan.regions & (1 << index) != 0 => {
-                    self.build_grouped_import_seed(plan)?
+                    self.build_grouped_import_seed(plan).map_err(|error| {
+                        import_refusal_phase(error, PublicationRegionalImportPhase::GroupedSeed)
+                    })?
                 }
                 pending => pending,
             };
@@ -460,7 +476,19 @@ impl EmittedPublishedValueRegions {
                 );
                 if !covered && Some(position) != first {
                     let arena = child.imports[position].clone();
-                    child.audit_prepaid_arena_closure(&arena)?;
+                    child.audit_prepaid_arena_closure(&arena).map_err(|error| {
+                        let (consumers, _) = self.layout.regions().nth(index).unwrap();
+                        import_refusal_phase(
+                            error,
+                            PublicationRegionalImportPhase::Binding {
+                                region: index,
+                                consumers,
+                                import: position,
+                                import_count: region.imports.len(),
+                                sibling: matches!(import, RegionImport::Region(_)),
+                            },
+                        )
+                    })?;
                 }
             }
             for owner in &self.owners {

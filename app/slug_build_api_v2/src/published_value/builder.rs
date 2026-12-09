@@ -1669,6 +1669,7 @@ pub use retained_work_refusal::PublicationRetainedCertificateWorkRefusal;
 mod retained_fact_refusal;
 pub use retained_fact_refusal::PublicationImportVisitRefusal;
 pub use retained_fact_refusal::PublicationOwnerCertificateVisitRefusal;
+pub use retained_fact_refusal::PublicationRegionalImportPhase;
 pub use retained_fact_refusal::PublicationRetainedFactRefusal;
 pub use retained_fact_refusal::PublicationSharedCertificateVisitRefusal;
 

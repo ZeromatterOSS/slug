@@ -47,6 +47,7 @@ pub use builder::PublicationOwnerCertificateVisitRefusal;
 pub use builder::PublicationOwnerDomainCensus;
 pub use builder::PublicationOwnerRetainedVisitRefusal;
 pub use builder::PublicationRecord;
+pub use builder::PublicationRegionalImportPhase;
 pub use builder::PublicationRetainedCertificateWorkRefusal;
 pub use builder::PublicationRetainedFactRefusal;
 pub use builder::PublicationRowKind;

@@ -1,6 +1,21 @@
 //! Scalar contributions at retained-fact admission gates.
 use super::*;
 
+/// Where an import exceeded the retained-fact budget during a regional bind.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum PublicationRegionalImportPhase {
+    PriorSeed,
+    RepeatedSeed,
+    GroupedSeed,
+    Binding {
+        region: usize,
+        consumers: u64,
+        import: usize,
+        import_count: usize,
+        sibling: bool,
+    },
+}
+
 /// Scalar context for a prospective import rejected before committing its body.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub struct PublicationImportVisitRefusal {
@@ -12,6 +27,7 @@ pub struct PublicationImportVisitRefusal {
     pub certified_shared_facts: usize,
     pub checked_total_facts: Option<usize>,
     pub limit_facts: usize,
+    pub regional_phase: Option<PublicationRegionalImportPhase>,
 }
 
 /// Prospective retained facts at a certified owner body admission.
@@ -126,6 +142,7 @@ impl PublishedValueArenaBuilder {
             certified_shared_facts: self.certified_shared_visits,
             checked_total_facts,
             limit_facts: RETAINED_FACT_LIMIT,
+            regional_phase: None,
         }))
     }
 
