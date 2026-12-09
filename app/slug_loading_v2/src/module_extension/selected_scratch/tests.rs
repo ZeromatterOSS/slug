@@ -1,10 +1,29 @@
 // Included in the existing selected owner tests: reuse its genuine definition/usage fixture.
+use super::selected_scratch::SelectedExtensionProcessInput;
+use super::selected_scratch::SelectedExtensionProcessInputKey;
+
+struct ScratchTestProcess {
+    tracked: Option<SelectedExtensionProcessInput>,
+    authority: Option<SelectedExtensionProcessInput>,
+}
+
 async fn scratch_test_inputs(
     transaction: dice::DiceTransaction,
     tracker: Arc<RepositoryRuleActivationTracker>,
     resources: &slug_bzlmod_v2::SelectedScratchResources,
     snapshot: RepositoryEnvironmentSnapshot,
     deadline: Option<std::time::Instant>,
+) -> dice::DiceTransaction {
+    scratch_test_transaction(transaction, tracker, resources, snapshot, deadline, None).await
+}
+
+async fn scratch_test_transaction(
+    transaction: dice::DiceTransaction,
+    tracker: Arc<RepositoryRuleActivationTracker>,
+    resources: &slug_bzlmod_v2::SelectedScratchResources,
+    snapshot: RepositoryEnvironmentSnapshot,
+    deadline: Option<std::time::Instant>,
+    process: Option<ScratchTestProcess>,
 ) -> dice::DiceTransaction {
     let workspace = NormalizedAbsolutePath::new(REPO_RULE_WORKSPACE).unwrap();
     let mut data = dice::UserComputationData {
@@ -30,6 +49,17 @@ async fn scratch_test_inputs(
             .set(super::selected_scratch::SelectedScratchPreparationDeadline::new(deadline));
     }
     let mut updater = transaction.into_updater();
+    if let Some(process) = process {
+        if let Some(authority) = process.authority {
+            data.data.set(authority);
+        }
+        updater
+            .changed_to([(
+                SelectedExtensionProcessInputKey::new(workspace.dupe()),
+                process.tracked,
+            )])
+            .unwrap();
+    }
     updater
         .changed_to(["FACTOR", "MISSING"].map(|name| {
             (
@@ -271,4 +301,279 @@ async fn selected_scratch_warm_foreign_resources_and_expired_prepare_are_operati
             .unwrap_err()
             .is_transient()
     );
+}
+
+fn ordinary_checkpoint_prints(tracker: &RepositoryRuleActivationTracker, expected: &str) -> usize {
+    tracker
+        .take()
+        .iter()
+        .filter_map(|activation| activation.batch.as_ref())
+        .flat_map(|batch| batch.events().iter())
+        .filter(|event| matches!(event, EvaluationEvent::StarlarkPrint { text, .. } if text.as_str() == expected))
+        .count()
+}
+
+async fn ordinary_checkpoint_test(
+    module: &str,
+    extension: &str,
+) -> (
+    dice::DiceTransaction,
+    HostSelectedExtensionOwnerPureObservationKey,
+    Arc<RepositoryRuleActivationTracker>,
+    slug_bzlmod_v2::SelectedScratchResources,
+) {
+    let mut builder = Dice::builder();
+    install_registry_io(&mut builder, Arc::new(SelectedFactorRegistryIo));
+    let dice = Arc::new(builder.build(DetectCycles::Enabled));
+    let tracker = Arc::new(RepositoryRuleActivationTracker::default());
+    let (base, owner) =
+        selected_factor_transaction(&dice, module, extension, tracker.clone(), true).await;
+    let resources = scratch_test_resources();
+    let transaction = scratch_test_inputs(
+        base,
+        tracker.clone(),
+        &resources,
+        RepositoryEnvironmentSnapshot::empty(),
+        None,
+    )
+    .await;
+    let workspace = NormalizedAbsolutePath::new(REPO_RULE_WORKSPACE).unwrap();
+    let key = HostSelectedExtensionOwnerPureObservationKey::new(workspace, owner);
+    (transaction, key, tracker, resources)
+}
+
+async fn set_scratch_test_process(
+    transaction: dice::DiceTransaction,
+    tracker: &Arc<RepositoryRuleActivationTracker>,
+    resources: &slug_bzlmod_v2::SelectedScratchResources,
+    tracked: Option<&SelectedExtensionProcessInput>,
+    authority: Option<SelectedExtensionProcessInput>,
+    deadline: Option<std::time::Instant>,
+) -> dice::DiceTransaction {
+    scratch_test_transaction(
+        transaction,
+        tracker.clone(),
+        resources,
+        RepositoryEnvironmentSnapshot::empty(),
+        deadline,
+        Some(ScratchTestProcess {
+            tracked: tracked.cloned(),
+            authority,
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
+    use slug_bzlmod_v2::SelectedScratchOperation;
+    use slug_bzlmod_v2::SelectedScratchPolicy;
+
+    let extension = format!(
+        "repo = repository_rule(lambda ctx: None)\n{}",
+        SCRATCH_TEST_EXTENSION
+            .replace("    ctx.execute", "    repo(name='proof')\n    ctx.execute",)
+    );
+    let (mut tx, key, tracker, resources) =
+        ordinary_checkpoint_test(SCRATCH_TEST_MODULE, &extension).await;
+    let workspace = &key.0.workspace;
+    let disabled = tx.compute(&key).await.unwrap();
+    assert!(
+        matches!(&disabled, SourcePreparationOutcome::Complete(Ok(owner)) if owner.result().as_ref().is_err())
+    );
+    tracker.take();
+
+    let discover =
+        SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    tx = set_scratch_test_process(
+        tx,
+        &tracker,
+        &resources,
+        Some(&discover),
+        Some(discover.dupe()),
+        Some(deadline),
+    )
+    .await;
+    let outcome = tx.compute(&key).await.unwrap();
+    let SourcePreparationOutcome::Need(needs) = &outcome else {
+        panic!("ordinary observed owner must request a checkpoint: {outcome:?}");
+    };
+    let prefix = needs
+        .selected_extension_process_request()
+        .expect("ordinal-zero process Need");
+    assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
+        &outcome
+    ));
+    assert_eq!(prefix.workspace().normalized_ref(), workspace);
+    assert_eq!(prefix.owner(), &key.0.owner);
+    assert_eq!(prefix.process_index(), 0);
+    assert!(prefix.predecessor().is_none());
+    let operations = prefix.operations().collect::<Vec<_>>();
+    let [
+        SelectedScratchOperation::Path {
+            literal,
+            result: directory,
+        },
+        SelectedScratchOperation::Child {
+            from,
+            literal: child,
+            result: path,
+        },
+        SelectedScratchOperation::File {
+            path: first,
+            blob: earlier,
+            executable: false,
+        },
+        SelectedScratchOperation::File {
+            path: last,
+            blob: final_contents,
+            executable: true,
+        },
+    ] = operations.as_slice()
+    else {
+        panic!("unexpected checkpoint operations: {operations:?}")
+    };
+    assert_eq!(literal.as_str(), "crate");
+    assert_eq!(child.as_str(), "config.json");
+    assert_eq!(from, directory);
+    assert_eq!(first, path);
+    assert_eq!(last, path);
+    assert_eq!(earlier.bytes(), b"earlier");
+    assert_eq!(final_contents.bytes(), b"final");
+    assert_eq!(
+        prefix
+            .process()
+            .arguments()
+            .iter()
+            .map(|arg| arg.spelling())
+            .collect::<Vec<_>>(),
+        ["generator", "query", "/__slug_module/crate/config.json"]
+    );
+    assert_eq!(
+        prefix
+            .process()
+            .environment()
+            .iter()
+            .map(|change| (change.name(), change.value()))
+            .collect::<Vec<_>>(),
+        [("EMPTY", Some("")), ("REMOVE", None)]
+    );
+    assert_eq!(
+        ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
+        0
+    );
+
+    let foreign =
+        SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());
+    let expired = std::time::Instant::now() - std::time::Duration::from_secs(1);
+    for (authority, deadline) in [
+        (None, Some(deadline)),
+        (Some(foreign), Some(deadline)),
+        (Some(discover.dupe()), None),
+        (Some(discover.dupe()), Some(expired)),
+    ] {
+        tx = set_scratch_test_process(
+            tx,
+            &tracker,
+            &resources,
+            Some(&discover),
+            authority,
+            deadline,
+        )
+        .await;
+        let refused = tx.compute(&key).await.unwrap();
+        assert!(
+            matches!(&refused, SourcePreparationOutcome::Complete(Ok(owner)) if owner.result().as_ref().is_err())
+        );
+        assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
+            &refused
+        ));
+        assert_eq!(
+            ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
+            0
+        );
+    }
+
+    tx = set_scratch_test_process(tx, &tracker, &resources, None, None, None).await;
+    let restored = tx.compute(&key).await.unwrap();
+    assert!(HostSelectedExtensionOwnerPureObservationKey::equality(
+        &disabled, &restored
+    ));
+}
+
+#[tokio::test]
+async fn ordinary_checkpoint_discovery_preserves_real_no_process_terminals() {
+    use slug_bzlmod_v2::SelectedScratchPolicy;
+
+    const PURE: &str = r#"
+repo = repository_rule(lambda ctx: None)
+def impl(ctx):
+    if type(ctx) != 'module_ctx' or getattr(ctx, 'absent', 'fallback') != 'fallback':
+        fail('the recording receiver changed module_ctx reflection')
+    if hasattr(ctx, 'report_progress'):
+        ctx.report_progress('testing')
+    print('ordinary terminal')
+    repo(name='proof')
+    return ctx.extension_metadata(reproducible=True)
+ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTOR'])
+"#;
+    const FAILED: &str = r#"
+def impl(ctx):
+    print('ordinary terminal')
+    fail('private process checkpoint boundary')
+ext = module_extension(implementation=impl, environ=['FACTOR', 'MISSING', 'FACTOR'])
+"#;
+    let module = SCRATCH_TEST_MODULE.replace("e.from_cargo(value='final')\n", "");
+    for (extension, completes) in [(PURE, true), (FAILED, false)] {
+        let (mut tx, key, tracker, resources) = ordinary_checkpoint_test(&module, extension).await;
+        let ordinary = tx.compute(&key).await.unwrap();
+        let SourcePreparationOutcome::Complete(Ok(ordinary)) = ordinary else {
+            panic!("ordinary owner must complete without a process: {ordinary:?}");
+        };
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "ordinary terminal"), 1);
+
+        let discover = SelectedExtensionProcessInput::discover(
+            key.0.workspace.dupe(),
+            SelectedScratchPolicy::plain(),
+        );
+        tx = set_scratch_test_process(
+            tx,
+            &tracker,
+            &resources,
+            Some(&discover),
+            Some(discover.dupe()),
+            Some(std::time::Instant::now() + std::time::Duration::from_secs(60)),
+        )
+        .await;
+        let discovery = tx.compute(&key).await.unwrap();
+        let SourcePreparationOutcome::Complete(Ok(owner)) = &discovery else {
+            panic!("no-process evaluation must return its original terminal: {discovery:?}");
+        };
+        let result = owner.result().as_ref();
+        assert_eq!(result.is_ok(), completes);
+        if let Ok(result) = result {
+            assert_eq!(result.receipt.repository_rule_calls.len(), 1);
+        }
+        assert_eq!(owner.result(), ordinary.result());
+        assert_eq!(owner.observations(), ordinary.observations());
+        assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
+            &discovery
+        ));
+        assert!(
+            HostSelectedExtensionOwnerPureObservationKey::retain_transient_activation(&discovery)
+        );
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "ordinary terminal"), 1);
+
+        tx = set_scratch_test_process(tx, &tracker, &resources, Some(&discover), None, None).await;
+        let refused = tx.compute(&key).await.unwrap();
+        assert!(
+            matches!(&refused, SourcePreparationOutcome::Complete(Ok(owner))
+            if owner.result().as_ref().is_err() && owner.result() != ordinary.result())
+        );
+        assert!(
+            !HostSelectedExtensionOwnerPureObservationKey::retain_transient_activation(&refused)
+        );
+        assert_eq!(ordinary_checkpoint_prints(&tracker, "ordinary terminal"), 0);
+    }
 }

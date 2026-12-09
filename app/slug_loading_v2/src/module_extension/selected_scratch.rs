@@ -22,6 +22,7 @@ mod replay;
 pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
+use context::RecordingContext;
 pub use replay::SelectedExtensionProcessInput;
 pub use replay::SelectedExtensionProcessInputKey;
 pub use replay::SelectedExtensionReplay;
@@ -262,11 +263,24 @@ enum Evaluation {
     Owner(OwnerPureDriver),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum EvaluationMode {
+    Checkpoint,
+    ReplayTerminal,
+    Discover,
+}
+
+impl EvaluationMode {
+    fn can_complete_owner(self) -> bool {
+        self != Self::Checkpoint
+    }
+}
+
 pub(super) async fn compute_observed_owner(
     ctx: &mut DiceComputations<'_>,
     owner: &HostSelectedExtensionOwnerPureKey,
     cancellation: &CancellationContext,
-) -> OwnerPureDriver {
+) -> (OwnerPureDriver, bool) {
     let selected = ctx
         .compute(&SelectedExtensionProcessInputKey::new(
             owner.workspace.dupe(),
@@ -280,31 +294,51 @@ pub(super) async fn compute_observed_owner(
     let active = |input: &SelectedExtensionProcessInput| {
         authority.is_some_and(|authority| authority.same_instance(input))
     };
+    let discovering = matches!(
+        &selected,
+        Ok(Some(input @ SelectedExtensionProcessInput::Discover(_))) if input.for_owner(owner)
+    );
     let terminal = match selected {
         Ok(Some(input)) if input.for_owner(owner) => match input {
             _ if !active(&input) => Err(ReplayError::Inactive.into()),
             SelectedExtensionProcessInput::Replay(replay) => {
                 let key = replay.completion_key(owner);
-                evaluate(ctx, &key, cancellation, true).await
+                evaluate(ctx, &key, cancellation, EvaluationMode::ReplayTerminal).await
             }
             SelectedExtensionProcessInput::First(key) => first_process_need(ctx, &key).await,
+            SelectedExtensionProcessInput::Discover(discovery) => {
+                let key = HostSelectedExtensionScratchPrefixKey::new(
+                    owner.workspace.dupe(),
+                    owner.owner.clone(),
+                    discovery.policy,
+                );
+                evaluate(ctx, &key, cancellation, EvaluationMode::Discover).await
+            }
         },
         _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {
             Err(ReplayError::Inactive.into())
         }
-        _ => return compute_owner_pure(ctx, owner, PureInvocationsMode::Observed).await,
+        _ => {
+            return (
+                compute_owner_pure(ctx, owner, PureInvocationsMode::Observed).await,
+                false,
+            );
+        }
     };
-    match terminal {
+    let outcome = match terminal {
         Ok(SourcePreparationOutcome::Need(need)) => SourcePreparationOutcome::Need(need),
         Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(owner))) => owner,
-        Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(_))) => {
-            unreachable!("terminal replay must classify an extra execute as incomplete")
+        Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(checkpoint))) => {
+            SourcePreparationOutcome::Need(SourcePreparationNeeds::selected_extension_process(
+                checkpoint.prefix().dupe(),
+            ))
         }
         Err(error) => owner_complete(
             Err(HostSelectedExtensionOwnerPureError::Replay(error)),
             PathObservationEpoch::empty(),
         ),
-    }
+    };
+    (outcome, discovering)
 }
 
 async fn first_process_need(
@@ -332,7 +366,7 @@ impl Key for HostSelectedExtensionScratchPrefixKey {
         ctx: &mut DiceComputations,
         cancellation: &CancellationContext,
     ) -> Self::Value {
-        match evaluate(ctx, self, cancellation, false).await {
+        match evaluate(ctx, self, cancellation, EvaluationMode::Checkpoint).await {
             Ok(SourcePreparationOutcome::Need(need)) => SourcePreparationOutcome::Need(need),
             Ok(SourcePreparationOutcome::Complete(Evaluation::Checkpoint(checkpoint))) => {
                 SourcePreparationOutcome::Complete(Ok(checkpoint))
@@ -358,9 +392,9 @@ impl Key for HostSelectedExtensionScratchPrefixKey {
 
 fn lower(
     outcome: OwnerPureDriver,
-    completing: bool,
+    mode: EvaluationMode,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
-    if completing {
+    if mode.can_complete_owner() {
         return Ok(match outcome {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             terminal => SourcePreparationOutcome::Complete(Evaluation::Owner(terminal)),
@@ -385,7 +419,7 @@ async fn evaluate(
     ctx: &mut DiceComputations<'_>,
     key: &HostSelectedExtensionScratchPrefixKey,
     cancellation: &CancellationContext,
-    completing: bool,
+    mode: EvaluationMode,
 ) -> Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError> {
     let resources = ctx
         .per_transaction_data()
@@ -393,14 +427,17 @@ async fn evaluate(
         .get::<SelectedScratchResources>()
         .map_err(|_| SelectedScratchPrefixError::operational())?
         .dupe();
-    let deadline = ctx
+    let deadline = match ctx
         .per_transaction_data()
         .data
         .get::<SelectedScratchPreparationDeadline>()
-        .map_or_else(
-            |_| Instant::now() + Duration::from_secs(60),
-            |d| d.deadline(),
-        );
+    {
+        Ok(deadline) => deadline.deadline(),
+        Err(_) if mode == EvaluationMode::Discover => {
+            return Err(SelectedScratchPrefixError::operational());
+        }
+        Err(_) => Instant::now() + Duration::from_secs(60),
+    };
     let active = || !cancellation.is_cancelled() && Instant::now() < deadline;
     if !active() {
         return Err(SelectedScratchPrefixError::operational());
@@ -429,7 +466,7 @@ async fn evaluate(
     .await
     {
         Ok(value) => value,
-        Err(outcome) => return lower(outcome, completing),
+        Err(outcome) => return lower(outcome, mode),
     };
     let inherited = ctx
         .compute(&RepositoryEnvironmentSnapshotKey::new(key.workspace.dupe()))
@@ -465,7 +502,7 @@ async fn evaluate(
         let path = SelectedPathInvocation::new(ready_paths.clone())?;
         let getenv = Arc::new(SelectedGetenvInvocation::new(ready_environment.clone()));
         let recorder = CheckpointRecorder::new(key, &resources, &inherited, replay.as_ref())?;
-        let capture = (completing
+        let capture = (mode.can_complete_owner()
             && ctx
                 .per_transaction_data()
                 .data
@@ -486,11 +523,12 @@ async fn evaluate(
                     .with_selected_watch(watch.clone())
                     .with_selected_path(path.clone())
                     .with_selected_getenv(getenv.clone());
-            let context = invocation.heap().alloc_simple(CheckpointContext::new(
-                base,
-                recorder.clone(),
-                observations.dupe(),
-            ));
+            let context = CheckpointContext::new(base, recorder.clone(), observations.dupe());
+            let context = if mode == EvaluationMode::Discover {
+                invocation.heap().alloc_simple(RecordingContext(context))
+            } else {
+                invocation.heap().alloc_simple(context)
+            };
             let repository_rules =
                 RepositoryRuleInvocationState::new().with_bzl_manifest(&module.manifest);
             let mut eval = Evaluator::new(&invocation);
@@ -501,7 +539,7 @@ async fn evaluate(
             eval.set_check_cancelled(Box::new(|| !active()));
             let returned =
                 eval.eval_function(definition.implementation.to_value(), &[context], &[]);
-            let returned = if completing {
+            let returned = if mode.can_complete_owner() {
                 returned
                     .map_err(|error| CompactString::from(error.to_string()))
                     .and_then(|value| {
@@ -574,10 +612,7 @@ async fn evaluate(
         {
             Ok(value) => value,
             Err(outcome) => {
-                return lower(
-                    factor_owner_terminal(&invocation_factors, outcome),
-                    completing,
-                );
+                return lower(factor_owner_terminal(&invocation_factors, outcome), mode);
             }
         };
         if let Some(error) = path.operation_error() {
@@ -586,7 +621,7 @@ async fn evaluate(
                     &invocation_factors,
                     owner_complete(Err(source_owner_after(&inputs, calls, error)), observations),
                 ),
-                completing,
+                mode,
             );
         }
         if let Some(label) = pending_path {
@@ -603,10 +638,7 @@ async fn evaluate(
             {
                 Ok(value) => value,
                 Err(outcome) => {
-                    return lower(
-                        factor_owner_terminal(&invocation_factors, outcome),
-                        completing,
-                    );
+                    return lower(factor_owner_terminal(&invocation_factors, outcome), mode);
                 }
             };
             observations = next;
@@ -635,10 +667,10 @@ async fn evaluate(
             observations = merge_checkpoint_frontier(&mut credit, &observations, &bytes)?;
             continue;
         }
-        if !completing && !calls.is_empty() {
+        if mode == EvaluationMode::Checkpoint && !calls.is_empty() {
             return Err(SelectedScratchPrefixError::unsupported());
         }
-        let recorded = recorder.take(returned.is_err(), completing)?;
+        let recorded = recorder.take(returned.is_err(), mode)?;
         let mut credit = resources
             .descriptor_budget()
             .try_reserve(
@@ -680,7 +712,7 @@ async fn evaluate(
         observations = merge_checkpoint_frontiers(&mut credit, &observations, || {
             labels.iter().map(|label| label.selection().observations())
         })?;
-        if completing {
+        if recorded.prefix.is_none() {
             drop(labels);
             if !active() {
                 return Err(SelectedScratchPrefixError::operational());
@@ -692,7 +724,7 @@ async fn evaluate(
                 returned,
                 root_usage,
             );
-            if result.is_ok() {
+            if mode == EvaluationMode::Discover || result.is_ok() {
                 if let Some(capture) = capture {
                     ctx.store_evaluation_data(capture.into_batch())
                         .expect("selected terminal replay stores one event batch");

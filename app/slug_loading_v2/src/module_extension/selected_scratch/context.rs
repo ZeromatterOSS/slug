@@ -59,11 +59,21 @@ struct RecorderState {
     text_credit: ImageDescriptorReservation,
     poison: Option<SelectedScratchPrefixError>,
     boundary: bool,
+    used_scratch: bool,
     completed: usize,
     pending_read: Option<PathObservationDemand>,
 }
 
 impl RecorderState {
+    fn active_builder(&mut self) -> anyhow::Result<&mut SelectedScratchPrefixBuilder> {
+        if self.poison.is_some() || self.boundary {
+            anyhow::bail!("private preparation recorder refused");
+        }
+        self.builder
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("private preparation recorder unavailable"))
+    }
+
     fn use_label(
         &mut self,
         event: &SelectedScratchExternalPath,
@@ -132,6 +142,7 @@ impl CheckpointRecorder {
                     .map_err(|_| SelectedScratchPrefixError::operational())?,
                 poison: None,
                 boundary: false,
+                used_scratch: false,
                 completed: 0,
                 pending_read: None,
             }),
@@ -195,14 +206,9 @@ impl CheckpointRecorder {
             .state
             .lock()
             .map_err(|_| anyhow::anyhow!("private preparation recorder unavailable"))?;
-        if state.poison.is_some() || state.boundary {
-            anyhow::bail!("private preparation recorder refused");
-        }
-        let builder = state
-            .builder
-            .as_mut()
-            .ok_or_else(|| anyhow::anyhow!("private preparation recorder unavailable"))?;
-        match f(builder) {
+        let result = f(state.active_builder()?);
+        state.used_scratch = true;
+        match result {
             Ok(value) => Ok(value),
             Err(error) => {
                 state.poison = Some(error.into());
@@ -275,7 +281,7 @@ impl CheckpointRecorder {
     pub(super) fn take(
         &self,
         failed: bool,
-        completing: bool,
+        mode: EvaluationMode,
     ) -> Result<RecordedCheckpoint, SelectedScratchPrefixError> {
         let mut state = self
             .state
@@ -288,13 +294,16 @@ impl CheckpointRecorder {
             .replay
             .as_ref()
             .map_or(0, SelectedExtensionReplay::completed);
-        if state.completed != expected
-            || if completing {
-                state.boundary || expected == 0
-            } else {
-                !failed || !state.boundary
+        let reached = failed && state.boundary;
+        let valid = match mode {
+            EvaluationMode::Checkpoint => reached,
+            EvaluationMode::ReplayTerminal => !state.boundary && expected != 0,
+            // An unmaterialized scratch path cannot enter a terminal RepoSpec.
+            EvaluationMode::Discover => {
+                expected == 0 && (reached || !state.boundary && (!state.used_scratch || failed))
             }
-        {
+        };
+        if state.completed != expected || !valid {
             return Err(if self.replay.is_some() {
                 ReplayError::UnreachedCheckpoint.into()
             } else {
@@ -321,6 +330,11 @@ pub(in crate::module_extension) struct CheckpointContext {
     observations: PathObservationEpoch,
 }
 impl CheckpointContext {
+    pub(in crate::module_extension) fn receiver<'v>(value: Value<'v>) -> Option<&'v Self> {
+        Self::from_value(value)
+            .or_else(|| RecordingContext::from_value(value).map(|context| &context.0))
+    }
+
     pub(super) fn new(
         base: InvocationContext,
         recorder: Arc<CheckpointRecorder>,
@@ -514,6 +528,28 @@ fn checkpoint_methods(builder: &mut MethodsBuilder) {
     checkpoint_extra_methods(builder);
 }
 
+/// The ordinary module receiver with command-owned scratch recording enabled.
+#[derive(Debug, ProvidesStaticType, NoSerialize, Allocative)]
+pub(super) struct RecordingContext(pub(super) CheckpointContext);
+
+impl fmt::Display for RecordingContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0.base, f)
+    }
+}
+starlark::starlark_simple_value!(RecordingContext);
+
+#[starlark_value(type = "module_ctx")]
+impl<'v> StarlarkValue<'v> for RecordingContext {
+    fn get_attr(&self, name: &str, heap: Heap<'v>) -> Option<Value<'v>> {
+        self.0.base.get_attr(name, heap)
+    }
+
+    fn get_methods() -> Option<&'static Methods> {
+        CheckpointContext::get_methods()
+    }
+}
+
 #[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
 struct ScratchPathValue {
     path: SelectedScratchPath,
@@ -643,12 +679,16 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         this: Value<'v>,
         #[starlark(require = pos, default = "")] status: &str,
     ) -> anyhow::Result<Value<'v>> {
-        let this = CheckpointContext::from_value(this)
+        let this = CheckpointContext::receiver(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
         // Progress is transient UI state. Speculative evaluation and replay
         // have no live progress sink and may repeat the same call.
         let _ = status;
-        this.recorder.with_builder(|_| Ok(()))?;
+        this.recorder
+            .state
+            .lock()
+            .map_err(|_| anyhow::anyhow!("private preparation recorder unavailable"))?
+            .active_builder()?;
         Ok(Value::new_none())
     }
 
@@ -658,7 +698,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         #[starlark(default = "")] content: &str,
         #[starlark(require = named, default = true)] executable: bool,
     ) -> anyhow::Result<Value<'v>> {
-        let this = CheckpointContext::from_value(this)
+        let this = CheckpointContext::receiver(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
         let path = this.output(path)?;
         this.recorder
@@ -671,7 +711,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = "auto")] watch: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let this = CheckpointContext::from_value(this)
+        let this = CheckpointContext::receiver(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
         if !matches!(watch, "auto" | "no") {
             return Err(this.recorder.unsupported());
@@ -704,7 +744,7 @@ fn checkpoint_extra_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = "")] working_directory: &str,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        let this = CheckpointContext::from_value(this)
+        let this = CheckpointContext::receiver(this)
             .ok_or_else(|| anyhow::anyhow!("invalid private context receiver"))?;
         let argument_values = if let Some(list) = ListRef::from_value(arguments) {
             list.content()

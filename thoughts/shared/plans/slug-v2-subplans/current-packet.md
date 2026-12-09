@@ -262,8 +262,8 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
-[Public self-cquery][public-self-query] stops at the ordinary extension
-scratch path. Route the demanded original through a command-owned checkpoint.
+[Public self-cquery][public-self-query] stops at the ordinary scratch path.
+Loading discovers the first Execute. Core claim and successor replay remain open.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and
 [Query][startup-query] receipts.
 

@@ -145,14 +145,31 @@ impl SelectedExtensionReplay {
 pub enum SelectedExtensionProcessInput {
     First(Arc<HostSelectedExtensionScratchPrefixKey>),
     Replay(SelectedExtensionReplay),
+    Discover(Arc<SelectedExtensionDiscovery>),
 }
+
+/// Command authority for observing the first process of a demanded owner.
+#[derive(Debug, Allocative)]
+pub struct SelectedExtensionDiscovery {
+    pub(super) workspace: NormalizedAbsolutePath,
+    pub(super) policy: slug_bzlmod_v2::SelectedScratchPolicy,
+}
+
 impl SelectedExtensionProcessInput {
+    pub fn discover(
+        workspace: NormalizedAbsolutePath,
+        policy: slug_bzlmod_v2::SelectedScratchPolicy,
+    ) -> Self {
+        Self::Discover(Arc::new(SelectedExtensionDiscovery { workspace, policy }))
+    }
+
     pub(super) fn for_owner(&self, key: &HostSelectedExtensionOwnerPureKey) -> bool {
         match self {
             Self::First(first) => {
                 first.workspace() == &key.workspace && first.owner() == &key.owner
             }
             Self::Replay(replay) => replay.for_owner(key),
+            Self::Discover(discovery) => discovery.workspace == key.workspace,
         }
     }
 
@@ -160,6 +177,7 @@ impl SelectedExtensionProcessInput {
         match (self, other) {
             (Self::First(a), Self::First(b)) => Arc::ptr_eq(a, b),
             (Self::Replay(a), Self::Replay(b)) => a.same_instance(b),
+            (Self::Discover(a), Self::Discover(b)) => Arc::ptr_eq(a, b),
             _ => false,
         }
     }

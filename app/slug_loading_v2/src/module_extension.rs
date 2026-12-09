@@ -774,7 +774,11 @@ type OwnerPureResult =
     Arc<Result<HostSelectedExtensionOwnerPureResult, HostSelectedExtensionOwnerPureError>>;
 #[rustfmt::skip]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
-pub(crate) struct ObservedHostSelectedExtensionOwnerPure { result: OwnerPureResult, observations: PathObservationEpoch }
+pub(crate) struct ObservedHostSelectedExtensionOwnerPure {
+    result: OwnerPureResult,
+    observations: PathObservationEpoch,
+    command_scoped: bool,
+}
 #[rustfmt::skip]
 impl ObservedHostSelectedExtensionOwnerPure { pub(crate) fn result(&self) -> &OwnerPureResult { &self.result } pub(crate) fn observations(&self) -> &PathObservationEpoch { &self.observations } }
 #[rustfmt::skip]
@@ -1366,12 +1370,58 @@ impl Key for HostSelectedExtensionOwnerPureKey {
 }
 
 #[async_trait]
-#[rustfmt::skip]
 impl Key for HostSelectedExtensionOwnerPureObservationKey {
-    type Value = SourcePreparationOutcome<Result<ObservedHostSelectedExtensionOwnerPure, HostSelectedExtensionOwnerPureObservationError>>;
-    async fn compute(&self, ctx: &mut DiceComputations, cancellation: &CancellationContext) -> Self::Value { match selected_scratch::compute_observed_owner(ctx, &self.0, cancellation).await { SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need), SourcePreparationOutcome::Complete(Err(error)) => SourcePreparationOutcome::Complete(Err(error)), SourcePreparationOutcome::Complete(Ok((result, observations))) => SourcePreparationOutcome::Complete(Ok(ObservedHostSelectedExtensionOwnerPure { result, observations })) } }
-    fn equality(x: &Self::Value, y: &Self::Value) -> bool { Self::validity(x) && Self::validity(y) && x.complete_eq(y) }
-    fn validity(value: &Self::Value) -> bool { match value { SourcePreparationOutcome::Need(_) => false, SourcePreparationOutcome::Complete(Err(_)) => true, SourcePreparationOutcome::Complete(Ok(observed)) => observed.result().as_ref().as_ref().err().is_none_or(|error| !error.is_transient()) } }
+    type Value = SourcePreparationOutcome<
+        Result<
+            ObservedHostSelectedExtensionOwnerPure,
+            HostSelectedExtensionOwnerPureObservationError,
+        >,
+    >;
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        cancellation: &CancellationContext,
+    ) -> Self::Value {
+        let (outcome, command_scoped) =
+            selected_scratch::compute_observed_owner(ctx, &self.0, cancellation).await;
+        match outcome {
+            SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
+            SourcePreparationOutcome::Complete(Err(error)) => {
+                SourcePreparationOutcome::Complete(Err(error))
+            }
+            SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+                SourcePreparationOutcome::Complete(Ok(ObservedHostSelectedExtensionOwnerPure {
+                    result,
+                    observations,
+                    command_scoped,
+                }))
+            }
+        }
+    }
+    fn equality(x: &Self::Value, y: &Self::Value) -> bool {
+        Self::validity(x) && Self::validity(y) && x.complete_eq(y)
+    }
+    fn validity(value: &Self::Value) -> bool {
+        match value {
+            SourcePreparationOutcome::Need(_) => false,
+            SourcePreparationOutcome::Complete(Err(_)) => true,
+            SourcePreparationOutcome::Complete(Ok(observed)) => {
+                !observed.command_scoped
+                    && observed
+                        .result()
+                        .as_ref()
+                        .as_ref()
+                        .err()
+                        .is_none_or(|error| !error.is_transient())
+            }
+        }
+    }
+
+    fn retain_transient_activation(value: &Self::Value) -> bool {
+        matches!(value, SourcePreparationOutcome::Complete(Ok(observed))
+            if observed.command_scoped
+                && observed.result().as_ref().as_ref().err().is_none_or(|error| !error.is_transient()))
+    }
 }
 
 #[derive(Debug, Clone, ProvidesStaticType, NoSerialize, Allocative)]
@@ -2053,7 +2103,7 @@ impl<'v> StarlarkValue<'v> for InvocationContext {
 
 fn invocation_context_receiver<'v>(value: Value<'v>) -> Option<&'v InvocationContext> {
     InvocationContext::from_value(value).or_else(|| {
-        selected_scratch::CheckpointContext::from_value(value).map(|context| &context.base)
+        selected_scratch::CheckpointContext::receiver(value).map(|context| &context.base)
     })
 }
 
@@ -2084,7 +2134,7 @@ fn invocation_context_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: Value<'v>,
     ) -> anyhow::Result<Value<'v>> {
         if let (Some(context), Some(path)) = (
-            selected_scratch::CheckpointContext::from_value(this),
+            selected_scratch::CheckpointContext::receiver(this),
             path.unpack_str(),
         ) {
             context.watch_replayed_path(path)?;
@@ -2105,7 +2155,7 @@ fn invocation_context_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = pos)] path: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        if let Some(context) = selected_scratch::CheckpointContext::from_value(this) {
+        if let Some(context) = selected_scratch::CheckpointContext::receiver(this) {
             return context.path(path, eval);
         }
         let this = invocation_context_receiver(this)
@@ -2139,7 +2189,7 @@ fn invocation_context_methods(builder: &mut MethodsBuilder) {
         #[starlark(require = named, default = false)] executable: bool,
         eval: &mut Evaluator<'v, '_, '_>,
     ) -> anyhow::Result<Value<'v>> {
-        if let Some(context) = selected_scratch::CheckpointContext::from_value(this) {
+        if let Some(context) = selected_scratch::CheckpointContext::receiver(this) {
             return context.download(url, output, sha256, executable, eval);
         }
         let this = invocation_context_receiver(this)
