@@ -379,10 +379,28 @@ impl<'v> PublicationBuilder<'v> {
         lowerer: &mut AnalysisValueLowerer<'v>,
         depth: usize,
     ) -> Result<PublishedNodeId, String> {
-        if let Some(file) = AnalysisArtifactValue::from_starlark(value)
-            && matches!(file.artifact(), AnalysisArtifact::Source(_))
-        {
-            return self.record_source_value(value, file.analysis_value(), depth);
+        if let Some(file) = AnalysisArtifactValue::from_starlark(value) {
+            if matches!(file.artifact(), AnalysisArtifact::Source(_)) {
+                return self.record_source_value(value, file.analysis_value(), depth);
+            }
+            let id = match self.record_value(value, depth, |_| None)? {
+                ValueRecord::Ready(id) => return Ok(id),
+                ValueRecord::Reserved(id) => id,
+            };
+            // The typed File encounter already proves the wrapper is a leaf.
+            // The native certificate still audits the complete borrowed payload.
+            self.graph
+                .observe_depth(depth + 1)
+                .map_err(|e| e.to_string())?;
+            self.graph
+                .charge_bytes(std::mem::size_of::<AnalysisValue>())
+                .map_err(|e| e.to_string())?;
+            let atom = self
+                .graph
+                .native_atom_borrowed(file.analysis_value())
+                .map_err(|e| e.to_string())?;
+            self.set(id, PublishedNode::Native(atom))?;
+            return Ok(id);
         }
         let id = match self.record_value(value, depth, |value| {
             if value.is_none() {

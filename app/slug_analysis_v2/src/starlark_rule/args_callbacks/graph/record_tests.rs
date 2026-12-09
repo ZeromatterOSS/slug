@@ -86,6 +86,84 @@ fn source_records_share_native_backings_and_keep_distinct_originals() {
 }
 
 #[test]
+fn typed_file_record_keeps_one_host_visit_and_exact_originals() {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_identity_v2::CanonicalLabel;
+
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+
+    let module = Module::new();
+    let root = crate::analysis_value::test_artifact_root();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//pkg:owner").unwrap(),
+        root.configuration().shared_canonical_bytes(),
+    );
+    let native = AnalysisValue::artifact(AnalysisArtifact::Derived {
+        owner,
+        output: ActionOutput::new(root, "pkg/value.rlib", ActionOutputKind::File),
+    });
+    let alloc = || {
+        module
+            .frozen_heap()
+            .alloc(AnalysisArtifactValue::from_analysis_value(&native).unwrap())
+    };
+    let [first, alias] = [alloc(), alloc()];
+    let occurrences = [first.occurrence_key(), alias.occurrence_key()];
+    assert_ne!(occurrences[0], occurrences[1]);
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut exact = PublicationBuilder::new(&module);
+    exact.remaining = 1;
+    exact
+        .value(first.to_value(), &mut lowerer, DEPTH_LIMIT - 1)
+        .unwrap();
+    assert_eq!(exact.remaining, 0);
+    assert_eq!(
+        exact.add_value(first.to_value(), &mut lowerer).unwrap_err(),
+        "Args callable inspection visit limit"
+    );
+    let mut over_depth = PublicationBuilder::new(&module);
+    assert!(
+        over_depth
+            .value(first.to_value(), &mut lowerer, DEPTH_LIMIT)
+            .unwrap_err()
+            .contains("depth")
+    );
+    drop(exact);
+    drop(over_depth);
+
+    let mut publisher = super::super::Publisher::new(&module);
+    let [first_id, repeated, alias_id] = [first, first, alias].map(|value| {
+        let before = publisher.graph.remaining;
+        let id = publisher.capture(value.to_value(), &mut lowerer).unwrap();
+        assert_eq!(before - publisher.graph.remaining, 1);
+        id
+    });
+    assert_eq!(first_id, repeated);
+    assert_ne!(first_id, alias_id);
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let module = module.freeze().unwrap();
+    let frozen =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    let rows = [first_id, alias_id].map(|id| frozen.published(id).unwrap());
+    drop(frozen);
+    drop(module);
+    let mut replay = OriginalReplay::default();
+    for (slot, (row, expected)) in rows.into_iter().zip(occurrences).enumerate() {
+        assert!(matches!(row.node(), PublishedNode::Native(_)));
+        assert_eq!(row.original_slot().unwrap().index(), slot);
+        let original = replay.owned_root(&row, |_, _| Ok(())).unwrap();
+        assert_eq!(
+            original.value().unpack_frozen().unwrap().occurrence_key(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     let heap = FrozenHeap::new();
     let depset = |depth, successors| {
@@ -122,6 +200,14 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     let left_id = id(left);
     let right_id = id(right);
     let shared_id = id(shared);
+    let parent = depset(
+        4,
+        vec![Transitive(root), Transitive(left), Transitive(right)],
+    );
+    let before = builder.remaining;
+    let parent_id = builder.add_value(parent.to_value(), &mut lowerer).unwrap();
+    // Root, header and finish, three exact encounters, and one type read.
+    assert_eq!(before - builder.remaining, 7);
     let (graph, roots) = builder.finish();
     let arena = graph.seal(Arc::new(Originals(roots.len()))).unwrap();
     let successors = |id| {
@@ -147,6 +233,14 @@ fn depset_record_composes_transitive_diamond_without_replaying_edges() {
     assert_eq!(successors(left_id), [(true, shared_id.index())]);
     assert_eq!(successors(right_id), [(true, shared_id.index())]);
     assert_eq!(successors(shared_id), [(false, 3)]);
+    assert_eq!(
+        successors(parent_id),
+        [
+            (true, root_id.index()),
+            (true, left_id.index()),
+            (true, right_id.index()),
+        ],
+    );
 
     for (remaining, allowed) in [(8, true), (7, false)] {
         let mut builder = PublicationBuilder::new(&module);

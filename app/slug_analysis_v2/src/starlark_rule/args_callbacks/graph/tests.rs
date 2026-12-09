@@ -326,15 +326,19 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     use crate::analysis_value::AnalysisValueMaterializer;
     use crate::analysis_value::published::original_roots::OriginalReplay;
 
-    let alloc_depset = |module: &Module, files: &[FrozenValue]| {
+    let alloc_depset = |module: &Module, files: &[FrozenValue], prefix: Option<FrozenValue>| {
         alloc_starlark_depset_parts(
             module.frozen_heap(),
             DepsetOrder::Default,
             Some("File".into()),
             AnalysisDepsetOccurrence::new(),
             None,
-            1,
-            files.iter().copied().map(Successor::Direct).collect(),
+            if prefix.is_some() { 2 } else { 1 },
+            prefix
+                .into_iter()
+                .map(Successor::Transitive)
+                .chain(files.iter().copied().map(Successor::Direct))
+                .collect(),
         )
     };
     let source = Module::new();
@@ -349,7 +353,7 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     let mut publisher = super::super::Publisher::new(&source);
     publisher.track_retention_regions().unwrap();
     let id = publisher
-        .capture(alloc_depset(&source, &files).to_value(), &mut lowerer)
+        .capture(alloc_depset(&source, &files, None).to_value(), &mut lowerer)
         .unwrap();
     let draft = publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap();
     drop(lowerer);
@@ -370,12 +374,13 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
     let original = sealed.value(id).unwrap();
     let mut complete_shard_work = None;
 
-    for (all_files, same_occurrence, repeated) in [
-        (true, true, false),
-        (false, true, false),
-        (true, false, false),
-        (true, true, true),
-        (false, true, true),
+    for (all_files, same_occurrence, repeated, transitive_prefix) in [
+        (true, true, false, false),
+        (false, true, false, false),
+        (true, false, false, false),
+        (true, true, true, false),
+        (false, true, true, false),
+        (false, true, false, true),
     ] {
         let consumer = Module::new();
         let mut materializer = AnalysisValueMaterializer::new(consumer.frozen_heap());
@@ -401,6 +406,13 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
         if all_files {
             requested.push(second);
         }
+        let prefix =
+            transitive_prefix.then(|| {
+                let file = consumer.frozen_heap().alloc(AnalysisArtifactValue::new(
+                    AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:prefix").unwrap()),
+                ));
+                alloc_depset(&consumer, &[file], None)
+            });
         let mut publisher = super::super::Publisher::new(&consumer);
         publisher
             .attach_capture_origins(materializer.into_capture_origins())
@@ -409,7 +421,10 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
         let remaining = publisher.graph.remaining;
         let graph_before = publisher.graph.graph.charged_visits();
         let id = publisher
-            .capture(alloc_depset(&consumer, &requested).to_value(), &mut lowerer)
+            .capture(
+                alloc_depset(&consumer, &requested, prefix).to_value(),
+                &mut lowerer,
+            )
             .unwrap();
         if all_files && same_occurrence {
             // One header, frame entry, frame completion, and shard binding,
@@ -432,12 +447,20 @@ fn a_file_depset_borrows_complete_source_shards_with_exact_occurrences() {
             panic!("expected typed depset");
         };
         let inputs = root.arena().depset_inputs(row).unwrap();
-        assert_eq!(inputs.len(), requested.len());
+        assert_eq!(
+            inputs.len(),
+            requested.len() + usize::from(prefix.is_some())
+        );
         assert_eq!(
             root.arena().imports().len(),
             usize::from(all_files && same_occurrence)
         );
-        for (input, expected) in inputs.iter().zip(requested) {
+        let expected = prefix
+            .into_iter()
+            .map(|value| (true, value))
+            .chain(requested.into_iter().map(|value| (false, value)));
+        for (input, (transitive, expected)) in inputs.iter().zip(expected) {
+            assert_eq!(input.is_transitive(), transitive);
             let actual = root.arena().resolve(input.edge()).unwrap();
             if all_files && same_occurrence {
                 assert_eq!(actual.arena().identity(), source_shard.identity());

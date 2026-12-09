@@ -237,6 +237,10 @@ depset in one row. The depset supplies both the file set and executable when
 projecting DefaultInfo. The frozen target owns the original provider occurrence.
 Container records borrow the fixed header once. Capture checks depth, host
 work and membership before traversing the children.
+Typed native File capture reuses the record encounter and audits the complete
+borrowed payload before cloning it. Resolved leading transitive depset edges
+stay in the ordered frame span. Direct members and later edges use the suffix,
+with source shard fallback using the original ordinal.
 A paid scalar reservation writes the complete row and counts its checked facts.
 It admits string bytes before copying and pays the extra host leaf inspection.
 Compiled inspection uses the smaller available host and native work allowance.
