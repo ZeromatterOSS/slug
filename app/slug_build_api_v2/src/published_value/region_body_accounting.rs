@@ -24,18 +24,18 @@ pub(in crate::published_value) struct RegionBodyPayments {
     owners: fxhash::FxHashMap<usize, SeenOwner>,
     shared: fxhash::FxHashMap<usize, SharedPublicationInput>,
     deferred_import_prepaid_bytes: usize,
-    deferred_backings: DeferredBackingPayments,
+    arena_backings: ArenaBackingPayments,
 }
 
 #[derive(Debug, Default)]
-struct DeferredBackingPayments {
+struct ArenaBackingPayments {
     // Every successful payment keeps its exact arena alive in `arenas`.
     paid: fxhash::FxHashMap<PrepaidArenaBacking, usize>,
     arena_rows: usize,
     reused_bytes: usize,
 }
 
-impl DeferredBackingPayments {
+impl ArenaBackingPayments {
     fn reusable_bytes(
         &mut self,
         arena: &PublishedValueArena,
@@ -47,11 +47,11 @@ impl DeferredBackingPayments {
             charge(1, 0)?;
             if let Some(&prior) = self.paid.get(&key) {
                 if prior != bytes {
-                    return Err(PublishedValueError::Invalid("deferred backing byte proof"));
+                    return Err(PublishedValueError::Invalid("retained backing byte proof"));
                 }
                 reused = reused
                     .checked_add(bytes)
-                    .ok_or(PublishedValueError::Limit("deferred backing bytes"))?;
+                    .ok_or(PublishedValueError::Limit("retained backing bytes"))?;
             } else {
                 // The encounter above paid the lookup. Debit the insertion
                 // and a possible rehash before creating a payment entry.
@@ -84,35 +84,47 @@ impl PublishedProjectionStorage {
         }
         let limit = available.min(BYTE_LIMIT);
         let mut remaining = limit;
-        let result = self.payments.admit_closure(
-            RegionBody::Arena(arena),
-            0,
-            &|_| false,
-            None,
-            &mut |work, bytes| {
-                self.work = self
-                    .work
-                    .checked_add(work)
-                    .filter(|n| *n <= EDGE_LIMIT)
-                    .ok_or(PublishedValueError::Limit("projection storage traversal"))?;
-                remaining = remaining
-                    .checked_sub(bytes)
-                    .ok_or(PublishedValueError::Limit("projection storage bytes"))?;
-                Ok(())
-            },
-        );
+        let result =
+            self.payments
+                .admit_union(RegionBody::Arena(arena), &|_| false, &mut |work, bytes| {
+                    self.work = self
+                        .work
+                        .checked_add(work)
+                        .filter(|n| *n <= EDGE_LIMIT)
+                        .ok_or(PublishedValueError::Limit("projection storage traversal"))?;
+                    remaining = remaining
+                        .checked_sub(bytes)
+                        .ok_or(PublishedValueError::Limit("projection storage bytes"))?;
+                    Ok(())
+                });
         self.failed = result.is_err();
         result.map(|()| limit - remaining)
     }
 }
 
 impl RegionBodyPayments {
+    fn admit_union(
+        &mut self,
+        body: RegionBody<'_>,
+        already_paid: &impl Fn(RegionBody<'_>) -> bool,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        let mut backings = std::mem::take(&mut self.arena_backings);
+        let result = self.admit_closure(body, 0, already_paid, &mut backings, charge);
+        if result.is_err() {
+            // A rejected arena can have staged keys without an owning guard.
+            backings.paid = fxhash::FxHashMap::default();
+        }
+        self.arena_backings = backings;
+        result
+    }
+
     fn admit_closure(
         &mut self,
         body: RegionBody<'_>,
         depth: usize,
         already_paid: &impl Fn(RegionBody<'_>) -> bool,
-        mut deferred: Option<&mut DeferredBackingPayments>,
+        backings: &mut ArenaBackingPayments,
         charge: &mut impl FnMut(usize, usize) -> Result<(), PublishedValueError>,
     ) -> Result<(), PublishedValueError> {
         // Charge every declaration encounter, including hits. The sealed
@@ -128,14 +140,12 @@ impl RegionBodyPayments {
             let (bytes, arena_rows, reused) = match body {
                 RegionBody::Arena(arena) => {
                     let raw = arena.0.local_shape.bytes;
-                    let reused = match &mut deferred {
-                        Some(deferred) => deferred.reusable_bytes(arena, charge)?,
-                        None => 0,
-                    };
+                    let arena_rows = arena.0.rows.len();
+                    let reused = backings.reusable_bytes(arena, charge)?;
                     let bytes = raw
                         .checked_sub(reused)
-                        .ok_or(PublishedValueError::Invalid("deferred arena backing bytes"))?;
-                    (bytes, arena.0.rows.len(), reused)
+                        .ok_or(PublishedValueError::Invalid("retained arena backing bytes"))?;
+                    (bytes, arena_rows, reused)
                 }
                 RegionBody::Owner(owner) => (owner.intrinsic_shape().bytes, 0, 0),
                 RegionBody::Shared(shared) => (shared.intrinsic_shape().bytes, 0, 0),
@@ -146,24 +156,15 @@ impl RegionBodyPayments {
                     .checked_add(table_bytes)
                     .ok_or(PublishedValueError::Limit("closure storage bytes"))?,
             )?;
-            if let Some(deferred) = &mut deferred {
-                deferred.arena_rows = deferred.arena_rows.saturating_add(arena_rows);
-                deferred.reused_bytes = deferred.reused_bytes.saturating_add(reused);
-            }
+            backings.arena_rows = backings.arena_rows.saturating_add(arena_rows);
+            backings.reused_bytes = backings.reused_bytes.saturating_add(reused);
             Ok(true)
         })?;
         if !new_payment {
             return Ok(());
         }
-        let mut admit_child = |body| {
-            self.admit_closure(
-                body,
-                depth + 1,
-                already_paid,
-                deferred.as_deref_mut(),
-                charge,
-            )
-        };
+        let mut admit_child =
+            |body| self.admit_closure(body, depth + 1, already_paid, backings, charge);
         match body {
             RegionBody::Arena(arena) => {
                 for owner in arena.owners() {
@@ -446,13 +447,19 @@ impl PublishedValueArenaBuilder {
             .region_body_payments
             .as_ref()
             .is_some_and(|paid| paid.contains(RegionBody::Arena(arena)));
-        self.adopt_regional_shape(arena.shape(), arena.0.resident_nodes as usize, paid)
+        self.adopt_regional_shape(
+            arena.shape(),
+            arena.0.resident_nodes as usize,
+            arena.0.projection_rows,
+            paid,
+        )
     }
 
     pub(super) fn adopt_regional_shape(
         &mut self,
         shape: PublicationShape,
         resident_nodes: usize,
+        projection_rows: usize,
         paid: bool,
     ) -> Result<(), PublishedValueError> {
         let charge = crate::DepsetStorageCharge {
@@ -473,7 +480,7 @@ impl PublishedValueArenaBuilder {
                     logical_nodes: shape.nodes,
                 })
             })?;
-        self.record_import_storage(shape.nodes, charge)?;
+        self.record_import_storage(shape.nodes, projection_rows, charge)?;
         self.import_visits += shape.visits;
         self.import_depth = self.import_depth.max(shape.depth);
         Ok(())
@@ -495,10 +502,8 @@ impl PublishedValueArenaBuilder {
         let available_work = self.remaining_producer_work();
         let mut work_left = available_work;
         let mut bytes_left = BYTE_LIMIT - self.bytes;
-        let mut backings = std::mem::take(&mut payments.deferred_backings);
-        let result = payments.admit_closure(
+        let result = payments.admit_union(
             RegionBody::Arena(arena),
-            0,
             &|body| match body {
                 RegionBody::Arena(arena) => self.closure_seen.contains_key(&arena.identity()),
                 RegionBody::Owner(owner) => self.owner_seen.contains_key(&owner.storage_identity()),
@@ -506,7 +511,6 @@ impl PublishedValueArenaBuilder {
                     self.shared_seen.contains_key(&shared.storage_identity())
                 }
             },
-            Some(&mut backings),
             &mut |work, bytes| {
                 region_publication::debit(&mut work_left, &mut bytes_left, work, bytes)
             },
@@ -518,12 +522,6 @@ impl PublishedValueArenaBuilder {
         self.bytes += admitted_bytes;
         self.producer_scratch_bytes += admitted_bytes;
         payments.deferred_import_prepaid_bytes += admitted_bytes;
-        if result.is_err() {
-            // A rejected arena can have staged keys without an arena payment.
-            // Drop all capture keys before returning the original failure.
-            backings.paid = fxhash::FxHashMap::default();
-        }
-        payments.deferred_backings = backings;
         self.region_body_payments = Some(payments);
         result
     }
@@ -538,7 +536,7 @@ impl PublishedValueArenaBuilder {
         self.region_body_payments
             .as_ref()
             .map_or([0; 2], |payments| {
-                let backings = &payments.deferred_backings;
+                let backings = &payments.arena_backings;
                 [backings.arena_rows, backings.reused_bytes]
             })
     }
@@ -552,7 +550,7 @@ impl PublishedValueArenaBuilder {
             owners: std::mem::take(&mut self.owner_seen),
             shared: std::mem::take(&mut self.shared_seen),
             deferred_import_prepaid_bytes: 0,
-            deferred_backings: DeferredBackingPayments::default(),
+            arena_backings: ArenaBackingPayments::default(),
         };
         let Some(mut payments) = self.region_body_payments.take() else {
             self.producer_scratch()
@@ -561,7 +559,7 @@ impl PublishedValueArenaBuilder {
         };
         // Binding consumes the paid arena guards and composes its own
         // independent backing proof. The capture-only key table ends here.
-        payments.deferred_backings.paid = fxhash::FxHashMap::default();
+        payments.arena_backings.paid = fxhash::FxHashMap::default();
         for body in prior
             .arenas
             .keys()

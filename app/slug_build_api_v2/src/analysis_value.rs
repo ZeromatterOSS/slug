@@ -555,6 +555,24 @@ pub struct ConfiguredTargetValue {
     providers: ProviderCollection,
 }
 
+#[doc(hidden)]
+#[derive(Debug)]
+pub enum PublishedTargetProjectionError<E> {
+    Value(crate::PublishedValueError),
+    Providers(crate::ProviderError),
+    Child(E),
+}
+
+impl<E: fmt::Display> fmt::Display for PublishedTargetProjectionError<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(error) => error.fmt(f),
+            Self::Providers(error) => error.fmt(f),
+            Self::Child(error) => error.fmt(f),
+        }
+    }
+}
+
 impl ConfiguredTargetValue {
     pub fn new(identity: impl Into<AnalysisTargetIdentity>, providers: ProviderCollection) -> Self {
         Self {
@@ -1636,10 +1654,110 @@ impl AnalysisValue {
             original,
         }))
     }
-    fn projected(&self) -> &Self {
+
+    /// Reconstruct a target from its sealed provider rows and exact projected occurrences.
+    #[doc(hidden)]
+    pub fn project_exact_target<E>(
+        original: crate::PublishedValueRef,
+        source_identity: Option<AnalysisTargetIdentity>,
+        mut project_occurrence: impl FnMut(&crate::PublishedValueRef) -> Result<ProviderOccurrence, E>,
+    ) -> Result<Self, PublishedTargetProjectionError<E>> {
+        use PublishedTargetProjectionError as Error;
+
+        use crate::ProviderValue;
+        use crate::published_value::PublishedNode;
+        use crate::published_value::PublishedTargetIdentityRef;
+        use crate::published_value::PublishedTargetProvider;
+
+        let invalid = |reason| Error::Value(crate::PublishedValueError::Invalid(reason));
+        if original.original_slot().is_none() {
+            return Err(invalid("projection type/origin"));
+        }
+        let arena = original.arena();
+        let (identity, providers) = match original.node() {
+            PublishedNode::ConfiguredTarget {
+                identity,
+                providers,
+            } => {
+                let mut values = Vec::with_capacity(providers.len());
+                for provider in &**providers {
+                    values.push(match provider {
+                        PublishedTargetProvider::Native { provider, .. } => {
+                            provider.value().clone()
+                        }
+                        PublishedTargetProvider::FileDefault(default) => {
+                            default.project(arena).map_err(Error::Value)?
+                        }
+                        PublishedTargetProvider::Occurrence(edge) => {
+                            let expected = arena.resolve(*edge).map_err(Error::Value)?;
+                            let occurrence = project_occurrence(&expected).map_err(Error::Child)?;
+                            if occurrence
+                                .original_origin()
+                                .is_none_or(|actual| !actual.same_original(&expected))
+                            {
+                                return Err(invalid("target occurrence origin"));
+                            }
+                            ProviderValue::Occurrence(occurrence)
+                        }
+                    });
+                }
+                (identity.clone(), values)
+            }
+            PublishedNode::FileTarget(target) => {
+                let identity = match target.identity(arena).map_err(Error::Value)? {
+                    PublishedTargetIdentityRef::Full(identity) => identity.clone(),
+                    PublishedTargetIdentityRef::SourceFile(label) => source_identity
+                        .filter(|identity| {
+                            identity.configured().is_none() && identity.label() == label
+                        })
+                        .ok_or_else(|| invalid("target projection"))?,
+                };
+                (
+                    identity,
+                    vec![target.project_default(arena).map_err(Error::Value)?],
+                )
+            }
+            _ => return Err(invalid("target projection")),
+        };
+        let providers = ProviderCollection::new(providers).map_err(Error::Providers)?;
+        Ok(Self::new(AnalysisValueData::Published {
+            projected: Self::configured_target(ConfiguredTargetValue::new(identity, providers)),
+            original,
+        }))
+    }
+
+    /// Validate the actual depset while charging its temporary scratch to the caller.
+    #[doc(hidden)]
+    pub fn with_depset_original_origin_budgeted(
+        depset: AnalysisDepset,
+        original: crate::PublishedValueRef,
+        reserve: impl FnMut(usize) -> Result<(), crate::PublishedValueError>,
+    ) -> Result<Self, crate::PublishedValueError> {
+        if original.original_slot().is_none() || original.value_type() != AnalysisValueType::Depset
+        {
+            return Err(crate::PublishedValueError::Invalid(
+                "projection type/origin",
+            ));
+        }
+        crate::published_value::projection::validate_depset_budgeted(
+            &depset, &original, 0, reserve,
+        )?;
+        Ok(Self::new(AnalysisValueData::Published {
+            projected: Self::depset(depset),
+            original,
+        }))
+    }
+    pub(crate) fn projected(&self) -> &Self {
         match self.0.as_ref() {
             AnalysisValueData::Published { projected, .. } => projected,
             _ => self,
+        }
+    }
+
+    pub(crate) fn projected_string_capacity(&self) -> Option<usize> {
+        match self.projected().0.as_ref() {
+            AnalysisValueData::String(value) => Some(value.capacity()),
+            _ => None,
         }
     }
 
@@ -1973,6 +2091,11 @@ impl AnalysisValue {
         Arc::as_ptr(&self.0) as usize
     }
 
+    #[doc(hidden)]
+    pub const fn storage_allocation_bytes() -> usize {
+        std::mem::size_of::<AnalysisValueData>() + 2 * std::mem::size_of::<usize>()
+    }
+
     /// Retain a phase-local identity key for an ordinary native container.
     /// Shared keys allow materializers to restore aliases across publication
     /// roots. FrozenHeap may canonically intern empty lists and tuples; this
@@ -2154,7 +2277,7 @@ impl AnalysisValue {
     }
 }
 
-type DependencyValues<'a> = (&'a ProviderCollection, Option<&'a FilesToRunProvider>);
+type DependencyValues<'a, T = ProviderCollection> = (&'a T, Option<&'a FilesToRunProvider>);
 
 /// Compare the value roots of ordered dependency rows and other rule inputs
 /// in one alias bijection. The caller checks the dependency keys and metadata.
@@ -2163,11 +2286,37 @@ pub fn publication_eq_dependency_inputs<'a>(
     pairs: impl IntoIterator<Item = (DependencyValues<'a>, DependencyValues<'a>)>,
     remaining: (&AnalysisValue, &AnalysisValue),
 ) -> bool {
+    publication_eq_dependency_inputs_with(pairs, remaining, ProviderCollection::publication_eq_with)
+}
+
+/// Compare the configured owner's retained equality witnesses in one alias state.
+#[doc(hidden)]
+pub fn publication_eq_owner_dependency_inputs<'a>(
+    pairs: impl IntoIterator<
+        Item = (
+            DependencyValues<'a, crate::OwnerDependencyProviderWitnesses>,
+            DependencyValues<'a, crate::OwnerDependencyProviderWitnesses>,
+        ),
+    >,
+    remaining: (&AnalysisValue, &AnalysisValue),
+) -> bool {
+    publication_eq_dependency_inputs_with(
+        pairs,
+        remaining,
+        crate::OwnerDependencyProviderWitnesses::publication_eq_with,
+    )
+}
+
+fn publication_eq_dependency_inputs_with<'a, T: 'a>(
+    pairs: impl IntoIterator<Item = (DependencyValues<'a, T>, DependencyValues<'a, T>)>,
+    remaining: (&AnalysisValue, &AnalysisValue),
+    providers_eq: impl Fn(&T, &T, &mut PublicationEqState) -> bool,
+) -> bool {
     let mut state = PublicationEqState::default();
     pairs
         .into_iter()
         .all(|((left, left_run), (right, right_run))| {
-            left.publication_eq_with(right, &mut state)
+            providers_eq(left, right, &mut state)
                 && match (left_run, right_run) {
                     // The synthetic provider's files field uses the depset in
                     // this body. Its other fields project the same artifacts.

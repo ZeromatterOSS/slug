@@ -719,6 +719,7 @@ impl PublishedValueArenaBuilder {
         lookup: &Arc<RegionRowBackingIndex>,
         shape: PublicationShape,
         resident_nodes: usize,
+        projection_rows: usize,
     ) -> Result<(), PublishedValueError> {
         if lookup.closure.is_none()
             || self.retained_backings.first_row_index.is_some()
@@ -735,7 +736,7 @@ impl PublishedValueArenaBuilder {
         self.observe_closure_depth(shape.depth)?;
         self.charge_closure_visit()?;
         // The group contains only imports already admitted by this publication.
-        self.adopt_regional_shape(shape, resident_nodes, true)?;
+        self.adopt_regional_shape(shape, resident_nodes, projection_rows, true)?;
         self.retained_backings.first_row_index = Some(ImportedRowIndex {
             arena: None,
             lookup: lookup.clone(),

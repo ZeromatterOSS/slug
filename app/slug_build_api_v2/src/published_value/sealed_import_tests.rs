@@ -505,6 +505,15 @@ fn packed_edge_storage_shares_the_allocation_and_keeps_import_coordinates() {
         union(&first, &second),
         (distinct.0 - words, distinct.1 - bytes)
     );
+    let projection_debit = |other: &PublishedValueArena| {
+        let mut storage = PublishedProjectionStorage::default();
+        let first_bytes = storage.admit(&first, BYTE_LIMIT).unwrap();
+        storage.admit(other, BYTE_LIMIT - first_bytes).unwrap()
+    };
+    assert_eq!(
+        projection_debit(&second) + bytes,
+        projection_debit(&independent)
+    );
 
     let capture = || {
         let mut draft = PublishedValueArenaBuilder::new();

@@ -32,16 +32,20 @@ fn dependency_rows_preserve_aliases_across_provider_executable_and_attribute() {
             false,
         )
         .unwrap();
-        (
-            [PreparedDependency {
-                key: ConfiguredNodeKey::null(label.clone()),
-                providers,
-                attribute: "tool".into(),
-                filtered: false,
-                executable: Some(executable),
-            }],
-            AnalysisValue::tuple([files]),
-        )
+        let dependencies = Audit::default()
+            .dependency_inputs(
+                &[PreparedDependency {
+                    key: ConfiguredNodeKey::null(label.clone()),
+                    providers,
+                    attribute: "tool".into(),
+                    filtered: false,
+                    executable: Some(executable),
+                }],
+                &[],
+                &[],
+            )
+            .unwrap();
+        (dependencies, AnalysisValue::tuple([files]))
     };
     let (left, left_attributes) = make();
     let (mut right, right_attributes) = make();

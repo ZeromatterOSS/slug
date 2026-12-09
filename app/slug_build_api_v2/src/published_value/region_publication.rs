@@ -261,6 +261,7 @@ struct GroupedImportSeed {
     masks: Vec<u64>,
     shape: PublicationShape,
     resident_nodes: usize,
+    projection_rows: usize,
     index: Arc<RegionRowBackingIndex>,
 }
 
@@ -744,6 +745,7 @@ impl EmittedPublishedValueRegions {
                             &group.index,
                             group.shape,
                             group.resident_nodes,
+                            group.projection_rows,
                         )
                     })
                     .map_err(at_region)?;
@@ -1130,6 +1132,7 @@ impl EmittedPublishedValueRegions {
                 masks,
                 shape,
                 resident_nodes,
+                projection_rows: proof.imported_projection_rows,
                 index,
             })
         }))
@@ -1293,10 +1296,9 @@ impl PublishedValueArenaBuilder {
         if !self.fits_resident_nodes(count) {
             return Err(PublishedValueError::Limit("nodes"));
         }
-        self.charge_bytes(
-            count
-                * (size_of::<Option<PublishedRootSlot>>()
-                    + crate::analysis_value::published_projection_forecast()),
+        self.producer_scratch().charge_parts(
+            count * size_of::<Option<PublishedRootSlot>>(),
+            count * crate::analysis_value::published_projection_forecast(),
         )?;
         // Emission paid for the relocated array. That allocation now belongs
         // to the destination, so its certificate includes the array's bytes.
@@ -1867,7 +1869,12 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
                     builder.register_import(arena).unwrap();
                 }
                 builder
-                    .audit_grouped_regional_import(&seed.index, seed.shape, seed.resident_nodes)
+                    .audit_grouped_regional_import(
+                        &seed.index,
+                        seed.shape,
+                        seed.resident_nodes,
+                        seed.projection_rows,
+                    )
                     .unwrap();
                 builder.import(arenas[2].clone()).unwrap();
             }
@@ -1900,12 +1907,14 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
         .iter()
         .map(|arena| arena.0.resident_nodes)
         .sum::<u32>();
+    let expected_projection_rows = 1 + arenas.iter().map(|arena| arena.0.rows.len()).sum::<usize>();
     for prepared in [&regular, &prepaid, &seeded, &promoted] {
         assert_eq!(
             dimensions(prepared.storage.shape),
             dimensions(regular.storage.shape)
         );
         assert_eq!(prepared.storage.resident_nodes, expected_residents);
+        assert_eq!(prepared.storage.projection_rows, expected_projection_rows);
         assert!(
             prepared
                 .imported_arenas()
@@ -1926,6 +1935,8 @@ fn repeated_prior_import_seeds_the_exact_regional_closure() {
     use super::import_accounting::tests::finish;
 
     let mut prior = PublishedValueArenaBuilder::new();
+    let descendant = source_rows("descendant", 4, false);
+    prior.import(descendant.clone()).unwrap();
     let mut artifacts = Vec::new();
     for index in 0..32 {
         let value = crate::AnalysisValue::artifact(crate::AnalysisArtifact::Source(
@@ -1984,6 +1995,9 @@ fn repeated_prior_import_seeds_the_exact_regional_closure() {
     };
     let naive = prepare(false);
     let seeded = prepare(true);
+    let projection_rows = 1 + prior.0.rows.len() + descendant.0.rows.len();
+    assert_eq!(naive.storage.projection_rows, projection_rows);
+    assert_eq!(seeded.storage.projection_rows, projection_rows);
     assert_eq!(seeded.storage.shape.visits, naive.storage.shape.visits);
     assert_eq!(seeded.storage.shape.nodes, naive.storage.shape.nodes);
     assert_eq!(seeded.storage.shape.depth, naive.storage.shape.depth);

@@ -4,6 +4,8 @@ use std::mem::size_of;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::owner_file_stores::AuditedFileStore;
@@ -11,13 +13,17 @@ use super::*;
 use crate::DepsetStorageVisitError;
 use crate::DepsetStorageVisitSet;
 use crate::OutputGroupInfo;
+use crate::OwnerDependencyProviderWitnesses;
+use crate::PlatformInfo;
 use crate::ProviderCollection;
+use crate::ProviderIdentity;
 use crate::ProviderValue;
 use crate::RunfilesPackageDepset;
 use crate::RunfilesPackageMetadata;
 use crate::RunfilesRepositoryMapping;
 use crate::depset::AccountedStorageEvent;
 use crate::providers::DefaultInfoDetails;
+use crate::providers::OwnerProviderWitness;
 
 type Entries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
 // Each mapping row includes the row and both repository names.
@@ -372,6 +378,130 @@ impl PublishedValueArenaBuilder {
         result
     }
 
+    /// Admit only the values this configured owner holds for structural equality.
+    #[doc(hidden)]
+    pub fn snapshot_owner_dependency_providers(
+        &mut self,
+        providers: &ProviderCollection,
+    ) -> Result<OwnerDependencyProviderWitnesses, PublishedValueError> {
+        self.ensure_owner_backing_draft_open()?;
+        let mut projected = false;
+        for (_, value) in providers.iter() {
+            self.charge_closure_visit()?;
+            if OwnerProviderWitness::origin(value).is_some() {
+                projected = true;
+                break;
+            }
+        }
+        if !projected {
+            self.audit_owner_dependency_providers(providers)?;
+            return Ok(OwnerDependencyProviderWitnesses::native(providers.clone()));
+        }
+        let prior = self.owner_audit;
+        self.owner_audit = true;
+        let result = self.snapshot_mixed_dependency_providers(providers);
+        self.owner_audit = prior;
+        if result.is_err() {
+            self.failed_budget = true;
+        }
+        result
+    }
+
+    fn snapshot_mixed_dependency_providers(
+        &mut self,
+        providers: &ProviderCollection,
+    ) -> Result<OwnerDependencyProviderWitnesses, PublishedValueError> {
+        self.charge_bytes(
+            size_of::<SmallMap<ProviderIdentity, OwnerProviderWitness>>() + 2 * size_of::<usize>(),
+        )?;
+        for (identity, value) in providers.iter() {
+            self.charge_owner_edge()?;
+            self.charge_visit()?;
+            self.charge_bytes(size_of::<usize>())?;
+            self.charge_bytes(match identity {
+                ProviderIdentity::Builtin(name) => name.capacity(),
+                ProviderIdentity::User(id) => id.retained_identity_bytes(),
+            })?;
+            if let Some(origin) = OwnerProviderWitness::origin(value) {
+                self.charge_visit()?;
+                self.import(origin.arena().clone())?;
+            } else if let ProviderValue::PlatformInfo(platform) = value {
+                self.audit_owner_platform_witness(platform)?;
+            } else {
+                native::provider_value(self, value, 0)?;
+                if let ProviderValue::Occurrence(provider) = value {
+                    self.charge_bytes(
+                        provider
+                            .fields()
+                            .retained_storage_bytes_upper_bound()
+                            .unwrap_or(usize::MAX),
+                    )?;
+                }
+                if let ProviderValue::OutputGroupInfo(info) = value {
+                    self.remember_output_group_names(info)?;
+                }
+            }
+        }
+        let rows = providers.iter_hashed().map(|(key, value)| {
+            (
+                Hashed::new_unchecked(key.hash(), (*key.key()).clone()),
+                OwnerProviderWitness::from_value(value),
+            )
+        });
+        let witnesses =
+            SmallMap::try_from_unique_hashed_rows(providers.len(), rows, |work, bytes| {
+                for _ in 0..work {
+                    self.charge_closure_visit()?;
+                }
+                self.charge_bytes(bytes)
+            })
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                BoundedMapError::SizeOverflow | BoundedMapError::AllocationFailed => {
+                    PublishedValueError::Limit("dependency provider witnesses")
+                }
+                BoundedMapError::RowCountMismatch => {
+                    PublishedValueError::Invalid("dependency provider witness count")
+                }
+            })?;
+        Ok(OwnerDependencyProviderWitnesses::mixed(witnesses))
+    }
+
+    fn audit_owner_platform_witness(
+        &mut self,
+        platform: &PlatformInfo,
+    ) -> Result<(), PublishedValueError> {
+        self.charge_visit()?;
+        self.observe_depth(0)?;
+        let rows = platform
+            .constraints
+            .len()
+            .checked_add(platform.exec_properties.len());
+        let cells = rows.and_then(|rows| rows.checked_mul(size_of::<(Box<str>, Box<str>)>()));
+        self.charge_bytes(cells.unwrap_or(usize::MAX))?;
+        self.charge_visit()?;
+        self.charge_owner_edge()?;
+        self.charge_bytes(platform.label.len())?;
+        for (key, value) in platform.constraints.iter().chain(&platform.exec_properties) {
+            self.charge_visit()?;
+            self.charge_visit()?;
+            self.charge_owner_edges(2)?;
+            self.charge_bytes(key.len().checked_add(value.len()).unwrap_or(usize::MAX))?;
+        }
+        Ok(())
+    }
+
+    fn remember_output_group_names(
+        &mut self,
+        info: &OutputGroupInfo,
+    ) -> Result<(), PublishedValueError> {
+        let key = OwnerBackingKey::OutputGroupNames(info.storage_identity());
+        if !info.groups().is_empty() && !self.has_owner_backing(key)? {
+            self.remember_owner_backing(key, || OwnerBacking::OutputGroupNames(info.dupe()))?;
+        }
+        Ok(())
+    }
+
     pub(in crate::published_value) fn audit_owner_provider_collection(
         &mut self,
         providers: &ProviderCollection,
@@ -400,14 +530,7 @@ impl PublishedValueArenaBuilder {
                 ProviderValue::DefaultInfo(_)
                 | ProviderValue::FilesToRunProvider(_)
                 | ProviderValue::Occurrence(_) => inline_records += 1,
-                ProviderValue::OutputGroupInfo(info) if !info.groups().is_empty() => {
-                    let key = OwnerBackingKey::OutputGroupNames(info.storage_identity());
-                    if !self.has_owner_backing(key)? {
-                        self.remember_owner_backing(key, || {
-                            OwnerBacking::OutputGroupNames(info.dupe())
-                        })?;
-                    }
-                }
+                ProviderValue::OutputGroupInfo(info) => self.remember_output_group_names(info)?,
                 _ => {}
             }
         }
@@ -478,6 +601,119 @@ mod tests {
         }
         fn retained_owners(&self) -> &[FunctionEvaluationOwner] {
             &self.parents
+        }
+    }
+
+    #[test]
+    fn mixed_dependency_witnesses_retain_origins_and_compare_native_aliases() {
+        use crate::AnalysisArtifact;
+        use crate::AnalysisDepset;
+        use crate::AnalysisValue;
+        use crate::FilesToRunProvider;
+        use crate::ProviderOccurrence;
+
+        let executable = || {
+            FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(
+                CanonicalLabel::parse("@@//pkg:tool").unwrap(),
+            ))
+        };
+        let snapshot = |platform| {
+            let mut producer = PublishedValueArenaBuilder::new();
+            let leaf = producer.reserve().unwrap();
+            let none = producer.none_leaf().unwrap();
+            producer.set_node(leaf, none).unwrap();
+            let root = producer.reserve().unwrap();
+            let values = producer
+                .append_edges(&[PublishedEdge::Local(leaf)])
+                .unwrap();
+            producer
+                .set_node(
+                    root,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: ProviderIdentity::builtin("OriginInfo").into(),
+                        has_schema: false,
+                        names: [compact_str::CompactString::new("value")].into(),
+                        values,
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+            for node in [leaf, root] {
+                producer
+                    .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+                    .unwrap();
+            }
+            let arena = super::super::import_accounting::tests::finish(producer).unwrap();
+            let originated = arena
+                .value(root)
+                .unwrap()
+                .project_provider([("value", AnalysisValue::none())])
+                .unwrap();
+            let executable = executable();
+            let files = AnalysisValue::depset(executable.files().clone());
+            let providers = ProviderCollection::from_values(
+                vec![
+                    ProviderValue::Occurrence(originated),
+                    ProviderValue::Occurrence(ProviderOccurrence::new(
+                        ProviderIdentity::builtin("NativeInfo"),
+                        [("files", files.clone())],
+                    )),
+                    ProviderValue::PlatformInfo(platform),
+                ],
+                false,
+            )
+            .unwrap();
+            let mut draft = PublishedValueArenaBuilder::new();
+            let witnesses = draft
+                .snapshot_owner_dependency_providers(&providers)
+                .unwrap();
+            assert_eq!(draft.imports().len(), 1);
+            assert_eq!(draft.imports()[0].identity(), arena.identity());
+            assert!(
+                draft
+                    .finish_owner_backings()
+                    .unwrap()
+                    .native_bodies()
+                    .all(|(key, _)| !matches!(key, OwnerBackingKey::Providers(_)))
+            );
+            (witnesses, executable, AnalysisValue::tuple([files]))
+        };
+        let mut platform = PlatformInfo::new("//platform:local");
+        platform
+            .constraints
+            .insert("//cpu:arch".into(), "//cpu:x86".into());
+        platform
+            .exec_properties
+            .insert("worker".into(), "local".into());
+        let left = snapshot(platform.clone());
+        let right = snapshot(platform.clone());
+        let compare = |right: &(
+            OwnerDependencyProviderWitnesses,
+            FilesToRunProvider,
+            AnalysisValue,
+        ),
+                       remaining: &AnalysisValue| {
+            crate::publication_eq_owner_dependency_inputs(
+                [((&left.0, Some(&left.1)), (&right.0, Some(&right.1)))],
+                (&left.2, remaining),
+            )
+        };
+        assert!(compare(&right, &right.2));
+        let detached: AnalysisDepset = executable().files().clone();
+        let detached = AnalysisValue::tuple([AnalysisValue::depset(detached)]);
+        assert!(right.2.publication_eq(&detached));
+        assert!(!compare(&right, &detached));
+
+        let mut changed_constraints = platform.clone();
+        changed_constraints
+            .constraints
+            .insert("//cpu:arch".into(), "//cpu:arm".into());
+        platform
+            .exec_properties
+            .insert("worker".into(), "remote".into());
+        for changed in [changed_constraints, platform] {
+            let right = snapshot(changed);
+            assert!(!compare(&right, &right.2));
         }
     }
 

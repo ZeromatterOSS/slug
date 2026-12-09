@@ -5,8 +5,10 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::mem::size_of;
 
+use slug_build_api_v2::FilesToRunProvider;
+use slug_build_api_v2::OwnerDependencyProviderWitnesses;
 use slug_build_api_v2::WorkspaceStatusArtifacts;
-use slug_build_api_v2::analysis_value::publication_eq_dependency_inputs;
+use slug_build_api_v2::publication_eq_owner_dependency_inputs;
 use slug_build_api_v2::published_value::FunctionEvaluationOwner;
 #[cfg(test)]
 use slug_build_api_v2::published_value::FunctionOwnerDomain;
@@ -59,10 +61,19 @@ struct ResolvedAttributeMetadata {
 }
 
 #[derive(Debug, Allocative)]
+struct DependencyValidity {
+    key: ConfiguredNodeKey,
+    providers: OwnerDependencyProviderWitnesses,
+    attribute: CompactString,
+    filtered: bool,
+    executable: Option<FilesToRunProvider>,
+}
+
+#[derive(Debug, Allocative)]
 struct InputValidity {
     implementation: StarlarkRuleImplementation,
     callables: Vec<CallableWitness>,
-    dependencies: Arc<[PreparedDependency]>,
+    dependencies: Vec<DependencyValidity>,
     configured_attributes: Vec<ConfiguredAttributeMetadata>,
     resolved_attributes: Vec<ResolvedAttributeMetadata>,
     exec_groups: ConfiguredExecGroupCollection,
@@ -101,8 +112,8 @@ impl PartialEq for InputValidity {
 impl Eq for InputValidity {}
 
 fn dependency_inputs_eq(
-    left: &[PreparedDependency],
-    right: &[PreparedDependency],
+    left: &[DependencyValidity],
+    right: &[DependencyValidity],
     remaining: (&AnalysisValue, &AnalysisValue),
 ) -> bool {
     let pairs = left.iter().zip(right);
@@ -112,7 +123,7 @@ fn dependency_inputs_eq(
                 && left.attribute == right.attribute
                 && left.filtered == right.filtered
         })
-        && publication_eq_dependency_inputs(
+        && publication_eq_owner_dependency_inputs(
             pairs.map(|(left, right)| {
                 (
                     (&left.providers, left.executable.as_ref()),
@@ -293,7 +304,7 @@ fn certify(inputs: OwnerInputs) -> Result<FunctionEvaluationOwner, String> {
         }
         Ok(())
     })?;
-    audit_owner_phase(&mut audit, "dependency inputs", |audit| {
+    let dependencies = audit_owner_phase(&mut audit, "dependency inputs", |audit| {
         audit.dependency_inputs(&dependencies, &configured_attributes, &resolved_attributes)
     })?;
     audit_owner_phase(&mut audit, "execution inputs", |audit| {

@@ -7,21 +7,37 @@ impl Audit {
         dependencies: &[PreparedDependency],
         configured_attributes: &[PreparedConfiguredAttribute],
         resolved_attributes: &[ResolvedRuleAttribute],
-    ) -> Result<(), String> {
-        self.bytes(2 * size_of::<usize>())?;
+    ) -> Result<Vec<DependencyValidity>, String> {
+        let rows = dependencies.len();
+        self.bytes(rows.saturating_mul(size_of::<DependencyValidity>()))?;
+        let mut validity = Vec::new();
+        validity
+            .try_reserve_exact(rows)
+            .map_err(|_| "configured dependency validity allocation failed".to_owned())?;
+        if validity.capacity() > rows {
+            return Err("configured dependency validity allocation exceeds its forecast".into());
+        }
         for dependency in dependencies {
             self.edge()?;
-            self.row::<PreparedDependency>()?;
+            self.native.charge_visit().map_err(|e| e.to_string())?;
             self.node_key(&dependency.key)?;
             self.text(&dependency.attribute)?;
-            self.native
-                .audit_owner_dependency_providers(&dependency.providers)
+            let providers = self
+                .native
+                .snapshot_owner_dependency_providers(&dependency.providers)
                 .map_err(|e| e.to_string())?;
             if let Some(executable) = &dependency.executable {
                 self.native
                     .audit_owner_files_to_run(executable)
                     .map_err(|e| e.to_string())?;
             }
+            validity.push(DependencyValidity {
+                key: dependency.key.clone(),
+                providers,
+                attribute: dependency.attribute.clone(),
+                filtered: dependency.filtered,
+                executable: dependency.executable.clone(),
+            });
         }
         for attribute in configured_attributes {
             self.edge()?;
@@ -45,7 +61,7 @@ impl Audit {
             self.bytes(2 * size_of::<usize>())?;
             self.coerced(&attribute.value, 0)?;
         }
-        Ok(())
+        Ok(validity)
     }
     pub(super) fn execution_inputs(
         &mut self,

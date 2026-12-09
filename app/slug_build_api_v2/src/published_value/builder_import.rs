@@ -221,7 +221,7 @@ impl PublishedValueArenaBuilder {
                     reused_descriptors: repeated_descriptors,
                 })
         })?;
-        self.record_import_storage(shape.nodes, storage)?;
+        self.record_import_storage(shape.nodes, arena.0.rows.len(), storage)?;
         // Commit only after the complete body storage admission. A later
         // descendant failure poisons the builder; accepted charges stay paid.
         self.import_visits = next_import_visits;

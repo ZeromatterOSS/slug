@@ -195,3 +195,59 @@ fn default_native_and_mixed_payload_bytes_remain_retained() {
     );
     assert!(atom.value() == &value);
 }
+
+#[test]
+fn projection_storage_pays_resident_bodies_once_across_owned_arena_aliases() {
+    use crate::published_value::PublishedProjectionStorage;
+    use crate::published_value::tests::counted_owner;
+
+    let owner = counted_owner();
+    let arena = |import: Option<&PublishedValueArena>| {
+        let mut builder = native_builder();
+        if let Some(import) = import {
+            builder.import(import.clone()).unwrap();
+        }
+        builder.audit_owner_shape(&owner).unwrap();
+        finish(builder).unwrap()
+    };
+    let child = arena(None);
+    let distinct = arena(None);
+    let parent = arena(Some(&child));
+    assert_eq!(child.0.projection_rows, 1);
+    assert_eq!(parent.0.projection_rows, 2);
+    assert_eq!(parent.shape().nodes, 2 + owner.intrinsic_shape().nodes);
+    assert_ne!(child.identity(), distinct.identity());
+    let root = PublishedNodeId::new(0).unwrap();
+    assert!(
+        child
+            .value(root)
+            .unwrap()
+            .publication_eq(&distinct.value(root).unwrap())
+    );
+
+    let local_bytes = |arena: &PublishedValueArena| arena.0.local_shape.bytes;
+    let measure = |arena| {
+        PublishedProjectionStorage::default()
+            .admit(arena, BYTE_LIMIT)
+            .unwrap()
+    };
+    let exact = measure(&parent);
+    assert_eq!(exact - measure(&child), local_bytes(&parent));
+
+    let mut storage = PublishedProjectionStorage::default();
+    assert_eq!(storage.admit(&parent, exact), Ok(exact));
+    assert_eq!(storage.admit(&parent.clone(), 0), Ok(0));
+    assert_eq!(storage.admit(&child, 0), Ok(0));
+    let distinct_bytes = local_bytes(&distinct);
+    assert_eq!(storage.admit(&distinct, distinct_bytes), Ok(distinct_bytes));
+
+    let mut refused = PublishedProjectionStorage::default();
+    assert_eq!(
+        refused.admit(&parent, exact - 1),
+        Err(PublishedValueError::Limit("projection storage bytes"))
+    );
+    assert_eq!(
+        refused.admit(&parent, exact),
+        Err(PublishedValueError::Invalid("poisoned projection storage"))
+    );
+}

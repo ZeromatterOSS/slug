@@ -116,7 +116,7 @@ impl PublishedValueArenaBuilder {
             return Err(PublishedValueError::Invalid("source artifact facts"));
         }
         let (edges, bytes) = super::super::native::label_storage(label);
-        let bytes = size_of::<AnalysisValue>() + bytes;
+        let bytes = size_of::<AnalysisValue>() + AnalysisValue::storage_allocation_bytes() + bytes;
         self.charge_owner_edges(edges)?;
         if relocated {
             self.retain_relocated_bytes(bytes)

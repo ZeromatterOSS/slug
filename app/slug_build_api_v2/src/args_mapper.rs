@@ -261,6 +261,8 @@ impl NativeArgsBudget {
                     }
                     bytes = bytes
                         .checked_add(shape.bytes)
+                        .zip(origin.arena().projection_forecast_bytes())
+                        .and_then(|(retained, projected)| retained.checked_add(projected))
                         .ok_or_else(|| ArgsExpansionError::Limit("native arena bytes".into()))?;
                 }
                 self.bytes = self

@@ -4,7 +4,6 @@ use super::*;
 #[derive(Default)]
 struct DepsetProjectionCredit {
     temporary: usize,
-    retained: usize,
     construction: usize,
 }
 
@@ -17,33 +16,26 @@ impl Projector {
     ) -> Result<(), String> {
         self.budget.reserve_temporary(&mut credit.temporary, || {
             budget::caller_temporary_peak(nodes, edges)
-        })?;
-        self.budget
-            .reserve_forecast(&mut credit.retained, || budget::caller_retained_peak(nodes))
+        })
     }
     pub(super) fn depset(&mut self, root: &PublishedValueRef) -> Result<AnalysisValue, String> {
         let mut credit = DepsetProjectionCredit::default();
         let result = self.depset_inner(root, &mut credit);
         self.budget
             .release_temporary(credit.temporary + credit.construction);
-        if result.is_err() {
+        let value = result.and_then(|native| self.project_depset_root(root, native));
+        if value.is_err() {
             self.budget.poison();
         }
-        result
+        value
     }
     fn depset_inner(
         &mut self,
         root: &PublishedValueRef,
         credit: &mut DepsetProjectionCredit,
-    ) -> Result<AnalysisValue, String> {
+    ) -> Result<AnalysisDepset, String> {
         if let Some(value) = self.depsets.get(&root.identity()) {
-            let value = AnalysisValue::with_original_origin(
-                AnalysisValue::depset(value.clone()),
-                root.clone(),
-            )
-            .map_err(err)?;
-            self.values.insert(root.identity(), value.clone());
-            return Ok(value);
+            return Ok(value.clone());
         }
         let mut stack = Vec::new();
         let mut local = UnorderedMap::new();
@@ -167,19 +159,41 @@ impl Projector {
         let retained = values.first().map_or(0, AnalysisDepset::local_store_bytes);
         self.budget
             .retain_temporary(&mut credit.construction, retained)?;
+        let memo_count = self.depsets.len().checked_add(originals.len());
+        self.budget
+            .reserve_forecast(&mut self.depset_memo_credit, || {
+                let count = memo_count.ok_or("projection memo count overflow")?;
+                budget::map_peak::<PublishedValueIdentity, AnalysisDepset>(count)
+            })?;
         for (original, value) in originals.into_iter().zip(values) {
             self.depsets.insert(original.identity(), value);
         }
-        let native = self
-            .depsets
+        self.depsets
             .get(&root.identity())
-            .ok_or("missing projected typed root")?;
-        let value = AnalysisValue::with_original_origin(
-            AnalysisValue::depset(native.clone()),
-            root.clone(),
-        )
-        .map_err(err)?;
-        self.values.insert(root.identity(), value.clone());
-        Ok(value)
+            .cloned()
+            .ok_or_else(|| "missing projected typed root".into())
+    }
+
+    fn project_depset_root(
+        &mut self,
+        root: &PublishedValueRef,
+        native: AnalysisDepset,
+    ) -> Result<AnalysisValue, String> {
+        self.budget
+            .charge(2 * AnalysisValue::storage_allocation_bytes())?;
+        let mut validation = 0;
+        let mut budget_error = None;
+        let result =
+            AnalysisValue::with_depset_original_origin_budgeted(native, root.clone(), |bytes| {
+                self.budget
+                    .reserve_temporary(&mut validation, || Ok(bytes))
+                    .map_err(|error| {
+                        budget_error = Some(error);
+                        PublishedValueError::Limit("depset validation scratch")
+                    })
+            });
+        self.budget.release_temporary(validation);
+        let value = result.map_err(|error| budget_error.unwrap_or_else(|| err(error)))?;
+        self.memoize_value(root.identity(), value)
     }
 }

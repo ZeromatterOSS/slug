@@ -268,26 +268,36 @@ impl<K, V> SmallMap<K, V> {
         Ok(map)
     }
 
+    fn fresh_allocation(count: usize) -> Option<(usize, usize)> {
+        let (work, index) = if count > NO_INDEX_THRESHOLD {
+            Index::fresh_allocation(count)?
+        } else {
+            (0, 0)
+        };
+        Some((
+            work,
+            VecMap::<K, V>::checked_backing_bytes(count)?.checked_add(index)?,
+        ))
+    }
+
+    /// Backing storage for a fresh capacity reservation, excluding key/value payloads.
+    #[doc(hidden)]
+    pub fn storage_bytes_for_capacity(count: usize) -> Option<usize> {
+        Self::fresh_allocation(count).map(|(_, bytes)| bytes)
+    }
+
     fn try_with_capacity_bounded<E>(
         count: usize,
         charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<Self, BoundedMapError<E>> {
-        let indexed = count > NO_INDEX_THRESHOLD;
-        let (index_work, index_bytes) = if indexed {
-            Index::fresh_allocation(count).ok_or(BoundedMapError::SizeOverflow)?
-        } else {
-            (0, 0)
-        };
-        let bytes = VecMap::<K, V>::checked_backing_bytes(count)
-            .and_then(|entry_bytes| entry_bytes.checked_add(index_bytes))
-            .ok_or(BoundedMapError::SizeOverflow)?;
-        charge(index_work, bytes).map_err(BoundedMapError::Operation)?;
+        let (work, bytes) = Self::fresh_allocation(count).ok_or(BoundedMapError::SizeOverflow)?;
+        charge(work, bytes).map_err(BoundedMapError::Operation)?;
 
         let entries = VecMap::try_with_capacity(count).map_err(|error| match error {
             Vec2AllocationError::SizeOverflow => BoundedMapError::SizeOverflow,
             Vec2AllocationError::AllocationFailed => BoundedMapError::AllocationFailed,
         })?;
-        let index = indexed
+        let index = (count > NO_INDEX_THRESHOLD)
             .then(|| Index::try_with_capacity::<E>(count))
             .transpose()?;
         Ok(Self { entries, index })

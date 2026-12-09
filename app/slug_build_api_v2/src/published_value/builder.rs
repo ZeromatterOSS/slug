@@ -21,6 +21,12 @@ struct AuditedConfiguration {
     owner_fact: bool,
 }
 
+#[derive(Debug)]
+struct AuditedProjection {
+    _guard: AnalysisValue,
+    height: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct PublishedValueArenaBuilder {
     rows: Vec<Option<PublishedNode>>,
@@ -79,6 +85,7 @@ pub struct PublishedValueArenaBuilder {
     sources: Vec<CallableSourceAuthority>,
     closure_seen: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     imported_nodes: usize,
+    imported_projection_rows: usize,
     imported_resident_nodes: usize,
     imported_edges: usize,
     import_bytes: usize,
@@ -93,6 +100,9 @@ pub struct PublishedValueArenaBuilder {
     configuration_backings: fxhash::FxHashMap<usize, AuditedConfiguration>,
     configuration_body_bytes: usize,
     configuration_scratch_bytes: usize,
+    owner_projections: fxhash::FxHashMap<usize, AuditedProjection>,
+    owner_projection_scratch_bytes: usize,
+    owner_projection_nesting: usize,
     strict_replayed_visits: Option<usize>,
     feature_models: feature_proof::FeatureModelAudits,
     header_info_proofs: fxhash::FxHashMap<usize, header_info_proof::HeaderInfoProof>,
@@ -591,11 +601,13 @@ impl PublishedValueArenaBuilder {
         if pay_visit {
             self.charge_visit()?;
         }
-        self.charge_bytes(
+        // Keep the construction envelope. A sealed descriptor does not own
+        // its future outward wrapper, which the projection phase admits.
+        self.producer_scratch().charge_parts(
             std::mem::size_of::<PublishedNode>()
                 + std::mem::size_of::<Option<PublishedRootSlot>>()
-                + crate::analysis_value::published_projection_forecast()
                 + scalar.as_ref().map_or(0, PublishedScalar::bytes),
+            crate::analysis_value::published_projection_forecast(),
         )?;
         if let Some(mut captured) = self.capture_regions.take() {
             let result = captured.reserve_next(id, tied_to, |retained, overlap| {
@@ -919,8 +931,16 @@ impl PublishedValueArenaBuilder {
         if let PublishedNode::Function(f) = &row {
             self.audit_function_row_owner_at_depth(f.symbol.owner(), 0)?;
         }
-        if matches!(&row, PublishedNode::Native(atom) if atom.has_feature_model()) {
-            self.index_feature_atom(id)?;
+        if let PublishedNode::Native(atom) = &row {
+            let bytes = AnalysisValue::storage_allocation_bytes();
+            if relocated.is_some() {
+                self.retain_relocated_bytes(bytes)?;
+            } else {
+                self.charge_bytes(bytes)?;
+            }
+            if atom.has_feature_model() {
+                self.index_feature_atom(id)?;
+            }
         }
         let facts = self
             .index_row_backings(&row)
@@ -959,6 +979,70 @@ impl PublishedValueArenaBuilder {
         let result = native::audit(self, value, 0);
         self.owner_audit = prior;
         result
+    }
+
+    pub(super) fn with_owner_projection_origin(
+        &mut self,
+        origin: &PublishedValueRef,
+        audit: impl FnOnce(&mut Self) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        let covered = if self.owner_projection_nesting != 0 && self.capture_regions.is_none() {
+            self.producer_scratch().charge_visit()?;
+            self.closure_seen.contains_key(&origin.arena().identity())
+        } else {
+            false
+        };
+        if !covered {
+            self.import(origin.arena().clone())?;
+        }
+        self.owner_projection_nesting += 1;
+        let result = audit(self);
+        self.owner_projection_nesting -= 1;
+        if result.is_err() {
+            self.failed_budget = true;
+        }
+        result
+    }
+
+    pub(super) fn owner_projection_active(&self) -> bool {
+        self.owner_audit && self.owner_projection_nesting != 0
+    }
+
+    pub(super) fn audit_owner_projection_storage(
+        &mut self,
+        value: &AnalysisValue,
+        depth: usize,
+        audit: impl FnOnce(&mut Self) -> Result<(), PublishedValueError>,
+    ) -> Result<(), PublishedValueError> {
+        self.producer_scratch().charge_visit()?;
+        let key = value.storage_address();
+        if let Some(proof) = self.owner_projections.get(&key) {
+            return self.observe_depth(depth.saturating_add(proof.height));
+        }
+        self.charge_bytes(AnalysisValue::storage_allocation_bytes())?;
+        let prior_depth = std::mem::replace(&mut self.maximum_depth, depth);
+        let result = audit(self);
+        let height = self.maximum_depth - depth;
+        self.maximum_depth = self.maximum_depth.max(prior_depth);
+        result?;
+
+        self.producer_scratch().charge_visit()?;
+        let memo = &self.owner_projections;
+        if memo.capacity() == memo.len() {
+            // Cover the new hash table while its previous allocation remains live.
+            let buckets = ((memo.len() + 1) * 4).next_power_of_two();
+            let scratch = buckets * (std::mem::size_of::<(usize, AuditedProjection)>() + 1) + 32;
+            self.producer_scratch().charge_bytes(scratch)?;
+            self.owner_projection_scratch_bytes += scratch;
+        }
+        self.owner_projections.insert(
+            key,
+            AuditedProjection {
+                _guard: value.clone(),
+                height,
+            },
+        );
+        Ok(())
     }
     /// Audit a complete borrowed target before copying its identity or providers.
     /// The enclosing depth and ordinary native-value header are charged as for
@@ -1544,6 +1628,10 @@ impl PublishedValueArenaBuilder {
                 ArenaEdges::Packed,
             ),
         };
+        let projection_rows = self
+            .imported_projection_rows
+            .checked_add(rows.len())
+            .ok_or(PublishedValueError::Limit("projection rows"))?;
         Ok(PreparedPublishedValueArena {
             region_body_payments: self.region_body_payments,
             region_row_backing_index,
@@ -1552,6 +1640,7 @@ impl PublishedValueArenaBuilder {
             storage: PublishedValueArenaStorage {
                 shape: complete_shape,
                 local_shape: intrinsic_shape,
+                projection_rows,
                 resident_nodes: resident_nodes as u32,
                 local_resident_nodes: local_resident_nodes as u32,
                 file_rows,

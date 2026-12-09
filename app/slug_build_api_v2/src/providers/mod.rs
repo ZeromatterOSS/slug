@@ -1065,6 +1065,20 @@ impl ProviderCollection {
         Arc::as_ptr(&self.0) as usize
     }
 
+    pub(crate) fn owner_projection_backing_bytes(&self) -> Option<usize> {
+        // The containing native audit charges every inline ProviderValue.
+        let inline = self
+            .len()
+            .checked_mul(std::mem::size_of::<ProviderValue>())?;
+        self.0
+            .providers
+            .retained_storage_bytes_upper_bound()?
+            .checked_sub(inline)?
+            .checked_add(
+                std::mem::size_of::<ProviderCollectionData>() + 2 * std::mem::size_of::<usize>(),
+            )
+    }
+
     pub fn len(&self) -> usize {
         self.0.providers.len()
     }
@@ -1088,9 +1102,13 @@ impl ProviderCollection {
                 }
             }
 
-            let name = value.name();
-            if providers.insert(value.identity(), value).is_some() {
-                return Err(ProviderError::DuplicateProvider { name });
+            match providers.entry(value.identity()) {
+                starlark_map::small_map::Entry::Vacant(slot) => {
+                    slot.insert(value);
+                }
+                starlark_map::small_map::Entry::Occupied(_) => {
+                    return Err(ProviderError::DuplicateProvider { name: value.name() });
+                }
             }
         }
         if require_default_info
@@ -1225,3 +1243,103 @@ impl PartialEq for ProviderCollection {
 }
 
 impl Eq for ProviderCollection {}
+
+/// The provider inputs retained by a configured function owner for comparison.
+#[doc(hidden)]
+#[derive(Debug, Clone, Allocative)]
+pub struct OwnerDependencyProviderWitnesses(OwnerProviderWitnesses);
+
+#[derive(Debug, Clone, Allocative)]
+enum OwnerProviderWitnesses {
+    Native(ProviderCollection),
+    Mixed(Arc<SmallMap<ProviderIdentity, OwnerProviderWitness>>),
+}
+
+#[derive(Debug, Allocative)]
+pub(crate) enum OwnerProviderWitness {
+    Projected(crate::PublishedValueRef),
+    Platform(OwnerPlatformWitness),
+    Native(ProviderValue),
+}
+
+#[derive(Debug, Allocative, Eq, PartialEq)]
+pub(crate) struct OwnerPlatformWitness {
+    label: Box<str>,
+    constraints: Box<[(Box<str>, Box<str>)]>,
+    exec_properties: Box<[(Box<str>, Box<str>)]>,
+}
+
+impl OwnerPlatformWitness {
+    fn from_platform(platform: &PlatformInfo) -> Self {
+        let rows = |map: &BTreeMap<String, String>| {
+            let mut rows = Vec::with_capacity(map.len());
+            rows.extend(
+                map.iter()
+                    .map(|(key, value)| (Box::from(key.as_str()), Box::from(value.as_str()))),
+            );
+            rows.into_boxed_slice()
+        };
+        Self {
+            label: Box::from(platform.label.as_str()),
+            constraints: rows(&platform.constraints),
+            exec_properties: rows(&platform.exec_properties),
+        }
+    }
+}
+
+impl OwnerProviderWitness {
+    pub(crate) fn origin(value: &ProviderValue) -> Option<&crate::PublishedValueRef> {
+        match value {
+            ProviderValue::Occurrence(provider) => provider.original_origin(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn from_value(value: &ProviderValue) -> Self {
+        if let ProviderValue::PlatformInfo(platform) = value {
+            return Self::Platform(OwnerPlatformWitness::from_platform(platform));
+        }
+        match Self::origin(value) {
+            Some(origin) => Self::Projected(origin.clone()),
+            None => Self::Native(value.clone()),
+        }
+    }
+
+    fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
+        match (self, other) {
+            (Self::Projected(left), Self::Projected(right)) => {
+                left.publication_eq_with(right, state)
+            }
+            (Self::Native(left), Self::Native(right)) => left.publication_eq_with(right, state),
+            (Self::Platform(left), Self::Platform(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl OwnerDependencyProviderWitnesses {
+    pub(crate) fn native(providers: ProviderCollection) -> Self {
+        Self(OwnerProviderWitnesses::Native(providers))
+    }
+
+    pub(crate) fn mixed(providers: SmallMap<ProviderIdentity, OwnerProviderWitness>) -> Self {
+        Self(OwnerProviderWitnesses::Mixed(Arc::new(providers)))
+    }
+
+    pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
+        match (&self.0, &other.0) {
+            (OwnerProviderWitnesses::Native(left), OwnerProviderWitnesses::Native(right)) => {
+                left.publication_eq_with(right, state)
+            }
+            (OwnerProviderWitnesses::Mixed(left), OwnerProviderWitnesses::Mixed(right)) => {
+                left.len() == right.len()
+                    && left.iter_hashed().all(|(key, value)| {
+                        right
+                            .get_hashed(key)
+                            .is_some_and(|other| value.publication_eq_with(other, state))
+                    })
+            }
+            _ => false,
+        }
+    }
+}

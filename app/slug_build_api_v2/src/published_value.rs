@@ -333,6 +333,9 @@ struct PublishedValueArenaStorage {
     source_body_paid: Box<[bool]>,
     shape: PublicationShape,
     local_shape: PublicationShape,
+    // Logical arena rows in the exact retained closure. Owner payloads pay
+    // for their own native values independently.
+    projection_rows: usize,
     // Count private descriptor bodies and guarded pages at each scope.
     resident_nodes: u32,
     local_resident_nodes: u32,
@@ -535,6 +538,12 @@ impl PublishedValueArena {
     }
     pub fn shape(&self) -> PublicationShape {
         self.0.shape
+    }
+
+    pub(crate) fn projection_forecast_bytes(&self) -> Option<usize> {
+        self.0
+            .projection_rows
+            .checked_mul(crate::analysis_value::published_projection_forecast())
     }
 }
 impl PublishedValueRef {

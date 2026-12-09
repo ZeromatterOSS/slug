@@ -1,12 +1,21 @@
 use std::hash::Hash;
 use std::mem::size_of;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::RunfilesSymlink;
+use slug_build_api_v2::published_value::PublishedDepsetInput;
+use slug_build_api_v2::published_value::PublishedEdge;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedOriginalBinding;
+use slug_build_api_v2::published_value::PublishedRootSlot;
+use slug_build_api_v2::published_value::PublishedValueArena;
+use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
 use slug_identity_v2::CanonicalLabel;
 use slug_loading_v2::provider::StarlarkDepset;
 use slug_loading_v2::provider::alloc_budgeted_starlark_depset;
@@ -18,6 +27,7 @@ use starlark::values::ValueLike;
 use super::*;
 use crate::analysis_value::AnalysisValueMaterializer;
 use crate::analysis_value::StarlarkRunfilesSymlink;
+use crate::analysis_value::published::project::Projector;
 
 fn diamond<T: Clone + Eq + Hash>(leaf: impl Fn(&str) -> T) -> (Depset<T>, Depset<T>) {
     let order = DepsetOrder::Preorder;
@@ -67,6 +77,94 @@ fn assert_diamond<'v>(
     };
     assert_eq!(leaf_text(*first), "shared");
     assert_eq!(leaf_text(*second), "second");
+}
+
+#[test]
+fn projected_depset_alias_pays_child_wrapper_only_when_demanded() {
+    #[derive(Debug)]
+    struct OriginalSlots;
+
+    impl PublishedOriginalBinding for OriginalSlots {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            4
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let leaves = ["left", "right"].map(|text| {
+        let node = draft.reserve().unwrap();
+        let atom = draft.native_atom(AnalysisValue::string(text)).unwrap();
+        draft.set_node(node, PublishedNode::Native(atom)).unwrap();
+        node
+    });
+    let child = draft.reserve().unwrap();
+    let alias = draft.reserve().unwrap();
+    for (node, order, inputs) in [
+        (
+            child,
+            DepsetOrder::Default,
+            leaves
+                .map(|leaf| PublishedDepsetInput::direct(PublishedEdge::Local(leaf)))
+                .to_vec(),
+        ),
+        (
+            alias,
+            DepsetOrder::Preorder,
+            vec![PublishedDepsetInput::transitive(PublishedEdge::Local(
+                child,
+            ))],
+        ),
+    ] {
+        draft
+            .set_depset(
+                node,
+                order,
+                AnalysisValueType::String,
+                1,
+                AnalysisDepsetOccurrence::new(),
+                &inputs,
+            )
+            .unwrap();
+    }
+    for (slot, node) in leaves.into_iter().chain([child, alias]).enumerate() {
+        draft
+            .set_original_slot(node, PublishedRootSlot::new(slot).unwrap())
+            .unwrap();
+    }
+    let arena = draft.seal(Arc::new(OriginalSlots)).unwrap();
+    let mut projector = Projector::default();
+    let alias = projector.value(&arena.value(alias).unwrap()).unwrap();
+    let (alias_bytes, alias_count) = projector.outward_budget_for_test();
+    assert_eq!(alias_count, 3);
+
+    let original = arena.value(child).unwrap();
+    let child = projector.value(&original).unwrap();
+    let (child_bytes, child_count) = projector.outward_budget_for_test();
+    assert!(child_bytes > alias_bytes);
+    assert_eq!(child_count, alias_count + 1);
+    let (AnalysisValueKind::Depset(alias), AnalysisValueKind::Depset(child_store)) =
+        (alias.kind(), child.kind())
+    else {
+        panic!("expected projected depsets");
+    };
+    assert_eq!(alias.order(), DepsetOrder::Preorder);
+    assert_eq!(child_store.order(), DepsetOrder::Default);
+    assert!(alias.shares_store_with(child_store));
+    assert!(alias.shares_successors_with(child_store));
+    assert!(!alias.occurrence().shares_with(&child_store.occurrence()));
+
+    let warm = projector.value(&original).unwrap();
+    assert!(warm.shares_storage_with(&child));
+    assert_eq!(
+        projector.outward_budget_for_test(),
+        (child_bytes, child_count)
+    );
 }
 
 #[test]

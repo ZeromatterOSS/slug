@@ -9,6 +9,18 @@ pub(super) struct ProjectionBudget {
     failed: bool,
 }
 impl ProjectionBudget {
+    fn byte_refusal(&self, phase: &str, requested: usize) -> String {
+        format!(
+            "combined native projection byte limit ({phase}, retained={}, temporary={}, requested={requested})",
+            self.used, self.temporary,
+        )
+    }
+
+    #[cfg(test)]
+    pub(super) fn used(&self) -> usize {
+        self.used
+    }
+
     pub(super) fn poison(&mut self) {
         self.failed = true;
     }
@@ -24,7 +36,7 @@ impl ProjectionBudget {
             }
             None => {
                 self.failed = true;
-                Err("combined native projection byte limit".into())
+                Err(self.byte_refusal("outward retained storage", bytes))
             }
         }
     }
@@ -48,7 +60,7 @@ impl ProjectionBudget {
                 .admit(arena, BYTE_LIMIT - budget.used - budget.temporary)
                 .map_err(|error| match error {
                     PublishedValueError::Limit("projection storage bytes") => {
-                        "combined native projection byte limit".into()
+                        budget.byte_refusal("resident arena admission", arena.shape().bytes)
                     }
                     other => other.to_string(),
                 })?;
@@ -88,7 +100,7 @@ impl ProjectionBudget {
                 .temporary
                 .checked_add(growth)
                 .filter(|total| *total <= BYTE_LIMIT - budget.used)
-                .ok_or("combined native projection byte limit")?;
+                .ok_or_else(|| budget.byte_refusal("temporary construction storage", growth))?;
             budget.temporary = temporary;
             *credit += growth;
             Ok(())
@@ -162,12 +174,6 @@ pub(super) fn caller_temporary_peak(nodes: usize, edges: usize) -> Result<usize,
     Ok(total)
 }
 
-pub(super) fn caller_retained_peak(nodes: usize) -> Result<usize, String> {
-    map_peak::<PublishedValueIdentity, AnalysisDepset>(nodes)?
-        .checked_add(map_peak::<PublishedValueIdentity, AnalysisValue>(nodes)?)
-        .ok_or_else(|| "projection memo forecast".into())
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -205,10 +211,9 @@ mod tests {
         b.admit_arena(&first.clone()).unwrap();
         assert_eq!(b.used, used);
         b.admit_arena(&second).unwrap();
-        assert_eq!(b.used, used + second.shape().bytes);
+        assert_eq!(b.used - used, second.shape().bytes);
     }
-    #[test]
-    fn projection_covers_an_imported_child_with_the_admitted_root_closure() {
+    fn list_with_imported_leaf() -> (PublishedValueRef, PublishedValueArena) {
         let child = arena();
         let mut b = PublishedValueArenaBuilder::new();
         let import = b.import(child.clone()).unwrap();
@@ -236,17 +241,122 @@ mod tests {
             }
         }
         let parent = b.seal(Arc::new(ImportedOriginals(child.clone()))).unwrap();
-        let mut projector = Projector::default();
-        projector.budget.admit_arena(&parent).unwrap();
-        projector
-            .budget
-            .charge(BYTE_LIMIT - projector.budget.used)
-            .unwrap();
-        let projected = projector.value(&parent.value(root).unwrap()).unwrap();
-        assert!(matches!(projected.kind(), AnalysisValueKind::List(values) if values.len() == 1));
-        projector.budget.admit_arena(&child).unwrap();
-        assert_eq!(projector.budget.used, BYTE_LIMIT);
+        (parent.value(root).unwrap(), child)
     }
+
+    #[test]
+    fn projection_covers_an_imported_child_with_the_admitted_root_closure() {
+        let (original, child) = list_with_imported_leaf();
+        let temporary = size_of::<AnalysisValue>();
+        let retained = 3 * AnalysisValue::storage_allocation_bytes()
+            + arc_bytes::<AnalysisValue>(1).unwrap()
+            + map_peak::<PublishedValueIdentity, AnalysisValue>(2).unwrap();
+        for accepts in [true, false] {
+            let mut projector = Projector::default();
+            projector.budget.admit_arena(original.arena()).unwrap();
+            let headroom = retained + temporary - usize::from(!accepts);
+            projector
+                .budget
+                .charge(BYTE_LIMIT - projector.budget.used - headroom)
+                .unwrap();
+            let result = projector.value(&original);
+            if accepts {
+                let projected = result.unwrap();
+                assert!(
+                    matches!(projected.kind(), AnalysisValueKind::List(values) if values.len() == 1)
+                );
+                projector.budget.admit_arena(&child).unwrap();
+                assert_eq!(projector.budget.used, BYTE_LIMIT - temporary);
+                projector.value(&original).unwrap();
+                assert_eq!(projector.budget.used, BYTE_LIMIT - temporary);
+            } else {
+                assert!(result.is_err());
+                assert!(projector.value(&original).is_err());
+            }
+            assert_eq!(projector.budget.temporary, 0);
+        }
+    }
+
+    #[test]
+    fn owner_admission_pays_independent_projected_allocations_after_projector_drop() {
+        let (original, child) = list_with_imported_leaf();
+        let (first, alias, independent) = {
+            let mut projector = Projector::default();
+            let mut other = Projector::default();
+            (
+                projector.value(&original).unwrap(),
+                projector.value(&original).unwrap(),
+                other.value(&original).unwrap(),
+            )
+        };
+        assert!(first.shares_storage_with(&alias));
+        assert!(!first.shares_storage_with(&independent));
+        assert!(first.publication_eq(&independent));
+        let AnalysisValueKind::List(items) = independent.kind() else {
+            panic!("expected projected list");
+        };
+        let independent_leaf = &items[0];
+        assert_eq!(
+            independent_leaf
+                .original_origin()
+                .unwrap()
+                .arena()
+                .identity(),
+            child.identity()
+        );
+
+        let seeded = || {
+            let mut owner = PublishedValueArenaBuilder::new();
+            owner.audit_owner_native(&first).unwrap();
+            owner
+        };
+        let retain = |owner: &mut PublishedValueArenaBuilder, value: &AnalysisValue| {
+            let before = owner.owner_draft_shape().bytes;
+            owner.audit_owner_native(value).unwrap();
+            owner.owner_draft_shape().bytes - before
+        };
+        let mut owner = seeded();
+        let origins = owner
+            .imports()
+            .iter()
+            .map(PublishedValueArena::identity)
+            .collect::<Vec<_>>();
+        assert!(origins.contains(&original.arena().identity()));
+        let alias_bytes = retain(&mut owner, &alias);
+        let before = owner.charged_bytes();
+        let independent_bytes = retain(&mut owner, &independent);
+        let admission_bytes = owner.charged_bytes() - before;
+        assert!(
+            owner
+                .imports()
+                .iter()
+                .map(PublishedValueArena::identity)
+                .eq(origins)
+        );
+
+        let mut child_paid = seeded();
+        retain(&mut child_paid, independent_leaf);
+        let root_bytes = retain(&mut child_paid, &independent);
+        assert!(root_bytes > alias_bytes);
+        assert!(independent_bytes > root_bytes);
+
+        for deficit in 0..=1 {
+            let mut owner = seeded();
+            retain(&mut owner, &alias);
+            owner
+                .charge_bytes(BYTE_LIMIT - owner.charged_bytes() - admission_bytes + deficit)
+                .unwrap();
+            let result = owner.audit_owner_native(&independent);
+            if deficit == 0 {
+                result.unwrap();
+                assert_eq!(owner.charged_bytes(), BYTE_LIMIT);
+            } else {
+                assert!(matches!(result, Err(PublishedValueError::ByteBudget(_))));
+                assert!(owner.charge_bytes(0).is_err());
+            }
+        }
+    }
+
     #[test]
     fn phase_budget_carries_nested_and_completed_peaks_without_extra_pool() {
         let first = arena();
@@ -310,13 +420,16 @@ mod tests {
         let AnalysisValueKind::Depset(native) = first.kind() else {
             panic!("expected an empty depset");
         };
-        let retained = caller_retained_peak(1).unwrap() + native.local_store_bytes();
+        let wrapper = 2 * AnalysisValue::storage_allocation_bytes();
+        let retained = map_peak::<PublishedValueIdentity, AnalysisDepset>(1).unwrap()
+            + map_peak::<PublishedValueIdentity, AnalysisValue>(1).unwrap()
+            + wrapper
+            + native.local_store_bytes();
         assert_eq!(projector.budget.used, initial + retained);
         assert_eq!(projector.budget.temporary, 0);
 
         let construction = AnalysisDepset::local_graph_storage_upper_bound(1, 0).unwrap();
-        let second_peak =
-            caller_temporary_peak(1, 0).unwrap() + caller_retained_peak(1).unwrap() + construction;
+        let second_peak = caller_temporary_peak(1, 0).unwrap() + construction;
         projector
             .budget
             .charge(BYTE_LIMIT - projector.budget.used - second_peak)
@@ -326,7 +439,10 @@ mod tests {
             panic!("expected another empty depset");
         };
         assert!(!native.shares_store_with(other));
-        assert_eq!(projector.budget.used, BYTE_LIMIT - second_peak + retained);
+        assert_eq!(
+            projector.budget.used,
+            BYTE_LIMIT - second_peak + wrapper + other.local_store_bytes()
+        );
         assert_eq!(projector.budget.temporary, 0);
     }
     #[test]
@@ -353,8 +469,8 @@ mod tests {
         assert!(caller_temporary_peak(1, 0).unwrap() >= empty);
         assert!(caller_temporary_peak(0, 1).unwrap() >= empty);
         assert!(caller_temporary_peak(usize::MAX, 1).is_err());
-        assert!(caller_retained_peak(0).unwrap() > 0);
-        assert!(caller_retained_peak(usize::MAX).is_err());
+        assert!(map_peak::<PublishedValueIdentity, AnalysisValue>(0).unwrap() > 0);
+        assert!(map_peak::<PublishedValueIdentity, AnalysisValue>(usize::MAX).is_err());
         assert!(
             map_peak::<PublishedValueIdentity, AnalysisDepset>(1).unwrap()
                 > 4 * std::mem::size_of::<(PublishedValueIdentity, AnalysisDepset)>()
@@ -369,7 +485,7 @@ mod tests {
         let original = budget.used;
         assert!(
             original > arena.shape().bytes,
-            "arena-map storage shares the ledger"
+            "the arena map shares the ledger"
         );
         budget.charge(64 * 1024 * 1024 - original).unwrap();
         assert_eq!(budget.used, 64 * 1024 * 1024);

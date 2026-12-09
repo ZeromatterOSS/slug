@@ -10,6 +10,15 @@ pub(super) fn validate_depset(
     o: &PublishedValueRef,
     depth: usize,
 ) -> Result<(), PublishedValueError> {
+    validate_depset_budgeted(d, o, depth, |_| Ok(()))
+}
+
+pub(crate) fn validate_depset_budgeted(
+    d: &AnalysisDepset,
+    o: &PublishedValueRef,
+    depth: usize,
+    mut reserve: impl FnMut(usize) -> Result<(), PublishedValueError>,
+) -> Result<(), PublishedValueError> {
     if depth > DEPTH_LIMIT {
         return Err(PublishedValueError::Limit("projection depth"));
     }
@@ -22,10 +31,11 @@ pub(super) fn validate_depset(
         &mut visits,
         &mut scratch,
         std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>() * 2,
+        &mut reserve,
     )?;
     pending.push((d.clone(), o.clone()));
     while let Some((actual, original)) = pending.pop() {
-        charge_depset_validation(&mut visits, &mut scratch, 0)?;
+        charge_depset_validation(&mut visits, &mut scratch, 0, &mut reserve)?;
         let PublishedNode::Depset(row) = original.node() else {
             return Err(PublishedValueError::Invalid("depset row"));
         };
@@ -48,6 +58,7 @@ pub(super) fn validate_depset(
             std::mem::size_of_val(&key)
                 .saturating_add(std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>())
                 .saturating_mul(3),
+            &mut reserve,
         )?;
         seen.insert(key, (actual.clone(), original));
         let PublishedNode::Depset(row) = canonical.node() else {
@@ -56,7 +67,7 @@ pub(super) fn validate_depset(
         let inputs = canonical.arena().depset_inputs(row)?;
         let mut expected = inputs.iter();
         for successor in actual.successors() {
-            charge_depset_validation(&mut visits, &mut scratch, 0)?;
+            charge_depset_validation(&mut visits, &mut scratch, 0, &mut reserve)?;
             let input = expected
                 .next()
                 .ok_or(PublishedValueError::Invalid("depset successors"))?;
@@ -69,6 +80,7 @@ pub(super) fn validate_depset(
                         &mut visits,
                         &mut scratch,
                         std::mem::size_of::<(AnalysisDepset, PublishedValueRef)>() * 2,
+                        &mut reserve,
                     )?;
                     pending.push((value, canonical.arena().resolve(input.edge())?));
                 }
@@ -86,6 +98,7 @@ fn charge_depset_validation(
     visits: &mut usize,
     bytes: &mut usize,
     additional_bytes: usize,
+    reserve: &mut impl FnMut(usize) -> Result<(), PublishedValueError>,
 ) -> Result<(), PublishedValueError> {
     *visits = visits
         .checked_add(1)
@@ -95,6 +108,9 @@ fn charge_depset_validation(
         .checked_add(additional_bytes)
         .filter(|n| *n <= BYTE_LIMIT)
         .ok_or(PublishedValueError::Limit("depset validation scratch"))?;
+    if additional_bytes != 0 {
+        reserve(*bytes)?;
+    }
     Ok(())
 }
 

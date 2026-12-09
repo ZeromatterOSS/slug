@@ -152,8 +152,8 @@ fn artifact_with_labels(
         ),
     }
 }
-/// Common original native header and strict origin barrier. A successful
-/// owner-mode import is terminal; strict typed proof callers never import.
+/// Common original native header and strict origin barrier. Owner mode also
+/// pays the actual outward storage carried alongside the imported origin.
 pub(super) fn audit_header(
     b: &mut PublishedValueArenaBuilder,
     value: &AnalysisValue,
@@ -164,7 +164,9 @@ pub(super) fn audit_header(
     b.charge_bytes(std::mem::size_of::<AnalysisValue>())?;
     if let Some(origin) = value.original_origin() {
         if b.owner_audit {
-            b.import(origin.arena().clone())?;
+            b.with_owner_projection_origin(origin, |b| {
+                audit_owner_projection(b, value, origin, depth)
+            })?;
             return Ok(true);
         }
         return Err(PublishedValueError::Invalid("arena-bearing native atom"));
@@ -176,9 +178,60 @@ pub(super) fn audit(
     value: &AnalysisValue,
     depth: usize,
 ) -> Result<(), PublishedValueError> {
+    if b.owner_projection_active() {
+        return audit_projected_child(b, value, depth);
+    }
     if audit_header(b, value, depth)? {
         return Ok(());
     }
+    audit_body(b, value, depth, false)
+}
+
+pub(super) fn audit_projected_child(
+    b: &mut PublishedValueArenaBuilder,
+    value: &AnalysisValue,
+    depth: usize,
+) -> Result<(), PublishedValueError> {
+    if audit_header(b, value, depth)? {
+        return Ok(());
+    }
+    b.audit_owner_projection_storage(value, depth, |b| audit_body(b, value, depth, true))
+}
+
+fn audit_owner_projection(
+    b: &mut PublishedValueArenaBuilder,
+    value: &AnalysisValue,
+    origin: &PublishedValueRef,
+    depth: usize,
+) -> Result<(), PublishedValueError> {
+    b.audit_owner_projection_storage(value, depth, |b| {
+        let projected = value.projected();
+        if std::ptr::eq(projected, value) {
+            // Provider occurrences carry the origin in their own Arc body.
+            return audit_body(b, value, depth, true);
+        }
+        let backing = match origin.node() {
+            PublishedNode::Native(atom) => Some((atom.value(), atom.ordinary_depth())),
+            PublishedNode::SourceArtifact(file) => Some((origin.arena().source_artifact(file)?, 0)),
+            _ => None,
+        };
+        if let Some((backing, height)) = backing
+            && projected.shares_storage_with(backing)
+        {
+            return b.observe_depth(depth.saturating_add(height));
+        }
+        b.audit_owner_projection_storage(projected, depth, |b| {
+            audit_body(b, projected, depth, true)
+        })
+    })
+}
+
+fn audit_body(
+    b: &mut PublishedValueArenaBuilder,
+    value: &AnalysisValue,
+    depth: usize,
+    projected: bool,
+) -> Result<(), PublishedValueError> {
     match value.kind() {
         AnalysisValueKind::None | AnalysisValueKind::Boolean(_) => Ok(()),
         AnalysisValueKind::Number(n) => {
@@ -188,6 +241,12 @@ pub(super) fn audit(
             Ok(())
         }
         AnalysisValueKind::DottedVersion(v) => dotted_version(b, v, depth + 1),
+        AnalysisValueKind::String(_) if projected => text_storage(
+            b,
+            value
+                .projected_string_capacity()
+                .ok_or(PublishedValueError::Invalid("projected string backing"))?,
+        ),
         AnalysisValueKind::String(s) => text(b, s),
         AnalysisValueKind::Label(l) => label(b, l),
         AnalysisValueKind::Artifact(a) if depth == 0 => {
@@ -239,6 +298,7 @@ pub(super) fn audit(
             strings(b, v.inherited_environment())
         }
         AnalysisValueKind::Depset(d) => files(b, d, depth + 1),
+        _ if projected => owner::projected(b, value, depth),
         _ if b.owner_audit => owner::audit(b, value, depth),
         _ => Err(PublishedValueError::Unsupported(
             "native atom requires decomposed/audited class",
@@ -490,10 +550,16 @@ pub(super) fn files(
         let mut closed = share;
         d.visit_storage_accounted(|event| {
             depset::event(b, event, depth, &mut |b, v, depth| {
-                closed = closed
-                    && v.original_origin().is_none()
+                let raw_file = v.original_origin().is_none()
                     && matches!(v.kind(), AnalysisValueKind::Artifact(_));
-                if !b.reuse_checked_source_file(v, depth)? {
+                closed &= raw_file;
+                if b.owner_projection_active() && share && raw_file {
+                    // Keep canonical raw leaf facts for the closed store
+                    // proof even when its exact Arc has already been paid.
+                    audit_header(b, v, depth)?;
+                    audit_body(b, v, depth, false)?;
+                    b.audit_projected_file_arc(v, depth)?;
+                } else if b.owner_projection_active() || !b.reuse_checked_source_file(v, depth)? {
                     audit(b, v, depth)?;
                 }
                 Ok(())

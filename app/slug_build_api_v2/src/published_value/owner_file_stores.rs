@@ -6,8 +6,10 @@ use super::row_backing_accounting::RowBackingKind;
 use super::row_backing_accounting::source_artifact_visits;
 use super::*;
 use crate::AnalysisDepset;
+use crate::AnalysisValueKind;
 use crate::DepsetStorageCharge;
 use crate::RunfilesSymlinkDepset;
+use crate::depset::AccountedStorageEvent;
 use crate::depset::FileStoreBacking;
 use crate::providers::FileDepset;
 
@@ -182,6 +184,7 @@ struct StoreProof {
     shape: DepsetStorageCharge,
     relative_depth: usize,
     owner_admitted: bool,
+    projected_leaf_arcs_admitted: bool,
 }
 
 #[derive(Debug, Default)]
@@ -324,6 +327,67 @@ impl PublishedValueArenaBuilder {
         Ok(Some(proof.relative_depth))
     }
 
+    pub(in crate::published_value) fn audit_projected_file_arc(
+        &mut self,
+        leaf: &AnalysisValue,
+        depth: usize,
+    ) -> Result<(), PublishedValueError> {
+        if !self.source_artifact_rows.is_empty()
+            && let Some((key, _)) = leaf.source_artifact_backing()
+        {
+            self.charge_closure_visit()?;
+            // The exact address is guarded by the installed source row,
+            // which paid the allocation before publishing this anchor.
+            if self.source_artifact_rows.contains_key(&key) {
+                return self.observe_depth(depth);
+            }
+        }
+        self.audit_owner_projection_storage(leaf, depth, |_| Ok(()))
+    }
+
+    fn audit_file_store_leaf_arcs(
+        &mut self,
+        files: &AnalysisDepset,
+        depth: usize,
+    ) -> Result<(), PublishedValueError> {
+        let audit_leaf = |builder: &mut Self, value: &AnalysisValue| {
+            if value.original_origin().is_some()
+                || !matches!(value.kind(), AnalysisValueKind::Artifact(_))
+            {
+                return Err(PublishedValueError::Invalid(
+                    "projected file store leaf proof",
+                ));
+            }
+            // The closed store already paid each inline handle and full
+            // artifact body. Only the owning AnalysisValue Arc is missing.
+            builder.audit_projected_file_arc(value, depth.saturating_add(1))
+        };
+        self.charge_closure_visit()?;
+        if let Some(leaf) = files.inline_leaf() {
+            return audit_leaf(self, leaf);
+        }
+        files.visit_storage_accounted(|event| match event {
+            AccountedStorageEvent::Charge {
+                retained,
+                extra_work,
+            } => {
+                for _ in 0..retained.visits.saturating_add(extra_work) {
+                    self.charge_closure_visit()?;
+                }
+                if retained.bytes != 0 {
+                    // Each first discovery can grow the owning memo and pending
+                    // stack. Cover their buckets, controls and overlapping growth.
+                    let scratch = 40 * std::mem::size_of::<usize>();
+                    self.producer_scratch().charge_bytes(scratch)?;
+                    self.owner_file_stores.scratch_bytes += scratch;
+                }
+                Ok(())
+            }
+            AccountedStorageEvent::Node { .. } => Ok(()),
+            AccountedStorageEvent::Value { value, .. } => audit_leaf(self, value),
+        })
+    }
+
     /// Audit the whole physical store first, including hidden rows. The audit
     /// returns false when a leaf requires an occurrence-sensitive audit.
     fn audit_shared_file_store(
@@ -334,13 +398,23 @@ impl PublishedValueArenaBuilder {
     ) -> Result<(), PublishedValueError> {
         self.charge_closure_visit()?;
         let key = store.key();
+        let projected = self.owner_projection_active();
         if let Some(proof) = self.owner_file_stores.proofs.get(&key) {
             if !proof.guard.shares_store_with(store) {
                 return Err(PublishedValueError::Invalid("native file store guard"));
             }
             let shape = proof.shape;
             let owner_admitted = proof.owner_admitted;
+            let projected_files = match store {
+                FileStore::Files(files) if projected && !proof.projected_leaf_arcs_admitted => {
+                    Some(files)
+                }
+                _ => None,
+            };
             self.observe_depth(depth.saturating_add(proof.relative_depth))?;
+            if let Some(files) = projected_files {
+                self.audit_file_store_leaf_arcs(files, depth)?;
+            }
             if self.owner_audit && owner_admitted {
                 self.charge_visit()?;
             } else if self.owner_audit {
@@ -360,6 +434,14 @@ impl PublishedValueArenaBuilder {
                 if store.body_visits() as usize != shape.visits - 1 {
                     self.certify_file_body(store, shape.visits)?;
                 }
+            }
+            if projected_files.is_some() {
+                self.charge_closure_visit()?;
+                self.owner_file_stores
+                    .proofs
+                    .get_mut(&key)
+                    .unwrap()
+                    .projected_leaf_arcs_admitted = true;
             }
             return Ok(());
         }
@@ -406,6 +488,7 @@ impl PublishedValueArenaBuilder {
                 shape,
                 relative_depth: observed - depth,
                 owner_admitted: self.owner_audit,
+                projected_leaf_arcs_admitted: matches!(store, FileStore::Files(_)) && projected,
             },
         );
         debug_assert!(prior.is_none());
@@ -581,6 +664,75 @@ mod tests {
             .provider_value_atom_borrowed(&provider)
             .unwrap();
         assert_eq!(strict.retained_visits(), fresh.retained_visits());
+    }
+
+    #[test]
+    fn projected_store_promotes_exact_leaf_arcs_without_replaying_body_facts() {
+        let raw = files();
+        let source = files().to_list().pop().unwrap();
+        assert!(!source.shares_storage_with(raw.inline_leaf().unwrap()));
+        let mut producer = PublishedValueArenaBuilder::new();
+        let leaf = producer.reserve().unwrap();
+        producer.set_source_artifact(leaf, &source).unwrap();
+        producer
+            .set_original_slot(leaf, PublishedRootSlot(0))
+            .unwrap();
+        let root = producer.reserve().unwrap();
+        producer
+            .set_depset(
+                root,
+                raw.order(),
+                raw.element_type(),
+                raw.depth(),
+                raw.occurrence(),
+                &[PublishedDepsetInput::direct(PublishedEdge::Local(leaf))],
+            )
+            .unwrap();
+        producer
+            .set_original_slot(root, PublishedRootSlot(1))
+            .unwrap();
+        let arena = super::super::import_accounting::tests::finish(producer).unwrap();
+        let projected = AnalysisValue::with_original_origin(
+            AnalysisValue::depset(raw.clone()),
+            arena.value(root).unwrap(),
+        )
+        .unwrap();
+
+        let store = FileStore::Files(&raw).key();
+        let promote = |b: &mut PublishedValueArenaBuilder| {
+            b.with_owner_projection_origin(projected.original_origin().unwrap(), |b| {
+                native::files(b, &raw, 1)
+            })
+            .unwrap();
+        };
+        for strict in [false, true] {
+            let mut b = PublishedValueArenaBuilder::new();
+            b.import(arena.clone()).unwrap();
+            if strict {
+                b.strict_pure_certificate(|b| native::files(b, &raw, 1))
+                    .unwrap();
+            } else {
+                b.owner_audit = true;
+                native::files(&mut b, &raw, 1).unwrap();
+            }
+            b.owner_audit = true;
+            let proof = &b.owner_file_stores.proofs[&store];
+            let visits = if strict { proof.shape.visits } else { 1 };
+            assert!(!proof.projected_leaf_arcs_admitted);
+            let before = b.owner_draft_shape();
+            promote(&mut b);
+            let after = b.owner_draft_shape();
+            assert!(b.owner_file_stores.proofs[&store].projected_leaf_arcs_admitted);
+            assert_eq!(
+                after.bytes - before.bytes,
+                AnalysisValue::storage_allocation_bytes()
+            );
+            assert_eq!(after.visits - before.visits, visits);
+            promote(&mut b);
+            let repeated = b.owner_draft_shape();
+            assert_eq!(repeated.bytes, after.bytes);
+            assert_eq!(repeated.visits - after.visits, 1);
+        }
     }
 
     #[test]

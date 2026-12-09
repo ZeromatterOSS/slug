@@ -2737,7 +2737,12 @@ pub(crate) fn evaluate_loaded_rule(
                 .to_owned()
                 .into());
         };
-        provider_values[index] = Some(ProviderValue::Occurrence(provider.clone()));
+        let provider = publisher
+            .copy_returned_provider(provider)
+            .map_err(|cause| {
+                publication_error(format_args!("provider {index} frozen bind"), &cause)
+            })?;
+        provider_values[index] = Some(ProviderValue::Occurrence(provider));
     }
     let mut provider_values = provider_values
         .into_iter()
@@ -2770,6 +2775,9 @@ pub(crate) fn evaluate_loaded_rule(
             .map_err(|error| error.to_string())?,
         ));
     }
+    publisher
+        .charge_returned_provider_collection(&provider_values)
+        .map_err(|cause| publication_error(format_args!("provider collection"), &cause))?;
     let providers = ProviderCollection::new(provider_values).map_err(|error| error.to_string())?;
     if rule_capability
         .as_ref()

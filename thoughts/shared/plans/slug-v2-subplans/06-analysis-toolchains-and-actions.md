@@ -506,19 +506,20 @@ The completed owner memo records root membership. A repeat reference pays one
 lookup and its edge, and rechecks the full depth.
 The backing-lookup work and memo bytes expire with the draft. Owner completion
 accounts for the declared bodies and reference cells.
-All construction byte forecasts remain fully paid under one fixed 128 MiB joint
-publication policy, shared by retained closure and post-seal projection. This
-explicitly doubles the former aggregate resource envelope; it does not reduce
-byte amounts or establish memory fit. Independent source/token, Loading,
-runtime output/heap and Engine scratch/workspace policies remain 64 MiB.
-Failure poisoning is independent of these separate byte limits.
-A private borrowed scratch capability classifies only reviewed producer tables,
-proof bookkeeping and validator arrays that drop before publication. Successful
-seal excludes the same paid local scratch amount from both stored byte
-certificates, after validation returns; live charges are never refunded.
-Root vectors, source output, native/owner/shared bodies and unclassified mixed
-forecasts remain retained. This changes import exhaustion boundaries without
-claiming exact allocator bytes or completed-command memory fit.
+The 128 MiB publication bank covers retained bodies and construction forecasts.
+A borrowed scratch capability classifies reviewed producer tables, validation
+arrays and the provisional allowance for per-row outward wrappers. Successful
+seal excludes those charges from the stored byte certificates after validation.
+Projection admits the exact retained arena union and pays actual outward
+allocations under the 128 MiB combined projection bank. Native Args replay
+uses the conservative row forecast in its existing graph envelope. Root
+vectors, source output, native, owner and shared bodies carry retained charges.
+Owners that keep projected values admit the actual allocation bodies and
+provider field storage. Exact aliases reuse the paid wrapper allocation.
+Dependency validity records guarded provider origins and compares providers,
+executables and native inputs through one alias state.
+Independent source/token, Loading, runtime output/heap and Engine scratch and
+workspace policies use 64 MiB. Each admission failure poisons its own builder.
 Source conversion prepays complete final output, temporary Vec transfer backing
 and a constructor-local memo peak bounded by an explicit identity count before
 output clones. Native validation checks that count, pays the full fact pass before

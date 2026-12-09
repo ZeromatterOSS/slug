@@ -444,6 +444,26 @@ impl FrozenPublisher {
             .borrow_mut()
             .value(&self.published(node).map_err(|e| e.to_string())?)
     }
+
+    pub(super) fn copy_returned_provider(
+        &self,
+        provider: &ProviderOccurrence,
+    ) -> Result<ProviderOccurrence, String> {
+        self.projections
+            .borrow_mut()
+            .charge_provider_copy(provider)?;
+        Ok(provider.clone())
+    }
+
+    pub(super) fn charge_returned_provider_collection(
+        &self,
+        providers: &[ProviderValue],
+    ) -> Result<(), String> {
+        self.projections
+            .borrow_mut()
+            .charge_provider_collection(providers)
+    }
+
     pub(super) fn resource_original(
         &self,
         node: PublishedNodeId,

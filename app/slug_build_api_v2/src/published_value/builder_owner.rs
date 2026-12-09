@@ -113,15 +113,24 @@ impl PublishedValueArenaBuilder {
     pub(super) fn record_import_storage(
         &mut self,
         logical_nodes: usize,
+        projection_rows: usize,
         charge: crate::DepsetStorageCharge,
     ) -> Result<(), PublishedValueError> {
-        self.imported_nodes = self
+        let imported_nodes = self
             .imported_nodes
             .checked_add(logical_nodes)
             .ok_or_else(|| {
                 self.failed_budget = true;
                 PublishedValueError::Limit("logical import nodes")
             })?;
+        self.imported_projection_rows = self
+            .imported_projection_rows
+            .checked_add(projection_rows)
+            .ok_or_else(|| {
+                self.failed_budget = true;
+                PublishedValueError::Limit("import projection rows")
+            })?;
+        self.imported_nodes = imported_nodes;
         self.imported_resident_nodes += charge.nodes;
         self.imported_edges += charge.edges;
         self.import_bytes += charge.bytes;
@@ -172,6 +181,7 @@ impl PublishedValueArenaBuilder {
             + self.owner_backing_draft.certified_mapping_visits;
         shape.bytes -= self.retained_backings.scratch_bytes
             + self.configuration_scratch_bytes
+            + self.owner_projection_scratch_bytes
             + self.owner_file_stores.scratch_bytes
             + self.owner_backing_draft.scratch_bytes
             + self.shared_active_scratch_bytes;
