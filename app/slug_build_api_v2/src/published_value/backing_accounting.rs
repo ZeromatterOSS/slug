@@ -31,6 +31,7 @@ enum Backing {
     PackedEdges(usize),
     EdgePageDirectory(usize),
     LiteralPage(usize),
+    DerivedFilePage(usize),
     RunfilesEntries(usize),
     RunfilesPackage(usize),
     OwnerProviders(usize),
@@ -126,6 +127,17 @@ impl SharedBackingReuse {
             (_, Backing::NameTable(_)) => &mut self.name_visits,
             (_, Backing::PackedEdges(_) | Backing::EdgePageDirectory(_)) => &mut self.edge_words,
             (_, Backing::LiteralPage(_)) => &mut self.descriptor_rows,
+            (_, Backing::DerivedFilePage(_)) => {
+                // Each native certificate includes one fact for its owned
+                // artifact record. An exact page guards the allocation as
+                // well as the descriptor. Labels and paths keep their
+                // separate backing proofs.
+                self.row_backing_visits = self
+                    .row_backing_visits
+                    .checked_add(facts)
+                    .ok_or(PublishedValueError::Limit("shared derived File facts"))?;
+                &mut self.descriptor_rows
+            }
             (
                 _,
                 Backing::RunfilesEntries(_)
@@ -925,14 +937,13 @@ impl PublishedValueArenaBuilder {
     ) -> Result<(), PublishedValueError> {
         for page in pages {
             let (key, facts, bytes) = page.backing();
+            let backing = if page.is_derived_file() {
+                Backing::DerivedFilePage(key)
+            } else {
+                Backing::LiteralPage(key)
+            };
             self.charge_visit()?;
-            self.admit_backing(
-                shared,
-                Backing::LiteralPage(key),
-                facts,
-                bytes,
-                BackingRoute::Arena,
-            )?;
+            self.admit_backing(shared, backing, facts, bytes, BackingRoute::Arena)?;
         }
         Ok(())
     }

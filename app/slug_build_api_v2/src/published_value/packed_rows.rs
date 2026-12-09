@@ -553,9 +553,11 @@ impl PackedRows {
         }
         let code = self.code(ordinal);
         if let Some(literal) = code.checked_sub(self.encoding.literal_start) {
-            let page = self.literals.partition_point(|page| page.first <= literal);
+            let page = self
+                .literals
+                .partition_point(|page| u32::from(page.first) <= literal);
             let page = self.literals.get(page.checked_sub(1)?)?;
-            return page.rows.get((literal - page.first) as usize);
+            return page.rows.get((literal - u32::from(page.first)) as usize);
         }
         let Some(anchor) = self.encoding.target(index, code) else {
             let tag = (code - self.encoding.static_start) as usize

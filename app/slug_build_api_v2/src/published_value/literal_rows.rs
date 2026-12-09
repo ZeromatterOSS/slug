@@ -16,13 +16,23 @@ const GROUPS: usize = STRING_GROUPS + TEMPLATE_GROUPS;
 const DERIVED_OUTPUTS_PER_PAGE: u32 = 32;
 
 const _: () = assert!(BYTE_LIMIT <= u32::MAX as usize);
+const _: () = assert!(NODE_LIMIT <= 1 << u16::BITS);
+
+#[derive(Debug, Clone, Copy, Allocative)]
+enum PageKind {
+    Literal,
+    DerivedFile,
+}
 
 #[derive(Debug, Allocative)]
 pub(super) struct LiteralPage {
     pub(super) rows: Arc<[PublishedNode]>,
-    pub(super) first: u32,
+    pub(super) first: u16,
+    kind: PageKind,
     bytes: u32,
 }
+
+const _: () = assert!(size_of::<LiteralPage>() == size_of::<(Arc<[PublishedNode]>, u32, u32)>());
 
 impl LiteralPage {
     pub(super) fn backing(&self) -> (usize, usize, usize) {
@@ -31,6 +41,10 @@ impl LiteralPage {
             self.rows.len(),
             self.bytes as usize,
         )
+    }
+
+    pub(super) fn is_derived_file(&self) -> bool {
+        matches!(self.kind, PageKind::DerivedFile)
     }
 }
 
@@ -427,6 +441,7 @@ impl LiteralDraft {
             };
             selected.push(
                 page,
+                PageKind::Literal,
                 group.bytes,
                 group.offered,
                 group.representatives.iter().map(|row| row.row()),
@@ -439,6 +454,7 @@ impl LiteralDraft {
                 let offered = group.iter().map(|file| file.offered as usize).sum();
                 selected.push(
                     page,
+                    PageKind::DerivedFile,
                     bytes,
                     offered,
                     group.iter().map(|file| file.leader as usize),
@@ -458,6 +474,7 @@ impl SelectedLiterals {
     fn push(
         &mut self,
         page: Arc<[PublishedNode]>,
+        kind: PageKind,
         bytes: usize,
         offered: usize,
         representatives: impl Iterator<Item = usize>,
@@ -474,13 +491,14 @@ impl SelectedLiterals {
                 next = std::mem::replace(&mut self.codes[row], code).next();
             }
         }
-        let first = self.unique as u32;
+        let first = u16::try_from(self.unique).expect("first checked page ordinal");
         self.packed += offered;
         self.unique += page.len();
         self.bytes += bytes + size_of::<LiteralPage>();
         self.pages.push(LiteralPage {
             rows: page,
             first,
+            kind,
             bytes: bytes as u32,
         });
     }

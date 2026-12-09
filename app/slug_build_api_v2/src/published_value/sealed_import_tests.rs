@@ -258,9 +258,9 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
     let shared = values();
     let distinct = values();
     let scope = Arc::new(PackedEdgeStorage::default());
-    let make = |files: &[AnalysisValue; 2], reverse: bool| {
+    let make = |files: &[AnalysisValue; 2], reverse: bool, scope: Arc<PackedEdgeStorage>| {
         let mut draft = PublishedValueArenaBuilder::new();
-        draft.use_packed_edge_storage(Some(scope.clone()));
+        draft.use_packed_edge_storage(Some(scope));
         let atoms = [0, 1].map(|index| draft.native_atom_borrowed(&files[index]).unwrap());
         for index in 0..64 {
             let row = draft.reserve().unwrap();
@@ -276,9 +276,10 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
         }
         finish(draft).unwrap()
     };
-    let first = make(&shared, false);
-    let second = make(&shared, true);
-    let equal = make(&distinct, true);
+    let first = make(&shared, false, scope.clone());
+    let second = make(&shared, true, scope.clone());
+    let equal = make(&distinct, true, scope);
+    let separate_page = make(&shared, true, Arc::new(PackedEdgeStorage::default()));
     let row = PublishedNodeId::new(1).unwrap();
     let moved = PublishedNodeId::new(0).unwrap();
     assert!(std::ptr::eq(
@@ -301,7 +302,8 @@ fn derived_file_pages_share_exact_bodies_and_keep_arena_slots() {
         )
     };
     let (resident, facts) = import(&equal);
-    assert_eq!(import(&second), (resident - 2, facts - 2));
+    assert_eq!(import(&separate_page), (resident, facts));
+    assert_eq!(import(&second), (resident - 2, facts - 4));
 }
 
 #[test]
