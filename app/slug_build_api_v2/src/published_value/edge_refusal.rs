@@ -24,7 +24,9 @@ pub(super) struct EdgeTotals {
 impl EdgeTotals {
     pub(super) fn fits(&self) -> bool {
         self.checked_local.is_some_and(|total| total <= EDGE_LIMIT)
-            && self.checked_joint.is_some_and(|total| total <= EDGE_LIMIT)
+            && self
+                .checked_joint
+                .is_some_and(|total| total <= RETAINED_CLOSURE_EDGE_LIMIT)
     }
 }
 
@@ -46,7 +48,8 @@ pub struct PublicationEdgeRefusal {
     context: PublicationEdgeContext,
     used_owner_edges: usize,
     requested_edges: usize,
-    limit_edges: usize,
+    local_limit_edges: usize,
+    joint_limit_edges: usize,
     checked_owner_total: Option<usize>,
     direct_edges: usize,
     inline_edges: usize,
@@ -69,8 +72,13 @@ impl PublicationEdgeRefusal {
     pub fn requested_edges(&self) -> usize {
         self.requested_edges
     }
+    /// Maximum active backing and local reference edges.
     pub fn limit_edges(&self) -> usize {
-        self.limit_edges
+        self.local_limit_edges
+    }
+    /// Maximum logical references in the active and imported bodies combined.
+    pub fn joint_limit_edges(&self) -> usize {
+        self.joint_limit_edges
     }
     pub fn checked_owner_total(&self) -> Option<usize> {
         self.checked_owner_total
@@ -138,7 +146,8 @@ impl PublishedValueArenaBuilder {
             },
             used_owner_edges: self.owner_edges,
             requested_edges: requested,
-            limit_edges: EDGE_LIMIT,
+            local_limit_edges: EDGE_LIMIT,
+            joint_limit_edges: RETAINED_CLOSURE_EDGE_LIMIT,
             checked_owner_total: after.checked_owner,
             direct_edges: self.edge_view().len(),
             inline_edges: self.inline_edges,

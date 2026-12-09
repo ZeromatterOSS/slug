@@ -88,7 +88,11 @@ const _: () = assert!(RETAINED_CLOSURE_NODE_LIMIT <= u32::MAX as usize);
 pub const RETAINED_FACT_LIMIT: usize = 2 * NODE_LIMIT;
 /// Full certified facts in an arena or owner closure, after exact backing reuse.
 pub const RETAINED_CLOSURE_FACT_LIMIT: usize = 2 * RETAINED_FACT_LIMIT;
-pub const EDGE_LIMIT: usize = 524_288;
+// Give both edge envelopes the same sizing relative to their resident-node
+// envelopes. The edge checks remain independent of the actual node count.
+const EDGE_BUDGET_PER_NODE: usize = 8;
+pub const EDGE_LIMIT: usize = NODE_LIMIT * EDGE_BUDGET_PER_NODE;
+const RETAINED_CLOSURE_EDGE_LIMIT: usize = RETAINED_CLOSURE_NODE_LIMIT * EDGE_BUDGET_PER_NODE;
 /// Fixed aggregate publication forecast policy, shared by construction,
 /// retained owner/import/shared closure and post-seal projection admission.
 /// Independent source/token, runtime and Engine limits are unchanged.

@@ -1,3 +1,4 @@
+use super::super::import_accounting::tests::finish;
 use super::*;
 
 fn refusal(error: PublishedValueError) -> Box<PublicationEdgeRefusal> {
@@ -59,44 +60,84 @@ fn prior(stored: bool) -> PublishedValueArena {
     .unwrap()
 }
 
+fn wide_prior() -> PublishedValueArena {
+    const WIDTH: usize = 1024;
+    let uses = RETAINED_CLOSURE_EDGE_LIMIT - EDGE_LIMIT;
+    let mut b = PublishedValueArenaBuilder::new();
+    let leaf = b.reserve().unwrap();
+    let atom = b.native_atom(AnalysisValue::none()).unwrap();
+    b.set_node(leaf, PublishedNode::Native(atom)).unwrap();
+    b.set_original_slot(leaf, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let range = b
+        .append_edges(&[PublishedEdge::Local(leaf); WIDTH])
+        .unwrap();
+    for _ in 0..uses / WIDTH {
+        let row = b.reserve().unwrap();
+        b.set_node(row, PublishedNode::Tuple(range)).unwrap();
+        b.set_original_slot(row, PublishedRootSlot::new(row.index()).unwrap())
+            .unwrap();
+    }
+    let arena = finish(b).unwrap();
+    assert_eq!(arena.0.local_shape.edges, uses);
+    arena
+}
+
 #[test]
 fn sealed_edge_membership_governs_import_boundary_for_both_backings() {
+    let wide = wide_prior();
+    let wide_uses = wide.0.local_shape.edges;
     for stored in [false, true] {
         let arena = prior(stored);
         assert_eq!(arena.0.local_shape.edges, 1);
         assert_eq!(arena.shape().edges, 1);
 
-        let mut exact = PublishedValueArenaBuilder::new();
-        // The member and stored declaration each count once.
-        exact.charge_owner_edges(EDGE_LIMIT - 2).unwrap();
-        let id = exact.import(arena.clone()).unwrap();
-        assert_eq!(exact.imported_edges, 1);
-        assert_eq!(exact.complete_shape().unwrap().edges, EDGE_LIMIT);
+        let at_limit = || {
+            let mut b = PublishedValueArenaBuilder::new();
+            b.import(wide.clone()).unwrap();
+            // The member and stored declaration each count once.
+            b.charge_owner_edges(EDGE_LIMIT - 3).unwrap();
+            let id = b.import(arena.clone()).unwrap();
+            (b, id)
+        };
+        let (mut exact, id) = at_limit();
+        assert_eq!(exact.imported_edges, wide_uses + 1);
+        assert_eq!(exact.local_shape().edges, EDGE_LIMIT - 1);
         let visits = exact.charged_visits();
         exact.audit_arena_closure(&arena, 0).unwrap();
         assert_eq!(exact.import(arena.clone()).unwrap(), id);
-        assert_eq!(exact.imports().len(), 1);
-        assert_eq!(exact.complete_shape().unwrap().edges, EDGE_LIMIT);
+        assert_eq!(exact.imports().len(), 2);
         assert!(exact.charged_visits() > visits);
+        assert_eq!(
+            finish(exact).unwrap().shape().edges,
+            RETAINED_CLOSURE_EDGE_LIMIT
+        );
 
-        let mut over = PublishedValueArenaBuilder::new();
-        over.charge_owner_edges(EDGE_LIMIT).unwrap();
-        let refusal = refusal(over.import(arena).unwrap_err());
+        let (mut over, id) = at_limit();
+        let refusal = refusal(over.import(prior(stored)).unwrap_err());
         assert_eq!(refusal.context(), PublicationEdgeContext::ImportBody);
         assert_eq!(refusal.requested_edges(), 1);
-        assert_eq!(refusal.checked_owner_total(), Some(EDGE_LIMIT));
-        assert_eq!(refusal.checked_local_total(), Some(EDGE_LIMIT));
-        assert_eq!(refusal.checked_joint_total(), Some(EDGE_LIMIT + 1));
-        assert_eq!(over.imported_edges, 0);
-        assert!(over.imports.is_empty());
+        assert_eq!(refusal.limit_edges(), EDGE_LIMIT);
+        assert_eq!(refusal.joint_limit_edges(), RETAINED_CLOSURE_EDGE_LIMIT);
+        assert_eq!(refusal.checked_owner_total(), Some(EDGE_LIMIT - 1));
+        assert_eq!(refusal.checked_local_total(), Some(EDGE_LIMIT - 1));
+        assert_eq!(
+            refusal.checked_joint_before(),
+            Some(RETAINED_CLOSURE_EDGE_LIMIT)
+        );
+        assert_eq!(
+            refusal.checked_joint_total(),
+            Some(RETAINED_CLOSURE_EDGE_LIMIT + 1)
+        );
+        assert_eq!(over.imported_edges, wide_uses + 1);
+        assert_eq!(over.imports().len(), 2);
+        assert!(over.matches_import(id, &arena));
         assert!(over.charge_visit().is_err());
     }
 }
 
 #[test]
 fn sealed_import_diamond_counts_each_declaration_and_the_shared_body_once() {
-    use super::super::import_accounting::tests::finish;
-
     let branch = |leaf: PublishedValueArena| {
         let mut b = PublishedValueArenaBuilder::new();
         b.import(leaf).unwrap();
@@ -163,6 +204,7 @@ fn exact_mixed_edge_boundary_keeps_all_components_and_prior_poison() {
 #[test]
 fn stored_row_membership_fits_the_joint_limit_without_recounting_backing() {
     let mut b = tuple_builder(true);
+    b.import(wide_prior()).unwrap();
     b.import(prior(true)).unwrap();
     b.import(prior(true)).unwrap();
     let PublishedNode::Tuple(range) = b.node(PublishedNodeId::new(1).unwrap()).unwrap() else {
@@ -170,14 +212,15 @@ fn stored_row_membership_fits_the_joint_limit_without_recounting_backing() {
     };
     let range = *range;
     let target = b.reserve().unwrap();
-    let padding = EDGE_LIMIT - b.inline_edges - b.owner_edges - b.imported_edges - 1;
+    let padding =
+        RETAINED_CLOSURE_EDGE_LIMIT - b.inline_edges - b.owner_edges - b.imported_edges - 1;
     b.charge_owner_edges(padding).unwrap();
     b.set_node(target, PublishedNode::Tuple(range)).unwrap();
     let local = b.edges.len() + b.inline_edges + b.owner_edges;
     let joint = b.inline_edges + b.owner_edges + b.imported_edges;
     assert_eq!(local, EDGE_LIMIT - 1);
-    assert_eq!(joint, EDGE_LIMIT);
-    assert_eq!(joint + b.edges.len(), EDGE_LIMIT + 1);
+    assert_eq!(joint, RETAINED_CLOSURE_EDGE_LIMIT);
+    assert_eq!(joint + b.edges.len(), RETAINED_CLOSURE_EDGE_LIMIT + 1);
 
     let next = b.reserve().unwrap();
     let s = refusal(b.set_node(next, PublishedNode::Tuple(range)).unwrap_err());
@@ -185,8 +228,11 @@ fn stored_row_membership_fits_the_joint_limit_without_recounting_backing() {
     assert_eq!(s.requested_edges(), 1);
     assert_eq!(s.checked_local_before(), Some(EDGE_LIMIT - 1));
     assert_eq!(s.checked_local_total(), Some(EDGE_LIMIT));
-    assert_eq!(s.checked_joint_before(), Some(EDGE_LIMIT));
-    assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
+    assert_eq!(s.checked_joint_before(), Some(RETAINED_CLOSURE_EDGE_LIMIT));
+    assert_eq!(
+        s.checked_joint_total(),
+        Some(RETAINED_CLOSURE_EDGE_LIMIT + 1)
+    );
     assert!(b.node(next).is_err());
     assert_eq!(b.inline_edges, 2);
     assert!(b.charge_visit().is_err());
@@ -353,21 +399,26 @@ fn actual_owner_import_and_nested_shared_bodies_keep_first_context_and_guards() 
     let body = o.intrinsic_shape().edges;
     let imported = arena.0.local_shape.edges;
     let mut b = PublishedValueArenaBuilder::new();
-    b.charge_owner_edges(EDGE_LIMIT - 1 - body - 1 - imported + 1)
+    let wide = wide_prior();
+    let wide_id = b.import(wide.clone()).unwrap();
+    let prior_import_visits = b.import_visits;
+    b.charge_owner_edges(EDGE_LIMIT - b.owner_edges - 1 - body - 1)
         .unwrap();
     let s = refusal(b.audit_owner_shape(&o).unwrap_err());
     assert_eq!(s.context(), PublicationEdgeContext::ImportBody);
     assert_eq!(s.requested_edges(), imported);
-    assert_eq!(s.checked_joint_total(), Some(EDGE_LIMIT + 1));
-    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body + 1, 0));
-    assert_eq!(s.imported_edges(), 0);
-    assert_eq!(b.import_visits, 0);
-    assert!(
-        b.imports.is_empty()
-            && b.closure_seen.is_empty()
-            && b.owner_seen.is_empty()
-            && b.owner_roots.is_empty()
+    assert_eq!(s.checked_local_total(), Some(EDGE_LIMIT));
+    assert_eq!(
+        s.checked_joint_total(),
+        Some(RETAINED_CLOSURE_EDGE_LIMIT + 1)
     );
+    assert_eq!((s.owner_body_edges(), s.shared_body_edges()), (body + 1, 0));
+    assert_eq!(s.imported_edges(), wide.0.local_shape.edges);
+    assert_eq!(b.import_visits, prior_import_visits);
+    assert_eq!(b.imports().len(), 1);
+    assert!(b.matches_import(wide_id, &wide));
+    assert_eq!(b.closure_seen.len(), 1);
+    assert!(b.owner_seen.is_empty() && b.owner_roots.is_empty());
     assert!(b.charge_visit().is_err());
     drop((o, arena));
     assert!(weak.upgrade().is_some()); // Existing active import guard stays paid.

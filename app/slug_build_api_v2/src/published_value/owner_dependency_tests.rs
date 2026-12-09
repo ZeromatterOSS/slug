@@ -114,12 +114,15 @@ fn nested_owner_declarations_stay_in_the_exact_owner_body() {
     // owner-part declarations and one four-edge child body.
     for extra in 0..=1 {
         let mut b = PublishedValueArenaBuilder::new();
-        b.charge_owner_edges(EDGE_LIMIT - 12 + extra).unwrap();
         b.import(left.clone()).unwrap();
-        let result = b.import(right.clone());
+        b.import(right.clone()).unwrap();
+        assert_eq!(b.local_shape().edges, 8);
+        let padding = EDGE_LIMIT - b.local_shape().edges;
+        let result = b.charge_owner_edges(padding + extra);
         if extra == 0 {
             result.unwrap();
-            assert_eq!(seal(b, 0).shape().edges, EDGE_LIMIT);
+            assert_eq!(b.local_shape().edges, EDGE_LIMIT);
+            assert_eq!(seal(b, 0).shape().edges - padding, 12);
         } else {
             assert!(matches!(result, Err(PublishedValueError::EdgeBudget(_))));
             assert!(b.charge_visit().is_err());

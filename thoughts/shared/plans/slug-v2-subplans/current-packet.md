@@ -267,16 +267,18 @@ Offline Bazel returns the self-query label. Protected O3 runs reproduce all
 prior byte refusals. The narrow Bzlmod query then reaches frozen binding and
 requires 524,939 logical edges against 524,288.
 
-Sealed import and owner declarations count once. Repeated closure proofs
-spend bounded producer work. All 495 O3 Build API and 59 selected Analysis
-tests pass, including exact and one-over-limit admission and a shared import
-diamond with a distinct-body control.
+Sealed imports and owners retain their own declaration edges. Proof walks
+spend bounded producer work. All 497 O3 Build API and 59 selected Analysis
+tests pass, including exact and one-over-limit local and closure admission.
 
-The full protected O3 self-query reaches Bzlmod frozen binding at 629.51 s
-and 4,218,972 KiB peak RSS. It reproduces all 903 Generate entries and refuses
-at 543,479 joint logical edges, including 70 local edges. The edge guard
-holds at 524,288 and the supervised scratch is removed.
+The full protected O3 self-query reproduces all 903 Generate entries. The
+786,432-edge closure guard clears the prior 543,479-edge refusal with the
+524,288 active limit intact. At 628.93 s and 4,331,868 KiB peak RSS, Bzlmod
+frozen `DepInfo` binding refuses at 263,699 retained facts against 262,144.
+The supervised scratch is removed.
 
+The [prior traversal receipt](https://github.com/ZeromatterOSS/slug/blob/f9f7673222693fd70994500378b73a282779fd41/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L269-L280)
+records the original full edge refusal.
 The [prior freeze, capture and revision receipts](https://github.com/ZeromatterOSS/slug/blob/b81f11642864165d3d8dfa5a061b5d36eee3b589/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L264-L302)
 retain intermediate failure counts and timings.
 [Fresh Build][cold-build], [retained Build][prequeue-current] and

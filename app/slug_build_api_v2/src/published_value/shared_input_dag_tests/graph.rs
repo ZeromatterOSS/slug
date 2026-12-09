@@ -54,12 +54,15 @@ fn shared_diamond_declarations_are_retained_only_in_their_owning_bodies() {
     // and six intrinsic shared edges, including the shared leaf once.
     for extra in 0..=1 {
         let mut b = PublishedValueArenaBuilder::new();
-        b.charge_owner_edges(EDGE_LIMIT - 17 + extra).unwrap();
         b.import(left.clone()).unwrap();
-        let result = b.import(right.clone());
+        b.import(right.clone()).unwrap();
+        assert_eq!(b.local_shape().edges, 13);
+        let padding = EDGE_LIMIT - b.local_shape().edges;
+        let result = b.charge_owner_edges(padding + extra);
         if extra == 0 {
             result.unwrap();
-            assert_eq!(seal(b).shape().edges, EDGE_LIMIT);
+            assert_eq!(b.local_shape().edges, EDGE_LIMIT);
+            assert_eq!(seal(b).shape().edges - padding, 17);
         } else {
             assert!(matches!(result, Err(PublishedValueError::EdgeBudget(_))));
             assert!(b.charge_visit().is_err());
