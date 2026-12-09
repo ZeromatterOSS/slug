@@ -4,6 +4,7 @@ use std::hash::Hash;
 use std::mem::size_of;
 use std::sync::Arc;
 
+use super::NODE_LIMIT;
 use super::PublishedEdge;
 use super::PublishedNode;
 use super::PublishedNodeId;
@@ -328,6 +329,135 @@ fn observe_selected<'a>(
     Some(())
 }
 
+const LOCAL_FRONTIER_WORK_LIMIT: usize = 65_536;
+const LOCAL_FRONTIER_WORDS: usize = NODE_LIMIT.div_ceil(u64::BITS as usize);
+const _: () = assert!(
+    2 * LOCAL_FRONTIER_WORDS * size_of::<u64>()
+        + SELECTED_ROW_LIMIT * size_of::<PublishedNodeId>()
+        + size_of::<Vec<PublishedNodeId>>()
+        <= 96 * 1024
+);
+
+#[derive(Default)]
+struct LocalFrontier {
+    selected_rows: usize,
+    total_rows: usize,
+    selected_imports: usize,
+    total_imports: usize,
+    original_slots: usize,
+    provider_rows: usize,
+    depset_rows: usize,
+    native_rows: usize,
+    incomplete: bool,
+}
+
+impl fmt::Display for LocalFrontier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "selected-local-rows={}/{} direct-import-slots={}/{} original-slots={} provider/depset/native={}/{}/{}{}",
+            self.selected_rows,
+            self.total_rows,
+            self.selected_imports,
+            self.total_imports,
+            self.original_slots,
+            self.provider_rows,
+            self.depset_rows,
+            self.native_rows,
+            if self.incomplete { " incomplete" } else { "" },
+        )
+    }
+}
+
+/// Describes guard-local storage edges only. This does not certify that any
+/// unvisited row, import, or original binding can be dropped.
+pub(super) fn selected_local_frontier(
+    arena: &PublishedValueArena,
+    node: PublishedNodeId,
+) -> impl fmt::Display {
+    let mut out = LocalFrontier {
+        total_rows: arena.0.rows.len(),
+        total_imports: arena.imports().len(),
+        ..Default::default()
+    };
+    if observe_local_frontier(arena, node, &mut out).is_none() {
+        out.incomplete = true;
+    }
+    out
+}
+
+fn mark_coordinate(bits: &mut [u64], index: usize) -> Option<bool> {
+    let bit = 1u64 << (index % u64::BITS as usize);
+    let word = bits.get_mut(index / u64::BITS as usize)?;
+    let fresh = *word & bit == 0;
+    *word |= bit;
+    Some(fresh)
+}
+
+fn observe_local_frontier(
+    arena: &PublishedValueArena,
+    root: PublishedNodeId,
+    out: &mut LocalFrontier,
+) -> Option<()> {
+    let capacity = out.total_rows.min(SELECTED_ROW_LIMIT);
+    let mut pending = Vec::new();
+    pending.try_reserve_exact(capacity).ok()?;
+    let mut rows = [0; LOCAL_FRONTIER_WORDS];
+    let mut imports = [0; LOCAL_FRONTIER_WORDS];
+    let mut scheduled = 0;
+    let total_rows = out.total_rows;
+    let enqueue =
+        |node: PublishedNodeId, pending: &mut Vec<_>, rows: &mut [u64], scheduled: &mut usize| {
+            if node.index() >= total_rows {
+                return None;
+            }
+            if mark_coordinate(rows, node.index())? {
+                if *scheduled == capacity {
+                    return None;
+                }
+                *scheduled += 1;
+                pending.push(node);
+            }
+            Some(())
+        };
+    enqueue(root, &mut pending, &mut rows, &mut scheduled)?;
+    let mut work = LOCAL_FRONTIER_WORK_LIMIT;
+    let incomplete = || PublishedValueError::Limit("selected local frontier census");
+    while let Some(node) = pending.pop() {
+        spend(&mut work, 1)?;
+        out.selected_rows += 1;
+        out.original_slots += usize::from(arena.original_slot(node).is_some());
+        match arena.node(node).ok()? {
+            PublishedNode::Provider(_) => out.provider_rows += 1,
+            PublishedNode::Depset(_) => out.depset_rows += 1,
+            PublishedNode::Native(_) => out.native_rows += 1,
+            _ => {}
+        }
+        arena
+            .0
+            .visit_storage_edges(node, |edge| {
+                spend(&mut work, 1).ok_or_else(incomplete)?;
+                match edge {
+                    PublishedEdge::Local(child) => {
+                        enqueue(child, &mut pending, &mut rows, &mut scheduled)
+                            .ok_or_else(incomplete)?;
+                    }
+                    PublishedEdge::Imported { arena: import, .. } => {
+                        if import.index() >= out.total_imports {
+                            return Err(incomplete());
+                        }
+                        out.selected_imports += usize::from(
+                            mark_coordinate(&mut imports, import.index()).ok_or_else(incomplete)?,
+                        );
+                    }
+                }
+                Ok(())
+            })
+            .ok()?;
+    }
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::any::Any;
@@ -397,18 +527,36 @@ mod tests {
             arena: import,
             node: PublishedNodeId::new(0).unwrap(),
         };
-        let edges = b.compact_edges(&[edge; 2]).unwrap();
         let root = b.reserve().unwrap();
-        b.set_node(root, PublishedNode::List(edges)).unwrap();
+        let child = b.reserve().unwrap();
+        let unused_row = b.reserve().unwrap();
+        let root_edges = b.compact_edges(&[PublishedEdge::Local(child); 2]).unwrap();
+        let child_edges = b.compact_edges(&[edge; 2]).unwrap();
+        b.set_node(root, PublishedNode::List(root_edges)).unwrap();
+        b.set_node(child, PublishedNode::List(child_edges)).unwrap();
+        b.set_node(unused_row, PublishedNode::Cell { contents: None })
+            .unwrap();
         b.set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        b.set_original_slot(child, PublishedRootSlot::new(1).unwrap())
             .unwrap();
         let parent = b.seal(Arc::new(Originals(vec![imported, unused]))).unwrap();
         assert_eq!(
             selected_census(&parent, root).to_string(),
-            "selected-rows/arenas/edges=2/2/2"
+            "selected-rows/arenas/edges=3/2/4"
+        );
+        assert_eq!(
+            selected_local_frontier(&parent, root).to_string(),
+            "selected-local-rows=2/3 direct-import-slots=1/2 original-slots=2 provider/depset/native=0/0/0"
+        );
+        let missing = PublishedNodeId::new(3).unwrap();
+        assert!(
+            selected_census(&parent, missing)
+                .to_string()
+                .ends_with(" incomplete")
         );
         assert!(
-            selected_census(&parent, PublishedNodeId::new(1).unwrap())
+            selected_local_frontier(&parent, missing)
                 .to_string()
                 .ends_with(" incomplete")
         );

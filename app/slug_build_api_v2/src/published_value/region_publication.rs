@@ -15,6 +15,7 @@ use super::source_preparation::RelocatedSources;
 use super::*;
 use crate::published_value::region_import_census::census;
 use crate::published_value::region_import_census::selected_census;
+use crate::published_value::region_import_census::selected_local_frontier;
 
 pub struct RegionRootSlots {
     pub slots: Vec<(PublishedNodeId, PublishedRootSlot)>,
@@ -244,7 +245,12 @@ fn import_demands(region: &RebasedRegion, import: usize, arena: &PublishedValueA
         first_node
     };
     if let Some(node) = selected {
-        let _ = write!(demand, " first {}", selected_census(arena, node));
+        let _ = write!(
+            demand,
+            " {} first {}",
+            selected_local_frontier(arena, node),
+            selected_census(arena, node)
+        );
     }
     demand
 }
