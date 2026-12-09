@@ -42,9 +42,27 @@ is inferred.
 
 ## Selected extension scratch/process decision
 
-The [production cquery][scratch-volume] stops at the first crate-universe
-scratch path operation. The inactive scratch initializer owns the selected
-invocation prefix and the command's Source scope without a repository spec.
+### Ordinary command checkpoint
+
+The current O3 public self-cquery reaches the original extension's scratch
+Path and refuses `get_child` after 7.35 s. [Earlier receipt][ordinary-checkpoint]
+
+Evaluate the demanded extension with its observed inputs and emit a typed
+Need at the first unfinished scratch operation. Bzlmod binds the full extension
+identity, request and writer lease, operation index and exact predecessor.
+Core serves the Need on a confined command-owned scratch root after draining
+the DICE attempt. Exact replay completes ordinary repository declarations and
+events. Retire scratch on completion, refusal or cancellation.
+
+Pinned Bazel 9.2 defines exact operation order, Path and file behavior, and
+observable process results. Scratch spelling, quotas and lease identity are
+Slug-native. Networking, repin and cross-command process replay stay deferred.
+Reuse the [private handoff][ordinary-handoff] and [terminal replay][ordinary-terminal]
+proofs. The first protected command gate compares two independent extension
+owners with File, nonzero Execute, Read, another Execute and repository
+registration against pinned Bazel. Check warm input changes and failure
+cleanup before the public Slug self-cquery gate.
+
 The setup helper transfers its attached root and detached clone, then exits
 before rooted File and Download replay. The setup-only tmpfs is noexec and
 enforces 128 MiB and 4096 inode units. The workspace bank allows two live
@@ -82,9 +100,12 @@ The recursive lease retains both backings after reap. Native O3 checks cover
 the real loader alias, writable scratch, generator EROFS and refusal of another
 scratch namespace. [Paired workspace][selected-workspace].
 
-Complete runtime closure, access mediation, execution and output capture, and
-query plus locked generate remain open.
+The private installed runner passes locked Query and Generate. Ordinary
+command-owned activation remains open.
 
+[ordinary-checkpoint]: wp1225-generated-route-diagnostic-2026-11-30.json
+[ordinary-handoff]: wp1225-selected-command-handoff-2026-11-30.json
+[ordinary-terminal]: wp1225-selected-terminal-publication-2026-11-30.json
 [download-owner]: wp1225-selected-download-retention-2026-11-30.json
 [scratch-volume]: wp1225-selected-scratch-volume-2026-11-30.json
 [runtime-file]: wp1225-runtime-file-leaf-2026-11-30.json
