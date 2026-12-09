@@ -5,6 +5,7 @@ use std::mem::size_of;
 use starlark_map::StarlarkHashValue;
 
 use super::owner_runfiles::OwnerBackingKey;
+use super::owner_runfiles::VISITS_PER_ENTRY;
 use super::row_backing_accounting::BackingWord;
 use super::row_backing_accounting::BackingWordKey;
 use super::row_backing_accounting::BackingWords;
@@ -33,7 +34,7 @@ enum Backing {
     EdgePageDirectory(usize),
     LiteralPage(usize),
     DerivedFilePage(usize),
-    RunfilesEntries(usize),
+    RunfilesEntryNames(usize),
     RunfilesPackage(usize),
     OwnerProviders(usize),
     OutputGroupNames(usize),
@@ -130,7 +131,7 @@ impl SharedBackingReuse {
             (_, Backing::LiteralPage(_) | Backing::DerivedFilePage(_)) => &mut self.descriptor_rows,
             (
                 _,
-                Backing::RunfilesEntries(_)
+                Backing::RunfilesEntryNames(_)
                 | Backing::RunfilesPackage(_)
                 | Backing::OwnerProviders(_)
                 | Backing::OutputGroupNames(_)
@@ -731,7 +732,15 @@ impl PublishedValueArenaBuilder {
             for (key, mut visits) in backings.native_bodies() {
                 self.charge_visit()?;
                 let backing = match key {
-                    OwnerBackingKey::Entries(key) => Backing::RunfilesEntries(key),
+                    OwnerBackingKey::Entries(key) => {
+                        // Callable sources and Runfiles can retain the same
+                        // ordered rows. Runfiles also counts both names.
+                        let rows = visits / VISITS_PER_ENTRY;
+                        self.charge_visit()?;
+                        self.admit_backing(&mut shared, Backing::Mapping(key), rows, 0, route)?;
+                        visits -= rows;
+                        Backing::RunfilesEntryNames(key)
+                    }
                     OwnerBackingKey::Package(key) => Backing::RunfilesPackage(key),
                     OwnerBackingKey::Providers(key) => Backing::OwnerProviders(key),
                     OwnerBackingKey::OutputGroupNames(key) => Backing::OutputGroupNames(key),

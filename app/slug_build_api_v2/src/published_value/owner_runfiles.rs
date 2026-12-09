@@ -21,7 +21,7 @@ use crate::providers::DefaultInfoDetails;
 
 type Entries = Arc<[(ApparentRepoName, CanonicalRepoName)]>;
 // Each mapping row includes the row and both repository names.
-const VISITS_PER_ENTRY: usize = 3;
+pub(super) const VISITS_PER_ENTRY: usize = 3;
 // Package row, repository name, and mapping header. The optional path and
 // mapping group each contribute their own record when present.
 const PACKAGE_VISITS: usize = 3;
@@ -906,6 +906,66 @@ mod tests {
                 first.intrinsic_shape().visits + second.intrinsic_shape().visits - VISITS_PER_ENTRY
             )
         );
+    }
+
+    #[test]
+    fn callable_sources_share_only_exact_mapping_rows_with_runfiles_owners() {
+        use super::super::import_accounting::tests::finish;
+        use super::super::retained_facts::tests::code;
+        use super::super::retained_facts::tests::source;
+
+        let callable_source = source(64);
+        let entries = callable_source.data().root.repository_mapping.clone();
+        // Rebuild the names so their String capacities match the original.
+        let distinct_source = source(entries.len());
+        let distinct_entries = distinct_source.data().root.repository_mapping.clone();
+        assert_eq!(entries, distinct_entries);
+        assert!(!Arc::ptr_eq(&entries, &distinct_entries));
+        let mut callable = PublishedValueArenaBuilder::new();
+        code(&mut callable, callable_source);
+        let callable = finish(callable).unwrap();
+        let seal_owner = |entries| {
+            let owner = owner(entries, Vec::new());
+            let mut draft = PublishedValueArenaBuilder::new();
+            draft.audit_owner_shape(&owner).unwrap();
+            finish(draft).unwrap()
+        };
+        let shared = seal_owner(entries.clone());
+        let separate = seal_owner(distinct_entries);
+        assert_eq!(shared.shape().bytes, separate.shape().bytes);
+
+        for source_first in [false, true] {
+            for seeded in [false, true] {
+                let combined = |owner_arena: &PublishedValueArena| {
+                    let [first, next] = if source_first {
+                        [&callable, owner_arena]
+                    } else {
+                        [owner_arena, &callable]
+                    };
+                    let mut draft = PublishedValueArenaBuilder::new();
+                    if seeded {
+                        let mut proof = PublishedValueArenaBuilder::new();
+                        proof.keep_region_row_backing_index = true;
+                        proof.track_regional_row_overlaps();
+                        proof.import(first.clone()).unwrap();
+                        let index = proof.finish_regional_import_seed().unwrap().unwrap();
+                        draft.track_regional_row_overlaps();
+                        draft.register_import(first).unwrap();
+                        draft.audit_first_regional_import(first, &index).unwrap();
+                    } else {
+                        draft.import(first.clone()).unwrap();
+                    }
+                    draft.import(next.clone()).unwrap();
+                    finish(draft).unwrap().shape()
+                };
+                let reused = combined(&shared);
+                let separate = combined(&separate);
+                assert_eq!(separate.visits - reused.visits, entries.len());
+                assert_eq!(reused.bytes, separate.bytes);
+                assert_eq!(reused.edges, separate.edges);
+                assert_eq!(reused.depth, separate.depth);
+            }
+        }
     }
 
     #[test]
