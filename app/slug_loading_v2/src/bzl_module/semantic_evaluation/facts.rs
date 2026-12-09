@@ -2,6 +2,8 @@
 use std::hash::Hash;
 use std::hash::Hasher;
 
+use starlark_map::StarlarkHasher;
+
 use super::*;
 use crate::bzl_module::semantic_evaluation::budget::peak_context::FirstLedger;
 use crate::bzl_module::semantic_evaluation::budget::peak_context::PeakContext;
@@ -27,6 +29,34 @@ pub(crate) struct LocalFacts {
     pub(crate) bindings: Arc<[Binding]>,
     pub(crate) budget: budget::Budget,
     pub(crate) comparison: budget::Budget,
+    semantic_hash: u64,
+}
+impl LocalFacts {
+    pub(crate) fn new(
+        key: Arc<StableKey>,
+        source: Arc<[u8]>,
+        bindings: Arc<[Binding]>,
+        budget: budget::Budget,
+        comparison: budget::Budget,
+    ) -> Self {
+        let mut row = Self {
+            key,
+            source,
+            bindings,
+            budget,
+            comparison,
+            semantic_hash: 0,
+        };
+        // The reference plan accounts for environments in the semantic key.
+        let mut hasher = StarlarkHasher::new();
+        hash_local_fields(&row, &mut hasher);
+        row.semantic_hash = hasher.finish();
+        row
+    }
+
+    pub(crate) fn semantic_hash(&self) -> u64 {
+        self.semantic_hash
+    }
 }
 impl PartialEq for LocalFacts {
     fn eq(&self, other: &Self) -> bool {

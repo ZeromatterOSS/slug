@@ -332,18 +332,8 @@ fn union_pure_observations(
     left: &PathObservationEpoch,
     right: &PathObservationEpoch,
 ) -> Result<PathObservationEpoch, ObservedPathFrontierError> {
-    PathObservationEpoch::from_shared(
-        left.observations()
-            .iter()
-            .map(|(demand, result)| (demand.dupe(), result.dupe()))
-            .chain(
-                right
-                    .observations()
-                    .iter()
-                    .map(|(demand, result)| (demand.dupe(), result.dupe())),
-            ),
-    )
-    .map_err(ObservedPathFrontierError::from)
+    left.try_union(right)
+        .map_err(ObservedPathFrontierError::from)
 }
 
 #[rustfmt::skip]
@@ -4165,8 +4155,10 @@ mod tests {
             PathOperationResult::Present(Arc::from(&b"second"[..])),
         ));
         let left = PathObservationEpoch::from_shared([(demand.dupe(), first.dupe())]).unwrap();
-        let duplicate = PathObservationEpoch::from_shared([(demand.dupe(), first.dupe())]).unwrap();
+        let foreign_equal = Arc::new(first.as_ref().clone());
+        let duplicate = PathObservationEpoch::from_shared([(demand.dupe(), foreign_equal)]).unwrap();
         let merged = union_pure_observations(&left, &duplicate).unwrap();
+        assert!(merged.shares_observations(&left));
         assert!(Arc::ptr_eq(merged.get(&demand).unwrap(), &first));
         let conflicting = PathObservationEpoch::from_shared([(demand.dupe(), second)]).unwrap();
         let merge_error = union_pure_observations(&left, &conflicting).unwrap_err();

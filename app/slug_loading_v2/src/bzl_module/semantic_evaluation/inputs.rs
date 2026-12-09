@@ -69,7 +69,7 @@ impl Hash for PreparedSemanticBzlEvaluation {
         self.references.hash(h);
         self.rows.len().hash(h);
         for row in &*self.rows {
-            facts::hash_local_fields(row, h);
+            row.semantic_hash().hash(h);
         }
     }
 }
@@ -533,13 +533,13 @@ pub(crate) fn prepare<'a>(
                 .clone(),
         })
         .collect::<Vec<_>>();
-    let root = Arc::new(facts::LocalFacts {
+    let root = Arc::new(facts::LocalFacts::new(
         key,
-        source: source.clone(),
-        bindings: bindings.into(),
-        budget: local,
+        source.clone(),
+        bindings.into(),
+        local,
         comparison,
-    });
+    ));
     let actual = children
         .enumerate()
         .map(|(index, (_raw, child))| ActualChild {
