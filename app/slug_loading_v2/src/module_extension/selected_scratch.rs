@@ -258,7 +258,8 @@ pub(crate) async fn require_replay(
 type Outcome = SourcePreparationOutcome<
     Result<ObservedSelectedExtensionScratchPrefix, SelectedScratchPrefixError>,
 >;
-enum Evaluation {
+#[derive(Debug, Clone, Allocative, Dupe)]
+pub(crate) enum Evaluation {
     Checkpoint(ObservedSelectedExtensionScratchPrefix),
     Owner(OwnerPureDriver),
 }
@@ -273,6 +274,137 @@ enum EvaluationMode {
 impl EvaluationMode {
     fn can_complete_owner(self) -> bool {
         self != Self::Checkpoint
+    }
+}
+
+type DiscoveryOutcome = Result<SourcePreparationOutcome<Evaluation>, SelectedScratchPrefixError>;
+
+/// A completed checkpoint stays available in the live attempt that produced its Need.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+pub(crate) struct ExtensionDiscoveryKey(HostSelectedExtensionScratchPrefixKey);
+
+impl fmt::Display for ExtensionDiscoveryKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ordinary-discovery:{}", self.0)
+    }
+}
+
+#[async_trait]
+impl Key for ExtensionDiscoveryKey {
+    type Value = DiscoveryOutcome;
+
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        cancellation: &CancellationContext,
+    ) -> Self::Value {
+        active_discovery(ctx, &self.0).await?;
+        evaluate(ctx, &self.0, cancellation, EvaluationMode::Discover).await
+    }
+
+    fn equality(_: &Self::Value, _: &Self::Value) -> bool {
+        false
+    }
+
+    fn validity(_: &Self::Value) -> bool {
+        false
+    }
+
+    fn retain_transient_activation(value: &Self::Value) -> bool {
+        let Ok(SourcePreparationOutcome::Complete(Evaluation::Owner(
+            SourcePreparationOutcome::Complete(Ok((result, _))),
+        ))) = value
+        else {
+            return false;
+        };
+        result
+            .as_ref()
+            .as_ref()
+            .err()
+            .is_none_or(|error| !error.is_transient())
+    }
+}
+
+async fn active_discovery(
+    ctx: &mut DiceComputations<'_>,
+    key: &HostSelectedExtensionScratchPrefixKey,
+) -> Result<SelectedExtensionProcessInput, SelectedScratchPrefixError> {
+    let input = ctx
+        .compute(&SelectedExtensionProcessInputKey::new(key.workspace.dupe()))
+        .await
+        .map_err(|_| SelectedScratchPrefixError::operational())?;
+    let Some(input) = input else {
+        return Err(ReplayError::Inactive.into());
+    };
+    if matches!(
+        &input,
+        SelectedExtensionProcessInput::Discover(discovery)
+            if discovery.workspace == key.workspace && discovery.policy == key.policy
+    ) && ctx
+        .per_transaction_data()
+        .data
+        .get::<SelectedExtensionProcessInput>()
+        .is_ok_and(|authority| authority.same_instance(&input))
+    {
+        Ok(input)
+    } else {
+        Err(ReplayError::Inactive.into())
+    }
+}
+
+async fn compute_extension_discovery(
+    ctx: &mut DiceComputations<'_>,
+    key: HostSelectedExtensionScratchPrefixKey,
+) -> DiscoveryOutcome {
+    crate::dependency_cycle::compute_guarded(ctx, &ExtensionDiscoveryKey(key))
+        .await
+        .map_err(|_| SelectedScratchPrefixError::operational())?
+}
+
+/// Claim the checkpoint behind this command's Need in its original live attempt.
+#[doc(hidden)]
+pub async fn claim_discovered_extension_checkpoint(
+    ctx: &mut DiceComputations<'_>,
+    authority: &SelectedExtensionProcessInput,
+    prefix: &SelectedScratchPrefix,
+) -> Result<ObservedSelectedExtensionScratchPrefix, SelectedScratchPrefixError> {
+    if prefix.process_index() != 0 || prefix.predecessor().is_some() {
+        return Err(ReplayError::Foreign.into());
+    }
+    let key = HostSelectedExtensionScratchPrefixKey::new(
+        prefix.workspace().normalized_ref().dupe(),
+        prefix.owner().dupe(),
+        *prefix.policy(),
+    );
+    if !authority.same_instance(&active_discovery(ctx, &key).await?) {
+        return Err(ReplayError::Inactive.into());
+    }
+    let deadline = ctx
+        .per_transaction_data()
+        .data
+        .get::<SelectedScratchPreparationDeadline>()
+        .map_err(|_| SelectedScratchPrefixError::operational())?
+        .deadline();
+    let resources = ctx
+        .per_transaction_data()
+        .data
+        .get::<SelectedScratchResources>()
+        .map_err(|_| SelectedScratchPrefixError::operational())?
+        .dupe();
+    if Instant::now() >= deadline || !prefix.same_resources(&resources) {
+        return Err(SelectedScratchPrefixError::operational());
+    }
+    let outcome = compute_extension_discovery(ctx, key.clone()).await?;
+    match outcome {
+        SourcePreparationOutcome::Complete(Evaluation::Checkpoint(observed))
+            if Instant::now() < deadline
+                && observed.matches_key(&key)
+                && observed.same_resources(&resources)
+                && observed.prefix().same_instance(prefix) =>
+        {
+            Ok(observed)
+        }
+        _ => Err(ReplayError::Foreign.into()),
     }
 }
 
@@ -312,7 +444,7 @@ pub(super) async fn compute_observed_owner(
                     owner.owner.clone(),
                     discovery.policy,
                 );
-                evaluate(ctx, &key, cancellation, EvaluationMode::Discover).await
+                compute_extension_discovery(ctx, key).await
             }
         },
         _ if authority.is_some_and(|replay| replay.for_owner(owner)) => {

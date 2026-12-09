@@ -328,6 +328,41 @@ impl SourcePreparationNeeds {
         self.selected_extension_process.as_ref()
     }
 
+    /// Borrow an unaccompanied process checkpoint. A mixed frontier must remain
+    /// intact until its other preparation requests can also be handled.
+    pub fn only_selected_extension_process_request(&self) -> Option<&crate::SelectedScratchPrefix> {
+        let Self {
+            scratch_elf_metadata,
+            selected_extension_process,
+            root_module_bootstrap,
+            repository_environment,
+            path_observations,
+            repository_materializations,
+            selected_extension_downloads,
+            repository_executes,
+            repository_filesystem_operations,
+            source_snapshots,
+            workspace_reservations,
+            workspace_operations,
+        } = self;
+        if scratch_elf_metadata.is_none()
+            && root_module_bootstrap.is_none()
+            && repository_environment.is_none()
+            && path_observations.is_none()
+            && repository_materializations.is_empty()
+            && selected_extension_downloads.is_empty()
+            && repository_executes.is_empty()
+            && repository_filesystem_operations.is_empty()
+            && source_snapshots.is_empty()
+            && workspace_reservations.is_empty()
+            && workspace_operations.is_empty()
+        {
+            selected_extension_process.as_ref()
+        } else {
+            None
+        }
+    }
+
     pub fn root_module_bootstrap(request: RootModuleBootstrapRequest) -> Self {
         Self {
             root_module_bootstrap: Some(request),
@@ -9657,6 +9692,69 @@ mod tests {
     use crate::RootRepositoryRouteKey;
     use crate::inject_root_module_request_inputs;
     use crate::inject_root_package_policy_inputs;
+
+    #[test]
+    fn selected_process_only_gate_preserves_mixed_frontiers() {
+        use slug_workspace_v2::ImageChargedPath;
+        use slug_workspace_v2::ImageDescriptorBudget;
+
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let resources = crate::SelectedScratchResources::new(
+            crate::SelectedScratchPayloadBudget::new(1 << 20),
+            ImageDescriptorBudget::new(1 << 20),
+        );
+        let prefix = crate::SelectedScratchPrefixBuilder::new(
+            ImageChargedPath::pin_existing(workspace.dupe(), resources.descriptor_budget())
+                .unwrap(),
+            Arc::new(crate::HostSelectedExtensionOwner::testing("crate+")),
+            crate::SelectedScratchPolicy::plain(),
+            &resources,
+        )
+        .unwrap()
+        .finish(
+            crate::SelectedScratchProcessSpec {
+                arguments: &[crate::SelectedScratchOperandSpec::Literal("tool")],
+                cwd: "/__slug_module",
+                environment: &[],
+                timeout_seconds: 600,
+                quiet: true,
+            },
+            &crate::RepositoryEnvironmentSnapshot::empty(),
+        )
+        .unwrap();
+        let process = SourcePreparationNeeds::selected_extension_process(prefix.dupe());
+        assert_eq!(
+            process.only_selected_extension_process_request(),
+            Some(&prefix)
+        );
+        assert_eq!(process.try_union(&process).unwrap(), process);
+
+        let environment = SourcePreparationNeeds::environment(
+            crate::NeedRepositoryEnvironmentNames::new(
+                workspace,
+                crate::RepositoryEnvironmentNameFrontier::from_unsorted([CompactString::new(
+                    "PATH",
+                )]),
+            )
+            .unwrap(),
+        );
+        assert!(
+            environment
+                .only_selected_extension_process_request()
+                .is_none()
+        );
+        for mixed in [
+            process.try_union(&environment).unwrap(),
+            environment.try_union(&process).unwrap(),
+        ] {
+            assert!(mixed.only_selected_extension_process_request().is_none());
+            assert_eq!(mixed.selected_extension_process_request(), Some(&prefix));
+            assert_eq!(
+                mixed.repository_environment(),
+                environment.repository_environment()
+            );
+        }
+    }
 
     #[test]
     fn source_preparation_needs_union_environment_names_by_workspace() {

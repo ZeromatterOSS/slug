@@ -625,4 +625,9 @@ impl SelectedScratchPrefix {
     pub fn same_resources(&self, r: &SelectedScratchResources) -> bool {
         self.resources().same_instance(r)
     }
+
+    #[doc(hidden)]
+    pub fn same_instance(&self, other: &Self) -> bool {
+        std::ptr::eq(self.0.get(), other.0.get())
+    }
 }

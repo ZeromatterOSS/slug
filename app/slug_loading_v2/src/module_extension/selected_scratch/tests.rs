@@ -402,6 +402,10 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
     let prefix = needs
         .selected_extension_process_request()
         .expect("ordinal-zero process Need");
+    let claimed = crate::claim_discovered_extension_checkpoint(&mut tx, &discover, prefix)
+        .await
+        .unwrap();
+    assert!(claimed.prefix().same_instance(prefix));
     assert!(!HostSelectedExtensionOwnerPureObservationKey::validity(
         &outcome
     ));
@@ -462,6 +466,29 @@ async fn ordinary_owner_discovers_only_with_the_live_tracked_checkpoint_mode() {
     assert_eq!(
         ordinary_checkpoint_prints(&tracker, "private attempt must not publish"),
         0
+    );
+
+    let discover = SelectedExtensionProcessInput::discover(workspace.dupe(), *prefix.policy());
+    tx = set_scratch_test_process(
+        tx,
+        &tracker,
+        &resources,
+        Some(&discover),
+        Some(discover.dupe()),
+        Some(deadline),
+    )
+    .await;
+    let next = tx.compute(&key).await.unwrap();
+    let SourcePreparationOutcome::Need(needs) = &next else {
+        panic!("the fresh discovery also requests a checkpoint: {next:?}");
+    };
+    let equal_prefix = needs.selected_extension_process_request().unwrap();
+    assert_eq!(equal_prefix, prefix);
+    assert!(!equal_prefix.same_instance(prefix));
+    assert!(
+        crate::claim_discovered_extension_checkpoint(&mut tx, &discover, prefix)
+            .await
+            .is_err()
     );
 
     let foreign =

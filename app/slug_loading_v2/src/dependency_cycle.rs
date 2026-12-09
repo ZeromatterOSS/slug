@@ -29,6 +29,7 @@ enum Node {
     SelectedToolRequests(Arc<crate::module_extension::selected_tools::SelectedExtensionToolSourceRequestsKey>),
     SelectedToolSources(Arc<crate::module_extension::selected_tools::SelectedExtensionToolSourcesKey>),
     SelectedScratchPrefix(Arc<crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey>),
+    ExtensionDiscovery(Arc<crate::module_extension::selected_scratch::ExtensionDiscoveryKey>),
     SelectedLabelSource(Arc<slug_bzlmod_v2::SelectedLabelSourceKey>),
     LegacyBzl(Arc<crate::keys::BzlModuleEvalKey>),
     HostBzl(Arc<crate::bzl_module::HostBzlModuleEvalKey>),
@@ -87,6 +88,9 @@ impl Node {
         }
         if let Some(key) = key.downcast_ref::<crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey>() {
             return Some(Self::SelectedScratchPrefix(Arc::new(key.clone())));
+        }
+        if let Some(key) = key.downcast_ref::<crate::module_extension::selected_scratch::ExtensionDiscoveryKey>() {
+            return Some(Self::ExtensionDiscovery(Arc::new(key.clone())));
         }
         if let Some(key) = key.downcast_ref::<slug_bzlmod_v2::SelectedLabelSourceKey>() {
             return Some(Self::SelectedLabelSource(Arc::new(key.clone())));
@@ -185,6 +189,7 @@ impl fmt::Display for Node {
             Self::SelectedToolSources(key) => write!(f, "SelectedToolSources({key})"),
             Self::SelectedLabelSource(key) => write!(f, "SelectedLabelSource({key})"),
             Self::SelectedScratchPrefix(key) => write!(f, "SelectedScratchPrefix({key})"),
+            Self::ExtensionDiscovery(key) => write!(f, "ExtensionDiscovery({key})"),
             Self::LegacyBzl(key) => write!(f, "LegacyBzl({key})"),
             Self::HostBzl(key) => write!(f, "HostBzl({key})"),
             Self::ObservedHostBzl(key) => write!(f, "ObservedHostBzl({key})"),

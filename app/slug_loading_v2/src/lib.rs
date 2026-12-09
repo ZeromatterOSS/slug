@@ -302,6 +302,7 @@ pub use module_extension::selected_scratch::SelectedExtensionProcessInputKey;
 pub use module_extension::selected_scratch::SelectedScratchLabelSource;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchPrefixError;
+pub use module_extension::selected_scratch::claim_discovered_extension_checkpoint;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchPreparationDeadline;
 #[doc(hidden)]
