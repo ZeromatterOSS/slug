@@ -128,14 +128,14 @@ Narrow lanes, indexes and direct ranks save 137–145, 139–144 and 60–66 wor
 Grouped relocation removes 687 edge records. Seed ranking cuts dispatch to
 572 visits. Metered edge sharing spends 124,661 of 340,311 forecast visits.
 Empty-table routing cuts additional guard probes from 380–384 to 319.
-O3 passes 471 Build API, 234 Analysis and eight pinned Bazel comparisons.
+O3 passes 472 Build API, 234 Analysis and eight pinned Bazel comparisons.
 Resident admission clears both prior storage-node refusals. Linked row codes
 and page digests cut descriptor work from 1,312,219 to 1,081,222 visits.
 Shared File pages cut the 3,486-row import refusal from 136,985 to 133,545
 facts at O3. The other closure advances from a 478-row to a 3,464-row import.
-Directory reuse cuts the largest draft's page probes from 113 to 55.
-Skipping empty overlaps cuts those visits from 148 to 97. Arena encounters
-rise from 400 to 405 before the same 65,536-visit refusal after 53 binds.
+Directory reuse cuts page probes from 113 to 55. Omitting empty tallies
+cuts overlap visits from 148 to 97. Recent imported words reuse 92 masks.
+Arena encounters rise from 408 to 426 at the 65,536-visit limit.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

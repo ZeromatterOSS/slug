@@ -10,6 +10,7 @@ use super::row_backing_accounting::BackingWordKey;
 use super::row_backing_accounting::BackingWords;
 use super::row_backing_accounting::LocalBackingWordIndex;
 use super::row_backing_accounting::ProofMembership;
+use super::row_backing_accounting::RecentImportedWords;
 use super::row_backing_accounting::RegionRowBackingIndex;
 use super::row_backing_accounting::RegionalImportRow;
 use super::row_backing_accounting::RowBacking;
@@ -432,6 +433,7 @@ pub(super) struct RetainedBackings {
     // The active/accepted arena and local row guards keep every address live.
     seen: fxhash::FxHashMap<Backing, BackingProof>,
     backing_words: BackingWords,
+    pub(super) recent_imported_words: RecentImportedWords,
     added_word_partitions: u64,
     local_backing_words: Option<LocalBackingWordIndex>,
     pub(super) first_row_index: Option<ImportedRowIndex>,
@@ -491,6 +493,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         previous: Option<&ImportedRowIndex>,
     ) -> RegionClosureIndex {
+        self.retained_backings.recent_imported_words = Default::default();
         let backing_words = match self.retained_backings.local_backing_words.take() {
             Some(index) => ClosureBackingWords::Local(index),
             None => {
@@ -1192,7 +1195,7 @@ impl PublishedValueArenaBuilder {
         };
         let result = (|| {
             for (key, bits) in words {
-                let repeated = self.admit_backing_word(&mut admitted, key, bits)?;
+                let repeated = self.merge_imported_word(&mut admitted, key, bits)?;
                 if repeated != bits.count_ones()
                     && self.retained_backings.added_word_partitions != u64::MAX
                 {
@@ -1209,17 +1212,38 @@ impl PublishedValueArenaBuilder {
         result
     }
 
-    pub(super) fn admit_backing_word(
+    pub(super) fn merge_imported_word(
         &mut self,
         words: &mut BackingWords,
         key: BackingWordKey,
         bits: u64,
     ) -> Result<u32, PublishedValueError> {
+        if !self.failed_budget
+            && self
+                .retained_backings
+                .recent_imported_words
+                .covers(key, bits)
+        {
+            return Ok(bits.count_ones());
+        }
+        let (repeated, covered) = self.admit_backing_word(words, key, bits)?;
+        self.retained_backings
+            .recent_imported_words
+            .remember(key, covered);
+        Ok(repeated)
+    }
+
+    fn admit_backing_word(
+        &mut self,
+        words: &mut BackingWords,
+        key: BackingWordKey,
+        bits: u64,
+    ) -> Result<(u32, u64), PublishedValueError> {
         self.charge_visit()?;
         if words.len() == words.capacity() {
             let has_entries = !words.is_empty();
             if has_entries && let Some(word) = words.get_mut(&key) {
-                return Ok(merge_backing_word(word, bits));
+                return Ok((merge_backing_word(word, bits), *word));
             }
             let mut word = self.inherited_backing_word(key)?;
             let new_key = word == 0;
@@ -1235,10 +1259,13 @@ impl PublishedValueArenaBuilder {
                 }
                 words.insert(key, word);
             }
-            return Ok(repeated);
+            return Ok((repeated, word));
         }
         match words.entry(key) {
-            Entry::Occupied(mut entry) => Ok(merge_backing_word(entry.get_mut(), bits)),
+            Entry::Occupied(mut entry) => {
+                let word = entry.get_mut();
+                Ok((merge_backing_word(word, bits), *word))
+            }
             Entry::Vacant(entry) => {
                 let mut word = self.inherited_backing_word(key)?;
                 if word == 0 {
@@ -1247,7 +1274,7 @@ impl PublishedValueArenaBuilder {
                 let repeated = merge_backing_word(&mut word, bits);
                 // Admitted capacity can memoize the complete inherited word.
                 entry.insert(word);
-                Ok(repeated)
+                Ok((repeated, word))
             }
         }
     }
@@ -1610,7 +1637,7 @@ mod tests {
         reader.visits = NODE_LIMIT - 1;
         assert_eq!(
             reader
-                .admit_backing_word(&mut BackingWords::default(), key, bit)
+                .merge_imported_word(&mut BackingWords::default(), key, bit)
                 .unwrap(),
             1,
         );
@@ -1627,7 +1654,7 @@ mod tests {
             let mut reader = PublishedValueArenaBuilder::new();
             reader.retained_backings.first_row_index = Some(head.clone());
             reader.visits = NODE_LIMIT - visits;
-            let repeated = reader.admit_backing_word(&mut BackingWords::default(), key, bit);
+            let repeated = reader.merge_imported_word(&mut BackingWords::default(), key, bit);
             if visits == 2 {
                 assert_eq!(repeated.unwrap(), 1);
             } else {
@@ -1646,11 +1673,41 @@ mod tests {
         reader.visits = NODE_LIMIT - 1;
         assert_eq!(
             reader
-                .admit_backing_word(&mut BackingWords::default(), key, bit | new_bit)
+                .merge_imported_word(&mut BackingWords::default(), key, bit | new_bit)
                 .unwrap(),
             2,
         );
         assert_eq!(reader.charged_visits(), NODE_LIMIT);
+    }
+
+    #[test]
+    fn recent_imported_words_cover_only_admitted_bits_in_the_active_union() {
+        let word =
+            |ordinal| RowBacking::file_store_word(std::num::NonZeroU32::new(ordinal).unwrap(), 1);
+        let (key, bit) = word(1);
+        let (_, second_bit) = word(2);
+        let mut draft = PublishedValueArenaBuilder::new();
+        let mut shared = SharedBackingReuse::default();
+        let mut count = |draft: &mut PublishedValueArenaBuilder, bits| {
+            draft.count_backing_word_reuse([(key, bits)], &mut shared, BackingRoute::Arena)
+        };
+        count(&mut draft, bit).unwrap();
+        let work = draft.charged_visits();
+        count(&mut draft, bit).unwrap();
+        assert_eq!(draft.charged_visits(), work);
+
+        count(&mut draft, second_bit).unwrap();
+        assert!(draft.charged_visits() > work);
+        draft.visits = NODE_LIMIT;
+        count(&mut draft, bit | second_bit).unwrap();
+        assert_eq!(draft.charged_visits(), NODE_LIMIT);
+        assert_eq!(shared.row_backing_visits, 3);
+
+        draft.freeze_region_closure_index(None);
+        assert!(matches!(
+            draft.count_backing_word_reuse([(key, bit)], &mut shared, BackingRoute::Arena),
+            Err(PublishedValueError::Limit("visits"))
+        ));
     }
 
     #[test]

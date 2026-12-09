@@ -764,7 +764,7 @@ fn packed_source_absence_skips_the_inherited_word_chain() {
     assert_ne!(proof.previous.as_ref().unwrap().lookup.coverage(), 0);
     assert!(proof.might_contain_backing(RowFingerprint::backing_word(key)));
     assert_eq!(
-        reader.admit_backing_word(&mut words, key, bits).unwrap(),
+        reader.merge_imported_word(&mut words, key, bits).unwrap(),
         bits.count_ones()
     );
 
@@ -776,7 +776,10 @@ fn packed_source_absence_skips_the_inherited_word_chain() {
         .find(|key| !proof.might_contain_backing(RowFingerprint::backing_word(*key)))
         .unwrap();
     reader.visits = NODE_LIMIT - 1;
-    assert_eq!(reader.admit_backing_word(&mut words, absent, 1).unwrap(), 0);
+    assert_eq!(
+        reader.merge_imported_word(&mut words, absent, 1).unwrap(),
+        0
+    );
     assert_eq!(reader.charged_visits(), NODE_LIMIT);
 }
 

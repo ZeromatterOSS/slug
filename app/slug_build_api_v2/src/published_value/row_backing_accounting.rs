@@ -450,6 +450,21 @@ impl BackingWordKind {
 pub(super) type BackingWord = (BackingWordKey, u64);
 pub(super) type BackingWords = fxhash::FxHashMap<BackingWordKey, u64>;
 
+/// Recent complete words in the current import union, including its seed.
+#[derive(Debug, Default)]
+pub(super) struct RecentImportedWords([Option<BackingWord>; BackingWordKind::COUNT]);
+
+impl RecentImportedWords {
+    pub(super) fn covers(&self, key: BackingWordKey, bits: u64) -> bool {
+        self.0[key.kind as usize]
+            .is_some_and(|(stored, covered)| stored == key && bits & !covered == 0)
+    }
+
+    pub(super) fn remember(&mut self, key: BackingWordKey, covered: u64) {
+        self.0[key.kind as usize] = Some((key, covered));
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct ArtifactBackingBits {
     pub(super) artifact: Option<BackingWord>,
@@ -1384,6 +1399,7 @@ impl PublishedValueArenaBuilder {
         let complete = self.retained_backings.regional_row_overlaps.is_some()
             && !self.retained_backings.alternate_row_kinds;
         let previous = if complete {
+            self.retained_backings.recent_imported_words = Default::default();
             self.retained_backings.first_row_index.take()
         } else {
             None

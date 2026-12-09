@@ -274,10 +274,12 @@ admitted capacity. A nonzero local overlap tally pays one visit. Backing
 tables prepay their first buckets directly.
 A miss in a populated full table pays an extra probe before growth. Inline
 caches reuse exact local row and packed-word proofs through dense ordinals.
-Each packed-word kind keeps eight ordinals and promotes an exact hit.
-Each word merges at admission. Sealing transfers the paid dense word array
-into the arena. A region with only local backing words keeps its paid
-key-to-ordinal table and records membership during admission. A region
+Each local packed-word kind keeps eight ordinals and promotes an exact hit.
+Import admission keeps one recent complete mask per kind. An exact covered
+subset reuses that mask. Transferring the seed or word table clears the memo.
+Sealing transfers the paid dense word array into the arena. A region with
+only local backing words keeps its paid key-to-ordinal table and records
+membership during admission. A region
 that reconciles earlier words keeps the exact merged union. A scope without
 packed words links directly to the nearest inherited word table. Merged
 tables record additions in a 64-bit partition mask. When a requested
