@@ -262,7 +262,13 @@ impl SourceCommandClock {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::InstalledCqueryQualification => Duration::from_secs(54),
+            Self::InstalledCqueryQualification => {
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                let seconds = 1_200;
+                #[cfg(not(feature = "installed-cquery-diagnostic"))]
+                let seconds = 54;
+                Duration::from_secs(seconds)
+            }
         }
     }
 }

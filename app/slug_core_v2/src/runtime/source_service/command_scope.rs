@@ -96,7 +96,7 @@ impl SourceServiceScope {
         )
     }
 
-    /// Own the fixed longer clock used only by installed cquery qualification.
+    /// Own the installed cquery clock fixed by the build profile.
     pub(in crate::runtime) fn new_installed_cquery_command(
         workspace: NormalizedAbsolutePath,
         limits: SourceServiceLimits,
@@ -288,13 +288,15 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
     .unwrap();
     let work = scope.work_deadline();
     let cleanup = scope.cleanup_deadline();
-    assert!(
-        (start + Duration::from_secs(54)..=Instant::now() + Duration::from_secs(54))
-            .contains(&work)
-    );
+    let expected = if cfg!(feature = "installed-cquery-diagnostic") {
+        Duration::from_secs(1_200)
+    } else {
+        Duration::from_secs(54)
+    };
+    assert!((start + expected..=Instant::now() + expected).contains(&work));
     assert_eq!(cleanup - work, Duration::from_secs(3));
     let clock = SourceCommandClock::InstalledCqueryQualification;
-    let overshoot = Instant::now() + Duration::from_secs(55);
+    let overshoot = Instant::now() + expected + Duration::from_secs(1);
     assert!(matches!(
         SourceServiceScope::new_with_clock(
             workspace.clone(),
@@ -315,12 +317,20 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
         ),
         Err(SourceServiceError::InvalidLimits)
     ));
+    let ordinary_overshoot = Instant::now() + Duration::from_secs(28);
+    let ordinary_cleanup = ordinary_overshoot + Duration::from_secs(3);
     assert!(matches!(
-        SourceServiceScope::new_command(workspace.clone(), work, cleanup, limits, resources),
+        SourceServiceScope::new_command(
+            workspace.clone(),
+            ordinary_overshoot,
+            ordinary_cleanup,
+            limits,
+            resources,
+        ),
         Err(SourceServiceError::InvalidLimits)
     ));
     assert!(matches!(
-        SourceServiceScope::for_repository_helper(workspace, work, cleanup),
+        SourceServiceScope::for_repository_helper(workspace, ordinary_overshoot, ordinary_cleanup),
         Err(SourceServiceError::InvalidLimits)
     ));
 

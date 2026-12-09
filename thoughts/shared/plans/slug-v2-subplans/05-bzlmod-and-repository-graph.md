@@ -51,6 +51,8 @@ Needs and 148 batched path Needs. Fresh replay keeps its source observations
 and events. The isolated 8 MiB memo records 663 exact certificate hits and
 5,332,511 peak charged bytes. The two-owner Bazel 9.2 comparisons and late Host
 rollback pass. Full graph acceptance remains open.
+The opt-in `installed-cquery-diagnostic` O3 image has a fixed 1,200 s work
+clock. It reaches `NetworkDisabled` after the locked Generate at 111.56 s.
 [Earlier receipt][ordinary-checkpoint]
 
 Evaluate the demanded extension with its observed inputs and emit a typed

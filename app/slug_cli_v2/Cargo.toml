@@ -9,6 +9,10 @@ version = "0.1.0"
 [features]
 default = []
 installed-cquery-admission = []
+installed-cquery-diagnostic = [
+    "installed-cquery-admission",
+    "slug_core_v2/installed-cquery-diagnostic",
+]
 native-probe-observer = ["slug_core_v2/native-probe-observer"]
 
 [dependencies]

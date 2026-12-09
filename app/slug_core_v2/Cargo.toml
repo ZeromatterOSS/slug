@@ -8,6 +8,8 @@ version = "0.1.0"
 
 [features]
 default = []
+# Fixed work clock for correctness runs of a protected admission image.
+installed-cquery-diagnostic = []
 native-probe-observer = [
     "slug_analysis_v2/native-probe-observer",
     "slug_loading_v2/native-probe-observer",
