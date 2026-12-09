@@ -48,6 +48,7 @@ struct GroupedImportSeed {
     root_mask: u64,
     masks: Vec<u64>,
     shape: PublicationShape,
+    resident_nodes: usize,
     index: Arc<RegionRowBackingIndex>,
 }
 
@@ -440,7 +441,11 @@ impl EmittedPublishedValueRegions {
             // Reference coordinates require the original import order. The
             // closure walk can seed its index from the largest checked import.
             let first = if let Some(group) = group {
-                child.audit_grouped_regional_import(&group.index, group.shape)?;
+                child.audit_grouped_regional_import(
+                    &group.index,
+                    group.shape,
+                    group.resident_nodes,
+                )?;
                 None
             } else if let Some((position, row_index, _)) = first_index {
                 let arena = child.imports[position].clone();
@@ -774,6 +779,7 @@ impl EmittedPublishedValueRegions {
             .ok_or(PublishedValueError::Invalid("regional import group facts"))?,
             ..complete
         };
+        let resident_nodes = proof.resident_node_count(0);
         let index = proof.finish_regional_import_seed()?;
         self.work_left = NODE_LIMIT - proof.charged_visits();
         self.bytes_left = BYTE_LIMIT - proof.charged_bytes();
@@ -784,6 +790,7 @@ impl EmittedPublishedValueRegions {
                 root_mask,
                 masks,
                 shape,
+                resident_nodes,
                 index,
             })
         }))
@@ -938,7 +945,7 @@ impl PublishedValueArenaBuilder {
         rows: Vec<Option<PublishedNode>>,
     ) -> Result<(), PublishedValueError> {
         let count = rows.len();
-        if count + self.imported_nodes + self.owner_nodes > NODE_LIMIT {
+        if self.resident_node_count(count) > NODE_LIMIT {
             return Err(PublishedValueError::Limit("nodes"));
         }
         self.charge_bytes(
@@ -1360,7 +1367,7 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
                 builder.register_import(arena).unwrap();
             }
             builder
-                .audit_grouped_regional_import(&seed.index, seed.shape)
+                .audit_grouped_regional_import(&seed.index, seed.shape, seed.resident_nodes)
                 .unwrap();
             builder.import(arenas[2].clone()).unwrap();
         } else {
@@ -1387,6 +1394,14 @@ fn grouped_import_seed_work(keep_index: bool) -> usize {
     assert_eq!(
         dimensions(promoted.storage.shape),
         dimensions(regular.storage.shape)
+    );
+    assert_eq!(
+        seeded.storage.resident_nodes,
+        regular.storage.resident_nodes
+    );
+    assert_eq!(
+        promoted.storage.resident_nodes,
+        regular.storage.resident_nodes
     );
     assert!(seeded.preparation_cost.0 < regular.preparation_cost.0);
     NODE_LIMIT - emitted.work_left

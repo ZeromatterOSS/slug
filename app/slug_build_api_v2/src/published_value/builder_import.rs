@@ -188,8 +188,15 @@ impl PublishedValueArenaBuilder {
             .bytes
             .checked_sub(reused)
             .ok_or(PublishedValueError::Invalid("import backing byte proof"))?;
+        let repeated_descriptors =
+            shared.additional_descriptor_rows(self.retained_backings.imported)?;
+        let resident_nodes = (arena.0.local_resident_nodes as usize)
+            .checked_sub(repeated_descriptors)
+            .ok_or(PublishedValueError::Invalid(
+                "import descriptor reuse proof",
+            ))?;
         let storage = crate::DepsetStorageCharge {
-            nodes: shape.nodes,
+            nodes: resident_nodes,
             edges: shape.edges,
             bytes: retained_bytes,
             visits: 0,
@@ -208,11 +215,7 @@ impl PublishedValueArenaBuilder {
                 .with_byte_context(PublicationByteContext::ImportBody)
                 .with_edge_context(PublicationEdgeContext::ImportBody)
         })?;
-        self.owner_nodes -= shape.nodes;
-        self.owner_edges -= shape.edges;
-        self.imported_nodes += shape.nodes;
-        self.imported_edges += shape.edges;
-        self.import_bytes += retained_bytes;
+        self.record_import_storage(shape.nodes, storage)?;
         // Commit only after the complete body storage admission. A later
         // descendant failure poisons the builder; accepted charges stay paid.
         self.import_visits = next_import_visits;

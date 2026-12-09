@@ -58,6 +58,7 @@ pub(super) struct SharedBackingReuse {
     source_body_facts: usize,
     feature_visits: usize,
     row_backing_visits: usize,
+    descriptor_rows: usize,
     name_visits: usize,
     edge_words: usize,
     backing_bytes: usize,
@@ -71,6 +72,7 @@ impl SharedBackingReuse {
             .checked_sub(self.source_body_facts)?
             .checked_sub(self.feature_visits)?
             .checked_sub(self.row_backing_visits)?
+            .checked_sub(self.descriptor_rows)?
             .checked_sub(self.name_visits)?
             .checked_sub(self.edge_words)
     }
@@ -90,6 +92,17 @@ impl SharedBackingReuse {
         self.backing_bytes
             .checked_sub(prior.backing_bytes)
             .ok_or(PublishedValueError::Invalid("shared backing byte proof"))
+    }
+
+    pub(super) fn additional_descriptor_rows(
+        self,
+        prior: Self,
+    ) -> Result<usize, PublishedValueError> {
+        self.descriptor_rows
+            .checked_sub(prior.descriptor_rows)
+            .ok_or(PublishedValueError::Invalid(
+                "shared descriptor reuse proof",
+            ))
     }
 
     fn repeat(
@@ -112,7 +125,7 @@ impl SharedBackingReuse {
             (_, Backing::Row(..)) => &mut self.row_backing_visits,
             (_, Backing::NameTable(_)) => &mut self.name_visits,
             (_, Backing::PackedEdges(_) | Backing::EdgePageDirectory(_)) => &mut self.edge_words,
-            (_, Backing::LiteralPage(_)) => &mut self.row_backing_visits,
+            (_, Backing::LiteralPage(_)) => &mut self.descriptor_rows,
             (
                 _,
                 Backing::RunfilesEntries(_)
@@ -607,7 +620,7 @@ impl PublishedValueArenaBuilder {
         if shape.visits > RETAINED_FACT_LIMIT || self.import_visits != 0 {
             return Err(PublishedValueError::Limit("regional closure seed facts"));
         }
-        self.adopt_regional_import_shape(arena, shape)?;
+        self.adopt_regional_import_shape(arena)?;
         self.retained_backings
             .first_row_index
             .as_mut()
@@ -621,6 +634,7 @@ impl PublishedValueArenaBuilder {
         &mut self,
         lookup: &Arc<RegionRowBackingIndex>,
         shape: PublicationShape,
+        resident_nodes: usize,
     ) -> Result<(), PublishedValueError> {
         if lookup.closure.is_none()
             || self.retained_backings.first_row_index.is_some()
@@ -637,7 +651,7 @@ impl PublishedValueArenaBuilder {
         self.observe_closure_depth(shape.depth)?;
         self.charge_closure_visit()?;
         // The group contains only imports already admitted by this publication.
-        self.adopt_regional_shape(shape, true)?;
+        self.adopt_regional_shape(shape, resident_nodes, true)?;
         self.retained_backings.first_row_index = Some(ImportedRowIndex {
             arena: None,
             lookup: lookup.clone(),

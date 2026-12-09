@@ -71,28 +71,32 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         "literal",
         "a literal longer than 24 bytes",
     ];
-    let make = |scope: Arc<PackedEdgeStorage>, reverse: bool| {
-        let mut builder = PublishedValueArenaBuilder::new();
-        builder.use_packed_edge_storage(Some(scope));
-        for index in 0..132 {
-            let offset = if reverse { 131 - index } else { index };
-            let row = builder.reserve().unwrap();
-            let text = builder
-                .string_leaf(literals[offset % literals.len()])
-                .unwrap();
-            builder.set_node(row, text).unwrap();
-            builder
-                .set_original_slot(row, PublishedRootSlot::new(index).unwrap())
-                .unwrap();
-        }
-        finish(builder).unwrap()
-    };
-    let first = make(scope.clone(), false);
-    let second = make(scope, true);
-    let independent = make(Arc::new(PackedEdgeStorage::default()), true);
+    let make =
+        |scope: Arc<PackedEdgeStorage>, reverse: bool, prior: Option<&PublishedValueArena>| {
+            let mut builder = PublishedValueArenaBuilder::new();
+            builder.use_packed_edge_storage(Some(scope));
+            if let Some(prior) = prior {
+                builder.import(prior.clone()).unwrap();
+            }
+            for index in 0..132 {
+                let offset = if reverse { 131 - index } else { index };
+                let row = builder.reserve().unwrap();
+                let text = builder
+                    .string_leaf(literals[offset % literals.len()])
+                    .unwrap();
+                builder.set_node(row, text).unwrap();
+                builder
+                    .set_original_slot(row, PublishedRootSlot::new(index).unwrap())
+                    .unwrap();
+            }
+            finish(builder).unwrap()
+        };
+    let first = make(scope.clone(), false, None);
+    let second = make(scope.clone(), true, None);
+    let independent = make(Arc::new(PackedEdgeStorage::default()), true, None);
     let mut full = PackedEdgeStorage::default();
     full.literals = shared_slices::SharedSlices::new(0);
-    let dense = make(Arc::new(full), true);
+    let dense = make(Arc::new(full), true, None);
     assert!(matches!(dense.0.rows, ArenaRows::Dense(_)));
     let pages = |arena: &PublishedValueArena| match &arena.0.rows {
         ArenaRows::Packed(rows) => rows
@@ -106,6 +110,11 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
     assert!(!bodies.is_empty());
     assert_eq!(bodies, pages(&second));
     assert_ne!(bodies, pages(&independent));
+    let descriptors = bodies.iter().map(|body| body.1).sum::<usize>();
+    let nested = make(scope, true, Some(&first));
+    assert_eq!(nested.shape().nodes, 264);
+    assert_eq!(nested.0.local_resident_nodes as usize, descriptors);
+    assert_eq!(nested.0.resident_nodes as usize, descriptors);
     for index in 0..132 {
         let id = PublishedNodeId::new(index).unwrap();
         for arena in [&second, &dense] {
@@ -126,16 +135,39 @@ fn exact_literal_pages_share_backing_without_sharing_rows_or_slots() {
         (
             builder.cached_import_visits().unwrap(),
             builder.import_bytes,
+            builder.imported_resident_nodes,
         )
     };
     let separate = union(&independent);
     assert_eq!(
         union(&second),
         (
-            separate.0 - bodies.iter().map(|body| body.1).sum::<usize>(),
+            separate.0 - descriptors,
             separate.1 - bodies.iter().map(|body| body.2).sum::<usize>(),
+            separate.2 - descriptors,
         )
     );
+
+    let at_capacity = || {
+        let mut builder = PublishedValueArenaBuilder::new();
+        builder
+            .charge_storage(crate::DepsetStorageCharge {
+                nodes: NODE_LIMIT - descriptors,
+                ..Default::default()
+            })
+            .unwrap();
+        builder.import(first.clone()).unwrap();
+        builder
+    };
+    let mut admitted = at_capacity();
+    admitted.import(second).unwrap();
+    let admitted = finish(admitted).unwrap();
+    assert_eq!(admitted.shape().nodes, NODE_LIMIT - descriptors + 264);
+    assert_eq!(admitted.0.resident_nodes as usize, NODE_LIMIT);
+    assert!(matches!(
+        at_capacity().import(independent),
+        Err(PublishedValueError::Limit("storage nodes"))
+    ));
 }
 
 #[test]

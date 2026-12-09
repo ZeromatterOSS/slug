@@ -375,22 +375,22 @@ impl PublishedValueArenaBuilder {
     pub(super) fn adopt_regional_import_shape(
         &mut self,
         arena: &PublishedValueArena,
-        shape: PublicationShape,
     ) -> Result<(), PublishedValueError> {
         let paid = self
             .region_body_payments
             .as_ref()
             .is_some_and(|paid| paid.contains(RegionBody::Arena(arena)));
-        self.adopt_regional_shape(shape, paid)
+        self.adopt_regional_shape(arena.shape(), arena.0.resident_nodes as usize, paid)
     }
 
     pub(super) fn adopt_regional_shape(
         &mut self,
         shape: PublicationShape,
+        resident_nodes: usize,
         paid: bool,
     ) -> Result<(), PublishedValueError> {
         let charge = crate::DepsetStorageCharge {
-            nodes: shape.nodes,
+            nodes: resident_nodes,
             edges: shape.edges,
             bytes: shape.bytes,
             visits: 0,
@@ -401,11 +401,7 @@ impl PublishedValueArenaBuilder {
         } else {
             self.charge_storage(charge)?;
         }
-        self.owner_nodes -= shape.nodes;
-        self.owner_edges -= shape.edges;
-        self.imported_nodes += shape.nodes;
-        self.imported_edges += shape.edges;
-        self.import_bytes += shape.bytes;
+        self.record_import_storage(shape.nodes, charge)?;
         self.import_visits += shape.visits;
         self.import_depth = self.import_depth.max(shape.depth);
         Ok(())

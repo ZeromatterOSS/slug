@@ -202,6 +202,10 @@ Sealed pages can share ordinary container descriptors with the same kind and
 encoded edge range. Each arena resolves the range in its own coordinates and
 keeps its original slots. Selection counts dense rows, headers and words,
 and the producer pays both live buffers and template ordinal shifts.
+Node admission counts each live draft row, each owner charge and the
+certified resident nodes of sealed imports. Exact page guards count a shared
+descriptor body once. Regional seeds carry the same resident subtotal as
+walked imports, and the publication shape records logical rows.
 Canonical labels hold immutable thin Arc text for repository, package, target
 and mapping provenance. Clones share those allocations and preserve text
 equality, ordering and hashing. Configured source targets share text in a
@@ -401,9 +405,9 @@ Import byte admission reuses exact mapping array storage from sealed local
 payments. Borrowed source guards supply facts without a local payment.
 Seal loans only W and
 restores V with O+C.
-C is already part of S and never counted twice. Full byte/node/edge/depth and
-constructor closure limits, structural Eq/hash, original guard lifetimes and
-Host min(host-remaining, native-remaining) clipping stay unchanged.
+C is part of S and contributes once. Admission enforces byte, resident node,
+logical edge, depth and constructor closure limits. Structural Eq/hash, original
+guard lifetimes and Host min(host-remaining, native-remaining) clipping apply.
 Native artifact keys and roots, C++ fragments and configured rule inputs
 charge canonical configuration bytes through one guarded draft memo. Each
 exact allocation pays once, and configured rule inputs retain one body fact.

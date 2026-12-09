@@ -180,6 +180,7 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
 }
 #[derive(Debug, Default, Clone, Copy, Allocative)]
 pub struct PublicationShape {
+    /// Logical arena rows and node charges from other retained bodies.
     pub nodes: usize,
     pub edges: usize,
     pub bytes: usize,
@@ -199,6 +200,13 @@ impl ArenaRows {
             Self::Dense(rows) => rows.len(),
             Self::Packed(rows) => rows.len(),
             Self::Partitioned(rows) => rows.len(),
+        }
+    }
+
+    fn resident_descriptors(&self) -> usize {
+        match self {
+            Self::Packed(rows) => rows.resident_descriptors(),
+            _ => self.len(),
         }
     }
 
@@ -267,6 +275,9 @@ struct PublishedValueArenaStorage {
     source_body_paid: Box<[bool]>,
     shape: PublicationShape,
     local_shape: PublicationShape,
+    // Count private descriptor bodies and guarded pages at each scope.
+    resident_nodes: u32,
+    local_resident_nodes: u32,
 }
 
 #[derive(Debug, Allocative)]

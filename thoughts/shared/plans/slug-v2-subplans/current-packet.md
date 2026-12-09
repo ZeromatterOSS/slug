@@ -132,10 +132,10 @@ O3 passes 467 Build API, 234 Analysis and eight pinned Bazel comparisons.
 The largest O3 consumer needs 90,865 of 90,904 rows. Exact frozen witnesses
 and ordered child proofs leave 26,313 representatives at 926,106 visits.
 Capture-local reuse reaches zero cross-arena provider or depset collisions.
-The two node refusals remain at 65,542 and 65,720. Their imported closures
-hold 49,050 and 60,248 resident descriptors across 72,848 and 90,904 logical
-rows. Numeric pages store zero descriptors at the three sampled refusals
-and raise the fact refusal from 132,057 to 132,104. Retire the numeric trial.
+Resident admission removes both storage-node refusals from the extended O3
+replay. It returns all 903 Generate entries in 54.301 s and stops at 131,074
+retained import facts and 65,046 producer visits in the largest draft. An
+earlier import refuses at 132,152 retained facts.
 The 131,072-fact and 27 s self-cquery gates remain open.
 
 ### Retained Build and profiling

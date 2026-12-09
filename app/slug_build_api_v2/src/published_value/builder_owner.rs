@@ -45,16 +45,37 @@ impl PublishedValueArenaBuilder {
             .owner_nodes
             .checked_add(c.nodes)
             .ok_or(PublishedValueError::Limit("storage nodes"))?;
-        if self
-            .rows
-            .len()
-            .saturating_add(self.owner_nodes)
-            .saturating_add(self.imported_nodes)
-            > NODE_LIMIT
-        {
+        if self.resident_node_count(self.rows.len()) > NODE_LIMIT {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("storage nodes"));
         }
+        Ok(())
+    }
+
+    pub(super) fn resident_node_count(&self, local_rows: usize) -> usize {
+        local_rows
+            .saturating_add(self.owner_nodes)
+            .saturating_add(self.imported_resident_nodes)
+    }
+
+    // Move the charge to the import ledger once the complete body is paid.
+    pub(super) fn record_import_storage(
+        &mut self,
+        logical_nodes: usize,
+        charge: crate::DepsetStorageCharge,
+    ) -> Result<(), PublishedValueError> {
+        self.imported_nodes = self
+            .imported_nodes
+            .checked_add(logical_nodes)
+            .ok_or_else(|| {
+                self.failed_budget = true;
+                PublishedValueError::Limit("logical import nodes")
+            })?;
+        self.owner_nodes -= charge.nodes;
+        self.owner_edges -= charge.edges;
+        self.imported_resident_nodes += charge.nodes;
+        self.imported_edges += charge.edges;
+        self.import_bytes += charge.bytes;
         Ok(())
     }
     pub(in crate::published_value) fn charge_accounted_depset_storage(
@@ -194,8 +215,17 @@ impl PublishedValueArenaBuilder {
             self.failed_budget = true;
             PublishedValueError::Limit("complete visits")
         })?;
+        let nodes = self
+            .rows
+            .len()
+            .checked_add(self.owner_nodes)
+            .and_then(|local| local.checked_add(self.imported_nodes))
+            .ok_or_else(|| {
+                self.failed_budget = true;
+                PublishedValueError::Limit("logical closure nodes")
+            })?;
         Ok(PublicationShape {
-            nodes: self.rows.len() + self.owner_nodes + self.imported_nodes,
+            nodes,
             edges: self.edge_view().len()
                 + self.inline_edges
                 + self.owner_edges

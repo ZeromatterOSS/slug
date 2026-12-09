@@ -75,6 +75,7 @@ pub struct PublishedValueArenaBuilder {
     sources: Vec<CallableSourceAuthority>,
     closure_seen: fxhash::FxHashMap<PublishedArenaIdentity, ()>,
     imported_nodes: usize,
+    imported_resident_nodes: usize,
     imported_edges: usize,
     import_bytes: usize,
     import_visits: usize,
@@ -523,13 +524,7 @@ impl PublishedValueArenaBuilder {
         tied_to: Option<PublishedNodeId>,
         scalar: Option<PublishedScalar<'_>>,
     ) -> Result<PublishedNodeId, PublishedValueError> {
-        if self
-            .rows
-            .len()
-            .saturating_add(self.imported_nodes)
-            .saturating_add(self.owner_nodes)
-            >= NODE_LIMIT
-        {
+        if self.resident_node_count(self.rows.len()) >= NODE_LIMIT {
             self.failed_budget = true;
             return Err(PublishedValueError::Limit("nodes"));
         }
@@ -1232,12 +1227,7 @@ impl PublishedValueArenaBuilder {
             || work > NODE_LIMIT
             || cached > RETAINED_FACT_LIMIT
             || self.shared_payload.visits > NODE_LIMIT
-            || self
-                .rows
-                .len()
-                .saturating_add(self.imported_nodes)
-                .saturating_add(self.owner_nodes)
-                > NODE_LIMIT
+            || self.resident_node_count(self.rows.len()) > NODE_LIMIT
             || self
                 .edge_view()
                 .len()
@@ -1461,6 +1451,15 @@ impl PublishedValueArenaBuilder {
         // the proven local scratch subset from these immutable certificates.
         let local_backing_reuse =
             shared.additional_backing_bytes(self.retained_backings.imported)?;
+        let repeated_descriptors =
+            shared.additional_descriptor_rows(self.retained_backings.imported)?;
+        let local_descriptors = rows.resident_descriptors();
+        let local_resident_nodes = intrinsic_shape.nodes - (rows.len() - local_descriptors);
+        let resident_nodes = self.imported_resident_nodes
+            + self.owner_nodes
+            + local_descriptors
+                .checked_sub(repeated_descriptors)
+                .ok_or(PublishedValueError::Invalid("local descriptor reuse proof"))?;
         let retained_bytes = intrinsic_shape
             .bytes
             .checked_sub(self.producer_scratch_bytes)
@@ -1502,6 +1501,8 @@ impl PublishedValueArenaBuilder {
             storage: PublishedValueArenaStorage {
                 shape: complete_shape,
                 local_shape: intrinsic_shape,
+                resident_nodes: resident_nodes as u32,
+                local_resident_nodes: local_resident_nodes as u32,
                 file_rows,
                 owners: self.owner_roots.into(),
                 rows,

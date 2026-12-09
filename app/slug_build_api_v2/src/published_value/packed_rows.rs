@@ -482,6 +482,15 @@ impl PackedRows {
         self.len as usize
     }
 
+    pub(super) fn resident_descriptors(&self) -> usize {
+        self.rows.len()
+            + self
+                .literals
+                .iter()
+                .map(|page| page.rows.len())
+                .sum::<usize>()
+    }
+
     fn position(&self, index: usize) -> (usize, bool) {
         // The dense prefix and suffix have a known rank, so no mask words
         // are needed outside the span containing the encoded rows.
