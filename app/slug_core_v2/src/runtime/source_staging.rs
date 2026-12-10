@@ -8,6 +8,8 @@ use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::RetainedSpawnInvocation;
 use slug_build_api_v2::SpawnExecutable;
 use slug_build_api_v2::SpawnSpec;
+use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_workspace_v2::PathObservationAccumulator;
 
 use super::*;
 use crate::runtime::ObservedSourceArtifactInput;
@@ -110,6 +112,38 @@ fn error(value: impl fmt::Display) -> Arc<str> {
     Arc::from(value.to_string())
 }
 
+// A bounded set of parallel key evaluations keeps the path frontier within
+// the existing 32-fact anchored file continuation window.
+const SOURCE_OBSERVATION_BATCH: usize = 32;
+
+fn source_need_fits_batch(need: &SourcePreparationNeeds) -> bool {
+    need.only_path_observations()
+        .is_some_and(|paths| paths.demands().len() <= SOURCE_OBSERVATION_BATCH)
+}
+
+fn extend_source_need(
+    first: &mut Option<SourcePreparationNeeds>,
+    next: SourcePreparationNeeds,
+) -> Result<bool, Arc<str>> {
+    let Some(first) = first else {
+        let batchable = source_need_fits_batch(&next);
+        *first = Some(next);
+        return Ok(batchable);
+    };
+    if !source_need_fits_batch(&next) {
+        return Ok(false);
+    }
+    // `try_union` retains the leading file-read route and exact demand owners.
+    let merged = first
+        .try_union(&next)
+        .map_err(|value| error(format!("{value:?}")))?;
+    if !source_need_fits_batch(&merged) {
+        return Ok(false);
+    }
+    *first = merged;
+    Ok(true)
+}
+
 pub(super) async fn observe_declared_sources(
     workspace: &NormalizedAbsolutePath,
     artifacts: &SmallSet<AnalysisArtifact>,
@@ -117,23 +151,59 @@ pub(super) async fn observe_declared_sources(
     ctx: &mut DiceComputations<'_>,
 ) -> Result<PreparationOutcome<Vec<Arc<ObservedSourceArtifactInput>>>, Arc<str>> {
     let mut sources = Vec::with_capacity(artifacts.len());
-    for artifact in artifacts {
-        let key = SourceArtifactInputObservationKey::new(workspace.dupe(), artifact)
-            .map_err(|value| error(format!("{value:?}")))?;
-        let source = match ctx.compute(&key).await.map_err(error)? {
-            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
-            PreparationOutcome::Complete(result) => result.map_err(error)?,
-        };
-        source
-            .result()
-            .as_ref()
-            .map_err(|value| error(format!("{value:?}")))?;
-        observations
-            .try_union_assign(source.observations())
-            .map_err(ObservedPathFrontierError::from)
-            .map_err(error)?;
-        sources.push(source);
+    let mut frontier = PathObservationAccumulator::from(observations.dupe());
+    let mut artifacts = artifacts.iter().peekable();
+    while artifacts.peek().is_some() {
+        let outcomes = ctx
+            .compute_join(
+                artifacts.by_ref().take(SOURCE_OBSERVATION_BATCH),
+                |ctx, artifact| {
+                    let key = SourceArtifactInputObservationKey::new(workspace.dupe(), artifact)
+                        .map_err(|value| error(format!("{value:?}")));
+                    Box::pin(async move {
+                        let key = key?;
+                        let outcome = ctx.compute(&key).await.map_err(error)?;
+                        Ok::<_, Arc<str>>(match outcome {
+                            PreparationOutcome::Need(need) => PreparationOutcome::Need(need),
+                            PreparationOutcome::Complete(result) => {
+                                let source = result.map_err(error)?;
+                                source
+                                    .result()
+                                    .as_ref()
+                                    .map_err(|value| error(format!("{value:?}")))?;
+                                PreparationOutcome::Complete(source)
+                            }
+                        })
+                    })
+                },
+            )
+            .await;
+        let mut first_need = None;
+        for outcome in outcomes {
+            match outcome {
+                Ok(PreparationOutcome::Need(need)) => {
+                    if !extend_source_need(&mut first_need, need)? {
+                        break;
+                    }
+                }
+                Ok(PreparationOutcome::Complete(source)) if first_need.is_none() => {
+                    frontier
+                        .merge(source.observations())
+                        .map_err(ObservedPathFrontierError::from)
+                        .map_err(error)?;
+                    sources.push(source);
+                }
+                Ok(PreparationOutcome::Complete(_)) => {}
+                Err(error) if first_need.is_none() => return Err(error),
+                // The earlier need wins, as in a sequential source scan.
+                Err(_) => break,
+            }
+        }
+        if let Some(need) = first_need {
+            return Ok(PreparationOutcome::Need(need));
+        }
     }
+    *observations = frontier.finish();
     Ok(PreparationOutcome::Complete(sources))
 }
 

@@ -3,6 +3,47 @@ use std::fs;
 use super::*;
 
 #[test]
+fn source_batch_unions_distinct_paths_and_preserves_effect_barriers() {
+    use slug_workspace_v2::NeedPathObservations;
+
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let demand = |index: usize| {
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(workspace.as_path().join(format!("source-{index}")))
+                .unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let path_need =
+        |index| SourcePreparationNeeds::path(NeedPathObservations::singleton(demand(index)));
+    let effect =
+        SourcePreparationNeeds::root_module_bootstrap(slug_bzlmod_v2::RootModuleBootstrapRequest {
+            workspace: workspace.dupe(),
+        });
+
+    let mut next = None;
+    assert!(extend_source_need(&mut next, path_need(0)).unwrap());
+    assert!(extend_source_need(&mut next, path_need(1)).unwrap());
+    assert!(extend_source_need(&mut next, path_need(0)).unwrap());
+    let first_pair = next.as_ref().unwrap().only_path_observations().unwrap();
+    assert_eq!(first_pair.demands(), &[demand(0), demand(1)]);
+    for index in 2..SOURCE_OBSERVATION_BATCH {
+        assert!(extend_source_need(&mut next, path_need(index)).unwrap());
+    }
+    let admitted = next.clone();
+    assert!(!extend_source_need(&mut next, path_need(SOURCE_OBSERVATION_BATCH)).unwrap());
+    assert_eq!(next, admitted);
+    assert!(!extend_source_need(&mut next, effect.dupe()).unwrap());
+    assert_eq!(next, admitted);
+
+    let mut next = None;
+    let mixed = effect.try_union(&path_need(0)).unwrap();
+    assert!(!extend_source_need(&mut next, mixed.dupe()).unwrap());
+    assert_eq!(next, Some(mixed));
+}
+
+#[test]
 fn resource_metadata_refuses_before_malformed_declared_inputs() {
     let (resource, calls) = resource_support::descriptor("unrelated.staging");
     let source = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:unobserved").unwrap());

@@ -20,6 +20,15 @@ use slug_reapi_v2::RemoteMode;
 
 use super::RuntimeStartup;
 
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+mod qualification;
+
 pub fn run(argv: Vec<String>) -> i32 {
     run_with_startup(argv, RuntimeStartup::Generic)
 }

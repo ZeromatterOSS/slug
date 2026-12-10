@@ -51,8 +51,17 @@ C++ actions or workspace-status consumers.
 The protected requested Build now shares repository replay, source
 certification, normal action planning and output publication in one command.
 The diagnostic admits two exact targets. Its O3 control refuses both before
-output setup or transport when admission is absent. The installed LALRPOP
-worker receipt remains open.
+output setup or transport when admission is absent. The first installed
+LALRPOP Build exhausts the existing 1,200 s Source clock after authenticated
+Execute 1, with zero NativeLink action records. Source staging now batches up
+to 32 compatible path needs and seals one exact observation epoch. Three O3
+controls pass. The protected Build rerun remains open.
+
+The pinned static O3 alias worker passes four pure checks and a fresh
+NativeLink cold and warm Build. Each planned artifact alias has a verified
+worker link. All eight action cache entries are reused with identical
+identities, and published link contents survive runtime shutdown. Fifteen O3
+transport controls pass. This lane is opt-in and covers artifact aliases.
 
 ### Configured publication
 
