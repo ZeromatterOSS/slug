@@ -168,7 +168,7 @@ pub(super) fn render_aquery_text(
     Ok(output)
 }
 
-fn text_mnemonic(action: &ConfiguredAction) -> &str {
+pub(super) fn text_mnemonic(action: &ConfiguredAction) -> &str {
     if matches!(action.kind(), ActionKind::Write { .. }) {
         "FileWrite"
     } else if let Some(spec) = action.symlink_spec() {

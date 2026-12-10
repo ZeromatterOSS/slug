@@ -7,6 +7,8 @@ use serde_json::Value;
 
 use super::DeclaredArgsObservation;
 use super::DeclaredEdge;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::inventory;
 
 const MAX_GRAPH_BYTES: usize = 16 << 20;
 
@@ -296,15 +298,114 @@ pub(super) fn check_bazel_edge(json: &[u8], edge: &DeclaredEdge<'_>) -> Result<(
 }
 
 fn artifact_path(fragments: &Index<'_>, fragment: u32) -> Result<String, String> {
+    Ok(artifact_components(fragments, fragment, MAX_GRAPH_BYTES)?.join("/"))
+}
+
+fn artifact_components<'a>(
+    fragments: &Index<'a>,
+    fragment: u32,
+    max_bytes: usize,
+) -> Result<Vec<&'a str>, String> {
     let mut components = Vec::new();
     let mut next = Some(fragment);
+    let mut bytes = 0usize;
     while let Some(fragment) = next {
         let row = lookup(fragments, fragment, "path fragment")?;
-        components.push(text(row, "label")?);
+        let label = text(row, "label")?;
+        bytes = bytes
+            .checked_add(usize::from(!components.is_empty()))
+            .and_then(|bytes| bytes.checked_add(label.len()))
+            .filter(|bytes| *bytes <= max_bytes)
+            .ok_or("Bazel artifact path exceeds its byte bound")?;
+        components.push(label);
         next = parent(row)?;
     }
     components.reverse();
-    Ok(components.join("/"))
+    Ok(components)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_declarations(
+    bytes: &[u8],
+    inventory: &mut inventory::DeclarationInventory,
+) -> Result<(), String> {
+    use inventory::ConfigurationRole;
+    use inventory::OutputPath;
+
+    let graph = read_graph(bytes)?;
+    let index = BazelGraph::new(&graph)?;
+    for action in rows(&graph, "actions")? {
+        let target = lookup(&index.targets, id(&action["targetId"])?, "target")?;
+        let label = text(target, "label")?;
+        let mnemonic = text(action, "mnemonic")?;
+        if label.len() > inventory::MAX_PATH_BYTES || mnemonic.len() > inventory::MAX_PATH_BYTES {
+            return Err("Bazel declaration owner or mnemonic exceeds its byte bound".into());
+        }
+        // ActionGraphDump uses Label.toString(), which omits the main repo's
+        // canonical prefix. Other spellings have no mapping in this census.
+        let owner = if label.starts_with("//") {
+            format!("@@{label}")
+        } else {
+            label.to_owned()
+        };
+        let family = mnemonic.to_owned();
+        let role = match action.get("configurationId") {
+            None => ConfigurationRole::Unconfigured,
+            Some(value) if value.as_u64() == Some(0) => ConfigurationRole::Unconfigured,
+            Some(value) => {
+                let configuration = lookup(&index.configs, id(value)?, "configuration")?;
+                let tool = flag(configuration, "isTool")?;
+                if text(configuration, "checksum")? == "none" {
+                    if tool {
+                        return Err("Bazel null configuration is marked as a tool".into());
+                    }
+                    ConfigurationRole::Unconfigured
+                } else if tool {
+                    ConfigurationRole::Exec
+                } else {
+                    ConfigurationRole::Target
+                }
+            }
+        };
+        let declared = rows(action, "outputIds")?;
+        if declared.len() > inventory::MAX_OUTPUT_NAMES {
+            return Err("Bazel action exceeds its declaration output count bound".into());
+        }
+        let primary = action
+            .get("primaryOutputId")
+            .filter(|value| value.as_u64() != Some(0))
+            .map(id)
+            .transpose()?;
+        let mut saw_primary = primary.is_none();
+        let mut outputs = Vec::with_capacity(declared.len());
+        let mut path_bytes_left = inventory::MAX_INVENTORY_BYTES;
+        for output in declared {
+            let output = id(output)?;
+            saw_primary |= primary == Some(output);
+            let artifact = lookup(&index.artifacts, output, "artifact")?;
+            let components = artifact_components(
+                &index.fragments,
+                id(&artifact["pathFragmentId"])?,
+                inventory::MAX_PATH_BYTES.min(path_bytes_left),
+            )?;
+            path_bytes_left -= components
+                .iter()
+                .map(|component| component.len())
+                .sum::<usize>()
+                + components.len().saturating_sub(1);
+            outputs.push(match components.as_slice() {
+                ["bazel-out", _, "bin", relative @ ..] if !relative.is_empty() => {
+                    OutputPath::Bin(relative.join("/"))
+                }
+                _ => OutputPath::Other(components.join("/")),
+            });
+        }
+        if !saw_primary {
+            return Err("Bazel primary output ID is absent from its declaration".into());
+        }
+        inventory.record(owner, family, role, outputs)?;
+    }
+    Ok(())
 }
 
 fn words(action: &Value, field: &str) -> Result<Vec<String>, String> {

@@ -10,6 +10,9 @@ mod declared_args;
 #[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edge_fixture.rs"]
 mod fixture;
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_inventory.rs"]
+mod inventory;
 
 use declared_args::DeclaredArgsObservation;
 
@@ -113,5 +116,67 @@ fn installed_lalrpop_declared_edge_matches_bazel() {
     assert!(
         generated_consumed,
         "Rustc must consume the producer's declared directory"
+    );
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+#[ignore = "requires the protected self-workspace and pinned Bazel declaration inventory"]
+fn installed_production_declaration_inventory() {
+    use inventory::ConfigurationRole;
+    use inventory::DeclarationInventory;
+    use inventory::OutputPath;
+    use inventory::compare_declarations;
+    use slug_analysis_v2::ConfigurationKind;
+
+    use crate::runtime::aquery_text::text_mnemonic;
+
+    const TARGET: &str = "//app/slug_cli_v2:slug";
+    const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
+    let mut bazel_inventory = DeclarationInventory::default();
+    let accepted = fixture::prepared_aquery(TARGET, |bytes| {
+        bazel::collect_bazel_declarations(bytes, &mut bazel_inventory).unwrap();
+        assert!(
+            bazel_inventory.has_owner(ROOT_OWNER),
+            "Bazel production root owns no actions in the receipt"
+        );
+    });
+    let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
+    let mut slug = DeclarationInventory::default();
+    for action in evaluation.analyses().flat_map(|node| node.actions()) {
+        let owner = action.context().owner();
+        let role = match owner.configuration().kind() {
+            ConfigurationKind::Target => ConfigurationRole::Target,
+            ConfigurationKind::Exec => ConfigurationRole::Exec,
+            ConfigurationKind::HostLike => ConfigurationRole::HostLike,
+        };
+        let outputs = action.outputs();
+        assert!(outputs.len() <= inventory::MAX_OUTPUT_NAMES);
+        let mut path_bytes = 0;
+        for output in outputs {
+            let len = output.root_relative_path().len();
+            assert!(len <= inventory::MAX_PATH_BYTES);
+            path_bytes += len;
+            assert!(path_bytes <= inventory::MAX_INVENTORY_BYTES);
+        }
+        let paths = outputs
+            .iter()
+            .map(|output| OutputPath::Bin(output.root_relative_path().to_owned()))
+            .collect();
+        slug.record(
+            owner.label().to_string(),
+            text_mnemonic(action).to_owned(),
+            role,
+            paths,
+        )
+        .unwrap();
+    }
+    assert!(
+        slug.has_owner(ROOT_OWNER),
+        "Slug production root owns no actions"
+    );
+    println!(
+        "SLUG_DECLARATION_INVENTORY {}",
+        compare_declarations(&bazel_inventory, &slug)
     );
 }

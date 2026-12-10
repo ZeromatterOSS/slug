@@ -33,6 +33,12 @@ environment and declared multiline parameter recipe. It rejects changed
 artifact IDs, parameter paths, word order and near-match literals. Whole
 action graph parity and the isolated REAPI fixed point remain open.
 
+The protected O3 whole-root census observes 2,149 Bazel 9.2 and 2,143 Slug
+declarations. Owner, family, configuration role and bin-relative output names
+yield 2,137 unique candidates and six ambiguous symlink buckets. Six repeated
+Bazel output IDs have identical captured declaration rows. No Slug shape is
+unpaired. This 645.44 s run leaves producer edges and full fields to compare.
+
 ### Configured publication
 
 Pinned Bazel 9.2 confirms implicit source visibility and the paired Starlark
