@@ -30,6 +30,12 @@ pub(crate) struct RootLayout {
     sparse: bool,
 }
 
+#[derive(Debug, Eq, PartialEq)]
+enum RootPosition {
+    Anchor(usize),
+    Omitted(usize),
+}
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct RootBlock {
     omitted: u64,
@@ -128,56 +134,80 @@ impl RootLayout {
     }
 
     pub(super) fn anchor_index(&self, slot: usize) -> Option<usize> {
+        match self.position(slot) {
+            RootPosition::Anchor(index) => Some(index),
+            RootPosition::Omitted(_) => None,
+        }
+    }
+
+    fn position(&self, slot: usize) -> RootPosition {
         let index = slot / BLOCK_SIZE;
         let block = if self.sparse {
             let end = self
                 .blocks
                 .partition_point(|block| block.index as usize <= index);
             let Some(ordinal) = end.checked_sub(1) else {
-                return Some(slot);
+                return RootPosition::Anchor(slot);
             };
             let block = &self.blocks[ordinal];
             if block.index as usize != index {
-                return Some(slot - block.preceding as usize - block.omitted.count_ones() as usize);
+                return RootPosition::Anchor(
+                    slot - block.preceding as usize - block.omitted.count_ones() as usize,
+                );
             }
             block
         } else {
             let Some(block) = self.blocks.get(index) else {
-                return Some(slot - self.omitted);
+                return RootPosition::Anchor(slot - self.omitted);
             };
             block
         };
         let bit = 1u64 << (slot % BLOCK_SIZE);
-        (block.omitted & bit == 0).then(|| {
-            slot - block.preceding as usize - (block.omitted & (bit - 1)).count_ones() as usize
-        })
+        let omitted_before =
+            block.preceding as usize + (block.omitted & (bit - 1)).count_ones() as usize;
+        if block.omitted & bit == 0 {
+            RootPosition::Anchor(slot - omitted_before)
+        } else {
+            RootPosition::Omitted(omitted_before)
+        }
     }
 }
 
 #[cfg(test)]
 #[test]
-fn sparse_original_blocks_preserve_anchor_indices_across_gaps() {
+fn original_blocks_rank_anchors_and_omissions_across_gaps() {
     let omitted = [66, 67, 193];
-    let mut blocks = Vec::new();
-    for slot in omitted {
-        RootBlock::omit_sparse(&mut blocks, slot);
-    }
-    let layout = RootLayout {
-        omitted: RootLayout::prefix_omissions(&mut blocks, &mut |_, _| Ok(())).unwrap(),
-        sparse: true,
-        blocks: blocks.into_boxed_slice(),
-    };
-    let mut anchor = 0;
-    for slot in 0..260 {
-        if omitted.contains(&slot) {
-            assert_eq!(layout.anchor_index(slot), None);
-        } else {
-            assert_eq!(layout.anchor_index(slot), Some(anchor));
-            anchor += 1;
+    for sparse in [false, true] {
+        let mut blocks = Vec::new();
+        for slot in omitted {
+            if sparse {
+                RootBlock::omit_sparse(&mut blocks, slot);
+            } else {
+                RootBlock::omit(&mut blocks, slot);
+            }
         }
+        let layout = RootLayout {
+            omitted: RootLayout::prefix_omissions(&mut blocks, &mut |_, _| Ok(())).unwrap(),
+            sparse,
+            blocks: blocks.into_boxed_slice(),
+        };
+        let mut anchor = 0;
+        for slot in 0..260 {
+            if let Some(rank) = omitted.iter().position(|omitted| *omitted == slot) {
+                assert_eq!(layout.position(slot), RootPosition::Omitted(rank));
+                assert_eq!(layout.anchor_index(slot), None);
+            } else {
+                assert_eq!(layout.position(slot), RootPosition::Anchor(anchor));
+                assert_eq!(layout.anchor_index(slot), Some(anchor));
+                anchor += 1;
+            }
+        }
+        assert_eq!(layout.root_count(anchor), 260);
+        assert_eq!(
+            layout.retained_records(anchor),
+            if sparse { 259 } else { 261 }
+        );
     }
-    assert_eq!(layout.root_count(anchor), 260);
-    assert_eq!(layout.retained_records(anchor), 259);
 }
 
 #[cfg(test)]
@@ -231,13 +261,19 @@ fn original_prefix_rejects_conflicting_earlier_carriers() {
     let arena = graph.seal(Arc::new(originals)).unwrap();
     let original = arena.value(child).unwrap();
     let mut replay = OriginalReplay::default();
+    let mut initial_work = None;
     assert_eq!(
         replay
-            .owned_root(&original, |_, _| Ok(()))
+            .owned_root(&original, |work, _| {
+                initial_work.get_or_insert(work);
+                Ok(())
+            })
             .unwrap_err()
             .message(),
         "publication child occurrence changed during freeze"
     );
+    assert_eq!(initial_work, Some(1 + child.index() + 1));
+    assert_eq!(replay.values.get(&arena.identity()).unwrap().slots.len(), 1);
     assert_eq!(
         replay
             .owned_root(&original, |_, _| unreachable!())
@@ -514,7 +550,7 @@ impl DecodedOriginals {
     ) -> Result<(), ReplayError> {
         let end = rows.end;
         self.next_row = None;
-        decode_rows(arena, binding, rows, &mut self.slots, charge)?;
+        decode_rows::<false>(arena, binding, rows, &mut self.slots, charge)?;
         self.next_row = Some(end);
         Ok(())
     }
@@ -555,9 +591,10 @@ impl OriginalReplay {
             .original_slot()
             .ok_or_else(|| "publication node has no original materializable root".to_owned())?
             .index();
-        if let Some(anchor) = binding.layout.anchor_index(slot) {
-            return Ok(binding.owned_anchor(anchor));
-        }
+        let rank = match binding.layout.position(slot) {
+            RootPosition::Anchor(index) => return Ok(binding.owned_anchor(index)),
+            RootPosition::Omitted(rank) => rank,
+        };
 
         // Regional placement establishes increasing slot order. Check all
         // earlier carriers before trusting even an already filled slot.
@@ -575,23 +612,25 @@ impl OriginalReplay {
                 charge(end - start, 0)?;
                 values.extend(arena, binding, start..end, &mut charge)?;
             }
-            values.slot(slot)?
+            values.slot(rank)?
         } else {
             let map_credit = super::project::budget::map_peak::<
                 PublishedArenaIdentity,
                 DecodedOriginals,
             >(self.values.len() + 1)?;
-            let bytes = binding.root_count * size_of::<Option<FrozenValue>>()
-                + (map_credit - self.map_credit);
-            self.reserve_scratch(bytes, || charge(binding.root_count + end, bytes))?;
+            // Anchors already live in the checked frozen tuple. Only omitted
+            // positions need replay storage, in omitted-slot rank order.
+            let omitted = binding.layout.omitted;
+            let bytes = omitted * size_of::<Option<FrozenValue>>() + (map_credit - self.map_credit);
+            self.reserve_scratch(bytes, || charge(omitted + end, bytes))?;
             self.map_credit = map_credit;
             let mut values = DecodedOriginals {
-                slots: vec![None; binding.root_count].into_boxed_slice(),
+                slots: vec![None; omitted].into_boxed_slice(),
                 next_row: None,
             };
             let value = values
                 .extend(arena, binding, 0..end, &mut charge)
-                .and_then(|()| values.slot(slot));
+                .and_then(|()| values.slot(rank));
             self.values.insert(key, values);
             value?
         };
@@ -606,7 +645,7 @@ pub(super) fn decode(
     charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
 ) -> Result<Box<[Option<FrozenValue>]>, ReplayError> {
     let mut values = vec![None; binding.root_count].into_boxed_slice();
-    decode_rows(
+    decode_rows::<true>(
         arena,
         binding,
         0..arena.local_nodes().len(),
@@ -616,7 +655,7 @@ pub(super) fn decode(
     Ok(values)
 }
 
-fn decode_rows(
+fn decode_rows<const DENSE: bool>(
     arena: &PublishedValueArena,
     binding: &super::StarlarkPublishedOriginals,
     rows: Range<usize>,
@@ -628,19 +667,21 @@ fn decode_rows(
         let Some(slot) = arena.original_slot(id).map(PublishedRootSlot::index) else {
             continue;
         };
-        let parent = if let Some(index) = binding.layout.anchor_index(slot) {
-            anchors.content()[index]
-        } else if let Some(parent) = values[slot] {
-            FrozenValue::to_value(parent)
-        } else {
-            return Err("publication root lacks an earlier owning edge"
-                .to_owned()
-                .into());
+        let parent = match binding.layout.position(slot) {
+            RootPosition::Anchor(index) => anchors.content()[index],
+            RootPosition::Omitted(rank) => {
+                let index = if DENSE { slot } else { rank };
+                let value = values[index]
+                    .ok_or_else(|| "publication root lacks an earlier owning edge".to_owned())?;
+                FrozenValue::to_value(value)
+            }
         };
         let frozen = parent
             .unpack_frozen()
             .ok_or_else(|| "publication root is not frozen".to_owned())?;
-        values[slot] = Some(frozen);
+        if DENSE {
+            values[slot] = Some(frozen);
+        }
         visit_children(arena, row, parent, charge, |edge, child, _| {
             let PublishedEdge::Local(id) = edge else {
                 return Ok(());
@@ -648,17 +689,18 @@ fn decode_rows(
             let child_slot = arena.original_slot(id).map(PublishedRootSlot::index);
             if let Some(child_slot) = child_slot
                 && child_slot > slot
-                && binding.layout.anchor_index(child_slot).is_none()
+                && let RootPosition::Omitted(rank) = binding.layout.position(child_slot)
             {
+                let index = if DENSE { child_slot } else { rank };
                 let child = child
                     .unpack_frozen()
                     .ok_or("publication child is not frozen")?;
-                if let Some(prior) = values[child_slot]
+                if let Some(prior) = values[index]
                     && !FrozenValue::to_value(prior).ptr_eq(child.to_value())
                 {
                     return Err("publication child occurrence changed during freeze".to_owned());
                 }
-                values[child_slot] = Some(child);
+                values[index] = Some(child);
             }
             Ok(())
         })?;

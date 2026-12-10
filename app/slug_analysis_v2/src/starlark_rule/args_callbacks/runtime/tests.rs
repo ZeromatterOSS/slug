@@ -137,6 +137,84 @@ async fn args_runtime_replays_original_provider_with_checked_projection() {
     assert_eq!(budget.check(), Err(ExecutionLimit::Work));
 }
 
+#[tokio::test]
+async fn args_runtime_replays_a_wide_batch_of_regional_provider_originals() {
+    use super::super::FrozenPublisher;
+    use super::super::Publisher;
+    use super::super::graph::loaded_source::LoadedSource;
+    use crate::analysis_value::AnalysisValueLowerer;
+
+    let loaded = LoadedSource::new(concat!(
+        "Crate = provider(fields=['output'])\n",
+        "def entry(output):\n",
+        "    return ([str(i) for i in range(256)], Crate(output=output))\n",
+    ))
+    .await;
+    let mut inputs = Vec::new();
+    let mut expected = Vec::new();
+    for index in 0..209 {
+        let module = Module::new();
+        let output = module
+            .frozen_heap()
+            .alloc(AnalysisArtifactValue::new(source(&format!(
+                "dep{index}/lib.rlib"
+            ))))
+            .to_value();
+        let root = loaded.invoke(&module, output);
+        let provider = TupleRef::from_value(root).unwrap().content()[1];
+        let mut lowerer = AnalysisValueLowerer::default();
+        let mut publisher = Publisher::new(&module);
+        publisher.track_retention_regions().unwrap();
+        let root = publisher.capture_provider(root, &mut lowerer, 0).unwrap();
+        let provider = publisher
+            .capture_provider(provider, &mut lowerer, 0)
+            .unwrap();
+        let draft = publisher.seal_regions(&mut lowerer, &[&[root]]).unwrap();
+        drop(lowerer);
+        let frozen = module.freeze().unwrap();
+        let published =
+            FrozenPublisher::from_draft(draft, frozen.owned_extra_value().unwrap()).unwrap();
+        let value = published.value(provider).unwrap();
+        let original = value.original_origin().unwrap();
+        assert!(
+            original
+                .arena()
+                .originals()
+                .anchored_occurrence(original.original_slot().unwrap())
+                .is_none()
+        );
+        inputs.push(value);
+        expected.push(format!("-Ldependency=pkg/dep{index}"));
+    }
+    drop(loaded);
+
+    let module = Module::new();
+    let narrow = ExecutionBudget::new(
+        CALLABLE_GRAPH_NODE_LIMIT + inputs.len() + 3,
+        CALLABLE_GRAPH_BYTE_LIMIT,
+        CALLABLE_GRAPH_DEPTH_LIMIT,
+    );
+    let mut materializer =
+        AnalysisValueMaterializer::new_with_original_replay_budget(module.frozen_heap(), &narrow);
+    assert!(
+        inputs
+            .iter()
+            .any(|value| materializer.value(value).is_err())
+    );
+    assert_eq!(narrow.check(), Err(ExecutionLimit::Work));
+
+    let callback = mapper("def mapper(crate): return '-Ldependency=' + crate.output.dirname\n");
+    let projected = callback
+        .map_batch(&inputs, &NoopArgsDirectoryContext)
+        .unwrap();
+    assert!(
+        projected
+            .iter()
+            .map(CompactString::as_str)
+            .eq(expected.iter().map(String::as_str))
+    );
+}
+
 #[derive(Debug)]
 struct Children(Vec<AnalysisArtifact>);
 impl ArgsDirectoryContext for Children {

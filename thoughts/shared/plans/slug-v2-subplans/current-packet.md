@@ -77,6 +77,14 @@ certificate. Seven O3 controls cover coverage, overlap, revision and source
 drift. Finalization still builds the replacement epoch for a retry. The gate
 verifies the published executable against its exact Rustc result.
 
+The next whole O3 Build clears the precheck and reaches REAPI action lowering
+in 1,124.26 s. NativeLink stays empty. The pinned rules_rust transitive-crate
+callback stops while recovering frozen input 171 of 209. The replay now uses
+one published-closure work bound for the whole batch and retains scratch
+only for omitted slots, keeping exact carrier and occurrence checks. Twelve
+Analysis O3 controls and three pinned rules_rust O3 controls pass, including
+ordered callback results from 209 separately published originals.
+
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink

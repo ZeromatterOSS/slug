@@ -15,6 +15,7 @@ use slug_build_api_v2::RuntimeMapper;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_DEPTH_LIMIT;
 use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
+use slug_build_api_v2::published_value::RETAINED_CLOSURE_FACT_LIMIT;
 use starlark::PrintHandler;
 use starlark::PrintLocation;
 use starlark::environment::Module;
@@ -156,13 +157,14 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
         if check() {
             return Err(stopped.get().unwrap().error());
         }
-        // The input-count gate already bounds the fixed work of rooting
-        // each input and the two callback roots. Keep that work separate
-        // from the existing allowance for original-slot replay.
+        // Original inputs can come from independent publication regions.
+        // Budget their aggregate replay at the retained-closure fact bound,
+        // with separate fixed work for the input tuple. Charge the actual
+        // carrier visits against this one budget for the whole batch.
         let root_count = values.len() + 2;
         let root_tuple_work = root_count + 1;
         let budget = ExecutionBudget::new(
-            CALLABLE_GRAPH_NODE_LIMIT + root_tuple_work,
+            RETAINED_CLOSURE_FACT_LIMIT + root_tuple_work,
             self.limits.heap_bytes.min(CALLABLE_GRAPH_BYTE_LIMIT),
             CALLABLE_GRAPH_DEPTH_LIMIT,
         );
