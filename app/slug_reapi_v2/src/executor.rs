@@ -25,6 +25,8 @@ use slug_reapi_cache_v2::CacheError;
 use slug_reapi_cache_v2::TransferPolicy;
 
 use crate::action_cache::ActionResult;
+use crate::action_cache::ArtifactSymlinkExpectation;
+use crate::action_cache::validate_artifact_symlink_result;
 use crate::cas::GeneratedOutput;
 use crate::command::ReapiActionIdentity;
 use crate::command::ReapiCommand;
@@ -382,14 +384,15 @@ pub(crate) enum ActionCacheLookup {
     Orphaned,
 }
 
-pub(crate) struct MetadataExecution {
+pub(crate) struct MetadataExecution<'a> {
     pub(crate) requested: bool,
     pub(crate) action_cache: Option<ActionCacheLookup>,
+    pub(crate) artifact_symlink: Option<&'a ArtifactSymlinkExpectation>,
 }
 
-enum StagedOutputMode {
+enum StagedOutputMode<'a> {
     RetainBytes,
-    Metadata(MetadataExecution),
+    Metadata(MetadataExecution<'a>),
 }
 
 /// The chain keeps verified scalar content in CAS rather than accumulating bytes.
@@ -400,7 +403,7 @@ pub(crate) async fn execute_staged_metadata(
     cache: &CacheClient,
     channel: tonic::transport::Channel,
     uploads: Vec<ReapiDigest>,
-    metadata: MetadataExecution,
+    metadata: MetadataExecution<'_>,
 ) -> Result<StagedExecution, RemoteExecutionError> {
     execute_staged_outputs(
         config,
@@ -423,14 +426,22 @@ async fn execute_staged_outputs(
     channel: tonic::transport::Channel,
     inline_output_files: Vec<String>,
     uploads: Vec<ReapiDigest>,
-    output_mode: StagedOutputMode,
+    output_mode: StagedOutputMode<'_>,
 ) -> Result<StagedExecution, RemoteExecutionError> {
-    let (retain_bytes, requested, action_cache) = match output_mode {
-        StagedOutputMode::RetainBytes => (true, false, None),
-        StagedOutputMode::Metadata(metadata) => (false, metadata.requested, metadata.action_cache),
+    let (retain_bytes, requested, action_cache, artifact_symlink) = match output_mode {
+        StagedOutputMode::RetainBytes => (true, false, None, None),
+        StagedOutputMode::Metadata(metadata) => (
+            false,
+            metadata.requested,
+            metadata.action_cache,
+            metadata.artifact_symlink,
+        ),
     };
     let lookup = match action_cache {
-        Some(lookup) => lookup,
+        Some(lookup) => {
+            validate_artifact_symlink_declaration(command, artifact_symlink)?;
+            lookup
+        }
         None => {
             lookup_action_cache(
                 cache,
@@ -438,6 +449,7 @@ async fn execute_staged_outputs(
                 identity,
                 inline_output_files.clone(),
                 retain_bytes,
+                artifact_symlink,
             )
             .await?
         }
@@ -445,6 +457,21 @@ async fn execute_staged_outputs(
     let skip_cache_lookup = match lookup {
         ActionCacheLookup::Hit(result) => {
             let mut result = *result;
+            match (artifact_symlink, result.result.artifact_symlink()) {
+                (None, None) => {}
+                (Some(expected), Some(link))
+                    if result.action_digest == identity.action_digest
+                        && result.result.output_files().is_empty()
+                        && result.result.output_directories().is_empty()
+                        && link.path() == expected.path()
+                        && link.target() == expected.target() => {}
+                _ => {
+                    return Err(RemoteExecutionError::Protocol(
+                        "cached REAPI output does not match the current artifact symlink expectation"
+                            .to_owned(),
+                    ));
+                }
+            }
             for blob in uploads {
                 result.evidence = result.evidence.record_upload(blob);
             }
@@ -479,7 +506,8 @@ async fn execute_staged_outputs(
             String::from_utf8_lossy(&result.stderr_raw)
         )));
     }
-    let verified = verify_action_outputs(cache, command, &result, retain_bytes).await?;
+    let verified =
+        verify_action_outputs(cache, command, &result, retain_bytes, artifact_symlink).await?;
     Ok(StagedExecution::Succeeded(verified.finish(
         identity,
         command,
@@ -494,7 +522,9 @@ pub(crate) async fn lookup_action_cache(
     identity: &ReapiActionIdentity,
     inline_output_files: Vec<String>,
     retain_bytes: bool,
+    artifact_symlink: Option<&ArtifactSymlinkExpectation>,
 ) -> Result<ActionCacheLookup, RemoteExecutionError> {
+    validate_artifact_symlink_declaration(command, artifact_symlink)?;
     let Some(result) = cache
         .get_action_result(&identity.action_digest, inline_output_files)
         .await
@@ -507,7 +537,7 @@ pub(crate) async fn lookup_action_cache(
             "cached REAPI ActionResult has a nonzero exit code".to_owned(),
         ));
     }
-    match verify_action_outputs(cache, command, &result, retain_bytes).await {
+    match verify_action_outputs(cache, command, &result, retain_bytes, artifact_symlink).await {
         Ok(verified) => Ok(ActionCacheLookup::Hit(Box::new(verified.finish(
             identity,
             command,
@@ -517,6 +547,21 @@ pub(crate) async fn lookup_action_cache(
         Err(RemoteExecutionError::MissingCasBlob { .. }) => Ok(ActionCacheLookup::Orphaned),
         Err(error) => Err(error),
     }
+}
+
+fn validate_artifact_symlink_declaration(
+    command: &ReapiCommand,
+    expectation: Option<&ArtifactSymlinkExpectation>,
+) -> Result<(), RemoteExecutionError> {
+    if let Some(link) = expectation
+        && (!matches!(command.output_files.as_slice(), [path] if path == link.path())
+            || !command.output_directories.is_empty())
+    {
+        return Err(RemoteExecutionError::Protocol(
+            "REAPI artifact symlink must be the command's only declared output".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 struct VerifiedActionOutputs {
@@ -556,8 +601,18 @@ async fn verify_action_outputs(
     command: &ReapiCommand,
     result: &proto::ActionResult,
     retain_bytes: bool,
+    artifact_symlink: Option<&ArtifactSymlinkExpectation>,
 ) -> Result<VerifiedActionOutputs, RemoteExecutionError> {
-    validate_result_shape(result, command)?;
+    let link = match artifact_symlink {
+        Some(expected) => Some(
+            validate_artifact_symlink_result(result, expected.path(), expected.target())
+                .map_err(|message| RemoteExecutionError::Protocol(message.to_owned()))?,
+        ),
+        None => {
+            validate_result_shape(result, command)?;
+            None
+        }
+    };
     let outputs = result
         .output_files
         .iter()
@@ -580,6 +635,9 @@ async fn verify_action_outputs(
     let directories =
         crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
     let mut action_result = ActionResult::new(outputs).with_output_directories(directories);
+    if let Some(link) = link {
+        action_result = action_result.with_artifact_symlink(link);
+    }
     if let Some(digest) = result.stdout_digest.as_ref() {
         action_result = action_result.with_stdout_digest(digest_from_proto(digest)?);
     }
@@ -1120,6 +1178,84 @@ mod tests {
     use slug_build_api_v2::ActionOutput;
 
     use super::*;
+
+    #[tokio::test]
+    async fn verified_artifact_symlink_result_cannot_cross_output_expectations() {
+        use crate::action_cache::ActionCacheStatus;
+
+        let path = "pkg/link";
+        let target = "../tool";
+        let expectation = ArtifactSymlinkExpectation::new(path.into(), target.into());
+        let other = ArtifactSymlinkExpectation::new(path.into(), "../other".into());
+        let command = ReapiCommand::file_write(path, false, BTreeMap::new());
+        assert!(validate_artifact_symlink_declaration(&command, Some(&expectation)).is_ok());
+        let wrong_output = ArtifactSymlinkExpectation::new("pkg/other".into(), target.into());
+        assert!(validate_artifact_symlink_declaration(&command, Some(&wrong_output)).is_err());
+        let identity = ReapiActionIdentity::new(&command, ReapiDigest::of_bytes(b""), None);
+        let wire = proto::ActionResult {
+            output_symlinks: vec![proto::OutputSymlink {
+                path: path.into(),
+                target: target.into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+        let cache =
+            CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap();
+        assert!(
+            verify_action_outputs(&cache, &command, &wire, false, None)
+                .await
+                .is_err()
+        );
+        assert!(
+            verify_action_outputs(&cache, &command, &wire, false, Some(&other))
+                .await
+                .is_err()
+        );
+        let verified = verify_action_outputs(&cache, &command, &wire, false, Some(&expectation))
+            .await
+            .unwrap();
+        assert!(verified.blobs.is_empty());
+        let proof = verified.result.artifact_symlink().unwrap();
+        assert_eq!(proof.as_proto(), &wire.output_symlinks[0]);
+        assert_eq!(
+            verified
+                .result
+                .validate_local_outputs(&[GeneratedOutput::new(
+                    path,
+                    ReapiDigest::of_bytes(b"same-path file"),
+                    false,
+                )]),
+            ActionCacheStatus::StaleLocal {
+                missing_paths: vec![path.into()],
+            }
+        );
+
+        let config = RemoteConfig::from_args(&[]).unwrap();
+        let cached = verified.finish(&identity, &command, true, Vec::new());
+        for (expected, accepted) in [
+            (Some(&expectation), true),
+            (Some(&other), false),
+            (None, false),
+        ] {
+            let result = execute_staged_metadata(
+                &config,
+                &command,
+                &identity,
+                &cache,
+                channel.clone(),
+                Vec::new(),
+                MetadataExecution {
+                    requested: false,
+                    action_cache: Some(ActionCacheLookup::Hit(Box::new(cached.clone()))),
+                    artifact_symlink: expected,
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted);
+        }
+    }
 
     #[test]
     fn requested_action_process_status_requires_completed_execute() {

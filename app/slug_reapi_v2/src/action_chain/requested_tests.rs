@@ -79,6 +79,7 @@ pub(super) fn disconnected_session(
             &inputs,
             &Default::default(),
             &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+            None,
         )
         .unwrap(),
         inputs,

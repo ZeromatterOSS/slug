@@ -44,6 +44,12 @@ impl ActionChainStepResult {
             _ => None,
         }
     }
+    pub(crate) fn worker_receipt(&self) -> Option<&RemoteExecutionResult> {
+        match self {
+            Self::ArtifactSymlink(alias) => alias.worker_receipt(),
+            _ => self.remote(),
+        }
+    }
     pub fn local_file(&self) -> Option<&LocalManifestResult> {
         match self {
             Self::Manifest(file) | Self::SymlinkTree(file) => Some(file),

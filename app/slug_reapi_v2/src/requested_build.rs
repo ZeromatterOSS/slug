@@ -143,7 +143,10 @@ fn success_json(
     let mut platform_properties = BTreeMap::new();
     // Local runfiles metadata launches no subprocess; direct_local_actions keeps
     // its existing meaning and does not count manifest or virtual-tree completion.
-    for result in results.iter().filter_map(ActionChainStepResult::remote) {
+    for result in results
+        .iter()
+        .filter_map(ActionChainStepResult::worker_receipt)
+    {
         reapi_actions += result.evidence.reapi_actions;
         direct_local_actions += result.evidence.direct_local_actions;
         ac_hits += result.evidence.ac_hits;
@@ -153,13 +156,13 @@ fn success_json(
     let action_digests = digest_json(
         results
             .iter()
-            .filter_map(ActionChainStepResult::remote)
+            .filter_map(ActionChainStepResult::worker_receipt)
             .map(|result| &result.action_digest),
     );
     let uploaded_digests = digest_json(
         results
             .iter()
-            .filter_map(ActionChainStepResult::remote)
+            .filter_map(ActionChainStepResult::worker_receipt)
             .flat_map(|result| &result.evidence.uploaded_digests),
     );
     let materialized_outputs = digest_json(materialized.iter().copied());

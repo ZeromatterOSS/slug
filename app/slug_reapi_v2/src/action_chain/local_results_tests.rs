@@ -20,6 +20,7 @@ fn local_manifest_binding_preserves_plan_ordinals_and_remote_cas_provenance() {
         &inputs,
         &Default::default(),
         &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        None,
     )
     .unwrap();
     let local_result = local(
@@ -135,6 +136,7 @@ stage = rule(implementation = _impl, executable = True, attrs = {"input": attr.l
         &requested,
         &Default::default(),
         &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        None,
     )
     .unwrap();
     assert_eq!(

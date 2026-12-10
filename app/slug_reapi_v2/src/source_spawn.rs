@@ -97,15 +97,7 @@ pub(crate) fn spawn_command(
     remote_defaults: &BTreeMap<String, String>,
 ) -> Result<ReapiCommand, String> {
     let context = action.context();
-    if context.execution_platform().is_none() {
-        return Err("Spawn REAPI plan requires a selected execution platform".to_owned());
-    }
-    let raw = context
-        .raw_platform_fact()
-        .ok_or("Spawn REAPI plan requires the raw platform fact")?;
-    let effective = context
-        .platform_fact()
-        .ok_or("Spawn REAPI plan requires the effective platform fact")?;
+    let platform_properties = configured_platform_properties(context, remote_defaults)?;
     if !action.exec_properties().is_empty() {
         return Err("Spawn REAPI plan rejects legacy action exec_properties".to_owned());
     }
@@ -131,6 +123,35 @@ pub(crate) fn spawn_command(
     {
         return Err("Spawn REAPI execution requirements are not admitted".to_owned());
     }
+    let env = spawn
+        .environment()
+        .fixed()
+        .iter()
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect();
+    let (output_files, output_directories) = output_paths(spawn.outputs())?;
+    Ok(ReapiCommand {
+        argv: Vec::new(),
+        env,
+        output_files,
+        output_directories,
+        platform_properties,
+    })
+}
+
+pub(crate) fn configured_platform_properties(
+    context: &slug_analysis_v2::ConfiguredActionOwnerContext,
+    remote_defaults: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, String> {
+    if context.execution_platform().is_none() {
+        return Err("Spawn REAPI plan requires a selected execution platform".to_owned());
+    }
+    let raw = context
+        .raw_platform_fact()
+        .ok_or("Spawn REAPI plan requires the raw platform fact")?;
+    let effective = context
+        .platform_fact()
+        .ok_or("Spawn REAPI plan requires the effective platform fact")?;
     let mut platform_properties = if raw.exec_properties.is_empty() {
         remote_defaults.clone()
     } else {
@@ -148,20 +169,7 @@ pub(crate) fn spawn_command(
             .iter()
             .map(|(name, value)| (name.to_string(), value.to_string())),
     );
-    let env = spawn
-        .environment()
-        .fixed()
-        .iter()
-        .map(|(name, value)| (name.to_owned(), value.to_owned()))
-        .collect();
-    let (output_files, output_directories) = output_paths(spawn.outputs())?;
-    Ok(ReapiCommand {
-        argv: Vec::new(),
-        env,
-        output_files,
-        output_directories,
-        platform_properties,
-    })
+    Ok(platform_properties)
 }
 
 fn output_paths(outputs: &[ActionOutput]) -> Result<(Vec<String>, Vec<String>), String> {

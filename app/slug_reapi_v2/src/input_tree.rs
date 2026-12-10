@@ -210,6 +210,19 @@ impl ReapiInputTree {
         Self::from_entries_and_directories(sources, std::iter::empty())
     }
 
+    pub(crate) fn from_entries_with_inline_tool(
+        inputs: impl IntoIterator<Item = ReapiInputTreeEntry>,
+        tool_path: &str,
+        tool: &ReapiBlob,
+    ) -> Result<Self, InputTreeError> {
+        let tool_entry =
+            ReapiInputTreeEntry::new(tool_path, tool.digest().clone(), InputTreeEntryKind::Tool)
+                .with_executable(true);
+        let mut tree = Self::from_source_entries(inputs.into_iter().chain([tool_entry]))?;
+        tree.inline_blobs.push(tool.clone());
+        Ok(tree)
+    }
+
     /// Build canonical input Directory messages from files and explicit
     /// directory paths. Explicit directories may contain ordinary descendants.
     /// Logical artifact namespace ownership is checked by the request owner.

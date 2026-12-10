@@ -11,6 +11,7 @@ fn source(executable: bool, required: bool) -> ArtifactSymlinkTemplate {
         },
         require_executable: required,
         source_executable: Some(executable),
+        worker: None,
     }
 }
 fn derived(target: &str, producer: usize, output: &str, required: bool) -> ArtifactSymlinkTemplate {
@@ -23,6 +24,7 @@ fn derived(target: &str, producer: usize, output: &str, required: bool) -> Artif
         },
         require_executable: required,
         source_executable: None,
+        worker: None,
     }
 }
 fn remote(path: &str) -> ActionChainStepResult {
@@ -37,6 +39,40 @@ fn remote(path: &str) -> ActionChainStepResult {
         output_blobs: Default::default(),
         evidence: ExecutionEvidence::reapi("synthetic verified generated output"),
     })
+}
+
+#[test]
+fn alias_worker_input_identity_preserves_source_mode() {
+    let tool = ReapiBlob::from_bytes(b"pinned worker".to_vec());
+    let mut template = source(false, false);
+    let output = template.output.path().to_owned();
+    let expected = relative_target(template.input.path(), &output).unwrap();
+    template.worker = Some(WorkerCommand {
+        tool: tool.clone(),
+        command: ReapiCommand {
+            argv: Vec::new(),
+            env: BTreeMap::new(),
+            output_files: vec![output.clone()],
+            output_directories: Vec::new(),
+            platform_properties: BTreeMap::new(),
+        },
+        expected: ArtifactSymlinkExpectation::new(output, expected),
+    });
+    let (plain, _) = template.bind_worker(&[]).unwrap();
+    template.source_executable = Some(true);
+    let (executable, _) = template.bind_worker(&[]).unwrap();
+    assert_ne!(plain.tree.root_digest(), executable.tree.root_digest());
+    for (bound, mode) in [(plain, false), (executable, true)] {
+        let source = bound
+            .tree
+            .entries()
+            .iter()
+            .find(|entry| entry.path() == "source")
+            .unwrap();
+        assert_eq!(source.is_executable(), mode);
+        assert_eq!(bound.sources.get(source.digest()), Some(&4));
+        assert_eq!(bound.tree.inline_blobs(), std::slice::from_ref(&tool));
+    }
 }
 
 #[test]

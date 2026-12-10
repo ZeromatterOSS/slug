@@ -386,6 +386,7 @@ fn files_to_run_output_namespace_conflict_rejects_before_connection() {
         &valid,
         &Default::default(),
         &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        None,
     )
     .unwrap();
     fixture.assert_outputs(&valid, false, b"aaa");

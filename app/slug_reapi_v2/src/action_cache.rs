@@ -15,10 +15,40 @@ use crate::cas::GeneratedDirectory;
 use crate::cas::GeneratedOutput;
 use crate::digest::ReapiDigest;
 
+mod artifact_symlink;
+pub(crate) use artifact_symlink::VerifiedArtifactSymlink;
+pub(crate) use artifact_symlink::valid_worker_path;
+pub(crate) use artifact_symlink::validate_artifact_symlink_result;
+
+// Verification excludes node properties. Equality is the exact path and target
+// of the retained modern wire record.
+impl Eq for VerifiedArtifactSymlink {}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct ArtifactSymlinkExpectation {
+    path: String,
+    target: String,
+}
+
+impl ArtifactSymlinkExpectation {
+    pub(crate) fn new(path: String, target: String) -> Self {
+        Self { path, target }
+    }
+
+    pub(crate) fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub(crate) fn target(&self) -> &str {
+        &self.target
+    }
+}
+
 #[derive(Debug, Clone, Eq, PartialEq, Default)]
 pub struct ActionResult {
     output_files: Vec<GeneratedOutput>,
     output_directories: Vec<GeneratedDirectory>,
+    artifact_symlink: Option<Box<VerifiedArtifactSymlink>>,
     stdout_digest: Option<ReapiDigest>,
     stderr_digest: Option<ReapiDigest>,
 }
@@ -28,6 +58,7 @@ impl ActionResult {
         Self {
             output_files,
             output_directories: Vec::new(),
+            artifact_symlink: None,
             stdout_digest: None,
             stderr_digest: None,
         }
@@ -40,6 +71,15 @@ impl ActionResult {
 
     pub fn output_directories(&self) -> &[GeneratedDirectory] {
         &self.output_directories
+    }
+
+    pub(crate) fn with_artifact_symlink(mut self, link: VerifiedArtifactSymlink) -> Self {
+        self.artifact_symlink = Some(Box::new(link));
+        self
+    }
+
+    pub(crate) fn artifact_symlink(&self) -> Option<&VerifiedArtifactSymlink> {
+        self.artifact_symlink.as_deref()
     }
 
     pub fn with_stdout_digest(mut self, digest: ReapiDigest) -> Self {
@@ -75,12 +115,15 @@ impl ActionResult {
             .filter(|expected| available.get(expected.path()) != Some(expected.digest()))
             .map(|expected| expected.path().to_owned())
             .collect::<Vec<_>>();
-        // A files-only local inventory cannot prove directory topology/content.
+        // A files-only local inventory cannot prove directory or link topology.
         missing_paths.extend(
             self.output_directories
                 .iter()
                 .map(|directory| directory.path().to_owned()),
         );
+        if let Some(link) = self.artifact_symlink() {
+            missing_paths.push(link.path().to_owned());
+        }
         if missing_paths.is_empty() {
             ActionCacheStatus::Hit
         } else {

@@ -210,7 +210,8 @@ fn whole_chain_preflight_rejects_downstream_policy_and_empty_tree_param_collisio
         Template::prepare(
             &workspace.prepare(),
             &Default::default(),
-            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext
+            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+            None,
         )
         .unwrap()
         .len(),
@@ -260,7 +261,8 @@ fn whole_chain_preflight_rejects_downstream_policy_and_empty_tree_param_collisio
         Template::prepare(
             &workspace.prepare(),
             &Default::default(),
-            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext
+            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+            None,
         )
         .unwrap()
         .len(),
@@ -285,6 +287,7 @@ fn whole_chain_preflight_projects_inline_and_spilled_conditional_args() {
             &prepared,
             &Default::default(),
             &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+            None,
         )
         .unwrap();
         let Template::Spawn {
@@ -317,6 +320,7 @@ fn empty_tree_namespace_rejects_descendants_and_outputs_but_allows_siblings() {
         &workspace.prepare(),
         &Default::default(),
         &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        None,
     )
     .unwrap();
     let Template::Spawn {
@@ -1003,7 +1007,8 @@ fn chain_start_uses_current_consumer_cancellation_before_connection() {
         Template::prepare(
             &inputs,
             &Default::default(),
-            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext
+            &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+            None,
         )
         .unwrap()
         .len(),
@@ -1053,6 +1058,7 @@ fn resource_chain_preflight_retains_failing_original_without_invoking_it() {
         &inputs,
         &Default::default(),
         &slug_build_api_v2::UnsupportedTreeArgsDirectoryContext,
+        None,
     )
     .unwrap();
     assert_eq!(templates.len(), 3);
