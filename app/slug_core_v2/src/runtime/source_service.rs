@@ -106,6 +106,7 @@ pub(in crate::runtime) use scope::SourceServiceCounters;
 pub(in crate::runtime) use scope::SourceServiceError;
 pub(in crate::runtime) use scope::SourceServiceLimits;
 pub(in crate::runtime) use scope::SourceServiceScope;
+pub(in crate::runtime) use scope::TerminalSourcePermit;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",

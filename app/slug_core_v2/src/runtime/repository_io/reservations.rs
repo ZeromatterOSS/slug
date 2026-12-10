@@ -393,7 +393,7 @@ impl RepositoryMaterializer {
         limits: impl Into<WorkspaceAdmissionLimits>,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<u64, RepositorySessionError> {
-        self.check_command_scope(token, scope)?;
+        self.check_command_acquisition(token, scope)?;
         let limits = limits.into();
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if self.source_scope.is_none()
@@ -550,7 +550,7 @@ impl RepositoryMaterializer {
         repo_spec: Arc<RepoSpec>,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<ReservedRepositoryWorkspace, RepositorySessionError> {
-        self.check_command_scope(token, scope)?;
+        self.check_command_acquisition(token, scope)?;
         if key.workspace() != &self.workspace {
             return Err(RepositorySessionError::WrongWorkspace);
         }
@@ -646,7 +646,7 @@ impl RepositoryMaterializer {
         scope: &Arc<SourceServiceScope>,
         previous: Option<&RepositoryMaterializationResultEpoch>,
     ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
-        self.check_command_scope(token, scope)?;
+        self.check_command_acquisition(token, scope)?;
         if token != ticket.token {
             return Err(refusal());
         }

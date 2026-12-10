@@ -49,7 +49,7 @@ impl RepositoryMaterializer {
                 ));
             }
             scope
-                .check()
+                .check_acquisition()
                 .map_err(RepositorySessionError::SourceService)?;
         }
         let token = RepositorySessionToken(
@@ -102,6 +102,17 @@ impl RepositoryMaterializer {
     ) -> Result<(), RepositorySessionError> {
         let current = self.command_source_scope(token)?;
         source_service::check_identity(current.as_ref(), Some(supplied))
+            .map_err(RepositorySessionError::SourceService)
+    }
+
+    pub(super) fn check_command_acquisition(
+        &self,
+        token: RepositorySessionToken,
+        supplied: &Arc<SourceServiceScope>,
+    ) -> Result<(), RepositorySessionError> {
+        self.check_command_scope(token, supplied)?;
+        supplied
+            .check_acquisition()
             .map_err(RepositorySessionError::SourceService)
     }
 }

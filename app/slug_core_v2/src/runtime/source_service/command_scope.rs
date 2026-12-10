@@ -152,7 +152,7 @@ impl SourceServiceScope {
             .command
             .as_ref()
             .ok_or(SourceServiceError::ForeignScope)?;
-        self.check()?;
+        self.check_acquisition()?;
         let scope = Self::new_owned_command(
             self.workspace.clone(),
             self.work_deadline,
@@ -232,7 +232,7 @@ impl PendingSourceStage<'_> {
             .expect("pending stage has a bank");
         {
             let mut state = self.previous.state();
-            self.previous.check_locked(&mut state, false)?;
+            self.previous.check_acquisition_locked(&mut state)?;
             successor.work.debit(&mut state.counters)?;
             let previous = self.previous.command.as_ref().expect("staged native scope");
             successor.retired_stages = previous.retired_stages + 1;
@@ -350,6 +350,158 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
         504
     );
     assert_eq!(scope.check(), Err(SourceServiceError::Cancelled));
+}
+
+#[tokio::test]
+async fn terminal_source_permit_is_lexical_and_shares_the_preparation_bank() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+
+    let workspace = NormalizedAbsolutePath::new("/terminal-clock").unwrap();
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 16, 1).unwrap())
+            .unwrap();
+    let limits = SourceServiceLimits::default();
+    let preparation = Instant::now() + Duration::from_millis(250);
+    let cleanup = preparation + SourceCommandClock::CLEANUP;
+    let scope_for = |clock| {
+        SourceServiceScope::new_owned_command(
+            workspace.clone(),
+            preparation,
+            cleanup,
+            limits,
+            SourceWorkBudget::staged_cquery_qualification().with_limit(
+                SourceCounter::SourceAttempts,
+                std::num::NonZeroU64::new(2).unwrap(),
+            ),
+            resources.clone(),
+            clock,
+        )
+        .unwrap()
+    };
+    let ordinary = scope_for(SourceCommandClock::Default);
+    assert!(matches!(
+        ordinary.admit_terminal_with_work(Duration::from_secs(1)),
+        Err(SourceServiceError::UnsupportedSourceOwner)
+    ));
+    let scope = scope_for(SourceCommandClock::InstalledCqueryQualification);
+    let late = scope_for(SourceCommandClock::InstalledCqueryQualification);
+    let expired_terminal = scope_for(SourceCommandClock::InstalledCqueryQualification);
+    let expired = expired_terminal
+        .admit_terminal_with_work(Duration::ZERO)
+        .unwrap();
+    assert_eq!(
+        expired.run_sync(|| expired_terminal.check()),
+        Err(SourceServiceError::WorkDeadline)
+    );
+    assert_eq!(
+        expired_terminal.first_error(),
+        Some(SourceServiceError::WorkDeadline)
+    );
+    let (start, started) = tokio::sync::oneshot::channel();
+    let raw_scope = scope.clone();
+    let raw_wait = tokio::spawn(async move {
+        raw_scope
+            .during(Duration::from_secs(2), async {
+                start.send(()).unwrap();
+                std::future::pending::<Result<(), SourceServiceError>>().await
+            })
+            .await
+    });
+    started.await.unwrap();
+    let pending = scope.prepare_successor_stage().unwrap();
+    scope.charge(SourceCounter::SourceAttempts, 1).unwrap();
+    let permit = scope
+        .admit_terminal_with_work(Duration::from_secs(2))
+        .unwrap();
+    assert!(permit.belongs_to(&scope));
+    assert!(!permit.belongs_to(&late));
+    assert_eq!(
+        permit.cleanup_deadline() - permit.work_deadline(),
+        SourceCommandClock::CLEANUP
+    );
+    assert_eq!(scope.work_deadline(), preparation);
+    assert!(scope.is_cancelled());
+    assert!(scope.terminal_permit().is_none());
+    assert_eq!(scope.check(), Err(SourceServiceError::AcquisitionClosed));
+    assert_eq!(scope.first_error(), None);
+
+    tokio::time::sleep_until(preparation.into()).await;
+    assert_eq!(
+        raw_wait.await.unwrap(),
+        Err(SourceServiceError::AcquisitionClosed)
+    );
+    assert_eq!(scope.first_error(), None);
+    assert!(matches!(
+        late.admit_terminal_with_work(Duration::from_secs(2)),
+        Err(SourceServiceError::WorkDeadline)
+    ));
+    permit
+        .run(async {
+            assert_eq!(scope.work_deadline(), permit.work_deadline());
+            assert_eq!(scope.cleanup_deadline(), permit.cleanup_deadline());
+            assert!(!scope.is_cancelled());
+            assert!(late.terminal_permit().is_none());
+            let captured = scope.terminal_permit().unwrap();
+            assert!(matches!(
+                pending.activate(),
+                Err(SourceServiceError::AcquisitionClosed)
+            ));
+            assert!(matches!(
+                scope.prepare_successor_stage(),
+                Err(SourceServiceError::AcquisitionClosed)
+            ));
+            assert!(matches!(
+                scope.admit_terminal_with_work(Duration::from_secs(2)),
+                Err(SourceServiceError::AcquisitionClosed)
+            ));
+            assert_eq!(
+                scope.check_network(),
+                Err(SourceServiceError::AcquisitionClosed)
+            );
+            assert_eq!(
+                scope.check_closed_export(),
+                Err(SourceServiceError::AcquisitionClosed)
+            );
+            for counter in [
+                SourceCounter::RegistryAttempts,
+                SourceCounter::RegistryBytes,
+                SourceCounter::TransferBytes,
+                SourceCounter::WrittenBytes,
+            ] {
+                assert_eq!(
+                    scope.charge(counter, 1),
+                    Err(SourceServiceError::AcquisitionClosed)
+                );
+            }
+            let cross_thread = scope.clone();
+            tokio::task::spawn_blocking(move || {
+                assert_eq!(
+                    cross_thread.check(),
+                    Err(SourceServiceError::AcquisitionClosed)
+                );
+                captured.run_sync(|| cross_thread.check()).unwrap();
+            })
+            .await
+            .unwrap();
+            scope
+                .during(Duration::from_secs(1), async { Ok(()) })
+                .await
+                .unwrap();
+            assert_eq!(scope.first_error(), None);
+            scope.charge(SourceCounter::SourceAttempts, 1).unwrap();
+            assert_eq!(scope.snapshot().source_attempts, 2);
+            assert_eq!(
+                scope.charge(SourceCounter::SourceAttempts, 1),
+                Err(SourceServiceError::Limit(SourceCounter::SourceAttempts))
+            );
+            scope.during_cleanup(async { Ok(()) }).await.unwrap();
+        })
+        .await;
+    assert!(scope.terminal_permit().is_none());
+    assert_eq!(
+        scope.during_cleanup(async { Ok(()) }).await,
+        Err(SourceServiceError::AcquisitionClosed)
+    );
 }
 
 #[cfg(test)]

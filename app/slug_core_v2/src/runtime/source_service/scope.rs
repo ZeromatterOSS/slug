@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -273,6 +275,41 @@ impl SourceCommandClock {
     }
 }
 
+/// The single admitted Build terminal keeps using its certified sources.
+/// Capturing lexical authority is explicit when work moves to another thread.
+#[derive(Clone)]
+pub(in crate::runtime) struct TerminalSourcePermit {
+    scope: Arc<SourceServiceScope>,
+    work_deadline: Instant,
+    cleanup_deadline: Instant,
+}
+
+tokio::task_local! {
+    static TERMINAL_SOURCE_PERMIT: TerminalSourcePermit;
+}
+
+impl TerminalSourcePermit {
+    pub(in crate::runtime) fn belongs_to(&self, scope: &SourceServiceScope) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.scope), scope)
+    }
+
+    pub(in crate::runtime) async fn run<F: Future>(&self, future: F) -> F::Output {
+        TERMINAL_SOURCE_PERMIT.scope(self.clone(), future).await
+    }
+
+    pub(in crate::runtime) fn run_sync<R>(&self, f: impl FnOnce() -> R) -> R {
+        TERMINAL_SOURCE_PERMIT.sync_scope(self.clone(), f)
+    }
+
+    pub(in crate::runtime) fn work_deadline(&self) -> Instant {
+        self.work_deadline
+    }
+
+    pub(in crate::runtime) fn cleanup_deadline(&self) -> Instant {
+        self.cleanup_deadline
+    }
+}
+
 pub(in crate::runtime) struct SourceServiceScope {
     workspace: NormalizedAbsolutePath,
     work_deadline: Instant,
@@ -280,6 +317,7 @@ pub(in crate::runtime) struct SourceServiceScope {
     limits: SourceServiceLimits,
     cancelled: tokio::sync::watch::Sender<bool>,
     state: Mutex<ScopeState>,
+    terminal_admitted: AtomicBool,
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -372,6 +410,7 @@ impl SourceServiceScope {
             limits,
             cancelled: tokio::sync::watch::channel(false).0,
             state: Mutex::new(ScopeState::default()),
+            terminal_admitted: AtomicBool::new(false),
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -553,17 +592,124 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn workspace(&self) -> &NormalizedAbsolutePath {
         &self.workspace
     }
+
+    /// The caller has selected the exact protected Build terminal and drained
+    /// acquisition jobs. Keep the scope identity and all existing counters.
+    pub(in crate::runtime) fn admit_terminal(
+        self: &Arc<Self>,
+    ) -> Result<TerminalSourcePermit, SourceServiceError> {
+        #[cfg(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        {
+            self.admit_terminal_with_work(Duration::from_secs(1_200))
+        }
+        #[cfg(not(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        Err(SourceServiceError::UnsupportedSourceOwner)
+    }
+
+    #[cfg(any(
+        all(
+            test,
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ),
+        all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )
+    ))]
+    fn admit_terminal_with_work(
+        self: &Arc<Self>,
+        work: Duration,
+    ) -> Result<TerminalSourcePermit, SourceServiceError> {
+        if !self.command.as_ref().is_some_and(|command| {
+            matches!(
+                command.clock,
+                SourceCommandClock::InstalledCqueryQualification
+            )
+        }) {
+            return Err(SourceServiceError::UnsupportedSourceOwner);
+        }
+        let mut state = self.state();
+        let now = Instant::now();
+        self.check_acquisition_locked(&mut state)?;
+        let work_deadline = now
+            .checked_add(work)
+            .ok_or(SourceServiceError::InvalidLimits)?;
+        let cleanup_deadline = work_deadline
+            .checked_add(SourceCommandClock::CLEANUP)
+            .ok_or(SourceServiceError::InvalidLimits)?;
+        self.terminal_admitted.store(true, Ordering::Release);
+        Ok(TerminalSourcePermit {
+            scope: Arc::clone(self),
+            work_deadline,
+            cleanup_deadline,
+        })
+    }
+
+    fn with_terminal_permit<T>(&self, f: impl FnOnce(&TerminalSourcePermit) -> T) -> Option<T> {
+        if !self.terminal_admitted.load(Ordering::Acquire) {
+            return None;
+        }
+        TERMINAL_SOURCE_PERMIT
+            .try_with(|permit| permit.belongs_to(self).then(|| f(permit)))
+            .ok()
+            .flatten()
+    }
+
+    pub(in crate::runtime) fn terminal_permit(&self) -> Option<TerminalSourcePermit> {
+        self.with_terminal_permit(Clone::clone)
+    }
+
     pub(in crate::runtime) fn work_deadline(&self) -> Instant {
-        self.work_deadline
+        self.with_terminal_permit(TerminalSourcePermit::work_deadline)
+            .unwrap_or(self.work_deadline)
     }
     pub(in crate::runtime) fn cleanup_deadline(&self) -> Instant {
-        self.cleanup_deadline
+        self.with_terminal_permit(TerminalSourcePermit::cleanup_deadline)
+            .unwrap_or(self.cleanup_deadline)
+    }
+    pub(in crate::runtime) fn cleanup_deadline_checked(
+        &self,
+    ) -> Result<Instant, SourceServiceError> {
+        if self.terminal_admitted.load(Ordering::Acquire) {
+            return self
+                .with_terminal_permit(TerminalSourcePermit::cleanup_deadline)
+                .ok_or(SourceServiceError::AcquisitionClosed);
+        }
+        Ok(self.cleanup_deadline)
     }
     pub(in crate::runtime) fn limits(&self) -> SourceServiceLimits {
         self.limits
     }
     fn state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg_attr(all(test, target_os = "linux"), track_caller)]
+    fn check_acquisition_locked(&self, state: &mut ScopeState) -> Result<(), SourceServiceError> {
+        if self.terminal_admitted.load(Ordering::Acquire) {
+            // A retired acquisition caller cannot poison the selected terminal.
+            return Err(state.first.unwrap_or(SourceServiceError::AcquisitionClosed));
+        }
+        self.check_locked(state, false)
+    }
+
+    #[cfg_attr(all(test, target_os = "linux"), track_caller)]
+    pub(in crate::runtime) fn check_acquisition(&self) -> Result<(), SourceServiceError> {
+        self.check_acquisition_locked(&mut self.state())
     }
     #[cfg_attr(all(test, target_os = "linux"), track_caller)]
     fn check_locked(
@@ -593,9 +739,18 @@ impl SourceServiceScope {
             }
             return Err(error);
         }
+        let deadline = if self.terminal_admitted.load(Ordering::Acquire) {
+            if allow_closed {
+                return Err(SourceServiceError::AcquisitionClosed);
+            }
+            self.with_terminal_permit(TerminalSourcePermit::work_deadline)
+                .ok_or(SourceServiceError::AcquisitionClosed)?
+        } else {
+            self.work_deadline
+        };
         let error = if *self.cancelled.borrow() {
             Some(SourceServiceError::Cancelled)
-        } else if Instant::now() >= self.work_deadline {
+        } else if Instant::now() >= deadline {
             Some(SourceServiceError::WorkDeadline)
         } else if state.closed && !allow_closed {
             Some(SourceServiceError::AcquisitionClosed)
@@ -636,7 +791,7 @@ impl SourceServiceScope {
         self.state().first
     }
     pub(in crate::runtime) fn check_network(&self) -> Result<(), SourceServiceError> {
-        self.check()?;
+        self.check_acquisition()?;
         if self.limits.allow_network {
             Ok(())
         } else {
@@ -670,8 +825,23 @@ impl SourceServiceScope {
         error: SourceServiceError,
         origin: SourceTimeoutOrigin,
     ) -> SourceServiceError {
+        self.poison_at_inner(error, origin, false)
+    }
+
+    fn poison_at_inner(
+        &self,
+        error: SourceServiceError,
+        origin: SourceTimeoutOrigin,
+        current_wait: bool,
+    ) -> SourceServiceError {
         let first = {
             let mut state = self.state();
+            if current_wait
+                && self.terminal_admitted.load(Ordering::Acquire)
+                && self.with_terminal_permit(|_| ()).is_none()
+            {
+                return state.first.unwrap_or(SourceServiceError::AcquisitionClosed);
+            }
             #[cfg(all(test, target_os = "linux"))]
             let created = state.first.is_none();
             let first = Self::poison_locked(&mut state, error, origin);
@@ -724,7 +894,15 @@ impl SourceServiceScope {
     }
     /// Read the current request's stop signal without changing source state.
     pub(in crate::runtime) fn is_cancelled(&self) -> bool {
-        *self.cancelled.borrow() || Instant::now() >= self.work_deadline
+        if *self.cancelled.borrow() {
+            return true;
+        }
+        if self.terminal_admitted.load(Ordering::Acquire) {
+            return self
+                .with_terminal_permit(TerminalSourcePermit::work_deadline)
+                .is_none_or(|deadline| Instant::now() >= deadline);
+        }
+        Instant::now() >= self.work_deadline
     }
 
     pub(in crate::runtime) fn cancel(&self) {
@@ -909,6 +1087,12 @@ impl SourceServiceScope {
         let counter = SourceCounter::DecodedBytes;
         let limit_error = SourceServiceError::Limit(counter);
         let mut state = self.state();
+        if amount.is_none()
+            && self.terminal_admitted.load(Ordering::Acquire)
+            && self.with_terminal_permit(|_| ()).is_none()
+        {
+            return Err(state.first.unwrap_or(SourceServiceError::AcquisitionClosed));
+        }
         let first = state.first.is_none();
         let result = match amount {
             Some(amount) => self.charge_locked(&mut state, counter, amount),
@@ -937,7 +1121,7 @@ impl SourceServiceScope {
             let stage_limit = self.limits.maximum(counter);
             let command_remaining = command.work.remaining(counter);
             let ms = self
-                .work_deadline
+                .work_deadline()
                 .saturating_duration_since(Instant::now())
                 .as_millis();
             let requested = amount.unwrap_or(0);
@@ -1090,7 +1274,12 @@ impl SourceServiceScope {
         counter: SourceCounter,
         amount: u64,
     ) -> Result<(), SourceServiceError> {
-        self.check_locked(state, false)?;
+        match counter {
+            SourceCounter::SourceAttempts | SourceCounter::DecodedBytes => {
+                self.check_locked(state, false)?;
+            }
+            _ => self.check_acquisition_locked(state)?,
+        }
         let old = *state.counters.slot(counter);
         let Some(next) = old.checked_add(amount) else {
             let e = SourceServiceError::Overflow(counter);
@@ -1120,7 +1309,7 @@ impl SourceServiceScope {
     ) -> Result<Arc<super::RegistryRequestAssociation>, SourceServiceError> {
         {
             let mut state = self.state();
-            self.check_locked(&mut state, false)?;
+            self.check_acquisition_locked(&mut state)?;
             if state.counters.registry_attempts != 0 || self.registry_association.get().is_some() {
                 return Err(SourceServiceError::ForeignScope);
             }
@@ -1129,7 +1318,7 @@ impl SourceServiceScope {
         let association = super::RegistryRequestAssociation::new(self)?;
         before_attachment(); // Deterministic private test boundary, never under a lock.
         let mut state = self.state();
-        self.check_locked(&mut state, false)?;
+        self.check_acquisition_locked(&mut state)?;
         if state.counters.registry_attempts != 0 || self.registry_association.get().is_some() {
             drop(state);
             return Err(SourceServiceError::ForeignScope);
@@ -1328,13 +1517,14 @@ impl SourceServiceScope {
             site,
             SourceTimeoutPhase::DuringEntryCheck,
         )?;
-        let chosen = SourceTimeoutDeadline::select(self.work_deadline, Instant::now(), step);
+        let chosen = SourceTimeoutDeadline::select(self.work_deadline(), Instant::now(), step);
         let deadline = chosen.deadline;
         let result = tokio::select! { biased;
             _=cancel.changed()=>return Err(self.poison(SourceServiceError::Cancelled)),
-            _=tokio::time::sleep_until(deadline.into())=>return Err(self.poison_at(
+            _=tokio::time::sleep_until(deadline.into())=>return Err(self.poison_at_inner(
                 SourceServiceError::WorkDeadline,
-                chosen.origin(site, SourceTimeoutPhase::Timer, SourceTimeoutReturn::Deadline))),
+                chosen.origin(site, SourceTimeoutPhase::Timer, SourceTimeoutReturn::Deadline),
+                true)),
             value=future=>value,
         };
         if Instant::now() >= deadline {
@@ -1343,16 +1533,19 @@ impl SourceServiceScope {
             } else {
                 SourceTimeoutReturn::Deadline
             };
-            let expired = self.poison_at(
+            let expired = self.poison_at_inner(
                 SourceServiceError::WorkDeadline,
                 chosen.origin(site, SourceTimeoutPhase::Postcheck, disposition),
+                true,
             );
             return match result {
                 Err(primary) => Err(primary),
                 Ok(_) => Err(expired),
             };
         }
-        let value = result.map_err(|error| self.poison(error))?;
+        let value = result.map_err(|error| {
+            self.poison_at_inner(error, SourceTimeoutOrigin::unattributed(), true)
+        })?;
         #[cfg(all(test, target_os = "linux"))]
         super::timeout_provenance::before_final_check_for_test();
         self.check_locked_at(
@@ -1370,15 +1563,23 @@ impl SourceServiceScope {
     where
         F: Future<Output = Result<T, SourceServiceError>>,
     {
-        if Instant::now() >= self.cleanup_deadline {
-            return Err(self.poison(SourceServiceError::CleanupDeadline));
+        let deadline = self.cleanup_deadline_checked()?;
+        let expired = || {
+            self.poison_at_inner(
+                SourceServiceError::CleanupDeadline,
+                SourceTimeoutOrigin::unattributed(),
+                true,
+            )
+        };
+        if Instant::now() >= deadline {
+            return Err(expired());
         }
         let result = tokio::select! {biased;
-            _=tokio::time::sleep_until(self.cleanup_deadline.into())=>Err(self.poison(SourceServiceError::CleanupDeadline)),
+            _=tokio::time::sleep_until(deadline.into())=>Err(expired()),
             value=future=>value,
         };
-        if Instant::now() >= self.cleanup_deadline {
-            let expired = self.poison(SourceServiceError::CleanupDeadline);
+        if Instant::now() >= deadline {
+            let expired = expired();
             // A synchronous Future::poll may cross the deadline before the
             // timer can be polled again. It cannot manufacture joined success.
             // Keep a completed primary refusal if cleanup also expired.
@@ -1387,11 +1588,12 @@ impl SourceServiceScope {
                 Ok(_) => Err(expired),
             };
         }
+        self.cleanup_deadline_checked()?;
         result
     }
     pub(super) fn close_acquisition(&self) -> Result<(), SourceServiceError> {
         let mut state = self.state();
-        self.check_locked(&mut state, false)?;
+        self.check_acquisition_locked(&mut state)?;
         state.closed = true;
         Ok(())
     }

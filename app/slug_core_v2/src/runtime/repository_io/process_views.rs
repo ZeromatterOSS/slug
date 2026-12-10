@@ -175,7 +175,7 @@ impl RepositoryMaterializer {
             return Err(PhysicalRootError::Inactive);
         }
         scope.check()?;
-        self.check_command_scope(token, scope)
+        self.check_command_acquisition(token, scope)
             .map_err(|_| PhysicalRootError::Reservation)?;
         if selected
             .len()

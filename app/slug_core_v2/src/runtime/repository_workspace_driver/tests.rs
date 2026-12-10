@@ -11,6 +11,43 @@ fn bank() -> Arc<RepositoryRootResources> {
     )
     .unwrap()
 }
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[tokio::test]
+async fn terminal_handoff_resumes_with_the_exact_permit_and_cleans_up_after_cancellation() {
+    let scope = source_service::SourceServiceScope::new_installed_cquery_command(
+        NormalizedAbsolutePath::new("/terminal-handoff").unwrap(),
+        source_service::SourceServiceLimits::default(),
+        source_service::SourceWorkBudget::staged_cquery_qualification(),
+        bank(),
+    )
+    .unwrap();
+    let handoff = TerminalSourceHandoff::default();
+    let terminal_deadline = command_attempt_source_work(Some(&scope), &handoff, async {
+        assert!(scope.terminal_permit().is_none());
+        let permit = scope.admit_terminal().unwrap();
+        handoff.enter(permit.clone()).await?;
+        assert!(scope.terminal_permit().is_some());
+        assert_eq!(scope.work_deadline(), permit.work_deadline());
+        assert_eq!(
+            scope.check_acquisition(),
+            Err(source_service::SourceServiceError::AcquisitionClosed)
+        );
+        Ok(permit.cleanup_deadline())
+    })
+    .await
+    .unwrap();
+    assert!(scope.terminal_permit().is_none());
+
+    scope.cancel();
+    command_source_cleanup_with_terminal(Some(&scope), handoff.permit(), async {
+        assert_eq!(scope.cleanup_deadline(), terminal_deadline);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}
+
 fn limits() -> slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits {
     slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(
         128,

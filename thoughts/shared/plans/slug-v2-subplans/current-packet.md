@@ -85,6 +85,13 @@ only for omitted slots, keeping exact carrier and occurrence checks. Twelve
 Analysis O3 controls and three pinned rules_rust O3 controls pass, including
 ordered callback results from 209 separately published originals.
 
+The next cold O3 Build enters REAPI, records 113 action-cache entries and
+615,268,964 CAS bytes, then expires during source revalidation at 1,203.27 s.
+No executable publishes. The exact whole-Build profile can now admit one
+1,200 s execution window after closing acquisition and validating pinned
+sources. It keeps the same resource counters and original preparation cutoff.
+Nine O3 controls cover the handoff, cutoff, cleanup and source-change behavior.
+
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink

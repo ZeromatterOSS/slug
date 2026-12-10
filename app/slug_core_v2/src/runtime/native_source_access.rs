@@ -284,13 +284,22 @@ impl NativeActionChainInputs {
             .with_drained(&self.access, future)
             .await
     }
-    /// An owned activity check for a readback worker. It carries the original
-    /// clock and no ability to open or retain a native source reader.
+    /// An owned activity check for a readback worker. It checks the original
+    /// Source scope under the caller's clock without retaining source readers.
     pub fn readback_activity(
         &self,
     ) -> impl Fn() -> io::Result<()> + Clone + Send + Sync + 'static + use<> {
         let scope = self.access.0.scope.clone();
-        move || check_source_scope(scope.as_deref())
+        let terminal = scope
+            .as_deref()
+            .and_then(SourceServiceScope::terminal_permit);
+        move || {
+            let check = || check_source_scope(scope.as_deref());
+            match &terminal {
+                Some(permit) => permit.run_sync(check),
+                None => check(),
+            }
+        }
     }
     /// Optional capacity for a worker started inside the drained-reader effect.
     /// The caller must retain the credit until that worker has joined.

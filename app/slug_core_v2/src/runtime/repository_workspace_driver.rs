@@ -1,6 +1,7 @@
 //! Inactive original-evaluation join. Native authority stays in the exclusive
 //! command; only its immutable epoch and explicit policy enter DICE.
 use slug_bzlmod_v2::RepositoryMaterializationResult;
+use source_service::TerminalSourcePermit;
 
 use super::*;
 #[cfg(all(
@@ -260,6 +261,9 @@ impl NativeDemandCommand<'_> {
         if scope.command_resources().is_none() {
             return Ok(());
         }
+        scope
+            .check_acquisition()
+            .map_err(NativeDemandSessionError::SourceService)?;
         let mut current = self.registry_epoch.lock().unwrap();
         if current
             .as_ref()
@@ -330,34 +334,45 @@ impl NativeDemandCommand<'_> {
     }
 
     pub(super) fn wait_command_idle(&self) -> Result<(), NativeDemandSessionError> {
+        self.wait_command_idle_with_terminal(None)
+    }
+
+    pub(super) fn wait_command_idle_with_terminal(
+        &self,
+        terminal: Option<&TerminalSourcePermit>,
+    ) -> Result<(), NativeDemandSessionError> {
         self.runtime
             .runtime
-            .block_on(command_source_cleanup(self.command_scope.as_ref(), async {
-                self.runtime.dice.wait_for_idle().await;
-                // Join detached I/O after DICE retires its cancelled computations.
-                #[cfg(all(
-                    target_os = "linux",
-                    target_arch = "x86_64",
-                    target_pointer_width = "64"
-                ))]
-                if let Some(scope) = self
-                    .command_source_scope()
-                    .filter(|scope| scope.command_resources().is_some())
-                {
-                    if let Some(epoch) = self
-                        .current_registry_epoch()
-                        .filter(|epoch| epoch.is_closed())
+            .block_on(command_source_cleanup_with_terminal(
+                self.command_scope.as_ref(),
+                terminal,
+                async {
+                    self.runtime.dice.wait_for_idle().await;
+                    // Join detached I/O after DICE retires its cancelled computations.
+                    #[cfg(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    ))]
+                    if let Some(scope) = self
+                        .command_source_scope()
+                        .filter(|scope| scope.command_resources().is_some())
                     {
-                        epoch.wait_retired().await;
+                        if let Some(epoch) = self
+                            .current_registry_epoch()
+                            .filter(|epoch| epoch.is_closed())
+                        {
+                            epoch.wait_retired().await;
+                        }
+                        let _registry = close_local_registry_jobs(self.runtime).await?;
+                        let _dns = scope
+                            .close_dns_jobs()
+                            .await
+                            .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
                     }
-                    let _registry = close_local_registry_jobs(self.runtime).await?;
-                    let _dns = scope
-                        .close_dns_jobs()
-                        .await
-                        .map_err(|error| NativeDemandSessionError::Computation(error.into()))?;
-                }
-                Ok(())
-            }))
+                    Ok(())
+                },
+            ))
     }
 
     #[cfg(all(
@@ -374,6 +389,9 @@ impl NativeDemandCommand<'_> {
         let scope = self
             .command_source_scope()
             .expect("native workspace admission requires the original Source scope");
+        scope
+            .check_acquisition()
+            .map_err(NativeDemandSessionError::SourceService)?;
         let registry_epoch = self.close_registry_epoch();
         let active = || {
             self.runtime
@@ -762,6 +780,9 @@ impl NativeDemandCommand<'_> {
             .prepare_workspace_handoff(writer.epoch(), workspace, needs)
             .map_err(|error| NativeDemandSessionError::Injection(error.into()))?;
         let previous = self.command_scope.clone().expect("owned command scope");
+        previous
+            .check_acquisition()
+            .map_err(NativeDemandSessionError::SourceService)?;
         let registry = self.close_registry_epoch();
         // The retry has dropped its DICE transaction. Retain both job drains
         // until the former scope has irrevocably lost acquisition authority.
@@ -895,6 +916,84 @@ async fn close_local_registry_jobs(
         .map_err(|error| NativeDemandSessionError::Computation(error.into()))
 }
 
+/// The attempt offers its exact terminal permit and waits while the driver
+/// retires the preparation watchdog. The terminal future cannot run early.
+#[derive(Default)]
+pub(super) struct TerminalSourceHandoff {
+    permit: tokio::sync::OnceCell<TerminalSourcePermit>,
+    ready: tokio::sync::Notify,
+    released: tokio::sync::Notify,
+}
+
+impl TerminalSourceHandoff {
+    pub(super) async fn enter(
+        &self,
+        permit: TerminalSourcePermit,
+    ) -> Result<(), NativeDemandSessionError> {
+        self.permit.set(permit).map_err(|_| {
+            NativeDemandSessionError::SourceService(
+                source_service::SourceServiceError::AcquisitionClosed,
+            )
+        })?;
+        self.ready.notify_one();
+        self.released.notified().await;
+        Ok(())
+    }
+
+    pub(super) fn permit(&self) -> Option<&TerminalSourcePermit> {
+        self.permit.get()
+    }
+}
+
+pub(super) async fn command_attempt_source_work<T>(
+    scope: Option<&Arc<source_service::SourceServiceScope>>,
+    handoff: &TerminalSourceHandoff,
+    future: impl std::future::Future<Output = Result<T, NativeDemandSessionError>>,
+) -> Result<T, NativeDemandSessionError> {
+    let scope = scope.ok_or(NativeDemandSessionError::SourceService(
+        source_service::SourceServiceError::ForeignScope,
+    ))?;
+    tokio::pin!(future);
+    tokio::select! {
+        biased;
+        _ = handoff.ready.notified() => {}
+        refusal = source_work_refusal(scope) => return Err(refusal),
+        outcome = &mut future => {
+            let value = outcome?;
+            scope.check().map_err(NativeDemandSessionError::SourceService)?;
+            return Ok(value);
+        }
+    }
+    let permit = handoff
+        .permit()
+        .expect("the handoff announces an owned permit");
+    if !permit.belongs_to(scope) {
+        return Err(NativeDemandSessionError::SourceService(
+            source_service::SourceServiceError::ForeignScope,
+        ));
+    }
+    handoff.released.notify_one();
+    permit
+        .run(async {
+            // The first branch both prechecks the permit's clock and drives its
+            // timer. Once a poll completes publication, preserve that result.
+            tokio::select! {
+                biased;
+                refusal = source_work_refusal(scope) => Err(refusal),
+                outcome = future => outcome,
+            }
+        })
+        .await
+}
+
+async fn source_work_refusal(
+    scope: &Arc<source_service::SourceServiceScope>,
+) -> NativeDemandSessionError {
+    command_source_work(Some(scope), std::future::pending::<Result<(), _>>())
+        .await
+        .expect_err("a source watchdog never completes successfully")
+}
+
 pub(super) async fn command_source_work<T>(
     scope: Option<&Arc<source_service::SourceServiceScope>>,
     future: impl std::future::Future<Output = Result<T, NativeDemandSessionError>>,
@@ -927,16 +1026,31 @@ pub(super) async fn command_source_cleanup<T>(
     scope: Option<&Arc<source_service::SourceServiceScope>>,
     future: impl std::future::Future<Output = Result<T, NativeDemandSessionError>>,
 ) -> Result<T, NativeDemandSessionError> {
+    command_source_cleanup_with_terminal(scope, None, future).await
+}
+
+pub(super) async fn command_source_cleanup_with_terminal<T>(
+    scope: Option<&Arc<source_service::SourceServiceScope>>,
+    terminal: Option<&TerminalSourcePermit>,
+    future: impl std::future::Future<Output = Result<T, NativeDemandSessionError>>,
+) -> Result<T, NativeDemandSessionError> {
+    if terminal.is_some_and(|permit| !scope.is_some_and(|scope| permit.belongs_to(scope))) {
+        return Err(NativeDemandSessionError::SourceService(
+            source_service::SourceServiceError::ForeignScope,
+        ));
+    }
     let Some(scope) = scope else {
         return future.await;
     };
     let mut outcome = None;
-    let completion = scope
-        .during_cleanup(async {
-            outcome = Some(future.await);
-            Ok(())
-        })
-        .await;
+    let cleanup = scope.during_cleanup(async {
+        outcome = Some(future.await);
+        Ok(())
+    });
+    let completion = match terminal {
+        Some(permit) => permit.run(cleanup).await,
+        None => cleanup.await,
+    };
     match outcome {
         Some(Err(primary)) => Err(primary),
         Some(Ok(value)) => completion
@@ -1283,7 +1397,7 @@ mod native {
                 .ok_or_else(|| refusal("general workspace requires original command scope"))?
                 .clone();
             scope
-                .check()
+                .check_acquisition()
                 .map_err(NativeDemandSessionError::SourceService)?;
             let max_roots = config.limits.max_roots();
             let bytes = max_roots
@@ -1372,11 +1486,15 @@ mod native {
                 .map_err(self.stage_error("source_selection", None))
         }
         pub(super) fn retire(&mut self) -> Result<(), NativeDemandSessionError> {
+            let deadline = self
+                .scope
+                .cleanup_deadline_checked()
+                .map_err(NativeDemandSessionError::SourceService)?;
             // Native semantic projections retire while the command/actor data
             // owners still cover their canonical tree allocations.
             self.source_epoch = Arc::new(slug_bzlmod_v2::RepositorySourceSnapshotEpoch::revoked());
             drop(self.command.take());
-            if !self.retirement.wait_until(self.scope.cleanup_deadline()) {
+            if !self.retirement.wait_until(deadline) {
                 return Err(NativeDemandSessionError::SourceService(
                     source_service::SourceServiceError::CleanupDeadline,
                 ));
@@ -1605,7 +1723,7 @@ mod native {
                 .native_demand_sessions
                 .mark_workspace_stage("frontier_preflight");
             self.scope
-                .check()
+                .check_acquisition()
                 .map_err(NativeDemandSessionError::SourceService)?;
             self.preflight_root_capacity(
                 runtime.repository_materializer.workspace(),
@@ -2055,6 +2173,9 @@ mod native {
             generation: RepositoryMaterializationGeneration,
             previous: &RepositoryMaterializationResultEpoch,
         ) -> Result<RepositoryMaterializationResultEpoch, NativeDemandSessionError> {
+            self.scope
+                .check_acquisition()
+                .map_err(NativeDemandSessionError::SourceService)?;
             let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
                 return Err(refusal("workspace terminal kind mismatch"));
             };

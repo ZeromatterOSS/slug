@@ -55,7 +55,7 @@ impl SourceServiceScope {
         _native_payload: bool,
     ) -> Result<SourceDecoderReservation, SourceServiceError> {
         let mut state = self.state();
-        self.check_locked(&mut state, false)?;
+        self.check_acquisition_locked(&mut state)?;
         let next = state.counters.live_decoder_bytes.checked_add(bytes);
         let Some(next) = next.filter(|next| *next <= self.limits.live_decoder_bytes) else {
             let first = Self::poison_locked(

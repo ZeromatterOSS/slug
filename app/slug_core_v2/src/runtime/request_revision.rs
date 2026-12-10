@@ -257,6 +257,7 @@ pub(super) enum RequestRevisionError {
     RevisionExhausted,
     RetryNonProgress,
     StaleBeforeExecution,
+    StaleTerminalSource,
 }
 
 impl fmt::Display for RequestRevisionError {
@@ -275,6 +276,9 @@ impl fmt::Display for RequestRevisionError {
             Self::Computation(error) => write!(f, "computing request root: {error}"),
             Self::StaleBeforeExecution => {
                 f.write_str("source or revision changed before execution")
+            }
+            Self::StaleTerminalSource => {
+                f.write_str("source or revision changed during protected Build execution")
             }
             Self::RevisionExhausted => f.write_str("request revision allocator exhausted"),
             Self::RetryNonProgress => f.write_str("request revision made no bounded progress"),
@@ -547,11 +551,12 @@ impl RequestRevisionRuntime {
         validate_certificate_association(full_epoch, certificate)?;
         let observed = observe(certificate.observations())?;
         validate_reobserved_certificate(certificate, &observed)?;
-        let unchanged = certificate
-            .observations()
-            .observations()
-            .iter()
-            .all(|(demand, result)| observed.get(demand).is_some_and(|new| new == result));
+        let expected = certificate.observations();
+        let unchanged = expected.shares_observations(&observed)
+            || expected
+                .observations()
+                .iter()
+                .all(|(demand, result)| observed.get(demand).is_some_and(|new| new == result));
         if unchanged {
             let revision = self
                 .commit_native_revision_under_owner(&mut owner, selected_updater)
@@ -930,9 +935,9 @@ fn validate_reobserved_certificate(
     certificate: &SourceCertificate,
     observed: &PathObservationEpoch,
 ) -> Result<(), RequestRevisionError> {
-    if certificate.observations().observations().len() != observed.observations().len()
-        || certificate
-            .observations()
+    let expected = certificate.observations();
+    if !expected.shares_observations(observed)
+        && expected
             .observations()
             .keys()
             .ne(observed.observations().keys())

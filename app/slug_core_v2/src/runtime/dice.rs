@@ -1598,6 +1598,16 @@ enum TerminalDemandAssociation {
 type NativeCallbackOutput<'a> =
     dyn Fn(&str) -> Result<(), slug_build_api_v2::BuildInfoTransformError> + 'a;
 
+fn with_terminal_source_permit<T>(
+    permit: Option<&source_service::TerminalSourcePermit>,
+    run: impl FnOnce() -> T,
+) -> T {
+    match permit {
+        Some(permit) => permit.run_sync(run),
+        None => run(),
+    }
+}
+
 /// Borrowed only during one selected native attempt; never exposed to transport.
 struct NativeCommandCompletionContext<'a, 'runtime> {
     callback_output: Option<&'a NativeCallbackOutput<'a>>,
@@ -1721,6 +1731,18 @@ impl NativeCommandCompletionContext<'_, '_> {
 #[async_trait]
 trait NativeCommandRoot: Clone {
     type Terminal: Clone;
+
+    fn uses_protected_terminal_clock(&self) -> bool {
+        false
+    }
+
+    fn pin_terminal_sources(
+        &self,
+        _terminal: &mut Self::Terminal,
+        _context: &NativeCommandCompletionContext<'_, '_>,
+    ) -> Result<bool, NativeDemandSessionError> {
+        Ok(false)
+    }
 
     #[cfg(feature = "installed-cquery-diagnostic")]
     fn provisional_source_needs<'a>(
@@ -7542,7 +7564,8 @@ impl WorkspaceRuntime {
                 || command.is_ordinary_extension_command())
             .then(|| command.command_scope.clone())
             .flatten();
-            let attempt = self.runtime.block_on(repository_workspace_driver::command_source_work(command_scope.as_ref(), async {
+            let terminal_handoff = repository_workspace_driver::TerminalSourceHandoff::default();
+            let attempt = async {
                 begin_probe_phase!(attempt_phase, self, AttemptInjectionRevision);
                 let data = guard.attempt_user_computation_data()?;
                 let mut updater = self.dice.updater_with_data(data);
@@ -7786,27 +7809,51 @@ impl WorkspaceRuntime {
                         } else {
                             source_certificate
                         };
-                        attempt_root
-                            .complete(
-                                &mut terminal,
-                                NativeCommandCompletionContext {
-                                    callback_output,
-                                    command: guard.command(),
-                                    transaction: &transaction,
-                                    selected_repository_requests: prepared
-                                        .snapshot
-                                        .selected
-                                        .repository_requests(),
-                                    selected_repository_results: &prepared
-                                        .snapshot
-                                        .repository_results,
-                                    #[cfg(feature = "installed-cquery-diagnostic")]
-                                    used_action_source_lookahead: guard.qualification_graph
-                                        .as_ref()
-                                        .is_some_and(|graph| graph.action_source_rounds != 0),
-                                },
-                            )
-                            .await?;
+                        let completion = NativeCommandCompletionContext {
+                            callback_output,
+                            command: guard.command(),
+                            transaction: &transaction,
+                            selected_repository_requests: prepared
+                                .snapshot
+                                .selected
+                                .repository_requests(),
+                            selected_repository_results: &prepared.snapshot.repository_results,
+                            #[cfg(feature = "installed-cquery-diagnostic")]
+                            used_action_source_lookahead: guard.qualification_graph
+                                .as_ref()
+                                .is_some_and(|graph| graph.action_source_rounds != 0),
+                        };
+                        #[cfg(all(
+                            target_os = "linux",
+                            target_arch = "x86_64",
+                            target_pointer_width = "64"
+                        ))]
+                        let _terminal_jobs = if attempt_root.uses_protected_terminal_clock()
+                            && attempt_root.pin_terminal_sources(&mut terminal, &completion)?
+                        {
+                            let scope = command_scope.as_ref()
+                                .filter(|_| completion.command.owns_command_scope)
+                                .ok_or(NativeDemandSessionError::SourceService(
+                                    source_service::SourceServiceError::AcquisitionClosed,
+                                ))?;
+                            let jobs = guard.command().close_general_jobs().await?
+                                .ok_or(NativeDemandSessionError::SourceService(
+                                    source_service::SourceServiceError::AcquisitionClosed,
+                                ))?;
+                            let certificate = source_certificate.as_ref().ok_or_else(|| {
+                                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                                    "protected Build lacks its terminal source certificate"
+                                ))
+                            })?;
+                            completion.validate_sources(certificate).await?;
+                            let permit = scope.admit_terminal()
+                                .map_err(NativeDemandSessionError::SourceService)?;
+                            terminal_handoff.enter(permit).await?;
+                            Some(jobs)
+                        } else {
+                            None
+                        };
+                        attempt_root.complete(&mut terminal, completion).await?;
                         if let Some(scope) = selected_scope {
                             scope.check().map_err(|error|
                                 NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
@@ -7831,6 +7878,22 @@ impl WorkspaceRuntime {
                                         let context = super::source_attempt_context::SourceAttemptContext::certificate_finalize(
                                             self.repository_materializer.workspace(), Some(&prepared.snapshot.repository_results),
                                         );
+                                        if terminal_handoff.permit().is_some() {
+                                            return match self.repository_materializer.compare_native_certificate(
+                                                repository_session,
+                                                certificate,
+                                                #[cfg(all(test, target_os = "linux"))]
+                                                &mut |demand| context.report(demand),
+                                                #[cfg(all(test, target_os = "linux"))]
+                                                &mut |scope, demand, record| context.report_charge(scope, demand, record),
+                                            ).map_err(|error| RequestRevisionError::Observation(format!("{error:?}")))? {
+                                                Some(true) => Ok(certificate.dupe()),
+                                                Some(false) => Err(RequestRevisionError::StaleTerminalSource),
+                                                None => Err(RequestRevisionError::Observation(
+                                                    "kernel returned a different certificate demand set".to_owned(),
+                                                )),
+                                            };
+                                        }
                                         self.repository_materializer
                                             .observe_native_certificate(
                                                 repository_session,
@@ -7847,7 +7910,15 @@ impl WorkspaceRuntime {
                                                 ))
                                             })
                                     },
-                                    || attempt_root.publish(&mut terminal),
+                                    || {
+                                        if terminal_handoff.permit().is_some() {
+                                            command_scope.as_ref()
+                                                .expect("terminal has an owned Source scope")
+                                                .check()
+                                                .map_err(std::io::Error::other)?;
+                                        }
+                                        attempt_root.publish(&mut terminal)
+                                    },
                                 )
                                 .await
                                 .map_err(NativeDemandSessionError::Revision)?
@@ -7880,6 +7951,11 @@ impl WorkspaceRuntime {
                             .record_trace(NativeDemandTestTrace::TerminalTransactionDropped);
                         finish_probe_phase!(cleanup_phase);
                         if let Some(epoch) = revision_retry {
+                            if terminal_handoff.permit().is_some() {
+                                return Err(NativeDemandSessionError::Revision(
+                                    RequestRevisionError::StaleTerminalSource,
+                                ));
+                            }
                             prepared
                                 .terminal_token
                                 .reset_to_idle()
@@ -7897,7 +7973,21 @@ impl WorkspaceRuntime {
                         }
                     }
                 }
-            }));
+            };
+            let attempt = self.runtime.block_on(async {
+                if root.uses_protected_terminal_clock() {
+                    repository_workspace_driver::command_attempt_source_work(
+                        command_scope.as_ref(),
+                        &terminal_handoff,
+                        attempt,
+                    ).await
+                } else {
+                    repository_workspace_driver::command_source_work(
+                        command_scope.as_ref(),
+                        attempt,
+                    ).await
+                }
+            });
             // The block_on future has dropped every attempt transaction on
             // success or error. Retire cancellation workers before progressing,
             // restoring, accepting, or opening the next attempt.
@@ -7915,7 +8005,8 @@ impl WorkspaceRuntime {
                 graph.set_phase(QualificationGraphPhase::Drain);
             }
             begin_probe_phase!(idle_phase, self, IdleDrain);
-            let drained = guard.command().wait_command_idle();
+            let permit = terminal_handoff.permit();
+            let drained = guard.command().wait_command_idle_with_terminal(permit);
             finish_probe_phase!(idle_phase);
             let attempt = match attempt {
                 Ok(attempt) => attempt,
@@ -7923,11 +8014,20 @@ impl WorkspaceRuntime {
                     #[cfg(test)]
                     self.native_demand_sessions
                         .record_trace(NativeDemandTestTrace::AttemptTransactionDroppedBeforeAbort);
-                    return guard.abort(error);
+                    return with_terminal_source_permit(permit, || guard.abort(error));
                 }
             };
             if let Err(error) = drained {
-                return guard.abort(error);
+                let error = if matches!(
+                    &attempt,
+                    CommandAttemptResult::Terminal(terminal, _, _)
+                        if root.publication_completed(terminal)
+                ) {
+                    NativeDemandSessionError::AfterOutputPublication(Box::new(error))
+                } else {
+                    error
+                };
+                return with_terminal_source_permit(permit, || guard.abort(error));
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
@@ -8049,7 +8149,9 @@ impl WorkspaceRuntime {
                     let publication_completed = root.publication_completed(&terminal);
                     // Repository acceptance, snapshot replacement, effect disarm
                     // and lease close remain fallible after filesystem commit.
-                    let accepted = guard.accept_prepared(prepared, terminal).map_err(|error| {
+                    let accepted = with_terminal_source_permit(permit, || {
+                        guard.accept_prepared(prepared, terminal)
+                    }).map_err(|error| {
                         if publication_completed {
                             NativeDemandSessionError::AfterOutputPublication(Box::new(error))
                         } else {

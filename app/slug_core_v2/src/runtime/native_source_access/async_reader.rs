@@ -56,8 +56,15 @@ impl AsyncRead for NativeAsyncSourceReader {
                     if let Err(error) = reader.check() {
                         return Poll::Ready(Err(error));
                     }
+                    let terminal = reader
+                        .scope
+                        .as_deref()
+                        .and_then(SourceServiceScope::terminal_permit);
                     let credit = match reader.resources.reserve(
-                        CHUNK + std::mem::size_of::<Chunk>() + 128,
+                        CHUNK
+                            + std::mem::size_of::<Chunk>()
+                            + std::mem::size_of_val(&terminal)
+                            + 128,
                         0,
                         0,
                     ) {
@@ -83,8 +90,14 @@ impl AsyncRead for NativeAsyncSourceReader {
                         reader,
                     };
                     self.state = State::Reading(tokio::task::spawn_blocking(move || {
-                        chunk.result = chunk.reader.read(&mut chunk.bytes);
-                        chunk
+                        let read = move || {
+                            chunk.result = chunk.reader.read(&mut chunk.bytes);
+                            chunk
+                        };
+                        match terminal {
+                            Some(permit) => permit.run_sync(read),
+                            None => read(),
+                        }
                     }));
                 }
                 State::Reading(mut task) => match Pin::new(&mut task).poll(cx) {

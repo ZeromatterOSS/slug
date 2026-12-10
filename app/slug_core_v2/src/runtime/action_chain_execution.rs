@@ -248,6 +248,7 @@ struct ActionChainExecutionRoot<'a, T, P> {
     transport: &'a T,
     configured_output: &'a ConfiguredOutputOwner,
     publication: P,
+    protected_terminal_clock: bool,
 }
 
 enum ActionChainDriver {
@@ -258,7 +259,7 @@ enum ActionChainDriver {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    InstalledQualification,
+    InstalledQualification { terminal_clock: bool },
 }
 
 /// Exact requested targets admitted to the protected Build qualification.
@@ -282,6 +283,7 @@ impl<T, P: Clone> Clone for ActionChainExecutionRoot<'_, T, P> {
             transport: self.transport,
             configured_output: self.configured_output,
             publication: self.publication.clone(),
+            protected_terminal_clock: self.protected_terminal_clock,
         }
     }
 }
@@ -327,6 +329,31 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
     for ActionChainExecutionRoot<'_, T, P>
 {
     type Terminal = ActionChainExecutionTerminal<T::Output>;
+
+    fn uses_protected_terminal_clock(&self) -> bool {
+        self.protected_terminal_clock
+    }
+
+    fn pin_terminal_sources(
+        &self,
+        terminal: &mut Self::Terminal,
+        context: &NativeCommandCompletionContext<'_, '_>,
+    ) -> Result<bool, NativeDemandSessionError> {
+        if terminal.inputs.evaluation().is_err()
+            || terminal
+                .inputs
+                .plan()
+                .map_err(|error| {
+                    NativeDemandSessionError::Computation(anyhow::anyhow!("{error}"))
+                })?
+                .actions()
+                .is_empty()
+        {
+            return Ok(false);
+        }
+        terminal.native = Some(context.native_action_chain_inputs(terminal.inputs.clone())?);
+        Ok(true)
+    }
 
     #[cfg(feature = "installed-cquery-diagnostic")]
     fn provisional_source_needs<'a>(
@@ -430,20 +457,31 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                 }
                 (plan.actions().len(), plan.requested().is_some())
             };
-            let native = context.native_action_chain_inputs(terminal.inputs.clone())?;
-            terminal.native = Some(native.clone());
+            let sources_prechecked = terminal.native.is_some();
+            let native = match &terminal.native {
+                Some(native) => native.clone(),
+                None => {
+                    let pinned = context.native_action_chain_inputs(terminal.inputs.clone())?;
+                    terminal.native = Some(pinned.clone());
+                    pinned
+                }
+            };
             // Drop the transport session before reopening local admissions.
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            let _local_jobs = context.command.close_general_jobs().await?;
+            let _local_jobs = if sources_prechecked {
+                None
+            } else {
+                context.command.close_general_jobs().await?
+            };
             let args_context = super::source_execution::RequestArgsContext::new(
                 context.command.command_source_scope().map(Arc::as_ref),
             );
             #[cfg(feature = "installed-cquery-diagnostic")]
-            if context.used_action_source_lookahead {
+            if context.used_action_source_lookahead && !sources_prechecked {
                 let certificate = self.source_certificate(terminal).ok_or_else(|| {
                     NativeDemandSessionError::Computation(anyhow::anyhow!(
                         "final action plan lacks its source certificate"
@@ -669,6 +707,7 @@ impl WorkspaceRuntime {
                 "installed Build qualification requires protected repository admission",
             ));
         }
+        let terminal_clock = target == InstalledBuildQualification::Slug;
         let target = TargetPattern::parse(match target {
             InstalledBuildQualification::StarlarkSyntax => {
                 "//starlark-rust/starlark_syntax:starlark_syntax"
@@ -687,7 +726,7 @@ impl WorkspaceRuntime {
             archive_distdirs,
             transport,
             PublishOutputs(&self.configured_output),
-            ActionChainDriver::InstalledQualification,
+            ActionChainDriver::InstalledQualification { terminal_clock },
         )
     }
 
@@ -877,6 +916,16 @@ impl WorkspaceRuntime {
             transport,
             configured_output: &self.configured_output,
             publication,
+            protected_terminal_clock: match &driver {
+                ActionChainDriver::Ordinary => false,
+                #[cfg(all(
+                    feature = "installed-cquery-diagnostic",
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
+                ActionChainDriver::InstalledQualification { terminal_clock } => *terminal_clock,
+            },
         };
         let driven = match driver {
             ActionChainDriver::Ordinary => self.drive_command(request, root),
@@ -886,7 +935,7 @@ impl WorkspaceRuntime {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            ActionChainDriver::InstalledQualification => self.drive_installed_configured_replay(
+            ActionChainDriver::InstalledQualification { .. } => self.drive_installed_configured_replay(
                 request,
                 root,
                 self.installed_cquery_admission

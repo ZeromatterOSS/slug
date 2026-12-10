@@ -193,7 +193,7 @@ impl RepositoryMaterializer {
         request: Arc<RepositorySourceSnapshotRequest>,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<ReservedSourceSnapshot, RepositorySessionError> {
-        self.check_command_scope(token, scope)?;
+        self.check_command_acquisition(token, scope)?;
         if request.workspace() != &self.workspace {
             return Err(RepositorySessionError::WrongWorkspace);
         }
@@ -244,7 +244,7 @@ impl RepositoryMaterializer {
         sealed: crate::runtime::repository_physical_root::source::SealedSourceSnapshot,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<slug_bzlmod_v2::RepositorySourceSnapshotState, RepositorySessionError> {
-        self.check_command_scope(token, scope)?;
+        self.check_command_acquisition(token, scope)?;
         if ticket.token != token
             || sealed.reservation() != ticket.reservation()
             || !ticket.claim.matches_reservation(sealed.reservation())
