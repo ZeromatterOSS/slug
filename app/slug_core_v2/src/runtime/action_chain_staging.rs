@@ -1,6 +1,8 @@
 //! DICE-owned source preparation for selected actions and requested forests.
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+use std::sync::Weak;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use std::sync::atomic::AtomicU64;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use std::sync::atomic::Ordering;
@@ -11,6 +13,8 @@ use slug_build_api_v2::AnalysisArtifact;
 
 use super::source_staging::checked_build_frontier;
 use super::source_staging::observe_declared_sources;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::source_staging::source_need_fits_batch;
 use super::*;
 use crate::runtime::ActionPrerequisitePlan;
 use crate::runtime::ObservedSourceArtifactInput;
@@ -120,6 +124,152 @@ enum ActionSelection {
     Requested,
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Default)]
+pub(super) struct ActionSourceLookahead {
+    state: Mutex<ActionSourceLookaheadState>,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Default)]
+enum ActionSourceLookaheadState {
+    #[default]
+    Available,
+    Armed(Arc<ActionSourceLookaheadSeed>),
+    Spent,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+struct ActionSourceLookaheadSeed {
+    key: ActionChainStagingKey,
+    scope: Weak<source_service::SourceServiceScope>,
+    sources: Arc<SmallSet<AnalysisArtifact>>,
+    observations: PathObservationEpoch,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl ActionSourceLookahead {
+    pub(super) fn clear(&self) {
+        let mut state = self.state.lock().unwrap();
+        if matches!(*state, ActionSourceLookaheadState::Armed(_)) {
+            *state = ActionSourceLookaheadState::Spent;
+        }
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Clone)]
+pub(super) struct ActionSourceLookaheadFrame {
+    store: Arc<ActionSourceLookahead>,
+    scope: Arc<source_service::SourceServiceScope>,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl ActionSourceLookaheadFrame {
+    pub(super) fn new(
+        store: Arc<ActionSourceLookahead>,
+        scope: Arc<source_service::SourceServiceScope>,
+    ) -> Self {
+        Self { store, scope }
+    }
+
+    fn seed(&self, key: &ActionChainStagingKey) -> Option<Arc<ActionSourceLookaheadSeed>> {
+        let mut state = self.store.state.lock().unwrap();
+        match &*state {
+            ActionSourceLookaheadState::Armed(seed)
+                if &seed.key == key && seed.scope.as_ptr() == Arc::as_ptr(&self.scope) =>
+            {
+                Some(Arc::clone(seed))
+            }
+            ActionSourceLookaheadState::Armed(_) => {
+                *state = ActionSourceLookaheadState::Spent;
+                None
+            }
+            _ => None,
+        }
+    }
+
+    fn arm(
+        &self,
+        key: &ActionChainStagingKey,
+        sources: &Arc<SmallSet<AnalysisArtifact>>,
+        observations: &PathObservationEpoch,
+    ) {
+        // Keep at most one bounded, already-owned seed while the full Build
+        // is suspended. Neither the action plan nor its receipts are retained.
+        if sources.len() > 65_536
+            || observations.observations().len() > 131_072
+            || self.scope.check().is_err()
+        {
+            return;
+        }
+        let mut state = self.store.state.lock().unwrap();
+        if matches!(*state, ActionSourceLookaheadState::Available) {
+            *state = ActionSourceLookaheadState::Armed(Arc::new(ActionSourceLookaheadSeed {
+                key: key.clone(),
+                scope: Arc::downgrade(&self.scope),
+                sources: Arc::clone(sources),
+                observations: observations.dupe(),
+            }));
+        }
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) enum ActionSourceLookaheadOutcome {
+    Inactive,
+    Needs(slug_bzlmod_v2::SourcePreparationNeeds),
+    Replan,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+struct ActionSourceLookaheadKey(ActionChainStagingKey);
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl fmt::Display for ActionSourceLookaheadKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "action-source-lookahead:{}", self.0)
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[async_trait]
+impl Key for ActionSourceLookaheadKey {
+    type Value = Option<slug_bzlmod_v2::SourcePreparationNeeds>;
+
+    async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
+        let frame = ctx
+            .per_transaction_data()
+            .data
+            .get::<ActionSourceLookaheadFrame>()
+            .ok()?
+            .clone();
+        frame.scope.check().ok()?;
+        let seed = frame.seed(&self.0)?;
+        let mut observations = seed.observations.dupe();
+        let result = observe_declared_sources(
+            &self.0.build.workspace,
+            &seed.sources,
+            &mut observations,
+            ctx,
+        )
+        .await;
+        match result {
+            Ok(PreparationOutcome::Need(need)) if source_need_fits_batch(&need) => Some(need),
+            _ => None,
+        }
+    }
+
+    fn equality(_: &Self::Value, _: &Self::Value) -> bool {
+        false
+    }
+
+    fn validity(_: &Self::Value) -> bool {
+        false
+    }
+}
+
 /// Immutable action order with an explicit distinction between a selected action
 /// and a complete requested-artifact forest. Neither conveys execution authority.
 #[derive(Debug, Eq, PartialEq, Allocative)]
@@ -167,6 +317,11 @@ impl ActionSelection {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 struct ActionChainPlanningKey(ActionChainStagingKey);
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+type PlannedActionSources = Arc<SmallSet<AnalysisArtifact>>;
+#[cfg(not(feature = "installed-cquery-diagnostic"))]
+type PlannedActionSources = SmallSet<AnalysisArtifact>;
+
 // Source demand advances independently from the analyzed build frontier.
 // Retain the pure selection and ordered source set across those retries.
 #[derive(Allocative)]
@@ -174,7 +329,7 @@ struct PlannedActionChain {
     evaluation: Arc<Result<BuildCommandEvaluation, BuildCommandError>>,
     observations: PathObservationEpoch,
     plan: Result<Arc<PreparedActionPlan>, Arc<str>>,
-    sources: SmallSet<AnalysisArtifact>,
+    sources: PlannedActionSources,
 }
 
 /// Complete reachable source metadata, associated with the retained build frontier.
@@ -249,6 +404,28 @@ impl ActionChainStagingKey {
         &self.build.workspace
     }
 
+    /// This attempt can issue source path demands only. The caller discards
+    /// its activation closure before re-entering the full root on `Replan`.
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    pub(super) async fn provisional_source_needs(
+        &self,
+        tx: &mut dice::DiceTransaction,
+        frame: &ActionSourceLookaheadFrame,
+    ) -> ActionSourceLookaheadOutcome {
+        if frame.seed(self).is_none() {
+            return ActionSourceLookaheadOutcome::Inactive;
+        }
+        if frame.scope.check().is_ok()
+            && let Ok(Some(need)) = tx.compute(&ActionSourceLookaheadKey(self.clone())).await
+            && frame.scope.check().is_ok()
+            && frame.seed(self).is_some()
+        {
+            return ActionSourceLookaheadOutcome::Needs(need);
+        }
+        frame.store.clear();
+        ActionSourceLookaheadOutcome::Replan
+    }
+
     async fn prepare(
         &self,
         ctx: &mut DiceComputations<'_>,
@@ -276,7 +453,20 @@ impl ActionChainStagingKey {
         )
         .await?
         {
-            PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
+            PreparationOutcome::Need(need) => {
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                if matches!(self.selection, ActionSelection::Requested)
+                    && planned.plan.is_ok()
+                    && source_need_fits_batch(&need)
+                    && let Ok(frame) = ctx
+                        .per_transaction_data()
+                        .data
+                        .get::<ActionSourceLookaheadFrame>()
+                {
+                    frame.arm(self, &planned.sources, &planned.observations);
+                }
+                return Ok(PreparationOutcome::Need(need));
+            }
             PreparationOutcome::Complete(sources) => sources,
         };
         #[cfg(feature = "installed-cquery-diagnostic")]
@@ -348,7 +538,7 @@ impl ActionChainPlanningKey {
                 evaluation,
                 observations,
                 plan,
-                sources: SmallSet::new(),
+                sources: Default::default(),
             })));
         }
         let build = evaluation.as_ref().as_ref().map_err(error)?;
@@ -384,7 +574,7 @@ impl ActionChainPlanningKey {
             evaluation,
             observations,
             plan: Ok(Arc::new(plan)),
-            sources: artifacts,
+            sources: artifacts.into(),
         })))
     }
 }
@@ -730,6 +920,57 @@ fn qualification_staging_distinguishes_ready_and_interrupted_phases() {
         .snapshot()
         .map(|(started, ready, _)| (started, ready));
     assert_eq!(snapshot, [(2, 1), (1, 0), (0, 0), (0, 0)]);
+}
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn action_source_lookahead_is_single_use_and_exact_scope_owned() {
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let now = Instant::now();
+    let deadline = now + std::time::Duration::from_secs(10);
+    let scope = || {
+        source_service::SourceServiceScope::new_for_test(
+            workspace.dupe(),
+            deadline,
+            deadline,
+            Default::default(),
+        )
+        .unwrap()
+    };
+    let key = |target: &str| {
+        ActionChainStagingKey::requested(
+            BuildCommandRootKey::new(
+                workspace.dupe(),
+                &[TargetPattern::parse(target).unwrap()],
+                ConfigurationKey::target("abc123").unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    let requested = key("//:first");
+    let sources = Arc::new(SmallSet::new());
+    let observations = PathObservationEpoch::empty();
+
+    for mismatch in ["scope", "key", "clear"] {
+        let store = Arc::new(ActionSourceLookahead::default());
+        let frame = ActionSourceLookaheadFrame::new(Arc::clone(&store), scope());
+        store.clear();
+        frame.arm(&requested, &sources, &observations);
+        assert!(Arc::ptr_eq(
+            &frame.seed(&requested).unwrap().sources,
+            &sources
+        ));
+        match mismatch {
+            "scope" => {
+                let foreign = ActionSourceLookaheadFrame::new(Arc::clone(&store), scope());
+                assert!(foreign.seed(&requested).is_none());
+            }
+            "key" => assert!(frame.seed(&key("//:other")).is_none()),
+            _ => store.clear(),
+        }
+        frame.arm(&requested, &sources, &observations);
+        assert!(frame.seed(&requested).is_none());
+    }
 }
 
 #[cfg(feature = "resource-set-test-support")]

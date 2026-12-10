@@ -74,6 +74,9 @@ out before REAPI. Observed Build takes 918 s and succeeds 82 times, planning
 takes 13 s and declared source staging takes 1 s.
 Eleven O3 cycle tests cover skipping inactive searches while preserving
 mixed-cycle detection and cancelled child replacement.
+The protected Build can advance bounded source-path needs in provisional
+attempts within one exact command scope. A fresh full Build and certificate
+gate transport. Eight O3 scope, revision and publication controls pass.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

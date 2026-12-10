@@ -124,6 +124,8 @@ impl NativeCommandRoot for CloneProbe {
                 selected_repository_requests: context.selected_repository_requests,
                 selected_repository_results: context.selected_repository_results,
                 callback_output: context.callback_output,
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                used_action_source_lookahead: context.used_action_source_lookahead,
             };
             let first = self.root.complete(&mut value.actual, context).await;
             if let Some(observed) = &self.first_error {

@@ -1398,6 +1398,10 @@ struct QualificationGraphProgress {
     last_need: Option<QualificationNeed>,
     #[cfg(feature = "installed-cquery-diagnostic")]
     action_staging: Arc<action_chain_staging::QualificationActionStaging>,
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    action_source_lookahead: Arc<action_chain_staging::ActionSourceLookahead>,
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    action_source_rounds: u32,
 }
 
 fn bounded_terminal_diagnostic(error: &impl fmt::Display) -> String {
@@ -1558,6 +1562,8 @@ const MAX_NATIVE_REVISION_RETRIES: usize = 8;
 #[allow(dead_code)]
 enum CommandAttemptResult<T> {
     Retry(slug_bzlmod_v2::SourcePreparationNeeds),
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    RetryWhole,
     PrepareSelected(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     ClaimExtension(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     RevisionRetry {
@@ -1599,6 +1605,8 @@ struct NativeCommandCompletionContext<'a, 'runtime> {
     transaction: &'a dice::DiceTransaction,
     selected_repository_requests: &'a [Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>],
     selected_repository_results: &'a slug_bzlmod_v2::RepositoryMaterializationResultEpoch,
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    used_action_source_lookahead: bool,
 }
 
 impl NativeCommandCompletionContext<'_, '_> {
@@ -1714,6 +1722,15 @@ impl NativeCommandCompletionContext<'_, '_> {
 #[async_trait]
 trait NativeCommandRoot: Clone {
     type Terminal: Clone;
+
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    fn provisional_source_needs<'a>(
+        &'a self,
+        _transaction: &'a mut dice::DiceTransaction,
+        _frame: &'a action_chain_staging::ActionSourceLookaheadFrame,
+    ) -> impl std::future::Future<Output = action_chain_staging::ActionSourceLookaheadOutcome> + 'a {
+        async { action_chain_staging::ActionSourceLookaheadOutcome::Inactive }
+    }
 
     #[cfg(all(test, feature = "native-probe-observer"))]
     fn profile_root_frontiers(&self) -> bool {
@@ -7547,6 +7564,30 @@ impl WorkspaceRuntime {
                 if let Some(graph) = &mut guard.qualification_graph {
                     graph.start_root();
                 }
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                let root_outcome = {
+                    use action_chain_staging::ActionSourceLookaheadOutcome;
+                    let lookahead = match guard.action_source_lookahead_frame() {
+                        Some(frame) => attempt_root.provisional_source_needs(&mut transaction, &frame).await,
+                        None => ActionSourceLookaheadOutcome::Inactive,
+                    };
+                    match lookahead {
+                        ActionSourceLookaheadOutcome::Inactive => attempt_root.compute(&mut transaction).await,
+                        ActionSourceLookaheadOutcome::Needs(needs) => {
+                            if let Some(graph) = &mut guard.qualification_graph {
+                                graph.action_source_rounds = graph.action_source_rounds.saturating_add(1);
+                            }
+                            Ok(PreparationOutcome::Need(needs))
+                        }
+                        ActionSourceLookaheadOutcome::Replan => {
+                            finish_probe_phase!(root_phase);
+                            guard.seal_retry()?;
+                            drop(transaction);
+                            return Ok(CommandAttemptResult::RetryWhole);
+                        }
+                    }
+                };
+                #[cfg(not(feature = "installed-cquery-diagnostic"))]
                 let root_outcome = attempt_root.compute(&mut transaction).await;
                 if let Some(graph) = &mut guard.qualification_graph {
                     graph.finish_root(&root_outcome);
@@ -7760,6 +7801,10 @@ impl WorkspaceRuntime {
                                     selected_repository_results: &prepared
                                         .snapshot
                                         .repository_results,
+                                    #[cfg(feature = "installed-cquery-diagnostic")]
+                                    used_action_source_lookahead: guard.qualification_graph
+                                        .as_ref()
+                                        .is_some_and(|graph| graph.action_source_rounds != 0),
                                 },
                             )
                             .await?;
@@ -7887,6 +7932,8 @@ impl WorkspaceRuntime {
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
+                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    guard.clear_action_source_lookahead();
                     if let Some(graph) = &mut guard.qualification_graph {
                         graph.set_phase(QualificationGraphPhase::Claim);
                     }
@@ -7968,13 +8015,25 @@ impl WorkspaceRuntime {
                     });
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, Some(&progress));
+                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    if needs.only_path_observations().is_none()
+                        || !matches!(&progress, Ok(NativeDemandProgress::Paths))
+                    {
+                        guard.clear_action_source_lookahead();
+                    }
                     if let Err(error) = progress {
                         #[cfg(all(test, target_os = "linux"))]
                         root.progress_refused(&needs, guard.command(), attempts, &error);
                         return guard.abort(error);
                     }
                 }
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                CommandAttemptResult::RetryWhole => {
+                    guard.clear_action_source_lookahead();
+                }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
+                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    guard.clear_action_source_lookahead();
                     let command = guard.command.as_mut().unwrap();
                     command.forget_attempt_inputs();
                     if let Some(epoch) = epoch {
@@ -10161,8 +10220,30 @@ impl<'a> NativeDemandAbortGuard<'a> {
         #[cfg(feature = "installed-cquery-diagnostic")]
         if let Some(graph) = &self.qualification_graph {
             data.data.set(graph.action_staging.clone());
+            if let Some(frame) = self.action_source_lookahead_frame() {
+                data.data.set(frame);
+            }
         }
         Ok(data)
+    }
+
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    fn action_source_lookahead_frame(
+        &self,
+    ) -> Option<action_chain_staging::ActionSourceLookaheadFrame> {
+        let graph = self.qualification_graph.as_ref()?;
+        let scope = self.command().command_scope.as_ref()?;
+        Some(action_chain_staging::ActionSourceLookaheadFrame::new(
+            graph.action_source_lookahead.clone(),
+            scope.clone(),
+        ))
+    }
+
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    fn clear_action_source_lookahead(&self) {
+        if let Some(graph) = &self.qualification_graph {
+            graph.action_source_lookahead.clear();
+        }
     }
 
     fn inject_attempt(
@@ -10347,8 +10428,9 @@ impl<'a> NativeDemandAbortGuard<'a> {
             );
             #[cfg(feature = "installed-cquery-diagnostic")]
             let message = format!(
-                "{message}, action_stage_started_ready_ms(build/plan/sources/preflight)={:?}",
+                "{message}, action_stage_started_ready_total_ms_ready_ms(build/plan/sources/preflight)={:?}, provisional_source_rounds={}",
                 graph.action_staging.snapshot(),
+                graph.action_source_rounds,
             );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {

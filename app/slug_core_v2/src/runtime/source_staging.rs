@@ -116,7 +116,7 @@ fn error(value: impl fmt::Display) -> Arc<str> {
 // the existing 32-fact anchored file continuation window.
 const SOURCE_OBSERVATION_BATCH: usize = 32;
 
-fn source_need_fits_batch(need: &SourcePreparationNeeds) -> bool {
+pub(super) fn source_need_fits_batch(need: &SourcePreparationNeeds) -> bool {
     need.only_path_observations()
         .is_some_and(|paths| paths.demands().len() <= SOURCE_OBSERVATION_BATCH)
 }

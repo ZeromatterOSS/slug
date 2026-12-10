@@ -328,6 +328,15 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
 {
     type Terminal = ActionChainExecutionTerminal<T::Output>;
 
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    fn provisional_source_needs<'a>(
+        &'a self,
+        transaction: &'a mut dice::DiceTransaction,
+        frame: &'a action_chain_staging::ActionSourceLookaheadFrame,
+    ) -> impl std::future::Future<Output = action_chain_staging::ActionSourceLookaheadOutcome> + 'a {
+        self.staging.provisional_source_needs(transaction, frame)
+    }
+
     fn publish(&self, terminal: &mut Self::Terminal) -> std::io::Result<()> {
         if let Some(pending) = &terminal.pending_outputs {
             let mut stages = pending
@@ -433,6 +442,15 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
             let args_context = super::source_execution::RequestArgsContext::new(
                 context.command.command_source_scope().map(Arc::as_ref),
             );
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            if context.used_action_source_lookahead {
+                let certificate = self.source_certificate(terminal).ok_or_else(|| {
+                    NativeDemandSessionError::Computation(anyhow::anyhow!(
+                        "final action plan lacks its source certificate"
+                    ))
+                })?;
+                context.validate_sources(certificate).await?;
+            }
             let mut session = self
                 .transport
                 .start(native.clone(), &args_context)
