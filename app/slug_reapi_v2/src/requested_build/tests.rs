@@ -39,6 +39,69 @@ fn result(
 }
 
 #[test]
+fn bootstrap_cache_hits_require_every_planned_receipt_in_order() {
+    let mut results = vec![result(vec![], vec![], false), result(vec![], vec![], true)];
+    assert_eq!(bootstrap_cache_hits(2, &results).unwrap(), [false, true]);
+    assert!(bootstrap_cache_hits(1, &results).is_err());
+    assert!(bootstrap_cache_hits(MAX_BOOTSTRAP_ACTIONS + 1, &results).is_err());
+
+    let ActionChainStepResult::Remote(result) = &mut results[0] else {
+        unreachable!();
+    };
+    result.evidence.ac_hits = 1;
+    assert!(bootstrap_cache_hits(2, &results).is_err());
+
+    results[0] = ActionChainStepResult::RunfilesTree {
+        output: ActionOutput::new(
+            crate::test_roots::root(),
+            "tree",
+            ActionOutputKind::RunfilesTree,
+        ),
+    };
+    assert_eq!(
+        bootstrap_cache_hits(2, &results).unwrap_err(),
+        "planned step lacks worker evidence",
+    );
+}
+
+#[test]
+fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
+    let digest = ReapiDigest::of_bytes(b"binary");
+    let prefix = "{\"success\":true}\n";
+    let mut success = prefix.to_owned();
+    append_bootstrap_receipt(
+        &mut success,
+        Ok(BootstrapBuildReceipt {
+            cache_hits: vec![false, true],
+            producer: 1,
+            output_path: "escape\"line\n",
+            digest: &digest,
+        }),
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&success).unwrap();
+    assert_eq!(parsed["success"], true);
+    let receipt = &parsed["bootstrap_receipt"];
+    assert_eq!(receipt["version"], 1);
+    assert_eq!(receipt["planned_actions"], 2);
+    assert_eq!(
+        receipt["cache_hits_by_action"],
+        serde_json::json!([false, true])
+    );
+    assert_eq!(receipt["published_output"]["producer"], 1);
+    assert_eq!(receipt["published_output"]["path"], "escape\"line\n");
+    assert_eq!(receipt["published_output"]["digest"], digest.to_string());
+
+    let mut incomplete = prefix.to_owned();
+    append_bootstrap_receipt(&mut incomplete, Err("worker evidence missing"));
+    let parsed: serde_json::Value = serde_json::from_str(&incomplete).unwrap();
+    assert_eq!(parsed["success"], true);
+    assert_eq!(
+        parsed["bootstrap_receipt"]["incomplete"],
+        "worker evidence missing"
+    );
+}
+
+#[test]
 fn evidence_counts_all_prerequisites_but_only_published_producer_subsets() {
     let selected = file("same", b"selected");
     let child = GeneratedOutput::new("nested/value", ReapiDigest::of_bytes(b"tree child"), false);

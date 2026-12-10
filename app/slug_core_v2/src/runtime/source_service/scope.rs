@@ -252,6 +252,7 @@ struct ScopeState {
 pub(in crate::runtime) enum InstalledCommandClock {
     Cquery,
     BootstrapBuild,
+    BootstrapGraph,
     #[cfg(feature = "installed-cquery-diagnostic")]
     ProtectedBuildQualification,
 }
@@ -264,7 +265,7 @@ pub(in crate::runtime) enum InstalledCommandClock {
 impl InstalledCommandClock {
     pub(in crate::runtime) fn uses_terminal_clock(self) -> bool {
         match self {
-            Self::Cquery => false,
+            Self::Cquery | Self::BootstrapGraph => false,
             Self::BootstrapBuild => true,
             #[cfg(feature = "installed-cquery-diagnostic")]
             Self::ProtectedBuildQualification => true,
@@ -306,7 +307,9 @@ impl SourceCommandClock {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed(InstalledCommandClock::BootstrapBuild) => Duration::from_secs(1_200),
+            Self::Installed(
+                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapGraph,
+            ) => Duration::from_secs(1_200),
             #[cfg(all(
                 feature = "installed-cquery-diagnostic",
                 target_os = "linux",

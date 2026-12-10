@@ -603,6 +603,38 @@ impl PreparedGuestNamespaceViewLease {
 ))]
 pub(super) trait InstalledConfiguredReplayRoot: NativeCommandRoot {
     fn replay_workspace(&self) -> &NormalizedAbsolutePath;
+
+    fn is_bootstrap_graph_root(&self) -> bool {
+        false
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) fn is_bootstrap_graph_target(target: &str) -> bool {
+    matches!(TargetPattern::parse(target), Ok(TargetPattern::Single(label))
+        if label.repo().is_root()
+            && label.package().as_str() == "app/slug_cli_v2"
+            && label.target().as_str() == "slug")
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+fn is_bootstrap_cquery_expression(expression: &QueryExpression) -> bool {
+    match &expression.kind {
+        slug_query_v2::QueryExpressionKind::TargetLiteral(literal) => {
+            is_bootstrap_graph_target(literal)
+        }
+        _ => expression
+            .cquery_deps_spec()
+            .is_some_and(|deps| is_bootstrap_graph_target(deps.target())),
+    }
 }
 
 #[cfg(all(
@@ -613,6 +645,48 @@ pub(super) trait InstalledConfiguredReplayRoot: NativeCommandRoot {
 impl InstalledConfiguredReplayRoot for CqueryCommandRoot {
     fn replay_workspace(&self) -> &NormalizedAbsolutePath {
         &self.workspace
+    }
+
+    fn is_bootstrap_graph_root(&self) -> bool {
+        is_bootstrap_cquery_expression(&self.expression)
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn bootstrap_graph_clock_admits_only_the_exact_graph_selectors() {
+    let root = "//app/slug_cli_v2:slug";
+    let alternate = "//app/slug_cli_v2:slug_cli_v2";
+    for (expression, eligible) in [
+        (root.to_owned(), true),
+        (format!("deps({root})"), true),
+        (format!("deps({root}, 1)"), true),
+        (alternate.to_owned(), false),
+        (format!("deps({alternate})"), false),
+        (format!("rdeps(deps({root}), {alternate})"), false),
+        (format!("set({root})"), false),
+        (format!("{root} + {root}"), false),
+        (format!("{root} + {alternate}"), false),
+    ] {
+        let expression = QueryExpression::parse(&expression).unwrap();
+        assert_eq!(is_bootstrap_cquery_expression(&expression), eligible);
+    }
+    for (expression, eligible) in [
+        (root.to_owned(), true),
+        (format!("deps({root})"), true),
+        (format!(r#"mnemonic("Rustc", deps({root}))"#), true),
+        (format!("deps({alternate})"), false),
+        (format!("@foreign{root}"), false),
+        ("//app/slug_cli_v2:all".to_owned(), false),
+    ] {
+        let expression = QueryExpression::parse(&expression).unwrap();
+        let selector = slug_query_v2::aquery_expression_spec(&expression).unwrap();
+        assert_eq!(is_bootstrap_graph_target(selector.target()), eligible);
     }
 }
 
@@ -628,12 +702,12 @@ impl WorkspaceRuntime {
         root: R,
         admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
-        self.drive_installed_configured_replay_with_clock(
-            request,
-            root,
-            admission,
-            source_service::InstalledCommandClock::Cquery,
-        )
+        let clock = if self.installed_bootstrap_build && root.is_bootstrap_graph_root() {
+            source_service::InstalledCommandClock::BootstrapGraph
+        } else {
+            source_service::InstalledCommandClock::Cquery
+        };
+        self.drive_installed_configured_replay_with_clock(request, root, admission, clock)
     }
 
     #[cfg(all(

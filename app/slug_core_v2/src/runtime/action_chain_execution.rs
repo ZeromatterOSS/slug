@@ -227,6 +227,7 @@ pub struct RequestedActionResult<T> {
     inputs: Arc<PreparedActionChainInputs>,
     output: Option<Arc<T>>,
     published_outputs: Arc<[PublishedPlannedActionOutputs]>,
+    installed_bootstrap_build: bool,
 }
 
 impl<T> RequestedActionResult<T> {
@@ -240,6 +241,11 @@ impl<T> RequestedActionResult<T> {
 
     pub fn published_outputs(&self) -> &[PublishedPlannedActionOutputs] {
         &self.published_outputs
+    }
+
+    #[doc(hidden)]
+    pub fn is_installed_bootstrap_build(&self) -> bool {
+        self.installed_bootstrap_build
     }
 }
 
@@ -818,6 +824,17 @@ impl WorkspaceRuntime {
             configuration_overlay,
         )?;
         request.archive_distdirs = archive_distdirs;
+        let installed_bootstrap_build = match &driver {
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            ActionChainDriver::Installed(source_service::InstalledCommandClock::BootstrapBuild) => {
+                true
+            }
+            _ => false,
+        };
         self.drive_action_chain(
             request,
             ActionChainStagingKey::requested(build),
@@ -835,6 +852,7 @@ impl WorkspaceRuntime {
                     inputs: terminal.inputs,
                     output: terminal.output,
                     published_outputs: terminal.published_outputs.unwrap_or_default(),
+                    installed_bootstrap_build,
                 })
             })
         })

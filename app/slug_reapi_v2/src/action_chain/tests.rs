@@ -809,6 +809,96 @@ fn nativelink_chain_reexecutes_only_for_missing_cached_output_bytes() {
     workspace.assert_no_outputs();
 }
 
+async fn read_fixture_cas_blob(cache: &CacheClient, digest: &ReapiDigest) -> Vec<u8> {
+    const MAX_FIXTURE_BLOB_BYTES: u64 = 64 * 1024;
+    assert!(digest.size_bytes() <= MAX_FIXTURE_BLOB_BYTES);
+    let size = digest.size_bytes() as usize;
+    let mut bytes = Vec::with_capacity(size);
+    cache
+        .read_blob_verified(digest, |chunk| {
+            if chunk.len() > size - bytes.len() {
+                return Err(CacheError::Sink(
+                    "fixture CAS blob exceeded its digest size".into(),
+                ));
+            }
+            bytes.extend_from_slice(chunk);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    bytes
+}
+
+async fn check_consumer_param_file(
+    config: &RemoteConfig,
+    action_digest: &ReapiDigest,
+    owner: &ConfiguredTargetKey,
+) {
+    use crate::executor::digest_from_proto;
+
+    let endpoint = tonic_endpoint(config.executor.as_deref().unwrap()).unwrap();
+    let channel = tonic::transport::Endpoint::from_shared(endpoint)
+        .unwrap()
+        .connect()
+        .await
+        .unwrap();
+    let cache = CacheClient::new(
+        channel,
+        config.instance_name.clone().unwrap_or_default(),
+        TransferPolicy::default(),
+    )
+    .unwrap();
+    let done = crate::test_roots::owner_path(owner, "done");
+    let input = crate::test_roots::owner_path(owner, "file");
+    let param_path = format!("{done}-0.params");
+    let expected_bytes = format!("consume\n{input}\n");
+
+    let action = crate::proto::Action::decode(
+        read_fixture_cas_blob(&cache, action_digest)
+            .await
+            .as_slice(),
+    )
+    .unwrap();
+    let command_digest = digest_from_proto(action.command_digest.as_ref().unwrap()).unwrap();
+    let command = crate::proto::Command::decode(
+        read_fixture_cas_blob(&cache, &command_digest)
+            .await
+            .as_slice(),
+    )
+    .unwrap();
+    assert_eq!(command.output_files, [done]);
+    assert_eq!(command.arguments[1..], [format!("@{param_path}")]);
+
+    let (parent, basename) = param_path.rsplit_once('/').unwrap();
+    let mut digest = digest_from_proto(action.input_root_digest.as_ref().unwrap()).unwrap();
+    for component in parent.split('/') {
+        let directory = crate::proto::Directory::decode(
+            read_fixture_cas_blob(&cache, &digest).await.as_slice(),
+        )
+        .unwrap();
+        let mut dirs = directory
+            .directories
+            .iter()
+            .filter(|dir| dir.name == component);
+        let child = dirs.next().expect("parameter directory in the input tree");
+        assert!(dirs.next().is_none(), "duplicate parameter directory");
+        digest = digest_from_proto(child.digest.as_ref().unwrap()).unwrap();
+    }
+    let directory =
+        crate::proto::Directory::decode(read_fixture_cas_blob(&cache, &digest).await.as_slice())
+            .unwrap();
+    let mut files = directory.files.iter().filter(|file| file.name == basename);
+    let file = files.next().expect("parameter file in the input tree");
+    assert!(files.next().is_none(), "duplicate parameter file");
+    assert!(file.is_executable, "native virtual input mode");
+    let digest = digest_from_proto(file.digest.as_ref().unwrap()).unwrap();
+    assert_eq!(digest, ReapiDigest::of_bytes(expected_bytes.as_bytes()));
+    assert_eq!(
+        read_fixture_cas_blob(&cache, &digest).await,
+        expected_bytes.as_bytes()
+    );
+}
+
 #[test]
 #[ignore = "requires supervised fresh verifying NativeLink"]
 fn nativelink_chain_generated_file_tree_cache_change_restore() {
@@ -882,6 +972,7 @@ fn nativelink_chain_generated_file_tree_cache_change_restore() {
             assert_eq!(empty.directories(), [""]);
             assert!(empty.files().is_empty());
             let selected = accepted.output().selected().unwrap().remote().unwrap();
+            assert_eq!(selected.action_digest, results[2].action_digest);
             assert_eq!(
                 selected.result.output_files()[0].path(),
                 crate::test_roots::owner_path(&workspace.owner, "done")
@@ -912,6 +1003,20 @@ fn nativelink_chain_generated_file_tree_cache_change_restore() {
     }
     assert_eq!(transport.resource_counters.lock().unwrap().len(), 4);
     assert_eq!(transport.executions.load(Ordering::SeqCst), 12);
+
+    let cold = original.unwrap();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            check_consumer_param_file(&transport.inner.config, &cold[2], &workspace.owner),
+        )
+        .await
+        .expect("fixture CAS parameter readback timed out");
+    });
 }
 
 #[test]

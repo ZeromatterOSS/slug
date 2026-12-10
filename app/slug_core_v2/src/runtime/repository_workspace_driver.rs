@@ -163,8 +163,11 @@ impl WorkspaceRuntime {
         clock: source_service::InstalledCommandClock,
     ) -> Result<(Option<Arc<source_service::SourceServiceScope>>, bool), NativeDemandSessionError>
     {
-        if matches!(clock, source_service::InstalledCommandClock::BootstrapBuild)
-            && !self.installed_bootstrap_build
+        if matches!(
+            clock,
+            source_service::InstalledCommandClock::BootstrapBuild
+                | source_service::InstalledCommandClock::BootstrapGraph
+        ) && !self.installed_bootstrap_build
         {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
         }

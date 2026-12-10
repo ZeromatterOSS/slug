@@ -78,8 +78,13 @@ and Slug. CAS payload comparison and the public Stage 1/2 fixed point remain ope
 
 The opt-in public `:slug` package embeds the repository helper, native worker,
 reviewed admission and worker digest. Bazel 9.2 `aquery` verifies the release
-Rustc bindings and the generic entry point. Seventeen O3 controls pass with the
-installed cquery diagnostic disabled. Stage 0 binary qualification is open.
+Rustc bindings and the generic entry point. Twenty-one O3 controls cover the
+release startup, exact configured graph clock and ordered worker receipt with
+the installed cquery diagnostic disabled. A live NativeLink fixture reads the
+executable parameter input by verified digest and matches all bytes across
+cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
+Stage 1/2 output custody restores the original checkout entry after reaping
+descendants. It keeps a bounded recovery record if restoration fails.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

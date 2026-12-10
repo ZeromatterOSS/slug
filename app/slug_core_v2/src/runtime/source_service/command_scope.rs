@@ -175,6 +175,7 @@ impl SourceServiceScope {
 
     pub(in crate::runtime) fn allows_action_source_lookahead(&self) -> bool {
         match self.command.as_ref().map(|command| command.clock) {
+            Some(SourceCommandClock::Installed(InstalledCommandClock::BootstrapGraph)) => false,
             Some(SourceCommandClock::Installed(profile)) => {
                 profile.uses_terminal_clock() || cfg!(feature = "installed-cquery-diagnostic")
             }
@@ -299,6 +300,11 @@ fn installed_bootstrap_clock_survives_writer_handoff_without_resetting_work() {
     assert_installed_clock_survives_writer_handoff(InstalledCommandClock::BootstrapBuild, 1_200);
 }
 
+#[test]
+fn installed_bootstrap_graph_clock_survives_writer_handoff_without_resetting_work() {
+    assert_installed_clock_survives_writer_handoff(InstalledCommandClock::BootstrapGraph, 1_200);
+}
+
 #[cfg(test)]
 fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock, seconds: u64) {
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
@@ -318,7 +324,11 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
     )
     .unwrap();
     let diagnostic = cfg!(feature = "installed-cquery-diagnostic");
-    let allows_lookahead = matches!(profile, InstalledCommandClock::BootstrapBuild) || diagnostic;
+    let allows_lookahead = match profile {
+        InstalledCommandClock::BootstrapBuild => true,
+        InstalledCommandClock::BootstrapGraph => false,
+        _ => diagnostic,
+    };
     let reports_graph = matches!(profile, InstalledCommandClock::Cquery) || diagnostic;
     assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
     assert_eq!(scope.reports_qualification_graph(), reports_graph);
@@ -431,11 +441,16 @@ async fn terminal_source_permit_is_lexical_and_shares_the_preparation_bank() {
         ordinary.admit_terminal_with_work(Duration::from_secs(1)),
         Err(SourceServiceError::UnsupportedSourceOwner)
     ));
-    let cquery = scope_for(SourceCommandClock::Installed(InstalledCommandClock::Cquery));
-    assert!(matches!(
-        cquery.admit_terminal_with_work(Duration::from_secs(1)),
-        Err(SourceServiceError::UnsupportedSourceOwner)
-    ));
+    for profile in [
+        InstalledCommandClock::Cquery,
+        InstalledCommandClock::BootstrapGraph,
+    ] {
+        let scope = scope_for(SourceCommandClock::Installed(profile));
+        assert!(matches!(
+            scope.admit_terminal_with_work(Duration::from_secs(1)),
+            Err(SourceServiceError::UnsupportedSourceOwner)
+        ));
+    }
     let bootstrap_clock = SourceCommandClock::Installed(InstalledCommandClock::BootstrapBuild);
     let scope = scope_for(bootstrap_clock);
     let late = scope_for(bootstrap_clock);

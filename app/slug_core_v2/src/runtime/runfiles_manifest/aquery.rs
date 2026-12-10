@@ -74,6 +74,11 @@ impl guest_namespace::InstalledConfiguredReplayRoot for AqueryManifestRoot {
     fn replay_workspace(&self) -> &NormalizedAbsolutePath {
         &self.build.0.workspace
     }
+
+    fn is_bootstrap_graph_root(&self) -> bool {
+        matches!(self.build.0.targets.as_ref(), [target]
+            if guest_namespace::is_bootstrap_graph_target(target))
+    }
 }
 
 #[derive(Clone)]
