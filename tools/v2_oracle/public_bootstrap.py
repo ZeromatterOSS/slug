@@ -7,6 +7,7 @@ compare the exact projections from the public Slug commands.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -26,7 +27,7 @@ from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
-from .output_custody import checkout_output_scratch
+from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .rust_build_compare import NATIVELINK_SHA256, _cache_records
 from .scoped_run import REPO_ROOT, scratch_env
 
@@ -35,6 +36,11 @@ TARGET = "//app/slug_cli_v2:slug"
 WORKER_ABI = "slug-native-support-abi=linux-x86_64-v1"
 DIGEST = re.compile(r"[0-9a-f]{64}/[1-9][0-9]{0,18}")
 OUTPUT = re.compile(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug")
+OUTPUT_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
+OUTPUT_CONFIG = re.compile(r"[A-Za-z0-9_.-]+")
+MAX_PUBLISHED_OUTPUTS = 4096
+MAX_PUBLISHED_PATH_BYTES = 512 << 10
+CONFIGURATION_MARKERS = ".slug-configurations"
 MAX_BUILD_LOG = 8 << 20
 MAX_GRAPH_LOG = 64 << 20
 GRAPH_TIMEOUT = 1300
@@ -114,7 +120,7 @@ def profile_flags(path):
     return repositories, hashlib.sha256(data).hexdigest(), worker
 
 
-def build_receipt(result, warm):
+def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
     if result.returncode:
         raise RuntimeError(f"public Build exited {result.returncode}, stderr tail {result.stderr[-3072:]!r}")
     lines = [line for line in result.stderr.splitlines()
@@ -122,9 +128,19 @@ def build_receipt(result, warm):
     if len(lines) != 1:
         raise RuntimeError("expected one public Build success receipt")
     row = json.loads(lines[0])
+    if report is not None:
+        counts = {}
+        for key in ("reapi_actions", "direct_local_actions", "ac_hits", "ac_misses"):
+            count = row.get(key)
+            if type(count) is int and 0 <= count <= 1 << 32:
+                counts[key] = count
+        materialized = row.get("materialized_outputs")
+        if isinstance(materialized, list):
+            counts["materialized_count"] = len(materialized)
+        report("public_bootstrap_build_execution", stage=stage, warm=warm, seconds=seconds, **counts)
     receipt = row["bootstrap_receipt"]
     if reason := receipt.get("incomplete"):
-        raise RuntimeError(f"public Build returned an incomplete bootstrap receipt: {reason}")
+        raise RuntimeError(f"public Build returned an incomplete bootstrap receipt: {str(reason)[:512]}")
     count = receipt.get("planned_actions")
     actions = row["action_digests"]
     hits = receipt.get("cache_hits_by_action")
@@ -141,11 +157,54 @@ def build_receipt(result, warm):
     if (output.get("kind") != "file" or output.get("owner") != f"@@{TARGET}"
             or output.get("wire_executable") is not True
             or not isinstance(path, str) or not OUTPUT.fullmatch(path)
-            or path.split("/")[1] in (".", "..")
             or type(output["producer"]) is not int or not 0 <= output["producer"] < count
-            or row["materialized_outputs"] != [output["digest"]]):
+            or not isinstance(output["digest"], str) or not DIGEST.fullmatch(output["digest"])):
         raise RuntimeError("public Build does not attest the selected Slug executable")
-    return actions, output
+    publications = receipt["published_outputs"]
+    materialized = row["materialized_outputs"]
+    validate_publications(publications, materialized, output, count)
+    return actions, output, (publications, materialized)
+
+
+def validate_publications(publications, materialized, primary, count):
+    if (not isinstance(publications, list) or not 0 < len(publications) <= MAX_PUBLISHED_OUTPUTS
+            or not isinstance(materialized, list)
+            or any(not isinstance(digest, str) or not OUTPUT_DIGEST.fullmatch(digest)
+                   for digest in materialized)):
+        raise RuntimeError("public Build has no bounded publication inventory")
+    end = path_bytes = 0
+    paths = set()
+    for item in publications:
+        spelling = item["path"]
+        if not isinstance(spelling, str):
+            raise RuntimeError("public Build has a malformed publication path")
+        parts = spelling.split("/")
+        size = len(spelling.encode("utf-8"))
+        path_bytes += size
+        if (size > 4096 or path_bytes > MAX_PUBLISHED_PATH_BYTES or spelling in paths
+                or len(parts) < 4 or parts[0] != "bazel-out" or parts[2] != "bin"
+                or not OUTPUT_CONFIG.fullmatch(parts[1])
+                or any(part in ("", ".", "..") for part in parts) or "\0" in spelling):
+            raise RuntimeError("public Build has an invalid or duplicate publication path")
+        paths.add(spelling)
+        producer, kind, physical = item["producer"], item["kind"], item["physical_kind"]
+        start, length = item["materialized_start"], item["materialized_count"]
+        if (type(producer) is not int or not 0 <= producer < count
+                or type(start) is not int or start != end or type(length) is not int
+                or not 0 <= length <= len(materialized) - end
+                or (kind, physical) not in (("file", "file"), ("file", "symlink"),
+                                            ("directory", "directory"), ("runfiles_tree", "directory"))
+                or kind == "file" and length != 1
+                or kind == "runfiles_tree" and length != 0):
+            raise RuntimeError("public Build has an invalid publication producer, kind, or digest range")
+        end += length
+        if spelling == primary["path"] and (
+            producer != primary["producer"] or (kind, physical) != ("file", "file")
+            or materialized[start:end] != [primary["digest"]]
+        ):
+            raise RuntimeError("publication inventory disagrees with the selected Slug executable")
+    if end != len(materialized) or primary["path"] not in paths:
+        raise RuntimeError("publication inventory does not cover the selected Slug executable and all digests")
 
 
 def _json_digest(value):
@@ -165,17 +224,66 @@ def _report_checkpoint(phase, **fields):
     print(json.dumps({"phase": phase, **fields}, sort_keys=True), file=sys.stderr, flush=True)
 
 
-def publication(active, received):
+def publication(active, received, inventory):
     path = active / received["path"].partition("/")[2]
     image, mode = verified_elf(path, received["digest"])
     manifest = [
         entry for entry in collect_manifest(active)
-        if entry["path"].partition("/")[0] != ".slug-configurations"
+        if entry["path"].partition("/")[0] != CONFIGURATION_MARKERS
     ]
+    rows, digests = inventory
+    by_path = {entry["path"]: entry for entry in manifest}
+    for item in rows:
+        entry = by_path.get(item["path"].partition("/")[2])
+        if entry is None or entry["type"] != item["physical_kind"]:
+            raise RuntimeError("publication inventory differs from the physical stage output paths or kinds")
+        if item["physical_kind"] == "file":
+            actual = f"{entry['digest']}/{entry['size']}"
+            if actual != digests[item["materialized_start"]]:
+                raise RuntimeError("published file does not match its physical digest")
+        elif item["kind"] == "directory":
+            prefix = entry["path"] + "/"
+            actual = Counter(f"{leaf['digest']}/{leaf['size']}" for leaf in manifest
+                             if leaf["type"] == "file" and leaf["path"].startswith(prefix))
+            start = item["materialized_start"]
+            expected = Counter(digests[start:start + item["materialized_count"]])
+            if actual != expected:
+                raise RuntimeError("published directory does not match its physical file digests")
     return (path, image), {
         **received, "mode": mode, "manifest_entries": len(manifest),
-        "manifest_sha256": _json_digest(manifest),
+        "manifest_sha256": _json_digest(manifest), "publication_rows": len(rows),
+        "publication_inventory_sha256": _json_digest(inventory),
     }
+
+
+def _clear_stage_publication(active, expected, scratch):
+    # The output root and configuration claims remain attached to the daemon.
+    # TemporaryDirectory removes sealed stage trees without following symlinks.
+    with ExitStack() as fds:
+        root = os.open(active, DIRECTORY_FLAGS)
+        fds.callback(os.close, root)
+        root_info = os.fstat(root)
+        if identity(root_info) != expected or root_info.st_uid != os.geteuid():
+            raise RuntimeError("refusing to clear a different stage output root")
+        marker = os.stat(CONFIGURATION_MARKERS, dir_fd=root, follow_symlinks=False)
+        if (not stat.S_ISDIR(marker.st_mode) or marker.st_uid != os.geteuid()
+                or marker.st_dev != expected[0]):
+            raise RuntimeError("stage output configuration claims are not an owned directory")
+        with tempfile.TemporaryDirectory(prefix="replay-", dir=scratch) as parked:
+            destination = os.open(parked, DIRECTORY_FLAGS)
+            try:
+                info = os.fstat(destination)
+                if info.st_dev != expected[0] or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+                    raise RuntimeError("warm reset requires same-filesystem private scratch")
+                for name in os.listdir(root):
+                    if name != CONFIGURATION_MARKERS:
+                        os.rename(name, name, src_dir_fd=root, dst_dir_fd=destination)
+            finally:
+                os.close(destination)
+            if (os.listdir(root) != [CONFIGURATION_MARKERS] or identity(active.lstat()) != expected
+                    or identity(os.stat(CONFIGURATION_MARKERS, dir_fd=root, follow_symlinks=False))
+                    != identity(marker)):
+                raise RuntimeError("stage output was not cleared under the same custody")
 
 
 def graph_capture(run, repositories, configured, *, stage, report):
@@ -266,12 +374,18 @@ def run_stages(custody, options):
 
             build = ["build", TARGET, *configured, f"--remote_executor={backend.endpoint}",
                      f"--remote_cache={backend.endpoint}"]
+            def build_and_read(warm):
+                started = time.monotonic()
+                completed = run(build, MAX_BUILD_LOG)
+                seconds = round(time.monotonic() - started, 2)
+                return build_receipt(
+                    completed, warm=warm, report=report, stage=name, seconds=seconds,
+                ), seconds
+
             report("public_bootstrap_cold_build_started", stage=name, launch_digest=expected)
-            started = time.monotonic()
-            actions, receipt = build_receipt(run(build, MAX_BUILD_LOG), warm=False)
-            cold_seconds = round(time.monotonic() - started, 2)
+            (actions, receipt, inventory), cold_seconds = build_and_read(warm=False)
             generation = daemon.sample()
-            (published, image), output = publication(active, receipt)
+            (published, image), output = publication(active, receipt, inventory)
             cache = _cache_records(backend.root)
             if len(cache) != len(actions):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
@@ -298,7 +412,8 @@ def run_stages(custody, options):
                     if not graph_matches[verb]:
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
-                if actions != first_actions or output != rows["stage1"]["output"]:
+                if (actions != first_actions or inventory != first_inventory
+                        or output != rows["stage1"]["output"]):
                     report("public_bootstrap_cold_build_mismatch",
                            stage1=first_cold_digests, stage2=cold_digests)
                     raise RuntimeError("cold Stage 2 action order or output manifest differs from Stage 1")
@@ -307,17 +422,15 @@ def run_stages(custody, options):
                 )[0] != image):
                     raise RuntimeError("Stage 2 publication changed before the retained replay")
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
-                published.unlink()
-                started = time.monotonic()
-                hit_actions, hit_receipt = build_receipt(run(build, MAX_BUILD_LOG), warm=True)
-                warm_seconds = round(time.monotonic() - started, 2)
-                _, hit_output = publication(active, hit_receipt)
+                _clear_stage_publication(active, stage_identity[name], scratch)
+                (hit_actions, hit_receipt, hit_inventory), warm_seconds = build_and_read(warm=True)
+                _, hit_output = publication(active, hit_receipt, hit_inventory)
                 warm_digests = _build_digests(hit_actions, hit_output)
                 report("public_bootstrap_warm_build_observed", stage=name,
                        actions=len(hit_actions), **warm_digests)
                 if daemon.sample() != generation:
                     raise RuntimeError("installed daemon generation changed after the retained replay")
-                if hit_actions != actions or hit_output != output:
+                if hit_actions != actions or hit_inventory != inventory or hit_output != output:
                     report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests)
                     raise RuntimeError("retained Stage 2 replay changed action identity or output")
                 warm_cache = _cache_records(backend.root)
@@ -342,6 +455,7 @@ def run_stages(custody, options):
             if verified_elf(binary, expected)[0] != image:
                 raise RuntimeError("parked Stage 1 executable differs from its public Build receipt")
             first_actions = actions
+            first_inventory = inventory
             first_cold_digests = cold_digests
     if verify_parameters is not None:
         first = rows["stage1"]["rustc_parameter"]

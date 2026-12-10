@@ -32,6 +32,33 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_warm_bootstrap_reset_preserves_claims_and_never_follows_links(self) -> None:
+        from tools.v2_oracle.public_bootstrap import _clear_stage_publication, identity
+
+        with tempfile.TemporaryDirectory() as scope:
+            scratch = Path(scope)
+            active = scratch / "bazel-out"
+            active.mkdir(mode=0o700)
+            markers = active / ".slug-configurations"
+            markers.mkdir()
+            (markers / "claim").write_bytes(b"owner")
+            tree = active / "config" / "bin" / "slug.runfiles"
+            tree.mkdir(parents=True)
+            (tree / "input").write_bytes(b"published")
+            outside = scratch / "outside"
+            outside.write_bytes(b"preserve")
+            (tree / "alias").symlink_to(outside)
+            tree.chmod(0o555)
+            original = identity(active.stat())
+            marker_identity = identity(markers.stat())
+            _clear_stage_publication(active, original, scratch)
+            self.assertEqual(identity(active.stat()), original)
+            self.assertEqual([markers], list(active.iterdir()))
+            self.assertEqual(identity(markers.stat()), marker_identity)
+            self.assertEqual((markers / "claim").read_bytes(), b"owner")
+            self.assertEqual(outside.read_bytes(), b"preserve")
+            self.assertEqual(set(scratch.iterdir()), {active, outside})
+
     def test_graph_checkpoints_keep_completed_rows_when_later_graphs_fail(self) -> None:
         from tools.v2_oracle.public_bootstrap import graph_capture
 
@@ -103,9 +130,20 @@ class PublicBootstrapTest(unittest.TestCase):
             "success": True, "command": "build", "runtime_mode": "daemon",
             "completed_boundary": "reapi_native_execution",
             "reapi_actions": 1, "direct_local_actions": 0, "ac_hits": 1, "ac_misses": 0,
-            "action_digests": [action], "materialized_outputs": [executable],
+            "action_digests": [action], "materialized_outputs": [executable, f"{'c' * 64}/0"],
             "bootstrap_receipt": {
                 "version": 1, "planned_actions": 1, "cache_hits_by_action": [True],
+                "published_outputs": [
+                    {"producer": 0, "path": "bazel-out/k8-opt/bin/app/slug_cli_v2/slug",
+                     "kind": "file", "physical_kind": "file",
+                     "materialized_start": 0, "materialized_count": 1},
+                    {"producer": 0, "path": "bazel-out/k8-opt/bin/app/slug_cli_v2/slug.runfiles",
+                     "kind": "runfiles_tree", "physical_kind": "directory",
+                     "materialized_start": 1, "materialized_count": 0},
+                    {"producer": 0, "path": "bazel-out/k8-opt/bin/app/slug_cli_v2/slug.runfiles/MANIFEST",
+                     "kind": "file", "physical_kind": "symlink",
+                     "materialized_start": 1, "materialized_count": 1},
+                ],
                 "published_output": {
                     "owner": "@@//app/slug_cli_v2:slug", "producer": 0,
                     "path": "bazel-out/k8-opt/bin/app/slug_cli_v2/slug",
@@ -118,10 +156,24 @@ class PublicBootstrapTest(unittest.TestCase):
             stderr = json.dumps(row, separators=(",", ":")).encode()
             return subprocess.CompletedProcess([], 0, b"", stderr)
 
-        self.assertEqual(public_bootstrap.build_receipt(receipt(), warm=True)[0], [action])
+        actions, primary, inventory = public_bootstrap.build_receipt(receipt(), warm=True)
+        self.assertEqual(actions, [action])
+        self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
         row["bootstrap_receipt"]["cache_hits_by_action"] = [False]
         with self.assertRaisesRegex(RuntimeError, "cache disposition"):
             public_bootstrap.build_receipt(receipt(), warm=True)
+        row["bootstrap_receipt"]["cache_hits_by_action"] = [True]
+        row["bootstrap_receipt"]["published_outputs"][1]["materialized_start"] = 0
+        events = []
+        with self.assertRaisesRegex(RuntimeError, "digest range"):
+            public_bootstrap.build_receipt(
+                receipt(), warm=True, stage="stage2", seconds=2,
+                report=lambda phase, **fields: events.append((phase, fields)),
+            )
+        self.assertEqual(events, [("public_bootstrap_build_execution", {
+            "stage": "stage2", "warm": True, "seconds": 2, "reapi_actions": 1,
+            "direct_local_actions": 0, "ac_hits": 1, "ac_misses": 0, "materialized_count": 2,
+        })])
 
 
 class WorkflowHelpersTest(unittest.TestCase):

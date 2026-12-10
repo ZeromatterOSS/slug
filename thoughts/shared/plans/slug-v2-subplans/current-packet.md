@@ -85,12 +85,12 @@ executable parameter input by verified digest and matches all bytes across
 cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
 The public bootstrap driver runs both cold stages and retained replay under
 output custody. Restoration follows child retirement with a bounded journal.
-Bazel 9.2 Stage 0 at `f104af979` builds the 94,955,832-byte O3 release in
-257.86 s (SHA-256 `3527a1f5f4e67a01522e06177a3f1dc3656d3b4aa2b6d3489b89b13ec0c4624a`).
-The pinned worker and startup Queries pass. Stage 1 clears preparation and
-records at least 1,697 cold actions before terminal revision expires. Scratch retires.
-Seven O3 controls cover the shared target compilation mode in Aquery and
-request-local cache, distdir and lockfile flags in loading Query.
+Bazel 9.2 Stage 0 at `5efd61bc3` builds the 95,077,600-byte O3 release in
+245.30 s (SHA-256 `5a26dbffd57e51fd39b750255a4762ed21b6e31b41103563bed6e03d4bd9f7d9`).
+Stage 1 completes Build with verified REAPI evidence for each planned action.
+The first receipt refuses the selected runfiles tree. The receipt now checks
+typed publication and exact executable evidence. O3 controls and live fixtures
+cover exact installed loading and configured Query replay.
 Five O3 transition controls verify the release helper's typed mode update,
 including its forwarded file's exact configured owner and output path.
 

@@ -76,12 +76,14 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
             producer: 1,
             output_path: "escape\"line\n",
             digest: &digest,
+            publications: Vec::new(),
         }),
     );
     let parsed: serde_json::Value = serde_json::from_str(&success).unwrap();
     assert_eq!(parsed["success"], true);
     let receipt = &parsed["bootstrap_receipt"];
     assert_eq!(receipt["version"], 1);
+    assert_eq!(receipt["published_outputs"], serde_json::json!([]));
     assert_eq!(receipt["planned_actions"], 2);
     assert_eq!(
         receipt["cache_hits_by_action"],
@@ -98,6 +100,88 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
     assert_eq!(
         parsed["bootstrap_receipt"]["incomplete"],
         "worker evidence missing"
+    );
+}
+
+#[test]
+fn bootstrap_publications_bind_selected_executable_and_every_other_output() {
+    use slug_identity_v2::CanonicalLabel;
+
+    let exec = ActionOutput::new(
+        crate::test_roots::root(),
+        SLUG_OUTPUT,
+        ActionOutputKind::File,
+    );
+    let check = ActionOutput::new(crate::test_roots::root(), "check", ActionOutputKind::File);
+    let tree = ActionOutput::new(
+        crate::test_roots::root(),
+        "slug.runfiles",
+        ActionOutputKind::RunfilesTree,
+    );
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse(SLUG_OWNER).unwrap(),
+        &b"target"[..],
+    );
+    let exact = AnalysisArtifact::Derived {
+        owner: owner.clone(),
+        output: exec.clone(),
+    };
+    let selected = [
+        AnalysisArtifact::Source(CanonicalLabel::parse("@@//:input").unwrap()),
+        AnalysisArtifact::Derived {
+            owner: owner.clone(),
+            output: check.clone(),
+        },
+        exact.clone(),
+    ];
+    let producers = [None, Some(0), Some(1)];
+    let results = [
+        result(vec![file("check", b"validation")], vec![], false),
+        result(vec![file(SLUG_OUTPUT, b"binary")], vec![], false),
+        ActionChainStepResult::RunfilesTree {
+            output: tree.clone(),
+        },
+    ];
+    let groups = [
+        (0, std::slice::from_ref(&check)),
+        (2, std::slice::from_ref(&tree)),
+        (1, std::slice::from_ref(&exec)),
+    ];
+    let declarations = [&check, &exec, &tree];
+    let declared =
+        |index: usize, output: &ActionOutput| declarations.get(index).copied() == Some(output);
+    let publications = bootstrap_publications(groups, &results, declared).unwrap();
+    assert_eq!(
+        publications
+            .iter()
+            .map(|row| (row.producer, row.materialized_start, row.materialized_count))
+            .collect::<Vec<_>>(),
+        [(0, 0, 1), (2, 1, 0), (1, 1, 1)],
+    );
+    assert_eq!(publications[1].physical_kind, "directory");
+    assert_eq!(
+        selected_slug_output(&selected, &producers, &publications).unwrap(),
+        (1, &owner, &exec)
+    );
+    assert!(selected_slug_output(&selected, &[None, Some(0), Some(2)], &publications).is_err());
+    let mut ambiguous = selected.to_vec();
+    ambiguous.push(exact);
+    assert!(
+        selected_slug_output(
+            &ambiguous,
+            &[None, Some(0), Some(1), Some(1)],
+            &publications
+        )
+        .is_err()
+    );
+
+    let omitted = bootstrap_publications(groups[1..].iter().copied(), &results, declared).unwrap();
+    assert!(selected_slug_output(&selected, &producers, &omitted).is_err());
+    let duplicated =
+        bootstrap_publications(groups.into_iter().chain([groups[0]]), &results, declared).unwrap();
+    assert!(selected_slug_output(&selected, &producers, &duplicated).is_err());
+    assert!(
+        bootstrap_publications([(0, std::slice::from_ref(&exec))], &results, declared).is_err()
     );
 }
 

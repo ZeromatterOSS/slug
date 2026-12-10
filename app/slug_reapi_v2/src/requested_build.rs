@@ -6,6 +6,7 @@ use std::fmt::Write;
 use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::MAX_BOOTSTRAP_ACTIONS;
 use slug_core_v2::runtime::PreparedActionPlan;
@@ -54,6 +55,16 @@ pub fn requested_build_success_json(
 
 const SLUG_OWNER: &str = "@@//app/slug_cli_v2:slug";
 const SLUG_OUTPUT: &str = "app/slug_cli_v2/slug";
+const MAX_PUBLICATION_PATH_BYTES: usize = 512 * 1024;
+
+struct BootstrapPublication<'a> {
+    producer: usize,
+    output: &'a ActionOutput,
+    kind: &'static str,
+    physical_kind: &'static str,
+    materialized_start: usize,
+    materialized_count: usize,
+}
 
 struct BootstrapBuildReceipt<'a> {
     // The success line's action_digests array is in the same checked plan order.
@@ -61,6 +72,7 @@ struct BootstrapBuildReceipt<'a> {
     producer: usize,
     output_path: &'a str,
     digest: &'a ReapiDigest,
+    publications: Vec<BootstrapPublication<'a>>,
 }
 
 fn append_bootstrap_receipt(
@@ -93,6 +105,24 @@ fn append_bootstrap_receipt(
                 receipt.digest,
             )
             .unwrap();
+            json.push_str(r#","published_outputs":["#);
+            for (index, row) in receipt.publications.iter().enumerate() {
+                if index != 0 {
+                    json.push(',');
+                }
+                write!(
+                    json,
+                    r#"{{"producer":{},"path":"{}","kind":"{}","physical_kind":"{}","materialized_start":{},"materialized_count":{}}}"#,
+                    row.producer,
+                    json_escape(row.output.path()),
+                    row.kind,
+                    row.physical_kind,
+                    row.materialized_start,
+                    row.materialized_count,
+                )
+                .unwrap();
+            }
+            json.push(']');
         }
         Err(reason) => write!(json, r#""incomplete":"{}""#, json_escape(reason)).unwrap(),
     }
@@ -108,40 +138,28 @@ fn bootstrap_receipt<'a>(
     };
     let hits = bootstrap_cache_hits(plan.actions().len(), results)?;
 
-    let [AnalysisArtifact::Derived { owner, output }] = plan.selection().artifacts() else {
-        return Err("expected one selected derived Slug executable");
-    };
-    let [Some(producer)] = plan.artifact_producers() else {
-        return Err("selected Slug executable has no exact producer");
-    };
-    let action = plan
-        .actions()
-        .get(*producer)
-        .ok_or("selected Slug producer is out of range")?
-        .action();
-    let configured_owner = action.context().owner();
-    let label = configured_owner.label();
-    if !label.package().repo().is_root()
-        || label.package().package().as_str() != "app/slug_cli_v2"
-        || label.target().as_str() != "slug"
-        || configured_owner.artifact_owner() != *owner
-        || action.mnemonic() != "Rustc"
-        || !action.outputs().contains(output)
-        || output.kind() != ActionOutputKind::File
-        || output.root_relative_path() != SLUG_OUTPUT
-        || output.path().len() > 4096
-    {
+    let publications = bootstrap_publications(
+        accepted
+            .published_outputs()
+            .iter()
+            .map(|group| (group.action_index(), group.outputs().outputs())),
+        results,
+        |index, output| {
+            plan.actions()
+                .get(index)
+                .is_some_and(|step| step.action().outputs().contains(output))
+        },
+    )?;
+    let (producer, owner, output) = selected_slug_output(
+        plan.selection().artifacts(),
+        plan.artifact_producers(),
+        &publications,
+    )?;
+    let action = plan.actions()[producer].action();
+    if action.context().owner().artifact_owner() != *owner || action.mnemonic() != "Rustc" {
         return Err("selected output differs from the Slug Rustc declaration");
     }
-    let [group] = accepted.published_outputs() else {
-        return Err("expected one exact Slug publication group");
-    };
-    if group.action_index() != *producer
-        || group.outputs().outputs() != std::slice::from_ref(output)
-    {
-        return Err("published output differs from selected Slug producer");
-    }
-    let outcome = results[*producer]
+    let outcome = results[producer]
         .remote()
         .ok_or("selected Slug producer has no regular-file receipt")?;
     let mut files = outcome
@@ -156,10 +174,115 @@ fn bootstrap_receipt<'a>(
 
     Ok(BootstrapBuildReceipt {
         cache_hits: hits,
-        producer: *producer,
+        producer,
         output_path: output.path(),
         digest: file.digest(),
+        publications,
     })
+}
+
+fn selected_slug_output<'a>(
+    artifacts: &'a [AnalysisArtifact],
+    producers: &[Option<usize>],
+    publications: &[BootstrapPublication<'_>],
+) -> Result<(usize, &'a AnalysisConfiguredTargetKey, &'a ActionOutput), &'static str> {
+    if artifacts.len() != producers.len() {
+        return Err("selected artifacts differ from their producer table");
+    }
+    let by_path: BTreeMap<_, _> = publications
+        .iter()
+        .map(|row| (row.output.path(), row))
+        .collect();
+    if by_path.len() != publications.len() {
+        return Err("duplicate bootstrap publication path");
+    }
+    let mut executable = None;
+    for (artifact, &producer) in artifacts.iter().zip(producers) {
+        let AnalysisArtifact::Derived { owner, output } = artifact else {
+            if producer.is_some() {
+                return Err("nonderived selected artifact has a producer");
+            }
+            continue;
+        };
+        let producer = producer.ok_or("selected derived artifact has no producer")?;
+        let row = by_path
+            .get(output.path())
+            .filter(|row| row.producer == producer && row.output == output)
+            .ok_or("selected derived artifact differs from publication")?;
+        let label = owner.label();
+        if label.package().repo().is_root()
+            && label.package().package().as_str() == "app/slug_cli_v2"
+            && label.target().as_str() == "slug"
+            && output.kind() == ActionOutputKind::File
+            && output.root_relative_path() == SLUG_OUTPUT
+        {
+            if row.physical_kind != "file" {
+                return Err("selected Slug executable is not a published regular file");
+            }
+            if executable.replace((producer, owner, output)).is_some() {
+                return Err("multiple selected Slug executables");
+            }
+        }
+    }
+    executable.ok_or("missing exact selected Slug executable")
+}
+
+fn bootstrap_publications<'a>(
+    groups: impl IntoIterator<Item = (usize, &'a [ActionOutput])>,
+    results: &[ActionChainStepResult],
+    declared: impl Fn(usize, &ActionOutput) -> bool,
+) -> Result<Vec<BootstrapPublication<'a>>, &'static str> {
+    let mut publications = Vec::new();
+    let mut path_bytes = 0usize;
+    let mut materialized_start = 0usize;
+    for (producer, outputs) in groups {
+        let result = results
+            .get(producer)
+            .ok_or("published producer has no result")?;
+        if outputs.is_empty() {
+            return Err("empty bootstrap publication group");
+        }
+        for output in outputs {
+            let len = output.path().len();
+            if publications.len() >= MAX_BOOTSTRAP_ACTIONS
+                || len > 4096
+                || len > MAX_PUBLICATION_PATH_BYTES - path_bytes
+            {
+                return Err("bootstrap publication inventory exceeds its bound");
+            }
+            path_bytes += len;
+            if !declared(producer, output) {
+                return Err("bootstrap publication differs from declared producer");
+            }
+            let (kind, physical_kind) = match output.kind() {
+                ActionOutputKind::File => match result {
+                    ActionChainStepResult::ArtifactSymlink(_)
+                    | ActionChainStepResult::SymlinkTree(_)
+                    | ActionChainStepResult::NativeSymlinkTree { .. } => ("file", "symlink"),
+                    _ => ("file", "file"),
+                },
+                ActionOutputKind::Directory => ("directory", "directory"),
+                ActionOutputKind::RunfilesTree => ("runfiles_tree", "directory"),
+                ActionOutputKind::Symlink => return Err("unsupported bootstrap declaration kind"),
+            };
+            let materialized_count =
+                materialized_digests(results, [(producer, std::slice::from_ref(output))])
+                    .map_err(|_| "bootstrap publication lacks verified output evidence")?
+                    .len();
+            publications.push(BootstrapPublication {
+                producer,
+                output,
+                kind,
+                physical_kind,
+                materialized_start,
+                materialized_count,
+            });
+            materialized_start = materialized_start
+                .checked_add(materialized_count)
+                .ok_or("bootstrap publication digest count overflow")?;
+        }
+    }
+    Ok(publications)
 }
 
 fn bootstrap_cache_hits(
