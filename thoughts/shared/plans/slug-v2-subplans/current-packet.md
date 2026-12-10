@@ -39,6 +39,15 @@ yield 2,137 unique candidates and six ambiguous symlink buckets. Six repeated
 Bazel output IDs have identical captured declaration rows. No Slug shape is
 unpaired. This 645.44 s run leaves producer edges and full fields to compare.
 
+The protected O3 edge comparison pairs 2,143 actions across two configurations
+and finds all 43,788 generated-output and workspace-status memberships equal.
+The six repeated Bazel symlinks share exact raw declarations and match Slug's
+typed source and platform. Five focused O3 checks include the global
+workspace-status ID refusal. The whole-root run takes 646.96 s. Source inputs,
+remaining action fields and requested REAPI execution still need evidence.
+The current Bazel CLI executable and runfiles reach 1,379 declarations without
+C++ actions or workspace-status consumers.
+
 ### Configured publication
 
 Pinned Bazel 9.2 confirms implicit source visibility and the paired Starlark

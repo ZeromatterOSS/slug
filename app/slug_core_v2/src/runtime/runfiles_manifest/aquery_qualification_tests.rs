@@ -8,11 +8,17 @@ mod bazel;
 #[path = "aquery_declared_args_tests.rs"]
 mod declared_args;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_edges.rs"]
+mod edges;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edge_fixture.rs"]
 mod fixture;
 #[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_inventory.rs"]
 mod inventory;
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_slug_edges.rs"]
+mod slug_edges;
 
 use declared_args::DeclaredArgsObservation;
 
@@ -178,5 +184,32 @@ fn installed_production_declaration_inventory() {
     println!(
         "SLUG_DECLARATION_INVENTORY {}",
         compare_declarations(&bazel_inventory, &slug)
+    );
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+#[ignore = "requires the protected self-workspace and pinned Bazel action graph"]
+fn installed_production_generated_edges() {
+    const TARGET: &str = "//app/slug_cli_v2:slug";
+    const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
+    let mut bazel_graph = None;
+    let accepted = fixture::prepared_aquery(TARGET, |bytes| {
+        let graph = bazel::collect_bazel_edges(bytes).unwrap();
+        assert!(
+            graph.has_owner(ROOT_OWNER),
+            "Bazel graph omits the production root"
+        );
+        bazel_graph = Some(graph);
+    });
+    let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
+    let slug_graph = slug_edges::collect_slug_edges(evaluation).unwrap();
+    assert!(
+        slug_graph.has_owner(ROOT_OWNER),
+        "Slug graph omits the production root"
+    );
+    println!(
+        "\nSLUG_GENERATED_EDGE_REPORT {}",
+        edges::compare_generated_edges(&bazel_graph.unwrap(), &slug_graph).unwrap()
     );
 }

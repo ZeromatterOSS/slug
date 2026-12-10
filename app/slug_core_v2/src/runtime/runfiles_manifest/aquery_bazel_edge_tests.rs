@@ -8,6 +8,18 @@ use serde_json::Value;
 use super::DeclaredArgsObservation;
 use super::DeclaredEdge;
 #[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::EdgeAction;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::EdgeGraph;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::InputRef;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::MAX_EDGE_MEMBERSHIPS;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::MAX_INPUT_WORK;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::SourceSymlink;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use super::inventory;
 
 const MAX_GRAPH_BYTES: usize = 16 << 20;
@@ -213,19 +225,36 @@ fn input_artifacts(
     sets: &Index<'_>,
     artifacts: &Index<'_>,
 ) -> Result<HashSet<u32>, String> {
-    let roots = rows(action, "inputDepSetIds")?
-        .iter()
-        .map(id)
-        .collect::<Result<Vec<_>, _>>()?;
+    bounded_input_artifacts(action, sets, artifacts, usize::MAX, |_| Ok(()))
+}
+
+fn bounded_input_artifacts(
+    action: &Value,
+    sets: &Index<'_>,
+    artifacts: &Index<'_>,
+    max_memberships: usize,
+    mut charge: impl FnMut(usize) -> Result<(), String>,
+) -> Result<HashSet<u32>, String> {
+    let roots = rows(action, "inputDepSetIds")?;
+    charge(roots.len())?;
+    let roots = roots.iter().map(id).collect::<Result<Vec<_>, _>>()?;
     let mut inputs = HashSet::new();
     walk(roots, |set_id, push| {
+        charge(1)?;
         let set = lookup(sets, set_id, "input depset")?;
-        for artifact in rows(set, "directArtifactIds")? {
+        let direct = rows(set, "directArtifactIds")?;
+        charge(direct.len())?;
+        for artifact in direct {
             let artifact = id(artifact)?;
             lookup(artifacts, artifact, "artifact")?;
+            if inputs.len() == max_memberships && !inputs.contains(&artifact) {
+                return Err("Bazel edge membership limit".into());
+            }
             inputs.insert(artifact);
         }
-        for child in rows(set, "transitiveDepSetIds")? {
+        let children = rows(set, "transitiveDepSetIds")?;
+        charge(children.len())?;
+        for child in children {
             push(id(child)?);
         }
         Ok(())
@@ -306,10 +335,20 @@ fn artifact_components<'a>(
     fragment: u32,
     max_bytes: usize,
 ) -> Result<Vec<&'a str>, String> {
+    metered_artifact_components(fragments, fragment, max_bytes, || Ok(()))
+}
+
+fn metered_artifact_components<'a>(
+    fragments: &Index<'a>,
+    fragment: u32,
+    max_bytes: usize,
+    mut visit: impl FnMut() -> Result<(), String>,
+) -> Result<Vec<&'a str>, String> {
     let mut components = Vec::new();
     let mut next = Some(fragment);
     let mut bytes = 0usize;
     while let Some(fragment) = next {
+        visit()?;
         let row = lookup(fragments, fragment, "path fragment")?;
         let label = text(row, "label")?;
         bytes = bytes
@@ -325,11 +364,54 @@ fn artifact_components<'a>(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+fn bazel_owner_label(label: &str) -> String {
+    // ActionGraphDump uses Label.toString(), which omits the main repo's
+    // canonical prefix. There is no mapping for other spellings here.
+    if label.starts_with("//") {
+        format!("@@{label}")
+    } else {
+        label.to_owned()
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn optional_id(record: &Value, field: &str) -> Result<Option<u32>, String> {
+    record
+        .get(field)
+        .filter(|value| value.as_u64() != Some(0))
+        .map(id)
+        .transpose()
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn configuration_role(
+    index: &BazelGraph<'_>,
+    config_id: Option<u32>,
+) -> Result<inventory::ConfigurationRole, String> {
+    use inventory::ConfigurationRole;
+
+    let Some(config_id) = config_id else {
+        return Ok(ConfigurationRole::Unconfigured);
+    };
+    let configuration = lookup(&index.configs, config_id, "configuration")?;
+    let tool = flag(configuration, "isTool")?;
+    if text(configuration, "checksum")? == "none" {
+        if tool {
+            return Err("Bazel null configuration is marked as a tool".into());
+        }
+        Ok(ConfigurationRole::Unconfigured)
+    } else if tool {
+        Ok(ConfigurationRole::Exec)
+    } else {
+        Ok(ConfigurationRole::Target)
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_declarations(
     bytes: &[u8],
     inventory: &mut inventory::DeclarationInventory,
 ) -> Result<(), String> {
-    use inventory::ConfigurationRole;
     use inventory::OutputPath;
 
     let graph = read_graph(bytes)?;
@@ -341,41 +423,14 @@ pub(super) fn collect_bazel_declarations(
         if label.len() > inventory::MAX_PATH_BYTES || mnemonic.len() > inventory::MAX_PATH_BYTES {
             return Err("Bazel declaration owner or mnemonic exceeds its byte bound".into());
         }
-        // ActionGraphDump uses Label.toString(), which omits the main repo's
-        // canonical prefix. Other spellings have no mapping in this census.
-        let owner = if label.starts_with("//") {
-            format!("@@{label}")
-        } else {
-            label.to_owned()
-        };
+        let owner = bazel_owner_label(label);
         let family = mnemonic.to_owned();
-        let role = match action.get("configurationId") {
-            None => ConfigurationRole::Unconfigured,
-            Some(value) if value.as_u64() == Some(0) => ConfigurationRole::Unconfigured,
-            Some(value) => {
-                let configuration = lookup(&index.configs, id(value)?, "configuration")?;
-                let tool = flag(configuration, "isTool")?;
-                if text(configuration, "checksum")? == "none" {
-                    if tool {
-                        return Err("Bazel null configuration is marked as a tool".into());
-                    }
-                    ConfigurationRole::Unconfigured
-                } else if tool {
-                    ConfigurationRole::Exec
-                } else {
-                    ConfigurationRole::Target
-                }
-            }
-        };
+        let role = configuration_role(&index, optional_id(action, "configurationId")?)?;
         let declared = rows(action, "outputIds")?;
         if declared.len() > inventory::MAX_OUTPUT_NAMES {
             return Err("Bazel action exceeds its declaration output count bound".into());
         }
-        let primary = action
-            .get("primaryOutputId")
-            .filter(|value| value.as_u64() != Some(0))
-            .map(id)
-            .transpose()?;
+        let primary = optional_id(action, "primaryOutputId")?;
         let mut saw_primary = primary.is_none();
         let mut outputs = Vec::with_capacity(declared.len());
         let mut path_bytes_left = inventory::MAX_INVENTORY_BYTES;
@@ -406,6 +461,394 @@ pub(super) fn collect_bazel_declarations(
         inventory.record(owner, family, role, outputs)?;
     }
     Ok(())
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn debit(remaining: &mut usize, amount: usize, refusal: &str) -> Result<(), String> {
+    *remaining = remaining
+        .checked_sub(amount)
+        .ok_or_else(|| refusal.to_owned())?;
+    Ok(())
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn component_bytes(components: &[&str]) -> usize {
+    components.iter().map(|part| part.len()).sum::<usize>() + components.len().saturating_sub(1)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn unproduced_input(components: &[&str]) -> Result<Option<InputRef>, String> {
+    match components {
+        ["bazel-out", "stable-status.txt"] => Ok(Some(InputRef::StableStatus)),
+        ["bazel-out", "volatile-status.txt"] => Ok(Some(InputRef::VolatileStatus)),
+        ["bazel-out", ..] => Err("Bazel generated input lacks a declaring action".into()),
+        _ => Ok(None),
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn repeated_source_symlink(
+    action: &Value,
+    source: u32,
+    index: &BazelGraph<'_>,
+    bytes_left: &mut usize,
+    work_left: &mut usize,
+) -> Result<SourceSymlink, String> {
+    let artifact = lookup(&index.artifacts, source, "artifact")?;
+    if flag(artifact, "isTreeArtifact")? {
+        return Err("repeated Bazel symlink target is a tree".into());
+    }
+    let components = metered_artifact_components(
+        &index.fragments,
+        id(&artifact["pathFragmentId"])?,
+        inventory::MAX_PATH_BYTES.min(*bytes_left),
+        || debit(work_left, 1, "Bazel edge input work limit"),
+    )?;
+    debit(
+        bytes_left,
+        component_bytes(&components),
+        "Bazel edge name storage limit",
+    )?;
+    let raw_platform = text(action, "executionPlatform")?;
+    if raw_platform.len() > inventory::MAX_PATH_BYTES {
+        return Err("Bazel symlink platform label size limit".into());
+    }
+    let platform = bazel_owner_label(raw_platform);
+    slug_identity_v2::CanonicalLabel::parse(&platform)?;
+    debit(
+        bytes_left,
+        platform.capacity(),
+        "Bazel edge name storage limit",
+    )?;
+    Ok(SourceSymlink {
+        path: components.join("/"),
+        platform,
+    })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
+    use inventory::OutputPath;
+
+    let raw_graph = read_graph(bytes)?;
+    let index = BazelGraph::new(&raw_graph)?;
+    let raw_actions = rows(&raw_graph, "actions")?;
+    if raw_actions.len() > inventory::MAX_ACTIONS {
+        return Err("Bazel edge action count limit".into());
+    }
+    let mut originals = Vec::with_capacity(raw_actions.len());
+    let mut actions = Vec::<EdgeAction>::with_capacity(raw_actions.len());
+    let mut producers = HashMap::<u32, (usize, usize)>::new();
+    let mut owners = HashMap::new();
+    let mut bytes_left = inventory::MAX_INVENTORY_BYTES;
+    let mut names_left = inventory::MAX_OUTPUT_NAMES;
+    for raw in raw_actions {
+        let target_id = id(&raw["targetId"])?;
+        let target = lookup(&index.targets, target_id, "target")?;
+        let config_id = optional_id(raw, "configurationId")?;
+        let role = configuration_role(&index, config_id)?;
+        if !rows(raw, "aspectDescriptorIds")?.is_empty() {
+            return Err("Bazel aspects are unsupported in the production edge comparison".into());
+        }
+        let label = text(target, "label")?;
+        let family = text(raw, "mnemonic")?;
+        if label.is_empty()
+            || label.len() > inventory::MAX_PATH_BYTES
+            || family.is_empty()
+            || family.len() > inventory::MAX_FAMILY_BYTES
+        {
+            return Err("invalid Bazel edge owner or mnemonic length".into());
+        }
+        let declared = rows(raw, "outputIds")?;
+        if declared.is_empty() {
+            return Err("Bazel edge action lacks declared artifact outputs".into());
+        }
+        debit(
+            &mut names_left,
+            declared.len(),
+            "Bazel edge output count limit",
+        )?;
+        let primary = optional_id(raw, "primaryOutputId")?;
+        if let [single] = declared {
+            let output = id(single)?;
+            if let Some(&(action, _)) = producers.get(&output) {
+                if family != "Symlink"
+                    || primary != Some(output)
+                    || flag(
+                        lookup(&index.artifacts, output, "artifact")?,
+                        "isTreeArtifact",
+                    )?
+                    || originals[action] != raw
+                {
+                    return Err("unproved repeated Bazel output declaration".into());
+                }
+                actions[action].repeated += 1;
+                continue;
+            }
+        }
+
+        let owner = bazel_owner_label(label);
+        let family = family.to_owned();
+        debit(
+            &mut bytes_left,
+            owner.capacity() + family.capacity(),
+            "Bazel edge name storage limit",
+        )?;
+        let mut outputs = Vec::with_capacity(declared.len());
+        let mut saw_primary = primary.is_none();
+        for output in declared {
+            let output = id(output)?;
+            saw_primary |= primary == Some(output);
+            let artifact = lookup(&index.artifacts, output, "artifact")?;
+            let components = artifact_components(
+                &index.fragments,
+                id(&artifact["pathFragmentId"])?,
+                inventory::MAX_PATH_BYTES.min(bytes_left),
+            )?;
+            debit(
+                &mut bytes_left,
+                component_bytes(&components),
+                "Bazel edge name storage limit",
+            )?;
+            let path = match components.as_slice() {
+                ["bazel-out", _, "bin", relative @ ..] if !relative.is_empty() => {
+                    OutputPath::Bin(relative.join("/"))
+                }
+                _ => OutputPath::Other(components.join("/")),
+            };
+            outputs.push((path, output));
+        }
+        if !saw_primary {
+            return Err("Bazel primary output ID is absent from its declaration".into());
+        }
+        outputs.sort_unstable();
+        if outputs.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err("Bazel action has duplicate output names".into());
+        }
+        for (slot, (_, output)) in outputs.iter().enumerate() {
+            if producers.insert(*output, (actions.len(), slot)).is_some() {
+                return Err("unproved repeated Bazel output declaration".into());
+            }
+        }
+        let next_owner = owners.len();
+        let owner_id = *owners.entry((target_id, config_id)).or_insert(next_owner);
+        let projected_config = match role {
+            inventory::ConfigurationRole::Unconfigured => 0,
+            _ => config_id.expect("configured Bazel role requires an ID") as usize,
+        };
+        originals.push(raw);
+        actions.push(EdgeAction {
+            owner,
+            owner_id,
+            config_id: projected_config,
+            role,
+            family,
+            outputs: outputs.into_iter().map(|(path, _)| path).collect(),
+            inputs: None,
+            source_symlink: None,
+            repeated: 0,
+        });
+    }
+
+    let mut source_memberships = 0;
+    let mut unproduced = HashMap::new();
+    let mut status_ids = [None; 2];
+    let mut work_left = MAX_INPUT_WORK;
+    let mut projected_memberships_left = MAX_EDGE_MEMBERSHIPS;
+    for (raw, action) in originals.into_iter().zip(&mut actions) {
+        let raw_inputs = bounded_input_artifacts(
+            raw,
+            &index.sets,
+            &index.artifacts,
+            MAX_EDGE_MEMBERSHIPS,
+            |work| debit(&mut work_left, work, "Bazel edge input work limit"),
+        )?;
+        let mut inputs = Vec::new();
+        let mut only_input_source = None;
+        for &input in &raw_inputs {
+            if let Some(&(action, output)) = producers.get(&input) {
+                debit(
+                    &mut projected_memberships_left,
+                    1,
+                    "Bazel edge membership limit",
+                )?;
+                inputs.push(InputRef::Produced { action, output });
+                continue;
+            }
+            let projected = match unproduced.get(&input) {
+                Some(projected) => *projected,
+                None => {
+                    let artifact = lookup(&index.artifacts, input, "artifact")?;
+                    let components = metered_artifact_components(
+                        &index.fragments,
+                        id(&artifact["pathFragmentId"])?,
+                        inventory::MAX_PATH_BYTES,
+                        || debit(&mut work_left, 1, "Bazel edge input work limit"),
+                    )?;
+                    let projected = unproduced_input(&components)?;
+                    if projected.is_some() && flag(artifact, "isTreeArtifact")? {
+                        return Err("Bazel workspace status input is a tree".into());
+                    }
+                    let status = match projected {
+                        Some(InputRef::StableStatus) => Some(&mut status_ids[0]),
+                        Some(InputRef::VolatileStatus) => Some(&mut status_ids[1]),
+                        _ => None,
+                    };
+                    if let Some(status) = status {
+                        if *status.get_or_insert(input) != input {
+                            return Err(
+                                "multiple Bazel artifact IDs for one workspace status role".into(),
+                            );
+                        }
+                    }
+                    unproduced.insert(input, projected);
+                    projected
+                }
+            };
+            if let Some(projected) = projected {
+                debit(
+                    &mut projected_memberships_left,
+                    1,
+                    "Bazel edge membership limit",
+                )?;
+                inputs.push(projected);
+            } else {
+                source_memberships += 1;
+                if raw_inputs.len() == 1 {
+                    only_input_source = Some(input);
+                }
+            }
+        }
+        if action.repeated != 0 {
+            let source = only_input_source.ok_or("repeated Bazel symlink lacks a unique source")?;
+            action.source_symlink = Some(repeated_source_symlink(
+                raw,
+                source,
+                &index,
+                &mut bytes_left,
+                &mut work_left,
+            )?);
+        }
+        inputs.sort_unstable();
+        if inputs.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("distinct Bazel input artifacts have the same special input role".into());
+        }
+        action.inputs = Some(inputs);
+    }
+    Ok(EdgeGraph {
+        actions,
+        source_memberships,
+    })
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() {
+    let symlink = serde_json::json!({
+        "targetId": 1, "configurationId": 1, "mnemonic": "Symlink",
+        "executionPlatform": "//:platform", "actionKey": "same",
+        "inputDepSetIds": [1], "outputIds": [2], "primaryOutputId": 2
+    });
+    let graph = serde_json::json!({
+        "actions": [
+            symlink.clone(), symlink,
+            {"targetId": 2, "configurationId": 1, "mnemonic": "Rustc",
+             "inputDepSetIds": [2], "outputIds": [3], "primaryOutputId": 3}
+        ],
+        "targets": [{"id": 1, "label": "//pkg:link"}, {"id": 2, "label": "//pkg:lib"}],
+        "configuration": [{"id": 1, "checksum": "target"}],
+        "depSetOfFiles": [
+            {"id": 1, "directArtifactIds": [1]},
+            {"id": 2, "transitiveDepSetIds": [3]},
+            {"id": 3, "directArtifactIds": [2]},
+            {"id": 4, "directArtifactIds": [5]}
+        ],
+        "artifacts": [
+            {"id": 1, "pathFragmentId": 2},
+            {"id": 2, "pathFragmentId": 7},
+            {"id": 3, "pathFragmentId": 8},
+            {"id": 4, "pathFragmentId": 7},
+            {"id": 5, "pathFragmentId": 9}
+        ],
+        "pathFragments": [
+            {"id": 1, "label": "pkg"},
+            {"id": 2, "label": "source", "parentId": 1},
+            {"id": 3, "label": "bazel-out"},
+            {"id": 4, "label": "config", "parentId": 3},
+            {"id": 5, "label": "bin", "parentId": 4},
+            {"id": 6, "label": "pkg", "parentId": 5},
+            {"id": 7, "label": "link", "parentId": 6},
+            {"id": 8, "label": "result", "parentId": 6},
+            {"id": 9, "label": "other", "parentId": 1}
+        ]
+    });
+    let exact = collect_bazel_edges(&serde_json::to_vec(&graph).unwrap()).unwrap();
+    assert_eq!(exact.actions.len(), 2);
+    assert_eq!(exact.actions[0].repeated, 1);
+    let proof = exact.actions[0].source_symlink.as_ref().unwrap();
+    assert_eq!(proof.path, "pkg/source");
+    assert_eq!(proof.platform, "@@//:platform");
+    assert_eq!(
+        exact.actions[1].inputs.as_deref(),
+        Some(
+            [InputRef::Produced {
+                action: 0,
+                output: 0
+            }]
+            .as_slice()
+        )
+    );
+
+    let mut changed_source = graph.clone();
+    changed_source["actions"][1]["inputDepSetIds"][0] = Value::from(4);
+    assert_eq!(
+        collect_bazel_edges(&serde_json::to_vec(&changed_source).unwrap())
+            .err()
+            .unwrap(),
+        "unproved repeated Bazel output declaration"
+    );
+    let mut shared_status = graph.clone();
+    shared_status["pathFragments"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            serde_json::json!({"id": 10, "label": "stable-status.txt", "parentId": 3}),
+            serde_json::json!({"id": 11, "label": "second-result", "parentId": 6}),
+        ]);
+    shared_status["artifacts"].as_array_mut().unwrap().extend([
+        serde_json::json!({"id": 6, "pathFragmentId": 10}),
+        serde_json::json!({"id": 7, "pathFragmentId": 10}),
+        serde_json::json!({"id": 8, "pathFragmentId": 11}),
+    ]);
+    shared_status["depSetOfFiles"][1]["directArtifactIds"] = serde_json::json!([6]);
+    shared_status["depSetOfFiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id": 5, "directArtifactIds": [6]}));
+    shared_status["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "targetId": 2, "configurationId": 1, "mnemonic": "Rustc",
+            "inputDepSetIds": [5], "outputIds": [8], "primaryOutputId": 8
+        }));
+    assert!(collect_bazel_edges(&serde_json::to_vec(&shared_status).unwrap()).is_ok());
+    shared_status["depSetOfFiles"][4]["directArtifactIds"][0] = Value::from(7);
+    assert_eq!(
+        collect_bazel_edges(&serde_json::to_vec(&shared_status).unwrap())
+            .err()
+            .unwrap(),
+        "multiple Bazel artifact IDs for one workspace status role"
+    );
+
+    let mut shadow_id = graph;
+    shadow_id["depSetOfFiles"][2]["directArtifactIds"][0] = Value::from(4);
+    assert_eq!(
+        collect_bazel_edges(&serde_json::to_vec(&shadow_id).unwrap())
+            .err()
+            .unwrap(),
+        "Bazel generated input lacks a declaring action"
+    );
 }
 
 fn words(action: &Value, field: &str) -> Result<Vec<String>, String> {

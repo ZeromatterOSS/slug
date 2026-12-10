@@ -10,7 +10,7 @@ pub(super) const MAX_ACTIONS: usize = 8192;
 pub(super) const MAX_OUTPUT_NAMES: usize = 32768;
 pub(super) const MAX_PATH_BYTES: usize = 4096;
 pub(super) const MAX_INVENTORY_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FAMILY_BYTES: usize = 128;
+pub(super) const MAX_FAMILY_BYTES: usize = 128;
 const MAX_REPORT_FAMILIES: usize = 8;
 const MAX_EXAMPLE_TEXT_BYTES: usize = 96;
 
