@@ -9875,25 +9875,52 @@ impl NativeDemandCommand<'_> {
             .states()
             .is_some_and(|states| !states.is_empty())
         {
-            // Prepay construction while the old and new tables overlap.
-            let bytes = selected
-                .source_selection_storage_bytes()
-                .and_then(|bytes| bytes.checked_add(selection_download_map_bytes(&selected)?))
+            let (sizing, snapshot_peak) = selected
+                .source_selection_sizing(&source_epoch)
+                .and_then(|sizing| {
+                    let peak = source_snapshot_selection_peak(
+                        sizing.retained_upper,
+                        sizing.path_count,
+                        sizing.validation_scope_count,
+                        sizing.validation_path_count,
+                        selection_download_map_bytes(&selected)?,
+                    )?;
+                    Some((sizing, peak))
+                })
                 .ok_or_else(|| {
                     NativeDemandSessionError::Computation(anyhow::anyhow!(
                         "source selection storage overflow"
                     ))
                 })?;
-            command_paths_credit = Some(
-                self.workspace_progress
+            // Partition buffers retire before the snapshot tables are built.
+            let bytes = sizing.partition_peak.max(snapshot_peak);
+            let result = self
+                .workspace_progress
+                .as_ref()
+                .ok_or_else(|| {
+                    NativeDemandSessionError::Computation(anyhow::anyhow!(
+                        "source selection lacks command owner"
+                    ))
+                })?
+                .source_selection_credit(bytes);
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            if result.is_err()
+                && self
+                    .command_scope
                     .as_ref()
-                    .ok_or_else(|| {
-                        NativeDemandSessionError::Computation(anyhow::anyhow!(
-                            "source selection lacks command owner"
-                        ))
-                    })?
-                    .source_selection_credit(bytes)?,
-            );
+                    .and_then(|scope| scope.installed_cquery_progress())
+                    .is_some()
+            {
+                eprintln!(
+                    "SLUG_SOURCE_SELECTION paths={} validation_scopes={} validation_paths={} partition_peak={} retained_upper={} snapshot_peak={snapshot_peak}",
+                    sizing.path_count,
+                    sizing.validation_scope_count,
+                    sizing.validation_path_count,
+                    sizing.partition_peak,
+                    sizing.retained_upper,
+                );
+            }
+            command_paths_credit = Some(result?);
         }
         let selected = selected.partition_command_sources(&source_epoch);
         let repository_results = self
@@ -9901,66 +9928,9 @@ impl NativeDemandCommand<'_> {
             .repository_materializer
             .selected_epoch(self.repository_session, selected.repository_requests())
             .map_err(NativeDemandSessionError::Repository)?;
-        let path_observations = {
-            let mut selected_paths = selected.unscoped_paths().to_vec();
-            selected_paths.extend_from_slice(selected.command_paths());
-            for validation in selected.repository_validations() {
-                selected_paths.extend(validation.paths().iter().cloned());
-            }
-            selected_paths.sort_unstable();
-            selected_paths.dedup();
-            let mut observations = SmallMap::with_capacity(selected_paths.len());
-            for demand in selected_paths {
-                let Some(result) = self.path_observations.get(&demand) else {
-                    return Err(NativeDemandSessionError::MissingSelectedPath(demand));
-                };
-                observations.insert_hashed_unique_unchecked(Hashed::new(demand), result.dupe());
-            }
-            PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
-                .map_err(NativeDemandSessionError::PathEpoch)?
-        };
-
-        let mut grouped: Vec<(
-            Arc<RepositoryMaterializationRequest>,
-            Vec<(
-                PathObservationDemand,
-                slug_workspace_v2::PathObservationResult,
-            )>,
-        )> = Vec::new();
-        for scope in selected.repository_validations() {
-            let index = grouped
-                .iter()
-                .position(|(request, _)| request.id == scope.request().id);
-            let observations = scope
-                .paths()
-                .iter()
-                .map(|demand| {
-                    let result = path_observations.get(demand).ok_or_else(|| {
-                        NativeDemandSessionError::MissingSelectedPath(demand.clone())
-                    })?;
-                    Ok((demand.clone(), result.as_ref().clone()))
-                })
-                .collect::<Result<Vec<_>, NativeDemandSessionError>>()?;
-            if let Some(index) = index {
-                if grouped[index].0 != *scope.request() {
-                    return Err(NativeDemandSessionError::ConflictingRepository(
-                        scope.request().id.canonical_repo.clone(),
-                    ));
-                }
-                grouped[index].1.extend(observations);
-            } else {
-                grouped.push((scope.request().clone(), observations));
-            }
-        }
+        let path_observations = select_path_observations(&selected, &self.path_observations)?;
         #[allow(unused_mut)]
-        let mut validation: Vec<_> = grouped
-            .into_iter()
-            .map(|(request, mut observations)| {
-                observations.sort_by(|left, right| left.0.cmp(&right.0));
-                observations.dedup_by(|left, right| left.0 == right.0);
-                super::repository_io::RepositoryValidation::new(request, observations)
-            })
-            .collect();
+        let mut validation = select_repository_validation(&selected, &path_observations)?;
         let mut download_results =
             SelectedDownloadResults::with_capacity(selected.download_requests().len());
         for request in selected.download_requests() {
@@ -10019,9 +9989,155 @@ impl NativeDemandCommand<'_> {
     }
 }
 
+type SelectionObservationMap = SmallMap<PathObservationDemand, Arc<PathObservationResult>>;
+type SelectionValidationRow = (PathObservationDemand, PathObservationResult);
+
+struct SelectionValidationGroup<'a> {
+    request: &'a Arc<RepositoryMaterializationRequest>,
+    count: usize,
+    observations: Vec<SelectionValidationRow>,
+}
+
+type SelectionValidationGroups<'a> =
+    SmallMap<&'a RepositoryMaterializationRequestId, SelectionValidationGroup<'a>>;
+
+fn select_path_observations(
+    selected: &SelectedWorkspaceDemands,
+    current: &PathObservationEpoch,
+) -> Result<PathObservationEpoch, NativeDemandSessionError> {
+    let demands = || {
+        selected
+            .unscoped_paths()
+            .iter()
+            .chain(selected.command_paths())
+            .chain(
+                selected
+                    .repository_validations()
+                    .iter()
+                    .flat_map(|validation| validation.paths()),
+            )
+    };
+    let mut paths = Vec::with_capacity(demands().count());
+    paths.extend(demands());
+    paths.sort_unstable();
+    paths.dedup();
+    let mut observations = SelectionObservationMap::with_capacity(paths.len());
+    for demand in paths {
+        let result = current
+            .get(demand)
+            .ok_or_else(|| NativeDemandSessionError::MissingSelectedPath(demand.clone()))?;
+        observations.insert_hashed_unique_unchecked(Hashed::new(demand.clone()), result.dupe());
+    }
+    PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(observations))
+        .map_err(NativeDemandSessionError::PathEpoch)
+}
+
+fn select_repository_validation(
+    selected: &SelectedWorkspaceDemands,
+    observations: &PathObservationEpoch,
+) -> Result<Vec<super::repository_io::RepositoryValidation>, NativeDemandSessionError> {
+    let scopes = selected.repository_validations();
+    let mut grouped = SelectionValidationGroups::with_capacity(scopes.len());
+    for scope in scopes {
+        let request = scope.request();
+        let group = grouped
+            .entry(&request.id)
+            .or_insert_with(|| SelectionValidationGroup {
+                request,
+                count: 0,
+                observations: Vec::new(),
+            });
+        if group.request != request {
+            return Err(NativeDemandSessionError::ConflictingRepository(
+                request.id.canonical_repo.clone(),
+            ));
+        }
+        group.count = group
+            .count
+            .checked_add(scope.paths().len())
+            .ok_or_else(|| {
+                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                    "repository validation row count overflow"
+                ))
+            })?;
+    }
+    for group in grouped.values_mut() {
+        group.observations = Vec::with_capacity(group.count);
+    }
+    for scope in scopes {
+        let group = grouped
+            .get_mut(&scope.request().id)
+            .expect("validation group counted above");
+        for demand in scope.paths() {
+            let result = observations
+                .get(demand)
+                .ok_or_else(|| NativeDemandSessionError::MissingSelectedPath(demand.clone()))?;
+            group
+                .observations
+                .push((demand.clone(), result.as_ref().clone()));
+        }
+    }
+    let mut validation = Vec::with_capacity(grouped.len());
+    for (_, group) in grouped {
+        let mut observations = group.observations;
+        observations.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        // Equal demands borrow the same current result.
+        observations.dedup_by(|left, right| left.0 == right.0);
+        validation.push(super::repository_io::RepositoryValidation::new(
+            group.request.clone(),
+            observations,
+        ));
+    }
+    Ok(validation)
+}
+
 #[cfg(target_os = "linux")]
 fn selection_download_map_bytes(selected: &SelectedWorkspaceDemands) -> Option<usize> {
     SelectedDownloadResults::storage_bytes_for_capacity(selected.download_requests().len())
+}
+
+#[cfg(target_os = "linux")]
+fn selection_observation_storage_bytes(count: usize) -> Option<usize> {
+    let cells = count.checked_mul(
+        std::mem::size_of::<PathObservationResult>()
+            + 2 * std::mem::size_of::<usize>()
+            + std::mem::align_of::<PathObservationResult>(),
+    )?;
+    SelectionObservationMap::storage_bytes_for_capacity(count)?.checked_add(cells)
+}
+
+#[cfg(target_os = "linux")]
+fn selection_validation_headers_bytes(count: usize) -> Option<usize> {
+    count.checked_mul(
+        std::mem::size_of::<super::repository_io::RepositoryValidation>()
+            + 2 * std::mem::size_of::<usize>()
+            + std::mem::align_of::<SelectionValidationRow>(),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn source_snapshot_selection_peak(
+    retained_selected: usize,
+    paths: usize,
+    scopes: usize,
+    validation_paths: usize,
+    downloads: usize,
+) -> Option<usize> {
+    let path_index = paths.checked_mul(std::mem::size_of::<&PathObservationDemand>())?;
+    let rows = validation_paths.checked_mul(std::mem::size_of::<SelectionValidationRow>())?;
+    let validation = selection_validation_headers_bytes(scopes)?.checked_add(rows)?;
+    // Validation's Vec buffers overlap their final Arc slices. The borrowed
+    // path index has already dropped, and downloads follow validation.
+    let grouping = SelectionValidationGroups::storage_bytes_for_capacity(scopes)?
+        .checked_add(rows)?
+        .checked_add(validation)?;
+    let phase_peak = path_index
+        .max(grouping)
+        .max(validation.checked_add(downloads)?);
+    retained_selected
+        .checked_add(selection_observation_storage_bytes(paths)?)?
+        .checked_add(phase_peak)?
+        .checked_add(4096)
 }
 
 #[cfg(target_os = "linux")]
@@ -10030,33 +10146,17 @@ fn retained_source_selection_bytes(
     observations: usize,
     validation: &Vec<super::repository_io::RepositoryValidation>,
 ) -> Option<usize> {
-    use slug_workspace_v2::PathObservationResult;
-
-    type ObservationMap = SmallMap<PathObservationDemand, Arc<PathObservationResult>>;
-    type ValidationRow = (PathObservationDemand, PathObservationResult);
-
-    let map = ObservationMap::storage_bytes_for_capacity(observations)?;
-    let observed_rows = observations.checked_mul(
-        std::mem::size_of::<PathObservationResult>()
-            + 2 * std::mem::size_of::<usize>()
-            + std::mem::align_of::<PathObservationResult>(),
-    )?;
-    let validation_table = validation.capacity().checked_mul(std::mem::size_of::<
-        super::repository_io::RepositoryValidation,
-    >())?;
+    let validation_table = selection_validation_headers_bytes(validation.capacity())?;
     let validation_rows = validation.iter().try_fold(validation_table, |total, row| {
         let cells = row
             .observations()
             .len()
-            .checked_mul(std::mem::size_of::<ValidationRow>())?;
-        total
-            .checked_add(cells)?
-            .checked_add(2 * std::mem::size_of::<usize>() + std::mem::align_of::<ValidationRow>())
+            .checked_mul(std::mem::size_of::<SelectionValidationRow>())?;
+        total.checked_add(cells)
     })?;
     selected
         .retained_source_selection_storage_bytes()?
-        .checked_add(map)?
-        .checked_add(observed_rows)?
+        .checked_add(selection_observation_storage_bytes(observations)?)?
         .checked_add(validation_rows)?
         .checked_add(selection_download_map_bytes(selected)?)?
         .checked_add(4096)
@@ -16053,6 +16153,76 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
         assert_eq!((graph.complete, graph.failed), (1, 1));
         assert_eq!(graph.last_need, Some(QualificationNeed::MixedPaths));
         assert!(matches!(graph.phase, QualificationGraphPhase::Root));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn source_selection_preflight_covers_shared_observations_and_validation() {
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+        use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let demand = |path| {
+            PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                NormalizedAbsolutePath::new(path).unwrap(),
+                PathObservationOperation::Lstat,
+            )
+        };
+        let first = demand("/workspace/a");
+        let second = demand("/workspace/b");
+        let request = local_native_request(&workspace, "dep+", "local");
+        let selected = SelectedWorkspaceDemands::for_test_with_validation(
+            vec![request.clone()],
+            request.clone(),
+            second.clone(),
+        )
+        .with_additional_unscoped_paths([first.clone(), demand("/workspace/b")]);
+        let original = PathObservationEpoch::new([
+            (
+                first.clone(),
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            ),
+            (
+                second.clone(),
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            ),
+        ])
+        .unwrap();
+        let sizing = selected
+            .source_selection_sizing(&slug_bzlmod_v2::RepositorySourceSnapshotEpoch::revoked())
+            .unwrap();
+        assert_eq!(sizing.path_count, 3);
+        let peak = sizing.partition_peak.max(
+            source_snapshot_selection_peak(
+                sizing.retained_upper,
+                sizing.path_count,
+                sizing.validation_scope_count,
+                sizing.validation_path_count,
+                selection_download_map_bytes(&selected).unwrap(),
+            )
+            .unwrap(),
+        );
+        let resources = |limit| {
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(limit, 1, 1).unwrap())
+                .unwrap()
+        };
+        let control_bytes = resources(peak).snapshot().retained_bytes;
+        assert!(resources(control_bytes + peak - 1).reserve(peak, 0, 0).is_err());
+        let bank = resources(control_bytes + peak);
+        let mut credit = bank.reserve(peak, 0, 0).unwrap();
+        let projected = select_path_observations(&selected, &original).unwrap();
+        let validation = select_repository_validation(&selected, &projected).unwrap();
+        assert_eq!(projected.observations().len(), 2);
+        assert!(Arc::ptr_eq(
+            projected.get(&second).unwrap(),
+            original.get(&second).unwrap()
+        ));
+        assert!(Arc::ptr_eq(validation[0].request(), &request));
+        assert_eq!(validation[0].observations().len(), 1);
+        let retained = retained_source_selection_bytes(&selected, 2, &validation).unwrap();
+        credit.shrink_retained_to(retained).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, control_bytes + retained);
     }
 
     const ACTION_CLOSURE_DEFS: &str = r#"NodeInfo = provider(fields = {"value": "target name"})

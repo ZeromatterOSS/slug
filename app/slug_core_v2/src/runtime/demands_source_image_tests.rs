@@ -65,19 +65,18 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
         .iter()
         .map(|row| row.path().retained_storage_bytes().unwrap())
         .sum();
-    let descriptors = 4096
-        + 4 * std::mem::size_of_val(&selected.repository_validations()[0])
-        + std::mem::size_of_val(selected.repository_requests())
-        + selected.repository_validations()[0]
-            .scope()
-            .workspace
-            .retained_storage_bytes()
-            .unwrap()
-        + rows.len() * (8 * std::mem::size_of::<PathObservationDemand>() + 256);
-    assert_eq!(
-        selected.source_selection_storage_bytes(),
-        Some(descriptors + backing)
-    );
+    let original_bytes = selected.retained_source_selection_storage_bytes().unwrap();
+    let sizing = selected.source_selection_sizing(&epoch).unwrap();
+    let validation_size = std::mem::size_of_val(&selected.repository_validations()[0]);
+    let new_slices = 4 * std::mem::size_of::<[usize; 2]>()
+        + 4 * std::mem::size_of::<PathObservationDemand>()
+        + validation_size;
+    let scratch = 4 * std::mem::size_of::<PathObservationDemand>() + validation_size;
+    assert_eq!(sizing.partition_peak, original_bytes + new_slices + scratch);
+    assert_eq!(sizing.retained_upper, original_bytes);
+    assert_eq!(sizing.path_count, 4);
+    assert_eq!(sizing.validation_scope_count, 1);
+    assert_eq!(sizing.validation_path_count, 0);
     let original = selected.clone();
     assert_eq!(
         selected
@@ -85,6 +84,44 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
             .partition_command_sources(&RepositorySourceSnapshotEpoch::revoked()),
         original
     );
+    let no_matches = SelectedWorkspaceDemands::for_test_with_validation(
+        vec![repository.clone()],
+        repository.clone(),
+        ordinary.clone(),
+    )
+    .with_additional_unscoped_paths([host.clone()]);
+    let unchanged = no_matches.clone().partition_command_sources(&epoch);
+    assert!(Arc::ptr_eq(
+        &unchanged.unscoped_paths,
+        &no_matches.unscoped_paths
+    ));
+    assert!(Arc::ptr_eq(
+        &unchanged.repository_validations,
+        &no_matches.repository_validations
+    ));
+    let sizing = no_matches.source_selection_sizing(&epoch).unwrap();
+    assert_eq!(sizing.partition_peak, sizing.retained_upper);
+    assert_eq!(sizing.validation_path_count, 1);
+
+    // An exact image demand can be reached through both source lanes. The
+    // command Vec allows both occurrences while the published slice keeps one.
+    let overlap = SelectedWorkspaceDemands::for_test_with_validation(
+        vec![repository.clone()],
+        repository.clone(),
+        image.clone(),
+    )
+    .with_additional_unscoped_paths([image.clone()]);
+    let sizing = overlap.source_selection_sizing(&epoch).unwrap();
+    assert_eq!(sizing.path_count, 2);
+    let partitioned = overlap.partition_command_sources(&epoch);
+    assert_eq!(partitioned.command_paths(), std::slice::from_ref(&image));
+    assert!(
+        partitioned
+            .retained_source_selection_storage_bytes()
+            .unwrap()
+            < sizing.retained_upper
+    );
+
     let mut selected = selected.partition_command_sources(&epoch);
     let mut expected = vec![image, scoped];
     expected.sort_unstable();

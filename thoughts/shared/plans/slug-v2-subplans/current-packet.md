@@ -77,6 +77,12 @@ mixed-cycle detection and cancelled child replacement.
 The protected Build can advance bounded source-path needs in provisional
 attempts within one exact command scope. A fresh full Build and certificate
 gate transport. Eight O3 scope, revision and publication controls pass.
+The next whole Build reaches final source selection in 1,121.41 s at
+5,788,304 KiB peak RSS. Selection refuses 84,582,337 more bytes with
+475,157,693 already retained under the 512 MiB bank. REAPI stays empty.
+Selection now reserves the largest overlapping construction phase and
+deduplicates borrowed paths before allocating the observation map. Six O3
+controls cover the bound, shared results and retained validation credit.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

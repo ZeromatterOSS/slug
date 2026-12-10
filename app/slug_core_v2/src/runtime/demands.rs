@@ -29,6 +29,7 @@ use dice::UserComputationData;
 use dupe::Dupe;
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
 use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::SelectedExtensionDownloadRequest;
 use slug_bzlmod_v2::SelectedScratchElfMetadataEpochKey;
 use slug_bzlmod_v2::source_preparation::RepositorySourceScope;
@@ -36,6 +37,7 @@ use slug_events_v2::CaptureEvaluationEvents;
 use slug_identity_v2::CanonicalRepoName;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationDemand;
+use slug_workspace_v2::PathObservationNamespace;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
@@ -212,6 +214,47 @@ fn selection_scope_backing_bytes(scope: &RepositorySourceScope) -> Option<(usize
     Some((workspace, name))
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn selection_slice_bytes<T>(len: usize) -> Option<usize> {
+    let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
+        .extend(std::alloc::Layout::array::<T>(len).ok()?)
+        .ok()?;
+    Some(layout.pad_to_align().size())
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(super) struct SourceSelectionSizing {
+    pub(super) partition_peak: usize,
+    pub(super) retained_upper: usize,
+    pub(super) path_count: usize,
+    pub(super) validation_scope_count: usize,
+    pub(super) validation_path_count: usize,
+}
+
+fn is_command_source(
+    epoch: &RepositorySourceSnapshotEpoch,
+    demand: &PathObservationDemand,
+) -> bool {
+    let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
+        return false;
+    };
+    epoch.states().is_some_and(|states| {
+        states
+            .iter()
+            .any(|state| state.reservation().instance() == instance)
+    })
+}
+
+fn command_source_count(
+    epoch: &RepositorySourceSnapshotEpoch,
+    paths: &[PathObservationDemand],
+) -> usize {
+    paths
+        .iter()
+        .filter(|demand| is_command_source(epoch, demand))
+        .count()
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Allocative)]
 pub(super) struct SelectedWorkspaceDemands {
     repository_requests: Arc<[Arc<RepositoryMaterializationRequest>]>,
@@ -256,65 +299,101 @@ impl SelectedWorkspaceDemands {
             target_pointer_width = "64"
         )
     ))]
-    pub(super) fn source_selection_storage_bytes(&self) -> Option<usize> {
-        // Partitioning and publication allocate descriptor tables. Each copy
-        // of a demand shares the same normalized path owner. Keep one backing
-        // allowance per input occurrence, including independent owners whose
-        // paths are structurally equal.
-        let row_storage = 8 * std::mem::size_of::<PathObservationDemand>() + 256;
-        let bytes = self
-            .repository_validations
-            .len()
-            .checked_mul(4 * std::mem::size_of::<SelectedRepositoryValidation>())?
-            .checked_add(std::mem::size_of_val(self.repository_requests()))?
-            .checked_add(std::mem::size_of_val(self.download_requests()))?
-            .checked_add(4096)?;
-        let bytes = self
-            .repository_validations
-            .iter()
-            .try_fold(bytes, |bytes, row| {
-                // A cloned validation scope shares the workspace backing and can
-                // own a second allocation for its module name during partition.
-                let (workspace, name) = selection_scope_backing_bytes(row.scope())?;
-                bytes
-                    .checked_add(workspace)?
-                    .checked_add(name.checked_mul(2)?)
-            })?;
-        self.unscoped_paths
-            .iter()
-            .chain(self.command_paths.iter())
-            .chain(
-                self.repository_validations
-                    .iter()
-                    .flat_map(|row| row.paths()),
-            )
-            .try_fold(bytes, |total, demand| {
-                total
-                    .checked_add(row_storage)?
-                    .checked_add(demand.path().retained_storage_bytes()?)
-            })
+    pub(super) fn source_selection_sizing(
+        &self,
+        epoch: &RepositorySourceSnapshotEpoch,
+    ) -> Option<SourceSelectionSizing> {
+        type Demand = PathObservationDemand;
+        let original = self.retained_source_selection_storage_bytes()?;
+        let unscoped_moved = command_source_count(epoch, &self.unscoped_paths);
+        let mut command_paths = self.command_paths.len().checked_add(unscoped_moved)?;
+        let unscoped_paths = self.unscoped_paths.len() - unscoped_moved;
+        let mut validation_paths = 0usize;
+        let mut changed_validations = false;
+        let mut old_slices = 0usize;
+        let mut new_slices = 0usize;
+        let mut name_bytes = 0usize;
+        let mut largest_demand_vec = 0usize;
+        let mut replace_paths = |old, retained| {
+            old_slices = old_slices.checked_add(selection_slice_bytes::<Demand>(old)?)?;
+            new_slices = new_slices.checked_add(selection_slice_bytes::<Demand>(retained)?)?;
+            largest_demand_vec =
+                largest_demand_vec.max(retained.checked_mul(std::mem::size_of::<Demand>())?);
+            Some(())
+        };
+        if unscoped_moved != 0 {
+            replace_paths(self.unscoped_paths.len(), unscoped_paths)?;
+        }
+        for row in self.repository_validations.iter() {
+            let moved = command_source_count(epoch, row.paths());
+            let retained = row.paths().len() - moved;
+            command_paths = command_paths.checked_add(moved)?;
+            validation_paths = validation_paths.checked_add(retained)?;
+            if moved != 0 {
+                changed_validations = true;
+                replace_paths(row.paths().len(), retained)?;
+            }
+            name_bytes = name_bytes.checked_add(selection_scope_backing_bytes(row.scope())?.1)?;
+        }
+
+        // Cloning descriptors keeps their normalized backing. Charge it once
+        // per original occurrence even when equal paths have distinct owners.
+        let mut scratch = 0usize;
+        if command_paths != self.command_paths.len() {
+            old_slices = old_slices
+                .checked_add(selection_slice_bytes::<Demand>(self.command_paths.len())?)?;
+            new_slices = new_slices.checked_add(selection_slice_bytes::<Demand>(command_paths)?)?;
+            scratch = command_paths.checked_mul(std::mem::size_of::<Demand>())?;
+        }
+        if changed_validations {
+            let cells = self.repository_validations.len();
+            let row_table = selection_slice_bytes::<SelectedRepositoryValidation>(cells)?;
+            old_slices = old_slices.checked_add(row_table)?;
+            new_slices = new_slices.checked_add(row_table)?;
+            scratch = scratch
+                .checked_add(
+                    cells.checked_mul(std::mem::size_of::<SelectedRepositoryValidation>())?,
+                )?
+                .checked_add(name_bytes)?;
+        }
+
+        // While a slice is being replaced, its old table, new Arc and staging
+        // Vec can coexist. Scoped and unscoped path Vecs are built one at a
+        // time while the command Vec and parent validation Vec stay live.
+        Some(SourceSelectionSizing {
+            partition_peak: original
+                .checked_add(new_slices)?
+                .checked_add(scratch)?
+                .checked_add(largest_demand_vec)?,
+            retained_upper: original.checked_sub(old_slices)?.checked_add(new_slices)?,
+            path_count: unscoped_paths
+                .checked_add(command_paths)?
+                .checked_add(validation_paths)?,
+            validation_scope_count: self.repository_validations.len(),
+            validation_path_count: validation_paths,
+        })
     }
 
     #[cfg(any(test, target_os = "linux"))]
     pub(super) fn retained_source_selection_storage_bytes(&self) -> Option<usize> {
-        fn slice_bytes<T>(slice: &[T]) -> Option<usize> {
-            let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
-                .extend(std::alloc::Layout::for_value(slice))
-                .ok()?;
-            Some(layout.pad_to_align().size())
-        }
-
         fn path_slice_bytes(paths: &[PathObservationDemand]) -> Option<usize> {
-            paths.iter().try_fold(slice_bytes(paths)?, |bytes, path| {
-                bytes.checked_add(path.path().retained_storage_bytes()?)
-            })
+            paths.iter().try_fold(
+                selection_slice_bytes::<PathObservationDemand>(paths.len())?,
+                |bytes, path| bytes.checked_add(path.path().retained_storage_bytes()?),
+            )
         }
 
-        let bytes = slice_bytes(self.repository_requests.as_ref())?
-            .checked_add(slice_bytes(self.repository_validations.as_ref())?)?
-            .checked_add(slice_bytes(self.download_requests.as_ref())?)?
-            .checked_add(path_slice_bytes(self.unscoped_paths())?)?
-            .checked_add(path_slice_bytes(self.command_paths())?)?;
+        let bytes = selection_slice_bytes::<Arc<RepositoryMaterializationRequest>>(
+            self.repository_requests.len(),
+        )?
+        .checked_add(selection_slice_bytes::<SelectedRepositoryValidation>(
+            self.repository_validations.len(),
+        )?)?
+        .checked_add(selection_slice_bytes::<
+            Arc<SelectedExtensionDownloadRequest>,
+        >(self.download_requests.len())?)?
+        .checked_add(path_slice_bytes(self.unscoped_paths())?)?
+        .checked_add(path_slice_bytes(self.command_paths())?)?;
         self.repository_validations
             .iter()
             .try_fold(bytes, |bytes, row| {
@@ -330,50 +409,51 @@ impl SelectedWorkspaceDemands {
     /// never become reusable IO demands under another command's later clock.
     pub(super) fn partition_command_sources(
         mut self,
-        epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
+        epoch: &RepositorySourceSnapshotEpoch,
     ) -> Self {
-        let Some(states) = epoch.states().filter(|states| !states.is_empty()) else {
+        if epoch.states().is_none_or(|states| states.is_empty()) {
             return self;
-        };
-        let is_image = |d: &PathObservationDemand| {
-            states.iter().any(|s| {
-                d.namespace()
-                    == slug_workspace_v2::PathObservationNamespace::Materialization(
-                        s.reservation().instance(),
-                    )
-            })
-        };
-        let mut command_paths = self.command_paths.to_vec();
-        let mut unscoped = self.unscoped_paths.to_vec();
-        unscoped.retain(|d| {
-            if is_image(d) {
-                command_paths.push(d.clone());
-                false
-            } else {
-                true
+        }
+        let unscoped_moved = command_source_count(epoch, &self.unscoped_paths);
+        let scoped_moved = self
+            .repository_validations
+            .iter()
+            .map(|row| command_source_count(epoch, row.paths()))
+            .sum::<usize>();
+        if unscoped_moved == 0 && scoped_moved == 0 {
+            return self;
+        }
+        let mut command_paths =
+            Vec::with_capacity(self.command_paths.len() + unscoped_moved + scoped_moved);
+        command_paths.extend_from_slice(&self.command_paths);
+        let mut split = |paths: &[PathObservationDemand], moved| {
+            let mut retained = Vec::with_capacity(paths.len() - moved);
+            for path in paths {
+                if is_command_source(epoch, path) {
+                    command_paths.push(path.clone());
+                } else {
+                    retained.push(path.clone());
+                }
             }
-        });
-        let mut validations = Vec::with_capacity(self.repository_validations.len());
-        for validation in self.repository_validations.iter() {
-            let mut row = validation.clone();
-            if row.paths.iter().any(&is_image) {
-                let mut paths = row.paths.to_vec();
-                paths.retain(|d| {
-                    if is_image(d) {
-                        command_paths.push(d.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                row.paths = paths.into();
+            Arc::from(retained)
+        };
+        if unscoped_moved != 0 {
+            self.unscoped_paths = split(&self.unscoped_paths, unscoped_moved);
+        }
+        if scoped_moved != 0 {
+            let mut validations = Vec::with_capacity(self.repository_validations.len());
+            for validation in self.repository_validations.iter() {
+                let mut row = validation.clone();
+                let moved = command_source_count(epoch, row.paths());
+                if moved != 0 {
+                    row.paths = split(row.paths(), moved);
+                }
+                validations.push(row);
             }
-            validations.push(row);
+            self.repository_validations = validations.into();
         }
         command_paths.sort_unstable();
         command_paths.dedup();
-        self.unscoped_paths = unscoped.into();
-        self.repository_validations = validations.into();
         self.command_paths = command_paths.into();
         self
     }
