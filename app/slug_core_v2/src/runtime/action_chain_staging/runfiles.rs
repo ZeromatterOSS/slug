@@ -5,6 +5,7 @@ use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::RunfilesLayoutTarget;
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
+use slug_build_api_v2::SourceManifestError;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
@@ -121,27 +122,7 @@ impl PreparedActionChainInputs {
         let Some(spec) = action.runfiles_support_spec() else {
             return Ok(None);
         };
-        let expected = match spec {
-            RunfilesSupportActionSpec::RepoMappingManifest { support, .. } => {
-                support.repo_mapping_manifest.as_ref()
-            }
-            RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
-                Some(&support.input_manifest)
-            }
-            RunfilesSupportActionSpec::SymlinkTree { support, .. } => support.manifest.as_ref(),
-            RunfilesSupportActionSpec::RunfilesTree { support, .. } => Some(&support.tree),
-        };
-        if !matches!(expected, Some(AnalysisArtifact::Derived { owner, output })
-            if owner == &action.context().owner().artifact_owner() && output == spec.output())
-            || action.outputs() != [spec.output().clone()]
-        {
-            return Err(error(
-                "runfiles action does not produce its exact support artifact",
-            ));
-        }
-        self.validate_support(action, spec.support())?;
-        // Includes late path conflicts even for metadata-only support actions.
-        self.runfiles_links_for(spec.support())?;
+        self.validate_runfiles_action(action, spec)?;
         let output = spec.output().clone();
         let result = match spec {
             RunfilesSupportActionSpec::RepoMappingManifest { .. } => {
@@ -165,6 +146,66 @@ impl PreparedActionChainInputs {
             }
         };
         Ok(Some(result))
+    }
+
+    /// Projects the exact prepared source manifest as ordered, unescaped path rows.
+    /// The path strings confer no authority to open or materialize them.
+    pub fn visit_source_symlink_manifest_rows(
+        &self,
+        index: usize,
+        visit: impl FnMut(&str, Option<&str>) -> Result<(), Arc<str>>,
+    ) -> Result<&ActionOutput, Arc<str>> {
+        let action = self
+            .plan()?
+            .actions()
+            .get(index)
+            .ok_or_else(|| error("unknown planned action"))?
+            .action();
+        let Some(spec @ RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. }) =
+            action.runfiles_support_spec()
+        else {
+            return Err(error("planned action is not a source symlink manifest"));
+        };
+        self.validate_runfiles_action(action, spec)?;
+        let declared = paths::declared_outputs(self.evaluation().map_err(error)?.analyses())?;
+        support
+            .layout()
+            .map_err(error)?
+            .visit_source_manifest_rows(|artifact| self.target_path(artifact, &declared), visit)
+            .map_err(|failure| match failure {
+                SourceManifestError::Visit(failure) => failure,
+                other => error(other),
+            })?;
+        Ok(spec.output())
+    }
+
+    fn validate_runfiles_action(
+        &self,
+        action: &slug_analysis_v2::ConfiguredAction,
+        spec: &RunfilesSupportActionSpec,
+    ) -> Result<(), Arc<str>> {
+        let expected = match spec {
+            RunfilesSupportActionSpec::RepoMappingManifest { support, .. } => {
+                support.repo_mapping_manifest.as_ref()
+            }
+            RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
+                Some(&support.input_manifest)
+            }
+            RunfilesSupportActionSpec::SymlinkTree { support, .. } => support.manifest.as_ref(),
+            RunfilesSupportActionSpec::RunfilesTree { support, .. } => Some(&support.tree),
+        };
+        if !matches!(expected, Some(AnalysisArtifact::Derived { owner, output })
+            if owner == &action.context().owner().artifact_owner() && output == spec.output())
+            || action.outputs() != [spec.output().clone()]
+        {
+            return Err(error(
+                "runfiles action does not produce its exact support artifact",
+            ));
+        }
+        self.validate_support(action, spec.support())?;
+        // Includes late path conflicts even for metadata-only support actions.
+        self.runfiles_links_for(spec.support())?;
+        Ok(())
     }
 
     fn validate_support(
@@ -319,9 +360,12 @@ impl PreparedActionChainInputs {
                 paths::generated_target(&self.workspace, &declared, artifact)?;
             }
         }
-        // The encoder owns diagnostic severity and unsupported-target admission.
+        // Manifest rows own diagnostic severity and unsupported-target admission.
         layout
-            .source_manifest_bytes(|artifact| self.target_path(artifact, &declared))
+            .visit_source_manifest_rows(
+                |artifact| self.target_path(artifact, &declared),
+                |_, _| Ok(()),
+            )
             .map_err(error)?;
         let mut materialized_sources = SmallSet::new();
         let mut entries = Vec::with_capacity(layout.entries().len() + 1);

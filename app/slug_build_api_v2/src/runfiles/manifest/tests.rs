@@ -96,26 +96,48 @@ fn source_manifest_conditional_escaping_empty_entries_and_utf8_bytes() {
         vec!["empty".to_owned(), "empty space".to_owned()],
     )
     .unwrap();
-    let bytes = support
-        .layout()
-        .unwrap()
-        .source_manifest_bytes(|artifact| {
-            Ok::<_, &'static str>(
-                match artifact.path().as_ref() {
-                    "a" => "/target\\with space",
-                    "b" => "/target\\plain",
-                    "c" => "/new\nline\\x",
-                    "d" => "/space and\\slash",
-                    "unicode" => "/é",
-                    "supplementary" => "/\u{10000}",
-                    "bmp" => "/\u{e000}",
-                    "authored" => "/authored",
-                    other => panic!("unexpected resolver call: {other}"),
-                }
-                .to_owned(),
-            )
+    let resolve = |artifact: &AnalysisArtifact| {
+        Ok::<_, &'static str>(
+            match artifact.path().as_ref() {
+                "a" => "/target\\with space",
+                "b" => "/target\\plain",
+                "c" => "/new\nline\\x",
+                "d" => "/space and\\slash",
+                "unicode" => "/é",
+                "supplementary" => "/\u{10000}",
+                "bmp" => "/\u{e000}",
+                "authored" => "/authored",
+                other => panic!("unexpected resolver call: {other}"),
+            }
+            .to_owned(),
+        )
+    };
+    let layout = support.layout().unwrap();
+    let mut rows = Vec::new();
+    layout
+        .visit_source_manifest_rows(resolve, |logical, target| {
+            rows.push((logical.to_owned(), target.map(str::to_owned)));
+            Ok(())
         })
         .unwrap();
+    assert_eq!(
+        rows.iter()
+            .map(|(logical, target)| (logical.as_str(), target.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("MANIFEST", Some("/authored")),
+            ("_main/a\\b", Some("/target\\with space")),
+            ("_main/b space", Some("/target\\plain")),
+            ("_main/c", Some("/new\nline\\x")),
+            ("_main/d\nline", Some("/space and\\slash")),
+            ("_main/empty", None),
+            ("_main/empty space", None),
+            ("_main/é", Some("/é")),
+            ("_main/\u{e000}", Some("/\u{e000}")),
+            ("_main/\u{10000}", Some("/\u{10000}")),
+        ]
+    );
+    let bytes = layout.source_manifest_bytes(resolve).unwrap();
     assert_eq!(
         bytes,
         concat!(
@@ -171,6 +193,19 @@ fn source_manifest_preserves_artifact_identity_and_rejects_unsupported_before_re
             Err(SourceManifestError::InvalidTarget(first.clone()))
         );
     }
+    assert_eq!(
+        layout.visit_source_manifest_rows(
+            |artifact| {
+                assert_eq!(artifact, &first);
+                Ok("/first".to_owned())
+            },
+            |logical, target| {
+                assert_eq!((logical, target), ("_main/a", Some("/first")));
+                Err("recipe limit")
+            },
+        ),
+        Err(SourceManifestError::Visit("recipe limit"))
+    );
     let symlink = generated("@@//:owner", b"A", "link", ActionOutputKind::Symlink);
     support.runfiles.root_symlinks = links(vec![("_main/a", first), ("_main/z", symlink.clone())]);
     let result =

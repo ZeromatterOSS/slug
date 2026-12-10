@@ -2,7 +2,9 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+mod manifest_stream;
 mod repo_mapping;
+mod source_manifest;
 
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_COMPONENTS: usize = 256;
@@ -100,15 +102,45 @@ impl<'a> ArtifactSymlink<'a> {
     }
 }
 
-fn repo_mapping_output<'a>(args: &[&'a str]) -> WorkerResult<&'a str> {
-    let ["repo-mapping-manifest", output] = args else {
-        return Err("expected repo-mapping-manifest OUTPUT");
-    };
-    path_depth(output)?;
-    if output.split('/').next() == repo_mapping::RECIPE_PATH.split('/').next() {
-        return Err("repository mapping output overlaps the reserved worker namespace");
+#[derive(Clone, Copy)]
+enum Manifest {
+    RepoMapping,
+    SourceSymlink,
+}
+
+impl Manifest {
+    fn output<'a>(self, args: &[&'a str]) -> WorkerResult<&'a str> {
+        let output = match (self, args) {
+            (Self::RepoMapping, ["repo-mapping-manifest", output])
+            | (Self::SourceSymlink, ["source-symlink-manifest", output]) => *output,
+            (Self::RepoMapping, _) => return Err("expected repo-mapping-manifest OUTPUT"),
+            (Self::SourceSymlink, _) => return Err("expected source-symlink-manifest OUTPUT"),
+        };
+        path_depth(output)?;
+        if output.split('/').next() == self.recipe_path().split('/').next() {
+            return Err("manifest output overlaps the reserved worker namespace");
+        }
+        Ok(output)
     }
-    Ok(output)
+
+    fn recipe_path(self) -> &'static str {
+        match self {
+            Self::RepoMapping => repo_mapping::RECIPE_PATH,
+            Self::SourceSymlink => source_manifest::RECIPE_PATH,
+        }
+    }
+
+    #[cfg(not(test))]
+    fn render(
+        self,
+        read: impl FnMut(&mut [u8]) -> WorkerResult<usize>,
+        write: impl FnMut(&[u8]) -> WorkerResult<()>,
+    ) -> WorkerResult<()> {
+        match self {
+            Self::RepoMapping => repo_mapping::render(read, write),
+            Self::SourceSymlink => source_manifest::render(read, write),
+        }
+    }
 }
 
 #[cfg(not(test))]
@@ -124,9 +156,8 @@ mod linux {
     use super::ArtifactSymlink;
     use super::MAX_COMPONENT_BYTES;
     use super::MAX_PATH_BYTES;
+    use super::Manifest;
     use super::WorkerResult;
-    use super::repo_mapping;
-    use super::repo_mapping_output;
 
     // Linux x86_64 UAPI: asm/unistd_64.h, asm-generic/fcntl.h and linux/stat.h.
     const SYS_READ: usize = 0;
@@ -320,7 +351,7 @@ mod linux {
             };
             match count {
                 EINTR => continue,
-                ..0 => return Err("could not read repository mapping recipe"),
+                ..0 => return Err("could not read native support manifest recipe"),
                 count => return Ok(count as usize),
             }
         }
@@ -341,31 +372,32 @@ mod linux {
             };
             match count {
                 EINTR => continue,
-                ..=0 => return Err("could not write repository mapping manifest"),
+                ..=0 => return Err("could not write native support manifest"),
                 count => bytes = &bytes[count as usize..],
             }
         }
         Ok(())
     }
 
-    fn execute_repo_mapping(output: &str) -> WorkerResult<()> {
+    fn execute_manifest(manifest: Manifest, args: &[&str]) -> WorkerResult<()> {
+        let output = manifest.output(args)?;
         let mut name = [0; MAX_COMPONENT_BYTES + 1];
-        let (recipe_parent, recipe_name) = open_parent(repo_mapping::RECIPE_PATH)?;
+        let (recipe_parent, recipe_name) = open_parent(manifest.recipe_path())?;
         let recipe = open_at(
             recipe_parent.0,
             component_name(recipe_name, &mut name)?,
             O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
         )?;
         if target_mode(&recipe)? & S_IFMT != S_IFREG {
-            return Err("repository mapping recipe must be a regular file");
+            return Err("native support manifest recipe must be a regular file");
         }
 
         // Reject malformed recipes before creating an output. Rewind this
         // same pinned input instead of resolving its pathname a second time.
-        repo_mapping::render(|bytes| read_recipe(&recipe, bytes), |_| Ok(()))?;
+        manifest.render(|bytes| read_recipe(&recipe, bytes), |_| Ok(()))?;
         // SAFETY: lseek receives a live regular file and SEEK_SET at offset 0.
         if unsafe { syscall(SYS_LSEEK, recipe.0, 0, 0, 0, 0) } != 0 {
-            return Err("could not rewind repository mapping recipe");
+            return Err("could not rewind native support manifest recipe");
         }
 
         let (output_parent, output_name) = open_parent(output)?;
@@ -383,10 +415,10 @@ mod linux {
             )
         };
         if output_fd < 0 {
-            return Err("could not create the declared repository mapping manifest");
+            return Err("could not create the declared native support manifest");
         }
         let output = Fd(output_fd as usize);
-        repo_mapping::render(
+        manifest.render(
             |bytes| read_recipe(&recipe, bytes),
             |bytes| write_manifest(&output, bytes),
         )
@@ -421,7 +453,8 @@ mod linux {
             *arg = unsafe { argument(pointer)? };
         }
         match args[0] {
-            "repo-mapping-manifest" => execute_repo_mapping(repo_mapping_output(&args[..count])?),
+            "repo-mapping-manifest" => execute_manifest(Manifest::RepoMapping, &args[..count]),
+            "source-symlink-manifest" => execute_manifest(Manifest::SourceSymlink, &args[..count]),
             _ => execute(ArtifactSymlink::parse(&args[..count])?),
         }
     }
@@ -568,7 +601,9 @@ mod tests {
     #[test]
     fn repo_mapping_worker_accepts_only_one_nonreserved_output() {
         assert_eq!(
-            repo_mapping_output(&["repo-mapping-manifest", "bazel-out/bin/repo_mapping"]).unwrap(),
+            Manifest::RepoMapping
+                .output(&["repo-mapping-manifest", "bazel-out/bin/repo_mapping"])
+                .unwrap(),
             "bazel-out/bin/repo_mapping"
         );
         for args in [
@@ -578,7 +613,26 @@ mod tests {
             &["repo-mapping-manifest", "../repo_mapping"],
             &["repo-mapping-manifest", "repo_mapping", "extra"],
         ] {
-            assert!(repo_mapping_output(args).is_err());
+            assert!(Manifest::RepoMapping.output(args).is_err());
+        }
+    }
+
+    #[test]
+    fn source_manifest_worker_accepts_only_one_nonreserved_output() {
+        assert_eq!(
+            Manifest::SourceSymlink
+                .output(&["source-symlink-manifest", "bazel-out/bin/MANIFEST"])
+                .unwrap(),
+            "bazel-out/bin/MANIFEST"
+        );
+        for args in [
+            &["source-symlink-manifest"][..],
+            &["source-symlink-manifest", source_manifest::RECIPE_PATH],
+            &["source-symlink-manifest", "../MANIFEST"],
+            &["source-symlink-manifest", "MANIFEST", "extra"],
+            &["repo-mapping-manifest", "MANIFEST"],
+        ] {
+            assert!(Manifest::SourceSymlink.output(args).is_err());
         }
     }
 

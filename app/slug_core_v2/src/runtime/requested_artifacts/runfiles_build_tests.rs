@@ -45,6 +45,44 @@ fn native_binary_preflight_observes_hidden_sources_and_couples_manifest_publicat
             matches!(result, PreparedRunfilesAction::RunfilesTree { .. }).then_some(*index)
         })
         .unwrap();
+    let (manifest_index, manifest) = local
+        .iter()
+        .find(|(index, _)| {
+            matches!(
+                plan.actions()[*index].action().runfiles_support_spec(),
+                Some(slug_build_api_v2::RunfilesSupportActionSpec::SourceSymlinkManifest { .. })
+            )
+        })
+        .unwrap();
+    let PreparedRunfilesAction::Manifest { output, bytes } = manifest else {
+        panic!("source symlink manifest must produce manifest bytes");
+    };
+    let mut visited = Vec::new();
+    let mut source = None;
+    let visited_output = inputs
+        .visit_source_symlink_manifest_rows(*manifest_index, |logical, target| {
+            if logical == "_main/input" {
+                source = target.map(str::to_owned);
+            }
+            visited.extend_from_slice(logical.as_bytes());
+            visited.push(b' ');
+            visited.extend_from_slice(target.unwrap_or_default().as_bytes());
+            visited.push(b'\n');
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(visited_output, output);
+    assert_eq!(visited.as_slice(), bytes.as_ref());
+    assert_eq!(
+        source.as_deref(),
+        workspace.root.path().join("input").to_str()
+    );
+    assert!(
+        inputs
+            .visit_source_symlink_manifest_rows(tree_index, |_, _| panic!("wrong action family"))
+            .unwrap_err()
+            .contains("not a source symlink manifest")
+    );
     let tree_action = plan.actions()[tree_index].action();
     let original = tree_action.runfiles_support_spec().unwrap();
     for change_output in [true, false] {

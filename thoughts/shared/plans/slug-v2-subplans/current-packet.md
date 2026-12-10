@@ -33,12 +33,12 @@ unpaired. This 645.44 s run leaves producer edges and full fields to compare.
 
 The protected O3 edge comparison pairs 2,143 actions across two configurations
 and finds all 43,788 generated-output and workspace-status memberships equal.
-The six repeated Bazel symlinks share exact raw declarations and match Slug's
-typed source and platform. Five focused O3 checks include the global
-workspace-status ID refusal. The whole-root run takes 646.96 s. Source inputs,
-remaining action fields and requested REAPI execution still need evidence.
-The current Bazel CLI executable and runfiles reach 1,379 declarations without
-C++ actions or workspace-status consumers.
+Six repeated Bazel symlinks match Slug's typed source and platform. The 692.33 s
+replay also compares distinct declared source exec paths. It finds 1,783
+Bazel-only memberships and one Slug-only membership across 623 actions. The
+reported missing examples are `REPO.bazel`. Seven focused checks pass.
+The Bazel CLI executable and runfiles reach 1,379 declarations without C++
+actions or workspace-status consumers.
 
 The protected requested Build now shares repository replay, source
 certification, normal action planning and output publication in one command.
@@ -50,12 +50,11 @@ to 32 compatible path needs and seals one exact observation epoch. Three O3
 controls pass. The rerun reaches the physical lease origin-scope refusal in
 667.19 s, again before any NativeLink action.
 
-Pinned static O3 worker tests verify artifact aliases and repository mappings
-on separate cold and warm NativeLink builds. Both retain identical action
-identities on warm hits. The worker renders the ordered mapping recipe, and
-the client checks digest and mode before reading CAS. Published links and
-mapping bytes survive runtime shutdown. Nine worker, five Build API and
-fifteen selected transport controls pass. The worker lane is opt-in.
+Pinned static O3 worker tests verify artifact aliases and both runfiles
+manifests on fresh and warm NativeLink builds. The worker renders ordered
+recipes and the client checks file digest and mode before reading CAS.
+Published links and manifest bytes survive runtime shutdown. Thirteen worker,
+five Build API and fifteen transport controls pass. The lane is opt-in.
 
 ### Configured publication
 

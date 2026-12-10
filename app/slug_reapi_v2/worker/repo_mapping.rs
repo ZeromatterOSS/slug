@@ -1,88 +1,15 @@
 //! Bounded worker-side repository-mapping recipe decoding and rendering.
 
 use super::WorkerResult;
+use super::manifest_stream::Input;
+use super::manifest_stream::MAX_BYTES;
+use super::manifest_stream::MAX_FIELD_BYTES;
+use super::manifest_stream::MAX_ROWS;
+use super::manifest_stream::Output;
 
 pub(super) const RECIPE_PATH: &str = "__slug_native_support__/repo_mapping";
 const MAGIC: &[u8; 8] = b"SLUGRM\x01\0";
-const MAX_ROWS: u32 = 65536;
-const MAX_FIELD_BYTES: usize = 4095;
-const MAX_BYTES: usize = 8 * 1024 * 1024;
-const BUFFER_BYTES: usize = 4096;
-
-struct Input<R> {
-    read: R,
-    buffer: [u8; BUFFER_BYTES],
-    next: usize,
-    end: usize,
-    remaining: usize,
-}
-
-impl<R: FnMut(&mut [u8]) -> WorkerResult<usize>> Input<R> {
-    fn available(&mut self) -> WorkerResult<&[u8]> {
-        if self.next == self.end {
-            // The extra byte distinguishes exact EOF at the limit from excess.
-            let request = (self.remaining + 1).min(self.buffer.len());
-            let count = (self.read)(&mut self.buffer[..request])?;
-            if count > request || count > self.remaining {
-                return Err("repository mapping recipe exceeds its byte bound");
-            }
-            self.remaining -= count;
-            self.next = 0;
-            self.end = count;
-        }
-        Ok(&self.buffer[self.next..self.end])
-    }
-
-    fn read_exact(&mut self, mut out: &mut [u8]) -> WorkerResult<()> {
-        while !out.is_empty() {
-            let available = self.available()?;
-            if available.is_empty() {
-                return Err("truncated repository mapping recipe");
-            }
-            let count = out.len().min(available.len());
-            let (used, rest) = out.split_at_mut(count);
-            used.copy_from_slice(&available[..count]);
-            self.next += count;
-            out = rest;
-        }
-        Ok(())
-    }
-}
-
-struct Output<W> {
-    write: W,
-    buffer: [u8; BUFFER_BYTES],
-    used: usize,
-    remaining: usize,
-}
-
-impl<W: FnMut(&[u8]) -> WorkerResult<()>> Output<W> {
-    fn append(&mut self, mut bytes: &[u8]) -> WorkerResult<()> {
-        self.remaining = self
-            .remaining
-            .checked_sub(bytes.len())
-            .ok_or("repository mapping output exceeds its byte bound")?;
-        while !bytes.is_empty() {
-            let count = bytes.len().min(self.buffer.len() - self.used);
-            let (used, rest) = bytes.split_at(count);
-            self.buffer[self.used..self.used + count].copy_from_slice(used);
-            self.used += count;
-            bytes = rest;
-            if self.used == self.buffer.len() {
-                self.flush()?;
-            }
-        }
-        Ok(())
-    }
-
-    fn flush(&mut self) -> WorkerResult<()> {
-        if self.used != 0 {
-            (self.write)(&self.buffer[..self.used])?;
-            self.used = 0;
-        }
-        Ok(())
-    }
-}
+const TRUNCATED: &str = "truncated repository mapping recipe";
 
 pub(super) fn render(
     read: impl FnMut(&mut [u8]) -> WorkerResult<usize>,
@@ -97,36 +24,33 @@ fn render_bounded(
     input_limit: usize,
     output_limit: usize,
 ) -> WorkerResult<()> {
-    let mut input = Input {
+    let mut input = Input::new(
         read,
-        buffer: [0; BUFFER_BYTES],
-        next: 0,
-        end: 0,
-        remaining: input_limit,
-    };
+        input_limit,
+        "repository mapping recipe exceeds its byte bound",
+    );
     let mut magic = [0; MAGIC.len()];
-    input.read_exact(&mut magic)?;
+    input.read_exact(&mut magic, TRUNCATED)?;
     if &magic != MAGIC {
         return Err("invalid repository mapping recipe magic");
     }
     let mut count = [0; 4];
-    input.read_exact(&mut count)?;
+    input.read_exact(&mut count, TRUNCATED)?;
     let rows = u32::from_le_bytes(count);
     if rows > MAX_ROWS {
         return Err("repository mapping recipe exceeds its row bound");
     }
 
-    let mut output = Output {
+    let mut output = Output::new(
         write,
-        buffer: [0; BUFFER_BYTES],
-        used: 0,
-        remaining: output_limit,
-    };
+        output_limit,
+        "repository mapping output exceeds its byte bound",
+    );
     let mut field = [0; MAX_FIELD_BYTES];
     for _ in 0..rows {
         for (column, separator) in [b",", b",", b"\n"].into_iter().enumerate() {
             let mut length = [0; 2];
-            input.read_exact(&mut length)?;
+            input.read_exact(&mut length, TRUNCATED)?;
             let length = usize::from(u16::from_le_bytes(length));
             if length == 0 && column != 0 {
                 return Err("repository mapping apparent and canonical names must be nonempty");
@@ -134,7 +58,7 @@ fn render_bounded(
             let field = field
                 .get_mut(..length)
                 .ok_or("repository mapping recipe field exceeds its byte bound")?;
-            input.read_exact(field)?;
+            input.read_exact(field, TRUNCATED)?;
             if core::str::from_utf8(field).is_err()
                 || field
                     .iter()
@@ -146,7 +70,7 @@ fn render_bounded(
             output.append(separator)?;
         }
     }
-    if !input.available()?.is_empty() {
+    if input.has_remaining()? {
         return Err("trailing bytes in repository mapping recipe");
     }
     output.flush()

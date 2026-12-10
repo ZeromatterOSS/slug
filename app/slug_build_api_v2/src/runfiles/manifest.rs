@@ -24,6 +24,7 @@ pub enum SourceManifestError<E> {
     UnresolvedSymlink(AnalysisArtifact),
     InvalidTarget(AnalysisArtifact),
     Resolve(E),
+    Visit(E),
 }
 
 impl<E: fmt::Display> fmt::Display for SourceManifestError<E> {
@@ -46,7 +47,7 @@ impl<E: fmt::Display> fmt::Display for SourceManifestError<E> {
                 f,
                 "source manifest target must be an absolute path without NUL: {artifact:?}"
             ),
-            Self::Resolve(error) => error.fmt(f),
+            Self::Resolve(error) | Self::Visit(error) => error.fmt(f),
         }
     }
 }
@@ -92,8 +93,34 @@ impl RunfilesLayout<'_> {
     /// Warn-policy diagnostics remain available through `diagnostics()`.
     pub fn source_manifest_bytes<E>(
         &self,
-        mut resolve: impl FnMut(&AnalysisArtifact) -> Result<String, E>,
+        resolve: impl FnMut(&AnalysisArtifact) -> Result<String, E>,
     ) -> Result<Vec<u8>, SourceManifestError<E>> {
+        let mut bytes = Vec::new();
+        self.visit_source_manifest_rows(resolve, |logical, target| {
+            let escaped =
+                logical.contains([' ', '\n']) || target.is_some_and(|path| path.contains('\n'));
+            if escaped {
+                bytes.push(b' ');
+            }
+            append_path(&mut bytes, logical, escaped, true);
+            bytes.push(b' ');
+            if let Some(target) = target {
+                append_path(&mut bytes, target, escaped, false);
+            }
+            bytes.push(b'\n');
+            Ok(())
+        })?;
+        Ok(bytes)
+    }
+
+    /// Visits unescaped logical and resolved target paths in manifest order.
+    /// Each target is borrowed for the callback. Empty entries have no target.
+    /// The resolver names paths without granting authority to read them.
+    pub fn visit_source_manifest_rows<E>(
+        &self,
+        mut resolve: impl FnMut(&AnalysisArtifact) -> Result<String, E>,
+        mut visit: impl FnMut(&str, Option<&str>) -> Result<(), E>,
+    ) -> Result<(), SourceManifestError<E>> {
         for diagnostic in self.diagnostics() {
             if matches!(
                 diagnostic,
@@ -122,7 +149,6 @@ impl RunfilesLayout<'_> {
                 return Err(SourceManifestError::UnresolvedSymlink(artifact.clone()));
             }
         }
-        let mut bytes = Vec::new();
         for entry in self.entries() {
             let target = match entry.target() {
                 RunfilesLayoutTarget::Empty => None,
@@ -134,19 +160,9 @@ impl RunfilesLayout<'_> {
                     Some(path)
                 }
             };
-            let escaped = entry.path().contains([' ', '\n'])
-                || target.as_ref().is_some_and(|path| path.contains('\n'));
-            if escaped {
-                bytes.push(b' ');
-            }
-            append_path(&mut bytes, entry.path(), escaped, true);
-            bytes.push(b' ');
-            if let Some(target) = target {
-                append_path(&mut bytes, &target, escaped, false);
-            }
-            bytes.push(b'\n');
+            visit(entry.path(), target.as_deref()).map_err(SourceManifestError::Visit)?;
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 

@@ -44,8 +44,8 @@ use binding::validate_paths;
 
 mod native_support_worker;
 mod output_staging;
-mod repo_mapping_worker;
-use repo_mapping_worker::RepoMappingTemplate;
+mod runfiles_manifest_worker;
+use runfiles_manifest_worker::RunfilesManifestTemplate;
 mod result;
 pub use result::ActionChainStepResult;
 pub use result::LocalManifestResult;
@@ -208,7 +208,7 @@ enum StagedPayload {
 
 enum Template {
     ArtifactSymlink(ArtifactSymlinkTemplate),
-    RepoMapping(RepoMappingTemplate),
+    RunfilesManifest(RunfilesManifestTemplate),
     Runfiles(ActionChainStepResult),
     Write(FileWriteReapiPlan),
     Spawn {
@@ -234,21 +234,21 @@ struct LookupAction {
 
 enum NativeSupportCompletion {
     Alias(PendingArtifactSymlink),
-    RepoMapping(ReapiDigest),
+    Manifest(ReapiDigest),
 }
 
 impl NativeSupportCompletion {
     fn alias(&self) -> Option<&PendingArtifactSymlink> {
         match self {
             Self::Alias(alias) => Some(alias),
-            Self::RepoMapping(_) => None,
+            Self::Manifest(_) => None,
         }
     }
 
     fn output_expectation(&self) -> OutputExpectation<'_> {
         match self {
             Self::Alias(alias) => OutputExpectation::ArtifactSymlink(&alias.expected),
-            Self::RepoMapping(expected) => OutputExpectation::ExactWorkerFile(expected),
+            Self::Manifest(expected) => OutputExpectation::ExactWorkerFile(expected),
         }
     }
 
@@ -258,11 +258,11 @@ impl NativeSupportCompletion {
     ) -> Result<ActionChainStepResult, RemoteExecutionError> {
         match self {
             Self::Alias(alias) => alias.complete(result),
-            Self::RepoMapping(expected) => {
+            Self::Manifest(expected) => {
                 if !matches!(result.result.output_files(), [file] if file.digest() == &expected && !file.is_executable())
                 {
                     return Err(protocol(
-                        "worker repository mapping differs from its retained recipe",
+                        "worker runfiles manifest differs from its retained recipe",
                     ));
                 }
                 Ok(ActionChainStepResult::Remote(result))
@@ -371,7 +371,8 @@ impl Template {
         plan.actions()
             .iter()
             .zip(expanded)
-            .map(|(step, expanded)| {
+            .enumerate()
+            .map(|(index, (step, expanded))| {
                 let action = step.action();
                 if let Some(spec) = action.runfiles_support_spec()
                     && let Some(runfiles) = inputs
@@ -379,27 +380,26 @@ impl Template {
                         .map_err(command_error)?
                 {
                     if let Some(worker) = native_support_worker
-                        && matches!(spec, RunfilesSupportActionSpec::RepoMappingManifest { .. })
+                        && matches!(
+                            spec,
+                            RunfilesSupportActionSpec::RepoMappingManifest { .. }
+                                | RunfilesSupportActionSpec::SourceSymlinkManifest { .. }
+                        )
                     {
                         let PreparedRunfilesAction::Manifest { output, bytes } = &runfiles else {
                             return Err(protocol(
-                                "native repository mapping lacks its retained manifest",
+                                "native runfiles manifest lacks its retained projection",
                             ));
                         };
                         if !step.inputs().is_empty() {
                             return Err(protocol(
-                                "native repository mapping has unexpected declared inputs",
+                                "native runfiles manifest has unexpected declared inputs",
                             ));
                         }
-                        return RepoMappingTemplate::prepare(
-                            spec,
-                            output,
-                            bytes,
-                            worker,
-                            action.context(),
-                            defaults,
+                        return RunfilesManifestTemplate::prepare(
+                            inputs, index, action, spec, output, bytes, worker, defaults,
                         )
-                        .map(Self::RepoMapping);
+                        .map(Self::RunfilesManifest);
                     }
                     return Ok(Self::Runfiles(ActionChainStepResult::from_runfiles(
                         runfiles,
@@ -552,7 +552,9 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 let remote = templates.iter().any(|template| match template {
                     Template::Runfiles(_) => false,
                     Template::ArtifactSymlink(alias) => alias.uses_worker(),
-                    Template::RepoMapping(_) | Template::Write(_) | Template::Spawn { .. } => true,
+                    Template::RunfilesManifest(_) | Template::Write(_) | Template::Spawn { .. } => {
+                        true
+                    }
                 });
                 let channel = if remote {
                     crate::transport::connect(&endpoint)
@@ -781,7 +783,9 @@ impl ActionChainReapiTransport {
             .ok_or_else(|| protocol("unknown chain step"))?;
         let payload = match template {
             Template::Runfiles(result) => StagedPayload::Local(result.clone()),
-            Template::RepoMapping(mapping) => StagedPayload::CacheLookup(Box::new(mapping.bind())),
+            Template::RunfilesManifest(mapping) => {
+                StagedPayload::CacheLookup(Box::new(mapping.bind()))
+            }
             Template::ArtifactSymlink(alias) if alias.uses_worker() => {
                 let (bound, alias) = alias.bind_worker(&session.results)?;
                 StagedPayload::CacheLookup(Box::new(LookupAction::new(

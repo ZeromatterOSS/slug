@@ -211,113 +211,217 @@ fn nativelink_requested_binary_runfiles_backing_change_restore_survives_shutdown
 
 #[test]
 #[ignore = "requires a fresh verifying NativeLink worker with slug-native-support-abi=linux-x86_64-v1 and the pinned native support image"]
-fn nativelink_native_support_worker_executes_and_reuses_repo_mapping() {
+fn nativelink_native_support_worker_executes_and_reuses_runfiles_manifests() {
+    fn append_field(recipe: &mut Vec<u8>, field: &str) {
+        recipe.extend_from_slice(&u16::try_from(field.len()).unwrap().to_le_bytes());
+        recipe.extend_from_slice(field.as_bytes());
+    }
+
     let mut fixture = Fixture::new();
     let (transport, worker) = native_support_worker::fixture_transport();
-    let mut cold_digest = None;
+    let mut cold_digests = None;
     let mut publication = None;
 
     for warm in [false, true] {
-        drop(fixture.publish(&["//:one"], &transport).project(|accepted| {
-            let accepted = accepted.as_ref().unwrap();
-            let plan = accepted.inputs().plan().unwrap();
-            let results = accepted.output().unwrap().results();
-            assert_eq!(plan.actions().len(), 6);
-            assert_eq!(plan.actions().len(), results.len());
-            let mut mappings = plan.actions().iter().enumerate().filter_map(|(index, step)| {
-                let spec = step.action().runfiles_support_spec()?;
-                matches!(spec, RunfilesSupportActionSpec::RepoMappingManifest { .. })
-                    .then_some((index, spec))
-            });
-            let (index, spec) = mappings.next().expect("requested tree needs a repo mapping");
-            assert!(mappings.next().is_none());
-            assert_eq!(spec.output().root_relative_path(), "binary.repo_mapping");
-            let expected = spec.repo_mapping_manifest_bytes().unwrap();
-            let csv = std::str::from_utf8(&expected).unwrap();
-            assert!(csv.lines().any(|line| line == ",generated,+repo+generated"));
+        drop(
+            fixture
+                .publish(&["//:one"], &transport)
+                .project(|accepted| {
+                    let accepted = accepted.as_ref().unwrap();
+                    let inputs = accepted.inputs();
+                    let plan = inputs.plan().unwrap();
+                    let results = accepted.output().unwrap().results();
+                    assert_eq!(plan.actions().len(), 6);
+                    assert_eq!(plan.actions().len(), results.len());
+                    let remotes = || results.iter().filter_map(ActionChainStepResult::remote);
+                    assert_eq!(remotes().count(), 4);
+                    let uploads =
+                        || remotes().flat_map(|receipt| &receipt.evidence.uploaded_digests);
+                    assert_eq!(
+                        uploads().filter(|digest| *digest == &worker).count(),
+                        usize::from(!warm)
+                    );
 
-            let receipt = results[index].remote().expect("repo mapping must cross REAPI");
-            let [file] = receipt.result.output_files() else {
-                panic!("repo mapping must return one regular CAS file");
-            };
-            assert_eq!(file.path(), spec.output().path());
-            assert_eq!(file.digest(), &ReapiDigest::of_bytes(&expected));
-            assert!(receipt.result.output_directories().is_empty());
-            assert!(receipt.output_blobs.is_empty());
-            assert_eq!(receipt.platform_properties["slug-native-support-abi"], "linux-x86_64-v1");
-            assert_eq!(receipt.evidence.reapi_actions, 1);
-            assert_eq!(receipt.evidence.direct_local_actions, 0);
-            assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
-            assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+                    let [
+                        (mapping_index, mapping_digest, mapping),
+                        (source_index, source_digest, source),
+                    ] = [
+                        ("binary.repo_mapping", false),
+                        ("binary.runfiles_manifest", true),
+                    ]
+                    .map(|(path, source)| {
+                        let mut manifests =
+                            plan.actions()
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(index, step)| {
+                                    let spec = step.action().runfiles_support_spec()?;
+                                    (spec.output().root_relative_path() == path)
+                                        .then_some((index, spec))
+                                });
+                        let (index, spec) = manifests.next().expect("planned runfiles manifest");
+                        assert!(manifests.next().is_none());
+                        let PreparedRunfilesAction::Manifest { output, bytes } =
+                            inputs.runfiles_action(index).unwrap().unwrap()
+                        else {
+                            panic!("planned {path} must have a manifest reference");
+                        };
+                        assert_eq!(&output, spec.output());
 
-            // Derive the worker ABI input from the independently rendered CSV.
-            let mut recipe = b"SLUGRM\x01\0".to_vec();
-            recipe.extend_from_slice(&u32::try_from(csv.lines().count()).unwrap().to_le_bytes());
-            for line in csv.lines() {
-                let fields: Vec<_> = line.split(',').collect();
-                assert_eq!(fields.len(), 3);
-                for field in fields {
-                    recipe.extend_from_slice(&u16::try_from(field.len()).unwrap().to_le_bytes());
-                    recipe.extend_from_slice(field.as_bytes());
-                }
-            }
-            let uploads = &receipt.evidence.uploaded_digests;
-            assert_eq!(uploads.contains(&worker), !warm);
-            assert_eq!(uploads.contains(&ReapiDigest::of_bytes(&recipe)), !warm);
-            if warm {
-                assert_eq!(cold_digest.as_ref(), Some(&receipt.action_digest));
-                assert!(uploads.is_empty());
-            } else {
-                cold_digest = Some(receipt.action_digest.clone());
-            }
+                        // Independently encode the recipe from the Core observation or rendered map.
+                        let mut recipe;
+                        if source {
+                            assert!(matches!(
+                                spec,
+                                RunfilesSupportActionSpec::SourceSymlinkManifest { .. }
+                            ));
+                            recipe = b"SLUGSM\x01\0".to_vec();
+                            recipe.extend_from_slice(&0u32.to_le_bytes());
+                            let mut rows = 0u32;
+                            let visited_output = inputs
+                                .visit_source_symlink_manifest_rows(index, |logical, target| {
+                                    append_field(&mut recipe, logical);
+                                    append_field(&mut recipe, target.unwrap_or_default());
+                                    rows += 1;
+                                    Ok(())
+                                })
+                                .unwrap();
+                            assert_eq!(visited_output, &output);
+                            assert!(rows > 0);
+                            recipe[8..12].copy_from_slice(&rows.to_le_bytes());
+                        } else {
+                            assert!(matches!(
+                                spec,
+                                RunfilesSupportActionSpec::RepoMappingManifest { .. }
+                            ));
+                            let csv = std::str::from_utf8(&bytes).unwrap();
+                            assert!(csv.lines().any(|line| line == ",generated,+repo+generated"));
+                            recipe = b"SLUGRM\x01\0".to_vec();
+                            recipe.extend_from_slice(
+                                &u32::try_from(csv.lines().count()).unwrap().to_le_bytes(),
+                            );
+                            for line in csv.lines() {
+                                let fields: Vec<_> = line.split(',').collect();
+                                assert_eq!(fields.len(), 3);
+                                for field in fields {
+                                    append_field(&mut recipe, field);
+                                }
+                            }
+                        }
 
-            let mut tree_consumes_mapping = false;
-            for (ordinal, (step, result)) in plan.actions().iter().zip(results).enumerate() {
-                match step.action().runfiles_support_spec() {
-                    Some(RunfilesSupportActionSpec::SourceSymlinkManifest { .. }) => {
-                        assert!(matches!(result, ActionChainStepResult::Manifest(_)));
+                        let receipt = results[index]
+                            .remote()
+                            .expect("runfiles manifest must cross REAPI");
+                        let [file] = receipt.result.output_files() else {
+                            panic!("{path} must return one regular CAS file");
+                        };
+                        assert_eq!(file.path(), output.path());
+                        assert_eq!(file.digest(), &ReapiDigest::of_bytes(&bytes));
+                        assert!(!file.is_executable());
+                        assert!(receipt.result.output_directories().is_empty());
+                        assert!(receipt.output_blobs.is_empty());
+                        assert_eq!(
+                            receipt.platform_properties["slug-native-support-abi"],
+                            "linux-x86_64-v1"
+                        );
+                        assert_eq!(receipt.evidence.reapi_actions, 1);
+                        assert_eq!(receipt.evidence.direct_local_actions, 0);
+                        assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
+                        assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+                        let recipe_digest = ReapiDigest::of_bytes(&recipe);
+                        assert_eq!(
+                            receipt.evidence.uploaded_digests.contains(&recipe_digest),
+                            !warm
+                        );
+                        if warm {
+                            assert!(receipt.evidence.uploaded_digests.is_empty());
+                        }
+
+                        let published = accepted
+                            .published_outputs()
+                            .iter()
+                            .find(|group| group.outputs().outputs().contains(&output))
+                            .expect("verified runfiles manifest was published");
+                        (
+                            index,
+                            receipt.action_digest.clone(),
+                            (published.outputs().root().to_owned(), bytes),
+                        )
+                    });
+                    assert_ne!(mapping_digest, source_digest);
+                    let digests = [mapping_digest, source_digest];
+                    if warm {
+                        assert_eq!(cold_digests.as_ref(), Some(&digests));
+                    } else {
+                        cold_digests = Some(digests);
                     }
-                    Some(RunfilesSupportActionSpec::SymlinkTree { .. }) => {
-                        assert!(matches!(result, ActionChainStepResult::SymlinkTree(_)));
-                    }
-                    Some(RunfilesSupportActionSpec::RunfilesTree { .. }) => {
-                        assert!(matches!(result, ActionChainStepResult::RunfilesTree { .. }));
-                        assert!(index < ordinal);
-                        tree_consumes_mapping = step.inputs().iter().any(|input| {
-                            input.producer() == Some(index)
-                                && matches!(input.artifact(), AnalysisArtifact::Derived { output, .. }
-                                    if output == spec.output())
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            assert!(tree_consumes_mapping);
-            assert_eq!(results.iter().filter_map(ActionChainStepResult::remote).count(), 3);
 
-            let outputs = accepted.published_outputs().iter().find(|group| {
-                group.outputs().outputs().iter().any(|output| output == spec.output())
-            }).expect("verified repository mapping was published");
-            publication = Some((outputs.outputs().root().to_owned(), expected));
-            TerminalOutput::new(0, String::new(), String::new())
-        }));
+                    let mut tree_counts = [0; 2];
+                    for (ordinal, (step, result)) in plan.actions().iter().zip(results).enumerate()
+                    {
+                        let input_index = match step.action().runfiles_support_spec() {
+                            Some(RunfilesSupportActionSpec::SymlinkTree { .. }) => {
+                                assert!(matches!(result, ActionChainStepResult::SymlinkTree(_)));
+                                tree_counts[0] += 1;
+                                source_index
+                            }
+                            Some(RunfilesSupportActionSpec::RunfilesTree { .. }) => {
+                                assert!(matches!(
+                                    result,
+                                    ActionChainStepResult::RunfilesTree { .. }
+                                ));
+                                tree_counts[1] += 1;
+                                mapping_index
+                            }
+                            _ => continue,
+                        };
+                        let input_output = plan.actions()[input_index]
+                            .action()
+                            .runfiles_support_spec()
+                            .unwrap()
+                            .output();
+                        assert!(input_index < ordinal);
+                        assert!(step.inputs().iter().any(|input| {
+                    input.producer() == Some(input_index)
+                        && matches!(input.artifact(), AnalysisArtifact::Derived { output, .. }
+                            if output == input_output)
+                }));
+                    }
+                    assert_eq!(tree_counts, [1, 1]);
+                    assert_eq!(mapping.0, source.0);
+                    publication = Some((mapping.0, mapping.1, source.1));
+                    TerminalOutput::new(0, String::new(), String::new())
+                }),
+        );
 
-        let (root, expected) = publication.as_ref().unwrap();
+        let (root, mapping, source) = publication.as_ref().unwrap();
         assert_eq!(
             fs::read(root.join("binary.repo_mapping")).unwrap(),
-            *expected
+            mapping.as_ref()
         );
         assert_eq!(
             fs::read(root.join("binary.runfiles/_repo_mapping")).unwrap(),
-            *expected
+            mapping.as_ref()
+        );
+        assert_eq!(
+            fs::read(root.join("binary.runfiles_manifest")).unwrap(),
+            source.as_ref()
+        );
+        assert_eq!(
+            fs::read(root.join("binary.runfiles/MANIFEST")).unwrap(),
+            source.as_ref()
         );
         authored::check_tree(&fixture.root, root, b"aaa");
     }
     drop(fixture.runtime.take());
-    let (root, expected) = publication.unwrap();
+    let (root, mapping, source) = publication.unwrap();
     assert_eq!(
         fs::read(root.join("binary.runfiles/_repo_mapping")).unwrap(),
-        expected
+        mapping.as_ref()
+    );
+    assert_eq!(
+        fs::read(root.join("binary.runfiles/MANIFEST")).unwrap(),
+        source.as_ref()
     );
 }
 
