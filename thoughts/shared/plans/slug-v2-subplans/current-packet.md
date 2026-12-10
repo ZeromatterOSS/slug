@@ -69,8 +69,11 @@ root computation, 218 s draining DICE work and 21 s advancing needs.
 Instrumented Starlark evaluation accounts for 31 s.
 After validated writer progress, a compatible path prefix can advance within
 the existing 32-demand limit. Seven O3 Core checks and two native writer
-controls pass. Protected timing now distinguishes observed Build, planning,
-declared source staging and support preflight.
+controls pass. The third whole Build issues 151 fewer needs and still times
+out before REAPI. Observed Build takes 918 s and succeeds 82 times, planning
+takes 13 s and declared source staging takes 1 s.
+Eleven O3 cycle tests cover skipping inactive searches while preserving
+mixed-cycle detection and cancelled child replacement.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

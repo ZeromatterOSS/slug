@@ -14,6 +14,7 @@ use dice::UserCycleDetectorGuard;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
+use starlark_map::unordered_map::UnorderedMap;
 use tokio::sync::watch;
 
 use crate::module_extension::selected_scratch::HostSelectedExtensionScratchPrefixKey;
@@ -319,7 +320,7 @@ struct Attempt {
 #[derive(Default)]
 struct State {
     next_id: u64,
-    active: SmallMap<Arc<Node>, Attempt>,
+    active: UnorderedMap<Arc<Node>, Attempt>,
 }
 
 impl State {
@@ -329,7 +330,7 @@ impl State {
             .get(node)
             .is_some_and(|attempt| attempt.id == id)
         {
-            self.active.shift_remove(node);
+            self.active.remove(node);
             // Incoming edges belong to their live source attempts. A child finish
             // may be a cancelled predecessor handoff, after its parent has already
             // registered the replacement wait. Keep those logical targets until
@@ -378,6 +379,9 @@ impl State {
             return notifications;
         };
         for child in &attempt.edges {
+            if !self.active.contains_key(child) {
+                continue;
+            }
             let Some(mut nodes) = self.path(child, source) else {
                 continue;
             };

@@ -228,7 +228,7 @@ fn retirement_removes_outgoing_targets_and_continuous_overlap_is_bounded() {
         assert_eq!(
             state
                 .active
-                .values()
+                .values_unordered()
                 .map(|attempt| attempt.edges.len())
                 .sum::<usize>(),
             1
