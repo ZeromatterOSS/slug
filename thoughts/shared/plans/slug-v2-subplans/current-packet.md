@@ -41,7 +41,8 @@ Successful General repositories create Bazel's default empty `REPO.bazel`
 when no boundary exists. Three O3 model checks and native glob and lease
 checks pass. The pinned cache build-script argv and environment parse through
 the typed field grammar, including the authored Protoc execroot prefix.
-Paired ordered field coverage remains open.
+Slug retains declaration order beside its canonical execution map. Eleven
+configuration and eight Core O3 checks pass. Paired field coverage is open.
 
 The protected Build shares repository replay, source certification, action
 planning and publication. Both exact targets refuse without admission.
@@ -62,6 +63,7 @@ SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink
 fixtures pass for runfiles, aliases and downstream FilesToRun consumers.
 Ordinary runfiles publication, 18 worker and 26 transport controls also pass.
+The pinned Bazel package builds and verifies the freestanding Linux worker ELF.
 
 ### Configured publication
 

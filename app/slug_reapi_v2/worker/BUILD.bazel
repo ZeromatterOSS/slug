@@ -26,6 +26,8 @@ rust_binary(
     name = "native_support_worker",
     srcs = _WORKER_SOURCES,
     edition = "2024",
+    # The freestanding worker links Rust's core without host C or C++ runtimes.
+    features = ["-default_link_libs"],
     rustc_flags = _NO_CRT,
     target_compatible_with = _WORKER_PLATFORM,
     visibility = [
