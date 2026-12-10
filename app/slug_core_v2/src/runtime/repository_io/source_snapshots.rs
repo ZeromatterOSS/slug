@@ -409,7 +409,7 @@ impl RepositoryMaterializer {
                     format!("Source observation metadata forecast overflow: {matching} demands, {roots} roots").into(),
                 )
             };
-            let source_bytes = matching
+            let bytes = matching
                 .checked_mul(
                     8 * std::mem::size_of::<PathObservationDemand>()
                         + 8 * std::mem::size_of::<Arc<PathObservationResult>>()
@@ -422,19 +422,9 @@ impl RepositoryMaterializer {
                     )
                 })
                 .ok_or_else(forecast_refusal)?;
-            // A mixed merge clones descriptor rows for all contributing
-            // epochs. It does not clone their paths or observation bodies.
-            let merge_bytes = super::super::path_observation::native_batch_merge_bytes(
-                demands.len(),
-                roots + usize::from(matching != demands.len()),
-            )
-            .ok_or_else(forecast_refusal)?;
-            let bytes = source_bytes
-                .checked_add(merge_bytes)
-                .ok_or_else(forecast_refusal)?;
-            let credit = general.resources().reserve(bytes, 0, 0).map_err(|_| {
+            let credit = general.resources().reserve(bytes, 0, 0).map_err(|error| {
                 RepositorySessionError::NativeWorkspace(
-                    format!("Source observation metadata reservation refused: {bytes} bytes ({merge_bytes} merge), {matching} demands, {roots} roots").into(),
+                    format!("Source observation metadata reservation refused ({matching} demands, {roots} roots): {error:?}").into(),
                 )
             })?;
             let mut rows = Vec::with_capacity(roots);
@@ -510,19 +500,22 @@ pub(super) struct SourceObservationBatch {
     pub(super) legacy: Vec<PathObservationDemand>,
     rows: Vec<(SourceSnapshotRow, Vec<PathObservationDemand>)>,
     scope: Option<Arc<SourceServiceScope>>,
-    // Last: all temporary requests, epochs and construction peaks retire first.
+    // Caller retains the batch through use of the producer epochs.
     _credit: Option<ResourceCredit>,
 }
 impl SourceObservationBatch {
+    pub(super) fn batch_count(&self) -> usize {
+        self.rows.len()
+    }
+
     pub(super) fn observe(
         &self,
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
-        previous: PathObservationEpoch,
         certificate: Option<&PathObservationEpoch>,
-    ) -> Result<PathObservationEpoch, RepositorySessionError> {
+    ) -> Result<Vec<PathObservationEpoch>, RepositorySessionError> {
         if self.rows.is_empty() {
-            return Ok(previous);
+            return Ok(Vec::new());
         }
         let scope = self.scope.as_ref().ok_or_else(refusal)?;
         let mut epochs = Vec::with_capacity(self.rows.len());
@@ -540,13 +533,20 @@ impl SourceObservationBatch {
                     .map_err(|error| native_root_observation_error(error, refusal))?,
             );
         }
-        let result = crate::runtime::path_observation::merge_native_batches(
-            std::iter::once(&previous).chain(&epochs),
-        )
-        .map_err(|_| refusal())?;
-        for (row, _) in &self.rows {
-            let _ = actor.source_row_current(token, row, scope)?;
+        Ok(epochs)
+    }
+
+    pub(super) fn recheck(
+        &self,
+        actor: &RepositoryMaterializer,
+        token: RepositorySessionToken,
+    ) -> Result<(), RepositorySessionError> {
+        if !self.rows.is_empty() {
+            let scope = self.scope.as_ref().ok_or_else(refusal)?;
+            for (row, _) in &self.rows {
+                let _ = actor.source_row_current(token, row, scope)?;
+            }
         }
-        Ok(result)
+        Ok(())
     }
 }

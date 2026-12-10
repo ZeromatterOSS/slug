@@ -878,25 +878,31 @@ pub(super) struct PhysicalObservationBatch {
 }
 #[cfg(target_os = "linux")]
 impl PhysicalObservationBatch {
+    pub(super) fn batch_count(&self) -> usize {
+        self.physical.len()
+    }
+
     pub(super) fn observe(
         &self,
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
-        legacy: PathObservationEpoch,
         certificate: Option<&PathObservationEpoch>,
-    ) -> Result<(PathObservationEpoch, Vec<PendingArchiveDigestReceipts<'_>>), RepositorySessionError>
-    {
-        self.observe_impl(actor, token, legacy, certificate, || {})
+    ) -> Result<
+        (
+            Vec<PathObservationEpoch>,
+            Vec<PendingArchiveDigestReceipts<'_>>,
+        ),
+        RepositorySessionError,
+    > {
+        self.observe_impl(actor, token, certificate, Ok)
     }
-    fn observe_impl(
+    fn observe_impl<T>(
         &self,
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
-        legacy: PathObservationEpoch,
         certificate: Option<&PathObservationEpoch>,
-        after_io: impl FnOnce(),
-    ) -> Result<(PathObservationEpoch, Vec<PendingArchiveDigestReceipts<'_>>), RepositorySessionError>
-    {
+        finish: impl FnOnce(Vec<PathObservationEpoch>) -> Result<T, RepositorySessionError>,
+    ) -> Result<(T, Vec<PendingArchiveDigestReceipts<'_>>), RepositorySessionError> {
         let mut epochs = Vec::with_capacity(self.physical.len());
         let mut pending = Vec::with_capacity(self.physical.len());
         for physical in &self.physical {
@@ -934,20 +940,14 @@ impl PhysicalObservationBatch {
             actor.check_command_scope(token, scope)?;
         }
         actor.check_source_scope(actor.source_scope.as_ref())?;
-        let merged = crate::runtime::path_observation::merge_native_batches(
-            std::iter::once(&legacy).chain(&epochs),
-        )
-        .map_err(|_| {
-            RepositorySessionError::NativeWorkspace("mixed native observation epoch refused".into())
-        })?;
-        after_io();
+        let result = finish(epochs)?;
         let state = actor
             .state
             .lock()
             .expect("repository materializer mutex poisoned");
         let active = matching_active(&state, token)?;
         self.recheck(&state, active)?;
-        Ok((merged, pending))
+        Ok((result, pending))
     }
 
     pub(super) fn recheck(
@@ -1043,10 +1043,27 @@ impl RepositoryMaterializer {
         after_io: impl FnOnce(),
     ) -> Result<PathObservationEpoch, RepositorySessionError> {
         let (demands, _credit) = self.collect_native_demands(token, demands)?;
+        let rows = demands.len();
         let mut batch = self.split_physical_demands(token, demands)?;
+        let _merge_credit = self.reserve_native_batch_merge(
+            token,
+            rows,
+            batch.batch_count() + usize::from(!batch.legacy.is_empty()),
+        )?;
         let legacy = self.observe_native(token, std::mem::take(&mut batch.legacy))?;
         batch
-            .observe_impl(self, token, legacy, None, after_io)
+            .observe_impl(self, token, None, |epochs| {
+                let merged = crate::runtime::path_observation::merge_native_batches(
+                    std::iter::once(&legacy).chain(&epochs),
+                )
+                .map_err(|_| {
+                    RepositorySessionError::NativeWorkspace(
+                        "mixed native observation epoch refused".into(),
+                    )
+                })?;
+                after_io();
+                Ok(merged)
+            })
             .map(|(epoch, _)| epoch)
     }
     #[cfg(test)]
@@ -1189,15 +1206,26 @@ impl RepositoryMaterializer {
                     0
                 }
             };
-            let (count, matched) = state
+            type ResultMap = starlark_map::small_map::SmallMap<
+                PathObservationDemand,
+                Arc<PathObservationResult>,
+            >;
+            let (count, matched, producer_maps) = state
                 .accepted_roots
                 .iter()
                 .chain(&active.provisional_roots)
                 .map(matching)
                 .filter(|count| *count != 0)
-                .try_fold((0usize, 0usize), |(roots, matched), count| {
-                    Some((roots.checked_add(1)?, matched.checked_add(count)?))
-                })
+                .try_fold(
+                    (0usize, 0usize, 0usize),
+                    |(roots, matched, bytes), count| {
+                        Some((
+                            roots.checked_add(1)?,
+                            matched.checked_add(count)?,
+                            bytes.checked_add(ResultMap::storage_bytes_for_capacity(count)?)?,
+                        ))
+                    },
+                )
                 .ok_or_else(|| {
                     RepositorySessionError::NativeWorkspace(
                         "physical observation count overflow".into(),
@@ -1221,19 +1249,21 @@ impl RepositoryMaterializer {
             })?;
             // Prepay the matched demand vectors and duplicate set. Unmatched
             // rows stay in the input's original, already admitted vector.
+            // Each rooted producer's returned map and result Arcs stay live
+            // through the caller's merge, after its own scratch guard drops.
+            let result_arc = std::mem::size_of::<PathObservationResult>()
+                + 2 * std::mem::size_of::<usize>()
+                + std::mem::align_of::<PathObservationResult>();
             let bytes = matched
-                .checked_mul(2 * std::mem::size_of::<PathObservationDemand>() + 64)
+                .checked_mul(2 * std::mem::size_of::<PathObservationDemand>() + 64 + result_arc)
+                .and_then(|n| n.checked_add(producer_maps))
                 .and_then(|n| {
                     n.checked_add(count.checked_mul(
                         std::mem::size_of::<RetainedRepositoryRoot>() * 4
                             + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
+                            + std::mem::size_of::<ResultMap>()
+                            + std::mem::size_of::<PathObservationEpoch>()
                             + 128,
-                    )?)
-                })
-                .and_then(|n| {
-                    n.checked_add(crate::runtime::path_observation::native_batch_merge_bytes(
-                        demands.len(),
-                        count.checked_add(usize::from(passthrough != 0))?,
                     )?)
                 })
                 .ok_or_else(|| {

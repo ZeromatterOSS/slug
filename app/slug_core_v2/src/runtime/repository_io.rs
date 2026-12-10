@@ -684,13 +684,31 @@ impl RepositoryMaterializer {
         #[cfg(target_os = "linux")]
         let mut sources = self.split_source_demands(token, demands)?;
         #[cfg(target_os = "linux")]
+        let merge_rows = sources.legacy.len();
+        #[cfg(target_os = "linux")]
         let mut physical =
             self.split_physical_demands(token, std::mem::take(&mut sources.legacy))?;
+        #[cfg(target_os = "linux")]
+        let _merge = self.reserve_native_batch_merge(
+            token,
+            merge_rows,
+            usize::from(!physical.legacy.is_empty()) + physical.batch_count(),
+        )?;
         #[cfg(target_os = "linux")]
         let demands = std::mem::take(&mut physical.legacy);
         let observed = observe(&root_owners, roots, demands).map_err(native_observation_error)?;
         #[cfg(target_os = "linux")]
-        let (observed, _) = physical.observe(self, token, observed, None)?;
+        let observed = {
+            let (epochs, _) = physical.observe(self, token, None)?;
+            let merged =
+                merge_native_observation_epochs(std::iter::once(&observed).chain(&epochs))?;
+            let state = self
+                .state
+                .lock()
+                .expect("repository materializer mutex poisoned");
+            physical.recheck(&state, matching_active(&state, token)?)?;
+            merged
+        };
         self.check_source_scope(self.source_scope.as_ref())?;
         let reusable = accepted
             .into_iter()
@@ -1353,12 +1371,54 @@ impl RepositoryMaterializer {
         self.observe_native_impl(token, demands, None, on_first_refusal, on_charge)
     }
 
+    #[cfg(target_os = "linux")]
+    fn reserve_native_batch_merge(
+        &self,
+        token: RepositorySessionToken,
+        rows: usize,
+        batches: usize,
+    ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
+    {
+        let bytes =
+            super::path_observation::native_batch_merge_bytes(rows, batches).ok_or_else(|| {
+                RepositorySessionError::NativeWorkspace(
+                    "native observation merge storage overflow".into(),
+                )
+            })?;
+        if bytes == 0 {
+            return Ok(None);
+        }
+        let resources = {
+            let state = self
+                .state
+                .lock()
+                .expect("repository materializer mutex poisoned");
+            matching_active(&state, token)?;
+            let domain = state.claim_domain.as_ref().ok_or_else(|| {
+                RepositorySessionError::NativeWorkspace(
+                    "missing native observation merge domain".into(),
+                )
+            })?;
+            domain.resources().clone()
+        };
+        let credit = resources.reserve(bytes, 0, 0).map_err(|error| {
+            RepositorySessionError::NativeWorkspace(
+                format!(
+                    "native observation merge refused ({rows} rows, {batches} batches): {error:?}"
+                )
+                .into(),
+            )
+        })?;
+        Ok(Some(credit))
+    }
+
     fn observe_native_impl(
         &self,
         token: RepositorySessionToken,
         demands: impl IntoIterator<Item = PathObservationDemand>,
-        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
-        certificate: Option<&PathObservationEpoch>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] certificate: Option<
+            &PathObservationEpoch,
+        >,
         #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
             &PathObservationDemand,
         ),
@@ -1392,10 +1452,20 @@ impl RepositoryMaterializer {
         #[cfg(target_os = "linux")]
         let (demands, native_input_credit) = self.collect_native_demands(token, demands)?;
         #[cfg(target_os = "linux")]
+        let merge_rows = demands.len();
+        #[cfg(target_os = "linux")]
         let mut sources = self.split_source_demands(token, demands)?;
         #[cfg(target_os = "linux")]
         let mut physical =
             self.split_physical_demands(token, std::mem::take(&mut sources.legacy))?;
+        #[cfg(target_os = "linux")]
+        let _merge = self.reserve_native_batch_merge(
+            token,
+            merge_rows,
+            usize::from(!physical.legacy.is_empty())
+                + physical.batch_count()
+                + sources.batch_count(),
+        )?;
         #[cfg(target_os = "linux")]
         let demands = std::mem::take(&mut physical.legacy);
         #[cfg(all(test, target_os = "linux"))]
@@ -1419,13 +1489,17 @@ impl RepositoryMaterializer {
         #[cfg(target_os = "linux")]
         drop(native_input_credit);
         #[cfg(target_os = "linux")]
-        let observed = observed
-            .and_then(|legacy| physical.observe(self, token, legacy, certificate))
-            .and_then(|(current, pending)| {
-                sources
-                    .observe(self, token, current, certificate)
-                    .map(|epoch| (epoch, pending))
-            });
+        let observed = observed.and_then(|legacy| {
+            let (physical_epochs, pending) = physical.observe(self, token, certificate)?;
+            let source_epochs = sources.observe(self, token, certificate)?;
+            let epoch = merge_native_observation_epochs(
+                std::iter::once(&legacy)
+                    .chain(&physical_epochs)
+                    .chain(&source_epochs),
+            )?;
+            sources.recheck(self, token)?;
+            Ok((epoch, pending))
+        });
         self.check_source_scope(self.source_scope.as_ref())?;
         let state = self
             .state
@@ -3241,6 +3315,15 @@ fn unsupported(message: &str) -> RepositoryTransportError {
 
 pub(crate) fn install(builder: &mut DiceDataBuilder) {
     install_repository_io(builder, Arc::new(LocalRepositoryIo::new()));
+}
+
+#[cfg(target_os = "linux")]
+fn merge_native_observation_epochs<'a>(
+    epochs: impl IntoIterator<Item = &'a PathObservationEpoch>,
+) -> Result<PathObservationEpoch, RepositorySessionError> {
+    super::path_observation::merge_native_batches(epochs).map_err(|_| {
+        RepositorySessionError::NativeWorkspace("mixed native observation epoch refused".into())
+    })
 }
 
 fn native_observation_error(

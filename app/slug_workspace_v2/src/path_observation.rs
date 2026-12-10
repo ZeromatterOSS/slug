@@ -1382,6 +1382,39 @@ impl PathObservationEpoch {
         })
     }
 
+    /// Publish an already ordered map without replacing its row storage.
+    #[doc(hidden)]
+    pub fn from_presorted_shared(
+        observations: SortedMap<PathObservationDemand, Arc<PathObservationResult>>,
+    ) -> Result<Self, PathObservationEpochError> {
+        for (demand, result) in &observations {
+            Self::validate_shared_row(demand, result)?;
+        }
+        Ok(Self {
+            observations: Arc::new(observations),
+        })
+    }
+
+    fn validate_shared_row(
+        demand: &PathObservationDemand,
+        result: &PathObservationResult,
+    ) -> Result<(), PathObservationEpochError> {
+        if let PathObservationResult::InputImage(image) = result {
+            if image.issued_path().as_path() != demand.path().as_path() {
+                return Err(PathObservationEpochError::InputImagePathMismatch(
+                    demand.dupe(),
+                ));
+            }
+        }
+        if demand.operation() != result.operation() {
+            return Err(PathObservationEpochError::OperationMismatch {
+                demand: demand.dupe(),
+                result_operation: result.operation(),
+            });
+        }
+        Ok(())
+    }
+
     fn compact_shared(
         mut observations: Vec<(PathObservationDemand, Arc<PathObservationResult>)>,
     ) -> Result<Vec<(PathObservationDemand, Arc<PathObservationResult>)>, PathObservationEpochError>
@@ -1390,19 +1423,7 @@ impl PathObservationEpoch {
         let mut retained = 0;
         for index in 0..observations.len() {
             let (demand, result) = &observations[index];
-            if let PathObservationResult::InputImage(image) = result.as_ref() {
-                if image.issued_path().as_path() != demand.path().as_path() {
-                    return Err(PathObservationEpochError::InputImagePathMismatch(
-                        demand.dupe(),
-                    ));
-                }
-            }
-            if demand.operation() != result.operation() {
-                return Err(PathObservationEpochError::OperationMismatch {
-                    demand: demand.dupe(),
-                    result_operation: result.operation(),
-                });
-            }
+            Self::validate_shared_row(demand, result)?;
             if retained != 0 && observations[retained - 1].0 == *demand {
                 if observations[retained - 1].1.as_ref() != result.as_ref() {
                     return Err(PathObservationEpochError::ConflictingDemand(demand.dupe()));

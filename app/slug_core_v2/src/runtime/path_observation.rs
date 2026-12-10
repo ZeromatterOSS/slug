@@ -24,6 +24,8 @@ mod scoped_file_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod source_attempt_diagnostic;
 
+#[cfg(target_os = "linux")]
+use std::collections::BinaryHeap;
 use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -49,6 +51,14 @@ use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
 use slug_workspace_v2::PathOperationResult;
 use slug_workspace_v2::WindowsOptionPathLongNameOutcome;
+#[cfg(target_os = "linux")]
+use starlark_map::Hashed;
+#[cfg(target_os = "linux")]
+use starlark_map::small_map::IterHashed;
+#[cfg(target_os = "linux")]
+use starlark_map::small_map::SmallMap;
+#[cfg(target_os = "linux")]
+use starlark_map::sorted_map::SortedMap;
 
 #[cfg(all(test, target_os = "linux"))]
 use super::dice::source_service::SourceChargeIdentity;
@@ -279,8 +289,44 @@ trait ObservationOperations {
     fn windows_option_path_long_name(&mut self, input: &[u16]) -> WindowsOptionPathLongNameOutcome;
 }
 
-/// Keep a single producer's validated table. Mixed batches retain the sorted
-/// conflict check and the first producer's row owners.
+#[cfg(target_os = "linux")]
+struct NativeMergeHead<'a> {
+    demand: Hashed<&'a PathObservationDemand>,
+    result: &'a Arc<PathObservationResult>,
+    remaining: IterHashed<'a, PathObservationDemand, Arc<PathObservationResult>>,
+    producer: usize,
+}
+
+#[cfg(target_os = "linux")]
+impl Ord for NativeMergeHead<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Reverse the heap order to visit the lowest key and its first producer.
+        other
+            .demand
+            .cmp(&self.demand)
+            .then_with(|| other.producer.cmp(&self.producer))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PartialOrd for NativeMergeHead<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl PartialEq for NativeMergeHead<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Eq for NativeMergeHead<'_> {}
+
+/// Keep a single producer's validated table. Merge multiple bounded batches
+/// in key order and retain the first producer's complete row on equality.
 #[cfg(target_os = "linux")]
 pub(super) fn merge_native_batches<'a>(
     batches: impl IntoIterator<Item = &'a PathObservationEpoch>,
@@ -294,14 +340,47 @@ pub(super) fn merge_native_batches<'a>(
     let Some(second) = batches.next() else {
         return Ok(first.clone());
     };
-    PathObservationEpoch::from_shared([first, second].into_iter().chain(batches).flat_map(
-        |epoch| {
-            epoch
-                .observations()
-                .iter()
-                .map(|(demand, result)| (demand.clone(), result.clone()))
-        },
-    ))
+    let producers = [first, second].into_iter().chain(batches);
+    let capacity = producers
+        .size_hint()
+        .1
+        .expect("native observation batches have a preflighted producer bound");
+    let mut heap = BinaryHeap::with_capacity(capacity);
+    let mut rows = 0usize;
+    for (producer, epoch) in producers.enumerate() {
+        let mut remaining = epoch.observations().iter_hashed();
+        rows = rows
+            .checked_add(remaining.len())
+            .expect("native observation batches have a preflighted row bound");
+        let (demand, result) = remaining.next().expect("nonempty producer");
+        heap.push(NativeMergeHead {
+            demand,
+            result,
+            remaining,
+            producer,
+        });
+    }
+    let mut merged = SmallMap::with_capacity(rows);
+    let mut previous: Option<(&PathObservationDemand, &Arc<PathObservationResult>)> = None;
+    while let Some(mut head) = heap.pop() {
+        let demand = head.demand.into_key();
+        if let Some((key, result)) = previous
+            && key == demand
+        {
+            if !Arc::ptr_eq(result, head.result) && result.as_ref() != head.result.as_ref() {
+                return Err(PathObservationEpochError::ConflictingDemand(demand.clone()));
+            }
+        } else {
+            merged.insert_hashed_unique_unchecked(head.demand.cloned(), head.result.clone());
+            previous = Some((demand, head.result));
+        }
+        if let Some((demand, result)) = head.remaining.next() {
+            head.demand = demand;
+            head.result = result;
+            heap.push(head);
+        }
+    }
+    PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(merged))
 }
 
 #[cfg(target_os = "linux")]
@@ -309,11 +388,20 @@ pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<us
     if batches <= 1 {
         return Some(0);
     }
-    let entry = std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>();
-    // A growing input vector can overlap its replacement. The stable sort or
-    // the final sorted map can coexist with that vector, in separate phases.
-    // Reserve the map's hashes and index in addition to its entry cells.
-    rows.max(4).checked_mul(3 * entry + 64)?.checked_add(512)
+    let heap = std::alloc::Layout::array::<NativeMergeHead<'_>>(batches).ok()?;
+    let map =
+        SmallMap::<PathObservationDemand, Arc<PathObservationResult>>::storage_bytes_for_capacity(
+            rows,
+        )?;
+    // The heap remains allocated through publication of the shared map.
+    let owner = std::alloc::Layout::new::<[usize; 2]>()
+        .extend(std::alloc::Layout::new::<
+            SortedMap<PathObservationDemand, Arc<PathObservationResult>>,
+        >())
+        .ok()?
+        .0
+        .pad_to_align();
+    heap.size().checked_add(map)?.checked_add(owner.size())
 }
 
 fn observe_with(
@@ -3503,27 +3591,47 @@ mod tests {
             path(temp.path(), "entry"),
             PathObservationOperation::Lstat,
         );
-        let make = |result| {
-            PathObservationEpoch::new([(key.clone(), PathObservationResult::Lstat(result))])
-                .unwrap()
+        let make = |key, result| {
+            PathObservationEpoch::new([(key, PathObservationResult::Lstat(result))]).unwrap()
         };
         let empty = PathObservationEpoch::empty();
-        let first = make(PathOperationResult::Missing);
-        let equal = make(PathOperationResult::Missing);
-        let conflicting = make(PathOperationResult::Present(lstat(
-            PathNodeKind::RegularFile,
-        )));
+        let first = make(key.clone(), PathOperationResult::Missing);
+        let separately_owned = demand(key.namespace(), path(temp.path(), "entry"), key.operation());
+        assert_eq!(key, separately_owned);
+        assert!(!std::ptr::eq(
+            key.path().as_path(),
+            separately_owned.path().as_path(),
+        ));
+        let equal = make(separately_owned, PathOperationResult::Missing);
+        let present = || PathOperationResult::Present(lstat(PathNodeKind::RegularFile));
+        let conflicting = make(key.clone(), present());
 
         let retained = merge_native_batches([&empty, &first, &empty]).unwrap();
         assert!(retained.shares_observations(&first));
         let merged = merge_native_batches([&first, &equal]).unwrap();
-        assert!(Arc::ptr_eq(
-            merged.get(&key).unwrap(),
-            first.get(&key).unwrap()
+        let (merged_key, merged_result) = merged.observations().get_key_value(&key).unwrap();
+        assert!(std::ptr::eq(
+            merged_key.path().as_path(),
+            key.path().as_path()
         ));
+        assert!(Arc::ptr_eq(merged_result, first.get(&key).unwrap()));
         assert_eq!(
             merge_native_batches([&first, &conflicting]),
-            Err(PathObservationEpochError::ConflictingDemand(key))
+            Err(PathObservationEpochError::ConflictingDemand(key.clone()))
+        );
+
+        let earlier = demand(key.namespace(), path(temp.path(), "a"), key.operation());
+        let both = PathObservationEpoch::new([earlier.clone(), key].map(|key| {
+            (
+                key,
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            )
+        }))
+        .unwrap();
+        let earlier_conflict = make(earlier.clone(), present());
+        assert_eq!(
+            merge_native_batches([&both, &conflicting, &earlier_conflict]),
+            Err(PathObservationEpochError::ConflictingDemand(earlier))
         );
     }
 
