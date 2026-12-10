@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -28,6 +29,81 @@ def load_script(name: str):
 
 plan_status = load_script("v2_plan_status")
 preflight = load_script("v2_test_preflight")
+
+
+class PublicBootstrapTest(unittest.TestCase):
+    def test_profile_refuses_unreviewed_admission_and_malformed_worker_pin(self) -> None:
+        from tools.v2_oracle.bootstrap_profile import profile_data
+
+        admission = b"slug-cquery-admission-v1\n"
+        expected = hashlib.sha256(admission).hexdigest()
+        pin = b"a" * 64 + b"/78616\n"
+        files = profile_data(admission, expected, pin)
+        self.assertEqual(files["admission.tsv"], admission)
+        self.assertEqual(files["worker.digest"], pin)
+        with self.assertRaisesRegex(ValueError, "reviewed SHA-256"):
+            profile_data(admission + b"changed", expected, pin)
+        with self.assertRaisesRegex(ValueError, "worker pin"):
+            profile_data(admission, expected, b"B" * 64 + b"/78616\n")
+
+    def test_native_store_waits_for_custody_and_survives_failed_retirement(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        for recovery_required in (False, True):
+            with self.subTest(recovery_required=recovery_required):
+                custody = mock.Mock(scratch=Path("/unused"), recovery_required=False)
+                storage = mock.MagicMock()
+                storage.__enter__.return_value = "/unused/store"
+                custody.stage.return_value = stage = mock.MagicMock()
+                stage.__enter__.return_value = Path("/unused/bazel-out")
+
+                def retire(*_):
+                    storage.cleanup.assert_not_called()
+                    custody.recovery_required = recovery_required
+                    if recovery_required:
+                        raise RuntimeError("custody requires recovery")
+
+                stage.__exit__.side_effect = retire
+                with mock.patch.object(public_bootstrap.tempfile, "TemporaryDirectory", return_value=storage):
+                    if recovery_required:
+                        with self.assertRaisesRegex(RuntimeError, "custody requires recovery"):
+                            with public_bootstrap._stage_with_native_store(custody, "stage1"):
+                                pass
+                        storage.cleanup.assert_not_called()
+                    else:
+                        with public_bootstrap._stage_with_native_store(custody, "stage1") as (_, store):
+                            self.assertEqual(store, Path("/unused/store"))
+                            storage.cleanup.assert_not_called()
+                        storage.cleanup.assert_called_once_with()
+
+    def test_bootstrap_receipt_requires_per_action_cache_disposition(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        action = f"{'a' * 64}/1"
+        executable = f"{'b' * 64}/2"
+        row = {
+            "success": True, "command": "build", "runtime_mode": "daemon",
+            "completed_boundary": "reapi_native_execution",
+            "reapi_actions": 1, "direct_local_actions": 0, "ac_hits": 1, "ac_misses": 0,
+            "action_digests": [action], "materialized_outputs": [executable],
+            "bootstrap_receipt": {
+                "version": 1, "planned_actions": 1, "cache_hits_by_action": [True],
+                "published_output": {
+                    "owner": "@@//app/slug_cli_v2:slug", "producer": 0,
+                    "path": "bazel-out/k8-opt/bin/app/slug_cli_v2/slug",
+                    "kind": "file", "wire_executable": True, "digest": executable,
+                },
+            },
+        }
+
+        def receipt():
+            stderr = json.dumps(row, separators=(",", ":")).encode()
+            return subprocess.CompletedProcess([], 0, b"", stderr)
+
+        self.assertEqual(public_bootstrap.build_receipt(receipt(), warm=True)[0], [action])
+        row["bootstrap_receipt"]["cache_hits_by_action"] = [False]
+        with self.assertRaisesRegex(RuntimeError, "cache disposition"):
+            public_bootstrap.build_receipt(receipt(), warm=True)
 
 
 class WorkflowHelpersTest(unittest.TestCase):

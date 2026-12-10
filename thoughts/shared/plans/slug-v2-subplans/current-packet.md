@@ -83,8 +83,8 @@ release startup, exact configured graph clock and ordered worker receipt with
 the installed cquery diagnostic disabled. A live NativeLink fixture reads the
 executable parameter input by verified digest and matches all bytes across
 cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
-Stage 1/2 output custody restores the original checkout entry after reaping
-descendants. It keeps a bounded recovery record if restoration fails.
+The public bootstrap driver runs both cold stages and retained replay under
+output custody. Restoration follows child retirement with a bounded journal.
 Bazel 9.2 Stage 0 at `1668aa088` builds the 94,932,128-byte O3 release in
 251.04 s (SHA-256 `95aa562431f2cd695a070bbdf975a86249ae1583c50ee734d3f10ff16266bb71`).
 The worker matches its pin, and the release passes one-shot and retained-daemon
