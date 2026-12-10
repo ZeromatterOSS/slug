@@ -24,9 +24,11 @@ checks pass. The protected query takes 214.02 s and retires its scratch.
 Pinned Bazel 9.2 and protected Slug O3 agree on the LALRPOP grammar input
 and generated output path consumed by Rustc. Bounded original Args replay
 returns both selected actions in 352.41 s. Ten focused O3 checks cover resumed
-replay, exact frozen ownership and conflicting carriers. The scoped public
-aquery is evidence for the rendered paths. The typed whole action graph and
-isolated REAPI fixed point remain open.
+replay, exact frozen ownership and conflicting carriers. A paired O3 test checks
+the declared grammar input and exact directory edge within the target
+configuration in Slug's retained graph and Bazel's artifact IDs. It passes in
+361.95 s and rejects a different artifact ID at the same path. Whole action
+graph parity and the isolated REAPI fixed point remain open.
 
 ### Configured publication
 

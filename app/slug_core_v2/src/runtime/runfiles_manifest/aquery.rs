@@ -5,6 +5,16 @@ use crate::runtime::AqueryTextOptions;
 use crate::runtime::aquery_text::render_aquery_text;
 use crate::runtime::aquery_text::selected_source_manifests;
 
+#[cfg(all(
+    test,
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[path = "aquery_qualification_tests.rs"]
+mod qualification_tests;
+
 #[derive(Clone)]
 struct AqueryManifestInputs {
     sources: Arc<[Arc<ObservedSourceArtifactInput>]>,
