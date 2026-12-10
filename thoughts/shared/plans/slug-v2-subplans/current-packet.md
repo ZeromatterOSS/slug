@@ -85,6 +85,10 @@ executable parameter input by verified digest and matches all bytes across
 cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
 Stage 1/2 output custody restores the original checkout entry after reaping
 descendants. It keeps a bounded recovery record if restoration fails.
+Bazel 9.2 Stage 0 at `1668aa088` builds the 94,932,128-byte O3 release in
+251.04 s (SHA-256 `95aa562431f2cd695a070bbdf975a86249ae1583c50ee734d3f10ff16266bb71`).
+The worker matches its pin, and the release passes one-shot and retained-daemon
+Query. The handoff reached cleanup of Bazel's read-only output before Stage 1.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
