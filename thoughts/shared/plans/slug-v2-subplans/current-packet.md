@@ -287,11 +287,13 @@ confirms the location and Make expansion used by Cargo build scripts. All
 503 O3 Build API, 2 parser and 24 configured integration tests pass. The full
 protected O3 query reproduces all 903 Generate entries and exits 2 with a
 physical workspace `Resource` error (624.77 s, 4,647,876 KiB peak RSS).
-The typed O3 replay reaches terminal source selection with 473,428,504 bytes
-live and refuses 92,617,120 bytes against 536,870,912 (624.77 s, 4,540,544 KiB
-peak RSS). It retains all 903 locked Generate entries. Selection clones path
-handles. The eight O3 resource controls pass and scratch is removed. Correct
-path storage accounting before changing the bank limit.
+The [source selection refusal](https://github.com/ZeromatterOSS/slug/blob/500599934137fcf42d9bc1d85f64e59507c6dfac/thoughts/shared/plans/slug-v2-subplans/current-packet.md)
+records the prior 92,617,120-byte reservation. Charge shared path backing once
+per selection occurrence. Four O3 selection, rollback and native admission
+checks pass. The locked replay clears selection, reproduces all 903 Generate
+entries and refuses 18,990,992 bytes in terminal Source reobservation, including
+18,408,512 bytes for the mixed merge (625.27 s, 4,630,964 KiB peak RSS).
+Scratch retires. Merge each producer's validated rows into one bounded table.
 
 The [prior visibility refusal](https://github.com/ZeromatterOSS/slug/blob/fa9e199c17e5c0e6fa8be0e6db8cc421fa017bf1/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
 records the full query before implicit source visibility was admitted.

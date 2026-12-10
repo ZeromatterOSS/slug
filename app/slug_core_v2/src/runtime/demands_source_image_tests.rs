@@ -60,6 +60,18 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
         scoped.clone(),
     )
     .with_additional_unscoped_paths([image.clone(), host.clone(), ordinary.clone()]);
+    let rows = [&image, &scoped, &host, &ordinary];
+    let backing: usize = rows
+        .iter()
+        .map(|row| row.path().retained_storage_bytes().unwrap())
+        .sum();
+    let descriptors = 4096
+        + 4 * std::mem::size_of_val(&selected.repository_validations()[0])
+        + rows.len() * (8 * std::mem::size_of::<PathObservationDemand>() + 256);
+    assert_eq!(
+        selected.source_selection_storage_bytes(),
+        Some(descriptors + backing)
+    );
     let original = selected.clone();
     assert_eq!(
         selected

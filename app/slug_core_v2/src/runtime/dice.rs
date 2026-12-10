@@ -9783,57 +9783,12 @@ impl NativeDemandCommand<'_> {
             .states()
             .is_some_and(|states| !states.is_empty())
         {
-            // Prepay old/new path arrays, validation rows, normalization peaks
-            // and complete borrowed path storage before partitioning. This guard
-            // follows native accepted/prior snapshots, and grants no IO authority.
-            let mut bytes = selected
-                .repository_validations()
-                .len()
-                .checked_mul(
-                    4 * std::mem::size_of::<super::demands::SelectedRepositoryValidation>(),
-                )
-                .and_then(|n| n.checked_add(4096))
-                .ok_or_else(|| {
-                    NativeDemandSessionError::Computation(anyhow::anyhow!(
-                        "source selection storage overflow"
-                    ))
-                })?;
-            for demand in selected
-                .unscoped_paths()
-                .iter()
-                .chain(selected.command_paths())
-                .chain(
-                    selected
-                        .repository_validations()
-                        .iter()
-                        .flat_map(|v| v.paths()),
-                )
-            {
-                let path = demand.path().retained_storage_bytes().ok_or_else(|| {
-                    NativeDemandSessionError::Computation(anyhow::anyhow!(
-                        "source selection path overflow"
-                    ))
-                })?;
-                bytes = bytes
-                    .checked_add(
-                        path.checked_mul(8)
-                            .and_then(|n| {
-                                n.checked_add(
-                                    8 * std::mem::size_of::<PathObservationDemand>() + 256,
-                                )
-                            })
-                            .ok_or_else(|| {
-                                NativeDemandSessionError::Computation(anyhow::anyhow!(
-                                    "source selection storage overflow"
-                                ))
-                            })?,
-                    )
-                    .ok_or_else(|| {
-                        NativeDemandSessionError::Computation(anyhow::anyhow!(
-                            "source selection storage overflow"
-                        ))
-                    })?;
-            }
+            // The credit follows native accepted and prior snapshots.
+            let bytes = selected.source_selection_storage_bytes().ok_or_else(|| {
+                NativeDemandSessionError::Computation(anyhow::anyhow!(
+                    "source selection storage overflow"
+                ))
+            })?;
             command_paths_credit = Some(
                 self.workspace_progress
                     .as_ref()

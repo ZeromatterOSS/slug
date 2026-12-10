@@ -237,6 +237,40 @@ impl SelectedWorkspaceDemands {
         self
     }
 
+    #[cfg(any(
+        test,
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )
+    ))]
+    pub(super) fn source_selection_storage_bytes(&self) -> Option<usize> {
+        // Partitioning and publication allocate descriptor tables. Each copy
+        // of a demand shares the same normalized path owner. Keep one backing
+        // allowance per input occurrence, including independent owners whose
+        // paths are structurally equal.
+        let row_storage = 8 * std::mem::size_of::<PathObservationDemand>() + 256;
+        let bytes = self
+            .repository_validations
+            .len()
+            .checked_mul(4 * std::mem::size_of::<SelectedRepositoryValidation>())?
+            .checked_add(4096)?;
+        self.unscoped_paths
+            .iter()
+            .chain(self.command_paths.iter())
+            .chain(
+                self.repository_validations
+                    .iter()
+                    .flat_map(|row| row.paths()),
+            )
+            .try_fold(bytes, |total, demand| {
+                total
+                    .checked_add(row_storage)?
+                    .checked_add(demand.path().retained_storage_bytes()?)
+            })
+    }
+
     /// Images are immutable facts of this command. Their producer namespaces
     /// never become reusable IO demands under another command's later clock.
     pub(super) fn partition_command_sources(
