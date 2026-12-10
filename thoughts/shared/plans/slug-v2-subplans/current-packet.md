@@ -48,6 +48,12 @@ remaining action fields and requested REAPI execution still need evidence.
 The current Bazel CLI executable and runfiles reach 1,379 declarations without
 C++ actions or workspace-status consumers.
 
+The protected requested Build now shares repository replay, source
+certification, normal action planning and output publication in one command.
+The diagnostic admits two exact targets. Its O3 control refuses both before
+output setup or transport when admission is absent. The installed LALRPOP
+worker receipt remains open.
+
 ### Configured publication
 
 Pinned Bazel 9.2 confirms implicit source visibility and the paired Starlark

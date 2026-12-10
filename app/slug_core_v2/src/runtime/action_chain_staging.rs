@@ -152,6 +152,16 @@ impl ActionChainStagingKey {
         }
     }
 
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn workspace(&self) -> &NormalizedAbsolutePath {
+        &self.build.workspace
+    }
+
     async fn prepare(
         &self,
         ctx: &mut DiceComputations<'_>,

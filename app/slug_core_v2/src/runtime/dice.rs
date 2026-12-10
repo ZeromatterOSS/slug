@@ -3747,6 +3747,13 @@ pub use action_chain_execution::ActionChainResult;
 pub use action_chain_execution::ActionChainStage;
 pub use action_chain_execution::ActionChainTransport;
 pub use action_chain_execution::CompletedActionFailure;
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use action_chain_execution::InstalledBuildQualification;
 pub use action_chain_execution::RequestedActionResult;
 
 #[path = "source_staging.rs"]

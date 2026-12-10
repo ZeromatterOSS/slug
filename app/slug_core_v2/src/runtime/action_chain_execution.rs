@@ -250,6 +250,31 @@ struct ActionChainExecutionRoot<'a, T, P> {
     publication: P,
 }
 
+enum ActionChainDriver {
+    Ordinary,
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    InstalledQualification,
+}
+
+/// Exact requested targets admitted to the protected Build qualification.
+#[doc(hidden)]
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InstalledBuildQualification {
+    StarlarkSyntax,
+    Slug,
+}
+
 impl<T, P: Clone> Clone for ActionChainExecutionRoot<'_, T, P> {
     fn clone(&self) -> Self {
         Self {
@@ -258,6 +283,20 @@ impl<T, P: Clone> Clone for ActionChainExecutionRoot<'_, T, P> {
             configured_output: self.configured_output,
             publication: self.publication.clone(),
         }
+    }
+}
+
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl<T: ActionChainTransport, P: PublicationPolicy<T>>
+    guest_namespace::InstalledConfiguredReplayRoot for ActionChainExecutionRoot<'_, T, P>
+{
+    fn replay_workspace(&self) -> &NormalizedAbsolutePath {
+        self.staging.workspace()
     }
 }
 
@@ -508,6 +547,7 @@ impl WorkspaceRuntime {
             crate::runtime::ArchiveDistdirPolicy::default(),
             transport,
             NoPublication,
+            ActionChainDriver::Ordinary,
         )
     }
 
@@ -577,6 +617,59 @@ impl WorkspaceRuntime {
             archive_distdirs,
             transport,
             PublishOutputs(&self.configured_output),
+            ActionChainDriver::Ordinary,
+        )
+    }
+
+    /// Run the protected self-build qualification through the ordinary action
+    /// transport in the same command that authenticates repository replay.
+    #[doc(hidden)]
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn qualify_installed_build<T: ActionChainOutputTransport>(
+        &self,
+        target: InstalledBuildQualification,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        transport: &T,
+    ) -> Result<
+        AcceptedCommand<Result<RequestedActionResult<T::Output>, BuildCommandError>>,
+        BuildCommandError,
+    > {
+        if self.installed_cquery_admission.is_none() {
+            return Err(BuildCommandError::infrastructure(
+                "installed Build qualification requires protected repository admission",
+            ));
+        }
+        let target = TargetPattern::parse(match target {
+            InstalledBuildQualification::StarlarkSyntax => {
+                "//starlark-rust/starlark_syntax:starlark_syntax"
+            }
+            InstalledBuildQualification::Slug => "//app/slug_cli_v2:slug",
+        })
+        .expect("fixed installed Build qualification target");
+        self.execute_requested_actions_with_policy(
+            &[target],
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+            transport,
+            PublishOutputs(&self.configured_output),
+            ActionChainDriver::InstalledQualification,
         )
     }
 
@@ -593,6 +686,7 @@ impl WorkspaceRuntime {
         archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
         transport: &T,
         publication: P,
+        driver: ActionChainDriver,
     ) -> Result<
         AcceptedCommand<Result<RequestedActionResult<T::Output>, BuildCommandError>>,
         BuildCommandError,
@@ -617,6 +711,7 @@ impl WorkspaceRuntime {
             ActionChainStagingKey::requested(build),
             transport,
             publication,
+            driver,
         )
         .map(|accepted| {
             accepted.map_terminal(|terminal| {
@@ -733,6 +828,7 @@ impl WorkspaceRuntime {
             ActionChainStagingKey::new(build, owner, action),
             transport,
             publication,
+            ActionChainDriver::Ordinary,
         )
         .map(|accepted| {
             accepted.map_terminal(|terminal| ActionChainResult {
@@ -756,18 +852,33 @@ impl WorkspaceRuntime {
         staging: ActionChainStagingKey,
         transport: &T,
         publication: P,
+        driver: ActionChainDriver,
     ) -> Result<AcceptedCommand<ActionChainExecutionTerminal<T::Output>>, BuildCommandError> {
-        self.drive_command(
-            request,
-            ActionChainExecutionRoot {
-                staging,
-                transport,
-                configured_output: &self.configured_output,
-                publication,
-            },
-        )
-        .map(|driven| driven.accepted)
-        .map_err(BuildCommandError::infrastructure)
+        let root = ActionChainExecutionRoot {
+            staging,
+            transport,
+            configured_output: &self.configured_output,
+            publication,
+        };
+        let driven = match driver {
+            ActionChainDriver::Ordinary => self.drive_command(request, root),
+            #[cfg(all(
+                feature = "installed-cquery-diagnostic",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            ActionChainDriver::InstalledQualification => self.drive_installed_configured_replay(
+                request,
+                root,
+                self.installed_cquery_admission
+                    .as_ref()
+                    .expect("protected admission was checked by the qualification entry point"),
+            ),
+        };
+        driven
+            .map(|driven| driven.accepted)
+            .map_err(BuildCommandError::infrastructure)
     }
 }
 

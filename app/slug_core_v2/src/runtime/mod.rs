@@ -125,6 +125,13 @@ pub use dice::BuildCommandEvaluation;
 pub use dice::CompletedActionFailure;
 pub use dice::CqueryCommandError;
 pub use dice::CqueryCommandEvaluation;
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub use dice::InstalledBuildQualification;
 pub use dice::PreparedActionChainInputs;
 pub use dice::PreparedActionPlan;
 pub use dice::PreparedAqueryText;

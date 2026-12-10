@@ -241,6 +241,48 @@ impl Fake {
         }
     }
 }
+
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn installed_build_qualification_requires_admission_before_output_or_transport() {
+    let root = Workspace::fixture_dir();
+    let runtime =
+        WorkspaceRuntime::new(root.path(), crate::runtime::ProcessHostOwner::native()).unwrap();
+    let transport = Fake::new(root.path(), Behavior::Normal);
+
+    for target in [
+        InstalledBuildQualification::StarlarkSyntax,
+        InstalledBuildQualification::Slug,
+    ] {
+        let error = runtime
+            .qualify_installed_build(
+                target,
+                BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Off,
+                &[],
+                Default::default(),
+                Default::default(),
+                Default::default(),
+                &transport,
+            )
+            .err()
+            .expect("a runtime without protected admission cannot qualify a Build");
+        assert_eq!(
+            error.to_string(),
+            "installed Build qualification requires protected repository admission"
+        );
+    }
+
+    assert_eq!(transport.starts.load(Ordering::SeqCst), 0);
+    assert!(!root.path().join("bazel-out").exists());
+}
+
 struct Session {
     inputs: crate::runtime::NativeActionChainInputs,
     attempt: usize,
