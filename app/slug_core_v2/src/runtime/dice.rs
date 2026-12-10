@@ -8791,7 +8791,32 @@ impl WorkspaceRuntime {
             registry_urls,
             repository_environment,
         };
-        self.drive_command(request, root)
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let driven = if self.installed_bootstrap_build
+            && let Some(admission) = &self.installed_cquery_admission
+            && QueryExpression::parse(expression)
+                .is_ok_and(|parsed| guest_namespace::is_bootstrap_graph_expression(&parsed))
+        {
+            self.drive_installed_configured_replay_with_clock(
+                request,
+                root,
+                admission,
+                source_service::InstalledCommandClock::BootstrapGraph,
+            )
+        } else {
+            self.drive_command(request, root)
+        };
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let driven = self.drive_command(request, root);
+        driven
             .map(|result| {
                 result
                     .accepted

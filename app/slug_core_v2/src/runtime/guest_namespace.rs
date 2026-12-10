@@ -632,7 +632,7 @@ pub(super) fn is_bootstrap_graph_target(target: &str) -> bool {
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
-fn is_bootstrap_cquery_expression(expression: &QueryExpression) -> bool {
+pub(super) fn is_bootstrap_graph_expression(expression: &QueryExpression) -> bool {
     match &expression.kind {
         slug_query_v2::QueryExpressionKind::TargetLiteral(literal) => {
             is_bootstrap_graph_target(literal)
@@ -648,13 +648,24 @@ fn is_bootstrap_cquery_expression(expression: &QueryExpression) -> bool {
     target_arch = "x86_64",
     target_pointer_width = "64"
 ))]
+impl InstalledConfiguredReplayRoot for RootQueryCommandObservationKey {
+    fn replay_workspace(&self) -> &NormalizedAbsolutePath {
+        self.workspace()
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 impl InstalledConfiguredReplayRoot for CqueryCommandRoot {
     fn replay_workspace(&self) -> &NormalizedAbsolutePath {
         &self.workspace
     }
 
     fn is_bootstrap_graph_root(&self) -> bool {
-        is_bootstrap_cquery_expression(&self.expression)
+        is_bootstrap_graph_expression(&self.expression)
     }
 }
 
@@ -674,13 +685,17 @@ fn bootstrap_graph_clock_admits_only_the_exact_graph_selectors() {
         (format!("deps({root}, 1)"), true),
         (alternate.to_owned(), false),
         (format!("deps({alternate})"), false),
+        (format!("@foreign{root}"), false),
+        (format!("deps(@foreign{root})"), false),
+        (format!("deps(set({root}))"), false),
+        ("//app/slug_cli_v2:all".to_owned(), false),
         (format!("rdeps(deps({root}), {alternate})"), false),
         (format!("set({root})"), false),
         (format!("{root} + {root}"), false),
         (format!("{root} + {alternate}"), false),
     ] {
         let expression = QueryExpression::parse(&expression).unwrap();
-        assert_eq!(is_bootstrap_cquery_expression(&expression), eligible);
+        assert_eq!(is_bootstrap_graph_expression(&expression), eligible);
     }
     for (expression, eligible) in [
         (root.to_owned(), true),

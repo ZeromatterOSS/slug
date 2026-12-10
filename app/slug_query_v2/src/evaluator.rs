@@ -115,6 +115,11 @@ impl RootQueryCommandObservationKey {
     ) -> Result<Self, QueryError> {
         RootQueryCommandKey::new(workspace, source, order, policy, completion).map(Self)
     }
+
+    #[doc(hidden)]
+    pub fn workspace(&self) -> &NormalizedAbsolutePath {
+        &self.0.workspace
+    }
 }
 
 impl fmt::Display for RootQueryCommandKey {
