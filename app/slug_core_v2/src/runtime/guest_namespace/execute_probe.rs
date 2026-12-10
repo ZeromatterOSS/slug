@@ -1,5 +1,8 @@
 use std::io::Write;
 use std::process::Command;
+use std::sync::Mutex;
+
+use slug_workspace_v2::ImageDescriptorBudgetError;
 
 use super::*;
 use crate::runtime::dice::source_service::SourceServiceLimits;
@@ -1887,6 +1890,7 @@ struct LateHostEdit<R: NativeCommandRoot> {
     root: R,
     marker: std::path::PathBuf,
     edited: Arc<AtomicBool>,
+    refresh_pressure: Arc<Mutex<Option<ImageDescriptorReservation>>>,
     terminal_labels: fn(&R::Terminal) -> Result<String, String>,
 }
 
@@ -1931,8 +1935,71 @@ impl<R: NativeCommandRoot + Sync> NativeCommandRoot for LateHostEdit<R> {
         transaction: &mut dice::DiceTransaction,
     ) -> Result<slug_bzlmod_v2::SourcePreparationOutcome<Self::Terminal>, NativeDemandSessionError>
     {
+        drop(self.refresh_pressure.lock().unwrap().take());
         self.root.compute(transaction).await
     }
+}
+
+fn pressure_first_ordinary_refresh(
+    active: &mut ActiveSelectedExtension<'_>,
+    replay: &SelectedProcessReplay,
+) -> (ImageDescriptorReservation, PathObservationEpoch) {
+    let input = active
+        .guard
+        .command()
+        .selected_extension_process
+        .as_ref()
+        .unwrap()
+        .dupe();
+    assert!(!input.has_ordinary_replay());
+    // Retire the finished tool proof before measuring headroom. Installing the
+    // same Discover input leaves the real replay advancement to resume_ordinary.
+    ActiveSelectedExtension::install_process_input(&mut active.guard, input).unwrap();
+    let command = active.guard.command();
+    let resources = &command.runtime.scratch_resources;
+    let budget = resources.descriptor_budget();
+    let prior = command.path_observations.dupe();
+    let raw = || {
+        prior
+            .observations()
+            .keys()
+            .filter(|demand| !matches!(demand.operation(), PathObservationOperation::InputImage(_)))
+    };
+    let advanced = command
+        .selected_extension_process
+        .as_ref()
+        .unwrap()
+        .advance_ordinary(replay.records().unwrap(), resources)
+        .unwrap();
+    let refresh =
+        selected_scratch_source::reserve_raw_refresh(command, "observe_raw", raw()).unwrap();
+    let demands = raw().cloned().collect::<Vec<_>>();
+    assert!(
+        !demands.is_empty(),
+        "warm selected replay must refresh raw rows"
+    );
+    // Leave slack after one charge and prove the former second charge would
+    // already fail under those conditions. Keep the prior image owners live.
+    let slack = refresh.charged_bytes() / 2;
+    let pressure = budget
+        .try_reserve(
+            (budget.limit_bytes() - budget.used_bytes())
+                .checked_sub(slack)
+                .unwrap(),
+        )
+        .unwrap();
+    assert!(matches!(
+        input_image_bridge::image_batch_credit(command, &demands),
+        Err(NativeDemandSessionError::InputImage(
+            input_image::InputImageCaptureError::DescriptorBudget(
+                ImageDescriptorBudgetError::ResourceLimit,
+            ),
+        ))
+    ));
+    drop(demands);
+    drop(refresh);
+    drop(advanced);
+    (pressure, prior)
 }
 
 fn ordinary_extension_replay<R: NativeCommandRoot + Sync>(
@@ -2227,13 +2294,22 @@ fn ordinary_extension_replay<R: NativeCommandRoot + Sync>(
     let work_deadline = replay.command_scope().work_deadline();
     let marker = workspace.join("marker");
     let resumed = if configured {
+        let (pressure, prior) = pressure_first_ordinary_refresh(&mut warm, &replay);
         let late_query = LateHostEdit {
             root: query,
             marker: marker.clone(),
             edited: Arc::new(AtomicBool::new(false)),
+            refresh_pressure: Arc::new(Mutex::new(Some(pressure))),
             terminal_labels,
         };
         let mut resumed = warm.resume_ordinary(late_query.clone(), &replay);
+        drop(prior);
+        let resume_error = resumed.as_ref().err().map(ToString::to_string);
+        assert!(
+            late_query.refresh_pressure.lock().unwrap().is_none(),
+            "warm Execute replay did not reach graph computation under descriptor pressure: {:.512}",
+            resume_error.as_deref().unwrap_or("no error")
+        );
         for process_index in [1, 0] {
             let claim = match resumed {
                 Ok(NativeCommandOutcome::Claimed(claim)) => claim,
