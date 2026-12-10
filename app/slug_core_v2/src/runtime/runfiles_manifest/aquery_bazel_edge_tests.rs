@@ -1,15 +1,62 @@
-//! Pinned Bazel jsonproto evidence for one generated-input declaration.
+//! Pinned Bazel jsonproto evidence for the typed action comparison tests.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
 
 use serde_json::Value;
 
+use super::DeclaredArgsObservation;
 use super::DeclaredEdge;
 
 const MAX_GRAPH_BYTES: usize = 16 << 20;
 
 type Index<'a> = HashMap<u32, &'a Value>;
+
+struct BazelGraph<'a> {
+    targets: Index<'a>,
+    configs: Index<'a>,
+    artifacts: Index<'a>,
+    sets: Index<'a>,
+    fragments: Index<'a>,
+}
+
+impl<'a> BazelGraph<'a> {
+    fn new(graph: &'a Value) -> Result<Self, String> {
+        let graph = Self {
+            targets: index(graph, "targets")?,
+            configs: index(graph, "configuration")?,
+            artifacts: index(graph, "artifacts")?,
+            sets: index(graph, "depSetOfFiles")?,
+            fragments: index(graph, "pathFragments")?,
+        };
+        walk(graph.fragments.keys().copied(), |fragment, push| {
+            let fragment = lookup(&graph.fragments, fragment, "path fragment")?;
+            let label = text(fragment, "label")?;
+            if label.is_empty() || matches!(label, "." | "..") || label.contains(['/', '\0']) {
+                return Err("invalid Bazel path fragment component".into());
+            }
+            if let Some(parent) = parent(fragment)? {
+                push(parent);
+            }
+            Ok(())
+        })?;
+        for artifact in graph.artifacts.values() {
+            lookup(
+                &graph.fragments,
+                id(&artifact["pathFragmentId"])?,
+                "path fragment",
+            )?;
+        }
+        Ok(graph)
+    }
+}
+
+fn read_graph(json: &[u8]) -> Result<Value, String> {
+    if json.len() > MAX_GRAPH_BYTES {
+        return Err("Bazel edge graph exceeds its receipt byte bound".into());
+    }
+    serde_json::from_slice(json).map_err(|error| error.to_string())
+}
 
 fn rows<'a>(record: &'a Value, field: &str) -> Result<&'a [Value], String> {
     match record.get(field) {
@@ -128,19 +175,9 @@ fn select_action<'a>(
     targets: &Index<'a>,
     expected: (&str, &str),
 ) -> Result<&'a Value, String> {
-    fn main_label(label: &str) -> Option<&str> {
-        let label = label.strip_prefix("@@").unwrap_or(label);
-        label.starts_with("//").then_some(label)
-    }
-
-    let expected_label = main_label(expected.0)
-        .ok_or_else(|| "the Bazel edge requires a main-repository owner".to_owned())?;
     let mut selected = None;
     for action in rows(graph, "actions")? {
-        let target = lookup(targets, id(&action["targetId"])?, "target")?;
-        if main_label(text(target, "label")?) != Some(expected_label)
-            || text(action, "mnemonic")? != expected.1
-        {
+        if !matches_action(action, targets, expected)? {
             continue;
         }
         if selected.replace(action).is_some() {
@@ -151,6 +188,22 @@ fn select_action<'a>(
         }
     }
     selected.ok_or_else(|| format!("missing Bazel action {} {}", expected.0, expected.1))
+}
+
+fn matches_action(
+    action: &Value,
+    targets: &Index<'_>,
+    expected: (&str, &str),
+) -> Result<bool, String> {
+    fn main_label(label: &str) -> Option<&str> {
+        let label = label.strip_prefix("@@").unwrap_or(label);
+        label.starts_with("//").then_some(label)
+    }
+    let expected_label = main_label(expected.0)
+        .ok_or_else(|| "the Bazel edge requires a main-repository owner".to_owned())?;
+    let target = lookup(targets, id(&action["targetId"])?, "target")?;
+    Ok(main_label(text(target, "label")?) == Some(expected_label)
+        && text(action, "mnemonic")? == expected.1)
 }
 
 fn input_artifacts(
@@ -179,15 +232,14 @@ fn input_artifacts(
 }
 
 pub(super) fn check_bazel_edge(json: &[u8], edge: &DeclaredEdge<'_>) -> Result<(), String> {
-    if json.len() > MAX_GRAPH_BYTES {
-        return Err("Bazel edge graph exceeds its receipt byte bound".into());
-    }
-    let graph: Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
-    let targets = index(&graph, "targets")?;
-    let configs = index(&graph, "configuration")?;
-    let artifacts = index(&graph, "artifacts")?;
-    let sets = index(&graph, "depSetOfFiles")?;
-    let fragments = index(&graph, "pathFragments")?;
+    let graph = read_graph(json)?;
+    let BazelGraph {
+        targets,
+        configs,
+        artifacts,
+        sets,
+        fragments,
+    } = BazelGraph::new(&graph)?;
     let producer = select_action(&graph, &targets, edge.producer)?;
     let consumer = select_action(&graph, &targets, edge.consumer)?;
 
@@ -197,25 +249,6 @@ pub(super) fn check_bazel_edge(json: &[u8], edge: &DeclaredEdge<'_>) -> Result<(
     {
         return Err("the Bazel edge requires one target configuration".into());
     }
-    walk(fragments.keys().copied(), |fragment, push| {
-        let fragment = lookup(&fragments, fragment, "path fragment")?;
-        let label = text(fragment, "label")?;
-        if label.is_empty() || matches!(label, "." | "..") || label.contains(['/', '\0']) {
-            return Err("invalid Bazel path fragment component".into());
-        }
-        if let Some(parent) = parent(fragment)? {
-            push(parent);
-        }
-        Ok(())
-    })?;
-    for artifact in artifacts.values() {
-        lookup(
-            &fragments,
-            id(&artifact["pathFragmentId"])?,
-            "path fragment",
-        )?;
-    }
-
     let mut output_id = None;
     for output in rows(producer, "outputIds")? {
         let output = id(output)?;
@@ -260,6 +293,158 @@ pub(super) fn check_bazel_edge(json: &[u8], edge: &DeclaredEdge<'_>) -> Result<(
         return Err("missing Bazel producer grammar input".into());
     }
     Ok(())
+}
+
+fn artifact_path(fragments: &Index<'_>, fragment: u32) -> Result<String, String> {
+    let mut components = Vec::new();
+    let mut next = Some(fragment);
+    while let Some(fragment) = next {
+        let row = lookup(fragments, fragment, "path fragment")?;
+        components.push(text(row, "label")?);
+        next = parent(row)?;
+    }
+    components.reverse();
+    Ok(components.join("/"))
+}
+
+fn words(action: &Value, field: &str) -> Result<Vec<String>, String> {
+    rows(action, field)?
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| format!("invalid Bazel {field} word"))
+        })
+        .collect()
+}
+
+pub(super) fn read_bazel_declared_args(json: &[u8]) -> Result<DeclaredArgsObservation, String> {
+    const SUBJECT: &str = "//:subject";
+    let graph = read_graph(json)?;
+    let index = BazelGraph::new(&graph)?;
+    let spawn = select_action(&graph, &index.targets, (SUBJECT, "SlugCompareSpawn"))?;
+    let config = id(&spawn["configurationId"])?;
+    if flag(lookup(&index.configs, config, "configuration")?, "isTool")? {
+        return Err("the Bazel declared Args probe requires a target configuration".into());
+    }
+    let mut declared_outputs = HashSet::new();
+    for action in rows(&graph, "actions")? {
+        for output in rows(action, "outputIds")? {
+            let output = id(output)?;
+            lookup(&index.artifacts, output, "artifact")?;
+            if !declared_outputs.insert(output) {
+                return Err("multiple Bazel actions declare the same artifact ID".into());
+            }
+        }
+    }
+    let inputs = input_artifacts(spawn, &index.sets, &index.artifacts)?;
+    let mut root = None;
+    let mut declared_regular_input = |name: &str| -> Result<String, String> {
+        let mut selected = None;
+        for writer in rows(&graph, "actions")? {
+            if !matches_action(writer, &index.targets, (SUBJECT, "FileWrite"))? {
+                continue;
+            }
+            let outputs = rows(writer, "outputIds")?;
+            for output in outputs {
+                let output = id(output)?;
+                let artifact = lookup(&index.artifacts, output, "artifact")?;
+                let fragment = id(&artifact["pathFragmentId"])?;
+                if matches_path(&index.fragments, fragment, name, true)?
+                    && (outputs.len() != 1
+                        || flag(artifact, "isTreeArtifact")?
+                        || flag(writer, "isExecutable")? != (name == "runner")
+                        || id(&writer["configurationId"])? != config
+                        || selected.replace((output, fragment)).is_some())
+                {
+                    return Err(format!("invalid Bazel FileWrite declaration for {name}"));
+                }
+            }
+        }
+        let (output, fragment) =
+            selected.ok_or_else(|| format!("missing Bazel FileWrite declaration for {name}"))?;
+        if !inputs.contains(&output) {
+            return Err(format!(
+                "Bazel Spawn does not consume the declared {name} artifact ID"
+            ));
+        }
+        let path = artifact_path(&index.fragments, fragment)?;
+        let (prefix, _) = path.rsplit_once('/').expect("validated generated path");
+        let root = root.get_or_insert_with(|| prefix.to_owned());
+        if root.as_str() != prefix {
+            return Err("Bazel declared Args artifacts use different configured roots".into());
+        }
+        Ok(path)
+    };
+    // Each name is matched at a distinct exact path, so a single artifact ID
+    // cannot satisfy more than one of these three writer edges.
+    let runner = declared_regular_input("runner")?;
+    let value = declared_regular_input("value.txt")?;
+    let params = declared_regular_input("recipe.params")?;
+    let [param_file] = rows(spawn, "paramFiles")? else {
+        return Err("expected one declared Bazel parameter file".into());
+    };
+    let fixed = rows(spawn, "environmentVariables")?
+        .iter()
+        .map(|pair| {
+            Ok((
+                text(pair, "key")?.to_owned(),
+                text(pair, "value")?.to_owned(),
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    Ok(DeclaredArgsObservation {
+        runner,
+        value,
+        params,
+        argv: words(spawn, "arguments")?,
+        fixed,
+        param_path: text(param_file, "execPath")?.to_owned(),
+        param_argv: words(param_file, "arguments")?,
+    })
+}
+
+pub(super) fn with_another_bazel_input_id(json: &[u8], relative_path: &str) -> Vec<u8> {
+    let mut graph = read_graph(json).unwrap();
+    let index = BazelGraph::new(&graph).unwrap();
+    let mut matching = index.artifacts.values().filter(|artifact| {
+        matches_path(
+            &index.fragments,
+            id(&artifact["pathFragmentId"]).unwrap(),
+            relative_path,
+            true,
+        )
+        .unwrap()
+    });
+    let mut alternate = (*matching.next().expect("missing input for negative control")).clone();
+    assert!(matching.next().is_none());
+    let original = alternate["id"].clone();
+    let new_id = Value::from(
+        index
+            .artifacts
+            .keys()
+            .max()
+            .unwrap()
+            .checked_add(1)
+            .unwrap(),
+    );
+    alternate["id"] = new_id.clone();
+    graph["artifacts"].as_array_mut().unwrap().push(alternate);
+    let mut replaced = false;
+    for depset in graph["depSetOfFiles"].as_array_mut().unwrap() {
+        if let Some(inputs) = depset
+            .get_mut("directArtifactIds")
+            .and_then(Value::as_array_mut)
+        {
+            for input in inputs.iter_mut().filter(|input| **input == original) {
+                *input = new_id.clone();
+                replaced = true;
+            }
+        }
+    }
+    assert!(replaced);
+    serde_json::to_vec(&graph).unwrap()
 }
 
 #[test]

@@ -1,16 +1,17 @@
-use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredSpawnActionView;
-use slug_build_api_v2::ActionOutputKind;
-use slug_build_api_v2::AnalysisArtifact;
 use slug_identity_v2::CanonicalLabel;
 
 use super::BuildCommandEvaluation;
-use crate::runtime::spawn_query_inputs::visit_declared_artifacts;
 
 #[path = "aquery_bazel_edge_tests.rs"]
 mod bazel;
+#[path = "aquery_declared_args_tests.rs"]
+mod declared_args;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edge_fixture.rs"]
 mod fixture;
+
+use declared_args::DeclaredArgsObservation;
 
 struct DeclaredEdge<'a> {
     producer: (&'a str, &'a str),
@@ -44,9 +45,16 @@ fn selected_spawn<'a>(
     ConfiguredSpawnActionView::from_configured_action(action).unwrap()
 }
 
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[test]
 #[ignore = "requires the installed qualification launcher and pinned offline Bazel fixture"]
 fn installed_lalrpop_declared_edge_matches_bazel() {
+    use slug_analysis_v2::ConfigurationKind;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisArtifact;
+
+    use crate::runtime::spawn_query_inputs::visit_declared_artifacts;
+
     let edge = DeclaredEdge {
         producer: (
             "@@//starlark-rust/starlark_syntax:build_script",

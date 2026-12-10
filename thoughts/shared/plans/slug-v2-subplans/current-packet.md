@@ -27,8 +27,11 @@ returns both selected actions in 352.41 s. Ten focused O3 checks cover resumed
 replay, exact frozen ownership and conflicting carriers. A paired O3 test checks
 the declared grammar input and exact directory edge within the target
 configuration in Slug's retained graph and Bazel's artifact IDs. It passes in
-361.95 s and rejects a different artifact ID at the same path. Whole action
-graph parity and the isolated REAPI fixed point remain open.
+361.95 s and rejects a different artifact ID at the same path.
+An ordinary O3 fixture matches Bazel 9.2's generated-file argv slots, fixed
+environment and declared multiline parameter recipe. It rejects changed
+artifact IDs, parameter paths, word order and near-match literals. Whole
+action graph parity and the isolated REAPI fixed point remain open.
 
 ### Configured publication
 
