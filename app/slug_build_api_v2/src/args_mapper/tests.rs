@@ -225,6 +225,52 @@ fn args_projection_reuses_sealed_file_atoms_and_preserves_other_bindings() {
 }
 
 #[test]
+fn args_audit_charges_original_input_cells_without_recounting_certified_arenas() {
+    use crate::PublishedNode;
+    use crate::PublishedRootSlot;
+
+    let mut builder = CallableGraphBuilder::new();
+    let node = builder.reserve().unwrap();
+    let value = AnalysisValue::string("original");
+    let atom = builder.native_atom_borrowed(&value).unwrap();
+    builder.set_node(node, PublishedNode::Native(atom)).unwrap();
+    builder
+        .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let arena = builder
+        .seal(Arc::new(TestOriginals(CALLABLE_GRAPH_NODE_LIMIT)))
+        .unwrap();
+    assert!(arena.shape().visits > CALLABLE_GRAPH_NODE_LIMIT);
+    let original = arena.value(node).unwrap();
+    let value = AnalysisValue::with_original_origin(value, original.clone()).unwrap();
+    let inputs = RetainedArgsInputs::Sequence(Arc::from([value.clone(), value.clone()]));
+    let expanded = inputs.values().unwrap();
+    assert_eq!(expanded.len(), 2);
+    assert!(expanded.iter().all(|value| {
+        value
+            .original_origin()
+            .is_some_and(|retained| retained.same_original(&original))
+    }));
+
+    let mut budget = NativeArgsBudget {
+        bytes: CALLABLE_GRAPH_BYTE_LIMIT - std::mem::size_of::<AnalysisValue>(),
+        ..NativeArgsBudget::default()
+    };
+    budget.audit(&value).unwrap();
+    assert_eq!(budget.visits, 1);
+    assert_eq!(budget.bytes(), CALLABLE_GRAPH_BYTE_LIMIT);
+    assert_eq!(
+        budget.audit(&value),
+        Err(ArgsExpansionError::Limit("native input bytes".into()))
+    );
+    let raw = AnalysisValue::list(vec![AnalysisValue::string("raw child")]);
+    assert_eq!(
+        NativeArgsBudget::default().audit_at(&raw, CALLABLE_GRAPH_DEPTH_LIMIT),
+        Err(ArgsExpansionError::Limit("native input graph".into()))
+    );
+}
+
+#[test]
 fn run_environment_native_atoms_remain_outside_args_metadata_admission() {
     let value = AnalysisValue::run_environment_info(crate::RunEnvironmentInfo::empty());
     let inputs = RetainedArgsInputs::Sequence(Arc::from([value.clone()]));

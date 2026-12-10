@@ -170,7 +170,9 @@ fn aquery_spawn_preserves_owned_args_callback_diagnostic() {
     let view = ConfiguredSpawnActionView::from_configured_action(&owner.actions()[0]).unwrap();
     let error = append_spawn(&mut String::new(), view, &NoopArgsDirectoryContext).unwrap_err();
     assert!(
-        error.contains("//:unrelated.bzl:17") && error.contains("deliberate args callback failure"),
+        error.contains("Generic //:unrelated")
+            && error.contains("//:unrelated.bzl:17")
+            && error.contains("deliberate args callback failure"),
         "{error}"
     );
 }

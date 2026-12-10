@@ -784,6 +784,7 @@ impl<'v> StarlarkValue<'v> for AnalysisConfiguredTargetValue {
 pub(crate) struct AnalysisValueMaterializer<'a> {
     heap: &'a FrozenHeap,
     budget: Option<&'a ExecutionBudget>,
+    original_replay_budget: Option<&'a ExecutionBudget>,
     depth: usize,
     originals: published::original_roots::OriginalReplay,
     capture_origins: Option<published::CaptureOrigins>,
@@ -809,6 +810,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         Self {
             heap,
             budget,
+            original_replay_budget: None,
             depth: 0,
             originals: published::original_roots::OriginalReplay::default(),
             capture_origins: None,
@@ -817,6 +819,16 @@ impl<'a> AnalysisValueMaterializer<'a> {
             depsets: SmallMap::new(),
             file_depsets: SmallMap::new(),
             symlink_depsets: SmallMap::new(),
+        }
+    }
+
+    pub(crate) fn new_with_original_replay_budget(
+        heap: &'a FrozenHeap,
+        budget: &'a ExecutionBudget,
+    ) -> Self {
+        Self {
+            original_replay_budget: Some(budget),
+            ..Self::new(heap)
         }
     }
 
@@ -833,7 +845,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         original: &slug_build_api_v2::PublishedValueRef,
     ) -> starlark::Result<FrozenValue> {
         use published::original_roots::ReplayError;
-        let budget = self.budget;
+        let budget = self.original_replay_budget.or(self.budget);
         let replay_error = |error| match error {
             ReplayError::Limit(limit) => limit.into(),
             ReplayError::Invalid(message) => projection_error(message),

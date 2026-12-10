@@ -355,7 +355,7 @@ fn append_spawn(
     {
         let argv = spawn
             .render_argv_with_context(args_context)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| format!("{} {target}: {error}", spawn.mnemonic()))?;
         append_command_line(
             output,
             &configuration_token,

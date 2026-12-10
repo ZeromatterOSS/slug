@@ -88,6 +88,55 @@ mapper = make()
     );
 }
 
+#[tokio::test]
+async fn args_runtime_replays_original_provider_with_checked_projection() {
+    use super::super::FrozenPublisher;
+    use super::super::Publisher;
+    use super::super::graph::loaded_source::LoadedSource;
+    use crate::analysis_value::AnalysisValueLowerer;
+
+    let loaded = LoadedSource::new(
+        "Crate = provider(fields=['output'])\n\
+         Alias = provider(fields=['dep', 'name'])\n\
+         def entry(output): return Alias(dep=Crate(output=output), name='renamed')\n",
+    )
+    .await;
+    let module = Module::new();
+    let output = module
+        .frozen_heap()
+        .alloc(AnalysisArtifactValue::new(source("libvalue.rlib")))
+        .to_value();
+    let provider = loaded.invoke(&module, output);
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = Publisher::new(&module);
+    let row = publisher.capture(provider, &mut lowerer).unwrap();
+    let draft = publisher.seal(&mut lowerer).unwrap();
+    drop(lowerer);
+    let frozen = module.freeze().unwrap();
+    let publisher =
+        FrozenPublisher::from_draft(draft, frozen.owned_extra_value().unwrap()).unwrap();
+    let input = publisher.value(row).unwrap();
+    assert!(input.original_origin().unwrap().original_slot().is_some());
+    drop((publisher, frozen, loaded));
+
+    let callback = mapper(
+        "def mapper(value): return '--extern={}={}'.format(value.name, value.dep.output.path)\n",
+    );
+    assert_eq!(
+        callback
+            .map_batch(std::slice::from_ref(&input), &NoopArgsDirectoryContext)
+            .unwrap(),
+        ["--extern=renamed=pkg/libvalue.rlib"],
+    );
+    let consumer = Module::new();
+    let budget = ExecutionBudget::new(0, CALLABLE_GRAPH_BYTE_LIMIT, CALLABLE_GRAPH_DEPTH_LIMIT);
+    let mut materializer =
+        AnalysisValueMaterializer::new_with_original_replay_budget(consumer.frozen_heap(), &budget);
+    assert!(materializer.value(&AnalysisValue::string("raw")).is_ok());
+    assert!(materializer.value(&input).is_err());
+    assert_eq!(budget.check(), Err(ExecutionLimit::Work));
+}
+
 #[derive(Debug)]
 struct Children(Vec<AnalysisArtifact>);
 impl ArgsDirectoryContext for Children {
@@ -364,5 +413,16 @@ def mapper(value, directory):
             Err(ArgsExpansionError::Limit(_))
         ),
         "the same real callback must still obey its cumulative output quota"
+    );
+}
+
+#[test]
+fn args_runtime_roots_the_full_admitted_scalar_batch() {
+    let values = vec![AnalysisValue::string("x"); CALLABLE_GRAPH_NODE_LIMIT];
+    assert!(
+        mapper("def mapper(x): return None\n")
+            .map_batch(&values, &NoopArgsDirectoryContext)
+            .unwrap()
+            .is_empty()
     );
 }

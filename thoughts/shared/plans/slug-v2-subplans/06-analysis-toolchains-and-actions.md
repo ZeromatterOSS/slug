@@ -517,8 +517,9 @@ A borrowed scratch capability classifies reviewed producer tables, validation
 arrays and the provisional allowance for per-row outward wrappers. Successful
 seal excludes those charges from the stored byte certificates after validation.
 Projection admits the exact retained arena union and pays actual outward
-allocations under the 128 MiB combined projection bank. Native Args replay
-uses the conservative row forecast in its existing graph envelope. Root
+allocations under the 128 MiB combined projection bank. Native Args charges
+retained input handles and admits original slot replay, scratch and frozen
+owner references in the bounded callback batch. Root
 vectors, source output, native, owner and shared bodies carry retained charges.
 Projection memo growth pays for both live tables and releases the replaced
 allocation once the new table owns the entries.

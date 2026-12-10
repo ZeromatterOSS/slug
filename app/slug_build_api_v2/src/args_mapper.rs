@@ -157,6 +157,14 @@ impl RetainedArgsInputs {
         }
     }
     pub fn values(&self) -> Result<Vec<AnalysisValue>, ArgsExpansionError> {
+        self.values_with_storage_charge().map(|(values, _)| values)
+    }
+
+    /// Collect the inputs and report their already audited storage charge.
+    #[doc(hidden)]
+    pub fn values_with_storage_charge(
+        &self,
+    ) -> Result<(Vec<AnalysisValue>, usize), ArgsExpansionError> {
         let mut values = Vec::new();
         let mut budget = NativeArgsBudget::default();
         let mut add = |value: &AnalysisValue| {
@@ -176,7 +184,7 @@ impl RetainedArgsInputs {
             }
             Self::Depset(s) => s.visit(add)?,
         }
-        Ok(values)
+        Ok((values, budget.bytes()))
     }
     pub(crate) fn publication_eq_with(&self, other: &Self, state: &mut PublicationEqState) -> bool {
         match (self, other) {
@@ -218,7 +226,6 @@ fn expansion_value(value: &AnalysisValue) -> &AnalysisValue {
 pub(crate) struct NativeArgsBudget {
     visits: usize,
     bytes: usize,
-    arenas: fxhash::FxHashSet<crate::PublishedArenaIdentity>,
 }
 impl NativeArgsBudget {
     pub(crate) fn bytes(&self) -> usize {
@@ -248,23 +255,9 @@ impl NativeArgsBudget {
                         "input original slot missing".into(),
                     ));
                 }
-                if self.arenas.insert(origin.arena().identity()) {
-                    let shape = origin.arena().shape();
-                    self.visits = self
-                        .visits
-                        .checked_add(shape.visits)
-                        .ok_or_else(|| ArgsExpansionError::Limit("native arena visits".into()))?;
-                    if self.visits > CALLABLE_GRAPH_NODE_LIMIT
-                        || shape.edges > CALLABLE_GRAPH_EDGE_LIMIT
-                    {
-                        return Err(ArgsExpansionError::Limit("native arena graph".into()));
-                    }
-                    bytes = bytes
-                        .checked_add(shape.bytes)
-                        .zip(origin.arena().projection_forecast_bytes())
-                        .and_then(|(retained, projected)| retained.checked_add(projected))
-                        .ok_or_else(|| ArgsExpansionError::Limit("native arena bytes".into()))?;
-                }
+                // The clone holds the existing immutable publication. Charge
+                // its input cell here. The runtime separately admits the work
+                // and scratch needed to read the bound original slot.
                 self.bytes = self
                     .bytes
                     .checked_add(bytes)

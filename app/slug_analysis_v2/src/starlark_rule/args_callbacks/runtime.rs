@@ -12,16 +12,20 @@ use slug_build_api_v2::ArgsDirectoryContext;
 use slug_build_api_v2::ArgsExpansionError;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RuntimeMapper;
+use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_BYTE_LIMIT;
+use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_DEPTH_LIMIT;
+use slug_build_api_v2::callable_graph::CALLABLE_GRAPH_NODE_LIMIT;
 use starlark::PrintHandler;
 use starlark::PrintLocation;
 use starlark::environment::Module;
 use starlark::eval::Evaluator;
+use starlark::eval::ExecutionBudget;
+use starlark::eval::ExecutionLimit;
 use starlark::eval::inspect_def;
 use starlark::values::OwnedFrozenValue;
 use starlark::values::Value;
 use starlark::values::ValueLike;
 use starlark::values::list::ListRef;
-use starlark::values::tuple::AllocTuple;
 use starlark::values::tuple::TupleRef;
 
 use super::directory::DirectoryExpander;
@@ -105,6 +109,10 @@ impl Stop {
     }
 }
 
+fn projection_limit(limit: ExecutionLimit) -> ArgsExpansionError {
+    ArgsExpansionError::Limit(format!("callback projection: {limit}").into())
+}
+
 impl RuntimeMapper for StarlarkRuntimeMapper {
     fn map_batch(
         &self,
@@ -115,11 +123,15 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
             return Err(ArgsExpansionError::Limit("input count".into()));
         }
         // Reuse the native graph audit before copying or materializing inputs.
-        let values = RetainedArgsInputs::Sequence(Arc::from(values)).values()?;
+        let (values, storage_bytes) =
+            RetainedArgsInputs::Sequence(Arc::from(values)).values_with_storage_charge()?;
         let module = Module::new();
         let start = Instant::now();
         let stopped = Cell::new(None);
         let check = || {
+            if stopped.get().is_some() {
+                return true;
+            }
             let reason = if context.is_cancelled()
                 || self.cancellation.as_ref().is_some_and(|cancel| cancel())
             {
@@ -144,34 +156,60 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
         if check() {
             return Err(stopped.get().unwrap().error());
         }
-        let callable = self.callable.owned_value(module.frozen_heap());
+        // The input-count gate already bounds the fixed work of rooting
+        // each input and the two callback roots. Keep that work separate
+        // from the existing allowance for original-slot replay.
+        let root_count = values.len() + 2;
+        let root_tuple_work = root_count + 1;
+        let budget = ExecutionBudget::new(
+            CALLABLE_GRAPH_NODE_LIMIT + root_tuple_work,
+            self.limits.heap_bytes.min(CALLABLE_GRAPH_BYTE_LIMIT),
+            CALLABLE_GRAPH_DEPTH_LIMIT,
+        );
+        budget.charge(0, storage_bytes).map_err(projection_limit)?;
+        let heap = module.frozen_heap();
+        let callable = self
+            .callable
+            .owned_value_budgeted(heap, &budget)
+            .map_err(projection_limit)?;
         let with_directory =
             inspect_def(callable, None).is_some_and(|def| def.parameter_count() >= 2);
-        let expander = module.frozen_heap().alloc(DirectoryExpander).to_value();
-        let mut materializer = AnalysisValueMaterializer::new(module.frozen_heap());
-        let mut inputs = Vec::with_capacity(values.len());
+        let expander = heap
+            .alloc_budgeted_simple(&budget, || DirectoryExpander)
+            .map_err(projection_limit)?;
+        let mut materializer =
+            AnalysisValueMaterializer::new_with_original_replay_budget(heap, &budget);
+        let mut roots = Vec::new();
+        budget
+            .reserve_vec(&mut roots, root_count)
+            .map_err(projection_limit)?;
+        roots.push(callable.unpack_frozen().expect("owned callback is frozen"));
+        roots.push(expander);
         for value in &values {
             if check() {
                 return Err(stopped.get().unwrap().error());
             }
-            inputs.push(
-                materializer
-                    .value(value)
-                    .map_err(|error| ArgsExpansionError::Unsupported(error.into()))?,
-            );
+            roots.push(materializer.value(value).map_err(|error| {
+                if check() {
+                    return stopped.get().unwrap().error();
+                }
+                budget.check().err().map_or_else(
+                    || ArgsExpansionError::Unsupported(error.into()),
+                    projection_limit,
+                )
+            })?);
         }
+        budget.check().map_err(projection_limit)?;
         // All inputs are frozen and owned by this module; root them before any
         // evaluator GC. No moving Value is retained in borrowed host state.
-        let mut roots = Vec::with_capacity(inputs.len() + 2);
-        roots.push(callable);
-        roots.push(expander);
-        roots.extend(inputs.iter().map(|value| value.to_value()));
         // Loading builtins own extra_value's scratch-root ABI. Keep this batch
         // in a traced transient-module slot so their cache updates cannot
         // reinterpret or replace the callback, expander and input roots.
         module.set(
             "__slug_args_batch_roots",
-            module.heap().alloc(AllocTuple(roots)),
+            heap.alloc_budgeted_tuple(&budget, &roots)
+                .map_err(projection_limit)?
+                .to_value(),
         );
         let directory = DirectoryRuntime {
             context,
@@ -187,11 +225,11 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
         eval.set_check_cancelled(Box::new(&check));
         let mut output = Vec::new();
         let mut output_bytes = 0usize;
-        for input in inputs {
+        for input in roots.into_iter().skip(2) {
             if check() {
                 return Err(stopped.get().unwrap().error());
             }
-            let arguments = [input.to_value(), expander];
+            let arguments = [input.to_value(), expander.to_value()];
             let result = eval
                 .eval_function(
                     callable,

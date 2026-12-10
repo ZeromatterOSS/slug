@@ -539,12 +539,6 @@ impl PublishedValueArena {
     pub fn shape(&self) -> PublicationShape {
         self.0.shape
     }
-
-    pub(crate) fn projection_forecast_bytes(&self) -> Option<usize> {
-        self.0
-            .projection_rows
-            .checked_mul(crate::analysis_value::published_projection_forecast())
-    }
 }
 impl PublishedValueRef {
     pub fn identity(&self) -> PublishedValueIdentity {
