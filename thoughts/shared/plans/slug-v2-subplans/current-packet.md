@@ -72,9 +72,9 @@ mode. Its SHA-256 is
 `884536a06dc38fc5cefb05f92137d4c176a5351fef8ac49d9953d9523ad95e6b`.
 Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
 guard covers the single scratch directory, which retires after the gate.
-The optional Rustc witness finds the exact argument and input leaf. Its
-mode expectation conflicts with executable virtual inputs in pinned Bazel
-and Slug. CAS payload comparison and the public Stage 1/2 fixed point remain open.
+Verified CAS witnesses bind the root Rustc parameter file and read each Action's
+Command and input-root digests within the existing scratch scope. Cold comparison
+keeps exact ordering and multiplicity while allowing Stage 2 to attempt replay.
 
 The public release embeds the reviewed helper, worker, admission and worker pin.
 Bazel 9.2 verifies the release Rustc bindings. Raw refresh now uses one

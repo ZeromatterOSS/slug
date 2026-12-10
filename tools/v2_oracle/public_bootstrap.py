@@ -26,6 +26,9 @@ from tools.v2_oracle_lib.bounded_process import capture
 from tools.v2_oracle_lib.manifest import collect_manifest
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
+from .bootstrap_action_witness import (
+    MAX_ACTIONS, capture_components, compare_components, summarize_components,
+)
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
@@ -145,7 +148,7 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
     count = receipt.get("planned_actions")
     actions = row["action_digests"]
     hits = receipt.get("cache_hits_by_action")
-    if (receipt.get("version") != 1 or type(count) is not int or not 0 < count <= 4096
+    if (receipt.get("version") != 1 or type(count) is not int or not 0 < count <= MAX_ACTIONS
             or row["runtime_mode"] != "daemon" or row["completed_boundary"] != "reapi_native_execution"
             or (row["reapi_actions"], row["direct_local_actions"], row["ac_hits"], row["ac_misses"])
             != (count, 0, count if warm else 0, 0 if warm else count)
@@ -352,6 +355,9 @@ def run_stages(custody, options):
                   "--@rules_rust//rust/toolchain/channel=nightly", *repo_env]
     report = getattr(options, "report", _report_checkpoint)
     verify_parameters = getattr(options, "verify_parameters", None)
+    action_harness = getattr(options, "action_witness_harness", None)
+    if action_harness is not None:
+        action_harness = action_harness.resolve(strict=True)
     stage0 = options.stage0.absolute()
     nativelink = options.nativelink.resolve(strict=True)
     size = nativelink.stat().st_size
@@ -363,6 +369,7 @@ def run_stages(custody, options):
     rows = {}
     graph_matches = {}
     cold_matches = {}
+    action_component_comparison = None
     binary, expected = stage0, options.stage0_digest
 
     for number in (1, 2):
@@ -413,6 +420,16 @@ def run_stages(custody, options):
             cold_digests = _build_digests(actions, output)
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
                    output=output, seconds=cold_seconds, **cold_digests)
+            components = component_receipt = None
+            if action_harness is not None:
+                try:
+                    components = capture_components(
+                        action_harness, scratch, workspace, env, backend.endpoint, actions,
+                    )
+                    component_receipt = summarize_components(components, receipt["producer"])
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    component_receipt = {"error": str(error)[-1200:]}
+                report("public_bootstrap_action_components", stage=name, receipt=component_receipt)
             parameter = None
             if verify_parameters is not None:
                 try:
@@ -427,6 +444,12 @@ def run_stages(custody, options):
             if daemon.sample() != generation:
                 raise RuntimeError("installed daemon generation changed after graph capture")
             if number == 2:
+                if first_components is not None and components is not None:
+                    action_component_comparison = compare_components(
+                        first_actions, actions, first_components, components,
+                    )
+                    report("public_bootstrap_action_component_comparison",
+                           **action_component_comparison)
                 for verb, first in rows["stage1"]["graphs"].items():
                     second = graphs[verb]
                     graph_matches[verb] = "sha256" in first and first == second
@@ -473,6 +496,7 @@ def run_stages(custody, options):
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
                 "cold_actions": len(actions), "output": output, "graphs": graphs,
                 "rustc_parameter": parameter,
+                "action_components": component_receipt,
                 "retained_hits": len(actions) if number == 2 else 0,
             }
         if number == 1:
@@ -485,15 +509,24 @@ def run_stages(custody, options):
             first_actions = actions
             first_inventory = inventory
             first_cold_digests = cold_digests
+            first_components = components
     if verify_parameters is not None:
         first = rows["stage1"]["rustc_parameter"]
         graph_matches["rustc_parameter"] = (
             isinstance(first, dict) and "digest" in first and first == rows["stage2"]["rustc_parameter"]
         )
+    action_components_verified = (
+        action_harness is None
+        or (action_component_comparison is not None
+            and action_component_comparison["equal_action_component_conflicts"] == 0)
+    )
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
-        "receipt_checks_passed": all(cold_matches.values()) and all(graph_matches.values()),
+        "action_component_comparison": action_component_comparison,
+        "receipt_checks_passed": (
+            all(cold_matches.values()) and all(graph_matches.values()) and action_components_verified
+        ),
     }
 
 
@@ -503,6 +536,8 @@ def main() -> int:
     parser.add_argument("--stage0-digest", required=True, help="reviewed SHA-256/size")
     parser.add_argument("--profile", type=Path, required=True, help="approved Stage 0 profile receipt")
     parser.add_argument("--nativelink", type=Path, required=True)
+    parser.add_argument("--action-witness-harness", type=Path,
+                        help="compiled slug_reapi_v2 test harness for verified Action CAS evidence")
     parser.add_argument("--repo-env", action="append", required=True, metavar="NAME=VALUE",
                         help="reviewed repository environment override, repeated as needed")
     parser.add_argument("--scratch-parent", type=Path, required=True)

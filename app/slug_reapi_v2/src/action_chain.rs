@@ -1134,6 +1134,9 @@ mod files_to_run_tests;
 #[cfg(all(test, target_os = "linux", target_env = "gnu"))]
 mod artifact_symlink_tests;
 
+#[cfg(all(test, target_os = "linux"))]
+mod bootstrap_action_witness;
+
 #[cfg(all(
     test,
     target_os = "linux",

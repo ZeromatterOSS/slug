@@ -33,6 +33,44 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_action_component_capture_retires_input_and_output_on_invalid_receipt(self) -> None:
+        from tools.v2_oracle import bootstrap_action_witness as witness
+
+        action = f"{'a' * 64}/188"
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+
+            def capture(_args, *, env, **_options):
+                self.assertEqual(Path(env["SLUG_V2_BOOTSTRAP_ACTIONS"]).read_text(), action + "\n")
+                Path(env["SLUG_V2_BOOTSTRAP_ACTION_COMPONENTS"]).write_bytes(b"short")
+                return subprocess.CompletedProcess([], 0, b"1 passed; 0 failed; 0 ignored", b"")
+
+            with mock.patch.object(witness, "capture", side_effect=capture):
+                with self.assertRaisesRegex(RuntimeError, "invalid component file"):
+                    witness.capture_components(Path("harness"), scratch, scratch, {}, "loopback", [action])
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_action_components_report_changed_slots_and_selected_root(self) -> None:
+        from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
+
+        def digest(byte, size):
+            return bytes([byte]) * 32 + size.to_bytes(8, "little")
+
+        command, root = digest(11, 128), digest(12, 0)
+        new_command, new_root = digest(13, 129), digest(14, 328)
+        first = (command + root) * 5
+        second = (command + root) + (command + new_root) + (new_command + root)
+        second += (new_command + new_root) + (command + root)
+        seen = compare_components(
+            ["same", "a", "b", "c", "d"], ["same", "e", "f", "g", "h"], first, second,
+        )
+        for kind in ("command_only", "input_root_only", "both_component", "other_action_fields"):
+            self.assertEqual(seen[f"{kind}_slots"], 1)
+        self.assertEqual(seen["equal_action_component_conflicts"], 0)
+        self.assertEqual(seen["first_difference"]["ordinal"], 1)
+        self.assertEqual(summarize_components(second, 1)["selected"]["input_root_digest"],
+                         f"{'0e' * 32}/328")
+
     def test_action_difference_distinguishes_reordering_and_changed_multiplicity(self) -> None:
         from tools.v2_oracle.public_bootstrap import _action_difference, _build_digests
 
