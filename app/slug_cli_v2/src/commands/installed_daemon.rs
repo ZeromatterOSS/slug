@@ -28,6 +28,7 @@ use std::time::Instant;
 use anyhow::Context;
 use slug_core_v2::runtime::WorkspaceRuntime;
 use slug_server_v2::ManagedDaemonConnection;
+use slug_server_v2::ManagedStartupProfile;
 use slug_server_v2::ManagedWorkspace;
 
 pub(super) const CHILD_ROLE: &str = "--installed-daemon-startup-v1";
@@ -53,11 +54,18 @@ pub(super) fn pid_path(base: &Path) -> PathBuf {
     base.join(CONTROL).join(LIVE).join(PID)
 }
 
-pub(super) fn connect(base: &Path, workspace: &Path) -> anyhow::Result<ManagedDaemonConnection> {
+pub(super) fn connect(
+    base: &Path,
+    workspace: &Path,
+    helper: &'static [u8],
+    cquery_admission: Option<&'static [u8]>,
+) -> anyhow::Result<ManagedDaemonConnection> {
+    let profile = ManagedStartupProfile::for_installed_image(helper, cquery_admission)?;
     let workspace = ManagedWorkspace::pin(
         workspace,
         open_workspace_root(Path::new("."))?,
         open_workspace_root,
+        profile,
     )?;
     let socket = ensure(base, &workspace)?;
     ManagedDaemonConnection::connect(&socket, workspace)
@@ -231,10 +239,12 @@ fn prepare(
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
 
+    let profile = ManagedStartupProfile::for_installed_image(helper, cquery_admission)?;
     let workspace = ManagedWorkspace::pin(
         workspace,
         open_workspace_root(workspace)?,
         open_workspace_root,
+        profile,
     )?;
     // The child re-executes the same image and receives its embedded admission
     // through the entry point.
@@ -679,11 +689,14 @@ mod tests {
         )
     }
 
-    fn pin_workspace(path: &Path) -> ManagedWorkspace {
+    fn pin_workspace(path: &Path, cquery_admission: Option<&'static [u8]>) -> ManagedWorkspace {
+        let profile =
+            ManagedStartupProfile::for_installed_image(b"test helper", cquery_admission).unwrap();
         ManagedWorkspace::pin(
             path,
             open_workspace_root(path).unwrap(),
             open_workspace_root,
+            profile,
         )
         .unwrap()
     }
@@ -694,7 +707,7 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let live = root.0.join(LIVE);
         let (mut parent, mut child) = channel_pair();
-        let workspace = pin_workspace(&root.0);
+        let workspace = pin_workspace(&root.0, None);
         assert!(!live.exists());
         parent.send(COMMIT, "").unwrap();
         generation
@@ -721,7 +734,7 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let live = root.0.join(LIVE);
         let (mut parent, mut child) = channel_pair();
-        let workspace = pin_workspace(&root.0);
+        let workspace = pin_workspace(&root.0, None);
         parent.stream.shutdown(Shutdown::Write).unwrap();
         assert!(
             generation
@@ -742,10 +755,10 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let workspace = root.0.join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let expected = pin_workspace(&workspace);
+        let expected = pin_workspace(&workspace, None);
         fs::rename(&workspace, root.0.join("moved")).unwrap();
         fs::create_dir(&workspace).unwrap();
-        let actual = pin_workspace(&workspace);
+        let actual = pin_workspace(&workspace, None);
         assert_eq!(expected.path(), actual.path());
 
         let live = root.0.join(LIVE);
@@ -762,6 +775,39 @@ mod tests {
         assert!(worker.join().unwrap().is_err());
         assert!(!live.exists());
         assert!(!root.0.join(STAGE).exists());
+    }
+
+    #[test]
+    fn parent_refuses_a_different_startup_profile_before_commit() {
+        let root = TestRoot::new();
+        let expected = pin_workspace(&root.0, None);
+        let actual = pin_workspace(&root.0, Some(b"test admission"));
+        let (mut generation, listener) = root.stage();
+        let stage = generation.path.clone();
+        let live = root.0.join(LIVE);
+        let child_live = live.clone();
+        let (mut parent, mut child) = channel_pair();
+        let worker = std::thread::spawn(move || {
+            let result = generation.commit(child_live, &mut child, &actual, actual.path());
+            drop(listener);
+            result
+        });
+
+        let error = commit_child_binding(&expected, &mut parent).unwrap_err();
+        assert_eq!(error.to_string(), "managed daemon startup profile mismatch");
+        assert!(stage.join(PID).is_file());
+        assert!(!live.exists());
+        let contender = open_lock(&root.0, false).unwrap();
+        assert!(matches!(
+            contender.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+
+        drop(parent);
+        assert!(worker.join().unwrap().is_err());
+        assert!(!stage.exists());
+        assert!(!live.exists());
+        contender.try_lock().unwrap();
     }
 
     #[test]

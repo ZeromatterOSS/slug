@@ -131,6 +131,11 @@ direct-dependent checks, one broader integration sweep, a fresh default CLI
 and justified public Rust cquery at a fresh unused destination. Independent
 final review precedes activation.
 
+The installed daemon verifies the running image, bundled helper and optional
+Execute admission in both startup and the command prelude. One server and
+eight CLI O3 checks cover same-base profile refusal, legacy frames, generation
+cleanup and workspace revalidation.
+
 The Stage 10 action graph comparison and isolated REAPI fixed point follow
 the configured correctness gate. See [bootstrap readiness][readiness].
 

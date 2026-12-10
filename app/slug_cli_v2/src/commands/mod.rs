@@ -132,9 +132,11 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed { .. } => {
-                installed_daemon::connect(output_base, _workspace).map(DaemonConnection::Managed)
-            }
+            Self::Installed {
+                helper,
+                cquery_admission,
+            } => installed_daemon::connect(output_base, _workspace, helper, cquery_admission)
+                .map(DaemonConnection::Managed),
         }
     }
 }

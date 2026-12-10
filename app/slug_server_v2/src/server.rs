@@ -402,6 +402,8 @@ mod managed_workspace;
 #[cfg(target_os = "linux")]
 pub use managed_workspace::ManagedDaemonConnection;
 #[cfg(target_os = "linux")]
+pub use managed_workspace::ManagedStartupProfile;
+#[cfg(target_os = "linux")]
 pub use managed_workspace::ManagedWorkspace;
 
 /// Run the daemon server on the given Unix socket path. Blocks until a

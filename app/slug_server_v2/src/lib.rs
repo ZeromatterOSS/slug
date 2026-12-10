@@ -1117,6 +1117,8 @@ pub use server::DaemonResponse;
 #[cfg(target_os = "linux")]
 pub use server::ManagedDaemonConnection;
 #[cfg(target_os = "linux")]
+pub use server::ManagedStartupProfile;
+#[cfg(target_os = "linux")]
 pub use server::ManagedWorkspace;
 pub use server::QueryRequest;
 pub use server::RUN_ENVIRONMENT_TO_CLEAR;

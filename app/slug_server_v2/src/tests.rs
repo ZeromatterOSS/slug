@@ -3948,6 +3948,7 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
     use std::net::Shutdown;
     use std::os::unix::net::UnixListener;
     use std::os::unix::net::UnixStream;
+    use std::time::Duration;
 
     use slug_core_v2::runtime::ProcessHostOwner;
     use slug_core_v2::runtime::WorkspaceRuntime;
@@ -3976,22 +3977,33 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server_path = socket.clone();
     let server_workspace = workspace.clone();
+    let installed = crate::ManagedStartupProfile::for_installed_image(b"helper", None).unwrap();
+    let foreign_admission =
+        crate::ManagedStartupProfile::for_installed_image(b"helper", Some(b"")).unwrap();
+    let foreign_helper =
+        crate::ManagedStartupProfile::for_installed_image(b"alternate-helper", None).unwrap();
     let server = std::thread::spawn(move || {
         let runtime = WorkspaceRuntime::new(&server_workspace, ProcessHostOwner::native()).unwrap();
         let workspace = crate::ManagedWorkspace::pin(
             runtime.workspace(),
             open_directory(runtime.workspace()).unwrap(),
             open_directory,
+            installed,
         )
         .unwrap();
         crate::serve_managed_listener(listener, &server_path, runtime, workspace).unwrap();
     });
-    let connect = |path: &Path| {
-        let workspace =
-            crate::ManagedWorkspace::pin(path, open_directory(path).unwrap(), open_directory)
-                .unwrap();
-        crate::ManagedDaemonConnection::connect(&socket, workspace)
+    let connect_profile = |socket: &Path, path: &Path, profile| {
+        let workspace = crate::ManagedWorkspace::pin(
+            path,
+            open_directory(path).unwrap(),
+            open_directory,
+            profile,
+        )
+        .unwrap();
+        crate::ManagedDaemonConnection::connect(socket, workspace)
     };
+    let connect = |path: &Path| connect_profile(&socket, path, installed);
     let query = || {
         DaemonRequest::Query(QueryRequest {
             expression: "allpaths(//:linear_start, //:linear_end)".into(),
@@ -4020,6 +4032,15 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
         assert_eq!(error.to_string(), "managed daemon workspace mismatch");
     };
     mismatch(foreign.path());
+    for profile in [foreign_admission, foreign_helper] {
+        let refusal = connect_profile(&socket, &workspace, profile)
+            .err()
+            .expect("foreign startup profile refused before dispatch");
+        assert_eq!(
+            refusal.to_string(),
+            "managed daemon startup profile mismatch"
+        );
+    }
 
     // Empty readiness probes and the legacy raw command body carry no
     // workspace proof. The managed listener must not dispatch either.
@@ -4029,7 +4050,34 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
     raw.shutdown(Shutdown::Write).unwrap();
     let mut refusal = [0; 5];
     raw.read_exact(&mut refusal).unwrap();
-    assert_eq!(&refusal, b"SWK\x01\x01");
+    assert_eq!(&refusal, b"SWK\x02\x01");
+    let mut previous = UnixStream::connect(&socket).unwrap();
+    previous
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    previous.write_all(b"SWK\x01").unwrap();
+    previous.read_exact(&mut refusal).unwrap();
+    assert_eq!(&refusal, b"SWK\x02\x01");
+
+    // A retained v1 listener checks its smaller fixed header and closes after
+    // the version refusal. The new caller can still identify that generation.
+    let previous_socket = home.path().join("v1");
+    let previous_listener = UnixListener::bind(&previous_socket).unwrap();
+    let previous_worker = std::thread::spawn(move || {
+        let (mut stream, _) = previous_listener.accept().unwrap();
+        let mut old_header = [0; 4 + 2 + 5 * 8];
+        stream.read_exact(&mut old_header).unwrap();
+        assert_eq!(&old_header[..4], b"SWK\x02");
+        stream.write_all(b"SWK\x01\x01").unwrap();
+    });
+    let refusal = connect_profile(&previous_socket, &workspace, installed)
+        .err()
+        .expect("the previous wire version must refuse the connection");
+    assert_eq!(
+        refusal.to_string(),
+        "managed daemon startup profile mismatch"
+    );
+    previous_worker.join().unwrap();
 
     // The old stream was admitted while A still occupied this name. Swap the
     // binding before sending its body, then also try new connections to both
