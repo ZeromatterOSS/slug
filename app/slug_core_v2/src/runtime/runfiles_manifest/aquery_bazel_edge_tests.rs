@@ -18,6 +18,8 @@ use super::edges::MAX_EDGE_MEMBERSHIPS;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::MAX_INPUT_WORK;
 #[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::SourcePaths;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::SourceSymlink;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::inventory;
@@ -487,6 +489,13 @@ fn unproduced_input(components: &[&str]) -> Result<Option<InputRef>, String> {
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Clone, Copy)]
+enum UnproducedInput {
+    Status(InputRef),
+    Source(usize),
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn repeated_source_symlink(
     action: &Value,
     source: u32,
@@ -645,12 +654,14 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
             family,
             outputs: outputs.into_iter().map(|(path, _)| path).collect(),
             inputs: None,
+            source_inputs: Vec::new(),
             source_symlink: None,
             repeated: 0,
         });
     }
 
-    let mut source_memberships = 0;
+    let mut source_visits = 0;
+    let mut source_paths = SourcePaths::default();
     let mut unproduced = HashMap::new();
     let mut status_ids = [None; 2];
     let mut work_left = MAX_INPUT_WORK;
@@ -664,6 +675,7 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
             |work| debit(&mut work_left, work, "Bazel edge input work limit"),
         )?;
         let mut inputs = Vec::new();
+        let mut source_inputs = Vec::new();
         let mut only_input_source = None;
         for &input in &raw_inputs {
             if let Some(&(action, output)) = producers.get(&input) {
@@ -685,11 +697,16 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
                         inventory::MAX_PATH_BYTES,
                         || debit(&mut work_left, 1, "Bazel edge input work limit"),
                     )?;
-                    let projected = unproduced_input(&components)?;
-                    if projected.is_some() && flag(artifact, "isTreeArtifact")? {
-                        return Err("Bazel workspace status input is a tree".into());
+                    let role = unproduced_input(&components)?;
+                    if flag(artifact, "isTreeArtifact")? {
+                        return Err(if role.is_some() {
+                            "Bazel workspace status input is a tree"
+                        } else {
+                            "Bazel unproduced source input is a tree"
+                        }
+                        .into());
                     }
-                    let status = match projected {
+                    let status = match role {
                         Some(InputRef::StableStatus) => Some(&mut status_ids[0]),
                         Some(InputRef::VolatileStatus) => Some(&mut status_ids[1]),
                         _ => None,
@@ -701,21 +718,34 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
                             );
                         }
                     }
+                    let projected = match role {
+                        Some(role) => UnproducedInput::Status(role),
+                        None => {
+                            debit(
+                                &mut bytes_left,
+                                component_bytes(&components),
+                                "Bazel edge name storage limit",
+                            )?;
+                            UnproducedInput::Source(source_paths.insert(components.join("/"))?)
+                        }
+                    };
                     unproduced.insert(input, projected);
                     projected
                 }
             };
-            if let Some(projected) = projected {
-                debit(
-                    &mut projected_memberships_left,
-                    1,
-                    "Bazel edge membership limit",
-                )?;
-                inputs.push(projected);
-            } else {
-                source_memberships += 1;
-                if raw_inputs.len() == 1 {
-                    only_input_source = Some(input);
+            debit(
+                &mut projected_memberships_left,
+                1,
+                "Bazel edge membership limit",
+            )?;
+            match projected {
+                UnproducedInput::Status(role) => inputs.push(role),
+                UnproducedInput::Source(index) => {
+                    source_visits += 1;
+                    source_inputs.push(index);
+                    if raw_inputs.len() == 1 {
+                        only_input_source = Some(input);
+                    }
                 }
             }
         }
@@ -734,10 +764,13 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
             return Err("distinct Bazel input artifacts have the same special input role".into());
         }
         action.inputs = Some(inputs);
+        source_inputs.sort_unstable();
+        action.source_inputs = source_inputs;
     }
     Ok(EdgeGraph {
         actions,
-        source_memberships,
+        source_paths: source_paths.into_paths(),
+        source_visits,
     })
 }
 
@@ -788,6 +821,9 @@ fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() 
     let proof = exact.actions[0].source_symlink.as_ref().unwrap();
     assert_eq!(proof.path, "pkg/source");
     assert_eq!(proof.platform, "@@//:platform");
+    assert_eq!(exact.source_paths, ["pkg/source"]);
+    assert_eq!(exact.actions[0].source_inputs, [0]);
+    assert_eq!(exact.source_visits, 1);
     assert_eq!(
         exact.actions[1].inputs.as_deref(),
         Some(
@@ -806,6 +842,24 @@ fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() 
             .err()
             .unwrap(),
         "unproved repeated Bazel output declaration"
+    );
+    let mut same_source = graph.clone();
+    same_source["depSetOfFiles"][1]["directArtifactIds"] = serde_json::json!([1]);
+    same_source["depSetOfFiles"][2]["directArtifactIds"] = serde_json::json!([1, 2]);
+    let same_source_graph =
+        collect_bazel_edges(&serde_json::to_vec(&same_source).unwrap()).unwrap();
+    assert_eq!(same_source_graph.source_visits, 2);
+    assert_eq!(same_source_graph.actions[1].source_inputs, [0]);
+    same_source["artifacts"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"id": 6, "pathFragmentId": 2}));
+    same_source["depSetOfFiles"][1]["directArtifactIds"] = serde_json::json!([6]);
+    assert_eq!(
+        collect_bazel_edges(&serde_json::to_vec(&same_source).unwrap())
+            .err()
+            .unwrap(),
+        "distinct source origins share one exec path"
     );
     let mut shared_status = graph.clone();
     shared_status["pathFragments"]

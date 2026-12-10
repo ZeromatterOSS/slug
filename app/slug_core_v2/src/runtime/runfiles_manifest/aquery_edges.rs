@@ -1,6 +1,8 @@
-//! Declared generated inputs, compared through independently resolved producers.
+//! Declared inputs compared through resolved producers and exact source exec paths.
 
 use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use serde_json::Value;
 use serde_json::json;
@@ -40,13 +42,44 @@ pub(super) struct EdgeAction {
     pub(super) outputs: Vec<OutputPath>,
     // None records a consumer for which the typed input projection is unavailable.
     pub(super) inputs: Option<Vec<InputRef>>,
+    pub(super) source_inputs: Vec<usize>,
     pub(super) source_symlink: Option<SourceSymlink>,
     pub(super) repeated: usize,
 }
 
 pub(super) struct EdgeGraph {
     pub(super) actions: Vec<EdgeAction>,
-    pub(super) source_memberships: usize,
+    pub(super) source_paths: Vec<String>,
+    pub(super) source_visits: usize,
+}
+
+/// Each caller first resolves the exact source origin in its own graph. This
+/// table refuses different origins that project to the same exec path.
+#[derive(Default)]
+pub(super) struct SourcePaths(HashMap<String, usize>);
+
+impl SourcePaths {
+    pub(super) fn insert(&mut self, path: String) -> Result<usize, &'static str> {
+        let index = self.0.len();
+        if index == MAX_EDGE_MEMBERSHIPS {
+            return Err("declared source path count limit");
+        }
+        match self.0.entry(path) {
+            Entry::Vacant(entry) => {
+                entry.insert(index);
+                Ok(index)
+            }
+            Entry::Occupied(_) => Err("distinct source origins share one exec path"),
+        }
+    }
+
+    pub(super) fn into_paths(self) -> Vec<String> {
+        let mut paths = vec![String::new(); self.0.len()];
+        for (path, index) in self.0 {
+            paths[index] = path;
+        }
+        paths
+    }
 }
 
 impl EdgeAction {
@@ -63,6 +96,15 @@ impl EdgeGraph {
         let mut edges = 0;
         if self.actions.is_empty() || self.actions.len() > MAX_ACTIONS {
             return Err("declared edge action count outside its bound".into());
+        }
+        if self.source_paths.len() > MAX_EDGE_MEMBERSHIPS || self.source_visits > MAX_INPUT_WORK {
+            return Err("declared source paths or visits exceed their bound".into());
+        }
+        for path in &self.source_paths {
+            if path.is_empty() || path.len() > MAX_PATH_BYTES {
+                return Err("declared source exec path outside its bound".into());
+            }
+            bytes += path.len();
         }
         for action in &self.actions {
             if action.owner.is_empty()
@@ -95,6 +137,16 @@ impl EdgeGraph {
             if bytes > MAX_INVENTORY_BYTES {
                 return Err("declared edge names exceed their byte bound".into());
             }
+            let sources = &action.source_inputs;
+            if sources.len() > MAX_EDGE_MEMBERSHIPS - edges
+                || sources.windows(2).any(|pair| pair[0] >= pair[1])
+                || sources
+                    .last()
+                    .is_some_and(|index| *index >= self.source_paths.len())
+            {
+                return Err("invalid declared source membership".into());
+            }
+            edges += sources.len();
             if let Some(inputs) = &action.inputs {
                 if inputs.len() > MAX_EDGE_MEMBERSHIPS - edges
                     || inputs.windows(2).any(|pair| pair[0] >= pair[1])
@@ -249,6 +301,107 @@ struct FamilyReport {
     example: Option<Value>,
 }
 
+fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize]) -> Value {
+    let (bazel_to_slug, slug_to_bazel) = {
+        let slug_paths: HashMap<_, _> = slug
+            .source_paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.as_str(), index))
+            .collect();
+        let mut slug_to_bazel = vec![None; slug.source_paths.len()];
+        let bazel_to_slug = bazel
+            .source_paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let right = slug_paths.get(path.as_str()).copied();
+                if let Some(right) = right {
+                    slug_to_bazel[right] = Some(index);
+                }
+                right
+            })
+            .collect::<Vec<_>>();
+        (bazel_to_slug, slug_to_bazel)
+    };
+    let mut families = BTreeMap::<&str, FamilyReport>::new();
+    let mut comparable_consumers = 0;
+    let mut bazel_memberships = 0;
+    let mut slug_memberships = 0;
+    for (left, &index) in bazel.actions.iter().zip(counterparts) {
+        let right = &slug.actions[index];
+        if left.inputs.is_none() || right.inputs.is_none() {
+            families.entry(&left.family).or_default().unsupported += 1;
+            continue;
+        }
+        comparable_consumers += 1;
+        bazel_memberships += left.source_inputs.len();
+        slug_memberships += right.source_inputs.len();
+        let mut missing = left.source_inputs.iter().copied().filter(|&id| {
+            bazel_to_slug[id]
+                .is_none_or(|matched| right.source_inputs.binary_search(&matched).is_err())
+        });
+        let mut extra = right.source_inputs.iter().copied().filter(|&id| {
+            slug_to_bazel[id]
+                .is_none_or(|matched| left.source_inputs.binary_search(&matched).is_err())
+        });
+        let first_missing = missing.next();
+        let first_extra = extra.next();
+        if first_missing.is_none() && first_extra.is_none() {
+            continue;
+        }
+        let family = families.entry(&left.family).or_default();
+        family.differing_consumers += 1;
+        family.missing_in_slug += usize::from(first_missing.is_some()) + missing.count();
+        family.extra_in_slug += usize::from(first_extra.is_some()) + extra.count();
+        if family.example.is_none() {
+            family.example = Some(json!({
+                "consumer": clipped(&left.owner),
+                "missing_in_slug": first_missing.map(|id| clipped(&bazel.source_paths[id])),
+                "extra_in_slug": first_extra.map(|id| clipped(&slug.source_paths[id])),
+            }));
+        }
+    }
+    let differing_consumers: usize = families
+        .values()
+        .map(|family| family.differing_consumers)
+        .sum();
+    let unsupported_consumers = bazel.actions.len() - comparable_consumers;
+    let examples = family_examples(&families);
+    json!({
+        "scope": "declared source execution-path membership",
+        "comparable_consumers": comparable_consumers,
+        "differing_consumers": differing_consumers,
+        "unsupported_consumers": unsupported_consumers,
+        "bazel_source_paths": bazel.source_paths.len(),
+        "slug_source_paths": slug.source_paths.len(),
+        "comparable_bazel_memberships": bazel_memberships,
+        "comparable_slug_memberships": slug_memberships,
+        "bazel_source_id_visits": bazel.source_visits,
+        "slug_source_traversal_visits": slug.source_visits,
+        "edges_equal": unsupported_consumers == 0 && differing_consumers == 0,
+        "omitted_families": families.len() - examples.len(),
+        "family_examples": examples,
+    })
+}
+
+fn family_examples(families: &BTreeMap<&str, FamilyReport>) -> Vec<Value> {
+    families
+        .iter()
+        .take(MAX_EXAMPLES)
+        .map(|(family, report)| {
+            json!({
+                "family": family,
+                "differing_consumers": report.differing_consumers,
+                "missing_in_slug": report.missing_in_slug,
+                "extra_in_slug": report.extra_in_slug,
+                "unsupported": report.unsupported,
+                "example": report.example,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn compare_generated_edges(
     bazel: &EdgeGraph,
     slug: &EdgeGraph,
@@ -305,20 +458,7 @@ pub(super) fn compare_generated_edges(
         .map(|family| family.differing_consumers)
         .sum();
     let unsupported_consumers = bazel.actions.len() - comparable_consumers;
-    let examples: Vec<_> = families
-        .iter()
-        .take(MAX_EXAMPLES)
-        .map(|(family, report)| {
-            json!({
-                "family": family,
-                "differing_consumers": report.differing_consumers,
-                "missing_in_slug": report.missing_in_slug,
-                "extra_in_slug": report.extra_in_slug,
-                "unsupported": report.unsupported,
-                "example": report.example,
-            })
-        })
-        .collect();
+    let examples = family_examples(&families);
     Ok(json!({
         "scope": "declared generated artifacts and workspace status",
         "paired_actions": bazel.actions.len(),
@@ -329,8 +469,7 @@ pub(super) fn compare_generated_edges(
         "unsupported_consumers": unsupported_consumers,
         "comparable_bazel_memberships": bazel_memberships,
         "comparable_slug_memberships": slug_memberships,
-        "unprojected_bazel_source_visits": bazel.source_memberships,
-        "unprojected_slug_source_visits": slug.source_memberships,
+        "source_exec_paths": compare_source_exec_paths(bazel, slug, &counterparts),
         "edges_equal": unsupported_consumers == 0 && differing_consumers == 0,
         "family_examples": examples,
         "omitted_families": families.len() - examples.len(),
@@ -350,6 +489,7 @@ mod tests {
             family: "Rustc".to_owned(),
             outputs: vec![OutputPath::Bin("pkg/library.rlib".to_owned())],
             inputs: Some(Vec::new()),
+            source_inputs: Vec::new(),
             source_symlink: None,
             repeated: 0,
         }
@@ -364,7 +504,8 @@ mod tests {
                 action("second", 8, 12),
                 action("consumer", 9, 11),
             ],
-            source_memberships: 4,
+            source_paths: Vec::new(),
+            source_visits: 0,
         };
         bazel.actions[2].inputs = Some(vec![produced(0), InputRef::StableStatus]);
         let mut slug = EdgeGraph {
@@ -373,7 +514,8 @@ mod tests {
                 action("second", 4, 33),
                 action("first", 6, 18),
             ],
-            source_memberships: 8,
+            source_paths: Vec::new(),
+            source_visits: 0,
         };
         slug.actions[0].inputs = Some(vec![produced(2), InputRef::StableStatus]);
         assert_eq!(
@@ -396,6 +538,46 @@ mod tests {
     }
 
     #[test]
+    fn source_exec_paths_pair_independent_ids_and_report_distinct_memberships() {
+        let target = "pkg/main.rs";
+        let external = "external/dep+/src/lib.rs";
+        let mut bazel = EdgeGraph {
+            actions: vec![action("consumer", 1, 1), action("other", 2, 1)],
+            source_paths: vec![target.to_owned(), external.to_owned()],
+            source_visits: 3,
+        };
+        bazel.actions[0].source_inputs = vec![0, 1];
+        bazel.actions[1].source_inputs = vec![0];
+        bazel.actions[0].inputs = Some(vec![InputRef::StableStatus]);
+        let mut slug = EdgeGraph {
+            actions: vec![action("other", 8, 9), action("consumer", 7, 9)],
+            source_paths: vec![external.to_owned(), target.to_owned()],
+            source_visits: 6,
+        };
+        slug.actions[0].source_inputs = vec![1];
+        slug.actions[1].source_inputs = vec![0, 1];
+        slug.actions[1].inputs = Some(vec![InputRef::StableStatus]);
+
+        let report = compare_generated_edges(&bazel, &slug).unwrap();
+        let sources = &report["source_exec_paths"];
+        assert_eq!(sources["edges_equal"], true);
+        assert_eq!(sources["comparable_bazel_memberships"], 3);
+        assert_eq!(sources["comparable_slug_memberships"], 3);
+        assert_eq!(sources["slug_source_traversal_visits"], 6);
+
+        slug.source_paths[0] = "external/another+/src/lib.rs".to_owned();
+        let report = compare_generated_edges(&bazel, &slug).unwrap();
+        assert_eq!(report["edges_equal"], true);
+        assert_eq!(report["comparable_slug_memberships"], 1);
+        assert_eq!(report["source_exec_paths"]["edges_equal"], false);
+        assert_eq!(report["source_exec_paths"]["differing_consumers"], 1);
+        let family = &report["source_exec_paths"]["family_examples"][0];
+        assert_eq!(family["missing_in_slug"], 1);
+        assert_eq!(family["extra_in_slug"], 1);
+        assert_eq!(family["example"]["missing_in_slug"], external);
+    }
+
+    #[test]
     fn repeated_bazel_source_symlink_requires_matching_source_and_platform() {
         let symlink = || {
             let mut row = action("toolchain", 1, 1);
@@ -404,20 +586,24 @@ mod tests {
                 path: "external/toolchain/lib/libstd.so".to_owned(),
                 platform: "@@platforms//host:host".to_owned(),
             });
+            row.source_inputs = vec![0];
             row
         };
         let mut bazel = EdgeGraph {
             actions: vec![symlink()],
-            source_memberships: 1,
+            source_paths: vec!["external/toolchain/lib/libstd.so".to_owned()],
+            source_visits: 1,
         };
         bazel.actions[0].repeated = 1;
         let mut slug = EdgeGraph {
             actions: vec![symlink()],
-            source_memberships: 1,
+            source_paths: vec!["external/toolchain/lib/libstd.so".to_owned()],
+            source_visits: 1,
         };
         let report = compare_generated_edges(&bazel, &slug).unwrap();
         assert_eq!(report["shared_bazel_symlink_occurrences"], 1);
         assert_eq!(report["edges_equal"], true);
+        assert_eq!(report["source_exec_paths"]["edges_equal"], true);
 
         slug.actions[0]
             .source_symlink

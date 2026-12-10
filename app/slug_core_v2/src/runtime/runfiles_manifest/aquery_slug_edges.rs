@@ -11,12 +11,16 @@ use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::SymlinkTarget;
 use slug_build_api_v2::WorkspaceStatusArtifactKind;
+use slug_identity_v2::CanonicalLabel;
+use slug_identity_v2::PackageIdentifier;
+use slug_identity_v2::TargetName;
 
 use super::edges::EdgeAction;
 use super::edges::EdgeGraph;
 use super::edges::InputRef;
 use super::edges::MAX_EDGE_MEMBERSHIPS;
 use super::edges::MAX_INPUT_WORK;
+use super::edges::SourcePaths;
 use super::edges::SourceSymlink;
 use super::inventory::ConfigurationRole;
 use super::inventory::MAX_ACTIONS;
@@ -33,7 +37,8 @@ use crate::runtime::symlink_action_equivalence::admitted_artifact_symlink;
 pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<EdgeGraph, String> {
     let mut graph = EdgeGraph {
         actions: Vec::new(),
-        source_memberships: 0,
+        source_paths: Vec::new(),
+        source_visits: 0,
     };
     let mut configs = HashMap::new();
     let mut owners = HashMap::new();
@@ -109,6 +114,7 @@ pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<
                     .map(|output| OutputPath::Bin(output.root_relative_path().to_owned()))
                     .collect(),
                 inputs: None,
+                source_inputs: Vec::new(),
                 source_symlink: source_symlink(action, &mut text_bytes)?,
                 repeated: 0,
             });
@@ -117,12 +123,14 @@ pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<
 
     let mut input_work = 0;
     let mut memberships = 0;
+    let mut sources = SlugSources::default();
     for (projected, action) in graph
         .actions
         .iter_mut()
         .zip(evaluation.analyses().flat_map(|node| node.actions()))
     {
         let mut inputs = BTreeSet::new();
+        let mut source_inputs = BTreeSet::new();
         let mut refusal = None;
         let complete = visit_action_inputs(action, |artifact| {
             if refusal.is_some() {
@@ -136,8 +144,18 @@ pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<
                     "Slug edge graph exceeds its input work bound",
                 )?;
                 let input = match artifact {
-                    AnalysisArtifact::Source(_) => {
-                        graph.source_memberships += 1;
+                    AnalysisArtifact::Source(label) => {
+                        graph.source_visits += 1;
+                        let source = sources.record(label, artifact, &mut text_bytes)?;
+                        if !source_inputs.contains(&source) {
+                            charge(
+                                &mut memberships,
+                                1,
+                                MAX_EDGE_MEMBERSHIPS,
+                                "Slug edge graph exceeds its membership bound",
+                            )?;
+                            source_inputs.insert(source);
+                        }
                         return Ok(());
                     }
                     AnalysisArtifact::WorkspaceStatus(status) => {
@@ -173,9 +191,41 @@ pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<
         }
         if complete? {
             projected.inputs = Some(inputs.into_iter().collect());
+            projected.source_inputs = source_inputs.into_iter().collect();
         }
     }
+    graph.source_paths = sources.paths.into_paths();
     Ok(graph)
+}
+
+#[derive(Default)]
+struct SlugSources {
+    // The recipe's repository mapping is already applied to the label. Its
+    // trace is not part of the resolved package and target's identity.
+    origins: HashMap<(PackageIdentifier, TargetName), usize>,
+    paths: SourcePaths,
+}
+
+impl SlugSources {
+    fn record(
+        &mut self,
+        label: &CanonicalLabel,
+        artifact: &AnalysisArtifact,
+        text_bytes: &mut usize,
+    ) -> Result<usize, &'static str> {
+        let origin = (label.package().clone(), label.target().clone());
+        if let Some(&index) = self.origins.get(&origin) {
+            return Ok(index);
+        }
+        let parts = artifact.path_parts();
+        charge_name_len(
+            text_bytes,
+            parts.as_slice().iter().map(|part| part.len()).sum(),
+        )?;
+        let index = self.paths.insert(parts.as_slice().concat())?;
+        self.origins.insert(origin, index);
+        Ok(index)
+    }
 }
 
 fn produced_input(
@@ -284,4 +334,22 @@ fn charge(
         .filter(|next| *next <= limit)
         .ok_or(error)?;
     Ok(())
+}
+
+#[test]
+fn source_exec_path_requires_one_resolved_slug_origin() {
+    let direct = CanonicalLabel::parse("@@tool+//:a.txt").unwrap();
+    let shadow = CanonicalLabel::parse("@@//external/tool+:a.txt").unwrap();
+    let mut paths = SlugSources::default();
+    let mut bytes = 0;
+    let artifact = AnalysisArtifact::Source(direct.clone());
+    assert_eq!(paths.record(&direct, &artifact, &mut bytes), Ok(0));
+    let first_charge = bytes;
+    assert_eq!(paths.record(&direct, &artifact, &mut bytes), Ok(0));
+    assert_eq!(bytes, first_charge);
+    let root_artifact = AnalysisArtifact::Source(shadow.clone());
+    assert_eq!(
+        paths.record(&shadow, &root_artifact, &mut bytes),
+        Err("distinct source origins share one exec path")
+    );
 }
