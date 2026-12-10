@@ -1740,8 +1740,8 @@ trait NativeCommandRoot: Clone {
         &self,
         _terminal: &mut Self::Terminal,
         _context: &NativeCommandCompletionContext<'_, '_>,
-    ) -> Result<bool, NativeDemandSessionError> {
-        Ok(false)
+    ) -> Result<Option<std::num::NonZeroUsize>, NativeDemandSessionError> {
+        Ok(None)
     }
 
     #[cfg(feature = "installed-cquery-diagnostic")]
@@ -7828,9 +7828,17 @@ impl WorkspaceRuntime {
                             target_arch = "x86_64",
                             target_pointer_width = "64"
                         ))]
-                        let _terminal_jobs = if attempt_root.uses_protected_terminal_clock()
-                            && attempt_root.pin_terminal_sources(&mut terminal, &completion)?
-                        {
+                        let terminal_actions = if attempt_root.uses_protected_terminal_clock() {
+                            attempt_root.pin_terminal_sources(&mut terminal, &completion)?
+                        } else {
+                            None
+                        };
+                        #[cfg(all(
+                            target_os = "linux",
+                            target_arch = "x86_64",
+                            target_pointer_width = "64"
+                        ))]
+                        let _terminal_jobs = if let Some(actions) = terminal_actions {
                             let scope = command_scope.as_ref()
                                 .filter(|_| completion.command.owns_command_scope)
                                 .ok_or(NativeDemandSessionError::SourceService(
@@ -7846,9 +7854,11 @@ impl WorkspaceRuntime {
                                 ))
                             })?;
                             completion.validate_sources(certificate).await?;
-                            let permit = scope.admit_terminal()
+                            let permit = scope.admit_terminal(actions)
                                 .map_err(NativeDemandSessionError::SourceService)?;
                             terminal_handoff.enter(permit).await?;
+                            #[cfg(feature = "installed-cquery-diagnostic")]
+                            eprintln!("INSTALLED_SLUG_TERMINAL_PLAN actions={actions}");
                             Some(jobs)
                         } else {
                             None

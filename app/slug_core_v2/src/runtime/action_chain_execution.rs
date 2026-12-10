@@ -338,21 +338,19 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
         &self,
         terminal: &mut Self::Terminal,
         context: &NativeCommandCompletionContext<'_, '_>,
-    ) -> Result<bool, NativeDemandSessionError> {
-        if terminal.inputs.evaluation().is_err()
-            || terminal
-                .inputs
-                .plan()
-                .map_err(|error| {
-                    NativeDemandSessionError::Computation(anyhow::anyhow!("{error}"))
-                })?
-                .actions()
-                .is_empty()
-        {
-            return Ok(false);
+    ) -> Result<Option<std::num::NonZeroUsize>, NativeDemandSessionError> {
+        if terminal.inputs.evaluation().is_err() {
+            return Ok(None);
         }
+        let plan = terminal
+            .inputs
+            .plan()
+            .map_err(|error| NativeDemandSessionError::Computation(anyhow::anyhow!("{error}")))?;
+        let Some(actions) = std::num::NonZeroUsize::new(plan.actions().len()) else {
+            return Ok(None);
+        };
         terminal.native = Some(context.native_action_chain_inputs(terminal.inputs.clone())?);
-        Ok(true)
+        Ok(Some(actions))
     }
 
     #[cfg(feature = "installed-cquery-diagnostic")]

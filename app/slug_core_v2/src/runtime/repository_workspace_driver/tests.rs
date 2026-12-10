@@ -25,7 +25,7 @@ async fn terminal_handoff_resumes_with_the_exact_permit_and_cleans_up_after_canc
     let handoff = TerminalSourceHandoff::default();
     let terminal_deadline = command_attempt_source_work(Some(&scope), &handoff, async {
         assert!(scope.terminal_permit().is_none());
-        let permit = scope.admit_terminal().unwrap();
+        let permit = scope.admit_terminal(std::num::NonZeroUsize::MIN).unwrap();
         handoff.enter(permit.clone()).await?;
         assert!(scope.terminal_permit().is_some());
         assert_eq!(scope.work_deadline(), permit.work_deadline());

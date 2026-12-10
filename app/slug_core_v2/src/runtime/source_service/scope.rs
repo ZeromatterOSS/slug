@@ -1,4 +1,5 @@
 use std::future::Future;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -272,6 +273,32 @@ impl SourceCommandClock {
                 Duration::from_secs(seconds)
             }
         }
+    }
+}
+
+#[cfg(any(test, feature = "installed-cquery-diagnostic"))]
+fn terminal_work_for_actions(actions: NonZeroUsize) -> Duration {
+    // Reserve time for chain preflight and publication alongside the work
+    // allowance for each declared action. The whole chain shares one deadline.
+    Duration::from_secs(300usize.saturating_add(actions.get()).clamp(1_200, 1_800) as u64)
+}
+
+#[cfg(test)]
+#[test]
+fn terminal_work_scales_with_plan_size_under_a_fixed_ceiling() {
+    for (actions, seconds) in [
+        (1, 1_200),
+        (900, 1_200),
+        (901, 1_201),
+        (1_379, 1_679),
+        (1_499, 1_799),
+        (1_500, 1_800),
+        (usize::MAX, 1_800),
+    ] {
+        assert_eq!(
+            terminal_work_for_actions(NonZeroUsize::new(actions).unwrap()),
+            Duration::from_secs(seconds),
+        );
     }
 }
 
@@ -597,6 +624,7 @@ impl SourceServiceScope {
     /// acquisition jobs. Keep the scope identity and all existing counters.
     pub(in crate::runtime) fn admit_terminal(
         self: &Arc<Self>,
+        _actions: NonZeroUsize,
     ) -> Result<TerminalSourcePermit, SourceServiceError> {
         #[cfg(all(
             feature = "installed-cquery-diagnostic",
@@ -605,7 +633,7 @@ impl SourceServiceScope {
             target_pointer_width = "64"
         ))]
         {
-            self.admit_terminal_with_work(Duration::from_secs(1_200))
+            self.admit_terminal_with_work(terminal_work_for_actions(_actions))
         }
         #[cfg(not(all(
             feature = "installed-cquery-diagnostic",

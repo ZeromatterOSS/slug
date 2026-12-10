@@ -87,10 +87,9 @@ ordered callback results from 209 separately published originals.
 
 The next cold O3 Build enters REAPI, records 113 action-cache entries and
 615,268,964 CAS bytes, then expires during source revalidation at 1,203.27 s.
-No executable publishes. The exact whole-Build profile can now admit one
-1,200 s execution window after closing acquisition and validating pinned
-sources. It keeps the same resource counters and original preparation cutoff.
-Nine O3 controls cover the handoff, cutoff, cleanup and source-change behavior.
+The exact whole-Build profile closes acquisition, validates pinned sources,
+and admits one execution window with the same counters and preparation
+cutoff. Nine O3 controls cover the handoff, cleanup and source changes.
 
 The next cold Build gets through 1,234 action-cache records in 2,174.95 s.
 The NativeLink worker loses a proc-macro executable variant before staging
@@ -99,6 +98,11 @@ The qualification enables NativeLink 1.7.1 active input leases and keeps
 the separate 8 GiB scratch-growth guard through worker cleanup. Five harness
 controls pass. A cold O3 smoke verifies 256 KiB of executable inputs with a
 128 KiB fast tier, the published CAS receipt, and eviction after cleanup.
+With leases, the cold Build records 1,335 action-cache entries and
+1,939,558,971 CAS bytes before terminal expiry at 2,325.29 s. The next
+terminal window uses 300 s plus one second per selected action, bounded
+between 1,200 s and 1,800 s. The original 1,200 s preparation cutoff holds.
+Seven O3 controls cover sizing boundaries, handoff and source-change behavior.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
