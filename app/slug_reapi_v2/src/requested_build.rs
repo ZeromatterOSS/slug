@@ -1,6 +1,7 @@
 //! Pure command evidence from native accepted execution and publication metadata.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use slug_build_api_v2::ActionOutput;
@@ -69,6 +70,7 @@ struct BootstrapPublication<'a> {
 struct BootstrapBuildReceipt<'a> {
     // The success line's action_digests array is in the same checked plan order.
     cache_hits: Vec<bool>,
+    producer_fingerprints: Vec<[u8; 32]>,
     producer: usize,
     output_path: &'a str,
     digest: &'a ReapiDigest,
@@ -96,6 +98,17 @@ fn append_bootstrap_receipt(
                     json.push(',');
                 }
                 json.push_str(if hit { "true" } else { "false" });
+            }
+            json.push_str(r#"],"producer_sha256":["#);
+            for (index, fingerprint) in receipt.producer_fingerprints.iter().enumerate() {
+                if index != 0 {
+                    json.push(',');
+                }
+                json.push('"');
+                for byte in fingerprint {
+                    write!(json, "{byte:02x}").unwrap();
+                }
+                json.push('"');
             }
             write!(
                 json,
@@ -137,6 +150,14 @@ fn bootstrap_receipt<'a>(
         return Err("expected a requested action plan");
     };
     let hits = bootstrap_cache_hits(plan.actions().len(), results)?;
+    let producer_fingerprints = plan
+        .actions()
+        .iter()
+        .map(|step| step.bootstrap_producer_sha256())
+        .collect::<Result<Vec<_>, _>>()?;
+    if producer_fingerprints.iter().collect::<BTreeSet<_>>().len() != producer_fingerprints.len() {
+        return Err("bootstrap producer fingerprints are not unique");
+    }
 
     let publications = bootstrap_publications(
         accepted
@@ -174,6 +195,7 @@ fn bootstrap_receipt<'a>(
 
     Ok(BootstrapBuildReceipt {
         cache_hits: hits,
+        producer_fingerprints,
         producer,
         output_path: output.path(),
         digest: file.digest(),

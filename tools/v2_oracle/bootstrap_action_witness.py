@@ -79,13 +79,25 @@ def summarize_components(data, selected):
     }
 
 
-def compare_components(first_actions, second_actions, first_data, second_data):
+def compare_components(first_actions, second_actions, first_data, second_data, *,
+                       first_producers=None, second_producers=None):
     first, second = memoryview(first_data), memoryview(second_data)
     counts = Counter()
     first_difference = None
     conflicts = 0
-    for ordinal, (left, right) in enumerate(zip(first_actions, second_actions)):
-        left_row, right_row = _row(first, ordinal), _row(second, ordinal)
+    paired = moved = 0
+    by_producer = first_producers is not None and second_producers is not None
+    if by_producer:
+        second_ordinals = {producer: ordinal for ordinal, producer in enumerate(second_producers)}
+        positions = ((index, second_ordinals[producer]) for index, producer in enumerate(first_producers)
+                     if producer in second_ordinals)
+    else:
+        positions = ((index, index) for index in range(min(len(first_actions), len(second_actions))))
+    for first_ordinal, second_ordinal in positions:
+        paired += 1
+        moved += first_ordinal != second_ordinal
+        left, right = first_actions[first_ordinal], second_actions[second_ordinal]
+        left_row, right_row = _row(first, first_ordinal), _row(second, second_ordinal)
         if left == right:
             conflicts += left_row != right_row
             continue
@@ -94,16 +106,19 @@ def compare_components(first_actions, second_actions, first_data, second_data):
         counts[command_changed, root_changed] += 1
         if first_difference is None:
             first_difference = {
-                "ordinal": ordinal,
-                "first": {"action_digest": left, **_describe_row(left_row)},
-                "second": {"action_digest": right, **_describe_row(right_row)},
+                "first": {"ordinal": first_ordinal, "action_digest": left, **_describe_row(left_row)},
+                "second": {"ordinal": second_ordinal, "action_digest": right, **_describe_row(right_row)},
             }
+            if by_producer:
+                first_difference["producer_sha256"] = first_producers[first_ordinal]
     return {
+        "paired_by": "producer_sha256" if by_producer else "plan_ordinal",
+        "moved_producers": moved,
         "command_only_slots": counts[True, False],
         "input_root_only_slots": counts[False, True],
         "both_component_slots": counts[True, True],
         "other_action_fields_slots": counts[False, False],
-        "unpaired_slots": abs(len(first_actions) - len(second_actions)),
+        "unpaired_slots": len(first_actions) + len(second_actions) - 2 * paired,
         "equal_action_component_conflicts": conflicts,
         "first_difference": first_difference,
     }

@@ -67,9 +67,20 @@ class PublicBootstrapTest(unittest.TestCase):
         for kind in ("command_only", "input_root_only", "both_component", "other_action_fields"):
             self.assertEqual(seen[f"{kind}_slots"], 1)
         self.assertEqual(seen["equal_action_component_conflicts"], 0)
-        self.assertEqual(seen["first_difference"]["ordinal"], 1)
+        self.assertEqual(seen["first_difference"]["first"]["ordinal"], 1)
         self.assertEqual(summarize_components(second, 1)["selected"]["input_root_digest"],
                          f"{'0e' * 32}/328")
+        moved = compare_components(
+            ["action-a", "action-b"], ["changed-b", "action-a"],
+            (command + root) * 2, (command + new_root) + (command + root),
+            first_producers=["producer-a", "producer-b"],
+            second_producers=["producer-b", "producer-a"],
+        )
+        self.assertEqual(moved["moved_producers"], 2)
+        self.assertEqual(moved["input_root_only_slots"], 1)
+        self.assertEqual(moved["first_difference"]["producer_sha256"], "producer-b")
+        self.assertEqual(moved["first_difference"]["first"]["ordinal"], 1)
+        self.assertEqual(moved["first_difference"]["second"]["ordinal"], 0)
 
     def test_action_difference_distinguishes_reordering_and_changed_multiplicity(self) -> None:
         from tools.v2_oracle.public_bootstrap import _action_difference, _build_digests
@@ -120,7 +131,7 @@ class PublicBootstrapTest(unittest.TestCase):
             )
             output = {"producer": 1, "manifest_sha256": "manifest", "digest": "executable"}
             cold, changed = ["first", "second"], ["second", "first"]
-            build = mock.Mock(side_effect=[(actions, output, ()) for actions in (cold, changed, changed)])
+            build = mock.Mock(side_effect=[(actions, output, (), None) for actions in (cold, changed, changed)])
             records = {"first": "checked", "second": "checked"}
             reset = mock.Mock()
             with mock.patch.multiple(
@@ -274,9 +285,16 @@ class PublicBootstrapTest(unittest.TestCase):
             stderr = json.dumps(row, separators=(",", ":")).encode()
             return subprocess.CompletedProcess([], 0, b"", stderr)
 
-        actions, primary, inventory = public_bootstrap.build_receipt(receipt(), warm=True)
+        actions, primary, inventory, producers = public_bootstrap.build_receipt(receipt(), warm=True)
         self.assertEqual(actions, [action])
         self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
+        self.assertIsNone(producers)
+        row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
+        self.assertEqual(public_bootstrap.build_receipt(receipt(), warm=True)[3], ["b" * 64])
+        row["bootstrap_receipt"]["producer_sha256"] = [None]
+        with self.assertRaisesRegex(RuntimeError, "invalid producer fingerprints"):
+            public_bootstrap.build_receipt(receipt(), warm=True)
+        row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
         row["bootstrap_receipt"]["cache_hits_by_action"] = [False]
         with self.assertRaisesRegex(RuntimeError, "cache disposition"):
             public_bootstrap.build_receipt(receipt(), warm=True)

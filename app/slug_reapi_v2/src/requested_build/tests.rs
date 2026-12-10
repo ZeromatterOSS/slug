@@ -73,6 +73,7 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
         &mut success,
         Ok(BootstrapBuildReceipt {
             cache_hits: vec![false, true],
+            producer_fingerprints: vec![[1; 32], [2; 32]],
             producer: 1,
             output_path: "escape\"line\n",
             digest: &digest,
@@ -85,6 +86,10 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
     assert_eq!(receipt["version"], 1);
     assert_eq!(receipt["published_outputs"], serde_json::json!([]));
     assert_eq!(receipt["planned_actions"], 2);
+    assert_eq!(
+        receipt["producer_sha256"],
+        serde_json::json!(["01".repeat(32), "02".repeat(32)])
+    );
     assert_eq!(
         receipt["cache_hits_by_action"],
         serde_json::json!([false, true])

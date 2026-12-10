@@ -3,12 +3,17 @@
 use std::sync::Arc;
 
 use allocative::Allocative;
+use sha2::Digest;
+use sha2::Sha256;
 use slug_analysis_v2::ConfiguredAction;
 use slug_analysis_v2::ConfiguredNodeResult;
 use slug_analysis_v2::ConfiguredTargetKey;
+use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::RunfilesSupportActionSpec;
+use slug_identity_v2::CanonicalLabel;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
@@ -50,6 +55,112 @@ impl PlannedAction {
     }
     pub fn inputs(&self) -> &[PlannedActionInput] {
         &self.inputs
+    }
+
+    /// Bootstrap receipt association with this exact chosen declaration.
+    /// Independent of the plan position and the REAPI action contents.
+    pub fn bootstrap_producer_sha256(&self) -> Result<[u8; 32], &'static str> {
+        let owner = self
+            .owner
+            .configured_target_key()
+            .ok_or("bootstrap producer has no configured owner")?;
+        // Borrow the same native identity fields as ConfiguredTargetKey::artifact_owner.
+        let configuration = owner
+            .configuration()
+            .slug_configuration()
+            .ok_or("bootstrap producer requires a native configuration")?;
+        let action = self.action();
+        let kind = match action.kind() {
+            ActionKind::Spawn => 1,
+            ActionKind::Write { .. } => 2,
+            ActionKind::ArtifactSymlink => 3,
+            ActionKind::RepoMappingManifest => 4,
+            ActionKind::SourceSymlinkManifest => 5,
+            ActionKind::SymlinkTree => 6,
+            ActionKind::RunfilesTree => 7,
+            ActionKind::AbsoluteSymlink => 8,
+            ActionKind::SolibSymlink => 9,
+            ActionKind::CppCompile => 10,
+            ActionKind::BuildInfoTransform => 11,
+            ActionKind::ArgsWrite => 12,
+            ActionKind::WriteJson { .. } => 13,
+            ActionKind::ExpandTemplate { .. } => 14,
+            ActionKind::Run => 15,
+            ActionKind::RunShell { .. } => 16,
+            ActionKind::Symlink { .. } => 17,
+        };
+        let mut encoder = BootstrapProducerEncoder {
+            hash: Sha256::new(),
+            remaining: 512 * 1024,
+        };
+        encoder.fixed(b"slug.bootstrap-producer\0\x01")?;
+        encoder.label(owner.label())?;
+        encoder.bytes(configuration.canonical_bytes())?;
+        if let Some(platform) = owner.toolchain_execution_platform() {
+            encoder.fixed(&[1])?;
+            encoder.label(platform)?;
+        } else {
+            encoder.fixed(&[0])?;
+        }
+        encoder.count(self.ordinal)?;
+        encoder.fixed(&[kind])?;
+        encoder.bytes(action.mnemonic().as_bytes())?;
+        encoder.count(action.outputs().len())?;
+        for output in action.outputs() {
+            let kind = match output.kind() {
+                ActionOutputKind::File => 1,
+                ActionOutputKind::Directory => 2,
+                ActionOutputKind::Symlink => 3,
+                ActionOutputKind::RunfilesTree => 4,
+            };
+            let metadata = match output.metadata() {
+                ActionOutputMetadata::Ordinary => 1,
+                ActionOutputMetadata::Constant => 2,
+            };
+            // The validated closure requires this root's complete configuration
+            // to equal the owner configuration already encoded above.
+            encoder.bytes(output.root().path().as_bytes())?;
+            encoder.bytes(output.root_relative_path().as_bytes())?;
+            encoder.fixed(&[kind, metadata])?;
+        }
+        Ok(encoder.hash.finalize().into())
+    }
+}
+
+struct BootstrapProducerEncoder {
+    hash: Sha256,
+    remaining: usize,
+}
+
+impl BootstrapProducerEncoder {
+    fn fixed(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.remaining = self
+            .remaining
+            .checked_sub(bytes.len())
+            .ok_or("bootstrap producer encoding exceeds 512 KiB")?;
+        self.hash.update(bytes);
+        Ok(())
+    }
+
+    fn count(&mut self, value: usize) -> Result<(), &'static str> {
+        self.fixed(&(value as u64).to_be_bytes())
+    }
+
+    fn bytes(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.count(bytes.len())?;
+        self.fixed(bytes)
+    }
+
+    fn label(&mut self, label: &CanonicalLabel) -> Result<(), &'static str> {
+        self.bytes(label.package().repo().as_str().as_bytes())?;
+        self.bytes(label.package().package().as_str().as_bytes())?;
+        self.bytes(label.target().as_str().as_bytes())?;
+        if let Some(mapping) = label.mapping_id() {
+            self.fixed(&[1])?;
+            self.bytes(mapping.as_str().as_bytes())
+        } else {
+            self.fixed(&[0])
+        }
     }
 }
 
@@ -385,3 +496,82 @@ fn walk_prerequisites(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
+    use slug_analysis_v2::ConfigurationKey;
+    use slug_analysis_v2::ConfiguredActionOwnerContext;
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionSpec;
+    use slug_build_api_v2::ProviderCollection;
+    use slug_build_api_v2::RunfilesPackageDepset;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let root = crate::runtime::configured_output::test_root();
+    let configuration = ConfigurationKey::from_slug(root.configuration().clone());
+    let label = CanonicalLabel::parse("@@//pkg:owner").unwrap();
+    let owner = ConfiguredTargetKey::new(label, configuration.clone());
+    let digest = |owner: ConfiguredTargetKey, ordinal: usize, path: &str| {
+        let write = |path: &str| {
+            ActionSpec::new(
+                ActionKind::Write {
+                    content: String::new(),
+                    is_executable: false,
+                },
+                "FileWrite",
+                vec![ActionOutput::new(
+                    root.clone(),
+                    path,
+                    ActionOutputKind::File,
+                )],
+            )
+        };
+        let mut actions = Vec::new();
+        if ordinal == 1 {
+            actions.push(write("other"));
+        }
+        actions.push(write(path));
+        let context =
+            Arc::new(ConfiguredActionOwnerContext::unresolved_default(owner.clone()).unwrap());
+        let node = ConfiguredNodeResult::new_rule(
+            owner.clone(),
+            ProviderCollection::from_values(Vec::new(), false).unwrap(),
+            None,
+            RunfilesPackageDepset::empty(),
+        )
+        .with_action_specs(actions, vec![context])
+        .unwrap();
+        let closure = ValidatedActionClosure::new(Arc::from([Arc::new(node)])).unwrap();
+        let plan = ActionPrerequisitePlan::new(&closure, &owner, ordinal).unwrap();
+        assert_eq!(plan.actions().len(), 1);
+        plan.actions()[0].bootstrap_producer_sha256().unwrap()
+    };
+    let baseline = digest(owner.clone(), 0, "out");
+    assert_eq!(digest(owner.clone(), 0, "out"), baseline);
+    assert_ne!(digest(owner.clone(), 1, "out"), baseline);
+    assert_ne!(digest(owner.clone(), 0, "renamed"), baseline);
+
+    let mapping = RepositoryMapping::new(RepositoryMappingId::new("producer-map").unwrap());
+    let mapped = ApparentLabel::parse("//pkg:owner")
+        .unwrap()
+        .resolve(&mapping);
+    assert_eq!(mapped.mapping_id(), Some(mapping.id()));
+    let mapped = ConfiguredTargetKey::new(mapped, configuration);
+    assert_ne!(digest(mapped, 0, "out"), baseline);
+    let toolchain = owner.with_toolchain_execution_platform(Arc::new(
+        CanonicalLabel::parse("@@//pkg:platform").unwrap(),
+    ));
+    assert_ne!(digest(toolchain, 0, "out"), baseline);
+
+    let mut encoder = BootstrapProducerEncoder {
+        hash: Sha256::new(),
+        remaining: 8,
+    };
+    assert_eq!(
+        encoder.bytes(b"x"),
+        Err("bootstrap producer encoding exceeds 512 KiB"),
+    );
+}

@@ -42,6 +42,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}/[1-9][0-9]{0,18}")
 OUTPUT = re.compile(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug")
 OUTPUT_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
 OUTPUT_CONFIG = re.compile(r"[A-Za-z0-9_.-]+")
+PRODUCER_SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_PUBLISHED_OUTPUTS = 4096
 MAX_PUBLISHED_PATH_BYTES = 512 << 10
 CONFIGURATION_MARKERS = ".slug-configurations"
@@ -156,6 +157,13 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
             or not all(isinstance(action, str) and DIGEST.fullmatch(action) for action in actions)
             or not isinstance(hits, list) or len(hits) != count or any(hit is not warm for hit in hits)):
         raise RuntimeError("public Build does not prove the requested cache disposition for every action")
+    producers = receipt.get("producer_sha256")
+    if "producer_sha256" in receipt and (
+        not isinstance(producers, list) or len(producers) != count
+        or not all(isinstance(item, str) and PRODUCER_SHA256.fullmatch(item) for item in producers)
+        or len(set(producers)) != count
+    ):
+        raise RuntimeError("public Build has invalid producer fingerprints")
     output = receipt["published_output"]
     path = output["path"]
     if (output.get("kind") != "file" or output.get("owner") != f"@@{TARGET}"
@@ -167,7 +175,7 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
     publications = receipt["published_outputs"]
     materialized = row["materialized_outputs"]
     validate_publications(publications, materialized, output, count)
-    return actions, output, (publications, materialized)
+    return actions, output, (publications, materialized), producers
 
 
 def validate_publications(publications, materialized, primary, count):
@@ -411,13 +419,16 @@ def run_stages(custody, options):
                 ), seconds
 
             report("public_bootstrap_cold_build_started", stage=name, launch_digest=expected)
-            (actions, receipt, inventory), cold_seconds = build_and_read(warm=False)
+            (actions, receipt, inventory, producers), cold_seconds = build_and_read(warm=False)
             generation = daemon.sample()
             (published, image), output = publication(active, receipt, inventory)
             cache = _cache_records(backend.root)
             if len(cache) != len(actions):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
             cold_digests = _build_digests(actions, output)
+            if producers is not None:
+                cold_digests["producer_order_sha256"] = _json_digest(producers)
+                cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
                    output=output, seconds=cold_seconds, **cold_digests)
             components = component_receipt = None
@@ -447,6 +458,7 @@ def run_stages(custody, options):
                 if first_components is not None and components is not None:
                     action_component_comparison = compare_components(
                         first_actions, actions, first_components, components,
+                        first_producers=first_producers, second_producers=producers,
                     )
                     report("public_bootstrap_action_component_comparison",
                            **action_component_comparison)
@@ -458,6 +470,7 @@ def run_stages(custody, options):
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
                 cold_matches = {
                     "action_order": actions == first_actions,
+                    "producer_order": producers == first_producers,
                     "output_manifest": output == rows["stage1"]["output"],
                     "publication_inventory": inventory == first_inventory,
                 }
@@ -473,14 +486,15 @@ def run_stages(custody, options):
                     raise RuntimeError("Stage 2 publication changed before the retained replay")
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 _clear_stage_publication(active, stage_identity[name], scratch)
-                (hit_actions, hit_receipt, hit_inventory), warm_seconds = build_and_read(warm=True)
+                (hit_actions, hit_receipt, hit_inventory, hit_producers), warm_seconds = build_and_read(warm=True)
                 _, hit_output = publication(active, hit_receipt, hit_inventory)
                 warm_digests = _build_digests(hit_actions, hit_output)
                 report("public_bootstrap_warm_build_observed", stage=name,
                        actions=len(hit_actions), **warm_digests)
                 if daemon.sample() != generation:
                     raise RuntimeError("installed daemon generation changed after the retained replay")
-                if hit_actions != actions or hit_inventory != inventory or hit_output != output:
+                if (hit_actions != actions or hit_producers != producers
+                        or hit_inventory != inventory or hit_output != output):
                     report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
                            actions=_action_difference(actions, hit_actions))
                     raise RuntimeError("retained Stage 2 replay changed action identity or output")
@@ -507,6 +521,7 @@ def run_stages(custody, options):
             if verified_elf(binary, expected)[0] != image:
                 raise RuntimeError("parked Stage 1 executable differs from its public Build receipt")
             first_actions = actions
+            first_producers = producers
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components
