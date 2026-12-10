@@ -240,6 +240,10 @@ enum Word<'a> {
         FieldArtifactKind,
         &'a str,
     ),
+    RustSysroot {
+        tools: [FieldArtifactId<'a>; 2],
+        flags: Option<&'a str>,
+    },
 }
 
 struct Argv<'a> {
@@ -369,6 +373,7 @@ fn project_argv<'a>(fields: &DeclaredSpawnFields<'a>) -> Result<Argv<'a>, FieldI
 enum EnvironmentRole {
     Input(&'static str),
     RunfilesDirectory,
+    RustFlags,
     Literal,
 }
 
@@ -383,6 +388,7 @@ fn admission(owner: &str) -> Option<EnvironmentAdmission> {
     (owner == OWNER).then_some(EnvironmentAdmission {
         roles: &[
             ("CARGO", EnvironmentRole::Input("${pwd}/")),
+            ("CARGO_ENCODED_RUSTFLAGS", EnvironmentRole::RustFlags),
             ("CARGO_MANIFEST_DIR", EnvironmentRole::RunfilesDirectory),
             ("DEBUG", EnvironmentRole::Literal),
             ("NUM_JOBS", EnvironmentRole::Literal),
@@ -393,6 +399,7 @@ fn admission(owner: &str) -> Option<EnvironmentAdmission> {
             ("SLUG_BAZEL_PROTOC", EnvironmentRole::Input("${pwd}/")),
         ],
         required: &[
+            "CARGO_ENCODED_RUSTFLAGS",
             "CARGO_MANIFEST_DIR",
             "RUSTC",
             "RUSTDOC",
@@ -401,10 +408,51 @@ fn admission(owner: &str) -> Option<EnvironmentAdmission> {
     })
 }
 
+fn project_rust_flags<'a>(
+    value: &'a str,
+    fields: &DeclaredSpawnFields<'a>,
+    configured_owner: &impl Fn(usize) -> Option<(usize, usize)>,
+) -> Option<Word<'a>> {
+    // rules_rust prepends this operand and joins the authored flags with a
+    // literal escape. The runner decodes the separator only at execution.
+    let payload = value.strip_prefix("--sysroot=${pwd}/")?;
+    let (root, flags) = match payload.split_once(r"\x1f") {
+        Some((root, flags)) => (root, Some(flags)),
+        None => (payload, None),
+    };
+    if root
+        .split('/')
+        .any(|component| matches!(component, "" | "." | ".."))
+    {
+        return None;
+    }
+    // The sysroot marker establishes the directory in rules_rust, but the
+    // action declares the tools within it. Bind both exact File inputs.
+    let tool = |key, leaf| {
+        let (_, path) = fields.fixed.iter().find(|(name, _)| name == key)?;
+        let suffix = path.strip_prefix(root)?.strip_prefix("/bin/")?;
+        if suffix != leaf {
+            return None;
+        }
+        let id = artifact(fields.inputs, path, Some(FieldArtifactKind::File))?.id;
+        let FieldArtifactId::Produced { action, .. } = id else {
+            return None;
+        };
+        Some((id, configured_owner(action)?))
+    };
+    let (rustc, rustc_owner) = tool("RUSTC", "rustc")?;
+    let (rustdoc, rustdoc_owner) = tool("RUSTDOC", "rustdoc")?;
+    (rustc != rustdoc && rustc_owner == rustdoc_owner).then_some(Word::RustSysroot {
+        tools: [rustc, rustdoc],
+        flags,
+    })
+}
+
 fn project_environment<'a>(
     fields: &DeclaredSpawnFields<'a>,
     runfiles: FieldArtifact<'a>,
     admission: &EnvironmentAdmission,
+    configured_owner: &impl Fn(usize) -> Option<(usize, usize)>,
 ) -> Result<Vec<(&'a str, Word<'a>)>, FieldIssue> {
     let issue = |ordinal, reason| FieldIssue {
         section: "fixed_environment",
@@ -450,6 +498,8 @@ fn project_environment<'a>(
                     })?;
                 Word::PathWithSuffix("/", runfiles.id, runfiles.kind, suffix)
             }
+            Some(EnvironmentRole::RustFlags) => project_rust_flags(value, fields, configured_owner)
+                .ok_or_else(|| issue(ordinal, "Rust sysroot lacks both exact configured tools"))?,
             Some(EnvironmentRole::Literal) => Word::Literal(value),
             None => Word::Opaque(value),
         };
@@ -468,6 +518,7 @@ pub(super) fn compare_cargo_build_script_fields(
     owner: &str,
     left: &DeclaredSpawnFields<'_>,
     right: &DeclaredSpawnFields<'_>,
+    configured_owner: impl Fn(usize) -> Option<(usize, usize)>,
 ) -> FieldComparison {
     let mut report = FieldComparison::default();
     let Some(admission) = admission(owner) else {
@@ -496,9 +547,11 @@ pub(super) fn compare_cargo_build_script_fields(
         };
     report.compare("argv", &left_argv.words, &right_argv.words);
     report.ordered_argv_equal = report.matched != 0 && report.differing == 0;
-    match project_environment(left, left_argv.runfiles, &admission).and_then(|lhs| {
-        project_environment(right, right_argv.runfiles, &admission).map(|rhs| (lhs, rhs))
-    }) {
+    let environment =
+        |fields, runfiles| project_environment(fields, runfiles, &admission, &configured_owner);
+    match environment(left, left_argv.runfiles)
+        .and_then(|lhs| environment(right, right_argv.runfiles).map(|rhs| (lhs, rhs)))
+    {
         Ok((lhs, rhs)) => report.compare_environment(&lhs, &rhs),
         Err(issue) => report.unsupported(issue),
     }
@@ -544,8 +597,12 @@ mod tests {
                     format!("{root}/script.cargo_runfiles/_main/pkg"),
                 ),
                 ("NUM_JOBS", "1".into()),
-                ("RUSTC", format!("{root}/rustc")),
-                ("RUSTDOC", format!("{root}/rustdoc")),
+                ("RUSTC", format!("{root}/toolchain/bin/rustc")),
+                ("RUSTDOC", format!("{root}/toolchain/bin/rustdoc")),
+                (
+                    "CARGO_ENCODED_RUSTFLAGS",
+                    format!("--sysroot=${{pwd}}/{root}/toolchain"),
+                ),
                 ("SLUG_BAZEL_PROTOC", format!("${{pwd}}/{root}/protoc")),
             ]
             .map(|(key, value)| (key.into(), value))
@@ -556,7 +613,13 @@ mod tests {
         fn with_fields<T>(&self, compare: impl FnOnce(&mut DeclaredSpawnFields<'_>) -> T) -> T {
             let produced = |action, output| FieldArtifactId::Produced { action, output };
             let input_paths = [
-                "cargo", "dep.env", "protoc", "runner", "rustc", "rustdoc", "script",
+                "cargo",
+                "dep.env",
+                "protoc",
+                "runner",
+                "toolchain/bin/rustc",
+                "toolchain/bin/rustdoc",
+                "script",
             ]
             .map(|name| format!("{}/{name}", self.root));
             let mut inputs: Vec<_> = input_paths
@@ -608,8 +671,14 @@ mod tests {
 
     fn compare(left: &Fixture, right: &Fixture) -> FieldComparison {
         left.with_fields(|left| {
-            right.with_fields(|right| compare_cargo_build_script_fields(OWNER, left, right))
+            right.with_fields(|right| {
+                compare_cargo_build_script_fields(OWNER, left, right, tool_owner)
+            })
         })
+    }
+
+    fn tool_owner(action: usize) -> Option<(usize, usize)> {
+        matches!(action, 5 | 6).then_some((1, 1))
     }
 
     #[test]
@@ -653,7 +722,7 @@ mod tests {
                     inputs: &inputs,
                     ..*right
                 };
-                compare_cargo_build_script_fields(OWNER, left, &altered)
+                compare_cargo_build_script_fields(OWNER, left, &altered, tool_owner)
             })
         });
         assert_eq!(changed.differing, 2);
@@ -693,20 +762,53 @@ mod tests {
         let mut left = Fixture::new("bazel-out/k8-fastbuild/bin/pkg");
         let mut right = Fixture::new("bazel-out/slug-config/bin/pkg");
         left.fixed.push((
-            "CARGO_ENCODED_RUSTFLAGS".into(),
+            "UNKNOWN_FLAGS".into(),
             format!("--sysroot={}/toolchain", left.root),
         ));
         right.fixed.push((
-            "CARGO_ENCODED_RUSTFLAGS".into(),
+            "UNKNOWN_FLAGS".into(),
             format!("--sysroot={}/toolchain", right.root),
         ));
         assert_eq!(compare(&left, &right).unsupported, 1);
         left.with_fields(|left| {
             right.with_fields(|right| {
-                let unknown =
-                    compare_cargo_build_script_fields("@@//other:build_script", left, right);
+                let unknown = compare_cargo_build_script_fields(
+                    "@@//other:build_script",
+                    left,
+                    right,
+                    tool_owner,
+                );
                 assert_eq!(unknown.matched, 0);
                 assert_eq!(unknown.unsupported, 1);
+            })
+        });
+    }
+
+    #[test]
+    fn encoded_rustflags_bind_exact_sysroot_tools_and_keep_authored_bytes() {
+        let mut left = Fixture::new("bazel-out/k8-fastbuild/bin/pkg");
+        let mut right = Fixture::new("bazel-out/slug-config/bin/pkg");
+        let ordinal = 5;
+        let tail = r"\x1f-Copt-level=2\x1f--sysroot=literal\x1f";
+        left.fixed[ordinal].1.push_str(tail);
+        right.fixed[ordinal].1.push_str(tail);
+        assert_eq!(
+            compare(&left, &right).matched,
+            left.argv.len() + left.fixed.len()
+        );
+        let flags = &mut right.fixed[ordinal].1;
+        flags.truncate(flags.len() - 4);
+        assert_eq!(compare(&left, &right).differing, 1);
+        right.fixed[ordinal].1 = format!("--sysroot=${{pwd}}/{}/toolchain/bin", right.root);
+        assert_eq!(compare(&left, &right).unsupported, 1);
+        right.fixed[ordinal].1 = format!("--sysroot=${{pwd}}/{}/toolchain", right.root);
+        left.with_fields(|left| {
+            right.with_fields(|right| {
+                let unknown = compare_cargo_build_script_fields(OWNER, left, right, |action| {
+                    Some((action, 1))
+                });
+                assert_eq!(unknown.unsupported, 1);
+                assert_eq!(unknown.first_issue.unwrap().ordinal, ordinal);
             })
         });
     }

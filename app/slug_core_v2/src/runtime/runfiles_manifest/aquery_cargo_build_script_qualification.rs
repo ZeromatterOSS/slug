@@ -12,13 +12,18 @@ use super::slug_edges;
 #[test]
 #[ignore = "requires the pinned bounded Bazel 9.2 action graph with command-line fields"]
 fn bazel_cache_build_script_declared_fields_match_grammar() {
-    let (_, fields) =
+    let (graph, fields) =
         bazel::collect_bazel_cargo_fields(&fixture::bazel_graph(&fixture::manifest()))
             .expect("invalid pinned Bazel graph");
     let fields = fields.expect("could not read the pinned Bazel cache-leaf fields");
     let receipt = fields
         .with_fields(None, |fields| {
-            cargo_fields::compare_cargo_build_script_fields(cargo_fields::OWNER, fields, fields)
+            cargo_fields::compare_cargo_build_script_fields(
+                cargo_fields::OWNER,
+                fields,
+                fields,
+                |action| configured_owner(&graph, action),
+            )
         })
         .expect("could not bind exact Bazel action artifacts");
     assert!(
@@ -57,7 +62,12 @@ fn installed_production_cache_build_script_fields() {
         }
         Ok(left.with_fields(Some(&counterparts), |left| {
             right.with_fields(None, |right| {
-                cargo_fields::compare_cargo_build_script_fields(cargo_fields::OWNER, left, right)
+                cargo_fields::compare_cargo_build_script_fields(
+                    cargo_fields::OWNER,
+                    left,
+                    right,
+                    |action| configured_owner(&slug_graph, action),
+                )
             })
         })??)
     };
@@ -100,6 +110,11 @@ fn installed_production_cache_build_script_fields() {
         "first_issue": first_issue,
     });
     println!("\nSLUG_CARGO_BUILD_SCRIPT_FIELDS {receipt}");
+}
+
+fn configured_owner(graph: &edges::EdgeGraph, action: usize) -> Option<(usize, usize)> {
+    let producer = graph.actions.get(action)?;
+    Some((producer.owner_id, producer.config_id))
 }
 
 fn selected_sources(graph: &edges::EdgeGraph, action: usize) -> BTreeSet<&str> {

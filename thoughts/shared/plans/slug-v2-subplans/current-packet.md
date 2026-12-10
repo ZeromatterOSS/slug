@@ -25,26 +25,21 @@ fixture matches declared generated-file argv, fixed environment and the
 multiline parameter recipe, with negative controls for IDs and literal bytes.
 Whole action fields and the isolated REAPI fixed point remain open.
 
-The protected O3 whole-root census observes 2,149 Bazel 9.2 and 2,143 Slug
-declarations. Owner, family, configuration role and bin-relative output names
-yield 2,137 unique candidates and six ambiguous symlink buckets. Six repeated
-Bazel output IDs have identical captured declaration rows. No Slug shape is
-unpaired. This 645.44 s run leaves producer edges and full fields to compare.
-
 The protected O3 comparison pairs 2,143 actions across two configurations.
-All 43,788 generated and workspace-status memberships match. The stable
-656.74 s rerun also matches all declared source execution-path memberships.
-Six repeated Bazel symlinks match typed source and platform. The CLI binary
-and runfiles reach 1,379 declarations without C++ or workspace-status inputs.
+All 43,788 generated and workspace-status memberships and all declared
+source execution-path memberships match. Six repeated Bazel 9.2 symlinks
+match typed source and platform. The CLI binary and runfiles reach 1,379
+declarations without C++ or workspace-status inputs.
 
 Successful General repositories create Bazel's default empty `REPO.bazel`
 when no boundary exists. Three O3 model checks and native glob and lease
 checks pass. The pinned cache build-script argv and environment parse through
 the typed field grammar, including the authored Protoc execroot prefix.
-Slug retains declaration order beside its canonical execution map. Eleven
-configuration and eight Core O3 checks pass. The cache build-script pair
-matches ordered argv and 60 total fields. `CARGO_ENCODED_RUSTFLAGS` is the
-remaining unmodeled fixed value in that pair.
+Slug retains declaration order beside its canonical execution map. The
+encoded Rust flags bind the sysroot through both exact configured compiler
+tools and preserve authored flag bytes. Twelve focused O3 controls pass.
+The 657.45 s paired run matches all 61 cache build-script fields and both
+whole-graph edge sets. Other action families remain open.
 
 The protected Build shares repository replay, source certification, action
 planning and publication. Both exact targets refuse without admission.
