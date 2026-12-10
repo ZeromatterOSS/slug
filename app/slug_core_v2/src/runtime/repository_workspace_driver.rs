@@ -214,6 +214,21 @@ impl NativeDemandCommand<'_> {
     ) -> Option<&Arc<source_service::SourceServiceScope>> {
         self.command_scope.as_ref()
     }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn installed_workspace_publication_limit(&self) -> Option<std::num::NonZeroUsize> {
+        if !self.owns_command_scope {
+            return None;
+        }
+        self.command_source_scope()?.installed_cquery_progress()?;
+        let staging = self.runtime.general_workspaces.as_ref()?.workspace_staging?;
+        Some(staging.publications)
+    }
+
     pub(super) fn cancel_owned_command_scope(&self) {
         if self.owns_command_scope {
             self.command_scope

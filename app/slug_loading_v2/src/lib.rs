@@ -295,20 +295,24 @@ pub use module_extension::selected_scratch::ObservedExtensionExecuteSite;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::ObservedSelectedExtensionScratchPrefix;
 #[doc(hidden)]
-pub use module_extension::selected_scratch::SelectedExtensionReplay;
-#[doc(hidden)]
-pub use module_extension::selected_scratch::SelectedExtensionReplayMemo;
-#[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionProcessInput;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedExtensionProcessInputKey;
 #[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplay;
+#[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplayMemo;
+#[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplayObservationWork;
+#[doc(hidden)]
+pub use module_extension::selected_scratch::SelectedExtensionReplayWorkTiming;
+#[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchLabelSource;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchPrefixError;
-pub use module_extension::selected_scratch::claim_discovered_extension_checkpoint;
 #[doc(hidden)]
 pub use module_extension::selected_scratch::SelectedScratchPreparationDeadline;
+pub use module_extension::selected_scratch::claim_discovered_extension_checkpoint;
 #[doc(hidden)]
 pub use module_extension::selected_source_preparation::ObservedSelectedPreparationOwner;
 #[doc(hidden)]

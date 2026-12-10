@@ -231,6 +231,83 @@ impl Eq for SelectedExtensionCommandOrigin {}
 #[derive(Debug, Clone, Allocative, Dupe)]
 pub struct SelectedExtensionReplayMemo(BudgetedImageBlock<ReplayMemo>);
 
+/// Disjoint local work intervals of authorized ordinary replay observations.
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy, Allocative)]
+pub struct SelectedExtensionReplayObservationWork {
+    /// Observations that left the key after authorizing a completed predecessor.
+    pub observations: usize,
+    /// Local Starlark setup, evaluation, and collection of returned values.
+    pub evaluator: SelectedExtensionReplayWorkTiming,
+    /// Locally merged read and issued-label frontiers, excluding dependency work.
+    pub frontier_merge: SelectedExtensionReplayWorkTiming,
+    /// Construction of the terminal owner result after evaluation.
+    pub owner_finish: SelectedExtensionReplayWorkTiming,
+    /// Exact pure-result comparison and optional memo admission.
+    pub pure_memo: SelectedExtensionReplayWorkTiming,
+}
+
+#[doc(hidden)]
+#[derive(Debug, Default, Clone, Copy, Allocative)]
+pub struct SelectedExtensionReplayWorkTiming {
+    pub count: usize,
+    pub elapsed: Duration,
+}
+
+impl SelectedExtensionReplayWorkTiming {
+    fn add(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.elapsed = self.elapsed.saturating_add(other.elapsed);
+    }
+}
+
+pub(super) struct ReplayObservationMeter {
+    memo: Option<SelectedExtensionReplayMemo>,
+    work: SelectedExtensionReplayObservationWork,
+}
+
+impl ReplayObservationMeter {
+    pub(super) fn new(memo: Option<SelectedExtensionReplayMemo>) -> Self {
+        Self {
+            memo,
+            work: SelectedExtensionReplayObservationWork::default(),
+        }
+    }
+
+    pub(super) fn measure<T>(
+        &mut self,
+        timing: impl FnOnce(
+            &mut SelectedExtensionReplayObservationWork,
+        ) -> &mut SelectedExtensionReplayWorkTiming,
+        operation: impl FnOnce() -> T,
+    ) -> T {
+        let started = self.memo.is_some().then(Instant::now);
+        let result = operation();
+        if let Some(started) = started {
+            timing(&mut self.work).add(SelectedExtensionReplayWorkTiming {
+                count: 1,
+                elapsed: started.elapsed(),
+            });
+        }
+        result
+    }
+}
+
+impl Drop for ReplayObservationMeter {
+    fn drop(&mut self) {
+        if let Some(memo) = &self.memo
+            && let Ok(mut state) = memo.0.get().state.lock()
+        {
+            let total = &mut state.observation_work;
+            total.observations = total.observations.saturating_add(1);
+            total.evaluator.add(self.work.evaluator);
+            total.frontier_merge.add(self.work.frontier_merge);
+            total.owner_finish.add(self.work.owner_finish);
+            total.pure_memo.add(self.work.pure_memo);
+        }
+    }
+}
+
 #[derive(Debug, Allocative)]
 struct ReplayMemo {
     resources: SelectedScratchResources,
@@ -249,6 +326,7 @@ struct MemoState {
     eligible: usize,
     measurement_refused: usize,
     reservation_refused: usize,
+    observation_work: SelectedExtensionReplayObservationWork,
 }
 
 // A single candidate per bucket bounds comparison work. A collision keeps
@@ -357,6 +435,15 @@ impl SelectedExtensionReplayMemo {
             .lock()
             .expect("replay memo poisoned")
             .certificate_hits
+    }
+
+    pub fn observation_work(&self) -> SelectedExtensionReplayObservationWork {
+        self.0
+            .get()
+            .state
+            .lock()
+            .expect("replay memo poisoned")
+            .observation_work
     }
 
     /// Current and peak credit in this command's isolated memo budget.
@@ -749,6 +836,33 @@ mod tests {
         assert!(limited.shared_generated_mapping(&first).is_none());
         assert!(limited.shared_generated_mapping(&second).is_none());
         assert!(limited.descriptor_usage().0 < admitted);
+    }
+
+    #[test]
+    fn replay_observation_work_publishes_once_after_an_early_return() {
+        let resources = SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(0),
+            ImageDescriptorBudget::new(4096),
+        );
+        let memo = SelectedExtensionReplayMemo::new(&resources, 4096).unwrap();
+        let usage = memo.descriptor_usage();
+        let refused = (|| {
+            let mut work = ReplayObservationMeter::new(Some(memo.dupe()));
+            work.measure(|work| &mut work.evaluator, || ());
+            work.measure(|work| &mut work.evaluator, || ());
+            assert_eq!(memo.observation_work().observations, 0);
+            work.measure(|work| &mut work.frontier_merge, || Err::<(), _>(()))?;
+            Ok::<(), ()>(())
+        })();
+        assert_eq!(refused, Err(()));
+        memo.retire();
+        let work = memo.observation_work();
+        assert_eq!(work.observations, 1);
+        assert_eq!(work.evaluator.count, 2);
+        assert_eq!(work.frontier_merge.count, 1);
+        assert_eq!(work.owner_finish.count, 0);
+        assert_eq!(work.pure_memo.count, 0);
+        assert_eq!(memo.descriptor_usage(), usage);
     }
 
     #[test]

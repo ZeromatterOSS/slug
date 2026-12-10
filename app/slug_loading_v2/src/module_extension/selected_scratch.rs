@@ -25,12 +25,15 @@ pub(super) use context::CheckpointContext;
 use context::CheckpointRecorder;
 use context::DiscardPrint;
 use context::RecordingContext;
+use replay::ReplayObservationMeter;
 use replay::SelectedExtensionCommandOrigin;
 use replay::SelectedExtensionDiscovery;
 pub use replay::SelectedExtensionProcessInput;
 pub use replay::SelectedExtensionProcessInputKey;
 pub use replay::SelectedExtensionReplay;
 pub use replay::SelectedExtensionReplayMemo;
+pub use replay::SelectedExtensionReplayObservationWork;
+pub use replay::SelectedExtensionReplayWorkTiming;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
 enum CheckpointMode {
@@ -790,6 +793,17 @@ async fn evaluate(
         SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(replay) => replay,
     };
+    let replay_memo = if discovering && replay.is_some() {
+        ctx.per_transaction_data()
+            .data
+            .get::<SelectedExtensionReplayMemo>()
+            .ok()
+            .filter(|memo| memo.same_resources(&resources))
+            .cloned()
+    } else {
+        None
+    };
+    let mut work = ReplayObservationMeter::new(replay_memo);
     let pure_key = HostSelectedExtensionOwnerPureKey::new(key.workspace.dupe(), key.owner.clone());
     let owner_invocation::PreparedOwnerInvocation {
         inputs,
@@ -853,51 +867,54 @@ async fn evaluate(
                 .get::<CaptureEvaluationEvents>()
                 .is_ok())
         .then(InvocationPrintCapture::default);
-        let (returned, calls) = {
-            let invocation = Module::new();
-            let modules = modules
-                .iter()
-                .cloned()
-                .map(|module| module.materialize(invocation.frozen_heap()))
-                .collect::<Vec<_>>()
-                .into();
-            let base =
-                InvocationContext::new_modules(modules, &owner, root_usage, Some(host.clone()))
-                    .with_selected_download(download.clone())
-                    .with_selected_watch(watch.clone())
-                    .with_selected_path(path.clone())
-                    .with_selected_getenv(getenv.clone());
-            let context = CheckpointContext::new(base, recorder.clone(), observations.dupe());
-            let context = if discovering {
-                invocation.heap().alloc_simple(RecordingContext(context))
-            } else {
-                invocation.heap().alloc_simple(context)
-            };
-            let repository_rules =
-                RepositoryRuleInvocationState::new().with_bzl_manifest(&module.manifest);
-            let mut eval = Evaluator::new(&invocation);
-            eval.extra = Some(&repository_rules);
-            let print: &dyn PrintHandler =
-                capture.as_ref().map_or(&DiscardPrint, |capture| capture);
-            eval.set_print_handler(print);
-            eval.set_check_cancelled(Box::new(|| !active()));
-            let returned =
-                eval.eval_function(definition.implementation.to_value(), &[context], &[]);
-            let returned = if mode.can_complete_owner() {
-                returned
-                    .map_err(|error| CompactString::from(error.to_string()))
-                    .and_then(|value| {
-                        returned_metadata(value)
-                            .map_err(|error| CompactString::from(error.to_string()))
-                    })
-            } else {
-                returned
-                    .map(|_| ModuleExtensionMetadata::default())
-                    .map_err(|_| CompactString::default())
-            };
-            drop(eval);
-            (returned, repository_rules.records())
-        };
+        let (returned, calls) = work.measure(
+            |work| &mut work.evaluator,
+            || {
+                let invocation = Module::new();
+                let modules = modules
+                    .iter()
+                    .cloned()
+                    .map(|module| module.materialize(invocation.frozen_heap()))
+                    .collect::<Vec<_>>()
+                    .into();
+                let base =
+                    InvocationContext::new_modules(modules, &owner, root_usage, Some(host.clone()))
+                        .with_selected_download(download.clone())
+                        .with_selected_watch(watch.clone())
+                        .with_selected_path(path.clone())
+                        .with_selected_getenv(getenv.clone());
+                let context = CheckpointContext::new(base, recorder.clone(), observations.dupe());
+                let context = if discovering {
+                    invocation.heap().alloc_simple(RecordingContext(context))
+                } else {
+                    invocation.heap().alloc_simple(context)
+                };
+                let repository_rules =
+                    RepositoryRuleInvocationState::new().with_bzl_manifest(&module.manifest);
+                let mut eval = Evaluator::new(&invocation);
+                eval.extra = Some(&repository_rules);
+                let print: &dyn PrintHandler =
+                    capture.as_ref().map_or(&DiscardPrint, |capture| capture);
+                eval.set_print_handler(print);
+                eval.set_check_cancelled(Box::new(|| !active()));
+                let returned =
+                    eval.eval_function(definition.implementation.to_value(), &[context], &[]);
+                let returned = if mode.can_complete_owner() {
+                    returned
+                        .map_err(|error| CompactString::from(error.to_string()))
+                        .and_then(|value| {
+                            returned_metadata(value)
+                                .map_err(|error| CompactString::from(error.to_string()))
+                        })
+                } else {
+                    returned
+                        .map(|_| ModuleExtensionMetadata::default())
+                        .map_err(|_| CompactString::default())
+                };
+                drop(eval);
+                (returned, repository_rules.records())
+            },
+        );
         if !active() {
             return Err(SelectedScratchPrefixError::operational());
         }
@@ -1008,7 +1025,10 @@ async fn evaluate(
                 .descriptor_budget()
                 .try_reserve(0)
                 .map_err(|_| SelectedScratchPrefixError::operational())?;
-            observations = merge_checkpoint_frontier(&mut credit, &observations, &bytes)?;
+            observations = work.measure(
+                |work| &mut work.frontier_merge,
+                || merge_checkpoint_frontier(&mut credit, &observations, &bytes),
+            )?;
             continue;
         }
         if matches!(mode, EvaluationMode::Checkpoint) && !calls.is_empty() {
@@ -1053,23 +1073,35 @@ async fn evaluate(
                 process_input: issued.process_input,
             });
         }
-        observations = merge_checkpoint_frontiers(&mut credit, &observations, || {
-            labels.iter().map(|label| label.selection().observations())
-        })?;
+        observations = work.measure(
+            |work| &mut work.frontier_merge,
+            || {
+                merge_checkpoint_frontiers(&mut credit, &observations, || {
+                    labels.iter().map(|label| label.selection().observations())
+                })
+            },
+        )?;
         if recorded.prefix.is_none() {
             drop(labels);
             if !active() {
                 return Err(SelectedScratchPrefixError::operational());
             }
-            let result = owner_invocation::finish(
-                inputs,
-                invocation_factors.clone(),
-                calls,
-                returned,
-                root_usage,
+            let (publish_capture, mut outcome) = work.measure(
+                |work| &mut work.owner_finish,
+                || {
+                    let result = owner_invocation::finish(
+                        inputs,
+                        invocation_factors.clone(),
+                        calls,
+                        returned,
+                        root_usage,
+                    );
+                    (
+                        discovering || result.is_ok(),
+                        owner_complete(result, observations),
+                    )
+                },
             );
-            let publish_capture = discovering || result.is_ok();
-            let mut outcome = owner_complete(result, observations);
             if let EvaluationMode::Discover {
                 authority,
                 checkpoint_only: false,
@@ -1085,9 +1117,10 @@ async fn evaluate(
                 ) && memo.same_resources(&resources)
                     && budget.same_instance(resources.descriptor_budget())
                 {
-                    if let Some(retained) =
-                        memo.intern_pure(key, authority, pure, &inherited, deadline, active)
-                    {
+                    if let Some(retained) = work.measure(
+                        |work| &mut work.pure_memo,
+                        || memo.intern_pure(key, authority, pure, &inherited, deadline, active),
+                    ) {
                         *pure = retained;
                     }
                     if !active() {

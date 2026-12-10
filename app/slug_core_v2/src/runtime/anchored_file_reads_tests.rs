@@ -173,6 +173,152 @@ fn foreign_namespace_does_not_create_a_continuation_and_union_preserves_live_fro
     assert_eq!(merged.file_read().unwrap().first_missing(), &root);
 }
 
+#[test]
+fn late_general_file_read_uses_only_the_installed_publication_window() {
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
+    use slug_bzlmod_v2::RepositoryMaterializationRequest;
+    use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+    use slug_bzlmod_v2::RepositoryWorkspaceReservation;
+    use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
+    use slug_bzlmod_v2::RepositoryWorkspaceTranscript;
+    use slug_bzlmod_v2::source_preparation::general_workspace_source_identity;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_identity_v2::CanonicalRepoName;
+
+    const LATE: u64 = ORDINARY_PUBLICATION_LIMIT as u64 + 1;
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let owner = crate::runtime::dice::physical_root_owner_for_test();
+    let spec = Arc::new(RepoSpec {
+        rule_id: RepoRuleId {
+            bzl_file: CanonicalLabel::parse("@@//:repo.bzl").unwrap(),
+            rule_name: "generic".into(),
+        },
+        attributes: Arc::default(),
+    });
+    let epoch = |first| {
+        RepositoryMaterializationResultEpoch::new(
+            workspace.clone(),
+            (first..=LATE).map(|number| {
+                let canonical_repo =
+                    CanonicalRepoName::new(format!("{}+r{number}", owner.unique_name().as_str()))
+                        .unwrap();
+                let generation_root = PathBuf::from(format!("/generations/{number}"));
+                let observation_instance = PathObservationInstanceId::new(number);
+                let (kind, source_identity) = if number == LATE {
+                    let reservation = Arc::new(
+                        RepositoryWorkspaceReservation::new(
+                            workspace.clone(),
+                            owner.clone(),
+                            canonical_repo.clone(),
+                            0,
+                            spec.clone(),
+                            NormalizedAbsolutePath::new(generation_root.clone()).unwrap(),
+                            observation_instance,
+                            1,
+                            RepositoryWorkspaceRetentionLimits::new(1, 64 * 1024, 1024).unwrap(),
+                        )
+                        .unwrap(),
+                    );
+                    let realization = RepositoryWorkspaceTranscript::new(reservation, 0o755)
+                        .unwrap()
+                        .realize(0)
+                        .unwrap();
+                    let source_identity = general_workspace_source_identity(&realization);
+                    (
+                        RepositoryMaterializationKind::GeneralWorkspace(realization),
+                        source_identity,
+                    )
+                } else {
+                    (RepositoryMaterializationKind::Immutable, "legacy".into())
+                };
+                RepositoryMaterializationEpochEntry {
+                    request: Arc::new(RepositoryMaterializationRequest {
+                        id: RepositoryMaterializationRequestId {
+                            workspace: workspace.clone(),
+                            canonical_repo,
+                        },
+                        repo_spec: spec.as_ref().clone(),
+                        kind,
+                    }),
+                    result: RepositoryMaterializationResult::Success(
+                        RepositoryMaterializationSuccess::Immutable {
+                            source_identity,
+                            generation_root,
+                            observation_instance,
+                            path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+                        },
+                    ),
+                }
+            }),
+        )
+        .unwrap()
+    };
+    let anchored = |number, root: &Path| {
+        let namespace =
+            PathObservationNamespace::Materialization(PathObservationInstanceId::new(number));
+        let root = NormalizedAbsolutePath::new(root).unwrap();
+        let key = AnchoredResolvedPathObservationKey::new(
+            MaterializationPathAnchor::new(namespace, root.clone()).unwrap(),
+            root.as_path().join("file"),
+        )
+        .unwrap();
+        let first = PathObservationDemand::new(namespace, root, PathObservationOperation::Lstat);
+        let need = key.prepare_file_read(NeedPathObservations::singleton(first.clone()));
+        let observed = PathObservationEpoch::new([(first, stat(PathNodeKind::Directory))]).unwrap();
+        (need, observed)
+    };
+    let generation = PathBuf::from(format!("/generations/{LATE}"));
+    let (need, observed) = anchored(LATE, &generation);
+    let request = need.file_read().unwrap();
+    let wide = epoch(1);
+    let limit = NonZeroUsize::new(LATE as usize);
+    assert_eq!(
+        file_read_generation_root(&wide, &workspace, request, &observed, limit),
+        Some(generation.as_path())
+    );
+    assert_eq!(
+        file_read_generation_root(&wide, &workspace, request, &observed, None),
+        None
+    );
+    assert_eq!(
+        file_read_generation_root(&epoch(2), &workspace, request, &observed, None),
+        Some(generation.as_path())
+    );
+    assert_eq!(
+        file_read_generation_root(
+            &wide,
+            &workspace,
+            request,
+            &PathObservationEpoch::empty(),
+            limit
+        ),
+        None
+    );
+
+    for (instance, root) in [
+        (LATE + 1, generation.as_path()),
+        (LATE, Path::new("/generations/stale")),
+        (1, Path::new("/generations/1")),
+    ] {
+        let (foreign, observed) = anchored(instance, root);
+        assert_eq!(
+            file_read_generation_root(
+                &wide,
+                &workspace,
+                foreign.file_read().unwrap(),
+                &observed,
+                limit
+            ),
+            None
+        );
+    }
+}
+
 #[tokio::test]
 async fn materialized_file_read_keeps_each_dice_fact_and_stops_at_generation_boundary() {
     use PathNodeKind::Directory;

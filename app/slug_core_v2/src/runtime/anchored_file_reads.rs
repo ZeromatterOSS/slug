@@ -1,13 +1,16 @@
 //! Continue an admitted file-source route within one path observation round.
 
 use std::cell::Cell;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::NeedPathObservations;
+use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathNodeKind;
 use slug_workspace_v2::PathObservationDemand;
 use slug_workspace_v2::PathObservationEpoch;
@@ -25,6 +28,7 @@ const MAX_FACTS: usize = 32;
 const MAX_PATH: usize = 4096;
 const MAX_RESOLVER_BYTES: usize = 256 * 1024;
 const MAX_FILE_BYTES: i64 = 256 * 1024;
+const ORDINARY_PUBLICATION_LIMIT: usize = 128;
 // Prepay candidate path/name owners, exact result rows and epoch construction.
 const MAX_FACT_BYTES: usize = MAX_FACTS * (4 * MAX_PATH + 1024);
 
@@ -158,31 +162,15 @@ pub(super) fn extend(
     let Some(request) = paths.file_read() else {
         return Ok(observed);
     };
-    let PathObservationNamespace::Materialization(instance) = request.namespace() else {
-        return Ok(observed);
-    };
-    let Ok(Some(current)) = command.repository_results.borrowed_instance_for_namespace(
+    let Some(root) = file_read_generation_root(
+        &command.repository_results,
         scope.workspace(),
-        instance,
-        128,
+        request,
+        &observed,
+        command.installed_workspace_publication_limit(),
     ) else {
         return Ok(observed);
     };
-    let root = current.generation_root();
-    let eligible = match (request.anchor(), &current.request().kind) {
-        (Some(anchor), RepositoryMaterializationKind::GeneralWorkspace(_)) => {
-            root == anchor.root().as_path()
-        }
-        (None, RepositoryMaterializationKind::Immutable) => true,
-        _ => false,
-    };
-    if !eligible
-        || !request.logical_path().as_path().starts_with(root)
-        || !request.first_missing().path().as_path().starts_with(root)
-        || observed.get(request.first_missing()).is_none()
-    {
-        return Ok(observed);
-    }
 
     let Some(resources) = scope.command_resources() else {
         return Ok(observed);
@@ -217,6 +205,42 @@ pub(super) fn extend(
         .map_err(NativeDemandSessionError::PathEpoch)?;
     command.check_source_scope()?;
     Ok(observed)
+}
+
+fn file_read_generation_root<'a>(
+    repositories: &'a RepositoryMaterializationResultEpoch,
+    workspace: &NormalizedAbsolutePath,
+    request: &FileReadProgress,
+    observed: &PathObservationEpoch,
+    installed_limit: Option<NonZeroUsize>,
+) -> Option<&'a Path> {
+    let PathObservationNamespace::Materialization(instance) = request.namespace() else {
+        return None;
+    };
+    let anchor = request.anchor();
+    // A staged writer already bounds its published General generations. The
+    // legacy unanchored route keeps its independent ordinary scan bound.
+    let max_entries = if anchor.is_some() {
+        installed_limit.map_or(ORDINARY_PUBLICATION_LIMIT, NonZeroUsize::get)
+    } else {
+        ORDINARY_PUBLICATION_LIMIT
+    };
+    let current = repositories
+        .borrowed_instance_for_namespace(workspace, instance, max_entries)
+        .ok()??;
+    let root = current.generation_root();
+    let eligible = match (anchor, &current.request().kind) {
+        (Some(anchor), RepositoryMaterializationKind::GeneralWorkspace(_)) => {
+            root == anchor.root().as_path()
+        }
+        (None, RepositoryMaterializationKind::Immutable) => true,
+        _ => false,
+    };
+    (eligible
+        && request.logical_path().as_path().starts_with(root)
+        && request.first_missing().path().as_path().starts_with(root)
+        && observed.get(request.first_missing()).is_some())
+    .then_some(root)
 }
 
 fn continue_read(

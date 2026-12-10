@@ -1375,7 +1375,7 @@ impl QualificationNeed {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 enum QualificationGraphPhase {
     #[default]
     Setup,
@@ -1389,6 +1389,8 @@ enum QualificationGraphPhase {
 #[derive(Default)]
 struct QualificationGraphProgress {
     phase: QualificationGraphPhase,
+    phase_started: Option<std::time::Instant>,
+    phase_wall: [std::time::Duration; QualificationGraphPhase::Terminal as usize + 1],
     roots: u32,
     complete: u32,
     failed: u32,
@@ -1420,8 +1422,24 @@ fn bounded_terminal_diagnostic(error: &impl fmt::Display) -> String {
 }
 
 impl QualificationGraphProgress {
+    fn set_phase(&mut self, phase: QualificationGraphPhase) {
+        let now = std::time::Instant::now();
+        if let Some(start) = self.phase_started.replace(now) {
+            self.phase_wall[self.phase as usize] += now.saturating_duration_since(start);
+        }
+        self.phase = phase;
+    }
+
+    fn wall_millis(&self) -> [u128; QualificationGraphPhase::Terminal as usize + 1] {
+        let mut totals = self.phase_wall;
+        if let Some(start) = self.phase_started {
+            totals[self.phase as usize] += start.elapsed();
+        }
+        totals.map(|elapsed| elapsed.as_millis())
+    }
+
     fn start_root(&mut self) {
-        self.phase = QualificationGraphPhase::Root;
+        self.set_phase(QualificationGraphPhase::Root);
         self.roots = self.roots.saturating_add(1);
     }
 
@@ -1436,11 +1454,11 @@ impl QualificationGraphProgress {
                 *count = count.saturating_add(1);
                 self.last_need = Some(need);
                 if need == QualificationNeed::ExtensionProcess {
-                    self.phase = QualificationGraphPhase::Claim;
+                    self.set_phase(QualificationGraphPhase::Claim);
                 }
             }
             Ok(PreparationOutcome::Complete(_)) => {
-                self.phase = QualificationGraphPhase::Terminal;
+                self.set_phase(QualificationGraphPhase::Terminal);
                 self.complete = self.complete.saturating_add(1);
             }
             Err(_) => self.failed = self.failed.saturating_add(1),
@@ -7485,7 +7503,7 @@ impl WorkspaceRuntime {
         loop {
             attempts += 1;
             if let Some(graph) = &mut guard.qualification_graph {
-                graph.phase = QualificationGraphPhase::Setup;
+                graph.set_phase(QualificationGraphPhase::Setup);
             }
             if let Some(scope) = selected_scope {
                 if let Err(error) = scope.check() {
@@ -7848,7 +7866,7 @@ impl WorkspaceRuntime {
             if attempt.is_ok()
                 && let Some(graph) = &mut guard.qualification_graph
             {
-                graph.phase = QualificationGraphPhase::Drain;
+                graph.set_phase(QualificationGraphPhase::Drain);
             }
             begin_probe_phase!(idle_phase, self, IdleDrain);
             let drained = guard.command().wait_command_idle();
@@ -7868,7 +7886,7 @@ impl WorkspaceRuntime {
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
                     if let Some(graph) = &mut guard.qualification_graph {
-                        graph.phase = QualificationGraphPhase::Claim;
+                        graph.set_phase(QualificationGraphPhase::Claim);
                     }
                     let deadline = match guard.command().extension_discovery_scope() {
                         Ok(scope) => scope.work_deadline(),
@@ -7918,7 +7936,7 @@ impl WorkspaceRuntime {
                 }
                 CommandAttemptResult::Retry(needs) => {
                     if let Some(graph) = &mut guard.qualification_graph {
-                        graph.phase = QualificationGraphPhase::Progress;
+                        graph.set_phase(QualificationGraphPhase::Progress);
                     }
                     if let Some(scope) = selected_scope {
                         if let Err(error) = scope.check() {
@@ -10278,6 +10296,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 (eligible, size_refused, reserve_refused),
                 certificate_hits,
                 (used, peak),
+                replay_work,
             ) = self
                 .command()
                 .extension_replay_memo
@@ -10288,23 +10307,35 @@ impl<'a> NativeDemandAbortGuard<'a> {
                         memo.admission_counts(),
                         memo.certificate_hits(),
                         memo.descriptor_usage(),
+                        memo.observation_work(),
                     )
                 })
                 .unwrap_or_default();
             let need_rounds: u64 = graph.needs.into_iter().map(u64::from).sum();
+            let replay_work_by_phase = [
+                replay_work.evaluator,
+                replay_work.frontier_merge,
+                replay_work.owner_finish,
+                replay_work.pure_memo,
+            ]
+            .map(|timing| (timing.count, timing.elapsed.as_millis()));
             let message = format!(
                 "{original} after {stages} writer handoffs and {attempts} source attempts with \
                  {admitted}/{eligible} pure admissions, {pure_hits} pure reuses, \
                  {certificate_hits} certificate hits, {size_refused} size refusals and \
                  {reserve_refused} budget refusals, memo descriptor bytes used/peak={used}/{peak}, \
                  graph roots={} needs={need_rounds} complete={} failed={} phase={:?} last_need={:?} \
-                 need_counts(path1/path_many/mixed_path/reserve/archive/workspace_op/snapshot/materialization/env_or_download/process/other)={:?}",
+                 need_counts(path1/path_many/mixed_path/reserve/archive/workspace_op/snapshot/materialization/env_or_download/process/other)={:?}, \
+                 phase_ms(setup/root/drain/progress/claim/terminal)={:?}, replay_observations={}, \
+                 replay_count_ms(eval/frontier_merge/owner_finish/memo)={replay_work_by_phase:?}",
                 graph.roots,
                 graph.complete,
                 graph.failed,
                 graph.phase,
                 graph.last_need,
                 graph.needs,
+                graph.wall_millis(),
+                replay_work.observations,
             );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {

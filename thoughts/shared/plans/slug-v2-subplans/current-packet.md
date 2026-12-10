@@ -61,6 +61,9 @@ The whole `:slug` O3 Build reaches the protected source deadline at 1,203.31 s
 before REAPI. It records 18 writer handoffs, 2,960 graph needs and 2,840
 certificate hits. Both NativeLink stores remain empty. The gate verifies the
 published executable against its exact Rustc result when the Build completes.
+Anchored General reads now use the protected writer's publication limit.
+Six Core O3 controls cover the 129-entry frontier, authority and clocks.
+One Loading control verifies bounded replay timing on early return.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
