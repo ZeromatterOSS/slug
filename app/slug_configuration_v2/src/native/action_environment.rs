@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::sync::Arc;
 
 use allocative::Allocative;
@@ -86,6 +87,13 @@ impl CanonicalStringSet {
 pub struct RetainedActionEnvironment {
     fixed: CanonicalStringMap,
     inherited: CanonicalStringSet,
+    declared_fixed_order: Option<Arc<[usize]>>,
+}
+
+struct FixedDeclaration {
+    value: CompactString,
+    position: usize,
+    action_override: bool,
 }
 
 impl RetainedActionEnvironment {
@@ -93,7 +101,11 @@ impl RetainedActionEnvironment {
     /// values or removing overlapping names. Already canonical storage is moved.
     /// Unlike action overrides, launch inheritance may use a fixed fallback.
     pub fn from_channels(fixed: CanonicalStringMap, inherited: CanonicalStringSet) -> Self {
-        Self { fixed, inherited }
+        Self {
+            fixed,
+            inherited,
+            declared_fixed_order: None,
+        }
     }
 
     fn from_entries(entries: BTreeMap<CompactString, Option<CompactString>>) -> Self {
@@ -105,13 +117,43 @@ impl RetainedActionEnvironment {
                 None => inherited.push(name),
             }
         }
-        Self {
-            fixed: CanonicalStringMap(Arc::from(fixed)),
-            inherited: CanonicalStringSet(Arc::from(inherited)),
+        // Bazel's configured defaults come from a Java TreeMap.
+        let mut environment = Self::from_channels(
+            CanonicalStringMap(Arc::from(fixed)),
+            CanonicalStringSet(Arc::from(inherited)),
+        );
+        let fixed = &environment.fixed.0;
+        if fixed.windows(2).any(|pair| {
+            pair[0]
+                .0
+                .encode_utf16()
+                .cmp(pair[1].0.encode_utf16())
+                .is_gt()
+        }) {
+            let mut order: Vec<_> = (0..fixed.len()).collect();
+            order.sort_unstable_by(|&left, &right| {
+                fixed[left]
+                    .0
+                    .encode_utf16()
+                    .cmp(fixed[right].0.encode_utf16())
+            });
+            environment.declared_fixed_order = Some(order.into());
         }
+        environment
     }
     pub fn fixed(&self) -> &CanonicalStringMap {
         &self.fixed
+    }
+    /// Fixed values in the order observed by the action declaration.
+    pub fn declared_fixed(&self) -> impl ExactSizeIterator<Item = (&str, &str)> {
+        (0..self.fixed.0.len()).map(move |position| {
+            let index = self
+                .declared_fixed_order
+                .as_ref()
+                .map_or(position, |order| order[position]);
+            let (name, value) = &self.fixed.0[index];
+            (name.as_str(), value.as_str())
+        })
     }
     pub fn inherited(&self) -> &CanonicalStringSet {
         &self.inherited
@@ -126,23 +168,64 @@ impl RetainedActionEnvironment {
         K: Into<CompactString>,
         V: Into<CompactString>,
     {
-        let action = CanonicalStringMap::from_pairs(action_environment);
-        if !use_default_shell_environment {
-            return Self {
-                fixed: action,
-                inherited: CanonicalStringSet::default(),
-            };
-        }
-        if action.0.is_empty() {
+        let mut action = action_environment.into_iter().peekable();
+        if use_default_shell_environment && action.peek().is_none() {
             return self.dupe();
         }
-        Self {
-            fixed: CanonicalStringMap::from_pairs(self.fixed.iter().chain(action.iter())),
-            inherited: CanonicalStringSet::from_values(
+        let mut rows = BTreeMap::new();
+        if use_default_shell_environment {
+            for (position, (name, value)) in self.declared_fixed().enumerate() {
+                rows.insert(
+                    CompactString::new(name),
+                    FixedDeclaration {
+                        value: CompactString::new(value),
+                        position,
+                        action_override: false,
+                    },
+                );
+            }
+        }
+        for (name, value) in action {
+            let position = rows.len();
+            match rows.entry(name.into()) {
+                Entry::Occupied(mut entry) => {
+                    let row = entry.get_mut();
+                    row.value = value.into();
+                    row.action_override = true;
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(FixedDeclaration {
+                        value: value.into(),
+                        position,
+                        action_override: true,
+                    });
+                }
+            }
+        }
+        let inherited = if use_default_shell_environment {
+            CanonicalStringSet::from_values(
                 self.inherited
                     .iter()
-                    .filter(|name| action.get(name).is_none()),
-            ),
+                    .filter(|name| !rows.get(*name).is_some_and(|row| row.action_override)),
+            )
+        } else {
+            CanonicalStringSet::default()
+        };
+        // Keep the first position and last value for every key. An identity
+        // permutation needs no storage beyond the canonical rows.
+        let len = rows.len();
+        let mut order: Option<Vec<_>> = None;
+        let mut fixed = Vec::with_capacity(len);
+        for (index, (name, row)) in rows.into_iter().enumerate() {
+            if row.position != index || order.is_some() {
+                order.get_or_insert_with(|| (0..len).collect())[row.position] = index;
+            }
+            fixed.push((name, row.value));
+        }
+        Self {
+            fixed: CanonicalStringMap(fixed.into()),
+            inherited,
+            declared_fixed_order: order.map(Arc::from),
         }
     }
 }
@@ -441,10 +524,10 @@ mod tests {
 
     #[test]
     fn action_composition_matches_default_and_explicit_precedence() {
-        let configured = RetainedActionEnvironment {
-            fixed: CanonicalStringMap::from_pairs([("FIXED", "configured"), ("BOTH", "fixed")]),
-            inherited: CanonicalStringSet::from_values(["DYNAMIC", "BOTH"]),
-        };
+        let configured = RetainedActionEnvironment::from_channels(
+            CanonicalStringMap::from_pairs([("FIXED", "configured"), ("BOTH", "fixed")]),
+            CanonicalStringSet::from_values(["DYNAMIC", "BOTH"]),
+        );
         let isolated = configured.for_action(false, [("ONLY", "action")]);
         assert_eq!(
             isolated.fixed().iter().collect::<Vec<_>>(),
@@ -458,14 +541,66 @@ mod tests {
                 ("FIXED", "action"),
                 ("DYNAMIC", "override"),
                 ("NEW", "value"),
+                ("FIXED", "last"),
             ],
         );
-        assert_eq!(composed.fixed().get("FIXED"), Some("action"));
+        assert_eq!(composed.fixed().get("FIXED"), Some("last"));
         assert_eq!(composed.fixed().get("DYNAMIC"), Some("override"));
         assert_eq!(composed.fixed().get("BOTH"), Some("fixed"));
         assert_eq!(composed.fixed().get("NEW"), Some("value"));
         assert!(!composed.inherited().contains("DYNAMIC"));
         assert!(composed.inherited().contains("BOTH"));
+        assert_eq!(
+            composed.declared_fixed().collect::<Vec<_>>(),
+            [
+                ("BOTH", "fixed"),
+                ("FIXED", "last"),
+                ("DYNAMIC", "override"),
+                ("NEW", "value")
+            ],
+        );
+    }
+
+    #[test]
+    fn declaration_order_changes_equality_with_one_canonical_value_table() {
+        let configured = RetainedActionEnvironment::default();
+        let canonical = configured.for_action(false, [("A", "first"), ("Z", "last")]);
+        let declared = configured.for_action(false, [("Z", "last"), ("A", "first")]);
+        assert!(canonical.declared_fixed_order.is_none());
+        assert_eq!(canonical.fixed(), declared.fixed());
+        assert_ne!(canonical, declared);
+        assert_eq!(
+            declared.declared_fixed().collect::<Vec<_>>(),
+            [("Z", "last"), ("A", "first")]
+        );
+        let (_, first_value) = declared.declared_fixed().next().unwrap();
+        assert!(std::ptr::eq(
+            first_value,
+            declared.fixed().get("Z").unwrap()
+        ));
+        let reused = declared.for_action(true, std::iter::empty::<(&str, &str)>());
+        assert_eq!(reused, declared);
+        assert!(Arc::ptr_eq(
+            reused.declared_fixed_order.as_ref().unwrap(),
+            declared.declared_fixed_order.as_ref().unwrap(),
+        ));
+    }
+
+    #[test]
+    fn action_defaults_keep_java_string_order_when_overlaid() {
+        let configured = RetainedActionEnvironment::from_entries(BTreeMap::from([
+            ("\u{e000}".into(), Some("bmp".into())),
+            ("\u{10000}".into(), Some("supplementary".into())),
+        ]));
+        let action = configured.for_action(true, [("A", "new"), ("\u{10000}", "override")]);
+        assert_eq!(
+            action.declared_fixed().collect::<Vec<_>>(),
+            [("\u{10000}", "override"), ("\u{e000}", "bmp"), ("A", "new")],
+        );
+        assert_eq!(
+            action.fixed().iter().collect::<Vec<_>>(),
+            [("A", "new"), ("\u{e000}", "bmp"), ("\u{10000}", "override")],
+        );
     }
 
     #[test]

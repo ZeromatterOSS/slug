@@ -264,18 +264,14 @@ fn capture_slug_fields(
             "Slug cache-leaf field byte bound",
         )
     };
-    if argv.len() > cargo_fields::MAX_FIELDS
-        || spawn.environment().fixed().iter().len() > cargo_fields::MAX_FIELDS
-    {
+    let declared_env = spawn.environment().declared_fixed();
+    if argv.len() > cargo_fields::MAX_FIELDS || declared_env.len() > cargo_fields::MAX_FIELDS {
         return Err("Slug cache-leaf field count exceeds its bound".into());
     }
     for word in &argv {
         charge_bytes(word.len())?;
     }
-    let fixed = spawn
-        .environment()
-        .fixed()
-        .iter()
+    let fixed = declared_env
         .map(|(name, value)| {
             charge_bytes(name.len() + value.len())?;
             Ok::<_, &'static str>((name.to_owned(), value.to_owned()))
