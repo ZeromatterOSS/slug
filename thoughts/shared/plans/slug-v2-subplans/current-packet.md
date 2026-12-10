@@ -279,12 +279,14 @@ The supervised scratch is removed.
 The three default O3 CLI checks pass for Execute refusal, configured label
 restoration and daemon recovery.
 
-All 16 O3 native filegroup tests pass. Pinned Bazel 9.2 confirms the
-implicit-source visibility matrix. The installed Slug query returns exactly
-`@@//:vendored_protoc_inputs` in 19.95 s. The full protected O3 query
-clears that filegroup and reaches rules_rust's Cargo build script, which
-requires `ctx.expand_make_variables`. It reproduces all 903 Generate entries
-in 623.19 s at 4,347,724 KiB peak RSS and removes its scratch.
+The installed Slug query returns exactly `@@//:vendored_protoc_inputs`
+in 19.95 s after implicit-source visibility was fixed. Pinned Bazel 9.2
+confirms the location and Make expansion used by Cargo build scripts. All
+503 O3 Build API, 2 parser and 24 configured integration tests pass. The full
+protected O3 query reproduces all 903 Generate entries and exits 2 with a
+physical workspace `Resource` error (624.77 s, 4,647,876 KiB peak RSS).
+The supervised scratch is removed. Identify the refused workspace resource
+before changing admission or returning to performance.
 
 The [prior visibility refusal](https://github.com/ZeromatterOSS/slug/blob/fa9e199c17e5c0e6fa8be0e6db8cc421fa017bf1/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
 records the full query before implicit source visibility was admitted.

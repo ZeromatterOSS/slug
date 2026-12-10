@@ -43,6 +43,73 @@ fn configuration(rows: &[(NativeCommandOption, &str)]) -> ConfigurationKey {
     )
 }
 
+#[tokio::test]
+async fn location_and_make_expansion_compose_in_exec_tool_values() {
+    let root = workspace(
+        r#"
+Answers = provider(fields = ["value"])
+def _probe(ctx):
+    if ctx.attr.mode == "bad_make":
+        ctx.expand_make_variables("diagnostic", "$BAD", {})
+    if ctx.attr.mode == "bad_location":
+        ctx.expand_location("$(location :pair)", ctx.attr.tools)
+    declared = ctx.outputs.out
+    paths = ctx.expand_location("$(execpath :declared.txt) $(rootpath :declared.txt) $(rlocationpath :declared.txt)")
+    if paths != "%s ./declared.txt _main/declared.txt" % declared.path:
+        fail("unexpected predeclared output paths: %s" % paths)
+    ctx.actions.write(declared, "output")
+    located = ctx.expand_location("$${pwd}/$(execpath @//:a.txt) $(CC)", ctx.attr.tools)
+    if located != "$${pwd}/./a.txt $(CC)":
+        fail("unexpected first expansion: %s" % located)
+    value = ctx.expand_make_variables("diagnostic", located, {"CC": "$(K)"})
+    plural = ctx.expand_location("$(locations :pair)", ctx.attr.tools)
+    escaped = ctx.expand_make_variables("diagnostic", "$(K):$@:$<:$^:$$", {
+        "K": "",
+        "@": "out",
+        "<": "one",
+        "^": "all",
+    })
+    return [Answers(value = "|".join([value, plural, escaped]))]
+probe = rule(implementation = _probe, attrs = {
+    "mode": attr.string(),
+    "out": attr.output(),
+    "tools": attr.label_list(allow_files = True, cfg = "exec"),
+})
+"#,
+        r#"
+load(":defs.bzl", "probe")
+exports_files(["a.txt", "z.txt"])
+filegroup(name = "pair", srcs = [":z.txt", ":a.txt"])
+probe(name = "ok", out = "declared.txt", tools = [":a.txt", ":pair"])
+probe(name = "make_error", mode = "bad_make")
+probe(name = "location_error", mode = "bad_location", tools = [":pair"])
+"#,
+    );
+    for name in ["a.txt", "z.txt"] {
+        fs::write(root.join(name), "source\n").unwrap();
+    }
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let configuration = configuration(&[(NativeCommandOption::Define, "K=configured")]);
+    let first = request(&dice, &root, "ok", configuration.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        answer(&first),
+        "${pwd}/./a.txt configured|./a.txt ./z.txt|:out:one:all:$"
+    );
+    for (target, expected) in [("make_error", "$BAD"), ("location_error", ":pair")] {
+        let error = request(&dice, &root, target, configuration.clone())
+            .await
+            .unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    assert_eq!(
+        first,
+        request(&dice, &root, "ok", configuration).await.unwrap()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 const GLOBAL_DEFS: &str = r#"
 Answers = provider(fields = ['value'])
 Snapshot = provider(fields = ['variables'])
@@ -146,14 +213,17 @@ async fn make_variable_dictionary_refuses_mutation_and_survives_provider_publica
 }
 
 const ATTRIBUTE_DEFS: &str = r#"
-Answers = provider(fields = ['value'])
+Answers = provider(fields = ['value', 'expanded'])
 def _supplier(ctx):
     return [platform_common.TemplateVariableInfo(ctx.attr.variables)]
 supplier = rule(implementation=_supplier, attrs={'variables': attr.string_dict()})
 def _probe(ctx):
     variables = ctx.var
     if 'POISON' in variables: fail('ordinary dependencies supplied make variables')
-    return [Answers(value='|'.join([variables['SHARED'], variables['TARGET_CPU'], ','.join(variables.keys())]))]
+    return [Answers(
+        value='|'.join([variables['SHARED'], variables['TARGET_CPU'], ','.join(variables.keys())]),
+        expanded=ctx.expand_make_variables('value', '$(SHARED)', {}),
+    )]
 probe = rule(implementation=_probe, attrs={
     'deps': attr.label_list(),
     '_cc_toolchain': attr.label(default=':implicit'),
@@ -174,6 +244,17 @@ async fn make_variable_default_attributes_collect_ordered_suppliers_and_exclude_
     let root = workspace(ATTRIBUTE_DEFS, ATTRIBUTE_BUILD);
     let dice = Dice::builder().build(DetectCycles::Enabled);
     let config = configuration(&[]);
+    let expanded = |result: &ConfiguredNodeResult| {
+        result
+            .providers()
+            .user(&ProviderId::new("//:defs.bzl", "Answers").unwrap())
+            .unwrap()
+            .field("expanded")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
     let first = request(&dice, &root, "request", config.clone())
         .await
         .unwrap();
@@ -181,6 +262,7 @@ async fn make_variable_default_attributes_collect_ordered_suppliers_and_exclude_
         answer(&first),
         "second|provider-cpu|TARGET_CPU,COMPILATION_MODE,BINDIR,GENDIR,FIRST,IMPLICIT,SECOND,SHARED"
     );
+    assert_eq!(expanded(&first), "first");
     // Provider encounter order controls the winner; the combined provider map
     // is sorted before dictionary insertion (MakeVariableSupplier.java64-69).
     fs::write(
@@ -195,6 +277,7 @@ async fn make_variable_default_attributes_collect_ordered_suppliers_and_exclude_
         answer(&reversed),
         "first|provider-cpu|TARGET_CPU,COMPILATION_MODE,BINDIR,GENDIR,FIRST,IMPLICIT,SECOND,SHARED"
     );
+    assert_eq!(expanded(&reversed), "second");
     assert_ne!(first, reversed);
     let defined = request(
         &dice,
@@ -211,6 +294,7 @@ async fn make_variable_default_attributes_collect_ordered_suppliers_and_exclude_
         answer(&defined),
         "define|define-cpu|TARGET_CPU,COMPILATION_MODE,BINDIR,GENDIR,FIRST,IMPLICIT,SECOND,SHARED"
     );
+    assert_eq!(expanded(&defined), "define");
     fs::write(
         root.join("BUILD.bazel"),
         ATTRIBUTE_BUILD.replace(

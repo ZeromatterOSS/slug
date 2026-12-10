@@ -622,6 +622,11 @@ their encounter order is modeled. Unsupported native controls fail on var access
 returned dictionaries retain no live context. Output-directory spellings remain
 Slug-native. Existing tracked owners supply invalidation; no semantic side cache.
 
+`ctx.expand_make_variables` uses the same prepared inputs with first-provider
+lookup and per-call overrides. `ctx.expand_location` reads prepared targets and
+predeclared outputs through canonical labels and renders their artifact paths.
+Both methods bound expansion before returning evaluator strings.
+
 ## Goal
 
 Analyze configured targets with Bazel-compatible providers, depsets,
@@ -1451,8 +1456,8 @@ identity projections remain exact.
 
 - Implement `ctx.attr`, `ctx.file`, `ctx.files`, `ctx.executable`,
   `ctx.label`, `ctx.outputs`, `ctx.actions`, `ctx.fragments`, `ctx.toolchains`,
-  `ctx.exec_groups`, `ctx.var`, `ctx.expand_location`, and
-  `ctx.resolve_command` in priority order driven by fixtures.
+  `ctx.exec_groups`, `ctx.var`, `ctx.expand_location`,
+  `ctx.expand_make_variables`, and `ctx.resolve_command` in fixture order.
 - Starlark-visible methods that need prepared values must receive them from
   analysis inputs rather than doing filesystem or graph discovery.
 

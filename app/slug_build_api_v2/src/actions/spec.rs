@@ -1412,7 +1412,8 @@ fn gcc_escape(value: &str) -> String {
     push_gcc_escaped(&mut result, value);
     result
 }
-fn push_shell_escaped(result: &mut String, value: &str) {
+#[doc(hidden)]
+pub fn push_shell_escaped(result: &mut String, value: &str) {
     if !shell_needs_quotes(value) {
         result.push_str(value);
         return;

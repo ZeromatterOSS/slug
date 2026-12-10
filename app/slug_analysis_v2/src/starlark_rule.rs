@@ -132,6 +132,7 @@ use crate::runfiles_support::complete_runfiles_support;
 mod attribute_files;
 mod cc_compile_action;
 mod cc_context;
+mod location_expansion;
 mod make_variables;
 mod run_environment_info;
 use cc_context::CcContextProjection;
@@ -193,13 +194,14 @@ struct AnalysisContextGen<V> {
     #[trace(unsafe_ignore)]
     cc_context: CcContextProjection,
     target_label: slug_identity_v2::CanonicalLabel,
+    location_repository_mapping: Arc<slug_build_api_v2::RunfilesRepositoryMapping>,
     package_path: String,
     #[trace(unsafe_ignore)]
     dependencies: Arc<[AnalysisDependency]>,
     executables: Arc<[AnalysisExecutable]>,
     attribute_file: FrozenValue,
     attribute_files: FrozenValue,
-    make_variables: Result<FrozenValue, CompactString>,
+    make_variables: Result<make_variables::PreparedMakeVariables, CompactString>,
     resolved_attributes: Arc<[ResolvedRuleAttribute]>,
     #[trace(unsafe_ignore)]
     predeclared_outputs: Arc<[PredeclaredOutput]>,
@@ -228,6 +230,7 @@ impl<'v> Freeze for AnalysisContext<'v> {
             workspace_status: self.workspace_status,
             cc_context: self.cc_context,
             target_label: self.target_label,
+            location_repository_mapping: self.location_repository_mapping,
             package_path: self.package_path,
             dependencies: self.dependencies,
             executables: self.executables,
@@ -431,8 +434,26 @@ fn analysis_context_methods(builder: &mut MethodsBuilder) {
         this.token.require_active("var", "rule context")?;
         this.make_variables
             .as_ref()
-            .map(|value| value.to_value())
+            .map(|value| value.collected.to_value())
             .map_err(|error| anyhow::anyhow!("{error}"))
+    }
+
+    fn expand_make_variables<'v>(
+        this: &AnalysisContext<'v>,
+        #[starlark(require = pos)] attribute_name: &str,
+        #[starlark(require = pos)] command: &str,
+        #[starlark(require = pos)] additional_substitutions: Value<'v>,
+    ) -> anyhow::Result<String> {
+        this.token
+            .require_active("expand_make_variables", "rule context")?;
+        make_variables::expand(
+            command,
+            additional_substitutions,
+            this.make_variables.as_ref(),
+        )
+        .map_err(|error| {
+            anyhow::anyhow!("ctx.expand_make_variables({attribute_name:.96}): {error}")
+        })
     }
 
     fn coverage_instrumented<'v>(
@@ -448,6 +469,28 @@ fn analysis_context_methods(builder: &mut MethodsBuilder) {
             );
         }
         this.cc_context.coverage_instrumented()
+    }
+
+    fn expand_location<'v>(
+        this: &AnalysisContext<'v>,
+        input: &str,
+        targets: Option<Value<'v>>,
+        #[starlark(require = named, default = false)] short_paths: bool,
+    ) -> anyhow::Result<String> {
+        this.token
+            .require_active("expand_location", "rule context")?;
+        anyhow::ensure!(
+            !short_paths,
+            "ctx.expand_location short_paths is unsupported/deferred"
+        );
+        let targets = match targets {
+            None => &[][..],
+            Some(value) => ListRef::from_value(value)
+                .map(ListRef::content)
+                .or_else(|| TupleRef::from_value(value).map(TupleRef::content))
+                .ok_or(location_expansion::LocationError::TargetsType)?,
+        };
+        Ok(location_expansion::expand(this, input, targets)?)
     }
 
     fn runfiles<'v>(
@@ -530,6 +573,7 @@ fn analysis_context_methods(builder: &mut MethodsBuilder) {
 #[derive(Debug, Clone, Allocative)]
 pub(crate) struct PreparedDependency {
     pub(crate) key: ConfiguredNodeKey,
+    pub(crate) requested: slug_identity_v2::CanonicalLabel,
     pub(crate) providers: ProviderCollection,
     pub(crate) attribute: CompactString,
     pub(crate) filtered: bool,
@@ -1015,6 +1059,7 @@ impl<'v> StarlarkValue<'v> for AnalysisExecGroups {
 #[derive(Debug, Clone, Allocative)]
 struct AnalysisDependency {
     attribute: CompactString,
+    requested: slug_identity_v2::CanonicalLabel,
     target: Option<FrozenValue>,
 }
 
@@ -2427,6 +2472,7 @@ pub(crate) fn evaluate_loaded_rule(
                 };
                 Ok(AnalysisDependency {
                     attribute: dependency.attribute.clone(),
+                    requested: dependency.requested.clone(),
                     target,
                 })
             })
@@ -2535,6 +2581,7 @@ pub(crate) fn evaluate_loaded_rule(
             retained_owner: retained_owner.clone(),
             output_root: output_root.clone(),
             target_label: key.label().clone(),
+            location_repository_mapping: package.runfiles_package().mapping().clone(),
             package_path: package_path.to_owned(),
             dependencies: runtime_dependencies,
             executables,

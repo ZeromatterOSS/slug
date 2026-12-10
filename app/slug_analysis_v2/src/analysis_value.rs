@@ -662,6 +662,10 @@ pub(crate) struct AnalysisConfiguredTargetValue {
 }
 
 impl AnalysisConfiguredTargetValue {
+    pub(crate) fn retained_target(&self) -> &ConfiguredTargetValue {
+        &self.retained
+    }
+
     pub(crate) fn providers(
         &self,
     ) -> impl ExactSizeIterator<Item = (&ProviderIdentity, FrozenValue)> {

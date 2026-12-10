@@ -36,6 +36,7 @@ fn dependency_rows_preserve_aliases_across_provider_executable_and_attribute() {
             .dependency_inputs(
                 &[PreparedDependency {
                     key: ConfiguredNodeKey::null(label.clone()),
+                    requested: label.clone(),
                     providers,
                     attribute: "tool".into(),
                     filtered: false,

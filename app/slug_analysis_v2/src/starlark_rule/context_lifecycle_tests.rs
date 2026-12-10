@@ -244,45 +244,52 @@ fn check_rule_context_teardown(fail: bool) {
         CanonicalLabel::parse("@@//pkg:platform").unwrap(),
         key.configuration().clone(),
     );
-    let ctx = module.heap().alloc(AnalysisContextGen {
-        workspace_status: Arc::new(slug_build_api_v2::WorkspaceStatusArtifacts::new(
-            slug_workspace_v2::NormalizedAbsolutePath::new("/fixture/workspace").unwrap(),
-        )),
-        action_sink: sink,
-        token: token.clone(),
-        retained_owner: key.artifact_owner(),
-        output_root: DerivedArtifactRoot::bin(
-            key.configuration().slug_configuration().unwrap().clone(),
-        )
-        .unwrap(),
-        cc_context: CcContextProjection::unconfigured(Arc::new(
-            ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap(),
-        )),
-        target_label: key.label().clone(),
-        package_path: "pkg".to_owned(),
-        dependencies: Arc::from([]),
-        executables: Arc::from([]),
-        attribute_file,
-        attribute_files,
-        make_variables: Ok(module
-            .frozen_heap()
-            .alloc(AllocDict([("COMPILATION_MODE", "fastbuild")]))),
-        resolved_attributes: Arc::from([]),
-        predeclared_outputs: Arc::from([]),
-        target_platform: Arc::new(ConfiguredPlatform::new(
-            platform.clone(),
-            platform,
-            crate::result::PlatformSemanticFact {
-                exec_properties: Arc::from([]),
-                missing_toolchain_error: None,
-            },
-            Arc::from([]),
-        )),
-        build_setting_value: None,
-        fragments: Value::new_none(),
-        toolchain: None,
-        exec_groups: None,
-    });
+    let ctx =
+        module.heap().alloc(AnalysisContextGen {
+            workspace_status: Arc::new(slug_build_api_v2::WorkspaceStatusArtifacts::new(
+                slug_workspace_v2::NormalizedAbsolutePath::new("/fixture/workspace").unwrap(),
+            )),
+            action_sink: sink,
+            token: token.clone(),
+            retained_owner: key.artifact_owner(),
+            output_root: DerivedArtifactRoot::bin(
+                key.configuration().slug_configuration().unwrap().clone(),
+            )
+            .unwrap(),
+            cc_context: CcContextProjection::unconfigured(Arc::new(
+                ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap(),
+            )),
+            target_label: key.label().clone(),
+            location_repository_mapping: Arc::new(
+                slug_build_api_v2::RunfilesRepositoryMapping::empty(),
+            ),
+            package_path: "pkg".to_owned(),
+            dependencies: Arc::from([]),
+            executables: Arc::from([]),
+            attribute_file,
+            attribute_files,
+            make_variables: Ok(make_variables::PreparedMakeVariables {
+                collected: module
+                    .frozen_heap()
+                    .alloc(AllocDict([("COMPILATION_MODE", "fastbuild")])),
+                first_provider_overrides: None,
+            }),
+            resolved_attributes: Arc::from([]),
+            predeclared_outputs: Arc::from([]),
+            target_platform: Arc::new(ConfiguredPlatform::new(
+                platform.clone(),
+                platform,
+                crate::result::PlatformSemanticFact {
+                    exec_properties: Arc::from([]),
+                    missing_toolchain_error: None,
+                },
+                Arc::from([]),
+            )),
+            build_setting_value: None,
+            fragments: Value::new_none(),
+            toolchain: None,
+            exec_groups: None,
+        });
     module.set("original", ctx);
     let mut eval = Evaluator::new(&module);
     eval.extra = Some(&evaluation);

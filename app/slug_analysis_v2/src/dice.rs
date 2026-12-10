@@ -2494,6 +2494,7 @@ where
             };
             dependencies.push(PreparedDependency {
                 key: result.result().actual_target().clone(),
+                requested: result.result().key().label().clone(),
                 providers: result.result().providers().clone(),
                 attribute: dependency.attribute.clone(),
                 filtered,

@@ -497,10 +497,16 @@ impl AnalysisArtifact {
     /// Execution path for the admitted nonsibling repository layout.
     /// This is scratch; the canonical label or configured owner remains identity.
     pub fn path(&self) -> Cow<'_, str> {
+        self.path_parts().into_cow()
+    }
+
+    /// Execution path pieces for consumers that budget their own allocation.
+    #[doc(hidden)]
+    pub fn path_parts(&self) -> ArtifactPathParts<'_> {
         match self {
-            Self::WorkspaceStatus(status) => Cow::Borrowed(status.path()),
-            Self::Source(label) => Self::source_path_parts(label, "external/").into_cow(),
-            Self::Derived { output, .. } => Cow::Borrowed(output.path()),
+            Self::WorkspaceStatus(status) => ArtifactPathParts::new([status.path()]),
+            Self::Source(label) => Self::source_path_parts(label, "external/"),
+            Self::Derived { output, .. } => ArtifactPathParts::new([output.path()]),
         }
     }
 
@@ -1226,6 +1232,20 @@ impl AnalysisDepset {
 
     pub fn to_list(&self) -> Vec<AnalysisValue> {
         self.0.to_list()
+    }
+
+    /// Flatten checked DefaultInfo files under a caller-owned scratch budget.
+    #[doc(hidden)]
+    pub fn to_list_charged<E>(
+        &self,
+        charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Vec<AnalysisValue>, crate::depset::DepsetTraversalError<E>> {
+        crate::depset::traverse_depset_bounded(
+            &self.0,
+            charge,
+            |value| Ok(fxhash::hash64(value)),
+            |a, b| Ok(a == b),
+        )
     }
 
     pub(crate) fn visit<E>(
