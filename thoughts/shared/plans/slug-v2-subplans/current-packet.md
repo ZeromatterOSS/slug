@@ -64,45 +64,28 @@ publication limit. Batching up to 32 compatible demands after writer progress
 reduces graph needs by 151. Eleven O3 controls cover inactive cycle edges,
 mixed-cycle detection and cancelled child replacement.
 
-Bounded source-path lookahead reaches source selection before the deadline.
-A fresh full Build and certificate still gate transport. Final source
-selection reaches the 512 MiB bank at 1,121.41 s. It now reserves only the
-largest overlapping construction phase and deduplicates borrowed paths before
-allocating the observation map. Six O3 controls cover the bound and ownership.
-The next whole Build passes selection and reaches the fresh certificate check
-in 1,121.65 s at 5,665,184 KiB peak RSS. Merging 40,387 rows in 385 batches
-needs 6,911,860 more bytes with 534,674,201 already retained. REAPI stays
-empty. Prechecks compare borrowed producer batches directly with the exact
-certificate. Seven O3 controls cover coverage, overlap, revision and source
-drift. Finalization still builds the replacement epoch for a retry. The gate
-verifies the published executable against its exact Rustc result.
+The protected whole `:slug` O3 Build at `7e1b5dff8` passes in 2,419.34 s
+at 5,892,376 KiB peak RSS. All 1,373 planned actions have cold REAPI
+receipts, with 353 native support actions. The exact Slug Rustc result
+matches the published 193,648,960-byte executable by digest and executable
+mode. Its SHA-256 is
+`884536a06dc38fc5cefb05f92137d4c176a5351fef8ac49d9953d9523ad95e6b`.
+Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
+guard covers the single scratch directory, which retires after the gate.
+The optional Rustc witness finds the exact argument and input leaf. Its
+mode expectation conflicts with executable virtual inputs in pinned Bazel
+and Slug. CAS payload comparison and the public Stage 1/2 fixed point remain open.
 
-The next whole O3 Build clears the precheck and reaches REAPI action lowering
-in 1,124.26 s. NativeLink stays empty. The pinned rules_rust transitive-crate
-callback stops while recovering frozen input 171 of 209. The replay now uses
-one published-closure work bound for the whole batch and retains scratch
-only for omitted slots, keeping exact carrier and occurrence checks. Twelve
-Analysis O3 controls and three pinned rules_rust O3 controls pass, including
-ordered callback results from 209 separately published originals.
-
-The next cold O3 Build enters REAPI, records 113 action-cache entries and
-615,268,964 CAS bytes, then expires during source revalidation at 1,203.27 s.
-The exact whole-Build profile closes acquisition, validates pinned sources,
-and admits one execution window with the same counters and preparation
-cutoff. Nine O3 controls cover the handoff, cleanup and source changes.
-
-The next cold Build gets through 1,234 action-cache records in 2,174.95 s.
-The NativeLink worker loses a proc-macro executable variant before staging
-can hardlink it. Durable CAS holds 1,547,656,842 bytes under its 3 GiB ceiling.
-The qualification enables NativeLink 1.7.1 active input leases and keeps
-the separate 8 GiB scratch-growth guard through worker cleanup. Five harness
-controls pass. A cold O3 smoke verifies 256 KiB of executable inputs with a
-128 KiB fast tier, the published CAS receipt, and eviction after cleanup.
-With leases, the cold Build records 1,335 action-cache entries and
-1,939,558,971 CAS bytes before terminal expiry at 2,325.29 s. The next
-terminal window uses 300 s plus one second per selected action, bounded
-between 1,200 s and 1,800 s. The original 1,200 s preparation cutoff holds.
-Seven O3 controls cover sizing boundaries, handoff and source-change behavior.
+Source-path lookahead, phase-sized selection, and borrowed certificate
+comparison clear preparation under the 512 MiB retained bank. Frozen Args
+replay meters carrier work across the batch and retains scratch only for
+omitted slots. The O3 regression projects 209 independently published inputs
+in order. The exact whole-Build profile closes acquisition and admits one
+terminal window after source validation, using 300 s plus one second per
+selected action within 1,200–1,800 s. Preparation stays at 1,200 s with the same
+resource counters. NativeLink 1.7.1 active input leases guard worker hardlinks.
+A cold O3 smoke verifies 256 KiB of executable inputs under a 128 KiB fast
+tier and verifies CAS output and post-action eviction.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
