@@ -86,6 +86,7 @@ fn native_kind(error: &NativeDemandSessionError) -> &'static str {
         NativeDemandSessionError::ArchiveTranscript(_) => "filesystem_transcript",
         NativeDemandSessionError::RevisionInternalNonProgress => "revision_nonprogress",
         NativeDemandSessionError::Revision(_) => "revision",
+        NativeDemandSessionError::TerminalBuildAt { error, .. } => native_kind(error),
         NativeDemandSessionError::AfterOutputPublication(_) => "after_output_publication",
         NativeDemandSessionError::OutputPublicationAbort { .. } => "output_publication_abort",
         NativeDemandSessionError::MissingSelectedPath(_) => "missing_selected_path",

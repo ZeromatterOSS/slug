@@ -143,7 +143,9 @@ fn counter(counter: SourceCounter) -> RegistryRefusalScopeCounter {
 fn scope_failure(error: SourceServiceError) -> RegistryRefusalScopeFailure {
     use RegistryRefusalScopeFailure as R;
     match error {
-        SourceServiceError::InvalidLimits => R::InvalidLimits,
+        SourceServiceError::InvalidLimits | SourceServiceError::BootstrapActionPlanLimit { .. } => {
+            R::InvalidLimits
+        }
         SourceServiceError::ForeignScope => R::ForeignScope,
         SourceServiceError::AcquisitionClosed => R::AcquisitionClosed,
         SourceServiceError::NetworkDisabled => R::NetworkDisabled,

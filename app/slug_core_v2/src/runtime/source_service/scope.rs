@@ -189,6 +189,7 @@ pub(in crate::runtime) enum SourceServiceError {
     Cancelled,
     WorkDeadline,
     CleanupDeadline,
+    BootstrapActionPlanLimit { actions: usize, maximum: usize },
     Limit(SourceCounter),
     Overflow(SourceCounter),
     BufferLimit,
@@ -340,27 +341,33 @@ impl SourceCommandClock {
         target_pointer_width = "64"
     )
 ))]
-fn terminal_work_for_actions(actions: NonZeroUsize) -> Duration {
+fn terminal_work_for_actions(actions: NonZeroUsize, maximum_actions: usize) -> Duration {
     // Reserve time for chain preflight and publication alongside the work
     // allowance for each declared action. The whole chain shares one deadline.
-    Duration::from_secs(300usize.saturating_add(actions.get()).clamp(1_200, 1_800) as u64)
+    let planned = actions.get().min(maximum_actions);
+    Duration::from_secs(planned.saturating_add(300).max(1_200) as u64)
 }
 
 #[cfg(test)]
 #[test]
 fn terminal_work_scales_with_plan_size_under_a_fixed_ceiling() {
-    for (actions, seconds) in [
-        (1, 1_200),
-        (900, 1_200),
-        (901, 1_201),
-        (1_379, 1_679),
-        (1_499, 1_799),
-        (1_500, 1_800),
-        (usize::MAX, 1_800),
+    for (actions, protected, bootstrap) in [
+        (1, 1_200, 1_200),
+        (900, 1_200, 1_200),
+        (901, 1_201, 1_201),
+        (1_379, 1_679, 1_679),
+        (1_500, 1_800, 1_800),
+        (1_697, 1_800, 1_997),
+        (crate::runtime::MAX_BOOTSTRAP_ACTIONS, 1_800, 4_396),
     ] {
+        let actions = NonZeroUsize::new(actions).unwrap();
         assert_eq!(
-            terminal_work_for_actions(NonZeroUsize::new(actions).unwrap()),
-            Duration::from_secs(seconds),
+            terminal_work_for_actions(actions, 1_500),
+            Duration::from_secs(protected),
+        );
+        assert_eq!(
+            terminal_work_for_actions(actions, crate::runtime::MAX_BOOTSTRAP_ACTIONS),
+            Duration::from_secs(bootstrap),
         );
     }
 }
@@ -695,7 +702,24 @@ impl SourceServiceScope {
             target_pointer_width = "64"
         ))]
         {
-            self.admit_terminal_with_work(terminal_work_for_actions(_actions))
+            let maximum_actions = match self.command.as_ref().map(|command| command.clock) {
+                Some(SourceCommandClock::Installed(InstalledCommandClock::BootstrapBuild)) => {
+                    let maximum = crate::runtime::MAX_BOOTSTRAP_ACTIONS;
+                    if _actions.get() > maximum {
+                        return Err(SourceServiceError::BootstrapActionPlanLimit {
+                            actions: _actions.get(),
+                            maximum,
+                        });
+                    }
+                    maximum
+                }
+                #[cfg(feature = "installed-cquery-diagnostic")]
+                Some(SourceCommandClock::Installed(
+                    InstalledCommandClock::ProtectedBuildQualification,
+                )) => 1_500,
+                _ => return Err(SourceServiceError::UnsupportedSourceOwner),
+            };
+            self.admit_terminal_with_work(terminal_work_for_actions(_actions, maximum_actions))
         }
         #[cfg(not(all(
             target_os = "linux",

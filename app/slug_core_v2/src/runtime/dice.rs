@@ -995,6 +995,10 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     },
     RevisionInternalNonProgress,
     Revision(RequestRevisionError),
+    TerminalBuildAt {
+        error: Box<NativeDemandSessionError>,
+        progress: String,
+    },
     AfterOutputPublication(Box<NativeDemandSessionError>),
     OutputPublicationAbort {
         publication: Box<NativeDemandSessionError>,
@@ -1163,6 +1167,7 @@ impl fmt::Display for NativeDemandSessionError {
                 f,
                 "{publication}; native abort also failed (outputs may have changed): {abort}"
             ),
+            Self::TerminalBuildAt { error, progress } => write!(f, "{error} ({progress})"),
             Self::MissingSelectedPath(_) => {
                 f.write_str("a selected path observation was not materialized")
             }
@@ -1623,6 +1628,7 @@ struct NativeCommandCompletionContext<'a, 'runtime> {
     transaction: &'a dice::DiceTransaction,
     selected_repository_requests: &'a [Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>],
     selected_repository_results: &'a slug_bzlmod_v2::RepositoryMaterializationResultEpoch,
+    terminal_handoff: &'a repository_workspace_driver::TerminalSourceHandoff,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     used_action_source_lookahead: bool,
 }
@@ -7889,6 +7895,7 @@ impl WorkspaceRuntime {
                                 .selected
                                 .repository_requests(),
                             selected_repository_results: &prepared.snapshot.repository_results,
+                            terminal_handoff: &terminal_handoff,
                             #[cfg(all(
                                 target_os = "linux",
                                 target_arch = "x86_64",
@@ -7929,6 +7936,7 @@ impl WorkspaceRuntime {
                             completion.validate_sources(certificate).await?;
                             let permit = scope.admit_terminal(actions)
                                 .map_err(NativeDemandSessionError::SourceService)?;
+                            terminal_handoff.start_progress(actions);
                             terminal_handoff.enter(permit).await?;
                             #[cfg(feature = "installed-cquery-diagnostic")]
                             eprintln!("INSTALLED_SLUG_TERMINAL_PLAN actions={actions}");
@@ -7941,6 +7949,9 @@ impl WorkspaceRuntime {
                             scope.check().map_err(|error|
                                 NativeDemandSessionError::Computation(anyhow::Error::new(error)))?;
                         }
+                        terminal_handoff.set_phase(
+                            repository_workspace_driver::TerminalBuildPhase::FinalRevision,
+                        );
                         begin_probe_phase!(revision_phase, self, RevisionFinalization);
                         let revision_retry = if let Some(source_certificate) = source_certificate {
                             let selected_updater = prepared
@@ -7957,6 +7968,9 @@ impl WorkspaceRuntime {
                                     selected_updater,
                                     &full_epoch,
                                     |certificate| {
+                                        terminal_handoff.set_phase(
+                                            repository_workspace_driver::TerminalBuildPhase::FinalCertificate,
+                                        );
                                         #[cfg(all(test, target_os = "linux"))]
                                         let context = super::source_attempt_context::SourceAttemptContext::certificate_finalize(
                                             self.repository_materializer.workspace(), Some(&prepared.snapshot.repository_results),
@@ -7994,6 +8008,9 @@ impl WorkspaceRuntime {
                                             })
                                     },
                                     || {
+                                        terminal_handoff.set_phase(
+                                            repository_workspace_driver::TerminalBuildPhase::Publish,
+                                        );
                                         if terminal_handoff.permit().is_some() {
                                             command_scope.as_ref()
                                                 .expect("terminal has an owned Source scope")
@@ -8089,6 +8106,11 @@ impl WorkspaceRuntime {
             }
             begin_probe_phase!(idle_phase, self, IdleDrain);
             let permit = terminal_handoff.permit();
+            if attempt.is_ok() {
+                terminal_handoff.set_phase(
+                    repository_workspace_driver::TerminalBuildPhase::Drain,
+                );
+            }
             let drained = guard.command().wait_command_idle_with_terminal(permit);
             finish_probe_phase!(idle_phase);
             let attempt = match attempt {
@@ -8097,7 +8119,8 @@ impl WorkspaceRuntime {
                     #[cfg(test)]
                     self.native_demand_sessions
                         .record_trace(NativeDemandTestTrace::AttemptTransactionDroppedBeforeAbort);
-                    return with_terminal_source_permit(permit, || guard.abort(error));
+                    let aborted = with_terminal_source_permit(permit, || guard.abort(error));
+                    return terminal_handoff.report_failure(aborted);
                 }
             };
             if let Err(error) = drained {
@@ -8110,7 +8133,8 @@ impl WorkspaceRuntime {
                 } else {
                     error
                 };
-                return with_terminal_source_permit(permit, || guard.abort(error));
+                let aborted = with_terminal_source_permit(permit, || guard.abort(error));
+                return terminal_handoff.report_failure(aborted);
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
@@ -8248,6 +8272,9 @@ impl WorkspaceRuntime {
                     let publication_completed = root.publication_completed(&terminal);
                     // Repository acceptance, snapshot replacement, effect disarm
                     // and lease close remain fallible after filesystem commit.
+                    terminal_handoff.set_phase(
+                        repository_workspace_driver::TerminalBuildPhase::Accept,
+                    );
                     let accepted = with_terminal_source_permit(permit, || {
                         guard.accept_prepared(prepared, terminal)
                     }).map_err(|error| {
@@ -8256,7 +8283,8 @@ impl WorkspaceRuntime {
                         } else {
                             error
                         }
-                    })?;
+                    });
+                    let accepted = terminal_handoff.report_failure(accepted)?;
                     finish_probe_phase!(acceptance_phase);
                     return Ok(NativeCommandOutcome::Complete(DrivenCommand {
                         accepted,

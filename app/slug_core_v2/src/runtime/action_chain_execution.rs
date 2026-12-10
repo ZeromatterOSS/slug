@@ -3,6 +3,7 @@
 use std::num::NonZeroI32;
 
 use super::action_chain_staging::ActionChainStagingKey;
+use super::repository_workspace_driver::TerminalBuildPhase;
 use super::*;
 use crate::runtime::PlannedActionOutputStaging;
 use crate::runtime::PublishedActionOutputs;
@@ -519,6 +520,8 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                 })?;
                 context.validate_sources(certificate).await?;
             }
+            let progress = context.terminal_handoff;
+            progress.set_phase(TerminalBuildPhase::StartTransport);
             let mut session = self
                 .transport
                 .start(native.clone(), &args_context)
@@ -527,6 +530,7 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                     NativeDemandSessionError::Computation(anyhow::Error::new(error))
                 })?;
             for index in 0..steps {
+                progress.set_action_phase(TerminalBuildPhase::StageAction, index);
                 let ActionChainStage::RequiresExecute(staged) = self
                     .transport
                     .stage_for_execution(&mut session, index)
@@ -537,12 +541,15 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                 else {
                     // Final source certification still gates the provisional
                     // local result and any planned output publication.
+                    progress.action_completed(index);
                     continue;
                 };
                 // The complete frontier covers sources belonging only to
                 // producers as well as this action's direct inputs.
                 let certificate = self.source_certificate(terminal).unwrap();
+                progress.set_action_phase(TerminalBuildPhase::PreCache, index);
                 context.validate_sources(certificate).await?;
+                progress.set_action_phase(TerminalBuildPhase::ProbeCache, index);
                 let staged = match self
                     .transport
                     .probe_action_cache(&mut session, index, staged)
@@ -554,10 +561,12 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                     | ActionChainCacheProbe::Hit(staged) => staged,
                     ActionChainCacheProbe::Miss(staged) => {
                         // The cache RPC may have outlasted the source revision.
+                        progress.set_action_phase(TerminalBuildPhase::PostMiss, index);
                         context.validate_sources(certificate).await?;
                         staged
                     }
                 };
+                progress.set_action_phase(TerminalBuildPhase::CompleteAction, index);
                 let execution = if requested {
                     self.transport
                         .execute_requested(&mut session, index, staged)
@@ -586,11 +595,14 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
                     // normally keeps this attempt inside final certification.
                     return Ok(());
                 }
+                progress.action_completed(index);
             }
+            progress.set_phase(TerminalBuildPhase::StageOutputs);
             let pending = self
                 .publication
                 .stage_outputs(self.transport, &mut session, &native)
                 .await?;
+            progress.set_phase(TerminalBuildPhase::FinishTransport);
             let output = self.transport.finish(session).await.map_err(|error| {
                 NativeDemandSessionError::Computation(anyhow::Error::new(error))
             })?;

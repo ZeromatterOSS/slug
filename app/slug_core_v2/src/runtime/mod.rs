@@ -19,6 +19,10 @@ pub use action_prerequisites::ActionPrerequisitePlan;
 pub use action_prerequisites::PlannedAction;
 pub use action_prerequisites::PlannedActionInput;
 pub use action_prerequisites::RequestedActionPrerequisitePlan;
+
+/// Maximum plan size admitted by the installed bootstrap Build.
+#[doc(hidden)]
+pub const MAX_BOOTSTRAP_ACTIONS: usize = 4_096;
 mod archive_distdir;
 pub use archive_distdir::ArchiveDistdirPolicy;
 mod aquery_text;

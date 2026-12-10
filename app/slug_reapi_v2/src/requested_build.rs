@@ -7,6 +7,7 @@ use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_core_v2::error::json_escape;
+use slug_core_v2::runtime::MAX_BOOTSTRAP_ACTIONS;
 use slug_core_v2::runtime::PreparedActionPlan;
 use slug_core_v2::runtime::RequestedActionResult;
 
@@ -51,7 +52,6 @@ pub fn requested_build_success_json(
     Ok(json)
 }
 
-const MAX_BOOTSTRAP_ACTIONS: usize = 4096;
 const SLUG_OWNER: &str = "@@//app/slug_cli_v2:slug";
 const SLUG_OUTPUT: &str = "app/slug_cli_v2/slug";
 

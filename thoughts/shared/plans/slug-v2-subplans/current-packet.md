@@ -85,10 +85,10 @@ executable parameter input by verified digest and matches all bytes across
 cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
 The public bootstrap driver runs both cold stages and retained replay under
 output custody. Restoration follows child retirement with a bounded journal.
-Bazel 9.2 Stage 0 at `9e5bb38ff` builds the 94,932,328-byte O3 release in
-253.57 s (SHA-256 `bf69248ca165fff2fe4a003661f408311491475571915e901326d30cc1824956`).
-The pinned worker and startup Queries pass. Stage 1 expires at 1,200 s after
-authorized rules_rust Execute 1 and before REAPI. Cleanup restores the checkout.
+Bazel 9.2 Stage 0 at `f104af979` builds the 94,955,832-byte O3 release in
+257.86 s (SHA-256 `3527a1f5f4e67a01522e06177a3f1dc3656d3b4aa2b6d3489b89b13ec0c4624a`).
+The pinned worker and startup Queries pass. Stage 1 clears preparation and
+records at least 1,697 cold actions before terminal revision expires. Scratch retires.
 Seven O3 controls cover the shared target compilation mode in Aquery and
 request-local cache, distdir and lockfile flags in loading Query.
 Five O3 transition controls verify the release helper's typed mode update,
@@ -98,10 +98,10 @@ Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
 replay meters carrier work across the batch and retains scratch only for
 omitted slots. The O3 regression projects 209 independently published inputs
-in order. The exact whole-Build profile closes acquisition and admits one
-terminal window after source validation, using 300 s plus one second per
-selected action within 1,200–1,800 s. Public Build has a fixed 2,400 s preparation
-window for the CLI and helper configurations and reports bounded phase evidence.
+in order. After source validation, public Build admits one terminal window
+with 300 s plus one second per planned action, a 1,200 s minimum and a 4,096-action
+limit. Preparation has 2,400 s for the CLI and helper configurations. Failure
+receipts carry the planned action count, completed prefix and phase.
 NativeLink 1.7.1 active input leases guard worker hardlinks.
 A cold O3 smoke verifies 256 KiB of executable inputs under a 128 KiB fast
 tier and verifies CAS output and post-action eviction.

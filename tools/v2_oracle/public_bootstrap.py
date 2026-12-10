@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 from tools.v2_oracle_lib.bounded_process import capture
 from tools.v2_oracle_lib.manifest import collect_manifest
@@ -36,6 +37,7 @@ DIGEST = re.compile(r"[0-9a-f]{64}/[1-9][0-9]{0,18}")
 OUTPUT = re.compile(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug")
 MAX_BUILD_LOG = 8 << 20
 MAX_GRAPH_LOG = 64 << 20
+GRAPH_TIMEOUT = 1300
 
 
 def repository_environment(entries):
@@ -258,13 +260,16 @@ def run_stages(custody, options):
                 remaining = options.disk_growth_bytes - max(0, initial_free - shutil.disk_usage(scratch).free)
                 if remaining <= 0:
                     raise RuntimeError("public bootstrap scratch growth exceeded its allowance")
-                return capture([*command, *args], cwd=workspace, env=env, timeout=options.timeout,
+                timeout = options.timeout if args[0] == "build" else GRAPH_TIMEOUT
+                return capture([*command, *args], cwd=workspace, env=env, timeout=timeout,
                                max_bytes=limit, disk_growth=(scratch, remaining))
 
             build = ["build", TARGET, *configured, f"--remote_executor={backend.endpoint}",
                      f"--remote_cache={backend.endpoint}"]
             report("public_bootstrap_cold_build_started", stage=name, launch_digest=expected)
+            started = time.monotonic()
             actions, receipt = build_receipt(run(build, MAX_BUILD_LOG), warm=False)
+            cold_seconds = round(time.monotonic() - started, 2)
             generation = daemon.sample()
             (published, image), output = publication(active, receipt)
             cache = _cache_records(backend.root)
@@ -272,7 +277,7 @@ def run_stages(custody, options):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
             cold_digests = _build_digests(actions, output)
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
-                   output=output, action_order_sha256=cold_digests["action_order_sha256"])
+                   output=output, seconds=cold_seconds, action_order_sha256=cold_digests["action_order_sha256"])
             parameter = None
             if verify_parameters is not None:
                 try:
@@ -303,7 +308,9 @@ def run_stages(custody, options):
                     raise RuntimeError("Stage 2 publication changed before the retained replay")
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 published.unlink()
+                started = time.monotonic()
                 hit_actions, hit_receipt = build_receipt(run(build, MAX_BUILD_LOG), warm=True)
+                warm_seconds = round(time.monotonic() - started, 2)
                 _, hit_output = publication(active, hit_receipt)
                 warm_digests = _build_digests(hit_actions, hit_output)
                 report("public_bootstrap_warm_build_observed", stage=name,
@@ -318,7 +325,8 @@ def run_stages(custody, options):
                     report("public_bootstrap_warm_cache_mismatch",
                            cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))
                     raise RuntimeError("retained Stage 2 replay changed the action cache")
-                report("public_bootstrap_warm_build_passed", stage=name, hits=len(hit_actions))
+                report("public_bootstrap_warm_build_passed", stage=name,
+                       hits=len(hit_actions), seconds=warm_seconds)
             rows[name] = {
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
@@ -353,7 +361,7 @@ def main() -> int:
     parser.add_argument("--repo-env", action="append", required=True, metavar="NAME=VALUE",
                         help="reviewed repository environment override, repeated as needed")
     parser.add_argument("--scratch-parent", type=Path, required=True)
-    parser.add_argument("--timeout", type=int, default=4500)
+    parser.add_argument("--timeout", type=int, default=7000, help="Build capture deadline in seconds")
     parser.add_argument("--cas-retention-bytes", type=int, default=3 << 30)
     parser.add_argument("--disk-growth-bytes", type=int, default=8 << 30)
     options = parser.parse_args()

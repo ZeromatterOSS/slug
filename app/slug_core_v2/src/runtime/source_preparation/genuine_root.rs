@@ -499,6 +499,7 @@ fn poison_code(error: Option<SourceServiceError>) -> u64 {
         Some(SourceServiceError::UnsupportedSourceOwner) => 11,
         Some(SourceServiceError::NetworkDisabled) => 12,
         Some(SourceServiceError::DecoderLimit) => 13,
+        Some(SourceServiceError::BootstrapActionPlanLimit { .. }) => 14,
     }
 }
 fn outer_code(error: &NativeDemandSessionError) -> u64 {

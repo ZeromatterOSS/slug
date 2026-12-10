@@ -1,5 +1,8 @@
 //! Fresh command acquisition control on the existing native retention bank.
 //! The bank is shared across commands; a fresh scope never creates a new budget.
+#[cfg(test)]
+use std::num::NonZeroUsize;
+
 use super::*;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
@@ -458,6 +461,25 @@ async fn terminal_source_permit_is_lexical_and_shares_the_preparation_bank() {
     }
     let bootstrap_clock = SourceCommandClock::Installed(InstalledCommandClock::BootstrapBuild);
     let scope = scope_for(bootstrap_clock);
+    let maximum = crate::runtime::MAX_BOOTSTRAP_ACTIONS;
+    let actions = maximum + 1;
+    assert!(matches!(
+        scope.admit_terminal(NonZeroUsize::new(actions).unwrap()),
+        Err(SourceServiceError::BootstrapActionPlanLimit { actions: rejected, maximum: bound })
+            if rejected == actions && bound == maximum
+    ));
+    assert!(scope.check_acquisition().is_ok());
+    let largest = scope_for(bootstrap_clock);
+    let start = Instant::now();
+    let largest_permit = largest
+        .admit_terminal(NonZeroUsize::new(maximum).unwrap())
+        .unwrap();
+    let work = Duration::from_secs(4_396);
+    assert!((start + work..=Instant::now() + work).contains(&largest_permit.work_deadline()));
+    assert_eq!(
+        largest_permit.cleanup_deadline() - largest_permit.work_deadline(),
+        Duration::from_secs(3)
+    );
     let late = scope_for(bootstrap_clock);
     let expired_terminal = scope_for(bootstrap_clock);
     let expired = expired_terminal

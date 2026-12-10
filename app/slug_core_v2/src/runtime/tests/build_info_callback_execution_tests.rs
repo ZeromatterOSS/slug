@@ -124,6 +124,7 @@ impl NativeCommandRoot for CloneProbe {
                 selected_repository_requests: context.selected_repository_requests,
                 selected_repository_results: context.selected_repository_results,
                 callback_output: context.callback_output,
+                terminal_handoff: context.terminal_handoff,
                 used_action_source_lookahead: context.used_action_source_lookahead,
             };
             let first = self.root.complete(&mut value.actual, context).await;

@@ -926,16 +926,111 @@ async fn close_local_registry_jobs(
         .map_err(|error| NativeDemandSessionError::Computation(error.into()))
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) enum TerminalBuildPhase {
+    Admitted,
+    StartTransport,
+    StageAction,
+    PreCache,
+    ProbeCache,
+    PostMiss,
+    CompleteAction,
+    StageOutputs,
+    FinishTransport,
+    FinalRevision,
+    FinalCertificate,
+    Publish,
+    Drain,
+    Accept,
+}
+
+struct TerminalBuildPosition {
+    completed: usize,
+    phase: TerminalBuildPhase,
+    action: Option<usize>,
+}
+
+struct TerminalBuildProgress {
+    actions: usize,
+    started: std::time::Instant,
+    position: Mutex<TerminalBuildPosition>,
+}
+
 /// The attempt offers its exact terminal permit and waits while the driver
 /// retires the preparation watchdog. The terminal future cannot run early.
 #[derive(Default)]
 pub(super) struct TerminalSourceHandoff {
     permit: tokio::sync::OnceCell<TerminalSourcePermit>,
+    progress: std::sync::OnceLock<TerminalBuildProgress>,
     ready: tokio::sync::Notify,
     released: tokio::sync::Notify,
 }
 
 impl TerminalSourceHandoff {
+    pub(super) fn start_progress(&self, actions: std::num::NonZeroUsize) {
+        let progress = TerminalBuildProgress {
+            actions: actions.get(),
+            started: std::time::Instant::now(),
+            position: Mutex::new(TerminalBuildPosition {
+                completed: 0,
+                phase: TerminalBuildPhase::Admitted,
+                action: None,
+            }),
+        };
+        assert!(
+            self.progress.set(progress).is_ok(),
+            "one terminal plan per attempt"
+        );
+    }
+
+    pub(super) fn set_phase(&self, phase: TerminalBuildPhase) {
+        self.record_phase(phase, None);
+    }
+
+    pub(super) fn set_action_phase(&self, phase: TerminalBuildPhase, action: usize) {
+        self.record_phase(phase, Some(action));
+    }
+
+    fn record_phase(&self, phase: TerminalBuildPhase, action: Option<usize>) {
+        if let Some(progress) = self.progress.get() {
+            let mut position = progress.position.lock().unwrap();
+            position.phase = phase;
+            position.action = action;
+        }
+    }
+
+    pub(super) fn action_completed(&self, index: usize) {
+        if let Some(progress) = self.progress.get() {
+            let mut position = progress.position.lock().unwrap();
+            debug_assert_eq!(position.completed, index);
+            debug_assert!(index < progress.actions);
+            position.completed = index + 1;
+        }
+    }
+
+    pub(super) fn report_failure<T>(
+        &self,
+        result: Result<T, NativeDemandSessionError>,
+    ) -> Result<T, NativeDemandSessionError> {
+        result.map_err(|error| {
+            let Some(progress) = self.progress.get() else {
+                return error;
+            };
+            let position = progress.position.lock().unwrap();
+            NativeDemandSessionError::TerminalBuildAt {
+                error: Box::new(error),
+                progress: format!(
+                    "terminal Build planned={} completed={} phase={:?} action={:?} elapsed_ms={}",
+                    progress.actions,
+                    position.completed,
+                    position.phase,
+                    position.action,
+                    progress.started.elapsed().as_millis(),
+                ),
+            }
+        })
+    }
+
     pub(super) async fn enter(
         &self,
         permit: TerminalSourcePermit,
@@ -953,6 +1048,34 @@ impl TerminalSourceHandoff {
     pub(super) fn permit(&self) -> Option<&TerminalSourcePermit> {
         self.permit.get()
     }
+}
+
+#[test]
+fn terminal_build_failure_reports_the_verified_completed_prefix() {
+    let handoff = TerminalSourceHandoff::default();
+    assert!(matches!(
+        handoff.report_failure::<()>(Err(NativeDemandSessionError::Busy)),
+        Err(NativeDemandSessionError::Busy)
+    ));
+
+    handoff.start_progress(std::num::NonZeroUsize::new(3).unwrap());
+    handoff.set_action_phase(TerminalBuildPhase::StageAction, 0);
+    handoff.action_completed(0);
+    handoff.set_action_phase(TerminalBuildPhase::PostMiss, 1);
+    let original =
+        NativeDemandSessionError::SourceService(source_service::SourceServiceError::WorkDeadline);
+    let NativeDemandSessionError::TerminalBuildAt { error, progress } =
+        handoff.report_failure::<()>(Err(original)).unwrap_err()
+    else {
+        panic!("terminal failure must report its progress");
+    };
+    assert!(matches!(
+        *error,
+        NativeDemandSessionError::SourceService(source_service::SourceServiceError::WorkDeadline)
+    ));
+    assert!(
+        progress.starts_with("terminal Build planned=3 completed=1 phase=PostMiss action=Some(1)")
+    );
 }
 
 pub(super) async fn command_attempt_source_work<T>(
