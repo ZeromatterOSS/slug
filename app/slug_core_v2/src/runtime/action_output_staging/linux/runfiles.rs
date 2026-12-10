@@ -1,11 +1,14 @@
 //! Core-only physical tree writer; links never enter generic transport staging.
 
+use std::sync::Arc;
+
 use nix::fcntl::readlinkat;
 use nix::unistd::symlinkat;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
 use super::*;
+use crate::runtime::action_output_staging::RunfilesTreeNode;
 
 #[derive(Debug)]
 pub(super) struct RunfilesTopology {
@@ -193,6 +196,27 @@ pub(in crate::runtime::action_output_staging) fn validate_runfiles(
     entries: &[(String, Option<String>)],
 ) -> io::Result<()> {
     RunfilesTopology::new(workspace, output, workspace_name, entries).map(|_| ())
+}
+
+pub(in crate::runtime::action_output_staging) fn visit_runfiles(
+    workspace: &Path,
+    output: &ActionOutput,
+    workspace_name: &str,
+    entries: &[(String, Option<String>)],
+    mut visit: impl FnMut(&str, RunfilesTreeNode<'_>) -> Result<(), Arc<str>>,
+) -> Result<(), Arc<str>> {
+    let topology = RunfilesTopology::new(workspace, output, workspace_name, entries)
+        .map_err(|error| Arc::<str>::from(error.to_string()))?;
+    for directory in &topology.directories {
+        visit(directory, RunfilesTreeNode::Directory)?;
+    }
+    for (path, target) in &topology.entries {
+        let node = target
+            .as_deref()
+            .map_or(RunfilesTreeNode::EmptyFile, RunfilesTreeNode::Link);
+        visit(path, node)?;
+    }
+    Ok(())
 }
 
 impl Staging {

@@ -195,8 +195,10 @@ impl BoundInputs {
                 output,
                 entries,
             } => {
-                if !matches!(results.get(*producer),
-                    Some(ActionChainStepResult::RunfilesTree { output: completed }) if completed == output)
+                if results
+                    .get(*producer)
+                    .and_then(ActionChainStepResult::runfiles_tree_output)
+                    != Some(output)
                 {
                     return Err(protocol(
                         "runfiles producer has not completed its exact tree",

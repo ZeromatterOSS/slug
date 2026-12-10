@@ -220,6 +220,8 @@ fn nativelink_native_support_worker_executes_and_reuses_runfiles_manifests() {
     let mut fixture = Fixture::new();
     let (transport, worker) = native_support_worker::fixture_transport();
     let mut cold_digests = None;
+    let mut cold_tree = None;
+    let mut cold_metadata = None;
     let mut publication = None;
 
     for warm in [false, true] {
@@ -233,8 +235,12 @@ fn nativelink_native_support_worker_executes_and_reuses_runfiles_manifests() {
                     let results = accepted.output().unwrap().results();
                     assert_eq!(plan.actions().len(), 6);
                     assert_eq!(plan.actions().len(), results.len());
-                    let remotes = || results.iter().filter_map(ActionChainStepResult::remote);
-                    assert_eq!(remotes().count(), 4);
+                    let remotes = || {
+                        results
+                            .iter()
+                            .filter_map(ActionChainStepResult::worker_receipt)
+                    };
+                    assert_eq!(remotes().count(), plan.actions().len());
                     let uploads =
                         || remotes().flat_map(|receipt| &receipt.evidence.uploaded_digests);
                     assert_eq!(
@@ -361,15 +367,55 @@ fn nativelink_native_support_worker_executes_and_reuses_runfiles_manifests() {
                     {
                         let input_index = match step.action().runfiles_support_spec() {
                             Some(RunfilesSupportActionSpec::SymlinkTree { .. }) => {
-                                assert!(matches!(result, ActionChainStepResult::SymlinkTree(_)));
+                                let ActionChainStepResult::NativeSymlinkTree { manifest, receipt } =
+                                    result
+                                else {
+                                    panic!("the physical tree must cross REAPI");
+                                };
+                                assert_eq!(manifest.bytes(), source.1.as_ref());
+                                assert_eq!(receipt.evidence.reapi_actions, 1);
+                                assert_eq!(receipt.evidence.direct_local_actions, 0);
+                                assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
+                                assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+                                assert!(receipt.result.output_files().is_empty());
+                                assert!(receipt.result.output_directories().is_empty());
+                                let verified = receipt.result.native_symlink_tree().unwrap();
+                                let identity = (receipt.action_digest.clone(), verified.clone());
+                                if warm {
+                                    assert_eq!(cold_tree.as_ref(), Some(&identity));
+                                    assert!(receipt.evidence.uploaded_digests.is_empty());
+                                } else {
+                                    cold_tree = Some(identity);
+                                    assert!(!receipt.evidence.uploaded_digests.is_empty());
+                                }
                                 tree_counts[0] += 1;
                                 source_index
                             }
                             Some(RunfilesSupportActionSpec::RunfilesTree { .. }) => {
-                                assert!(matches!(
-                                    result,
-                                    ActionChainStepResult::RunfilesTree { .. }
-                                ));
+                                let ActionChainStepResult::NativeRunfilesTree { output, receipt } =
+                                    result
+                                else {
+                                    panic!("the virtual tree must cross REAPI");
+                                };
+                                assert_eq!(step.action().outputs(), [output.clone()]);
+                                assert_eq!(receipt.evidence.reapi_actions, 1);
+                                assert_eq!(receipt.evidence.direct_local_actions, 0);
+                                assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
+                                assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+                                let [metadata] = receipt.result.output_files() else {
+                                    panic!("virtual tree must return exact bound metadata");
+                                };
+                                assert_eq!(metadata.path(), runfiles_virtual_worker::RECEIPT_PATH);
+                                assert!(!metadata.is_executable());
+                                let identity =
+                                    (receipt.action_digest.clone(), metadata.digest().clone());
+                                if warm {
+                                    assert_eq!(cold_metadata.as_ref(), Some(&identity));
+                                    assert!(receipt.evidence.uploaded_digests.is_empty());
+                                } else {
+                                    cold_metadata = Some(identity);
+                                    assert!(!receipt.evidence.uploaded_digests.is_empty());
+                                }
                                 tree_counts[1] += 1;
                                 mapping_index
                             }

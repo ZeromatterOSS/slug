@@ -81,7 +81,9 @@ fn reconcile_step_outputs<'a>(
         ActionChainStepResult::Remote(remote) => {
             return reconcile_outputs(declared, &remote.result);
         }
-        ActionChainStepResult::Manifest(file) | ActionChainStepResult::SymlinkTree(file) => {
+        ActionChainStepResult::Manifest(file)
+        | ActionChainStepResult::SymlinkTree(file)
+        | ActionChainStepResult::NativeSymlinkTree { manifest: file, .. } => {
             if file.output().kind() != ActionOutputKind::File {
                 return Err(protocol("local manifest has a non-file output"));
             }
@@ -93,7 +95,8 @@ fn reconcile_step_outputs<'a>(
             }
             (alias.output(), SelectedOutput::ArtifactSymlink)
         }
-        ActionChainStepResult::RunfilesTree { output } => {
+        ActionChainStepResult::RunfilesTree { output }
+        | ActionChainStepResult::NativeRunfilesTree { output, .. } => {
             if output.kind() != ActionOutputKind::RunfilesTree {
                 return Err(protocol("virtual runfiles result has wrong output kind"));
             }

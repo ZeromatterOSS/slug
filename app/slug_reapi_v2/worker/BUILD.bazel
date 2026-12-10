@@ -17,7 +17,9 @@ _WORKER_SOURCES = [
     "main.rs",
     "manifest_stream.rs",
     "repo_mapping.rs",
+    "runfiles_metadata.rs",
     "source_manifest.rs",
+    "symlink_tree.rs",
 ]
 
 rust_binary(

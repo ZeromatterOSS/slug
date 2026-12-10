@@ -20,6 +20,32 @@ pub(in crate::runtime) use source_backing::source_backing_path;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod linux;
 
+/// A row in the checked physical runfiles layout.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RunfilesTreeNode<'a> {
+    Directory,
+    EmptyFile,
+    Link(&'a str),
+}
+
+pub(in crate::runtime) fn visit_runfiles_layout(
+    workspace: &Path,
+    output: &ActionOutput,
+    workspace_name: &str,
+    entries: &[(String, Option<String>)],
+    visit: impl FnMut(&str, RunfilesTreeNode<'_>) -> Result<(), Arc<str>>,
+) -> Result<(), Arc<str>> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        linux::visit_runfiles(workspace, output, workspace_name, entries, visit)
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        let _ = (workspace, output, workspace_name, entries, visit);
+        Err(unsupported().to_string().into())
+    }
+}
+
 pub(in crate::runtime) fn validate_runfiles_layout(
     workspace: &Path,
     output: &ActionOutput,

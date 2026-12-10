@@ -41,6 +41,7 @@ mod runfiles;
 mod scalar;
 mod source_backing;
 pub(super) use runfiles::validate_runfiles;
+pub(super) use runfiles::visit_runfiles;
 pub(super) use source_backing::SourceBacking;
 
 fn component_path(path: &str) -> io::Result<Vec<&str>> {

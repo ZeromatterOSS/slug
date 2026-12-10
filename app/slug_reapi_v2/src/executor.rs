@@ -389,6 +389,9 @@ pub(crate) enum OutputExpectation<'a> {
     Declared,
     ArtifactSymlink(&'a ArtifactSymlinkExpectation),
     ExactWorkerFile(&'a ReapiDigest),
+    RunfilesSymlinkTree(
+        &'a std::sync::Arc<crate::output_tree::native_runfiles::RunfilesSymlinkExpectation>,
+    ),
 }
 
 pub(crate) struct MetadataExecution<'a> {
@@ -465,21 +468,34 @@ async fn execute_staged_outputs(
         ActionCacheLookup::Hit(result) => {
             let mut result = *result;
             match (output_expectation, result.result.artifact_symlink()) {
-                (OutputExpectation::Declared, None) => {}
+                (OutputExpectation::Declared, None)
+                    if result.result.native_symlink_tree().is_none() => {}
                 (OutputExpectation::ArtifactSymlink(expected), Some(link))
                     if result.action_digest == identity.action_digest
                         && result.result.output_files().is_empty()
                         && result.result.output_directories().is_empty()
+                        && result.result.native_symlink_tree().is_none()
                         && link.path() == expected.path()
                         && link.target() == expected.target() => {}
                 (OutputExpectation::ExactWorkerFile(expected), None)
                     if result.action_digest == identity.action_digest
-                        && result.result.output_directories().is_empty() =>
+                        && result.result.output_directories().is_empty()
+                        && result.result.native_symlink_tree().is_none() =>
                 {
                     validate_exact_worker_file(command, result.result.output_files(), expected)?;
                 }
                 (OutputExpectation::ExactWorkerFile(_), _) => {
                     return Err(exact_worker_file_error());
+                }
+                (OutputExpectation::RunfilesSymlinkTree(expected), None)
+                    if result.action_digest == identity.action_digest
+                        && result.result.output_files().is_empty()
+                        && result.result.output_directories().is_empty()
+                        && result.result.has_native_symlink_layout(expected) => {}
+                (OutputExpectation::RunfilesSymlinkTree(_), _) => {
+                    return Err(RemoteExecutionError::Protocol(
+                        "cached native SymlinkTree differs from its checked topology".to_owned(),
+                    ));
                 }
                 _ => {
                     return Err(RemoteExecutionError::Protocol(
@@ -584,6 +600,14 @@ fn validate_output_declaration(
                 "REAPI worker file must be the command's only declared output".to_owned(),
             ))
         }
+        OutputExpectation::RunfilesSymlinkTree(expected)
+            if !command.output_files.is_empty()
+                || !matches!(command.output_directories.as_slice(), [path] if path == &expected.root) =>
+        {
+            Err(RemoteExecutionError::Protocol(
+                "native SymlinkTree must be the command's only declared directory".to_owned(),
+            ))
+        }
         _ => Ok(()),
     }
 }
@@ -651,7 +675,9 @@ async fn verify_action_outputs(
             validate_artifact_symlink_result(result, expected.path(), expected.target())
                 .map_err(|message| RemoteExecutionError::Protocol(message.to_owned()))?,
         ),
-        OutputExpectation::Declared | OutputExpectation::ExactWorkerFile(_) => {
+        OutputExpectation::Declared
+        | OutputExpectation::ExactWorkerFile(_)
+        | OutputExpectation::RunfilesSymlinkTree(_) => {
             validate_result_shape(result, command)?;
             None
         }
@@ -678,9 +704,26 @@ async fn verify_action_outputs(
         validate_exact_worker_file(command, &outputs, expected)?;
     }
     let blobs = fetch_outputs(cache, result, &outputs, retain_bytes).await?;
-    let directories =
-        crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
-    let mut action_result = ActionResult::new(outputs).with_output_directories(directories);
+    let mut action_result = ActionResult::new(outputs);
+    if let OutputExpectation::RunfilesSymlinkTree(expected) = output_expectation {
+        let [directory] = result.output_directories.as_slice() else {
+            return Err(RemoteExecutionError::Protocol(
+                "native SymlinkTree requires one verified output directory".to_owned(),
+            ));
+        };
+        let tree = crate::output_tree::native_runfiles::fetch_native_runfiles_tree(
+            cache,
+            directory,
+            &expected.root,
+            &expected.nodes,
+        )
+        .await?;
+        action_result = action_result.with_native_symlink_tree(tree, expected.clone());
+    } else {
+        let directories =
+            crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
+        action_result = action_result.with_output_directories(directories);
+    }
     if let Some(link) = link {
         action_result = action_result.with_artifact_symlink(link);
     }

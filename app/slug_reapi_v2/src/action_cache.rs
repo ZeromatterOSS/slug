@@ -10,10 +10,13 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use crate::cas::GeneratedDirectory;
 use crate::cas::GeneratedOutput;
 use crate::digest::ReapiDigest;
+use crate::output_tree::native_runfiles::RunfilesSymlinkExpectation;
+use crate::output_tree::native_runfiles::VerifiedRunfilesTree;
 
 mod artifact_symlink;
 pub(crate) use artifact_symlink::VerifiedArtifactSymlink;
@@ -49,8 +52,15 @@ pub struct ActionResult {
     output_files: Vec<GeneratedOutput>,
     output_directories: Vec<GeneratedDirectory>,
     artifact_symlink: Option<Box<VerifiedArtifactSymlink>>,
+    native_symlink_tree: Option<Box<CheckedRunfilesSymlinkTree>>,
     stdout_digest: Option<ReapiDigest>,
     stderr_digest: Option<ReapiDigest>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+struct CheckedRunfilesSymlinkTree {
+    tree: VerifiedRunfilesTree,
+    expected: Option<Arc<RunfilesSymlinkExpectation>>,
 }
 
 impl ActionResult {
@@ -59,6 +69,7 @@ impl ActionResult {
             output_files,
             output_directories: Vec::new(),
             artifact_symlink: None,
+            native_symlink_tree: None,
             stdout_digest: None,
             stderr_digest: None,
         }
@@ -80,6 +91,40 @@ impl ActionResult {
 
     pub(crate) fn artifact_symlink(&self) -> Option<&VerifiedArtifactSymlink> {
         self.artifact_symlink.as_deref()
+    }
+
+    pub(crate) fn with_native_symlink_tree(
+        mut self,
+        tree: VerifiedRunfilesTree,
+        expected: Arc<RunfilesSymlinkExpectation>,
+    ) -> Self {
+        self.native_symlink_tree = Some(Box::new(CheckedRunfilesSymlinkTree {
+            tree,
+            expected: Some(expected),
+        }));
+        self
+    }
+
+    pub(crate) fn native_symlink_tree(&self) -> Option<&VerifiedRunfilesTree> {
+        self.native_symlink_tree
+            .as_deref()
+            .map(|checked| &checked.tree)
+    }
+
+    pub(crate) fn has_native_symlink_layout(
+        &self,
+        expected: &Arc<RunfilesSymlinkExpectation>,
+    ) -> bool {
+        self.native_symlink_tree
+            .as_deref()
+            .and_then(|checked| checked.expected.as_ref())
+            == Some(expected)
+    }
+
+    pub(crate) fn retire_native_symlink_layout(&mut self) {
+        if let Some(checked) = self.native_symlink_tree.as_mut() {
+            checked.expected = None;
+        }
     }
 
     pub fn with_stdout_digest(mut self, digest: ReapiDigest) -> Self {

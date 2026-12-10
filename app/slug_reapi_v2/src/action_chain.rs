@@ -28,6 +28,7 @@ use crate::executor::cache_error;
 use crate::executor::execute_staged_metadata;
 use crate::executor::lookup_action_cache;
 use crate::executor::tonic_endpoint;
+use crate::output_tree::native_runfiles::RunfilesSymlinkExpectation;
 use crate::source_spawn::expand_spawn_command_line;
 use crate::source_spawn::spawn_command;
 use crate::*;
@@ -46,6 +47,10 @@ mod native_support_worker;
 mod output_staging;
 mod runfiles_manifest_worker;
 use runfiles_manifest_worker::RunfilesManifestTemplate;
+mod runfiles_symlink_worker;
+use runfiles_symlink_worker::RunfilesSymlinkTreeTemplate;
+mod runfiles_virtual_worker;
+use runfiles_virtual_worker::VirtualRunfilesTemplate;
 mod result;
 pub use result::ActionChainStepResult;
 pub use result::LocalManifestResult;
@@ -209,6 +214,8 @@ enum StagedPayload {
 enum Template {
     ArtifactSymlink(ArtifactSymlinkTemplate),
     RunfilesManifest(RunfilesManifestTemplate),
+    RunfilesSymlinkTree(RunfilesSymlinkTreeTemplate),
+    VirtualRunfilesTree(VirtualRunfilesTemplate),
     Runfiles(ActionChainStepResult),
     Write(FileWriteReapiPlan),
     Spawn {
@@ -235,26 +242,37 @@ struct LookupAction {
 enum NativeSupportCompletion {
     Alias(PendingArtifactSymlink),
     Manifest(ReapiDigest),
+    SymlinkTree {
+        expected: Arc<RunfilesSymlinkExpectation>,
+        manifest: LocalManifestResult,
+    },
+    RunfilesTree {
+        output: ActionOutput,
+        expected: ReapiDigest,
+    },
 }
 
 impl NativeSupportCompletion {
     fn alias(&self) -> Option<&PendingArtifactSymlink> {
         match self {
             Self::Alias(alias) => Some(alias),
-            Self::Manifest(_) => None,
+            Self::Manifest(_) | Self::SymlinkTree { .. } | Self::RunfilesTree { .. } => None,
         }
     }
 
     fn output_expectation(&self) -> OutputExpectation<'_> {
         match self {
             Self::Alias(alias) => OutputExpectation::ArtifactSymlink(&alias.expected),
-            Self::Manifest(expected) => OutputExpectation::ExactWorkerFile(expected),
+            Self::Manifest(expected) | Self::RunfilesTree { expected, .. } => {
+                OutputExpectation::ExactWorkerFile(expected)
+            }
+            Self::SymlinkTree { expected, .. } => OutputExpectation::RunfilesSymlinkTree(expected),
         }
     }
 
     fn complete(
         self,
-        result: RemoteExecutionResult,
+        mut result: RemoteExecutionResult,
     ) -> Result<ActionChainStepResult, RemoteExecutionError> {
         match self {
             Self::Alias(alias) => alias.complete(result),
@@ -266,6 +284,32 @@ impl NativeSupportCompletion {
                     ));
                 }
                 Ok(ActionChainStepResult::Remote(result))
+            }
+            Self::SymlinkTree { manifest, expected } => {
+                if !result.result.has_native_symlink_layout(&expected) {
+                    return Err(protocol(
+                        "native SymlinkTree result lacks verified topology",
+                    ));
+                }
+                result.result.retire_native_symlink_layout();
+                Ok(ActionChainStepResult::NativeSymlinkTree {
+                    manifest,
+                    receipt: Box::new(result),
+                })
+            }
+            Self::RunfilesTree { output, expected } => {
+                if !matches!(result.result.output_files(), [file]
+                    if file.path() == runfiles_virtual_worker::RECEIPT_PATH
+                        && file.digest() == &expected && !file.is_executable())
+                {
+                    return Err(protocol(
+                        "worker RunfilesTree differs from its bound inputs",
+                    ));
+                }
+                Ok(ActionChainStepResult::NativeRunfilesTree {
+                    output,
+                    receipt: Box::new(result),
+                })
             }
         }
     }
@@ -400,6 +444,38 @@ impl Template {
                             inputs, index, action, spec, output, bytes, worker, defaults,
                         )
                         .map(Self::RunfilesManifest);
+                    }
+                    if let Some(worker) = native_support_worker
+                        && let RunfilesSupportActionSpec::SymlinkTree { support, .. } = spec
+                    {
+                        let PreparedRunfilesAction::SymlinkTree { output, bytes } = runfiles else {
+                            return Err(protocol("native SymlinkTree lacks its retained manifest"));
+                        };
+                        let [input] = step.inputs() else {
+                            return Err(protocol("native SymlinkTree requires one declared input"));
+                        };
+                        if input.artifact() != &support.input_manifest {
+                            return Err(protocol(
+                                "native SymlinkTree has the wrong manifest input",
+                            ));
+                        }
+                        return RunfilesSymlinkTreeTemplate::prepare(
+                            inputs,
+                            index,
+                            LocalManifestResult::new(output, bytes),
+                            Binding::prepare(input, &sources, &plan)?,
+                            worker,
+                            defaults,
+                        )
+                        .map(Self::RunfilesSymlinkTree);
+                    }
+                    if let Some(worker) = native_support_worker
+                        && let PreparedRunfilesAction::RunfilesTree { output } = &runfiles
+                    {
+                        return VirtualRunfilesTemplate::prepare(
+                            &plan, index, output, &sources, worker, defaults,
+                        )
+                        .map(Self::VirtualRunfilesTree);
                     }
                     return Ok(Self::Runfiles(ActionChainStepResult::from_runfiles(
                         runfiles,
@@ -552,9 +628,11 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 let remote = templates.iter().any(|template| match template {
                     Template::Runfiles(_) => false,
                     Template::ArtifactSymlink(alias) => alias.uses_worker(),
-                    Template::RunfilesManifest(_) | Template::Write(_) | Template::Spawn { .. } => {
-                        true
-                    }
+                    Template::RunfilesManifest(_)
+                    | Template::RunfilesSymlinkTree(_)
+                    | Template::VirtualRunfilesTree(_)
+                    | Template::Write(_)
+                    | Template::Spawn { .. } => true,
                 });
                 let channel = if remote {
                     crate::transport::connect(&endpoint)
@@ -785,6 +863,12 @@ impl ActionChainReapiTransport {
             Template::Runfiles(result) => StagedPayload::Local(result.clone()),
             Template::RunfilesManifest(mapping) => {
                 StagedPayload::CacheLookup(Box::new(mapping.bind()))
+            }
+            Template::RunfilesSymlinkTree(tree) => {
+                StagedPayload::CacheLookup(Box::new(tree.bind(&session.results)?))
+            }
+            Template::VirtualRunfilesTree(tree) => {
+                StagedPayload::CacheLookup(Box::new(tree.bind(&session.results)?))
             }
             Template::ArtifactSymlink(alias) if alias.uses_worker() => {
                 let (bound, alias) = alias.bind_worker(&session.results)?;

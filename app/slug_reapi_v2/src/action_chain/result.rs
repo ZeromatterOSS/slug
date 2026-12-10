@@ -9,7 +9,7 @@ pub struct LocalManifestResult {
     digest: ReapiDigest,
 }
 impl LocalManifestResult {
-    fn new(output: ActionOutput, bytes: Arc<[u8]>) -> Self {
+    pub(super) fn new(output: ActionOutput, bytes: Arc<[u8]>) -> Self {
         let digest = ReapiDigest::of_bytes(&bytes);
         Self {
             output,
@@ -35,7 +35,17 @@ pub enum ActionChainStepResult {
     ArtifactSymlink(ArtifactSymlinkResult),
     Manifest(LocalManifestResult),
     SymlinkTree(LocalManifestResult),
-    RunfilesTree { output: ActionOutput },
+    NativeSymlinkTree {
+        manifest: LocalManifestResult,
+        receipt: Box<RemoteExecutionResult>,
+    },
+    RunfilesTree {
+        output: ActionOutput,
+    },
+    NativeRunfilesTree {
+        output: ActionOutput,
+        receipt: Box<RemoteExecutionResult>,
+    },
 }
 impl ActionChainStepResult {
     pub fn remote(&self) -> Option<&RemoteExecutionResult> {
@@ -47,12 +57,22 @@ impl ActionChainStepResult {
     pub(crate) fn worker_receipt(&self) -> Option<&RemoteExecutionResult> {
         match self {
             Self::ArtifactSymlink(alias) => alias.worker_receipt(),
+            Self::NativeSymlinkTree { receipt, .. } | Self::NativeRunfilesTree { receipt, .. } => {
+                Some(receipt)
+            }
             _ => self.remote(),
         }
     }
     pub fn local_file(&self) -> Option<&LocalManifestResult> {
         match self {
             Self::Manifest(file) | Self::SymlinkTree(file) => Some(file),
+            Self::NativeSymlinkTree { manifest, .. } => Some(manifest),
+            _ => None,
+        }
+    }
+    pub(crate) fn runfiles_tree_output(&self) -> Option<&ActionOutput> {
+        match self {
+            Self::RunfilesTree { output } | Self::NativeRunfilesTree { output, .. } => Some(output),
             _ => None,
         }
     }

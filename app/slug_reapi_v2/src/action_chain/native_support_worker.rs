@@ -58,6 +58,37 @@ pub(super) fn command(
     arguments: impl IntoIterator<Item = String>,
     output: &str,
 ) -> Result<ReapiCommand, RemoteExecutionError> {
+    worker_command(
+        context,
+        defaults,
+        arguments,
+        vec![output.to_owned()],
+        Vec::new(),
+    )
+}
+
+pub(super) fn directory_command(
+    context: &slug_analysis_v2::ConfiguredActionOwnerContext,
+    defaults: &BTreeMap<String, String>,
+    arguments: impl IntoIterator<Item = String>,
+    output: &str,
+) -> Result<ReapiCommand, RemoteExecutionError> {
+    worker_command(
+        context,
+        defaults,
+        arguments,
+        Vec::new(),
+        vec![output.to_owned()],
+    )
+}
+
+fn worker_command(
+    context: &slug_analysis_v2::ConfiguredActionOwnerContext,
+    defaults: &BTreeMap<String, String>,
+    arguments: impl IntoIterator<Item = String>,
+    output_files: Vec<String>,
+    output_directories: Vec<String>,
+) -> Result<ReapiCommand, RemoteExecutionError> {
     let mut properties =
         configured_platform_properties(context, defaults).map_err(command_error)?;
     if let Some(previous) =
@@ -73,8 +104,8 @@ pub(super) fn command(
             .chain(arguments)
             .collect(),
         env: BTreeMap::new(),
-        output_files: vec![output.to_owned()],
-        output_directories: Vec::new(),
+        output_files,
+        output_directories,
         platform_properties: properties,
     })
 }

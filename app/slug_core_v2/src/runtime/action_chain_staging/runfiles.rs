@@ -179,6 +179,39 @@ impl PreparedActionChainInputs {
         Ok(spec.output())
     }
 
+    /// Project the same physical topology that Core checks for publication.
+    /// The returned paths do not authorize filesystem access.
+    pub fn visit_symlink_tree_nodes(
+        &self,
+        index: usize,
+        visit: impl FnMut(&str, crate::runtime::RunfilesTreeNode<'_>) -> Result<(), Arc<str>>,
+    ) -> Result<(&ActionOutput, &AnalysisArtifact), Arc<str>> {
+        let action = self
+            .plan()?
+            .actions()
+            .get(index)
+            .ok_or_else(|| error("unknown planned action"))?
+            .action();
+        let Some(spec @ RunfilesSupportActionSpec::SymlinkTree { support, .. }) =
+            action.runfiles_support_spec()
+        else {
+            return Err(error("planned action is not a physical symlink tree"));
+        };
+        self.validate_runfiles_action(action, spec)?;
+        let AnalysisArtifact::Derived { output, .. } = &support.tree else {
+            return Err(error("runfiles tree is not a derived output"));
+        };
+        let links = self.runfiles_links_for(support)?;
+        crate::runtime::action_output_staging::visit_runfiles_layout(
+            self.workspace.as_path(),
+            output,
+            &links.workspace_name,
+            &links.entries,
+            visit,
+        )?;
+        Ok((output, &support.input_manifest))
+    }
+
     fn validate_runfiles_action(
         &self,
         action: &slug_analysis_v2::ConfiguredAction,

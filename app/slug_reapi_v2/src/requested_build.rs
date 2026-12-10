@@ -72,7 +72,7 @@ fn materialized_digests<'a>(
                 digests.push(alias.digest());
                 continue;
             }
-            if let ActionChainStepResult::RunfilesTree { output: tree } = completed {
+            if let Some(tree) = completed.runfiles_tree_output() {
                 if output != tree || output.kind() != ActionOutputKind::RunfilesTree {
                     return Err(RemoteExecutionError::Protocol(
                         "published runfiles tree differs from result".into(),

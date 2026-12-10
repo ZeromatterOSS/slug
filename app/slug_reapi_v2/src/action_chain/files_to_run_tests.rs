@@ -467,6 +467,58 @@ fn files_to_run_output_namespace_conflict_rejects_before_connection() {
 }
 
 #[test]
+#[ignore = "requires a fresh verifying NativeLink with the pinned native support image"]
+fn nativelink_files_to_run_consumes_verified_native_runfiles_metadata() {
+    let fixture = Fixture::new();
+    let (transport, _) = native_support_worker::fixture_transport();
+    let mut cold = None;
+    for warm in [false, true] {
+        drop(fixture.run(&transport, true).unwrap().project(|accepted| {
+            let accepted = accepted.as_ref().unwrap();
+            let plan = accepted.inputs().plan().unwrap();
+            let results = accepted.output().unwrap().results();
+            let mut metadata_consumers = 0;
+            for step in plan.actions() {
+                if step.inputs().iter().any(|input| {
+                    input.producer().is_some_and(|index| {
+                        matches!(
+                            results.get(index),
+                            Some(ActionChainStepResult::NativeRunfilesTree { output, .. })
+                                if output.path() == input.artifact().path()
+                        )
+                    })
+                }) {
+                    metadata_consumers += 1;
+                }
+            }
+            assert!(metadata_consumers > 0);
+            assert_eq!(plan.actions().len(), results.len());
+            let digests = results
+                .iter()
+                .map(|step| {
+                    let receipt = step
+                        .worker_receipt()
+                        .expect("all planned actions cross REAPI");
+                    assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
+                    assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+                    if warm {
+                        assert!(receipt.evidence.uploaded_digests.is_empty());
+                    }
+                    receipt.action_digest.clone()
+                })
+                .collect::<Vec<_>>();
+            if warm {
+                assert_eq!(cold.as_ref(), Some(&digests));
+            } else {
+                cold = Some(digests);
+            }
+            fixture.assert_outputs(accepted.inputs(), true, b"aaa");
+            TerminalOutput::new(0, String::new(), String::new())
+        }));
+    }
+}
+
+#[test]
 #[ignore = "requires supervised fresh verifying NativeLink"]
 fn nativelink_files_to_run_consumers_cache_restore_without_tool_publication() {
     let fixture = Fixture::new();

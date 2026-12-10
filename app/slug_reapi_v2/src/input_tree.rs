@@ -231,13 +231,30 @@ impl ReapiInputTree {
         tool: &ReapiBlob,
     ) -> Result<Self, InputTreeError> {
         let recipe = ReapiBlob::from_bytes(recipe);
+        Self::from_worker_recipe_with_entries([], [], recipe_path, &recipe, tool_path, tool)
+    }
+
+    pub(crate) fn from_worker_recipe_with_entries(
+        inputs: impl IntoIterator<Item = ReapiInputTreeEntry>,
+        directories: impl IntoIterator<Item = String>,
+        recipe_path: &str,
+        recipe: &ReapiBlob,
+        tool_path: &str,
+        tool: &ReapiBlob,
+    ) -> Result<Self, InputTreeError> {
         let entry = ReapiInputTreeEntry::new(
             recipe_path,
             recipe.digest().clone(),
             InputTreeEntryKind::WorkerRecipe,
         );
-        let mut tree = Self::from_entries_with_inline_tool([entry], tool_path, tool)?;
-        tree.inline_blobs.push(recipe);
+        let tool_entry =
+            ReapiInputTreeEntry::new(tool_path, tool.digest().clone(), InputTreeEntryKind::Tool)
+                .with_executable(true);
+        let mut tree = Self::from_entries_and_directories(
+            inputs.into_iter().chain([entry, tool_entry]),
+            directories,
+        )?;
+        tree.inline_blobs.extend([tool.clone(), recipe.clone()]);
         Ok(tree)
     }
 

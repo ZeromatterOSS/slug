@@ -4,7 +4,9 @@
 
 mod manifest_stream;
 mod repo_mapping;
+mod runfiles_metadata;
 mod source_manifest;
+mod symlink_tree;
 
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_COMPONENTS: usize = 256;
@@ -158,6 +160,9 @@ mod linux {
     use super::MAX_PATH_BYTES;
     use super::Manifest;
     use super::WorkerResult;
+    use super::runfiles_metadata;
+    use super::symlink_tree;
+    use super::symlink_tree::SymlinkTree;
 
     // Linux x86_64 UAPI: asm/unistd_64.h, asm-generic/fcntl.h and linux/stat.h.
     const SYS_READ: usize = 0;
@@ -166,6 +171,7 @@ mod linux {
     const SYS_LSEEK: usize = 8;
     const SYS_EXIT_GROUP: usize = 231;
     const SYS_OPENAT: usize = 257;
+    const SYS_MKDIRAT: usize = 258;
     const SYS_SYMLINKAT: usize = 266;
     const SYS_STATX: usize = 332;
     const AT_FDCWD: usize = -100isize as usize;
@@ -181,22 +187,26 @@ mod linux {
     const O_NOFOLLOW: usize = 0o400000;
     const OPEN_PATH: usize = O_PATH | O_NOFOLLOW | O_CLOEXEC;
     const STATX_TYPE_MODE: usize = 0x3;
+    const STATX_SIZE: usize = 0x200;
     const S_IFMT: u16 = 0o170000;
     const S_IFREG: u16 = 0o100000;
+    const S_IFDIR: u16 = 0o040000;
     const S_IXUSR: u16 = 0o100;
     const EINTR: isize = -4;
 
-    // Only the statx mask and mode are read. The kernel writes the complete
-    // 256-byte structure on success.
+    // The kernel writes the complete 256-byte statx structure on success.
     #[repr(C, align(8))]
     struct Statx {
         mask: u32,
         before_mode: [u8; 24],
         mode: u16,
-        remainder: [u8; 226],
+        before_size: [u8; 10],
+        size: u64,
+        remainder: [u8; 208],
     }
     const _: () = assert!(core::mem::size_of::<Statx>() == 256);
     const _: () = assert!(core::mem::offset_of!(Statx, mode) == 28);
+    const _: () = assert!(core::mem::offset_of!(Statx, size) == 40);
 
     global_asm!(
         ".text",
@@ -257,22 +267,32 @@ mod linux {
     }
 
     fn open_parent(path: &str) -> WorkerResult<(Fd, &str)> {
-        let mut directory = open_at(AT_FDCWD, c".", OPEN_PATH | O_DIRECTORY)?;
+        let root = open_at(AT_FDCWD, c".", OPEN_PATH | O_DIRECTORY)?;
+        let (parent, leaf) = open_parent_from(root.0, path)?;
+        Ok((parent.unwrap_or(root), leaf))
+    }
+
+    fn open_parent_from(root: usize, path: &str) -> WorkerResult<(Option<Fd>, &str)> {
+        let mut directory: Option<Fd> = None;
         let mut components = path.split('/');
         let leaf = components.next_back().ok_or("worker path has no leaf")?;
         let mut name = [0; MAX_COMPONENT_BYTES + 1];
         for component in components {
             // O_DIRECTORY with O_NOFOLLOW rejects a symlink at every step.
-            directory = open_at(
-                directory.0,
+            directory = Some(open_at(
+                directory.as_ref().map_or(root, |parent| parent.0),
                 component_name(component, &mut name)?,
                 OPEN_PATH | O_DIRECTORY,
-            )?;
+            )?);
         }
         Ok((directory, leaf))
     }
 
     fn target_mode(file: &Fd) -> WorkerResult<u16> {
+        Ok(target_stat(file, STATX_TYPE_MODE)?.mode)
+    }
+
+    fn target_stat(file: &Fd, requested: usize) -> WorkerResult<Statx> {
         let mut facts = MaybeUninit::<Statx>::uninit();
         // SAFETY: AT_EMPTY_PATH selects the pinned object itself. facts has
         // room for the full kernel statx structure and lives through the call.
@@ -282,20 +302,19 @@ mod linux {
                 file.0,
                 c"".as_ptr() as usize,
                 AT_EMPTY_PATH | AT_SYMLINK_NOFOLLOW,
-                STATX_TYPE_MODE,
+                requested,
                 facts.as_mut_ptr() as usize,
             )
         };
         if result < 0 {
-            return Err("could not read the staged artifact target mode");
+            return Err("could not read the staged worker input metadata");
         }
-        // SAFETY: successful statx initializes the mask and reported fields.
-        let facts = facts.as_ptr();
-        let mask = unsafe { core::ptr::addr_of!((*facts).mask).read() };
-        if mask & STATX_TYPE_MODE as u32 != STATX_TYPE_MODE as u32 {
-            return Err("staged artifact target mode is unavailable");
+        // SAFETY: statx has copied the complete initialized UAPI structure.
+        let facts = unsafe { facts.assume_init() };
+        if facts.mask as usize & requested != requested {
+            return Err("required staged worker input metadata is unavailable");
         }
-        Ok(unsafe { core::ptr::addr_of!((*facts).mode).read() })
+        Ok(facts)
     }
 
     fn execute(alias: ArtifactSymlink<'_>) -> WorkerResult<()> {
@@ -357,6 +376,28 @@ mod linux {
         }
     }
 
+    fn open_recipe(path: &str) -> WorkerResult<Fd> {
+        let (parent, leaf) = open_parent(path)?;
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let recipe = open_at(
+            parent.0,
+            component_name(leaf, &mut name)?,
+            O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+        )?;
+        if target_mode(&recipe)? & S_IFMT != S_IFREG {
+            return Err("native support recipe must be a regular file");
+        }
+        Ok(recipe)
+    }
+
+    fn rewind_recipe(recipe: &Fd) -> WorkerResult<()> {
+        // SAFETY: lseek receives a live regular file and SEEK_SET at offset 0.
+        if unsafe { syscall(SYS_LSEEK, recipe.0, 0, 0, 0, 0) } != 0 {
+            return Err("could not rewind native support recipe");
+        }
+        Ok(())
+    }
+
     fn write_manifest(file: &Fd, mut bytes: &[u8]) -> WorkerResult<()> {
         while !bytes.is_empty() {
             // SAFETY: the file is pinned and bytes stays live through the write.
@@ -381,46 +422,159 @@ mod linux {
 
     fn execute_manifest(manifest: Manifest, args: &[&str]) -> WorkerResult<()> {
         let output = manifest.output(args)?;
-        let mut name = [0; MAX_COMPONENT_BYTES + 1];
-        let (recipe_parent, recipe_name) = open_parent(manifest.recipe_path())?;
-        let recipe = open_at(
-            recipe_parent.0,
-            component_name(recipe_name, &mut name)?,
-            O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
-        )?;
-        if target_mode(&recipe)? & S_IFMT != S_IFREG {
-            return Err("native support manifest recipe must be a regular file");
-        }
-
+        let recipe = open_recipe(manifest.recipe_path())?;
         // Reject malformed recipes before creating an output. Rewind this
         // same pinned input instead of resolving its pathname a second time.
         manifest.render(|bytes| read_recipe(&recipe, bytes), |_| Ok(()))?;
-        // SAFETY: lseek receives a live regular file and SEEK_SET at offset 0.
-        if unsafe { syscall(SYS_LSEEK, recipe.0, 0, 0, 0, 0) } != 0 {
-            return Err("could not rewind native support manifest recipe");
-        }
+        rewind_recipe(&recipe)?;
 
         let (output_parent, output_name) = open_parent(output)?;
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
         let output_name = component_name(output_name, &mut name)?;
+        let output = create_regular_at(&output_parent, output_name)?;
+        manifest.render(
+            |bytes| read_recipe(&recipe, bytes),
+            |bytes| write_manifest(&output, bytes),
+        )
+    }
+
+    fn create_regular_at(parent: &Fd, name: &CStr) -> WorkerResult<Fd> {
         // SAFETY: the leaf is terminated, the parent is pinned, and O_EXCL
         // prevents replacing any existing file or link.
         let output_fd = unsafe {
             syscall(
                 SYS_OPENAT,
-                output_parent.0,
-                output_name.as_ptr() as usize,
+                parent.0,
+                name.as_ptr() as usize,
                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
                 0o444,
                 0,
             )
         };
         if output_fd < 0 {
-            return Err("could not create the declared native support manifest");
+            return Err("could not create the declared native support file");
         }
-        let output = Fd(output_fd as usize);
-        manifest.render(
+        Ok(Fd(output_fd as usize))
+    }
+
+    fn mkdir_at(parent: &Fd, name: &CStr) -> WorkerResult<()> {
+        // SAFETY: the leaf is terminated and mkdirat does not replace entries.
+        let result = unsafe { syscall(SYS_MKDIRAT, parent.0, name.as_ptr() as usize, 0o755, 0, 0) };
+        if result < 0 {
+            return Err("could not create the declared symlink tree directory");
+        }
+        Ok(())
+    }
+
+    fn create_symlink_at(parent: &Fd, name: &CStr, target: &CStr) -> WorkerResult<()> {
+        // SAFETY: the names are terminated and symlinkat never replaces entries.
+        let result = unsafe {
+            syscall(
+                SYS_SYMLINKAT,
+                target.as_ptr() as usize,
+                parent.0,
+                name.as_ptr() as usize,
+                0,
+                0,
+            )
+        };
+        if result < 0 {
+            return Err("could not create the declared symlink tree link");
+        }
+        Ok(())
+    }
+
+    fn write_tree_row(root: &Fd, row: symlink_tree::Row<'_>) -> WorkerResult<()> {
+        use symlink_tree::Row;
+        let path = match row {
+            Row::Directory(path) | Row::EmptyFile(path) | Row::Symlink { path, .. } => path,
+        };
+        let (parent, leaf) = open_parent_from(root.0, path)?;
+        let parent = parent.as_ref().unwrap_or(root);
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let leaf = component_name(leaf, &mut name)?;
+        match row {
+            Row::Directory(_) => mkdir_at(parent, leaf),
+            Row::EmptyFile(_) => create_regular_at(parent, leaf).map(drop),
+            Row::Symlink { target, .. } => {
+                let mut bytes = [0; MAX_PATH_BYTES];
+                bytes[..target.len()].copy_from_slice(target.as_bytes());
+                let target = CStr::from_bytes_with_nul(&bytes[..=target.len()])
+                    .map_err(|_| "invalid symlink tree target")?;
+                create_symlink_at(parent, leaf, target)
+            }
+        }
+    }
+
+    fn execute_symlink_tree(tree: SymlinkTree<'_>) -> WorkerResult<()> {
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let (input_parent, input_name) = open_parent(tree.input_manifest)?;
+        let input = open_at(
+            input_parent.0,
+            component_name(input_name, &mut name)?,
+            OPEN_PATH,
+        )?;
+        if target_mode(&input)? & S_IFMT != S_IFREG {
+            return Err("symlink tree input manifest must be a regular file");
+        }
+
+        let recipe = open_recipe(symlink_tree::RECIPE_PATH)?;
+        tree.visit(|bytes| read_recipe(&recipe, bytes), |_| Ok(()))?;
+        rewind_recipe(&recipe)?;
+        let (parent, leaf) = open_parent(tree.output)?;
+        let leaf = component_name(leaf, &mut name)?;
+        mkdir_at(&parent, leaf)?;
+        let root = open_at(parent.0, leaf, OPEN_PATH | O_DIRECTORY)?;
+        tree.visit(
+            |bytes| read_recipe(&recipe, bytes),
+            |row| write_tree_row(&root, row),
+        )?;
+
+        // The public MANIFEST is added only after every declared layout entry.
+        let mut target = [0; MAX_PATH_BYTES];
+        let length = tree.manifest_target.write_nul_terminated(&mut target);
+        let target = CStr::from_bytes_with_nul(&target[..=length])
+            .map_err(|_| "invalid symlink tree MANIFEST target")?;
+        create_symlink_at(&root, c"MANIFEST", target)
+    }
+
+    fn observe_runfiles_input(
+        kind: runfiles_metadata::Kind,
+        path: &str,
+    ) -> WorkerResult<runfiles_metadata::Metadata> {
+        use runfiles_metadata::Kind;
+        use runfiles_metadata::Metadata;
+
+        let (parent, leaf) = open_parent(path)?;
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let file = open_at(parent.0, component_name(leaf, &mut name)?, OPEN_PATH)?;
+        let fields = STATX_TYPE_MODE | if kind == Kind::File { STATX_SIZE } else { 0 };
+        let facts = target_stat(&file, fields)?;
+        match (kind, facts.mode & S_IFMT) {
+            (Kind::File, S_IFREG) => Ok(Metadata::File {
+                length: facts.size,
+                executable: facts.mode & S_IXUSR != 0,
+            }),
+            (Kind::Directory, S_IFDIR) => Ok(Metadata::Directory),
+            _ => Err("runfiles input has a different kind from its declaration"),
+        }
+    }
+
+    fn execute_runfiles_metadata(args: &[&str]) -> WorkerResult<()> {
+        if args != ["runfiles-metadata"] {
+            return Err("expected runfiles-metadata without arguments");
+        }
+        let recipe = open_recipe(runfiles_metadata::RECIPE_PATH)?;
+        runfiles_metadata::validate(|bytes| read_recipe(&recipe, bytes))?;
+        rewind_recipe(&recipe)?;
+
+        let (parent, leaf) = open_parent(runfiles_metadata::RESULT_PATH)?;
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let output = create_regular_at(&parent, component_name(leaf, &mut name)?)?;
+        runfiles_metadata::render(
             |bytes| read_recipe(&recipe, bytes),
             |bytes| write_manifest(&output, bytes),
+            observe_runfiles_input,
         )
     }
 
@@ -443,7 +597,9 @@ mod linux {
         // SAFETY: _start supplies the initial Linux process stack, which
         // begins with argc and exactly argc initialized argv pointers.
         let count = match unsafe { stack.read() } {
+            2 => 1,
             3 => 2,
+            4 => 3,
             5 => 4,
             _ => return Err("incorrect native support worker argument count"),
         };
@@ -455,6 +611,8 @@ mod linux {
         match args[0] {
             "repo-mapping-manifest" => execute_manifest(Manifest::RepoMapping, &args[..count]),
             "source-symlink-manifest" => execute_manifest(Manifest::SourceSymlink, &args[..count]),
+            "symlink-tree" => execute_symlink_tree(SymlinkTree::parse(&args[..count])?),
+            "runfiles-metadata" => execute_runfiles_metadata(&args[..count]),
             _ => execute(ArtifactSymlink::parse(&args[..count])?),
         }
     }

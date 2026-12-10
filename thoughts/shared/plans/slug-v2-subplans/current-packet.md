@@ -62,13 +62,14 @@ The next LALRPOP run reaches 393 NativeLink action-cache entries in 933.57 s
 and exhausts the decoded-byte budget during request revalidation. Frozen
 Archive reads now reuse exact certified bytes after verifying their sealed
 digest and freshly opening the same read-only file frame. Three native and
-two focused O3 controls pass. The protected generated Build needs a new run.
+two focused O3 controls pass. The protected rerun stops at the same 393
+records in 934.06 s. The remaining decoded-byte lane needs attribution.
 
-Pinned static O3 worker tests verify artifact aliases and both runfiles
-manifests on fresh and warm NativeLink builds. The worker renders ordered
-recipes and the client checks file digest and mode before reading CAS.
-Published links and manifest bytes survive runtime shutdown. Thirteen worker,
-five Build API and fifteen transport controls pass. The lane is opt-in.
+The opt-in static O3 worker renders both manifests, creates the physical
+SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
+client checks exact topology, mode and digest. Fresh and warm NativeLink
+fixtures pass for runfiles, aliases and downstream FilesToRun consumers.
+Ordinary runfiles publication, 18 worker and 26 transport controls also pass.
 
 ### Configured publication
 
