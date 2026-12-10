@@ -2077,6 +2077,29 @@ def test_nativelink_durable_cas_capacity_leaves_fast_cache_and_ac_unchanged(tmp_
         nativelink.write_config(config, tmp_path, 12000, 12001, cas_retention_bytes=0)
 
 
+def test_nativelink_input_leases_and_worker_capacity_preserve_durable_cas_and_ac(tmp_path: Path) -> None:
+    config = tmp_path / "config.json5"
+    nativelink.write_config(config, tmp_path, 12000, 12001, cas_retention_bytes=3 << 30)
+    baseline = config.read_text()
+    nativelink.write_config(
+        config, tmp_path, 12000, 12001, cas_retention_bytes=3 << 30,
+        worker_cache_bytes=128 << 10, active_input_leases=True,
+    )
+    assert config.read_text() == baseline.replace(
+        f'temp_path: "{tmp_path}/cas/fast-temp",\n            eviction_policy: {{ max_bytes: 1000000000 }}',
+        f'temp_path: "{tmp_path}/cas/fast-temp",\n            eviction_policy: {{ max_bytes: {128 << 10} }}',
+    ).replace(
+        '        upload_action_result: { ac_store: "AC" },\n',
+        '        upload_action_result: { ac_store: "AC" },\n'
+        '        experimental_active_input_leases: true,\n',
+    )
+    for invalid in (0, 1 << 64, True):
+        with pytest.raises(ValueError, match="worker cache"):
+            nativelink.write_config(config, tmp_path, 12000, 12001, worker_cache_bytes=invalid)
+    with pytest.raises(ValueError, match="require a boolean"):
+        nativelink.write_config(config, tmp_path, 12000, 12001, active_input_leases=1)
+
+
 def test_nativelink_worker_ready_does_not_wait_for_a_newline_or_full_read(
     tmp_path: Path, nativelink_stub: Callable[[str], Path]
 ) -> None:

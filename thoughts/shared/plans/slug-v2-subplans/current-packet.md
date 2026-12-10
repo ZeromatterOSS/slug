@@ -92,6 +92,14 @@ No executable publishes. The exact whole-Build profile can now admit one
 sources. It keeps the same resource counters and original preparation cutoff.
 Nine O3 controls cover the handoff, cutoff, cleanup and source-change behavior.
 
+The next cold Build gets through 1,234 action-cache records in 2,174.95 s.
+The NativeLink worker loses a proc-macro executable variant before staging
+can hardlink it. Durable CAS holds 1,547,656,842 bytes under its 3 GiB ceiling.
+The qualification enables NativeLink 1.7.1 active input leases and keeps
+the separate 8 GiB scratch-growth guard through worker cleanup. Five harness
+controls pass. A cold O3 smoke verifies 256 KiB of executable inputs with a
+128 KiB fast tier, the published CAS receipt, and eviction after cleanup.
+
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink

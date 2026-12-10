@@ -25,6 +25,7 @@ LOG_TAIL_BYTES = 16 * 1024
 LOG_READ_BYTES = 4 * 1024
 LOG_DRAIN_TIMEOUT_SECONDS = 1
 DEFAULT_CAS_RETENTION_BYTES = 1_000_000_000
+DEFAULT_WORKER_CACHE_BYTES = 1_000_000_000
 
 
 class _NativeLinkLog:
@@ -111,9 +112,15 @@ def write_config(
     worker_platform_properties: tuple[str, ...] = (),
     *,
     cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
+    worker_cache_bytes: int = DEFAULT_WORKER_CACHE_BYTES,
+    active_input_leases: bool = False,
 ) -> None:
     if type(cas_retention_bytes) is not int or not 0 < cas_retention_bytes < 1 << 64:
         raise ValueError("NativeLink CAS retention requires a positive u64 byte capacity")
+    if type(worker_cache_bytes) is not int or not 0 < worker_cache_bytes < 1 << 64:
+        raise ValueError("NativeLink worker cache requires a positive u64 byte capacity")
+    if type(active_input_leases) is not bool:
+        raise ValueError("NativeLink active input leases require a boolean")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Build platform property entries. cpu_count is always present (minimum
     # match strategy); additional fixture-declared properties are added so the
@@ -132,6 +139,9 @@ def write_config(
         worker_props_lines.append(f'          "{key}": {{ values: ["{val}"] }},')
     scheduler_props = "\n".join(scheduler_props_lines)
     worker_props = "\n".join(worker_props_lines)
+    # Active input trees can temporarily exceed the eviction ceilings.
+    # Opted-in fixtures must separately bound their filesystem growth.
+    lease_policy = "        experimental_active_input_leases: true,\n" if active_input_leases else ""
 
     # Client-facing CAS writes must validate bytes before persistent publication.
     # The local worker requires the raw FastSlowStore; both names share storage.
@@ -147,7 +157,7 @@ def write_config(
           filesystem: {{
             content_path: "{root}/cas/fast-content",
             temp_path: "{root}/cas/fast-temp",
-            eviction_policy: {{ max_bytes: 1000000000 }},
+            eviction_policy: {{ max_bytes: {worker_cache_bytes} }},
           }},
         }},
         slow: {{
@@ -193,7 +203,7 @@ def write_config(
         worker_api_endpoint: {{ uri: "grpc://127.0.0.1:{worker_port}" }},
         cas_fast_slow_store: "CAS_RAW",
         upload_action_result: {{ ac_store: "AC" }},
-        work_directory: "{root}/worker/work",
+{lease_policy}        work_directory: "{root}/worker/work",
         platform_properties: {{
 {worker_props}
         }},
@@ -235,6 +245,8 @@ def start_nativelink(
     worker_platform_properties: tuple[str, ...] = (),
     *,
     cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
+    worker_cache_bytes: int = DEFAULT_WORKER_CACHE_BYTES,
+    active_input_leases: bool = False,
 ) -> NativeLinkService:
     root.mkdir(parents=True, exist_ok=True)
     frontend_port = _free_port()
@@ -243,6 +255,8 @@ def start_nativelink(
     write_config(
         config_path, root, frontend_port, worker_port, worker_platform_properties,
         cas_retention_bytes=cas_retention_bytes,
+        worker_cache_bytes=worker_cache_bytes,
+        active_input_leases=active_input_leases,
     )
     process = subprocess.Popen(
         [str(binary), str(config_path)],
