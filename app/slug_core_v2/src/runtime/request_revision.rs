@@ -444,10 +444,10 @@ impl RequestRevisionRuntime {
         terminal: &DiceTransaction,
         certificate: &SourceCertificate,
         full_epoch: &PathObservationEpoch,
-        observe: F,
+        compare: F,
     ) -> Result<(), RequestRevisionError>
     where
-        F: FnOnce(&PathObservationEpoch) -> Result<PathObservationEpoch, RequestRevisionError>,
+        F: FnOnce(&PathObservationEpoch) -> Result<Option<bool>, RequestRevisionError>,
     {
         let _owner = self.owner.lock().await;
         let current = self.dice.updater().existing_state().await;
@@ -456,17 +456,13 @@ impl RequestRevisionRuntime {
         }
         drop(current);
         validate_certificate_association(full_epoch, certificate)?;
-        let observed = observe(certificate.observations())?;
-        validate_reobserved_certificate(certificate, &observed)?;
-        if !certificate
-            .observations()
-            .observations()
-            .iter()
-            .all(|(demand, result)| observed.get(demand).is_some_and(|new| new == result))
-        {
-            return Err(RequestRevisionError::StaleBeforeExecution);
+        match compare(certificate.observations())? {
+            Some(true) => Ok(()),
+            Some(false) => Err(RequestRevisionError::StaleBeforeExecution),
+            None => Err(RequestRevisionError::Observation(
+                "kernel returned a different certificate demand set".to_owned(),
+            )),
         }
-        Ok(())
     }
 
     /// Validate a provisional native terminal and atomically publish either its
@@ -2047,10 +2043,24 @@ mod tests {
         let epoch = terminal.compute(&PathObservationEpochKey).await.unwrap();
         let commits = audit(&runtime).commits;
         runtime
-            .precheck_native(&terminal, first.certificate(), &epoch, observe_certificate)
+            .precheck_native(&terminal, first.certificate(), &epoch, |certificate| {
+                Ok(Some(&observe_certificate(certificate)? == certificate))
+            })
             .await
             .unwrap();
         assert_eq!(audit(&runtime).commits, commits);
+        assert!(matches!(
+            runtime
+                .precheck_native(&terminal, first.certificate(), &epoch, |_| Ok(None))
+                .await,
+            Err(RequestRevisionError::Observation(_))
+        ));
+        assert!(matches!(
+            runtime
+                .precheck_native(&terminal, first.certificate(), &epoch, |_| Ok(Some(false)))
+                .await,
+            Err(RequestRevisionError::StaleBeforeExecution)
+        ));
         let empty = PathObservationEpoch::new([]).unwrap();
         assert!(
             runtime

@@ -1702,9 +1702,8 @@ impl NativeCommandCompletionContext<'_, '_> {
                         materializer.workspace(), Some(self.selected_repository_results),
                     );
                     materializer
-                        .observe_native_certificate(
+                        .compare_native_certificate(
                             self.command.repository_session,
-                            certificate.observations().keys().cloned(),
                             certificate,
                             #[cfg(all(test, target_os = "linux"))]
                             &mut |demand| context.report(demand),

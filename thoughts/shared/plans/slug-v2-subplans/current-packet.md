@@ -57,32 +57,25 @@ REAPI receipts, including 261 native support actions. Both runs give the same
 generation, compiler and Tree digests. Durable CAS retains about 1.12 GB under
 the 8 GiB scratch guard.
 
-The whole `:slug` O3 Build reaches the protected source deadline at 1,203.31 s
-before REAPI. It records 18 writer handoffs, 2,960 graph needs and 2,840
-certificate hits. Both NativeLink stores remain empty. The gate verifies the
-published executable against its exact Rustc result when the Build completes.
-Anchored General reads now use the protected writer's publication limit.
-Six Core O3 controls cover the 129-entry frontier, authority and clocks.
-One Loading control verifies bounded replay timing on early return. The
-second whole Build repeats the deadline and need counts. It spends 951 s in
-root computation, 218 s draining DICE work and 21 s advancing needs.
-Instrumented Starlark evaluation accounts for 31 s.
-After validated writer progress, a compatible path prefix can advance within
-the existing 32-demand limit. Seven O3 Core checks and two native writer
-controls pass. The third whole Build issues 151 fewer needs and still times
-out before REAPI. Observed Build takes 918 s and succeeds 82 times, planning
-takes 13 s and declared source staging takes 1 s.
-Eleven O3 cycle tests cover skipping inactive searches while preserving
+The protected whole `:slug` O3 Build first reaches its 1,200 s source deadline
+with 2,960 graph needs. A repeated run spends 951 s computing roots, 218 s
+draining DICE work and 21 s advancing needs. Anchored reads use the writer's
+publication limit. Batching up to 32 compatible demands after writer progress
+reduces graph needs by 151. Eleven O3 controls cover inactive cycle edges,
 mixed-cycle detection and cancelled child replacement.
-The protected Build can advance bounded source-path needs in provisional
-attempts within one exact command scope. A fresh full Build and certificate
-gate transport. Eight O3 scope, revision and publication controls pass.
-The next whole Build reaches final source selection in 1,121.41 s at
-5,788,304 KiB peak RSS. Selection refuses 84,582,337 more bytes with
-475,157,693 already retained under the 512 MiB bank. REAPI stays empty.
-Selection now reserves the largest overlapping construction phase and
-deduplicates borrowed paths before allocating the observation map. Six O3
-controls cover the bound, shared results and retained validation credit.
+
+Bounded source-path lookahead reaches source selection before the deadline.
+A fresh full Build and certificate still gate transport. Final source
+selection reaches the 512 MiB bank at 1,121.41 s. It now reserves only the
+largest overlapping construction phase and deduplicates borrowed paths before
+allocating the observation map. Six O3 controls cover the bound and ownership.
+The next whole Build passes selection and reaches the fresh certificate check
+in 1,121.65 s at 5,665,184 KiB peak RSS. Merging 40,387 rows in 385 batches
+needs 6,911,860 more bytes with 534,674,201 already retained. REAPI stays
+empty. Prechecks compare borrowed producer batches directly with the exact
+certificate. Seven O3 controls cover coverage, overlap, revision and source
+drift. Finalization still builds the replacement epoch for a retry. The gate
+verifies the published executable against its exact Rustc result.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

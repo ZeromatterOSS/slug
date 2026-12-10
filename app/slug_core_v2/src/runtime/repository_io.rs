@@ -1358,6 +1358,51 @@ impl RepositoryMaterializer {
         )
     }
 
+    pub(super) fn compare_native_certificate(
+        &self,
+        token: RepositorySessionToken,
+        certificate: &PathObservationEpoch,
+        #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
+            &PathObservationDemand,
+        ),
+        #[cfg(all(test, target_os = "linux"))]
+        on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+    ) -> Result<Option<bool>, RepositorySessionError> {
+        self.observe_native_reduce(
+            token,
+            certificate.observations().keys().cloned(),
+            Some(certificate),
+            #[cfg(target_os = "linux")]
+            true,
+            #[cfg(all(test, target_os = "linux"))]
+            on_first_refusal,
+            #[cfg(all(test, target_os = "linux"))]
+            on_charge,
+            |legacy, physical, sources| {
+                #[cfg(target_os = "linux")]
+                let compared = super::path_observation::compare_native_batches(
+                    std::iter::once(&legacy).chain(physical).chain(sources),
+                    certificate,
+                )
+                .map_err(|_| {
+                    RepositorySessionError::NativeWorkspace(
+                        "mixed native observation epoch refused".into(),
+                    )
+                })?;
+                #[cfg(not(target_os = "linux"))]
+                let compared = {
+                    let _ = (physical, sources);
+                    legacy
+                        .observations()
+                        .keys()
+                        .eq(certificate.observations().keys())
+                        .then_some(&legacy == certificate)
+                };
+                Ok((compared, compared == Some(true)))
+            },
+        )
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn observe_native_with_charge_origin(
         &self,
@@ -1393,12 +1438,29 @@ impl RepositoryMaterializer {
         batches: usize,
     ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
     {
-        let bytes =
-            super::path_observation::native_batch_merge_bytes(rows, batches).ok_or_else(|| {
-                RepositorySessionError::NativeWorkspace(
-                    "native observation merge storage overflow".into(),
-                )
-            })?;
+        self.reserve_native_batch_reduction(token, rows, batches, false)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_native_batch_reduction(
+        &self,
+        token: RepositorySessionToken,
+        rows: usize,
+        batches: usize,
+        compare_only: bool,
+    ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
+    {
+        let mode = if compare_only { "comparison" } else { "merge" };
+        let bytes = if compare_only {
+            super::path_observation::native_batch_comparison_bytes(batches)
+        } else {
+            super::path_observation::native_batch_merge_bytes(rows, batches)
+        }
+        .ok_or_else(|| {
+            RepositorySessionError::NativeWorkspace(
+                format!("native observation {mode} storage overflow").into(),
+            )
+        })?;
         if bytes == 0 {
             return Ok(None);
         }
@@ -1418,7 +1480,7 @@ impl RepositoryMaterializer {
         let credit = resources.reserve(bytes, 0, 0).map_err(|error| {
             RepositorySessionError::NativeWorkspace(
                 format!(
-                    "native observation merge refused ({rows} rows, {batches} batches): {error:?}"
+                    "native observation {mode} refused ({rows} rows, {batches} batches): {error:?}"
                 )
                 .into(),
             )
@@ -1430,15 +1492,57 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         demands: impl IntoIterator<Item = PathObservationDemand>,
-        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] certificate: Option<
-            &PathObservationEpoch,
-        >,
+        certificate: Option<&PathObservationEpoch>,
         #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
             &PathObservationDemand,
         ),
         #[cfg(all(test, target_os = "linux"))]
         on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
     ) -> Result<PathObservationEpoch, RepositorySessionError> {
+        self.observe_native_reduce(
+            token,
+            demands,
+            certificate,
+            #[cfg(target_os = "linux")]
+            false,
+            #[cfg(all(test, target_os = "linux"))]
+            on_first_refusal,
+            #[cfg(all(test, target_os = "linux"))]
+            on_charge,
+            |legacy, physical, sources| {
+                #[cfg(target_os = "linux")]
+                let epoch = merge_native_observation_epochs(
+                    std::iter::once(&legacy).chain(physical).chain(sources),
+                )?;
+                #[cfg(not(target_os = "linux"))]
+                let epoch = {
+                    let _ = (physical, sources);
+                    legacy
+                };
+                Ok((epoch, true))
+            },
+        )
+    }
+
+    fn observe_native_reduce<T>(
+        &self,
+        token: RepositorySessionToken,
+        demands: impl IntoIterator<Item = PathObservationDemand>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] certificate: Option<
+            &PathObservationEpoch,
+        >,
+        #[cfg(target_os = "linux")] compare_only: bool,
+        #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
+            &PathObservationDemand,
+        ),
+        #[cfg(all(test, target_os = "linux"))]
+        on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+        reduce: impl FnOnce(
+            PathObservationEpoch,
+            &[PathObservationEpoch],
+            &[PathObservationEpoch],
+        ) -> Result<(T, bool), RepositorySessionError>,
+    ) -> Result<T, RepositorySessionError> {
         self.check_source_scope(self.source_scope.as_ref())?;
         let root_owners = {
             let state = self
@@ -1473,12 +1577,13 @@ impl RepositoryMaterializer {
         let mut physical =
             self.split_physical_demands(token, std::mem::take(&mut sources.legacy))?;
         #[cfg(target_os = "linux")]
-        let _merge = self.reserve_native_batch_merge(
+        let _reduction = self.reserve_native_batch_reduction(
             token,
             merge_rows,
             usize::from(!physical.legacy.is_empty())
                 + physical.batch_count()
                 + sources.batch_count(),
+            compare_only,
         )?;
         #[cfg(target_os = "linux")]
         let demands = std::mem::take(&mut physical.legacy);
@@ -1506,13 +1611,9 @@ impl RepositoryMaterializer {
         let observed = observed.and_then(|legacy| {
             let (physical_epochs, pending) = physical.observe(self, token, certificate)?;
             let source_epochs = sources.observe(self, token, certificate)?;
-            let epoch = merge_native_observation_epochs(
-                std::iter::once(&legacy)
-                    .chain(&physical_epochs)
-                    .chain(&source_epochs),
-            )?;
+            let result = reduce(legacy, &physical_epochs, &source_epochs)?;
             sources.recheck(self, token)?;
-            Ok((epoch, pending))
+            Ok((result, pending))
         });
         self.check_source_scope(self.source_scope.as_ref())?;
         let state = self
@@ -1522,16 +1623,18 @@ impl RepositoryMaterializer {
         let active = matching_validated_active(&state, token)?;
         #[cfg(target_os = "linux")]
         {
-            let (epoch, pending) = observed?;
+            let ((result, publish_receipts), pending) = observed?;
             physical.recheck(&state, active)?;
             drop(state);
-            physical.publish_archive_digests(pending);
-            Ok(epoch)
+            if publish_receipts {
+                physical.publish_archive_digests(pending);
+            }
+            Ok(result)
         }
         #[cfg(not(target_os = "linux"))]
         {
             let _ = active;
-            observed
+            reduce(observed?, &[], &[]).map(|(result, _)| result)
         }
     }
 

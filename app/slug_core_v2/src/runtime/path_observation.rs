@@ -340,7 +340,60 @@ pub(super) fn merge_native_batches<'a>(
     let Some(second) = batches.next() else {
         return Ok(first.clone());
     };
-    let producers = [first, second].into_iter().chain(batches);
+    let merged = visit_native_rows(
+        [first, second].into_iter().chain(batches),
+        SmallMap::with_capacity,
+        |merged, demand, result| {
+            merged.insert_hashed_unique_unchecked(demand.cloned(), result.clone());
+        },
+    )?;
+    PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(merged))
+}
+
+/// None means a different demand set. Equal overlaps keep one row, and
+/// conflicting overlaps are kernel errors even after finding a changed value.
+#[cfg(target_os = "linux")]
+pub(super) fn compare_native_batches<'a>(
+    batches: impl IntoIterator<Item = &'a PathObservationEpoch>,
+    certificate: &PathObservationEpoch,
+) -> Result<Option<bool>, PathObservationEpochError> {
+    let mut batches = batches
+        .into_iter()
+        .filter(|epoch| !epoch.observations().is_empty());
+    let mut expected = certificate.observations().iter();
+    let mut same_keys = true;
+    let mut same_values = true;
+    let mut compare =
+        |demand: &PathObservationDemand, observed: &Arc<PathObservationResult>| match expected
+            .next()
+        {
+            Some((key, value)) if key == demand => {
+                same_values &= Arc::ptr_eq(value, observed) || value.as_ref() == observed.as_ref();
+            }
+            _ => same_keys = false,
+        };
+    if let Some(first) = batches.next() {
+        if let Some(second) = batches.next() {
+            visit_native_rows(
+                [first, second].into_iter().chain(batches),
+                |_| (),
+                |_, demand, result| compare(demand.into_key(), result),
+            )?;
+        } else {
+            for (demand, result) in first.observations() {
+                compare(demand, result);
+            }
+        }
+    }
+    Ok((same_keys && expected.next().is_none()).then_some(same_values))
+}
+
+#[cfg(target_os = "linux")]
+fn visit_native_rows<'a, T>(
+    producers: impl Iterator<Item = &'a PathObservationEpoch>,
+    init: impl FnOnce(usize) -> T,
+    mut visit: impl FnMut(&mut T, Hashed<&'a PathObservationDemand>, &'a Arc<PathObservationResult>),
+) -> Result<T, PathObservationEpochError> {
     let capacity = producers
         .size_hint()
         .1
@@ -360,7 +413,7 @@ pub(super) fn merge_native_batches<'a>(
             producer,
         });
     }
-    let mut merged = SmallMap::with_capacity(rows);
+    let mut output = init(rows);
     let mut previous: Option<(&PathObservationDemand, &Arc<PathObservationResult>)> = None;
     while let Some(mut head) = heap.pop() {
         let demand = head.demand.into_key();
@@ -371,7 +424,7 @@ pub(super) fn merge_native_batches<'a>(
                 return Err(PathObservationEpochError::ConflictingDemand(demand.clone()));
             }
         } else {
-            merged.insert_hashed_unique_unchecked(head.demand.cloned(), head.result.clone());
+            visit(&mut output, head.demand, head.result);
             previous = Some((demand, head.result));
         }
         if let Some((demand, result)) = head.remaining.next() {
@@ -380,7 +433,19 @@ pub(super) fn merge_native_batches<'a>(
             heap.push(head);
         }
     }
-    PathObservationEpoch::from_presorted_shared(SortedMap::from_presorted(merged))
+    Ok(output)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn native_batch_comparison_bytes(batches: usize) -> Option<usize> {
+    if batches <= 1 {
+        return Some(0);
+    }
+    Some(
+        std::alloc::Layout::array::<NativeMergeHead<'_>>(batches)
+            .ok()?
+            .size(),
+    )
 }
 
 #[cfg(target_os = "linux")]
@@ -388,7 +453,7 @@ pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<us
     if batches <= 1 {
         return Some(0);
     }
-    let heap = std::alloc::Layout::array::<NativeMergeHead<'_>>(batches).ok()?;
+    let heap = native_batch_comparison_bytes(batches)?;
     let map =
         SmallMap::<PathObservationDemand, Arc<PathObservationResult>>::storage_bytes_for_capacity(
             rows,
@@ -401,7 +466,7 @@ pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<us
         .ok()?
         .0
         .pad_to_align();
-    heap.size().checked_add(map)?.checked_add(owner.size())
+    heap.checked_add(map)?.checked_add(owner.size())
 }
 
 fn observe_with(
@@ -3631,7 +3696,30 @@ mod tests {
         let earlier_conflict = make(earlier.clone(), present());
         assert_eq!(
             merge_native_batches([&both, &conflicting, &earlier_conflict]),
-            Err(PathObservationEpochError::ConflictingDemand(earlier))
+            Err(PathObservationEpochError::ConflictingDemand(earlier.clone()))
+        );
+
+        let earlier_equal = make(earlier, PathOperationResult::Missing);
+        assert_eq!(compare_native_batches([&empty], &empty), Ok(Some(true)));
+        assert_eq!(compare_native_batches([&first], &both), Ok(None));
+        assert_eq!(compare_native_batches([&first, &equal], &both), Ok(None));
+        assert_eq!(
+            compare_native_batches([&first, &earlier_equal], &both),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            compare_native_batches([&earlier_equal, &conflicting], &both),
+            Ok(Some(false))
+        );
+        assert_eq!(
+            compare_native_batches([&first, &earlier_equal], &first),
+            Ok(None)
+        );
+        assert_eq!(
+            compare_native_batches([&earlier_conflict, &first, &conflicting], &both),
+            Err(PathObservationEpochError::ConflictingDemand(
+                first.observations().keys().next().unwrap().clone(),
+            ))
         );
     }
 
