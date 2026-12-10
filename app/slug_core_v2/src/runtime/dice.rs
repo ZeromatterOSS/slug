@@ -1396,6 +1396,8 @@ struct QualificationGraphProgress {
     failed: u32,
     needs: [u32; QualificationNeed::Other as usize + 1],
     last_need: Option<QualificationNeed>,
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    action_staging: Arc<action_chain_staging::QualificationActionStaging>,
 }
 
 fn bounded_terminal_diagnostic(error: &impl fmt::Display) -> String {
@@ -10150,11 +10152,17 @@ impl<'a> NativeDemandAbortGuard<'a> {
     fn attempt_user_computation_data(
         &self,
     ) -> Result<UserComputationData, NativeDemandSessionError> {
-        self.command().attempt_user_computation_data(
+        #[allow(unused_mut)]
+        let mut data = self.command().attempt_user_computation_data(
             self.attempt
                 .as_ref()
                 .expect("native-demand attempt is live"),
-        )
+        )?;
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        if let Some(graph) = &self.qualification_graph {
+            data.data.set(graph.action_staging.clone());
+        }
+        Ok(data)
     }
 
     fn inject_attempt(
@@ -10336,6 +10344,11 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 graph.needs,
                 graph.wall_millis(),
                 replay_work.observations,
+            );
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            let message = format!(
+                "{message}, action_stage_started_ready_ms(build/plan/sources/preflight)={:?}",
+                graph.action_staging.snapshot(),
             );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {

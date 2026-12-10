@@ -63,7 +63,14 @@ certificate hits. Both NativeLink stores remain empty. The gate verifies the
 published executable against its exact Rustc result when the Build completes.
 Anchored General reads now use the protected writer's publication limit.
 Six Core O3 controls cover the 129-entry frontier, authority and clocks.
-One Loading control verifies bounded replay timing on early return.
+One Loading control verifies bounded replay timing on early return. The
+second whole Build repeats the deadline and need counts. It spends 951 s in
+root computation, 218 s draining DICE work and 21 s advancing needs.
+Instrumented Starlark evaluation accounts for 31 s.
+After validated writer progress, a compatible path prefix can advance within
+the existing 32-demand limit. Seven O3 Core checks and two native writer
+controls pass. Protected timing now distinguishes observed Build, planning,
+declared source staging and support preflight.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

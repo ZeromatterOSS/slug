@@ -1568,7 +1568,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     let root = NormalizedAbsolutePath::new(generation_root.clone()).unwrap();
     let file = NormalizedAbsolutePath::new(root.as_path().join("out")).unwrap();
     let key = AnchoredResolvedPathObservationKey::new(
-        MaterializationPathAnchor::new(namespace, root).unwrap(),
+        MaterializationPathAnchor::new(namespace, root.clone()).unwrap(),
         file.as_path(),
     )
     .unwrap();
@@ -1585,8 +1585,12 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
     let paths = SourcePreparationNeeds::path(paths);
     let foreign = NormalizedAbsolutePath::new(normalized.as_path().join("foreign")).unwrap();
     let malformed = paths.try_union(&reserve(&foreign, "foreign", 3)).unwrap();
+    let scope = guard.command().command_source_scope().unwrap().clone();
+    let before = scope.snapshot().source_attempts;
     assert!(guard.progress_graph_retry(&malformed).is_err());
     assert!(guard.command().path_observations.get(&missing).is_none());
+    assert_eq!(scope.snapshot().source_attempts, before);
+    drop(scope);
 
     let mixed = paths.try_union(&third).unwrap();
     assert!(matches!(
@@ -1600,9 +1604,6 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         if bytes.as_ref() == b"ready"));
 
     let digest = PathObservationDemand::new(namespace, file, PathObservationOperation::FileDigest);
-    let digests = SourcePreparationNeeds::path(slug_workspace_v2::NeedPathObservations::singleton(
-        digest.clone(),
-    ));
     let host = PathObservationDemand::new(
         PathObservationNamespace::Host,
         normalized.clone(),
@@ -1618,18 +1619,50 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         NormalizedAbsolutePath::new(normalized.as_path().join("BUILD.bazel")).unwrap(),
         PathObservationOperation::FileBytes,
     );
-    let host_paths = SourcePreparationNeeds::path(
-        slug_workspace_v2::NeedPathObservations::try_from_iter([
-            host.clone(),
-            outside.clone(),
-            host_bytes.clone(),
-        ])
-        .unwrap(),
+    let host_probe = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(normalized.as_path().join("missing")).unwrap(),
+        PathObservationOperation::Lstat,
     );
-    for (paths, paired) in [
-        (digests.try_union(&host_paths).unwrap(), false),
-        (digests, true),
-    ] {
+    let materialized_lstat = |path: &Path| {
+        PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(root.as_path().join(path)).unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let extra: Vec<_> = (0..31)
+        .map(|index| materialized_lstat(Path::new(&format!("zz-extra-{index:02}"))))
+        .collect();
+    let path_needs = |demands: Vec<PathObservationDemand>| {
+        SourcePreparationNeeds::path(
+            slug_workspace_v2::NeedPathObservations::try_from_iter(demands).unwrap(),
+        )
+    };
+    let capped = path_needs(
+        [host_probe.clone(), digest.clone()]
+            .into_iter()
+            .chain(extra.iter().cloned())
+            .collect(),
+    );
+    let leading = materialized_lstat(Path::new("y"));
+    let overlong = materialized_lstat(Path::new(&format!("z0{}", "x".repeat(4096))));
+    let beyond_barrier = materialized_lstat(Path::new("z1"));
+    let blocked_host = path_needs(vec![
+        host.clone(),
+        outside.clone(),
+        host_bytes.clone(),
+        digest.clone(),
+    ]);
+    let blocked_materialization = path_needs(vec![
+        leading.clone(),
+        overlong.clone(),
+        beyond_barrier.clone(),
+    ]);
+    for (index, paths) in [blocked_host, capped, blocked_materialization]
+        .into_iter()
+        .enumerate()
+    {
         let transcripts = guard
             .command()
             .current_workspace_epoch()
@@ -1655,14 +1688,28 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         ));
         assert!(published.get(&outside).is_none());
         assert!(published.get(&host_bytes).is_none());
-        if paired {
+        if index == 0 {
+            assert!(published.get(&digest).is_none());
+            assert!(published.get(&host_probe).is_none());
+        } else {
             let expected: [u8; 32] = sha2::Sha256::digest(b"ready").into();
             assert!(matches!(published.get(&digest).map(Arc::as_ref),
                 Some(PathObservationResult::FileDigest(PathOperationResult::Present(actual)))
                     if actual.sha256() == &expected && actual.size_bytes() == 5));
-        } else {
-            assert!(published.get(&digest).is_none());
+            assert!(matches!(
+                published.get(&host_probe).map(Arc::as_ref),
+                Some(PathObservationResult::Lstat(PathOperationResult::Missing))
+            ));
+            assert!(
+                extra[..30]
+                    .iter()
+                    .all(|demand| published.get(demand).is_some())
+            );
+            assert!(published.get(&extra[30]).is_none());
         }
+        assert_eq!(published.get(&leading).is_some(), index == 2);
+        assert!(published.get(&overlong).is_none());
+        assert!(published.get(&beyond_barrier).is_none());
     }
 
     let transcripts = guard
@@ -1672,7 +1719,7 @@ fn native_frontier_finishes_ready_root_before_bootstrapping_another() {
         .unwrap();
     assert_eq!(transcripts.len(), 2);
     assert_eq!(resources.snapshot().backing_bytes, sealed + WRITABLE);
-    let second_terminal = terminal(transcripts[1].realize(3).unwrap());
+    let second_terminal = terminal(transcripts[1].realize(4).unwrap());
     assert!(matches!(
         guard.progress(&second_terminal).unwrap(),
         NativeDemandProgress::Repositories

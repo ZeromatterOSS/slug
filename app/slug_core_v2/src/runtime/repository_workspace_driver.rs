@@ -225,7 +225,11 @@ impl NativeDemandCommand<'_> {
             return None;
         }
         self.command_source_scope()?.installed_cquery_progress()?;
-        let staging = self.runtime.general_workspaces.as_ref()?.workspace_staging?;
+        let staging = self
+            .runtime
+            .general_workspaces
+            .as_ref()?
+            .workspace_staging?;
         Some(staging.publications)
     }
 
@@ -605,33 +609,19 @@ impl NativeDemandCommand<'_> {
             {
                 // Published roots have their own immutable namespaces. Their
                 // reads can share this retry with the completed writer work.
-                let pairing = super::anchored_file_reads::published_workspace_batch(
+                let paths = needs
+                    .path_observations()
+                    .expect("fresh paths require observations");
+                let _pairing = super::anchored_file_reads::observe_published_workspace_prefix(
                     self,
-                    needs,
+                    paths,
                     staging.publications.get(),
-                );
-                if pairing == super::anchored_file_reads::WorkspacePathPair::Eligible {
-                    self.progress_path_observations(
-                        needs,
-                        PathObservationRound::ValidatedWorkspaceFrontier,
-                    )?;
-                } else {
-                    let metadata = super::anchored_file_reads::staged_host_metadata(self, needs);
-                    if !metadata.is_empty() {
-                        let observed =
-                            super::input_image_bridge::observe_command_paths(self, metadata)?;
-                        self.publish_path_observations(&observed)?;
-                        #[cfg(all(test, feature = "native-probe-observer"))]
-                        if let Some(observer) = &self.runtime.probe_observer {
-                            observer.record_staged_host_metadata(observed.observations().len());
-                        }
-                    }
-                }
+                )?;
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(observer) = &self.runtime.probe_observer {
                     observer.record_staged_path_pair(
-                        pairing,
-                        needs.path_observations(),
+                        _pairing,
+                        Some(paths),
                         &self.path_observations,
                         self.runtime.repository_materializer.workspace().as_path(),
                     );

@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
-use slug_bzlmod_v2::SourcePreparationNeeds;
 use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -51,79 +50,149 @@ pub(in crate::runtime) enum WorkspacePathPair {
     OutsideRoot,
 }
 
-/// Only complete fresh batches from already published General workspaces can
-/// share a writer turn. The rooted observer still authenticates every read.
-pub(super) fn published_workspace_batch(
+/// Select a bounded prefix of exact demands after the writer advances. A
+/// fresh unsupported row ends the prefix, even if later rows are eligible.
+fn published_workspace_prefix(
     command: &NativeDemandCommand<'_>,
-    needs: &SourcePreparationNeeds,
+    paths: &NeedPathObservations,
     max_publications: usize,
-) -> WorkspacePathPair {
-    let Some(paths) = needs.path_observations() else {
-        return WorkspacePathPair::NoFreshPaths;
-    };
-    if paths.demands().len() > MAX_FACTS {
-        return WorkspacePathPair::DemandLimit;
-    }
-
+) -> (Vec<PathObservationDemand>, Option<WorkspacePathPair>) {
     let workspace = command.runtime.repository_materializer.workspace();
     let mut selected_root = None;
-    for demand in paths.demands() {
-        if command.path_observations.get(demand).is_some() {
-            continue;
-        }
-        let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
-            return WorkspacePathPair::HostPath;
-        };
-        if !matches!(
-            demand.operation(),
-            PathObservationOperation::Lstat
-                | PathObservationOperation::ReadLink
-                | PathObservationOperation::DirectoryEntries
-                | PathObservationOperation::FileBytes
-                | PathObservationOperation::FileDigest
-        ) {
-            return WorkspacePathPair::UnsupportedOperation;
-        }
-        // Demand order groups namespaces, so each selected root needs one lookup.
-        if selected_root.is_none_or(|(selected, _)| selected != instance) {
-            let Ok(Some(view)) = command.repository_results.borrowed_instance_for_namespace(
-                workspace,
-                instance,
-                max_publications,
-            ) else {
-                return WorkspacePathPair::UnavailableRoot;
+    let mut prefix = Vec::new();
+    let boundary = paths
+        .demands()
+        .iter()
+        .take(MAX_FACTS)
+        .try_for_each(|demand| {
+            if command.path_observations.get(demand).is_some() {
+                return Ok(());
+            }
+            let PathObservationNamespace::Materialization(instance) = demand.namespace() else {
+                if !is_workspace_host_metadata(workspace.as_path(), demand) {
+                    return Err(WorkspacePathPair::HostPath);
+                }
+                prefix.push(demand.clone());
+                return Ok(());
             };
             if !matches!(
-                view.request().kind,
-                RepositoryMaterializationKind::GeneralWorkspace(_)
+                demand.operation(),
+                PathObservationOperation::Lstat
+                    | PathObservationOperation::ReadLink
+                    | PathObservationOperation::DirectoryEntries
+                    | PathObservationOperation::FileBytes
+                    | PathObservationOperation::FileDigest
             ) {
-                return WorkspacePathPair::LegacyRoot;
+                return Err(WorkspacePathPair::UnsupportedOperation);
             }
-            selected_root = Some((instance, view.generation_root()));
+            // Demand order groups namespaces, so each selected root needs one lookup.
+            if selected_root.is_none_or(|(selected, _)| selected != instance) {
+                let Ok(Some(view)) = command.repository_results.borrowed_instance_for_namespace(
+                    workspace,
+                    instance,
+                    max_publications,
+                ) else {
+                    return Err(WorkspacePathPair::UnavailableRoot);
+                };
+                if !matches!(
+                    view.request().kind,
+                    RepositoryMaterializationKind::GeneralWorkspace(_)
+                ) {
+                    return Err(WorkspacePathPair::LegacyRoot);
+                }
+                selected_root = Some((instance, view.generation_root()));
+            }
+            let path = demand.path().as_path();
+            if path.as_os_str().len() > MAX_PATH
+                || !selected_root.is_some_and(|(_, root)| path.starts_with(root))
+            {
+                return Err(WorkspacePathPair::OutsideRoot);
+            }
+            prefix.push(demand.clone());
+            Ok(())
+        });
+    let boundary = boundary
+        .err()
+        .or((paths.demands().len() > MAX_FACTS).then_some(WorkspacePathPair::DemandLimit));
+    (prefix, boundary)
+}
+
+pub(super) fn observe_published_workspace_prefix(
+    command: &mut NativeDemandCommand<'_>,
+    paths: &NeedPathObservations,
+    max_publications: usize,
+) -> Result<WorkspacePathPair, NativeDemandSessionError> {
+    let (mut demands, boundary) = published_workspace_prefix(command, paths, max_publications);
+    let pairs_materialization = demands.last().is_some_and(|demand| {
+        matches!(
+            demand.namespace(),
+            PathObservationNamespace::Materialization(_)
+        )
+    });
+    if !pairs_materialization {
+        demands = staged_host_metadata(command, paths);
+    }
+    if demands.is_empty() {
+        return Ok(boundary.unwrap_or(WorkspacePathPair::NoFreshPaths));
+    }
+
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    let host_facts = demands
+        .iter()
+        .take_while(|demand| demand.namespace() == PathObservationNamespace::Host)
+        .count();
+    #[cfg(test)]
+    if pairs_materialization {
+        command
+            .runtime
+            .native_demand_sessions
+            .mark_workspace_stage("path_observation");
+    }
+    #[cfg(feature = "native-probe-observer")]
+    let phase = if pairs_materialization {
+        command
+            .runtime
+            .probe_phase(crate::runtime::probe_observer::Phase::NeedPath)
+    } else {
+        None
+    };
+    let observed = observe_command_paths(command, demands)?;
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    let initial_facts = observed.observations().len();
+    // Keep the original leading file route and only extend a complete batch.
+    // A partial prefix supplies its exact rows without crossing the barrier.
+    let observed = if pairs_materialization && boundary.is_none() {
+        extend(command, paths, observed)?
+    } else {
+        observed
+    };
+    command.publish_path_observations(&observed)?;
+    #[cfg(all(test, feature = "native-probe-observer"))]
+    if let Some(observer) = &command.runtime.probe_observer {
+        if host_facts != 0 {
+            observer.record_staged_host_metadata(host_facts);
         }
-        let path = demand.path().as_path();
-        if path.as_os_str().len() > MAX_PATH
-            || !selected_root.is_some_and(|(_, root)| path.starts_with(root))
-        {
-            return WorkspacePathPair::OutsideRoot;
+        if pairs_materialization {
+            observer.record_staged_path_round(observed.observations().len() - initial_facts);
         }
     }
-    if selected_root.is_some() {
+    #[cfg(feature = "native-probe-observer")]
+    if let Some(phase) = phase {
+        phase.finish();
+    }
+    Ok(if pairs_materialization {
         WorkspacePathPair::Eligible
     } else {
-        WorkspacePathPair::NoFreshPaths
-    }
+        boundary.unwrap_or(WorkspacePathPair::HostPath)
+    })
 }
 
 /// Observe only an already-demanded, bounded prefix of checkout metadata
 /// after a successful writer batch. Byte reads stay on the ordinary path turn.
-pub(super) fn staged_host_metadata(
+fn staged_host_metadata(
     command: &NativeDemandCommand<'_>,
-    needs: &SourcePreparationNeeds,
+    paths: &NeedPathObservations,
 ) -> Vec<PathObservationDemand> {
-    let Some(paths) = needs.path_observations() else {
-        return Vec::new();
-    };
     let workspace = command
         .runtime
         .repository_materializer
@@ -135,15 +204,19 @@ pub(super) fn staged_host_metadata(
         .take_while(|demand| demand.namespace() == PathObservationNamespace::Host)
         .take(MAX_FACTS)
         .filter(|demand| {
-            matches!(
-                demand.operation(),
-                PathObservationOperation::Lstat | PathObservationOperation::ReadLink
-            ) && demand.path().as_path().starts_with(workspace)
-                && demand.path().as_path().as_os_str().len() <= MAX_PATH
+            is_workspace_host_metadata(workspace, demand)
                 && command.path_observations.get(demand).is_none()
         })
         .cloned()
         .collect()
+}
+
+fn is_workspace_host_metadata(workspace: &Path, demand: &PathObservationDemand) -> bool {
+    matches!(
+        demand.operation(),
+        PathObservationOperation::Lstat | PathObservationOperation::ReadLink
+    ) && demand.path().as_path().starts_with(workspace)
+        && demand.path().as_path().as_os_str().len() <= MAX_PATH
 }
 
 pub(super) fn extend(

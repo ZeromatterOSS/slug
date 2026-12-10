@@ -1,5 +1,12 @@
 //! DICE-owned source preparation for selected actions and requested forests.
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+use std::sync::atomic::AtomicU64;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use std::sync::atomic::Ordering;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use std::time::Instant;
+
 use slug_build_api_v2::AnalysisArtifact;
 
 use super::source_staging::checked_build_frontier;
@@ -17,6 +24,86 @@ pub use runfiles::PreparedRunfilesAction;
 #[path = "action_chain_staging/symlink.rs"]
 mod symlink;
 pub use symlink::PreparedArtifactSymlink;
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+enum QualificationStagingPhase {
+    ObservedBuild,
+    Plan,
+    DeclaredSources,
+    SupportPreflight,
+}
+
+/// Protected command telemetry shared across attempt transactions. No receipt
+/// or ownership used for analysis or publication is retained here.
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Default)]
+pub(super) struct QualificationActionStaging {
+    phases: [QualificationStagingTiming; QualificationStagingPhase::SupportPreflight as usize + 1],
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[derive(Default)]
+struct QualificationStagingTiming {
+    started: AtomicU64,
+    ready: AtomicU64,
+    elapsed_us: AtomicU64,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl QualificationActionStaging {
+    fn from_dice(ctx: &DiceComputations<'_>) -> Option<Arc<Self>> {
+        ctx.per_transaction_data()
+            .data
+            .get::<Arc<Self>>()
+            .ok()
+            .cloned()
+    }
+
+    fn start(&self, phase: QualificationStagingPhase) -> QualificationStagingSpan<'_> {
+        let timing = &self.phases[phase as usize];
+        timing.started.fetch_add(1, Ordering::Relaxed);
+        QualificationStagingSpan {
+            timing,
+            started: Instant::now(),
+        }
+    }
+
+    /// Started, ready and elapsed milliseconds, in Build, plan, sources and
+    /// preflight order. These spans have no parent with an overlapping span.
+    pub(super) fn snapshot(&self) -> [(u64, u64, u64); 4] {
+        self.phases.each_ref().map(|phase| {
+            (
+                phase.started.load(Ordering::Relaxed),
+                phase.ready.load(Ordering::Relaxed),
+                phase.elapsed_us.load(Ordering::Relaxed) / 1000,
+            )
+        })
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+struct QualificationStagingSpan<'a> {
+    timing: &'a QualificationStagingTiming,
+    started: Instant,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl QualificationStagingSpan<'_> {
+    fn finish(self, ready: bool) {
+        if ready {
+            self.timing.ready.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl Drop for QualificationStagingSpan<'_> {
+    fn drop(&mut self) {
+        self.timing
+            .elapsed_us
+            .fetch_add(self.started.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub(super) struct ActionChainStagingKey {
@@ -175,6 +262,12 @@ impl ActionChainStagingKey {
             PreparationOutcome::Complete(result) => result?,
         };
         let mut observations = planned.observations.dupe();
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let qualification = QualificationActionStaging::from_dice(ctx);
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let source_span = qualification
+            .as_ref()
+            .map(|timing| timing.start(QualificationStagingPhase::DeclaredSources));
         let sources = match observe_declared_sources(
             &self.build.workspace,
             &planned.sources,
@@ -186,6 +279,14 @@ impl ActionChainStagingKey {
             PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
             PreparationOutcome::Complete(sources) => sources,
         };
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        if let Some(span) = source_span {
+            span.finish(true);
+        }
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let preflight_span = qualification
+            .as_ref()
+            .map(|timing| timing.start(QualificationStagingPhase::SupportPreflight));
         let certificate = SourceCertificate::from_epoch(observations.dupe()).map_err(error)?;
         let prepared = PreparedActionChainInputs {
             workspace: self.build.workspace.dupe(),
@@ -203,6 +304,10 @@ impl ActionChainStagingKey {
                 prepared.prepare_artifact_symlink(step.action())?;
             }
         }
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        if let Some(span) = preflight_span {
+            span.finish(prepared.plan.is_ok());
+        }
         Ok(PreparationOutcome::Complete(Arc::new(prepared)))
     }
 }
@@ -214,10 +319,24 @@ impl ActionChainPlanningKey {
     ) -> Result<PreparationOutcome<Arc<PlannedActionChain>>, Arc<str>> {
         let root = BuildCommandRootObservationKey::for_source_staging(self.0.build.clone())
             .ok_or_else(|| error("action chain staging requires an observed build root"))?;
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let qualification = QualificationActionStaging::from_dice(ctx);
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let build_span = qualification
+            .as_ref()
+            .map(|timing| timing.start(QualificationStagingPhase::ObservedBuild));
         let terminal = match ctx.compute(&root).await.map_err(error)? {
             PreparationOutcome::Need(need) => return Ok(PreparationOutcome::Need(need)),
             PreparationOutcome::Complete(result) => result.map_err(error)?,
         };
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        if let Some(span) = build_span {
+            span.finish(terminal.result.is_ok());
+        }
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        let plan_span = qualification
+            .as_ref()
+            .map(|timing| timing.start(QualificationStagingPhase::Plan));
         let observations =
             checked_build_frontier(Some(terminal.observations()), terminal.source_certificate())?;
         let evaluation = terminal.result;
@@ -256,6 +375,10 @@ impl ActionChainPlanningKey {
                     artifacts.insert(input.artifact().clone());
                 }
             }
+        }
+        #[cfg(feature = "installed-cquery-diagnostic")]
+        if let Some(span) = plan_span {
+            span.finish(true);
         }
         Ok(PreparationOutcome::Complete(Arc::new(PlannedActionChain {
             evaluation,
@@ -591,6 +714,23 @@ impl WorkspaceRuntime {
 #[cfg(test)]
 #[path = "action_chain_staging/tests.rs"]
 mod tests;
+
+#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[test]
+fn qualification_staging_distinguishes_ready_and_interrupted_phases() {
+    let progress = QualificationActionStaging::default();
+    drop(progress.start(QualificationStagingPhase::ObservedBuild));
+    progress
+        .start(QualificationStagingPhase::ObservedBuild)
+        .finish(true);
+    progress
+        .start(QualificationStagingPhase::Plan)
+        .finish(false);
+    let snapshot = progress
+        .snapshot()
+        .map(|(started, ready, _)| (started, ready));
+    assert_eq!(snapshot, [(2, 1), (1, 0), (0, 0), (0, 0)]);
+}
 
 #[cfg(feature = "resource-set-test-support")]
 #[path = "action_chain_staging/resource_set_counter.rs"]
