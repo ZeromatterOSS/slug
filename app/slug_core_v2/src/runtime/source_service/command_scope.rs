@@ -185,7 +185,9 @@ impl SourceServiceScope {
 
     pub(in crate::runtime) fn reports_qualification_graph(&self) -> bool {
         match self.command.as_ref().map(|command| command.clock) {
-            Some(SourceCommandClock::Installed(InstalledCommandClock::Cquery)) => true,
+            Some(SourceCommandClock::Installed(
+                InstalledCommandClock::Cquery | InstalledCommandClock::BootstrapBuild,
+            )) => true,
             Some(SourceCommandClock::Installed(_)) => cfg!(feature = "installed-cquery-diagnostic"),
             _ => false,
         }
@@ -297,7 +299,7 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
 
 #[test]
 fn installed_bootstrap_clock_survives_writer_handoff_without_resetting_work() {
-    assert_installed_clock_survives_writer_handoff(InstalledCommandClock::BootstrapBuild, 1_200);
+    assert_installed_clock_survives_writer_handoff(InstalledCommandClock::BootstrapBuild, 2_400);
 }
 
 #[test]
@@ -329,7 +331,10 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
         InstalledCommandClock::BootstrapGraph => false,
         _ => diagnostic,
     };
-    let reports_graph = matches!(profile, InstalledCommandClock::Cquery) || diagnostic;
+    let reports_graph = matches!(
+        profile,
+        InstalledCommandClock::Cquery | InstalledCommandClock::BootstrapBuild
+    ) || diagnostic;
     assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
     assert_eq!(scope.reports_qualification_graph(), reports_graph);
     let work = scope.work_deadline();

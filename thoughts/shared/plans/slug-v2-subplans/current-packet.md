@@ -85,10 +85,10 @@ executable parameter input by verified digest and matches all bytes across
 cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
 The public bootstrap driver runs both cold stages and retained replay under
 output custody. Restoration follows child retirement with a bounded journal.
-Bazel 9.2 Stage 0 at `1668aa088` builds the 94,932,128-byte O3 release in
-251.04 s (SHA-256 `95aa562431f2cd695a070bbdf975a86249ae1583c50ee734d3f10ff16266bb71`).
-The worker matches its pin, and the release passes one-shot and retained-daemon
-Query. The handoff reached cleanup of Bazel's read-only output before Stage 1.
+Bazel 9.2 Stage 0 at `9e5bb38ff` builds the 94,932,328-byte O3 release in
+253.57 s (SHA-256 `bf69248ca165fff2fe4a003661f408311491475571915e901326d30cc1824956`).
+The pinned worker and startup Queries pass. Stage 1 expires at 1,200 s after
+authorized rules_rust Execute 1 and before REAPI. Cleanup restores the checkout.
 Seven O3 controls cover the shared target compilation mode in Aquery and
 request-local cache, distdir and lockfile flags in loading Query.
 Five O3 transition controls verify the release helper's typed mode update,
@@ -100,8 +100,9 @@ replay meters carrier work across the batch and retains scratch only for
 omitted slots. The O3 regression projects 209 independently published inputs
 in order. The exact whole-Build profile closes acquisition and admits one
 terminal window after source validation, using 300 s plus one second per
-selected action within 1,200–1,800 s. Preparation stays at 1,200 s with the same
-resource counters. NativeLink 1.7.1 active input leases guard worker hardlinks.
+selected action within 1,200–1,800 s. Public Build has a fixed 2,400 s preparation
+window for the CLI and helper configurations and reports bounded phase evidence.
+NativeLink 1.7.1 active input leases guard worker hardlinks.
 A cold O3 smoke verifies 256 KiB of executable inputs under a 128 KiB fast
 tier and verifies CAS output and post-action eviction.
 
@@ -110,7 +111,6 @@ SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink
 fixtures pass for runfiles, aliases and downstream FilesToRun consumers.
 Ordinary runfiles publication, 18 worker and 26 transport controls also pass.
-The pinned Bazel package builds and verifies the freestanding Linux worker ELF.
 
 ### Configured publication
 

@@ -307,9 +307,18 @@ impl SourceCommandClock {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed(
-                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapGraph,
-            ) => Duration::from_secs(1_200),
+            Self::Installed(InstalledCommandClock::BootstrapBuild) => {
+                // Core is configured for the CLI and again for the helper's
+                // panic-abort dependency graph. Reserve a single fixed window
+                // of two configuration allowances before preparation starts.
+                Duration::from_secs(2 * 1_200)
+            }
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::Installed(InstalledCommandClock::BootstrapGraph) => Duration::from_secs(1_200),
             #[cfg(all(
                 feature = "installed-cquery-diagnostic",
                 target_os = "linux",

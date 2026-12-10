@@ -32,6 +32,24 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_graph_checkpoints_keep_completed_rows_when_later_graphs_fail(self) -> None:
+        from tools.v2_oracle.public_bootstrap import graph_capture
+
+        result = subprocess.CompletedProcess([], 0, b"root\n", b"")
+        failure = subprocess.CompletedProcess([], 2, b"", b"a" * 2048 + b"refused")
+        events = []
+
+        def run(args, _limit):
+            return result if args[0] == "query" else failure
+
+        evidence = graph_capture(run, [], [], stage="stage1",
+                                 report=lambda event, **fields: events.append((event, fields)))
+        self.assertEqual(evidence["query"]["sha256"], hashlib.sha256(b"root\n").hexdigest())
+        self.assertEqual([fields["verb"] for _, fields in events], ["query", "cquery", "aquery"])
+        self.assertEqual(events[0][1]["evidence"], evidence["query"])
+        self.assertTrue(evidence["cquery"]["stderr_tail"].endswith("refused'"))
+        self.assertLess(len(evidence["cquery"]["stderr_tail"]), 520)
+
     def test_profile_refuses_unreviewed_admission_and_malformed_worker_pin(self) -> None:
         from tools.v2_oracle.bootstrap_profile import profile_data
 

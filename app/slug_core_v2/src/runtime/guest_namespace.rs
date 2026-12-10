@@ -442,7 +442,13 @@ impl<'a> ActiveSelectedExtension<'a> {
             .command
             .as_mut()
             .expect("active selected command")
-            .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())?;
+            .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())
+            .map_err(|error| {
+                NativeDemandSessionError::Computation(
+                    anyhow::Error::new(error)
+                        .context("refreshing source inputs after repository Execute"),
+                )
+            })?;
 
         let previous_images = if self.view.is_valid() {
             self.view.0.get().sources.tools().captured_images()

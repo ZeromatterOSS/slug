@@ -114,7 +114,7 @@ def profile_flags(path):
 
 def build_receipt(result, warm):
     if result.returncode:
-        raise RuntimeError(f"public Build exited {result.returncode}, stderr tail {result.stderr[-1536:]!r}")
+        raise RuntimeError(f"public Build exited {result.returncode}, stderr tail {result.stderr[-3072:]!r}")
     lines = [line for line in result.stderr.splitlines()
              if line.startswith(b'{"success":true,"command":"build",')]
     if len(lines) != 1:
@@ -146,6 +146,23 @@ def build_receipt(result, warm):
     return actions, output
 
 
+def _json_digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _build_digests(actions, output):
+    return {
+        "action_order_sha256": _json_digest(actions),
+        "manifest_sha256": output["manifest_sha256"],
+        "publication_sha256": _json_digest(output),
+        "executable_digest": output["digest"],
+    }
+
+
+def _report_checkpoint(phase, **fields):
+    print(json.dumps({"phase": phase, **fields}, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def publication(active, received):
     path = active / received["path"].partition("/")[2]
     image, mode = verified_elf(path, received["digest"])
@@ -155,13 +172,11 @@ def publication(active, received):
     ]
     return (path, image), {
         **received, "mode": mode, "manifest_entries": len(manifest),
-        "manifest_sha256": hashlib.sha256(
-            json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
-        ).hexdigest(),
+        "manifest_sha256": _json_digest(manifest),
     }
 
 
-def graph_capture(run, repositories, configured):
+def graph_capture(run, repositories, configured, *, stage, report):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -176,12 +191,14 @@ def graph_capture(run, repositories, configured):
         try:
             result = run([verb, *flags], MAX_GRAPH_LOG)
         except (RuntimeError, subprocess.TimeoutExpired) as error:
-            evidence[verb] = {"error": type(error).__name__}
-            continue
-        if result.returncode or not result.stdout:
-            evidence[verb] = {"exit": result.returncode, "stderr_tail": repr(result.stderr[-512:])}
+            row = {"error": type(error).__name__}
         else:
-            evidence[verb] = {"bytes": len(result.stdout), "sha256": hashlib.sha256(result.stdout).hexdigest()}
+            if result.returncode or not result.stdout:
+                row = {"exit": result.returncode, "stderr_tail": repr(result.stderr[-512:])}
+            else:
+                row = {"bytes": len(result.stdout), "sha256": hashlib.sha256(result.stdout).hexdigest()}
+        evidence[verb] = row
+        report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
     return evidence
 
 
@@ -203,7 +220,7 @@ def run_stages(custody, options):
     repo_env = repository_environment(options.repo_env)
     configured = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
                   "--@rules_rust//rust/toolchain/channel=nightly", *repo_env]
-    report = getattr(options, "report", lambda *args, **kwargs: None)
+    report = getattr(options, "report", _report_checkpoint)
     verify_parameters = getattr(options, "verify_parameters", None)
     stage0 = options.stage0.absolute()
     nativelink = options.nativelink.resolve(strict=True)
@@ -214,6 +231,7 @@ def run_stages(custody, options):
     initial_free = shutil.disk_usage(scratch).free
     stage_identity = {}
     rows = {}
+    graph_matches = {}
     binary, expected = stage0, options.stage0_digest
 
     for number in (1, 2):
@@ -252,7 +270,9 @@ def run_stages(custody, options):
             cache = _cache_records(backend.root)
             if len(cache) != len(actions):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
-            report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions), output=output)
+            cold_digests = _build_digests(actions, output)
+            report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
+                   output=output, action_order_sha256=cold_digests["action_order_sha256"])
             parameter = None
             if verify_parameters is not None:
                 try:
@@ -263,22 +283,42 @@ def run_stages(custody, options):
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     parameter = {"error": str(error)[-1200:]}
                 report("public_bootstrap_rustc_parameter", stage=name, receipt=parameter)
-            graphs = graph_capture(run, repositories, configured)
+            graphs = graph_capture(run, repositories, configured, stage=name, report=report)
             if daemon.sample() != generation:
                 raise RuntimeError("installed daemon generation changed after graph capture")
             if number == 2:
+                for verb, first in rows["stage1"]["graphs"].items():
+                    second = graphs[verb]
+                    graph_matches[verb] = "sha256" in first and first == second
+                    if not graph_matches[verb]:
+                        report("public_bootstrap_graph_mismatch", verb=verb,
+                               stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
                 if actions != first_actions or output != rows["stage1"]["output"]:
+                    report("public_bootstrap_cold_build_mismatch",
+                           stage1=first_cold_digests, stage2=cold_digests)
                     raise RuntimeError("cold Stage 2 action order or output manifest differs from Stage 1")
                 if (identity(active.stat()) != stage_identity[name] or verified_elf(
                     published, receipt["digest"],
                 )[0] != image):
                     raise RuntimeError("Stage 2 publication changed before the retained replay")
+                report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 published.unlink()
                 hit_actions, hit_receipt = build_receipt(run(build, MAX_BUILD_LOG), warm=True)
                 _, hit_output = publication(active, hit_receipt)
-                if (daemon.sample() != generation or hit_actions != actions or hit_output != output
-                        or _cache_records(backend.root) != cache):
-                    raise RuntimeError("retained Stage 2 replay changed action identity, output, or cache")
+                warm_digests = _build_digests(hit_actions, hit_output)
+                report("public_bootstrap_warm_build_observed", stage=name,
+                       actions=len(hit_actions), **warm_digests)
+                if daemon.sample() != generation:
+                    raise RuntimeError("installed daemon generation changed after the retained replay")
+                if hit_actions != actions or hit_output != output:
+                    report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests)
+                    raise RuntimeError("retained Stage 2 replay changed action identity or output")
+                warm_cache = _cache_records(backend.root)
+                if warm_cache != cache:
+                    report("public_bootstrap_warm_cache_mismatch",
+                           cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))
+                    raise RuntimeError("retained Stage 2 replay changed the action cache")
+                report("public_bootstrap_warm_build_passed", stage=name, hits=len(hit_actions))
             rows[name] = {
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
@@ -294,10 +334,7 @@ def run_stages(custody, options):
             if verified_elf(binary, expected)[0] != image:
                 raise RuntimeError("parked Stage 1 executable differs from its public Build receipt")
             first_actions = actions
-
-    graph_matches = {}
-    for verb, first in rows["stage1"]["graphs"].items():
-        graph_matches[verb] = "sha256" in first and first == rows["stage2"]["graphs"][verb]
+            first_cold_digests = cold_digests
     if verify_parameters is not None:
         first = rows["stage1"]["rustc_parameter"]
         graph_matches["rustc_parameter"] = (
@@ -316,7 +353,7 @@ def main() -> int:
     parser.add_argument("--repo-env", action="append", required=True, metavar="NAME=VALUE",
                         help="reviewed repository environment override, repeated as needed")
     parser.add_argument("--scratch-parent", type=Path, required=True)
-    parser.add_argument("--timeout", type=int, default=3600)
+    parser.add_argument("--timeout", type=int, default=4500)
     parser.add_argument("--cas-retention-bytes", type=int, default=3 << 30)
     parser.add_argument("--disk-growth-bytes", type=int, default=8 << 30)
     options = parser.parse_args()
