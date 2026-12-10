@@ -67,6 +67,9 @@ records in 934.06 s. Finalized Process roots now retain exact demanded file
 frames only after reaping and freezing the original backing. Five O3 native
 controls pass, including foreign scope and bare-root rereads. The protected
 diagnostic reports the first decoded-byte refusal's observer and counters.
+The next protected run clears that limit and reaches 540 action-cache records
+in 1,012.84 s. It stops on a missing verified CAS input. The fixture can now
+size durable CAS separately from fast cache and AC, under the same disk guard.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

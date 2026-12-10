@@ -2061,6 +2061,22 @@ def test_nativelink_worker_marker_survives_split_reads_and_tail_eviction() -> No
     assert stream.closed
 
 
+def test_nativelink_durable_cas_capacity_leaves_fast_cache_and_ac_unchanged(tmp_path: Path) -> None:
+    config = tmp_path / "config.json5"
+    nativelink.write_config(config, tmp_path, 12000, 12001)
+    baseline = config.read_text()
+    assert baseline.count("max_bytes: 1000000000") == 3
+    nativelink.write_config(config, tmp_path, 12000, 12001, cas_retention_bytes=3 << 30)
+    retained = config.read_text()
+    assert retained == baseline.replace(
+        f'temp_path: "{tmp_path}/cas/slow-temp",\n            eviction_policy: {{ max_bytes: 1000000000 }}',
+        f'temp_path: "{tmp_path}/cas/slow-temp",\n            eviction_policy: {{ max_bytes: {3 << 30} }}',
+    )
+    assert retained != baseline
+    with pytest.raises(ValueError, match="positive u64"):
+        nativelink.write_config(config, tmp_path, 12000, 12001, cas_retention_bytes=0)
+
+
 def test_nativelink_worker_ready_does_not_wait_for_a_newline_or_full_read(
     tmp_path: Path, nativelink_stub: Callable[[str], Path]
 ) -> None:

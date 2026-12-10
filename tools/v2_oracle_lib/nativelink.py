@@ -24,6 +24,7 @@ READY_SIGNAL = b"Worker registered with scheduler"
 LOG_TAIL_BYTES = 16 * 1024
 LOG_READ_BYTES = 4 * 1024
 LOG_DRAIN_TIMEOUT_SECONDS = 1
+DEFAULT_CAS_RETENTION_BYTES = 1_000_000_000
 
 
 class _NativeLinkLog:
@@ -108,7 +109,11 @@ def write_config(
     frontend_port: int,
     worker_port: int,
     worker_platform_properties: tuple[str, ...] = (),
+    *,
+    cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
 ) -> None:
+    if type(cas_retention_bytes) is not int or not 0 < cas_retention_bytes < 1 << 64:
+        raise ValueError("NativeLink CAS retention requires a positive u64 byte capacity")
     path.parent.mkdir(parents=True, exist_ok=True)
     # Build platform property entries. cpu_count is always present (minimum
     # match strategy); additional fixture-declared properties are added so the
@@ -149,7 +154,7 @@ def write_config(
           filesystem: {{
             content_path: "{root}/cas/slow-content",
             temp_path: "{root}/cas/slow-temp",
-            eviction_policy: {{ max_bytes: 1000000000 }},
+            eviction_policy: {{ max_bytes: {cas_retention_bytes} }},
           }},
         }},
       }},
@@ -228,12 +233,17 @@ def start_nativelink(
     binary: Path,
     root: Path,
     worker_platform_properties: tuple[str, ...] = (),
+    *,
+    cas_retention_bytes: int = DEFAULT_CAS_RETENTION_BYTES,
 ) -> NativeLinkService:
     root.mkdir(parents=True, exist_ok=True)
     frontend_port = _free_port()
     worker_port = _free_port()
     config_path = root / "nativelink.json5"
-    write_config(config_path, root, frontend_port, worker_port, worker_platform_properties)
+    write_config(
+        config_path, root, frontend_port, worker_port, worker_platform_properties,
+        cas_retention_bytes=cas_retention_bytes,
+    )
     process = subprocess.Popen(
         [str(binary), str(config_path)],
         cwd=config_path.parent,
