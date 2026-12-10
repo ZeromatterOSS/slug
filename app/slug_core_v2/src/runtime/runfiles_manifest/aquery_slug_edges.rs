@@ -1,5 +1,6 @@
 //! Declared producer edges borrowed from the accepted configured action closure.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
@@ -7,6 +8,7 @@ use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredAction;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutput;
+use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::SymlinkTarget;
@@ -15,6 +17,7 @@ use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::PackageIdentifier;
 use slug_identity_v2::TargetName;
 
+use super::cargo_build_script_fields as cargo_fields;
 use super::edges::EdgeAction;
 use super::edges::EdgeGraph;
 use super::edges::InputRef;
@@ -35,6 +38,26 @@ use crate::runtime::spawn_query_inputs::visit_declared_artifacts;
 use crate::runtime::symlink_action_equivalence::admitted_artifact_symlink;
 
 pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<EdgeGraph, String> {
+    collect_slug_projection(evaluation, false).map(|(graph, _)| graph)
+}
+
+pub(super) fn collect_slug_cargo_fields(
+    evaluation: &BuildCommandEvaluation,
+) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
+    let (graph, capture) = collect_slug_projection(evaluation, true)?;
+    Ok((graph, capture.expect("capture requested")))
+}
+
+fn collect_slug_projection(
+    evaluation: &BuildCommandEvaluation,
+    capture_cargo: bool,
+) -> Result<
+    (
+        EdgeGraph,
+        Option<Result<cargo_fields::CapturedSpawnFields, String>>,
+    ),
+    String,
+> {
     let mut graph = EdgeGraph {
         actions: Vec::new(),
         source_paths: Vec::new(),
@@ -195,7 +218,164 @@ pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<
         }
     }
     graph.source_paths = sources.paths.into_paths();
-    Ok(graph)
+    let capture =
+        capture_cargo.then(|| capture_slug_fields(evaluation, &graph, &owners, &produced));
+    Ok((graph, capture))
+}
+
+fn capture_slug_fields(
+    evaluation: &BuildCommandEvaluation,
+    graph: &EdgeGraph,
+    owners: &HashMap<AnalysisConfiguredTargetKey, usize>,
+    produced: &HashMap<(usize, &ActionOutput), InputRef>,
+) -> Result<cargo_fields::CapturedSpawnFields, String> {
+    use cargo_fields::CapturedArtifact;
+    use cargo_fields::CapturedSpawnFields;
+    use cargo_fields::FieldArtifactKind;
+
+    let mut selected = graph.actions.iter().enumerate().filter(|(_, row)| {
+        row.owner == cargo_fields::OWNER
+            && row.family == cargo_fields::FAMILY
+            && row.role == ConfigurationRole::Target
+    });
+    let (action, _) = selected
+        .next()
+        .ok_or("Slug cache-leaf target action is absent")?;
+    if selected.next().is_some() {
+        return Err("Slug cache-leaf target action is ambiguous".into());
+    }
+    let configured = evaluation
+        .analyses()
+        .flat_map(|node| node.actions())
+        .nth(action)
+        .ok_or("Slug cache-leaf action lost its configured producer")?;
+    let spawn = configured
+        .spawn_spec()
+        .ok_or("Slug cache-leaf action lacks a typed Spawn")?;
+    let argv = spawn
+        .render_argv_with_context(&slug_build_api_v2::NoopArgsDirectoryContext)
+        .map_err(|_| "Slug cache-leaf logical argv evaluation refused")?;
+    let mut bytes = 0;
+    let mut charge_bytes = |size| {
+        charge(
+            &mut bytes,
+            size,
+            cargo_fields::MAX_FIELD_BYTES,
+            "Slug cache-leaf field byte bound",
+        )
+    };
+    if argv.len() > cargo_fields::MAX_FIELDS
+        || spawn.environment().fixed().iter().len() > cargo_fields::MAX_FIELDS
+    {
+        return Err("Slug cache-leaf field count exceeds its bound".into());
+    }
+    for word in &argv {
+        charge_bytes(word.len())?;
+    }
+    let fixed = spawn
+        .environment()
+        .fixed()
+        .iter()
+        .map(|(name, value)| {
+            charge_bytes(name.len() + value.len())?;
+            Ok::<_, &'static str>((name.to_owned(), value.to_owned()))
+        })
+        .collect::<Result<_, _>>()?;
+    let coordinate =
+        |owner: &AnalysisConfiguredTargetKey, output: &ActionOutput| match produced_input(
+            owners, produced, owner, output,
+        )? {
+            InputRef::Produced { action, output } => Ok((action, output)),
+            _ => Err("Slug cache-leaf output lacks its exact producer coordinate"),
+        };
+    let shape = |output: &ActionOutput| match output.kind() {
+        ActionOutputKind::File => FieldArtifactKind::File,
+        ActionOutputKind::Directory => FieldArtifactKind::Directory,
+        ActionOutputKind::Symlink | ActionOutputKind::RunfilesTree => FieldArtifactKind::Other,
+    };
+    let mut inputs = BTreeMap::new();
+    let mut refusal = None;
+    let mut work = 0;
+    visit_declared_artifacts(spawn, |artifact| {
+        if refusal.is_some() {
+            return;
+        }
+        let result = (|| {
+            charge(
+                &mut work,
+                1,
+                MAX_INPUT_WORK,
+                "Slug cache-leaf input work bound",
+            )?;
+            let (producer, kind) = match artifact {
+                AnalysisArtifact::Derived { owner, output } => {
+                    (Some(coordinate(owner, output)?), shape(output))
+                }
+                AnalysisArtifact::Source(_) => (None, FieldArtifactKind::File),
+                AnalysisArtifact::WorkspaceStatus(_) => {
+                    return Err(
+                        "Slug cache-leaf fields reference an unsupported workspace-status role",
+                    );
+                }
+            };
+            let parts = artifact.path_parts();
+            let length = parts.as_slice().iter().map(|part| part.len()).sum();
+            charge_bytes(length)?;
+            let path = parts.as_slice().concat();
+            if let Some(previous) = inputs.insert(path, (producer, kind))
+                && previous != (producer, kind)
+            {
+                return Err("distinct Slug cache-leaf artifacts share an exec path");
+            }
+            if inputs.len() > cargo_fields::MAX_FIELDS {
+                return Err("Slug cache-leaf input count exceeds its bound");
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            refusal = Some(error);
+        }
+    })
+    .map_err(|_| "Slug cache-leaf declared artifact traversal refused")?;
+    if let Some(error) = refusal {
+        return Err(error.into());
+    }
+    let inputs = inputs
+        .into_iter()
+        .map(|(path, (producer, kind))| CapturedArtifact {
+            path,
+            producer,
+            kind,
+        })
+        .collect();
+    let owner = configured.context().owner().artifact_owner();
+    let outputs = configured.outputs();
+    let first = outputs
+        .first()
+        .ok_or("Slug cache-leaf action lacks its primary output")?;
+    let (producer, primary) = coordinate(&owner, first)?;
+    if producer != action || outputs.len() > cargo_fields::MAX_FIELDS {
+        return Err("Slug cache-leaf primary or output count is invalid".into());
+    }
+    let outputs = outputs
+        .iter()
+        .map(|output| {
+            charge_bytes(output.path().len())?;
+            Ok::<_, &'static str>(CapturedArtifact {
+                path: output.path().to_owned(),
+                producer: Some(coordinate(&owner, output)?),
+                kind: shape(output),
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(CapturedSpawnFields {
+        action,
+        primary,
+        argv,
+        fixed,
+        inputs,
+        outputs,
+    })
 }
 
 #[derive(Default)]

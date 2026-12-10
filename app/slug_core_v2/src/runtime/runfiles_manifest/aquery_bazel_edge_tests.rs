@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::DeclaredArgsObservation;
 use super::DeclaredEdge;
 #[cfg(feature = "installed-cquery-diagnostic")]
+use super::cargo_build_script_fields as cargo_fields;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::EdgeAction;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::EdgeGraph;
@@ -88,6 +90,19 @@ fn text<'a>(record: &'a Value, field: &str) -> Result<&'a str, String> {
     record[field]
         .as_str()
         .ok_or_else(|| format!("invalid Bazel {field} string"))
+}
+
+fn environment_pair(record: &Value) -> Result<(&str, &str), String> {
+    let key = text(record, "key")?;
+    if key.is_empty() {
+        return Err("invalid Bazel empty environment key".into());
+    }
+    // The pinned jsonproto printer omits default-valued proto3 strings.
+    let value = match record.get("value") {
+        None => "",
+        Some(value) => value.as_str().ok_or("invalid Bazel value string")?,
+    };
+    Ok((key, value))
 }
 
 fn id(value: &Value) -> Result<u32, String> {
@@ -537,6 +552,31 @@ fn repeated_source_symlink(
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
+    collect_bazel_projection(bytes, false).map(|(graph, _)| graph)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_cargo_fields(
+    bytes: &[u8],
+) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
+    let (graph, capture) = collect_bazel_projection(bytes, true)?;
+    Ok((
+        graph,
+        capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
+    ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn collect_bazel_projection(
+    bytes: &[u8],
+    capture_cargo: bool,
+) -> Result<
+    (
+        EdgeGraph,
+        Option<Result<cargo_fields::CapturedSpawnFields, String>>,
+    ),
+    String,
+> {
     use inventory::OutputPath;
 
     let raw_graph = read_graph(bytes)?;
@@ -666,7 +706,8 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
     let mut status_ids = [None; 2];
     let mut work_left = MAX_INPUT_WORK;
     let mut projected_memberships_left = MAX_EDGE_MEMBERSHIPS;
-    for (raw, action) in originals.into_iter().zip(&mut actions) {
+    let mut capture = None;
+    for (ordinal, (raw, action)) in originals.into_iter().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
             &index.sets,
@@ -766,11 +807,120 @@ pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
         action.inputs = Some(inputs);
         source_inputs.sort_unstable();
         action.source_inputs = source_inputs;
+        if capture_cargo
+            && action.owner == cargo_fields::OWNER
+            && action.family == cargo_fields::FAMILY
+            && action.role == inventory::ConfigurationRole::Target
+        {
+            capture = Some(if capture.is_some() {
+                Err("Bazel cache-leaf target action is ambiguous".into())
+            } else {
+                capture_cargo_fields(raw, ordinal, &index, &raw_inputs, &producers, &unproduced)
+            });
+        }
     }
-    Ok(EdgeGraph {
-        actions,
-        source_paths: source_paths.into_paths(),
-        source_visits,
+    Ok((
+        EdgeGraph {
+            actions,
+            source_paths: source_paths.into_paths(),
+            source_visits,
+        },
+        capture,
+    ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn capture_cargo_fields(
+    raw: &Value,
+    action: usize,
+    index: &BazelGraph<'_>,
+    raw_inputs: &HashSet<u32>,
+    producers: &HashMap<u32, (usize, usize)>,
+    unproduced: &HashMap<u32, UnproducedInput>,
+) -> Result<cargo_fields::CapturedSpawnFields, String> {
+    use cargo_fields::CapturedArtifact;
+    use cargo_fields::CapturedSpawnFields;
+    use cargo_fields::FieldArtifactKind;
+
+    let words = rows(raw, "arguments")?;
+    let fixed = rows(raw, "environmentVariables")?;
+    let outputs = rows(raw, "outputIds")?;
+    if words.is_empty() {
+        return Err("Bazel graph omitted the cache-leaf logical argv".into());
+    }
+    if [words.len(), fixed.len(), outputs.len(), raw_inputs.len()]
+        .into_iter()
+        .any(|len| len > cargo_fields::MAX_FIELDS)
+    {
+        return Err("Bazel cache-leaf field count exceeds its bound".into());
+    }
+    let mut bytes = cargo_fields::MAX_FIELD_BYTES;
+    let mut own = |value: &str| -> Result<String, String> {
+        debit(&mut bytes, value.len(), "Bazel cache-leaf field byte bound")?;
+        Ok(value.to_owned())
+    };
+    let argv = words
+        .iter()
+        .map(|word| own(word.as_str().ok_or("invalid Bazel cache-leaf argv word")?))
+        .collect::<Result<_, String>>()?;
+    let fixed = fixed
+        .iter()
+        .map(|entry| {
+            let (key, value) = environment_pair(entry)?;
+            Ok((own(key)?, own(value)?))
+        })
+        .collect::<Result<_, String>>()?;
+    let mut work = MAX_INPUT_WORK;
+    let mut artifact = |raw_id: u32| -> Result<CapturedArtifact, String> {
+        let row = lookup(&index.artifacts, raw_id, "artifact")?;
+        let components = metered_artifact_components(
+            &index.fragments,
+            id(&row["pathFragmentId"])?,
+            inventory::MAX_PATH_BYTES.min(bytes),
+            || debit(&mut work, 1, "Bazel cache-leaf path work bound"),
+        )?;
+        debit(
+            &mut bytes,
+            component_bytes(&components),
+            "Bazel cache-leaf field byte bound",
+        )?;
+        let producer = producers.get(&raw_id).copied();
+        if producer.is_none()
+            && !matches!(unproduced.get(&raw_id), Some(UnproducedInput::Source(_)))
+        {
+            return Err("Bazel cache-leaf field references an unsupported artifact kind".into());
+        }
+        Ok(CapturedArtifact {
+            path: components.join("/"),
+            producer,
+            kind: if flag(row, "isTreeArtifact")? {
+                FieldArtifactKind::Directory
+            } else {
+                FieldArtifactKind::File
+            },
+        })
+    };
+    let inputs = raw_inputs
+        .iter()
+        .map(|raw_id| artifact(*raw_id))
+        .collect::<Result<_, _>>()?;
+    let outputs = outputs
+        .iter()
+        .map(|raw_id| artifact(id(raw_id)?))
+        .collect::<Result<_, _>>()?;
+    let &(producer, primary) = optional_id(raw, "primaryOutputId")?
+        .and_then(|primary| producers.get(&primary))
+        .ok_or("Bazel cache-leaf action lacks its primary artifact")?;
+    if producer != action {
+        return Err("Bazel cache-leaf primary artifact is owned by another action".into());
+    }
+    Ok(CapturedSpawnFields {
+        action,
+        primary,
+        argv,
+        fixed,
+        inputs,
+        outputs,
     })
 }
 
@@ -986,10 +1136,8 @@ pub(super) fn read_bazel_declared_args(json: &[u8]) -> Result<DeclaredArgsObserv
     let fixed = rows(spawn, "environmentVariables")?
         .iter()
         .map(|pair| {
-            Ok((
-                text(pair, "key")?.to_owned(),
-                text(pair, "value")?.to_owned(),
-            ))
+            let (key, value) = environment_pair(pair)?;
+            Ok((key.to_owned(), value.to_owned()))
         })
         .collect::<Result<_, String>>()?;
     Ok(DeclaredArgsObservation {
@@ -1043,6 +1191,24 @@ pub(super) fn with_another_bazel_input_id(json: &[u8], relative_path: &str) -> V
     }
     assert!(replaced);
     serde_json::to_vec(&graph).unwrap()
+}
+
+#[test]
+fn bazel_environment_defaults_only_omitted_values_to_empty() {
+    for pair in [
+        serde_json::json!({"key": "FLAGS"}),
+        serde_json::json!({"key": "FLAGS", "value": ""}),
+    ] {
+        assert_eq!(environment_pair(&pair).unwrap(), ("FLAGS", ""));
+    }
+    for pair in [
+        serde_json::json!({"key": "FLAGS", "value": null}),
+        serde_json::json!({"key": "FLAGS", "value": 0}),
+        serde_json::json!({"value": "text"}),
+        serde_json::json!({"key": "", "value": "text"}),
+    ] {
+        assert!(environment_pair(&pair).is_err());
+    }
 }
 
 #[test]

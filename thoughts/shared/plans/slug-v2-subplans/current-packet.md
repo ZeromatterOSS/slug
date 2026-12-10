@@ -39,7 +39,9 @@ and runfiles reach 1,379 declarations without C++ or workspace-status inputs.
 
 Successful General repositories create Bazel's default empty `REPO.bazel`
 when no boundary exists. Three O3 model checks and native glob and lease
-checks pass. Ordered argv and fixed environment coverage remains open.
+checks pass. The pinned cache build-script argv and environment parse through
+the typed field grammar, including the authored Protoc execroot prefix.
+Paired ordered field coverage remains open.
 
 The protected Build shares repository replay, source certification, action
 planning and publication. Both exact targets refuse without admission.

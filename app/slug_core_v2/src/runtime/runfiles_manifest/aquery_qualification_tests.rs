@@ -5,6 +5,12 @@ use super::BuildCommandEvaluation;
 
 #[path = "aquery_bazel_edge_tests.rs"]
 mod bazel;
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_cargo_build_script_fields.rs"]
+mod cargo_build_script_fields;
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_cargo_build_script_qualification.rs"]
+mod cargo_build_script_qualification;
 #[path = "aquery_declared_args_tests.rs"]
 mod declared_args;
 #[cfg(feature = "installed-cquery-diagnostic")]

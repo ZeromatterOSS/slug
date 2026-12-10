@@ -476,6 +476,13 @@ pub(super) fn compare_generated_edges(
     bazel: &EdgeGraph,
     slug: &EdgeGraph,
 ) -> Result<Value, String> {
+    compare_generated_edges_and_pair(bazel, slug).map(|(report, _)| report)
+}
+
+pub(super) fn compare_generated_edges_and_pair(
+    bazel: &EdgeGraph,
+    slug: &EdgeGraph,
+) -> Result<(Value, Vec<usize>), String> {
     let (counterparts, configurations, shared_bazel_symlinks) = pair_actions(bazel, slug)?;
     let mut families = BTreeMap::<&str, FamilyReport>::new();
     let mut comparable_consumers = 0;
@@ -529,7 +536,7 @@ pub(super) fn compare_generated_edges(
         .sum();
     let unsupported_consumers = bazel.actions.len() - comparable_consumers;
     let examples = family_examples(&families);
-    Ok(json!({
+    let report = json!({
         "scope": "declared generated artifacts and workspace status",
         "paired_actions": bazel.actions.len(),
         "paired_configurations": configurations,
@@ -543,7 +550,8 @@ pub(super) fn compare_generated_edges(
         "edges_equal": unsupported_consumers == 0 && differing_consumers == 0,
         "family_examples": examples,
         "omitted_families": families.len() - examples.len(),
-    }))
+    });
+    Ok((report, counterparts))
 }
 
 #[cfg(test)]

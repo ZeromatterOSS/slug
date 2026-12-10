@@ -66,16 +66,27 @@ fn read_pinned(fixture: &Value, field: &str, digest_field: &str, limit: u64) -> 
     bytes
 }
 
+pub(super) fn manifest() -> Value {
+    let manifest = std::env::var_os("SLUG_AQUERY_EDGE_FIXTURE")
+        .expect("set SLUG_AQUERY_EDGE_FIXTURE to the qualification manifest");
+    let manifest = read_bounded(Path::new(&manifest), "fixture manifest", MANIFEST_BYTES);
+    serde_json::from_slice(&manifest).expect("invalid qualification manifest JSON")
+}
+
+pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
+    read_bounded(
+        Path::new(string(fixture, "bazel_graph")),
+        "bazel_graph",
+        BAZEL_GRAPH_BYTES,
+    )
+}
+
 pub(super) fn prepared_aquery(
     target: &str,
     check_bazel_graph: impl FnOnce(&[u8]),
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
-    let manifest = std::env::var_os("SLUG_AQUERY_EDGE_FIXTURE")
-        .expect("set SLUG_AQUERY_EDGE_FIXTURE to the qualification manifest");
-    let manifest = read_bounded(Path::new(&manifest), "fixture manifest", MANIFEST_BYTES);
-    let fixture: Value =
-        serde_json::from_slice(&manifest).expect("invalid qualification manifest JSON");
+    let fixture = manifest();
     let workspace = Path::new(string(&fixture, "workspace"));
     assert!(
         workspace.is_absolute(),
@@ -113,12 +124,7 @@ pub(super) fn prepared_aquery(
         .expect("invalid canonical repository environment");
     let helper = read_pinned(&fixture, "helper", "helper_sha256", HELPER_BYTES);
     let admission = read_pinned(&fixture, "admission", "admission_sha256", ADMISSION_BYTES);
-    let bazel_graph = read_bounded(
-        Path::new(string(&fixture, "bazel_graph")),
-        "bazel_graph",
-        BAZEL_GRAPH_BYTES,
-    );
-    check_bazel_graph(&bazel_graph);
+    check_bazel_graph(&bazel_graph(&fixture));
     // The installed constructor normally receives embedded bytes. The isolated
     // qualification process owns this pair for the same lifetime.
     let runtime = WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
