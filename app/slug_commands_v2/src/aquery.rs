@@ -29,6 +29,7 @@ use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
 use crate::common::bzlmod_registry_urls;
+use crate::common::command_configuration_occurrence;
 use crate::common::parse_bool_flag;
 use crate::common::parse_query_expression_for;
 use crate::common::repository_environment_overrides;
@@ -111,7 +112,12 @@ impl AqueryRequest {
         let mut distdirs = Vec::new();
         let mut repository_cache = None;
         for flag in &parsed.flags {
-            if let Some(occurrence) = starlark_configuration_occurrence(flag)? {
+            let occurrence = if flag.name == "compilation_mode" {
+                command_configuration_occurrence(flag)?
+            } else {
+                starlark_configuration_occurrence(flag)?
+            };
+            if let Some(occurrence) = occurrence {
                 configuration.push(occurrence);
                 continue;
             }
@@ -271,17 +277,44 @@ mod tests {
         assert!(filter.is_match("Rustc"));
         assert!(!filter.is_match("RustcMetadata"));
 
-        for flag in [
-            "--noshow_progress=false",
-            "--distdir=",
-            "--distdir",
-            "--compilation_mode=opt",
-        ] {
+        for flag in ["--noshow_progress=false", "--distdir=", "--distdir"] {
             assert!(
                 matches!(
                     AqueryRequest::parse(&["//pkg:probe", flag]),
                     Err(CommandParseError::InvalidFlagValue { .. })
                 ),
+                "{flag}"
+            );
+        }
+    }
+
+    #[test]
+    fn aquery_admits_compilation_mode_with_the_shared_configured_parser() {
+        let args = [
+            "//pkg:probe",
+            "--compilation_mode=opt",
+            "--//:setting=selected",
+        ];
+        let aquery = AqueryRequest::parse(&args).unwrap();
+        assert_eq!(
+            aquery.configuration_overlay,
+            crate::build::BuildRequest::parse(&args)
+                .unwrap()
+                .configuration_overlay,
+        );
+        assert_eq!(
+            aquery.configuration_overlay,
+            crate::cquery::CqueryRequest::parse(&args)
+                .unwrap()
+                .configuration_overlay,
+        );
+        for flag in [
+            "--compilation_mode",
+            "--nocompilation_mode",
+            "--host_compilation_mode=opt",
+        ] {
+            assert!(
+                AqueryRequest::parse(&["//pkg:probe", flag]).is_err(),
                 "{flag}"
             );
         }

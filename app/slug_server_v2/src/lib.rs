@@ -22,6 +22,7 @@ use slug_bzlmod_v2::BzlmodEnvironmentPolicyKey;
 use slug_bzlmod_v2::LockfileMode;
 use slug_configuration_v2::CommandConfigurationOccurrence;
 use slug_configuration_v2::CommandConfigurationOverlay;
+use slug_configuration_v2::NativeCommandOption;
 use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::ProcessHostOwner;
@@ -559,6 +560,37 @@ impl Daemon {
         registry_urls: Vec<String>,
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
     ) -> QueryResult {
+        self.query_with_repository_environment_and_distdirs(
+            expression,
+            order,
+            output_format,
+            graph_factored,
+            policy,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            &[],
+            None,
+        )
+    }
+
+    pub(crate) fn query_with_repository_environment_and_distdirs(
+        &mut self,
+        expression: &str,
+        order: QueryOrder,
+        output_format: &str,
+        graph_factored: bool,
+        policy: QueryPolicy,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: Vec<String>,
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        raw_distdirs: &[String],
+        repository_cache: Option<&str>,
+    ) -> QueryResult {
         let completion = match output_format {
             "text" | "label" | "graph" | "package" => QueryOutputCompletion::Standard,
             "label_kind" => QueryOutputCompletion::LabelKind,
@@ -569,6 +601,17 @@ impl Daemon {
                 );
             }
         };
+        let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+            &self.workspace,
+            raw_distdirs,
+            repository_cache,
+        ) {
+            Ok(policy) => policy,
+            Err(error) => return QueryResult::error(2, &error),
+        };
+        #[cfg(test)]
+        self.forwarded_archive_distdirs
+            .push(archive_distdirs.clone());
         let invalidated = match self.observations.observe(&self.workspace) {
             Ok(observations) => observations,
             Err(error) => {
@@ -587,17 +630,20 @@ impl Daemon {
         #[cfg(test)]
         self.forwarded_repository_environments
             .push(repository_environment.clone());
-        let accepted = match self.runtime.query_command_with_repository_environment(
-            expression,
-            order,
-            policy,
-            command_policy,
-            environment_policy,
-            lockfile_mode,
-            &registry_urls,
-            repository_environment,
-            completion,
-        ) {
+        let accepted = match self
+            .runtime
+            .query_command_with_repository_environment_and_distdirs(
+                expression,
+                order,
+                policy,
+                command_policy,
+                environment_policy,
+                lockfile_mode,
+                &registry_urls,
+                repository_environment,
+                completion,
+                archive_distdirs,
+            ) {
             Ok(accepted) => accepted,
             Err(error) => return QueryResult::query_error(&error, invalidated),
         };
@@ -855,24 +901,34 @@ impl Daemon {
         repository_cache: Option<&str>,
     ) -> QueryResult {
         for occurrence in configuration_overlay.iter() {
-            let CommandConfigurationOccurrence::Starlark {
-                apparent_label,
-                raw_value,
-                negated,
-            } = occurrence
-            else {
-                return aquery_error_result(
-                    2,
-                    "aquery accepts only Starlark build-setting overrides",
-                    0,
-                );
-            };
-            if let Err(error) = CommandConfigurationOccurrence::validate_apparent_starlark_flag(
-                apparent_label,
-                raw_value.as_deref(),
-                *negated,
-            ) {
-                return aquery_error_result(2, &error, 0);
+            match occurrence {
+                CommandConfigurationOccurrence::Native {
+                    option: NativeCommandOption::CompilationMode,
+                    raw_value: Some(_),
+                    negated: false,
+                } => {}
+                CommandConfigurationOccurrence::Starlark {
+                    apparent_label,
+                    raw_value,
+                    negated,
+                } => {
+                    if let Err(error) =
+                        CommandConfigurationOccurrence::validate_apparent_starlark_flag(
+                            apparent_label,
+                            raw_value.as_deref(),
+                            *negated,
+                        )
+                    {
+                        return aquery_error_result(2, &error, 0);
+                    }
+                }
+                _ => {
+                    return aquery_error_result(
+                        2,
+                        "aquery accepts only Starlark build-setting and compilation-mode overrides",
+                        0,
+                    );
+                }
             }
         }
         let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(

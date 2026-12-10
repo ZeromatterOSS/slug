@@ -13,6 +13,7 @@ use slug_commands_v2::QueryOutputFormat;
 use slug_commands_v2::normalize_bzlmod_environment_value;
 use slug_commands_v2::query::QueryRequest;
 use slug_core_v2::error::json_escape;
+use slug_core_v2::runtime::ArchiveDistdirPolicy;
 use slug_core_v2::runtime::QueryError;
 use slug_core_v2::runtime::QueryOutputCompletion;
 use slug_core_v2::runtime::TerminalOutput;
@@ -31,6 +32,14 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
     let request = match QueryRequest::parse_at_workspace(&argv, &workspace) {
         Ok(request) => request,
         Err(error) => return super::emit_result(CommandKind::Query, argv, Err(error)),
+    };
+    let archive_distdirs = match ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace,
+        &request.distdirs,
+        request.repository_cache.as_deref(),
+    ) {
+        Ok(policy) => policy,
+        Err(error) => return emit_error(2, &error, "one-shot"),
     };
     let repository_environment = match super::repository_environment::capture_repository_environment(
         &workspace,
@@ -77,7 +86,7 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         .new_runtime(&workspace)
         .map_err(QueryError::evaluation)
         .and_then(|runtime| {
-            runtime.query_command_with_repository_environment(
+            runtime.query_command_with_repository_environment_and_distdirs(
                 &request.expression,
                 request.order,
                 request.policy,
@@ -87,6 +96,7 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
                 &request.registry_urls,
                 repository_environment,
                 completion,
+                archive_distdirs,
             )
         }) {
         Ok(accepted) => accepted,
@@ -147,6 +157,8 @@ fn run_daemon_query(
         output: request.output.to_string(),
         graph_factored: request.graph_factored,
         strict_test_suite: request.policy.strict_test_suite,
+        distdirs: request.distdirs,
+        repository_cache: request.repository_cache,
         bzlmod,
         repository_environment,
     };

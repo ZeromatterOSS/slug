@@ -89,6 +89,8 @@ Bazel 9.2 Stage 0 at `1668aa088` builds the 94,932,128-byte O3 release in
 251.04 s (SHA-256 `95aa562431f2cd695a070bbdf975a86249ae1583c50ee734d3f10ff16266bb71`).
 The worker matches its pin, and the release passes one-shot and retained-daemon
 Query. The handoff reached cleanup of Bazel's read-only output before Stage 1.
+Seven O3 controls cover the shared target compilation mode in Aquery and
+request-local cache, distdir and lockfile flags in loading Query.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

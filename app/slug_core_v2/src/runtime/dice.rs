@@ -8715,6 +8715,34 @@ impl WorkspaceRuntime {
         repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
         completion: QueryOutputCompletion,
     ) -> Result<AcceptedCommand<Arc<Result<QueryOutput, QueryError>>>, QueryError> {
+        self.query_command_with_repository_environment_and_distdirs(
+            expression,
+            order,
+            policy,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            completion,
+            crate::runtime::ArchiveDistdirPolicy::default(),
+        )
+    }
+
+    /// Evaluate loading Query with request-owned local archive candidates.
+    pub fn query_command_with_repository_environment_and_distdirs(
+        &self,
+        expression: &str,
+        order: QueryOrder,
+        policy: QueryPolicy,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        completion: QueryOutputCompletion,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+    ) -> Result<AcceptedCommand<Arc<Result<QueryOutput, QueryError>>>, QueryError> {
         let registry_urls = RegistryUrls::from_request(&self.workspace, registry_urls)
             .map_err(|error| QueryError::evaluation(error.to_string()))?;
         let root = RootQueryCommandObservationKey::new(
@@ -8726,7 +8754,7 @@ impl WorkspaceRuntime {
             completion,
         )?;
         let request = NativeDemandRequestInputBundle {
-            archive_distdirs: crate::runtime::ArchiveDistdirPolicy::default(),
+            archive_distdirs,
             runtime_sources: None,
             guest_namespace: None,
             command_policy,

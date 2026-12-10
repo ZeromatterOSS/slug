@@ -120,6 +120,10 @@ pub struct QueryRequest {
     pub graph_factored: bool,
     #[serde(default)]
     pub strict_test_suite: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub distdirs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_cache: Option<String>,
     #[serde(default)]
     pub bzlmod: BzlmodRequestInputs,
     #[serde(default)]
@@ -671,7 +675,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                     };
                 }
             };
-            let result = daemon.query_with_repository_environment(
+            let result = daemon.query_with_repository_environment_and_distdirs(
                 &request.expression,
                 order,
                 &request.output,
@@ -684,6 +688,8 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 lockfile_mode,
                 registry_urls,
                 repository_environment,
+                &request.distdirs,
+                request.repository_cache.as_deref(),
             );
             DaemonResponse {
                 exit_code: result.exit_code,
@@ -953,6 +959,8 @@ pub fn send_query_request(
             output: request.output.clone(),
             graph_factored: request.graph_factored,
             strict_test_suite: request.strict_test_suite,
+            distdirs: request.distdirs.clone(),
+            repository_cache: request.repository_cache.clone(),
             bzlmod: request.bzlmod.clone(),
             repository_environment: request.repository_environment.clone(),
         }),

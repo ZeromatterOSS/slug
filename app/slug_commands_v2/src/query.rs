@@ -20,6 +20,8 @@ use crate::common::CommandParseError;
 use crate::common::ParsedFlag;
 use crate::common::QueryOutputFormat;
 use crate::common::RepositoryEnvironmentOverride;
+use crate::common::archive_distdir_value;
+use crate::common::archive_repository_cache_value;
 use crate::common::bzlmod_command_policy;
 use crate::common::bzlmod_command_policy_for_workspace;
 use crate::common::bzlmod_lockfile_mode;
@@ -42,6 +44,8 @@ pub struct QueryRequest {
     pub bzlmod_policy: BzlmodCommandPolicyKey,
     pub lockfile_mode: LockfileMode,
     pub registry_urls: Vec<String>,
+    pub distdirs: Vec<String>,
+    pub repository_cache: Option<String>,
     pub repository_environment_overrides: Vec<RepositoryEnvironmentOverride>,
 }
 
@@ -67,10 +71,13 @@ pub(crate) fn parse_query_like(
     let repository_environment_overrides = repository_environment_overrides(&parsed.flags)?;
     let expression = parse_query_expression_for(command, &parsed.positionals)?;
     let output = output_format(&parsed.flags);
+    let mut distdirs = Vec::new();
+    let mut repository_cache = None;
     let (order, graph_factored, policy, bzlmod_policy, lockfile_mode, registry_urls) = if command
         == CommandKind::Query
     {
-        let (order, graph_factored, policy) = validate_query_flags(&parsed.flags)?;
+        let (order, graph_factored, policy) =
+            validate_query_flags(&parsed.flags, &mut distdirs, &mut repository_cache)?;
         (
             order,
             graph_factored,
@@ -79,7 +86,7 @@ pub(crate) fn parse_query_like(
                 Some(workspace) => bzlmod_command_policy_for_workspace(&parsed.flags, workspace)?,
                 None => bzlmod_command_policy(&parsed.flags)?,
             },
-            bzlmod_lockfile_mode(&[])?,
+            bzlmod_lockfile_mode(&parsed.flags)?,
             bzlmod_registry_urls(&parsed.flags)?,
         )
     } else {
@@ -102,12 +109,16 @@ pub(crate) fn parse_query_like(
         bzlmod_policy,
         lockfile_mode,
         registry_urls,
+        distdirs,
+        repository_cache,
         repository_environment_overrides,
     })
 }
 
 fn validate_query_flags(
     flags: &[ParsedFlag],
+    distdirs: &mut Vec<String>,
+    repository_cache: &mut Option<String>,
 ) -> Result<(QueryOrder, bool, QueryPolicy), CommandParseError> {
     let mut order = QueryOrder::Auto;
     let mut graph_factored = true;
@@ -151,7 +162,9 @@ fn validate_query_flags(
             "registry" => {
                 required_query_flag_value(flag, "a non-empty registry URL")?;
             }
-            "repo_env" => {}
+            "distdir" => distdirs.push(archive_distdir_value(flag)?),
+            "repository_cache" => *repository_cache = archive_repository_cache_value(flag)?,
+            "repo_env" | "lockfile_mode" => {}
             "override_module" => {
                 flag.value
                     .as_deref()
@@ -203,6 +216,44 @@ fn validate_query_flags(
 #[cfg(test)]
 mod label_flag_boundary_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn loading_query_parses_local_repository_flags() {
+        let parsed = QueryRequest::parse(&[
+            "//:probe",
+            "--registry=file:///local/registry",
+            "--distdir=archive",
+            "--distdir=/mirror",
+            "--distdir=archive",
+            "--repository_cache=old",
+            "--repository_cache=cache",
+            "--lockfile_mode=off",
+        ])
+        .unwrap();
+        assert_eq!(parsed.registry_urls, ["file:///local/registry"]);
+        assert_eq!(parsed.distdirs, ["archive", "/mirror", "archive"]);
+        assert_eq!(parsed.repository_cache.as_deref(), Some("cache"));
+        assert_eq!(parsed.lockfile_mode, LockfileMode::Off);
+
+        let reset = QueryRequest::parse(&[
+            "//:probe",
+            "--repository_cache=cache",
+            "--repository_cache=",
+        ])
+        .unwrap();
+        assert!(reset.repository_cache.is_none());
+        assert_eq!(reset.lockfile_mode, LockfileMode::Update);
+
+        for bad in [
+            "--distdir",
+            "--distdir=",
+            "--repository_cache",
+            "--lockfile_mode=bad",
+        ] {
+            assert!(QueryRequest::parse(&["//:probe", bad]).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn nodep_and_implicit_query_filters_remain_unsupported() {

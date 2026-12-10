@@ -135,6 +135,8 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
                 output: "label".to_owned(),
                 graph_factored: true,
                 strict_test_suite: false,
+                distdirs: Vec::new(),
+                repository_cache: None,
                 bzlmod: Default::default(),
                 repository_environment: RepositoryEnvironmentRequestInputs {
                     entries: entries.clone(),
@@ -454,7 +456,8 @@ writer = rule(implementation = _writer, attrs = {'name_part': attr.string()})
         "\
 load('//:defs.bzl', 'writer')
 config_setting(name = 'selected', flag_values = {'//:setting': 'selected'})
-writer(name = 'probe', name_part = select({':selected': 'selected', '//conditions:default': 'original'}))
+config_setting(name = 'optimized', values = {'compilation_mode': 'opt'})
+writer(name = 'probe', name_part = select({':selected': 'selected', '//conditions:default': 'original'}) + select({':optimized': '-opt', '//conditions:default': ''}))
 ",
     );
     let wire = |configuration_overlay, distdirs| {
@@ -486,6 +489,15 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
         "./mirror/../archives".to_owned(),
     ];
     let changed = wire(root_setting_overlay(Some("selected")), ordered);
+    let optimized = wire(
+        vec![CommandConfigurationOccurrence::native(
+            NativeCommandOption::CompilationMode,
+            Some("opt"),
+            false,
+        )]
+        .into(),
+        Vec::new(),
+    );
     let mut daemon = Daemon::new(&workspace).unwrap();
     let mut baseline = None;
     for (request, output, paths) in [
@@ -499,6 +511,7 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
                 workspace.join("archives"),
             ],
         ),
+        (&optimized, "original-opt", Vec::new()),
         (&default, "original", Vec::new()),
     ] {
         let response = handle_request(&mut daemon, &request.to_string());
@@ -540,7 +553,23 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
             scope(CommandConfigurationOccurrence::extra_toolchains(
                 "//:setting",
             )),
-            "only Starlark build-setting overrides",
+            "only Starlark build-setting and compilation-mode overrides",
+        ),
+        (
+            scope(CommandConfigurationOccurrence::native(
+                NativeCommandOption::HostCompilationMode,
+                Some("opt"),
+                false,
+            )),
+            "only Starlark build-setting and compilation-mode overrides",
+        ),
+        (
+            scope(CommandConfigurationOccurrence::native(
+                NativeCommandOption::CompilationMode,
+                None::<&str>,
+                true,
+            )),
+            "only Starlark build-setting and compilation-mode overrides",
         ),
         (
             scope(CommandConfigurationOccurrence::starlark(
@@ -1232,6 +1261,8 @@ fn tagged_query_protocol_carries_output_and_preserves_old_request_defaults() {
         output: "graph".to_owned(),
         graph_factored: false,
         strict_test_suite: true,
+        distdirs: Vec::new(),
+        repository_cache: None,
         bzlmod: BzlmodRequestInputs::default(),
         repository_environment: Default::default(),
     });
@@ -1255,6 +1286,72 @@ fn tagged_query_protocol_carries_output_and_preserves_old_request_defaults() {
     assert!(old.graph_factored);
     assert!(!old.strict_test_suite);
     assert_eq!(old.bzlmod, BzlmodRequestInputs::default());
+    assert!(old.distdirs.is_empty());
+    assert!(old.repository_cache.is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn loading_query_archive_policy_is_request_local() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path().canonicalize().unwrap();
+    let registry =
+        source_staging_workspace::write_local_module(&workspace, "module(name = 'demo')\n");
+    let build = workspace.join("BUILD.bazel");
+    write(&build, "filegroup(name = 'probe')\n");
+    let mut daemon = Daemon::new(&workspace).unwrap();
+    let wire = |distdirs, repository_cache| {
+        serde_json::to_string(&DaemonRequest::Query(QueryRequest {
+            expression: "//:probe".to_owned(),
+            order_output: "auto".to_owned(),
+            output: "label".to_owned(),
+            graph_factored: true,
+            strict_test_suite: false,
+            distdirs,
+            repository_cache,
+            bzlmod: BzlmodRequestInputs {
+                registry_urls: vec![registry.clone()],
+                lockfile_mode: "off".to_owned(),
+                ..Default::default()
+            },
+            repository_environment: Default::default(),
+        }))
+        .unwrap()
+    };
+
+    let distdirs = vec!["unused/../mirror".to_owned(), "/archives".to_owned()];
+    let response = handle_request(&mut daemon, &wire(distdirs, Some("./cache".to_owned())));
+    assert_eq!(response.exit_code, 0, "{response:?}");
+    assert_eq!(response.stdout, "//:probe\n");
+    let policies = daemon.take_forwarded_archive_distdirs_for_test();
+    assert_eq!(policies.len(), 1);
+    assert_eq!(policies[0].paths().len(), 2);
+    assert_eq!(policies[0].paths()[0].as_path(), workspace.join("mirror"));
+    assert_eq!(policies[0].paths()[1].as_path(), Path::new("/archives"));
+    assert_eq!(
+        policies[0].repository_cache().unwrap().as_path(),
+        workspace.join("cache")
+    );
+    assert_eq!(
+        daemon.take_forwarded_bzlmod_inputs_for_test()[0].lockfile_mode,
+        "off"
+    );
+
+    write(&build, "filegroup(name = 'probe')\n# changed\n");
+    let invalid = wire(Vec::new(), Some("bad\0cache".to_owned()));
+    let response = handle_request(&mut daemon, &invalid);
+    assert_eq!(response.exit_code, 2, "{response:?}");
+    assert_eq!(response.invalidated_files, 0);
+    assert!(stderr_text(&response.stderr).contains("--repository_cache"));
+    assert!(daemon.take_forwarded_archive_distdirs_for_test().is_empty());
+
+    let response = handle_request(&mut daemon, &wire(Vec::new(), None));
+    assert_eq!(response.exit_code, 0, "{response:?}");
+    assert!(response.invalidated_files > 0);
+    let policies = daemon.take_forwarded_archive_distdirs_for_test();
+    assert_eq!(policies.len(), 1);
+    assert!(policies[0].paths().is_empty());
+    assert!(policies[0].repository_cache().is_none());
 }
 
 #[test]
@@ -4049,6 +4146,8 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
             output: "label".into(),
             graph_factored: true,
             strict_test_suite: false,
+            distdirs: Vec::new(),
+            repository_cache: None,
             bzlmod: BzlmodRequestInputs {
                 lockfile_mode: "off".into(),
                 registry_urls: vec![registry.clone()],
