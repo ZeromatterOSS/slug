@@ -54,7 +54,9 @@ impl ActionChainStepResult {
             _ => None,
         }
     }
-    pub(crate) fn worker_receipt(&self) -> Option<&RemoteExecutionResult> {
+    /// Authenticated REAPI evidence for this step, including typed support actions.
+    #[doc(hidden)]
+    pub fn worker_receipt(&self) -> Option<&RemoteExecutionResult> {
         match self {
             Self::ArtifactSymlink(alias) => alias.worker_receipt(),
             Self::NativeSymlinkTree { receipt, .. } | Self::NativeRunfilesTree { receipt, .. } => {

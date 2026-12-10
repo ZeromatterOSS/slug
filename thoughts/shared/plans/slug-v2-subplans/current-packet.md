@@ -42,7 +42,9 @@ when no boundary exists. Three O3 model checks and native glob and lease
 checks pass. The pinned cache build-script argv and environment parse through
 the typed field grammar, including the authored Protoc execroot prefix.
 Slug retains declaration order beside its canonical execution map. Eleven
-configuration and eight Core O3 checks pass. Paired field coverage is open.
+configuration and eight Core O3 checks pass. The cache build-script pair
+matches ordered argv and 60 total fields. `CARGO_ENCODED_RUSTFLAGS` is the
+remaining unmodeled fixed value in that pair.
 
 The protected Build shares repository replay, source certification, action
 planning and publication. Both exact targets refuse without admission.
@@ -52,11 +54,13 @@ certificates reuse exact demanded bytes after a fresh rooted frame check.
 Five O3 native controls cover Process finalization, layered roots, Archive
 replay, foreign scope and charged rereads on bare roots.
 
-The protected O3 LALRPOP Build passes in 1,030.95 s at 3,327,392 KiB peak RSS.
-NativeLink produces nonempty `syntax/grammar.rs` and Rustc consumes that exact
-tree. Slug publishes the requested `.rlib`. The plan has 823 steps and 562
-REAPI results on this route. Durable CAS retains 1,116,512,902 bytes, above
-the prior 1 GB fixture cap. The scratch guard remains 8 GiB.
+The protected O3 LALRPOP Build verifies nonempty `syntax/grammar.rs`, its
+consumption by Rustc, and publication of the requested `.rlib`. The 1,030.95 s
+ordinary transport run has 562 REAPI results. The Bazel-built worker replay
+takes 1,114.21 s at 3,342,648 KiB peak RSS. All 823 planned actions have cold
+REAPI receipts, including 261 native support actions. Both runs give the same
+generation, compiler and Tree digests. Durable CAS retains about 1.12 GB under
+the 8 GiB scratch guard.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
