@@ -190,6 +190,22 @@ impl ImageDescriptorReservation {
     pub fn charged_bytes(&self) -> usize {
         self.charged
     }
+
+    /// Return excess credit after the storage it covered has been released.
+    /// A retained amount above this reservation's charge is an overflow.
+    pub fn shrink_to(&mut self, retained: usize) -> Result<(), ImageDescriptorBudgetError> {
+        let released = self
+            .charged
+            .checked_sub(retained)
+            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
+        self.charged = retained;
+        self.budget
+            .0
+            .used
+            .fetch_sub(released, AtomicOrdering::AcqRel);
+        Ok(())
+    }
+
     pub fn same_budget(&self, budget: &ImageDescriptorBudget) -> bool {
         self.budget.same_instance(budget)
     }

@@ -67,6 +67,12 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
         .sum();
     let descriptors = 4096
         + 4 * std::mem::size_of_val(&selected.repository_validations()[0])
+        + std::mem::size_of_val(selected.repository_requests())
+        + selected.repository_validations()[0]
+            .scope()
+            .workspace
+            .retained_storage_bytes()
+            .unwrap()
         + rows.len() * (8 * std::mem::size_of::<PathObservationDemand>() + 256);
     assert_eq!(
         selected.source_selection_storage_bytes(),
@@ -79,7 +85,7 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
             .partition_command_sources(&RepositorySourceSnapshotEpoch::revoked()),
         original
     );
-    let selected = selected.partition_command_sources(&epoch);
+    let mut selected = selected.partition_command_sources(&epoch);
     let mut expected = vec![image, scoped];
     expected.sort_unstable();
     assert_eq!(selected.command_paths(), expected);
@@ -89,4 +95,29 @@ fn command_source_partition_keeps_host_and_other_materialization_validation() {
     assert_eq!(selected.repository_validations().len(), 1);
     assert!(selected.repository_validations()[0].paths().is_empty());
     assert!(Arc::ptr_eq(&selected.repository_requests()[0], &repository));
+
+    let scope = selected.repository_validations()[0].scope();
+    assert!(!scope.module_name.is_heap_allocated());
+    let retained = 6 * std::mem::size_of::<[usize; 2]>()
+        + std::mem::size_of_val(selected.repository_requests())
+        + std::mem::size_of_val(selected.repository_validations())
+        + std::mem::size_of_val(selected.unscoped_paths())
+        + std::mem::size_of_val(selected.command_paths())
+        + scope.workspace.retained_storage_bytes().unwrap()
+        + backing;
+    assert_eq!(
+        selected.retained_source_selection_storage_bytes(),
+        Some(retained)
+    );
+
+    let name = compact_str::CompactString::with_capacity(96);
+    let name_bytes = name.capacity();
+    assert!(name.is_heap_allocated());
+    Arc::get_mut(&mut selected.repository_validations).unwrap()[0]
+        .scope
+        .module_name = name;
+    assert_eq!(
+        selected.retained_source_selection_storage_bytes(),
+        Some(retained + name_bytes)
+    );
 }

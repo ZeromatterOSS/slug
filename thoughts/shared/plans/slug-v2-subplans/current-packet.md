@@ -12,12 +12,12 @@ also pass on both CLI routes. Default O3 CLI checks cover Execute refusal,
 configured label restoration and daemon recovery. [Configured query][configured-frontier]
 [Protected checks][installed-sweep]
 
-The whole protected O3 self-query replays all 903 locked Generate entries.
-It clears source selection and the Source merge reservation. Physical
-reobservation then requests 18,222,176 bytes with 534,622,372 bytes live in the
-536,870,912-byte bank. The request covers 28,390 demands across 433 roots.
-The run exits 2 in 625.08 s at 4,404,940 KiB peak RSS. Six focused merge and
-revision checks pass at O3. The supervised scratch retires.
+The whole protected O3 self-query exits 0 and returns exactly
+`@@//app/slug_cli_v2:slug` in 624.03 s at 4,643,056 KiB peak RSS. Retiring
+selection scratch before reobservation clears the retained-bank refusal under
+the existing 512 MiB limit. Six focused O3 checks pass on the final code.
+The supervised scratch retires. The protected Cargo build-script action
+query is the next correctness gate.
 
 ### Configured publication
 
@@ -118,7 +118,7 @@ the configured correctness gate. See [bootstrap readiness][readiness].
 
 The previous live packet preserves the original correctness receipts, resource
 refusals and retention measurements. Both histories keep their original links
-and ordering. [Recent history][previous-packet]
+and ordering. [Recent history][previous-packet] [Prior physical refusal][physical-refusal]
 
 - [Input custody, CPU profiles and staged Archive realization](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L8-L147).
 - [Configured publication, File cover and guarded closure](https://github.com/ZeromatterOSS/slug/blob/b218b2cf2ba055d15e229300990a9a10e2061ea0/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L149-L267).
@@ -148,3 +148,5 @@ and ordering. [Recent history][previous-packet]
 [startup-query]: wp1225-query-startup-2026-11-29.json
 
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
+
+[physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19

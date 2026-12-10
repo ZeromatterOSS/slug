@@ -201,6 +201,17 @@ impl SelectedRepositoryValidation {
     }
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn selection_scope_backing_bytes(scope: &RepositorySourceScope) -> Option<(usize, usize)> {
+    let workspace = scope.workspace.retained_storage_bytes()?;
+    let name = if scope.module_name.is_heap_allocated() {
+        scope.module_name.capacity()
+    } else {
+        0
+    };
+    Some((workspace, name))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Allocative)]
 pub(super) struct SelectedWorkspaceDemands {
     repository_requests: Arc<[Arc<RepositoryMaterializationRequest>]>,
@@ -255,7 +266,20 @@ impl SelectedWorkspaceDemands {
             .repository_validations
             .len()
             .checked_mul(4 * std::mem::size_of::<SelectedRepositoryValidation>())?
+            .checked_add(std::mem::size_of_val(self.repository_requests()))?
+            .checked_add(std::mem::size_of_val(self.download_requests()))?
             .checked_add(4096)?;
+        let bytes = self
+            .repository_validations
+            .iter()
+            .try_fold(bytes, |bytes, row| {
+                // A cloned validation scope shares the workspace backing and can
+                // own a second allocation for its module name during partition.
+                let (workspace, name) = selection_scope_backing_bytes(row.scope())?;
+                bytes
+                    .checked_add(workspace)?
+                    .checked_add(name.checked_mul(2)?)
+            })?;
         self.unscoped_paths
             .iter()
             .chain(self.command_paths.iter())
@@ -268,6 +292,37 @@ impl SelectedWorkspaceDemands {
                 total
                     .checked_add(row_storage)?
                     .checked_add(demand.path().retained_storage_bytes()?)
+            })
+    }
+
+    #[cfg(any(test, target_os = "linux"))]
+    pub(super) fn retained_source_selection_storage_bytes(&self) -> Option<usize> {
+        fn slice_bytes<T>(slice: &[T]) -> Option<usize> {
+            let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
+                .extend(std::alloc::Layout::for_value(slice))
+                .ok()?;
+            Some(layout.pad_to_align().size())
+        }
+
+        fn path_slice_bytes(paths: &[PathObservationDemand]) -> Option<usize> {
+            paths.iter().try_fold(slice_bytes(paths)?, |bytes, path| {
+                bytes.checked_add(path.path().retained_storage_bytes()?)
+            })
+        }
+
+        let bytes = slice_bytes(self.repository_requests.as_ref())?
+            .checked_add(slice_bytes(self.repository_validations.as_ref())?)?
+            .checked_add(slice_bytes(self.download_requests.as_ref())?)?
+            .checked_add(path_slice_bytes(self.unscoped_paths())?)?
+            .checked_add(path_slice_bytes(self.command_paths())?)?;
+        self.repository_validations
+            .iter()
+            .try_fold(bytes, |bytes, row| {
+                let (workspace, name) = selection_scope_backing_bytes(row.scope())?;
+                bytes
+                    .checked_add(path_slice_bytes(row.paths())?)?
+                    .checked_add(workspace)?
+                    .checked_add(name)
             })
     }
 

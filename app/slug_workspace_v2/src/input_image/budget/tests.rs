@@ -92,8 +92,18 @@ fn reported_refusals_preserve_exact_live_and_owner_charges() {
             ImageDescriptorBudgetError::ChargeOverflow
         ))
     );
+    assert_eq!(
+        first.shrink_to(17),
+        Err(ImageDescriptorBudgetError::ChargeOverflow)
+    );
     assert_eq!((first.charged_bytes(), budget.used_bytes()), (16, 32));
-    drop((first, second));
+    first.shrink_to(5).unwrap();
+    assert_eq!((first.charged_bytes(), budget.used_bytes()), (5, 21));
+    assert_eq!(budget.peak_reserved_bytes(), 32);
+    drop(budget.try_reserve_reported(11).unwrap());
+    drop(first);
+    assert_eq!(budget.used_bytes(), 16);
+    drop(second);
     assert_eq!(budget.used_bytes(), 0);
 }
 

@@ -151,6 +151,8 @@ pub(super) enum RepositorySessionError {
 pub(super) struct RepositoryValidation {
     request: Arc<RepositoryMaterializationRequest>,
     observations: Arc<[(PathObservationDemand, PathObservationResult)]>,
+    #[cfg(target_os = "linux")]
+    selection_credit: Option<Arc<super::repository_physical_root::ResourceCredit>>,
 }
 
 #[allow(dead_code)]
@@ -162,7 +164,17 @@ impl RepositoryValidation {
         Self {
             request,
             observations: observations.into(),
+            #[cfg(target_os = "linux")]
+            selection_credit: None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn retain_selection_credit(
+        &mut self,
+        credit: Arc<super::repository_physical_root::ResourceCredit>,
+    ) {
+        self.selection_credit = Some(credit);
     }
 
     pub(super) fn request(&self) -> &Arc<RepositoryMaterializationRequest> {
@@ -180,6 +192,8 @@ struct AcceptedRepository {
     request: Arc<RepositoryMaterializationRequest>,
     success: RepositoryMaterializationSuccess,
     validation: Arc<[(PathObservationDemand, PathObservationResult)]>,
+    #[cfg(target_os = "linux")]
+    _selection_credit: Option<Arc<super::repository_physical_root::ResourceCredit>>,
 }
 
 #[allow(dead_code)]
@@ -1984,7 +1998,7 @@ fn selected_acceptance(
                 request.id.canonical_repo.clone(),
             ));
         };
-        let observations = validation
+        let selected_validation = validation
             .iter()
             .find(|candidate| candidate.request.id == request.id)
             .map(|candidate| {
@@ -1993,10 +2007,12 @@ fn selected_acceptance(
                         request.id.canonical_repo.clone(),
                     ))
                 } else {
-                    Ok(candidate.observations.clone())
+                    Ok(candidate)
                 }
             })
-            .transpose()?
+            .transpose()?;
+        let observations = selected_validation
+            .map(|candidate| candidate.observations.clone())
             .unwrap_or_else(|| Arc::from([]));
         if !valid_validation(success, &observations) {
             return Err(RepositorySessionError::InvalidValidation(
@@ -2007,6 +2023,9 @@ fn selected_acceptance(
             request: entry.request.clone(),
             success: success.clone(),
             validation: observations,
+            #[cfg(target_os = "linux")]
+            _selection_credit: selected_validation
+                .and_then(|candidate| candidate.selection_credit.clone()),
         });
     }
     if let Some(unselected) = validation.iter().find(|candidate| {
@@ -4672,6 +4691,67 @@ mod tests {
         begin_validated(materializer, |_, _| {
             panic!("empty accepted state must not observe")
         })
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn accepted_validation_keeps_selection_credit_until_last_row_drops() {
+        use super::super::repository_physical_root::RepositoryRootResourceLimits;
+        use super::super::repository_physical_root::RepositoryRootResources;
+
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let actor = RepositoryMaterializer::new(workspace.clone());
+        let token = begin_empty(&actor);
+        let request = native_request(
+            &workspace,
+            "local",
+            local_spec("/workspace"),
+            RepositoryMaterializationKind::Local {
+                logical_root: workspace.clone(),
+            },
+        );
+        actor
+            .materialize_with(
+                token,
+                request.clone(),
+                RepositoryMaterializationGeneration(1),
+                || RepositoryMaterializationAttempt::Local,
+            )
+            .unwrap();
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(64 * 1024, 8, 1).unwrap(),
+        )
+        .unwrap();
+        let baseline = bank.snapshot().retained_bytes;
+        let credit = Arc::new(bank.reserve(256, 0, 0).unwrap());
+        let weak = Arc::downgrade(&credit);
+        let mut validation = RepositoryValidation::new(
+            request.clone(),
+            vec![(
+                validation_demand(PathObservationOperation::Lstat),
+                PathObservationResult::Lstat(PathOperationResult::Missing),
+            )],
+        );
+        let observations = Arc::downgrade(&validation.observations);
+        validation.retain_selection_credit(credit.clone());
+        actor.accept(token, &[request], vec![validation]).unwrap();
+        drop(credit);
+
+        let accepted = actor.state.lock().unwrap().accepted[0].clone();
+        assert!(Arc::ptr_eq(
+            &observations.upgrade().unwrap(),
+            &accepted.validation,
+        ));
+        assert!(Arc::ptr_eq(
+            &weak.upgrade().unwrap(),
+            accepted._selection_credit.as_ref().unwrap(),
+        ));
+        drop(actor);
+        assert_eq!(bank.snapshot().retained_bytes, baseline + 256);
+        drop(accepted);
+        assert!(weak.upgrade().is_none());
+        assert!(observations.upgrade().is_none());
+        assert_eq!(bank.snapshot().retained_bytes, baseline);
     }
 
     #[test]

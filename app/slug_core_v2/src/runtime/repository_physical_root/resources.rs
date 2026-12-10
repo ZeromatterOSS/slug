@@ -406,6 +406,15 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(in crate::runtime) fn shrink_retained_to(
+        &mut self,
+        retained: usize,
+    ) -> Result<(), PhysicalRootError> {
+        self.bytes
+            .shrink_to(retained)
+            .map_err(|_| PhysicalRootError::Resource)
+    }
+
     pub(super) fn grow_bytes(&mut self, additional: usize) -> Result<(), PhysicalRootError> {
         self.bytes
             .try_grow_reported(additional)

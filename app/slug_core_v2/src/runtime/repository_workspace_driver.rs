@@ -1361,12 +1361,10 @@ mod native {
         pub(in crate::runtime::dice) fn source_selection_credit(
             &self,
             bytes: usize,
-        ) -> Result<Arc<ResourceCredit>, NativeDemandSessionError> {
-            Ok(Arc::new(
-                self.resources
-                    .reserve(bytes, 0, 0)
-                    .map_err(self.stage_error("source_selection", None))?,
-            ))
+        ) -> Result<ResourceCredit, NativeDemandSessionError> {
+            self.resources
+                .reserve(bytes, 0, 0)
+                .map_err(self.stage_error("source_selection", None))
         }
         pub(super) fn retire(&mut self) -> Result<(), NativeDemandSessionError> {
             // Native semantic projections retire while the command/actor data
