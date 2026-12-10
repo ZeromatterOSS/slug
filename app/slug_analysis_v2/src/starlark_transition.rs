@@ -31,8 +31,6 @@ use crate::build_setting;
 use crate::configured_attribute::ResolvedRuleAttribute;
 use crate::key::ConfigurationKey;
 
-const PLATFORMS: &str = "platforms";
-
 #[derive(Debug, Clone)]
 pub(crate) enum PreparedTransitionSetting {
     BuildSetting {
@@ -40,12 +38,23 @@ pub(crate) enum PreparedTransitionSetting {
         declaration: BuildSettingDeclaration,
     },
     Platforms(TransitionSetting),
+    CompilationMode(TransitionSetting),
 }
 
 impl PreparedTransitionSetting {
+    pub(crate) fn native(setting: &TransitionSetting) -> Option<Self> {
+        match setting.canonical().target().as_str() {
+            "platforms" => Some(Self::Platforms(setting.clone())),
+            "compilation_mode" => Some(Self::CompilationMode(setting.clone())),
+            _ => None,
+        }
+    }
+
     pub(crate) fn setting(&self) -> &TransitionSetting {
         match self {
-            Self::BuildSetting { setting, .. } | Self::Platforms(setting) => setting,
+            Self::BuildSetting { setting, .. }
+            | Self::Platforms(setting)
+            | Self::CompilationMode(setting) => setting,
         }
     }
 }
@@ -225,6 +234,19 @@ fn apply_patch<'v>(
                     None => result = result.without_starlark_option(setting.canonical()),
                 }
             }
+            PreparedTransitionSetting::CompilationMode(_) => {
+                let mode = value
+                    .unpack_str()
+                    .ok_or_else(|| format!("transition output for {declared} must be string"))?;
+                let structural = result
+                    .slug_configuration()
+                    .ok_or("compilation mode transition requires structural configuration")?;
+                result = ConfigurationKey::from_slug(
+                    structural
+                        .with_transition_compilation_mode(mode)
+                        .map_err(|error| error.to_string())?,
+                );
+            }
             PreparedTransitionSetting::Platforms(_) => {
                 let structural = result
                     .slug_configuration()
@@ -285,6 +307,15 @@ pub(crate) fn evaluate(
                     )?;
                     build_setting::alloc_value(&value, module.heap(), &mut evaluator)
                         .map_err(|error| error.to_string())?
+                }
+                PreparedTransitionSetting::CompilationMode(_) => {
+                    let structural = configuration
+                        .slug_configuration()
+                        .ok_or("compilation mode transition requires structural configuration")?;
+                    let mode = structural
+                        .compilation_mode()
+                        .map_err(|error| error.to_string())?;
+                    module.heap().alloc_str(mode).to_value()
                 }
                 PreparedTransitionSetting::Platforms(_) => {
                     let structural = configuration
@@ -383,10 +414,6 @@ pub(crate) fn evaluate(
             apply_patch(transition, rows, configuration, patch, module.heap())
         })
         .collect()
-}
-
-pub(crate) fn is_platforms(setting: &TransitionSetting) -> bool {
-    setting.is_native_option() && setting.canonical().target().as_str() == PLATFORMS
 }
 
 #[cfg(test)]

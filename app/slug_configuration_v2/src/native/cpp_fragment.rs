@@ -11,7 +11,6 @@ use super::value::EnumFamily;
 use super::value::NativeOccurrence;
 use super::value::NativeValue;
 
-const CORE_OPTIONS: &str = "com.google.devtools.build.lib.analysis.config.CoreOptions";
 const CPP_OPTIONS: &str = "com.google.devtools.build.lib.rules.cpp.CppOptions";
 
 /// A cheap evaluator-local view over the sole structural configuration owner.
@@ -64,19 +63,7 @@ impl CppFragmentProjection {
     }
 
     pub fn compilation_mode(&self) -> Result<&str, SlugConfigurationError> {
-        match self
-            .configuration
-            .option_value(CORE_OPTIONS, "compilation_mode")?
-        {
-            OptionValue::Native(NativeOccurrence::Scalar(NativeValue::Enum(value)))
-                if value.family == EnumFamily::Compilation =>
-            {
-                Ok(value.member.as_str())
-            }
-            _ => Err(SlugConfigurationError::InvalidCppConfiguration {
-                reason: "compilation_mode has an invalid retained value",
-            }),
-        }
+        self.configuration.compilation_mode()
     }
 
     /// CppOptions.minimum_os_version is nullable plain text, not a parsed version.

@@ -8675,6 +8675,126 @@ parent(
 }
 
 #[tokio::test]
+async fn compilation_mode_transition_keeps_configured_file_and_flag_identity() {
+    let workspace = scratch();
+    fs::write(workspace.join("MODULE.bazel"), "module(name = 'root')\n").unwrap();
+    fs::write(
+        workspace.join("defs.bzl"),
+        r#"def _empty(ctx): return []
+flags = rule(implementation = _empty, build_setting = config.string_list(flag = True))
+def _image(ctx):
+    output = ctx.actions.declare_file("image.bin")
+    ctx.actions.write(output, "image")
+    return [DefaultInfo(files = depset([output]))]
+image = rule(implementation = _image)
+MODE = "//command_line_option:compilation_mode"
+FLAGS = "//:flags"
+def _transition(settings, attr):
+    if settings[MODE] != attr.expected_mode:
+        fail("unexpected input compilation mode")
+    return {FLAGS: settings[FLAGS] + ["-Cpanic=abort"], MODE: attr.mode}
+_release = transition(implementation = _transition, inputs = [MODE, FLAGS], outputs = [FLAGS, MODE])
+def _forward(ctx):
+    return [DefaultInfo(files = depset([ctx.file.image]))]
+release = rule(implementation = _forward, attrs = {
+    "image": attr.label(cfg = _release, allow_single_file = True),
+    "expected_mode": attr.string(default = "fastbuild"),
+    "mode": attr.string(default = "opt"),
+})
+"#,
+    )
+    .unwrap();
+    fs::write(
+        workspace.join("BUILD.bazel"),
+        r#"load(":defs.bzl", "flags", "image", "release")
+flags(name = "flags", build_setting_default = ["-Cbase"])
+image(name = "image")
+release(name = "target", image = ":image")
+release(name = "exec", image = ":image", expected_mode = "opt", mode = "dbg")
+release(name = "bad", image = ":image", mode = "invalid")
+"#,
+    )
+    .unwrap();
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let base = test_configuration();
+    let target = base.slug_configuration().unwrap();
+    let exec = ConfigurationKey::from_slug(
+        target
+            .to_exec_for_platform(&target.host_platform_label().unwrap())
+            .unwrap(),
+    );
+    for (name, input, before, after) in [
+        ("target", &base, "fastbuild", "opt"),
+        ("exec", &exec, "opt", "dbg"),
+    ] {
+        let result = analyze_request(
+            &dice,
+            &workspace,
+            &ConfiguredTargetKey::new(
+                CanonicalLabel::parse(&format!("@@//:{name}")).unwrap(),
+                input.clone(),
+            ),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+        let child = result
+            .configured_dependencies()
+            .find(|child| child.label().target().as_str() == "image")
+            .unwrap();
+        let child_config = child.configuration().slug_configuration().unwrap();
+        assert_eq!(
+            input
+                .slug_configuration()
+                .unwrap()
+                .compilation_mode()
+                .unwrap(),
+            before
+        );
+        assert_eq!(child_config.compilation_mode().unwrap(), after);
+        assert_eq!(
+            child_config.kind(),
+            input.slug_configuration().unwrap().kind()
+        );
+        let flags = CanonicalLabel::parse("@@//:flags").unwrap();
+        assert_eq!(
+            child
+                .configuration()
+                .starlark_option(&flags)
+                .unwrap()
+                .value(),
+            &StarlarkOptionValue::string_list(["-Cbase", "-Cpanic=abort"]),
+        );
+        let files = result.providers().default_info().unwrap().file_artifacts();
+        let [slug_build_api_v2::AnalysisArtifact::Derived { owner, output }] = files.as_slice()
+        else {
+            panic!("expected the forwarded transitioned File");
+        };
+        assert_eq!(owner, &child.artifact_owner());
+        assert_eq!(output.root().configuration(), child_config);
+        assert_eq!(
+            output.path(),
+            expected_output_path(child.configuration(), "image.bin")
+        );
+        assert_ne!(output.path(), expected_output_path(input, "image.bin"));
+    }
+    let refused = analyze_request(
+        &dice,
+        &workspace,
+        &ConfiguredTargetKey::new(CanonicalLabel::parse("@@//:bad").unwrap(), base),
+        None,
+        false,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("invalid command value for native option compilation_mode"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
 async fn transition_declarations_fail_before_invocation_when_unpreparable() {
     let cases = [
         (

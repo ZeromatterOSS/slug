@@ -91,6 +91,8 @@ The worker matches its pin, and the release passes one-shot and retained-daemon
 Query. The handoff reached cleanup of Bazel's read-only output before Stage 1.
 Seven O3 controls cover the shared target compilation mode in Aquery and
 request-local cache, distdir and lockfile flags in loading Query.
+Five O3 transition controls verify the release helper's typed mode update,
+including its forwarded file's exact configured owner and output path.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

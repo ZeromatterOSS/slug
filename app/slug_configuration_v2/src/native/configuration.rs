@@ -702,6 +702,46 @@ impl SlugConfiguration {
         ))
     }
 
+    pub fn compilation_mode(&self) -> Result<&str, SlugConfigurationError> {
+        match self.option_value(CORE_OPTIONS, "compilation_mode")? {
+            OptionValue::Native(NativeOccurrence::Scalar(NativeValue::Enum(value)))
+                if value.family == EnumFamily::Compilation =>
+            {
+                Ok(value.member.as_str())
+            }
+            _ => Err(SlugConfigurationError::InvalidCppConfiguration {
+                reason: "compilation_mode has an invalid retained value",
+            }),
+        }
+    }
+
+    /// Update the typed Starlark compilation-mode option without reprojecting
+    /// the configuration kind, host values, platform or other options.
+    pub fn with_transition_compilation_mode(
+        &self,
+        mode: &str,
+    ) -> Result<Self, SlugConfigurationError> {
+        let (index, descriptor) =
+            typed_native_command_descriptor(NativeCommandOption::CompilationMode)?;
+        let value = super::convert::convert_occurrence(descriptor, mode).map_err(|_| {
+            SlugConfigurationError::InvalidCommandNativeOption {
+                option: "compilation_mode",
+            }
+        })?;
+        let value = OptionValue::Native(value);
+        if self.0.options[index].value == value {
+            return Ok(self.dupe());
+        }
+        let mut options = self.0.options.to_vec();
+        options[index].value = value;
+        Ok(finish_configuration(
+            self.0.kind,
+            options.into(),
+            self.0.starlark_options.dupe(),
+            self.0.action_environment_host.dupe(),
+        ))
+    }
+
     pub fn host_platform_label(&self) -> Option<CanonicalLabel> {
         let LabelValue::Label(label) = self.native_label_value(HOST_PLATFORM).ok()? else {
             return None;

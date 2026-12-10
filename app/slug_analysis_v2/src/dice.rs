@@ -115,7 +115,6 @@ use crate::starlark_rule::PreparedToolchain;
 use crate::starlark_rule::evaluate_loaded_rule;
 use crate::starlark_transition::PreparedTransitionSetting;
 use crate::starlark_transition::evaluate as evaluate_starlark_transition;
-use crate::starlark_transition::is_platforms;
 use crate::subrule::ConfiguredDependencyDisposition;
 use crate::subrule::ConfiguredDependencyValidation;
 use crate::subrule::DeclaredDependencyKey;
@@ -1865,13 +1864,13 @@ async fn prepare_starlark_transition_settings(
             continue;
         }
         if setting.is_native_option() {
-            if !is_platforms(setting) {
+            let Some(row) = PreparedTransitionSetting::native(setting) else {
                 return analysis_semantic_complete(Err(AnalysisError::message(format!(
                     "unsupported native transition setting {}",
                     setting.declared()
                 ))));
-            }
-            rows.push(PreparedTransitionSetting::Platforms(setting.clone()));
+            };
+            rows.push(row);
             continue;
         }
         let declaration = semantic_value!(
