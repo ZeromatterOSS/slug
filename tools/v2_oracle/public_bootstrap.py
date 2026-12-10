@@ -10,6 +10,7 @@ import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager
 import hashlib
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -214,9 +215,28 @@ def _json_digest(value):
 def _build_digests(actions, output):
     return {
         "action_order_sha256": _json_digest(actions),
+        "action_membership_sha256": _json_digest(sorted(actions)),
+        "selected_action_digest": actions[output["producer"]],
         "manifest_sha256": output["manifest_sha256"],
         "publication_sha256": _json_digest(output),
         "executable_digest": output["digest"],
+    }
+
+
+def _action_difference(first, second):
+    first_counts, second_counts = Counter(first), Counter(second)
+    first_difference = None
+    differing_positions = 0
+    for ordinal, (left, right) in enumerate(zip_longest(first, second)):
+        if left != right:
+            differing_positions += 1
+            if first_difference is None:
+                first_difference = {"ordinal": ordinal, "first": left, "second": right}
+    return {
+        "differing_positions": differing_positions,
+        "first_difference": first_difference,
+        "first_only_occurrences": sum((first_counts - second_counts).values()),
+        "second_only_occurrences": sum((second_counts - first_counts).values()),
     }
 
 
@@ -342,6 +362,7 @@ def run_stages(custody, options):
     stage_identity = {}
     rows = {}
     graph_matches = {}
+    cold_matches = {}
     binary, expected = stage0, options.stage0_digest
 
     for number in (1, 2):
@@ -391,7 +412,7 @@ def run_stages(custody, options):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
             cold_digests = _build_digests(actions, output)
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
-                   output=output, seconds=cold_seconds, action_order_sha256=cold_digests["action_order_sha256"])
+                   output=output, seconds=cold_seconds, **cold_digests)
             parameter = None
             if verify_parameters is not None:
                 try:
@@ -412,11 +433,17 @@ def run_stages(custody, options):
                     if not graph_matches[verb]:
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
-                if (actions != first_actions or inventory != first_inventory
-                        or output != rows["stage1"]["output"]):
+                cold_matches = {
+                    "action_order": actions == first_actions,
+                    "output_manifest": output == rows["stage1"]["output"],
+                    "publication_inventory": inventory == first_inventory,
+                }
+                if not all(cold_matches.values()):
                     report("public_bootstrap_cold_build_mismatch",
-                           stage1=first_cold_digests, stage2=cold_digests)
-                    raise RuntimeError("cold Stage 2 action order or output manifest differs from Stage 1")
+                           stage1=first_cold_digests, stage2=cold_digests,
+                           matches=cold_matches, actions=_action_difference(first_actions, actions))
+                # Retained replay compares Stage 2 against its own cold receipt.
+                # It can collect independent evidence even when the cold pair differs.
                 if (identity(active.stat()) != stage_identity[name] or verified_elf(
                     published, receipt["digest"],
                 )[0] != image):
@@ -431,7 +458,8 @@ def run_stages(custody, options):
                 if daemon.sample() != generation:
                     raise RuntimeError("installed daemon generation changed after the retained replay")
                 if hit_actions != actions or hit_inventory != inventory or hit_output != output:
-                    report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests)
+                    report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
+                           actions=_action_difference(actions, hit_actions))
                     raise RuntimeError("retained Stage 2 replay changed action identity or output")
                 warm_cache = _cache_records(backend.root)
                 if warm_cache != cache:
@@ -462,8 +490,11 @@ def run_stages(custody, options):
         graph_matches["rustc_parameter"] = (
             isinstance(first, dict) and "digest" in first and first == rows["stage2"]["rustc_parameter"]
         )
-    return {"profile_sha256": profile_digest, "worker_pin": worker,
-            "stages": rows, "graph_matches": graph_matches}
+    return {
+        "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
+        "cold_matches": cold_matches, "graph_matches": graph_matches,
+        "receipt_checks_passed": all(cold_matches.values()) and all(graph_matches.values()),
+    }
 
 
 def main() -> int:
@@ -487,7 +518,7 @@ def main() -> int:
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Public bootstrap failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
-    return 0 if all(result["graph_matches"].values()) else 2
+    return 0 if result["receipt_checks_passed"] else 2
 
 
 if __name__ == "__main__":

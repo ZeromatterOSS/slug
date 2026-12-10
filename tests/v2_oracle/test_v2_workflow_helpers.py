@@ -4,12 +4,13 @@ import hashlib
 import importlib.util
 import json
 import os
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -32,6 +33,85 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_action_difference_distinguishes_reordering_and_changed_multiplicity(self) -> None:
+        from tools.v2_oracle.public_bootstrap import _action_difference, _build_digests
+
+        first, reordered, changed = ["a", "b", "a"], ["b", "a", "a"], ["a", "b", "b"]
+        self.assertEqual(_action_difference(first, reordered), {
+            "differing_positions": 2,
+            "first_difference": {"ordinal": 0, "first": "a", "second": "b"},
+            "first_only_occurrences": 0,
+            "second_only_occurrences": 0,
+        })
+        self.assertEqual(_action_difference(first, changed), {
+            "differing_positions": 1,
+            "first_difference": {"ordinal": 2, "first": "a", "second": "b"},
+            "first_only_occurrences": 1,
+            "second_only_occurrences": 1,
+        })
+        output = {"producer": 1, "manifest_sha256": "manifest", "digest": "executable"}
+        original, permutation, different = (
+            _build_digests(actions, output) for actions in (first, reordered, changed)
+        )
+        self.assertEqual(original["selected_action_digest"], "b")
+        self.assertNotEqual(original["action_order_sha256"], permutation["action_order_sha256"])
+        self.assertEqual(original["action_membership_sha256"], permutation["action_membership_sha256"])
+        self.assertNotEqual(original["action_membership_sha256"], different["action_membership_sha256"])
+
+    def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            @contextmanager
+            def stage(_custody, name):
+                active = root / name
+                active.mkdir()
+                yield active, root / "native"
+                if name == "stage1":
+                    active.rename(root / "stage1-outputs")
+
+            image = (7, 9)
+            executable = Path(sys.executable)
+            custody = SimpleNamespace(scratch=root, checkout=root)
+            options = SimpleNamespace(
+                profile=root, repo_env=["PATH=/usr/bin"], stage0=executable,
+                stage0_digest="stage-zero", nativelink=executable, cas_retention_bytes=1,
+                disk_growth_bytes=1 << 30, timeout=1, report=mock.Mock(),
+            )
+            output = {"producer": 1, "manifest_sha256": "manifest", "digest": "executable"}
+            cold, changed = ["first", "second"], ["second", "first"]
+            build = mock.Mock(side_effect=[(actions, output, ()) for actions in (cold, changed, changed)])
+            records = {"first": "checked", "second": "checked"}
+            reset = mock.Mock()
+            with mock.patch.multiple(
+                public_bootstrap,
+                profile_flags=mock.Mock(return_value=([], "profile", "worker")),
+                verified_elf=mock.Mock(return_value=(image, 0o555)),
+                _stage_with_native_store=stage,
+                start_nativelink=mock.Mock(return_value=SimpleNamespace(root=root, endpoint="local")),
+                stop_nativelink=mock.Mock(),
+                _cache_records=mock.Mock(side_effect=[{}, records, {}, records, records]),
+                InstalledDaemon=mock.Mock(return_value=nullcontext(
+                    SimpleNamespace(binary=image, sample=lambda: 1)
+                )),
+                capture=mock.Mock(),
+                build_receipt=build,
+                publication=lambda active, *_: ((active / "slug", image), output),
+                graph_capture=mock.Mock(return_value={
+                    verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")
+                }),
+                _clear_stage_publication=reset,
+            ):
+                report = public_bootstrap.run_stages(custody, options)
+            self.assertFalse(report["cold_matches"]["action_order"])
+            self.assertFalse(report["receipt_checks_passed"])
+            self.assertEqual(report["stages"]["stage2"]["retained_hits"], 2)
+            self.assertEqual([call.kwargs["warm"] for call in build.call_args_list],
+                             [False, False, True])
+            reset.assert_called_once()
+
     def test_warm_bootstrap_reset_preserves_claims_and_never_follows_links(self) -> None:
         from tools.v2_oracle.public_bootstrap import _clear_stage_publication, identity
 
