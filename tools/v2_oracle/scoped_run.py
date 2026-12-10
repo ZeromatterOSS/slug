@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 import ctypes
 import fcntl
@@ -47,7 +47,8 @@ def terminating_signals() -> Iterator[None]:
 
 @contextmanager
 def scratch_directory(
-    parent: Path, min_free_bytes: int = 0, *, checkout: Path = REPO_ROOT
+    parent: Path, min_free_bytes: int = 0, *, checkout: Path = REPO_ROOT,
+    retain: Callable[[], bool] | None = None,
 ) -> Iterator[Path]:
     """Reserve the checkout's only validation scratch slot."""
     checkout = checkout.resolve(strict=True)
@@ -81,11 +82,19 @@ def scratch_directory(
                 abandoned = next(parent.glob(f"{prefix}*"), None)
                 if abandoned is not None:
                     raise RuntimeError(f"validation scratch still exists at {abandoned}")
-                with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as directory:
+                # A custody caller may still hold the checkout's original
+                # output entry here. Never run automatic deletion in that case.
+                options = {} if retain is None else {"delete": False}
+                temporary = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, **options)
+                with temporary as directory:
                     scratch = Path(directory)
-                    record.write(f"{scratch}\n")
-                    record.flush()
-                    yield scratch
+                    try:
+                        record.write(f"{scratch}\n")
+                        record.flush()
+                        yield scratch
+                    finally:
+                        if retain is not None and not retain():
+                            temporary.cleanup()
         finally:
             if scratch is None or not scratch.exists():
                 reservation.unlink()
@@ -117,7 +126,7 @@ def _reap_children() -> None:
 
 
 @contextmanager
-def supervised_children() -> Iterator[None]:
+def supervised_children(*, on_reaped: Callable[[], None] | None = None) -> Iterator[None]:
     """Reap this command's descendants before its caller retires their scratch."""
     if sys.platform != "linux":
         yield
@@ -143,6 +152,8 @@ def supervised_children() -> Iterator[None]:
         finally:
             try:
                 _reap_children()
+                if on_reaped is not None:
+                    on_reaped()
             finally:
                 prctl(PR_SET_CHILD_SUBREAPER, previous.value)
     finally:

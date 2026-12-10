@@ -207,6 +207,118 @@ class WorkflowHelpersTest(unittest.TestCase):
                 self.assertFalse(Path(f"/proc/{int(result.stdout)}").exists())
                 self.assertEqual([], list(self.root.iterdir()))
 
+    @unittest.skipUnless(sys.platform == "linux" and sys.version_info >= (3, 12), "Linux custody")
+    def test_bootstrap_output_restore_waits_for_child_and_preserves_original(self) -> None:
+        from tools.v2_oracle import output_custody
+
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        output = checkout / "bazel-out"
+        rename = output_custody._rename
+        for kind in ("absent", "directory", "dangling-link"):
+            with self.subTest(kind=kind):
+                if kind == "directory":
+                    output.mkdir()
+                    (output / "original").write_bytes(b"keep")
+                elif kind == "dangling-link":
+                    output.symlink_to("nonexistent")
+                original = None if kind == "absent" else output.lstat().st_ino
+                child = None
+
+                def check_reaped(*args):
+                    if child is not None:
+                        self.assertFalse(Path(f"/proc/{child.pid}").exists())
+                    return rename(*args)
+
+                with output_custody.checkout_output_scratch(checkout, self.root) as custody:
+                    scratch = custody.scratch
+                    with mock.patch.object(output_custody, "_rename", side_effect=check_reaped):
+                        with self.assertRaisesRegex(ValueError, "stage refused"):
+                            with custody.stage("stage1") as active:
+                                (active / "built").write_bytes(b"stage")
+                                child = subprocess.Popen(
+                                    [sys.executable, "-B", "-c", "import time; time.sleep(20)"],
+                                    start_new_session=True, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL,
+                                )
+                                raise ValueError("stage refused")
+                    self.assertIsNotNone(child.poll())
+                    self.assertFalse((scratch / output_custody.JOURNAL).exists())
+                    self.assertEqual((scratch / "stage1-outputs/built").read_bytes(), b"stage")
+                self.assertFalse(scratch.exists())
+                if kind == "absent":
+                    self.assertFalse(os.path.lexists(output))
+                elif kind == "directory":
+                    self.assertEqual(output.lstat().st_ino, original)
+                    self.assertEqual((output / "original").read_bytes(), b"keep")
+                    (output / "original").unlink()
+                    output.rmdir()
+                else:
+                    self.assertEqual(output.lstat().st_ino, original)
+                    self.assertEqual(os.readlink(output), "nonexistent")
+                    output.unlink()
+
+    @unittest.skipUnless(sys.platform == "linux" and sys.version_info >= (3, 12), "Linux custody")
+    def test_bootstrap_failed_output_restore_retains_parked_original(self) -> None:
+        from tools.v2_oracle import output_custody
+
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        output = checkout / "bazel-out"
+        output.mkdir()
+        inode = output.lstat().st_ino
+        (output / "original").write_bytes(b"keep")
+        rename = output_custody._rename
+
+        def fail_restore(src_fd, src, dst_fd, dst, flags):
+            if src == "bazel-out":
+                raise OSError("injected restore failure")
+            return rename(src_fd, src, dst_fd, dst, flags)
+
+        with self.assertRaisesRegex(RuntimeError, "custody requires recovery"):
+            with output_custody.checkout_output_scratch(checkout, self.root) as custody:
+                scratch = custody.scratch
+                with mock.patch.object(output_custody, "_rename", side_effect=fail_restore):
+                    with custody.stage("stage1") as active:
+                        (active / "built").write_bytes(b"stage")
+        parked = scratch / "stage1-outputs"
+        self.assertEqual(parked.lstat().st_ino, inode)
+        self.assertEqual((parked / "original").read_bytes(), b"keep")
+        journal = (scratch / output_custody.JOURNAL).read_bytes()
+        self.assertLessEqual(len(journal), 1024)
+        record = json.loads(journal)
+        self.assertEqual(record["exchange_slot"], parked.name)
+        self.assertEqual(record["original"][1], inode)
+        self.assertEqual(len(list(self.root.glob(".sv2-*.active"))), 1)
+
+    @unittest.skipUnless(sys.platform == "linux" and sys.version_info >= (3, 12), "Linux custody")
+    def test_bootstrap_stages_use_distinct_physical_output_roots(self) -> None:
+        from tools.v2_oracle import output_custody
+
+        checkout = self.root / "checkout"
+        checkout.mkdir()
+        output = checkout / "bazel-out"
+        output.mkdir()
+        (output / "user").write_bytes(b"keep")
+        original = output.stat().st_ino
+        with output_custody.checkout_output_scratch(checkout, self.root) as custody:
+            with custody.stage("stage1") as active:
+                self.assertEqual(active, output)
+                first = active.stat().st_ino
+                (active / "built").write_bytes(b"stage1")
+            self.assertEqual(output.stat().st_ino, original)
+            parked = custody.scratch / "stage1-outputs"
+            with custody.stage("stage2") as active:
+                self.assertEqual(active, output)
+                second = active.stat().st_ino
+                self.assertEqual(len({original, first, second}), 3)
+                self.assertFalse((active / "built").exists())
+                self.assertEqual(parked.stat().st_ino, first)
+                self.assertEqual((parked / "built").read_bytes(), b"stage1")
+            self.assertEqual((custody.scratch / "stage2-outputs").stat().st_ino, second)
+        self.assertEqual(output.stat().st_ino, original)
+        self.assertEqual((output / "user").read_bytes(), b"keep")
+
     def test_scoped_run_rejects_checkout_and_insufficient_space_before_launch(self) -> None:
         for options, diagnostic in (
             (("--scratch-dir", str(ROOT)), b"outside the checkout"),
