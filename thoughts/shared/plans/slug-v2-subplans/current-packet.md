@@ -48,7 +48,9 @@ LALRPOP Build exhausts the existing 1,200 s Source clock after authenticated
 Execute 1, with zero NativeLink action records. Source staging now batches up
 to 32 compatible path needs and seals one exact observation epoch. Three O3
 controls pass. The rerun reaches the physical lease origin-scope refusal in
-667.19 s, again before any NativeLink action.
+667.19 s before any NativeLink action. Native selection now retains exact
+successor-scope read authority for authenticated carried roots. Three O3
+native checks include exact prior-generation reads and foreign-scope refusal.
 
 Pinned static O3 worker tests verify artifact aliases and both runfiles
 manifests on fresh and warm NativeLink builds. The worker renders ordered

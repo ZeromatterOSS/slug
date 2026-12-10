@@ -486,7 +486,14 @@ pub(in crate::runtime) struct StagedSourceRead<'a> {
     scope: &'a Arc<SourceServiceScope>,
 }
 
-impl StagedSourceRead<'_> {
+impl<'a> StagedSourceRead<'a> {
+    pub(super) fn new(
+        root: &'a crate::runtime::repository_physical_root::source::RepositorySourceRoot,
+        scope: &'a Arc<SourceServiceScope>,
+    ) -> Self {
+        Self { root, scope }
+    }
+
     pub(in crate::runtime) fn authorizes(
         self,
         root: &crate::runtime::repository_physical_root::source::RepositorySourceRoot,

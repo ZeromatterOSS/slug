@@ -276,6 +276,24 @@ impl RepositorySourceRoot {
     ) -> Result<RepositorySourceReader, PhysicalRootError> {
         reader::open(self, relative, scope, active, None)
     }
+    pub(in crate::runtime) fn open_selected_member(
+        self: &Arc<Self>,
+        relative: &str,
+        scope: &Arc<SourceServiceScope>,
+        stage: Option<StagedSourceRead<'_>>,
+    ) -> Result<RepositorySourceReader, PhysicalRootError> {
+        if stage.is_some() {
+            self.check_observation_scope(scope, &|| true, stage)?;
+            self.open_workspace_member(
+                relative,
+                self.reservation().request().lease(),
+                scope,
+                &|| true,
+            )
+        } else {
+            self.open_member(relative, scope, &|| true)
+        }
+    }
     pub(super) fn open_workspace_member(
         self: &Arc<Self>,
         relative: &str,

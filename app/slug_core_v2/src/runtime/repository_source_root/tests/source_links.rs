@@ -206,6 +206,7 @@ fn own_aliases(
                 resolved.real_path(),
                 digest,
                 scope,
+                None,
             )
             .unwrap();
         let mut bytes = Vec::new();
@@ -434,6 +435,7 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
         resolved.real_path(),
         digest,
         &scope,
+        None,
     )
     .unwrap();
     assert!(
@@ -442,7 +444,8 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
             resolved.content_origin(),
             resolved.real_path(),
             digest,
-            &scope
+            &scope,
+            None,
         )
         .is_err()
     );
@@ -454,8 +457,14 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
     )
     .unwrap();
     assert!(
-        root.verify_routed_source_metadata("own", &wrong_origin, resolved.real_path(), digest)
-            .is_err()
+        root.verify_routed_source_metadata(
+            "own",
+            &wrong_origin,
+            resolved.real_path(),
+            digest,
+            None
+        )
+        .is_err()
     );
     let wrong_path = NormalizedAbsolutePath::new(
         source
@@ -466,8 +475,14 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
     )
     .unwrap();
     assert!(
-        root.verify_routed_source_metadata("own", resolved.content_origin(), &wrong_path, digest)
-            .is_err()
+        root.verify_routed_source_metadata(
+            "own",
+            resolved.content_origin(),
+            &wrong_path,
+            digest,
+            None
+        )
+        .is_err()
     );
     let wrong_digest = FileContentDigest::new([0x55; 32], digest.size_bytes()).unwrap();
     assert!(
@@ -475,7 +490,8 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
             "own",
             resolved.content_origin(),
             resolved.real_path(),
-            wrong_digest
+            wrong_digest,
+            None,
         )
         .is_err()
     );
@@ -488,6 +504,7 @@ fn native_source_links_preserve_literal_targets_route_fd_reads_and_keep_only_dat
             resolved.real_path(),
             digest,
             &scope,
+            None,
         )
         .unwrap();
     let observer = command.retirement_observer();

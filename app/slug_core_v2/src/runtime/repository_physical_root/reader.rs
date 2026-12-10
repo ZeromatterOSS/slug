@@ -16,6 +16,7 @@ use slug_workspace_v2::ResolvedPathContentOrigin;
 use slug_workspace_v2::ResolvedPathState;
 
 use super::*;
+use crate::runtime::repository_io::physical_roots::StagedWorkspaceRead;
 
 pub(in crate::runtime) struct RepositoryRootReader {
     // Handle and retained root/body owners drop before their credit.
@@ -28,6 +29,7 @@ pub(in crate::runtime) struct RepositoryRootReader {
     entry: usize,
     framed: libc::stat,
     verified_archive_frame: bool,
+    staged: bool,
     offset: u64,
     _credit: resources::ResourceCredit,
 }
@@ -52,8 +54,9 @@ pub(super) fn open(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     selected_digest: Option<FileContentDigest>,
+    stage: Option<StagedWorkspaceRead<'_>>,
 ) -> Result<RepositoryRootReader, PhysicalRootError> {
-    root.check_origin(scope, active)?;
+    root.check_observation_authority(scope, active, stage)?;
     let index = root
         .state
         .entries()
@@ -73,6 +76,9 @@ pub(super) fn open(
     )?;
     let read = root.read_view()?;
     let before_flags = read.validate()?;
+    if stage.is_some() {
+        mount_lease::readonly::validate_flags(before_flags).map_err(PhysicalRootError::mount)?;
+    }
     let io = read.io()?;
     let before = io.lstat(Path::new(relative))?;
     if before.st_mode & libc::S_IFMT != libc::S_IFREG
@@ -102,7 +108,10 @@ pub(super) fn open(
                 .archive_digest_receipt(index)
                 .is_some_and(|receipt| receipt.matches_file(digest, &before))
     });
-    root.check_origin(scope, active)?;
+    if stage.is_some() {
+        mount_lease::readonly::validate_flags(after_flags).map_err(PhysicalRootError::mount)?;
+    }
+    root.check_observation_authority(scope, active, stage)?;
     Ok(RepositoryRootReader {
         file: Some(file),
         route: None,
@@ -113,6 +122,7 @@ pub(super) fn open(
         entry: index,
         framed: before,
         verified_archive_frame,
+        staged: stage.is_some(),
         offset: 0,
         _credit: credit,
     })
@@ -123,7 +133,7 @@ impl RepositoryRootReader {
         self.scope.check()?;
         let root_file = self.root_file()?;
         let flags = self.root.validate_read_file(root_file)?;
-        if self.verified_archive_frame {
+        if self.verified_archive_frame || self.staged {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         }
         if let Some(route) = &self.route {
@@ -265,8 +275,9 @@ impl RepositoryPhysicalRoot {
         digest: FileContentDigest,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        stage: Option<StagedWorkspaceRead<'_>>,
     ) -> Result<RepositoryRootReader, PhysicalRootError> {
-        open(self, relative, scope, active, Some(digest))
+        open(self, relative, scope, active, Some(digest), stage)
     }
 
     /// Allocation identity is a fast path, never a foreign-state substitute.
@@ -320,14 +331,10 @@ impl RepositoryPhysicalRoot {
         origin: &ResolvedPathContentOrigin,
         real_path: &NormalizedAbsolutePath,
         digest: FileContentDigest,
+        stage: Option<StagedWorkspaceRead<'_>>,
     ) -> Result<(), PhysicalRootError> {
-        self.verify_routed_source(
-            logical_relative,
-            origin,
-            real_path,
-            digest,
-            &self.origin_scope,
-        )
+        let scope = stage.map_or(&self.origin_scope, StagedWorkspaceRead::scope);
+        self.verify_routed_source(logical_relative, origin, real_path, digest, scope, stage)
     }
     /// Pure sealed-membership verification. Logical ownership remains this
     /// General root even when the immutable terminal content is a Source.
@@ -338,8 +345,9 @@ impl RepositoryPhysicalRoot {
         real_path: &NormalizedAbsolutePath,
         digest: FileContentDigest,
         scope: &Arc<SourceServiceScope>,
+        stage: Option<StagedWorkspaceRead<'_>>,
     ) -> Result<(), PhysicalRootError> {
-        self.check_origin(scope, &|| true)?;
+        self.check_observation_authority(scope, &|| true, stage)?;
         let _scratch = self.resources.reserve(
             add(
                 add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
@@ -384,7 +392,7 @@ impl RepositoryPhysicalRoot {
                 };
                 let mut hash = Sha256::new();
                 body.try_for_each_chunk(&mut |chunk| {
-                    self.check_origin(scope, &|| true)?;
+                    self.check_observation_authority(scope, &|| true, stage)?;
                     hash.update(chunk);
                     Ok::<_, PhysicalRootError>(())
                 })?;
@@ -419,7 +427,7 @@ impl RepositoryPhysicalRoot {
         if digest != expected {
             return Err(PhysicalRootError::Snapshot);
         }
-        self.check_origin(scope, &|| true)
+        self.check_observation_authority(scope, &|| true, stage)
     }
     pub(in crate::runtime) fn open_routed_member(
         self: &Arc<Self>,
@@ -428,8 +436,9 @@ impl RepositoryPhysicalRoot {
         real_path: &NormalizedAbsolutePath,
         digest: FileContentDigest,
         scope: &Arc<SourceServiceScope>,
+        stage: Option<StagedWorkspaceRead<'_>>,
     ) -> Result<RepositoryRootReader, PhysicalRootError> {
-        self.verify_routed_source(logical_relative, origin, real_path, digest, scope)?;
+        self.verify_routed_source(logical_relative, origin, real_path, digest, scope, stage)?;
         let sources = SourceLinkSet::for_workspace(
             self.source_dependencies.owners(),
             self.reservation(),
@@ -438,7 +447,10 @@ impl RepositoryPhysicalRoot {
             &|| true,
         )?;
         let read = self.read_view()?;
-        read.validate()?;
+        let flags = read.validate()?;
+        if stage.is_some() {
+            mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+        }
         let frames = routed::RouteRoots::new(
             read.file(),
             &self.state,
@@ -458,7 +470,7 @@ impl RepositoryPhysicalRoot {
                 .ok()
                 .and_then(|path| path.to_str())
                 .ok_or(PhysicalRootError::Snapshot)?;
-            open(self, relative, scope, &|| true, None)?
+            open(self, relative, scope, &|| true, None, stage)?
         } else {
             let credit = self.resources.reserve(
                 std::mem::size_of::<RepositoryRootReader>() + std::mem::size_of::<RoutedRead>(),
@@ -492,6 +504,7 @@ impl RepositoryPhysicalRoot {
                 entry: 0,
                 framed: unsafe { std::mem::zeroed() },
                 verified_archive_frame: false,
+                staged: stage.is_some(),
                 offset: 0,
                 _credit: credit,
             };

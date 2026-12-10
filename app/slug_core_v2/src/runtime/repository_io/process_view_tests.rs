@@ -465,17 +465,22 @@ fn native_finalized_archive_slots_keep_both_original_paths_readable() {
 #[test]
 #[ignore = "actual sealed archive backing and two command-owned acquisition scopes"]
 fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
+    use std::io::Read;
     use std::num::NonZeroU64;
     use std::num::NonZeroUsize;
 
+    use slug_workspace_v2::FileContentDigest;
     use slug_workspace_v2::PathObservationDemand;
     use slug_workspace_v2::PathObservationOperation;
     use slug_workspace_v2::PathObservationResult;
     use slug_workspace_v2::PathOperationResult;
 
+    use crate::runtime::SourceArtifactInput;
     use crate::runtime::dice::source_service::SourceCounter;
     use crate::runtime::dice::source_service::SourceServiceError;
     use crate::runtime::dice::source_service::SourceWorkBudget;
+    use crate::runtime::native_source_access::NativeSourceReader;
+    use crate::runtime::native_source_access::new_reader_resources;
 
     let workspace = tempfile::tempdir().unwrap();
     let normalized = NormalizedAbsolutePath::new(workspace.path()).unwrap();
@@ -644,7 +649,7 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
         )),
     ));
 
-    let (second, second_request, _, second_demand, second_path) =
+    let (second, second_request, second_root, second_demand, second_path) =
         initialize("second", 1, &second_scope, second_lease);
     let retired = second.retire_workspace_stage(&runtime, &active).unwrap();
     let (third_scope, third_lease, _) = actor.advance_workspace_stage(token, retired).unwrap();
@@ -655,9 +660,8 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     assert_full(&third_scope);
     let demands = [first_demand, second_demand];
     assert_ne!(first_path, second_path);
-    let graph = actor
-        .selected_epoch(token, &[first_request, second_request])
-        .unwrap();
+    let requests = [first_request, second_request];
+    let graph = actor.selected_epoch(token, &requests).unwrap();
     assert_eq!(graph.borrowed_entries(&normalized, 2).unwrap().len(), 2);
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
@@ -667,10 +671,66 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
                 if body.as_ref() == path.as_bytes()
         ));
     }
+    let readers = new_reader_resources().unwrap();
+    // Captured Source state belongs to the request, including after writer rotation.
+    let source_epoch =
+        slug_bzlmod_v2::RepositorySourceSnapshotEpoch::fresh(normalized.clone(), lease).unwrap();
+    let selected = actor
+        .pin_selected_roots(token, &requests, &graph, &source_epoch, &readers)
+        .unwrap();
+    let digest = FileContentDigest::new(
+        sha2::Sha256::digest(first_path.as_bytes()).into(),
+        first_path.len() as u64,
+    )
+    .unwrap();
+    let source = SourceArtifactInput::for_native_lease_test(
+        CanonicalLabel::parse("@@first//:original-path").unwrap(),
+        demands[0].namespace(),
+        demands[0].path().clone(),
+        demands[0].path().clone(),
+        Some(first_root.anchor().clone()),
+        digest,
+    );
+    let open = |scope: &Arc<SourceServiceScope>| {
+        NativeSourceReader::open_selected_for_test(
+            &source,
+            &selected,
+            Some(scope.clone()),
+            readers.clone(),
+        )
+    };
+    let foreign = SourceServiceScope::new_command(
+        normalized,
+        deadline,
+        deadline + Duration::from_secs(1),
+        source_limits,
+        bank.clone(),
+    )
+    .unwrap();
+    assert!(open(&scope).is_err());
+    assert!(open(&foreign).is_err());
+    let lease = selected.lease_for(&source).unwrap().unwrap();
+    assert!(matches!(
+        second_root.open_selected_direct_member(
+            "original-path",
+            digest,
+            &third_scope,
+            &active,
+            lease.staged_workspace_read()
+        ),
+        Err(PhysicalRootError::SourceService(
+            SourceServiceError::ForeignScope
+        ))
+    ));
+    let mut reader = open(&third_scope).unwrap();
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, first_path.as_bytes());
     assert_eq!(
         third_scope.charge(attempts, 1),
         Err(SourceServiceError::Limit(attempts))
     );
+    assert!(reader.read(&mut [0]).is_err());
     actor.discard(token).unwrap();
     assert!(actor.observe_native(token, demands).is_err());
 }

@@ -221,7 +221,7 @@ fn native_selected_direct_archive_reader_reuses_packed_frame_and_probes_real_eof
             wanted.size_bytes(),
         );
         assert_reader_work(
-            root.open_selected_direct_member("input", wrong, &scope, &|| true)
+            root.open_selected_direct_member("input", wrong, &scope, &|| true, None)
                 .unwrap(),
             &expected,
             wanted.size_bytes(),

@@ -80,6 +80,8 @@ struct SelectedRootData {
     // The actual producer established this bound for a legacy data owner.
     // Physical and Source owners retain their own sealed-member validation.
     legacy_generation_bound: bool,
+    #[cfg(target_os = "linux")]
+    staged_scope: Option<Arc<SourceServiceScope>>,
     // A source lease deliberately keeps no complete terminal request/history.
     _credit: NativeReaderCredit,
 }
@@ -105,6 +107,22 @@ pub(in crate::runtime) struct SelectedRootLease {
     data: Arc<SelectedRootData>,
 }
 impl SelectedRootLease {
+    #[cfg(target_os = "linux")]
+    pub(in crate::runtime) fn staged_workspace_read(&self) -> Option<StagedWorkspaceRead<'_>> {
+        Some(StagedWorkspaceRead {
+            root: self.physical()?,
+            scope: self.data.staged_scope.as_ref()?,
+        })
+    }
+    #[cfg(target_os = "linux")]
+    pub(in crate::runtime) fn staged_source_read(
+        &self,
+    ) -> Option<super::source_snapshots::StagedSourceRead<'_>> {
+        Some(super::source_snapshots::StagedSourceRead::new(
+            self.source_snapshot()?,
+            self.data.staged_scope.as_ref()?,
+        ))
+    }
     #[cfg(target_os = "linux")]
     pub(in crate::runtime) fn physical(&self) -> Option<&Arc<RepositoryPhysicalRoot>> {
         match &self.data.root {
@@ -209,6 +227,7 @@ impl SelectedRootLease {
                             source.content_origin(),
                             source.real_path(),
                             source.digest(),
+                            self.staged_workspace_read(),
                         )
                         .map_err(|_| {
                             Arc::<str>::from("routed source differs from sealed logical route")
@@ -535,6 +554,9 @@ impl RepositoryMaterializer {
                 .expect("repository materializer mutex poisoned");
             let active = matching_validated_active(&state, token)
                 .map_err(|_| Arc::<str>::from("selected root session refused"))?;
+            if !super::command_scope::scope_is_current(active, command_scope.as_ref()) {
+                return Err("selected command scope changed".into());
+            }
             // Forecast dynamically owned results and canonical map keys from
             // BORROWED current entries before cloning any PathBuf/string/key.
             let mut dynamic_bytes = 0usize;
@@ -580,15 +602,31 @@ impl RepositoryMaterializer {
                     let mut found = state
                         .accepted_roots
                         .iter()
-                        .chain(&active.provisional_roots)
-                        .filter(|row| row.observation_instance == *observation_instance);
-                    let row = found
+                        .map(|row| (row, false))
+                        .chain(
+                            active
+                                .provisional_roots
+                                .iter()
+                                .map(|row| (row, staged_provisional_root(row, active))),
+                        )
+                        .filter(|(row, _)| row.observation_instance == *observation_instance);
+                    let (row, staged) = found
                         .next()
                         .ok_or_else(|| Arc::<str>::from("selected root lacks native owner"))?;
                     if found.next().is_some() {
                         return Err("ambiguous native root instance".into());
                     }
-                    rows.push(row.clone());
+                    #[cfg(target_os = "linux")]
+                    if staged
+                        && !matches!((&row.root, &active.general),
+                            (RetainedRootOwner::Physical(root), Some(general))
+                                if root.reservation().request_lease() == general.request_lease()
+                                    && command_scope.as_ref().is_some_and(|scope|
+                                        Arc::ptr_eq(general.scope(), scope)))
+                    {
+                        return Err("selected staged root lacks current request authority".into());
+                    }
+                    rows.push((row.clone(), staged));
                 }
                 entries.push(entry.clone());
             }
@@ -631,7 +669,7 @@ impl RepositoryMaterializer {
                 .checked_add(source_count)
                 .ok_or_else(|| Arc::<str>::from("selected root count overflow"))?,
         );
-        for row in &rows {
+        for (row, staged) in &rows {
             let entry = entries
                 .iter()
                 .find(|entry| entry.request.id == row.request.id)
@@ -660,13 +698,19 @@ impl RepositoryMaterializer {
                 return Err("selected native root association differs".into());
             }
             #[cfg(target_os = "linux")]
-            if let RetainedRootOwner::Physical(root) = &row.root {
+            let staged_scope = if let RetainedRootOwner::Physical(root) = &row.root {
                 let scope = command_scope
                     .as_ref()
                     .ok_or_else(|| Arc::<str>::from("physical lease lacks command scope"))?;
-                root.check_origin(scope, &active)
+                let stage = staged.then_some(StagedWorkspaceRead { root, scope });
+                root.check_observation_scope(scope, &active, stage)
                     .map_err(|_| Arc::<str>::from("physical lease origin scope refused"))?;
-            }
+                staged.then(|| scope.clone())
+            } else {
+                None
+            };
+            #[cfg(not(target_os = "linux"))]
+            let _ = staged;
             let credit = resources
                 .reserve(
                     std::mem::size_of::<SelectedRootData>()
@@ -683,6 +727,8 @@ impl RepositoryMaterializer {
                     root: SelectedSourceOwner::Materialized(row.root.clone()),
                     legacy_generation_bound: !row.root.is_physical()
                         && row.path_policy == RepositoryMaterializationPathPolicy::GenerationRoot,
+                    #[cfg(target_os = "linux")]
+                    staged_scope,
                     _credit: credit,
                 }),
             });
@@ -690,6 +736,13 @@ impl RepositoryMaterializer {
         #[cfg(target_os = "linux")]
         for row in &source_selection.rows {
             let root = &row.root;
+            let scope = command_scope
+                .as_ref()
+                .ok_or_else(|| Arc::<str>::from("captured source lease lacks command scope"))?;
+            let staged_scope = self
+                .source_row_current(token, row, scope)
+                .map_err(|_| Arc::<str>::from("captured source lease scope refused"))?
+                .map(|_| scope.clone());
             if leases
                 .iter()
                 .any(|lease| lease.namespace() == root.anchor().namespace())
@@ -711,6 +764,7 @@ impl RepositoryMaterializer {
                     instance: root.reservation().instance(),
                     root: SelectedSourceOwner::Snapshot(root.clone()),
                     legacy_generation_bound: false,
+                    staged_scope,
                     _credit: credit,
                 }),
             });
@@ -741,7 +795,7 @@ impl RepositoryMaterializer {
                 return Err("selected result changed during lease construction".into());
             }
         }
-        for row in &rows {
+        for (row, _) in &rows {
             if !association_current(&state, active, row) {
                 return Err("native root changed during lease construction".into());
             }
@@ -788,7 +842,11 @@ pub(in crate::runtime) struct StagedWorkspaceRead<'a> {
 }
 
 #[cfg(target_os = "linux")]
-impl StagedWorkspaceRead<'_> {
+impl<'a> StagedWorkspaceRead<'a> {
+    pub(in crate::runtime) fn scope(self) -> &'a Arc<SourceServiceScope> {
+        self.scope
+    }
+
     pub(in crate::runtime) fn authorizes(
         self,
         root: &RepositoryPhysicalRoot,

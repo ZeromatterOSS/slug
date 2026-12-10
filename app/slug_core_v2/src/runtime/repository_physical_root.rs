@@ -769,7 +769,7 @@ impl RepositoryPhysicalRoot {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<RepositoryRootReader, PhysicalRootError> {
-        reader::open(self, relative, scope, active, None)
+        reader::open(self, relative, scope, active, None, None)
     }
     fn validate_backing(&self) -> Result<(), PhysicalRootError> {
         self.validated_backing_flags().map(|_| ())

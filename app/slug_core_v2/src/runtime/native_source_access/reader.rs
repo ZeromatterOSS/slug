@@ -98,7 +98,9 @@ pub(super) fn open(
         let credit = resources
             .reserve(std::mem::size_of::<NativeSourceReader>() + 128, 1, 0)
             .map_err(refusal)?;
-        let input = if let Some(root) = lease.as_ref().and_then(|l| l.physical()) {
+        let input = if let Some(lease) = &lease
+            && let Some(root) = lease.physical()
+        {
             let scope = scope
                 .as_ref()
                 .ok_or_else(|| refusal("physical source requires current source scope"))?;
@@ -125,6 +127,7 @@ pub(super) fn open(
                         source.real_path(),
                         source.digest(),
                         scope,
+                        lease.staged_workspace_read(),
                     )
                     .map_err(refusal)?,
                 )
@@ -137,11 +140,19 @@ pub(super) fn open(
                     .and_then(|p| p.to_str())
                     .ok_or_else(|| refusal("physical source escapes selected anchor"))?;
                 Input::Physical(
-                    root.open_selected_direct_member(relative, source.digest(), scope, &|| true)
-                        .map_err(refusal)?,
+                    root.open_selected_direct_member(
+                        relative,
+                        source.digest(),
+                        scope,
+                        &|| true,
+                        lease.staged_workspace_read(),
+                    )
+                    .map_err(refusal)?,
                 )
             }
-        } else if let Some(root) = lease.as_ref().and_then(|l| l.source_snapshot()) {
+        } else if let Some(lease) = &lease
+            && let Some(root) = lease.source_snapshot()
+        {
             let scope = scope
                 .as_ref()
                 .ok_or_else(|| refusal("source snapshot requires current source scope"))?;
@@ -159,7 +170,7 @@ pub(super) fn open(
                 .and_then(|p| p.to_str())
                 .ok_or_else(|| refusal("source snapshot escapes selected anchor"))?;
             Input::SourceSnapshot(
-                root.open_member(relative, scope, &|| true)
+                root.open_selected_member(relative, scope, lease.staged_source_read())
                     .map_err(refusal)?,
             )
         } else {
