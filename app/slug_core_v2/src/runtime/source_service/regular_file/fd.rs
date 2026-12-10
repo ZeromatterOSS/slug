@@ -17,7 +17,7 @@ pub(in crate::runtime) fn read_open_regular_file(
     expected: &Metadata,
 ) -> Result<Arc<[u8]>, RegularFileError> {
     scope.charge(SourceCounter::SourceAttempts, 1)?;
-    read_open_regular_file_after_attempt(scope, input, expected)
+    read_open_regular_file_after_attempt(scope, input, expected, "rooted-file")
 }
 
 /// For an observation owner that charged SourceAttempts before opening its
@@ -27,6 +27,7 @@ pub(in crate::runtime) fn read_open_regular_file_after_attempt(
     scope: &Arc<SourceServiceScope>,
     mut input: File,
     expected: &Metadata,
+    lane: &'static str,
 ) -> Result<Arc<[u8]>, RegularFileError> {
     scope.check()?;
     if !expected.is_file() {
@@ -40,7 +41,7 @@ pub(in crate::runtime) fn read_open_regular_file_after_attempt(
     }
     if expected.len() > HOST_FILE_OBJECT_BYTES as u64 {
         return Err(scope
-            .poison(SourceServiceError::Limit(SourceCounter::DecodedBytes))
+            .refuse_decoded_object_at(lane, "fallback-file-bytes", expected.len())
             .into());
     }
     let mut offset = 0u64;
@@ -48,7 +49,7 @@ pub(in crate::runtime) fn read_open_regular_file_after_attempt(
         scope,
         &mut input,
         expected,
-        ReadPolicy::Host,
+        ReadPolicy::Rooted(lane),
         true,
         |_, _| {},
         |file, bytes| {

@@ -19,6 +19,12 @@ use crate::runtime::repository_root_io::WriteMode;
 pub(in crate::runtime::repository_physical_root) struct NativeViewFinalization {
     seal_admission: MaterializationSealAdmission,
 }
+
+/// Proof carried by the consuming builder after its original Process backing
+/// has become read-only and the bound finalizer has reaped.
+#[derive(Debug)]
+pub(in crate::runtime::repository_physical_root) struct FrozenProcessBacking(());
+
 impl RepositoryWorkspaceCommand {
     #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) fn admit_view_finalization_for_test(
@@ -96,6 +102,9 @@ impl RepositoryWorkspaceCommand {
                 active,
             )
             .await?;
+            if admission.builder().mode == RepositoryWorkspaceMode::Process {
+                admission.authorize_frozen_process()?;
+            }
             return admission.complete_seal(pending, active, |sealed, pending| {
                 upper.commit(sealed.root(), pending, scope, active)
             });
@@ -112,6 +121,21 @@ impl RepositoryWorkspaceCommand {
     }
 }
 impl NativeViewFinalization {
+    fn authorize_frozen_process(&mut self) -> Result<(), PhysicalRootError> {
+        let builder = &mut self.seal_admission.command.roots[self.seal_admission.slot]
+            .progress
+            .as_mut()
+            .ok_or(PhysicalRootError::Reservation)?
+            .builder;
+        let (identity, flags) = builder.sealable_backing()?;
+        if builder.mode != RepositoryWorkspaceMode::Process || identity != builder.identity {
+            return Err(PhysicalRootError::Backing);
+        }
+        mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
+        builder.frozen_process = Some(FrozenProcessBacking(()));
+        Ok(())
+    }
+
     async fn complete_repository_boundary(
         &mut self,
         launcher: &RepositoryWorkspaceLauncher,
@@ -264,6 +288,7 @@ impl NativeViewFinalization {
             (RepositoryWorkspaceMode::Process, None) => {
                 super::super::super::mount_lease::readonly::check_readonly(&self.builder().file)
                     .map_err(PhysicalRootError::mount)?;
+                self.authorize_frozen_process()?;
             }
             _ => return Err(PhysicalRootError::Mode),
         }

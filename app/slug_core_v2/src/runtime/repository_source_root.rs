@@ -258,7 +258,7 @@ impl RepositorySourceRoot {
                 demands,
             )
         } else {
-            rooted::observe_rooted(&io, &self.anchor, demands, scope, active)
+            rooted::observe_rooted_at(&io, &self.anchor, demands, scope, active, "captured-source")
         }
         .map_err(PhysicalRootError::Observation)?;
         self.validate_backing()?;

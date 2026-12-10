@@ -75,6 +75,8 @@ pub(in crate::runtime) use progress::command::RepositoryWorkspaceRetirementObser
 pub(in crate::runtime) use progress::command::RetiredWorkspaceStage;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) use progress::command::StagedSourceViews;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use progress::command::finalize::FrozenProcessBacking;
 mod image;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 mod initialize;
@@ -336,6 +338,8 @@ pub(in crate::runtime) struct RepositoryPhysicalRootBuilder {
     backing: Arc<RepositoryRootBacking>,
     origin_scope: Arc<SourceServiceScope>,
     frozen_archive_quota: Option<FrozenArchiveQuota>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    frozen_process: Option<FrozenProcessBacking>,
     credit: resources::ResourceCredit,
     // A bootstrap result may remain queued after the awaiting future cancels.
     // Mutable authority and its credits retire before this counted guard.
@@ -358,6 +362,8 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
     backing: Arc<RepositoryRootBacking>,
     origin_scope: Arc<SourceServiceScope>,
     frozen_archive_quota: Option<FrozenArchiveQuota>,
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    frozen_process: Option<FrozenProcessBacking>,
     source_dependencies: Arc<NativeReadViewDependencies>,
     pinned_archive_content_identity: Option<PinnedArchiveContentIdentity>,
     archive_emission_origins: Option<archive_emission::ArchiveEmissionOrigins>,
@@ -564,6 +570,8 @@ impl RepositoryPhysicalRootBuilder {
             backing: incoming.backing,
             origin_scope: scope.clone(),
             frozen_archive_quota: None,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            frozen_process: None,
             credit,
             retirement: None,
         };
@@ -744,11 +752,10 @@ impl RepositoryPhysicalRoot {
         if stage.is_some() {
             mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
         }
-        // The frozen backing is authenticated above. A read-only detached
-        // view alone cannot qualify: inspect the original parent FD.
+        // Only the consuming finalizer can authorize a Process backing. A
+        // read-only detached view alone cannot qualify either mode.
         let tracking = tracking.filter(|_| {
-            self.mode == RepositoryWorkspaceMode::Archive
-                && self.frozen_archive_quota.is_some()
+            self.has_frozen_content_backing()
                 && mount_lease::readonly::validate_flags(flags).is_ok()
         });
         let tracked = tracking.is_some();
@@ -762,6 +769,14 @@ impl RepositoryPhysicalRoot {
         }
         self.check_observation_authority(scope, active, stage)?;
         Ok(result)
+    }
+
+    fn has_frozen_content_backing(&self) -> bool {
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        if self.frozen_process.is_some() {
+            return true;
+        }
+        self.mode == RepositoryWorkspaceMode::Archive && self.frozen_archive_quota.is_some()
     }
     pub fn open_member(
         self: &Arc<Self>,

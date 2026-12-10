@@ -138,6 +138,8 @@ fn prior_digest_frame_checks_actual_rooted_name_without_reading_payload() {
         &resources,
         &|| true,
         None,
+        false,
+        "owned-test",
     )
     .unwrap();
     let receipt = receipt.unwrap();

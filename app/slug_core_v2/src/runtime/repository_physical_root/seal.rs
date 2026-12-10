@@ -99,13 +99,15 @@ pub(super) fn seal(
     let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
     let frozen_archive =
         builder.mode == RepositoryWorkspaceMode::Archive && builder.frozen_archive_quota.is_some();
-    let mut archive_digests = ArchiveDigestReceipts::default();
-    let frames = if frozen_archive {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    let frozen_backing = frozen_archive || builder.frozen_process.is_some();
+    #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+    let frozen_backing = frozen_archive;
+    if frozen_backing {
         mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
-        Some((&mut archive_digests, &builder.resources))
-    } else {
-        None
-    };
+    }
+    let mut archive_digests = ArchiveDigestReceipts::default();
+    let frames = frozen_archive.then_some((&mut archive_digests, &builder.resources));
     let mut source_digest = realization.source_digest_verification();
     verify_impl(&io, state, scope, active, frames, source_digest.as_mut())?;
     for entry in state.entries() {
@@ -117,7 +119,7 @@ pub(super) fn seal(
     if identity != builder.identity {
         return Err(PhysicalRootError::RootIdentity);
     }
-    if frozen_archive {
+    if frozen_backing {
         mount_lease::readonly::validate_flags(flags).map_err(PhysicalRootError::mount)?;
     }
     check(scope, active)?;
@@ -168,6 +170,8 @@ pub(super) fn seal(
         backing: builder.backing,
         origin_scope: builder.origin_scope,
         frozen_archive_quota: builder.frozen_archive_quota,
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        frozen_process: builder.frozen_process,
         source_dependencies,
         pinned_archive_content_identity,
         archive_emission_origins,

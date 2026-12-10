@@ -368,6 +368,7 @@ impl<'a> RouteRoots<'a> {
                     return Err(PhysicalRootError::Resource);
                 }
                 bytes.resize(size, 0);
+                let mut read_bytes = 0u64;
                 for chunk in bytes.chunks_mut(64 * 1024) {
                     let mut offset = 0;
                     while offset < chunk.len() {
@@ -376,8 +377,14 @@ impl<'a> RouteRoots<'a> {
                         if count == 0 {
                             return Err(PhysicalRootError::Snapshot);
                         }
-                        self.scope
-                            .charge(SourceCounter::DecodedBytes, count as u64)?;
+                        read_bytes = read_bytes.saturating_add(count as u64);
+                        self.scope.charge_decoded_at(
+                            count as u64,
+                            "writer-routed-source",
+                            "file-bytes",
+                            digest.size_bytes(),
+                            read_bytes,
+                        )?;
                         offset += count;
                     }
                 }
@@ -520,12 +527,13 @@ impl<'a> RouteRoots<'a> {
             }
             _ => return Err(PhysicalRootError::Snapshot),
         }
-        let epoch = super::super::path_observation::rooted::observe_rooted(
+        let epoch = super::super::path_observation::rooted::observe_rooted_at(
             &io,
             &bound,
             std::slice::from_ref(demand),
             self.scope,
             self.active,
+            "routed-workspace",
         )
         .map_err(PhysicalRootError::Observation)?;
         let result = epoch

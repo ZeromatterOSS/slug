@@ -642,6 +642,67 @@ fn native_process_finalization_preserves_actual_record_and_data_after_setup_auth
     );
     assert_eq!(sealed.root().mode, RepositoryWorkspaceMode::Process);
     assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
+    {
+        use crate::runtime::repository_root_io::read_work_for_test;
+
+        let root = sealed.root();
+        let path =
+            NormalizedAbsolutePath::new(selected.display_root().as_path().join("data")).unwrap();
+        let bytes = PathObservationDemand::new(
+            root.anchor().namespace(),
+            path.clone(),
+            slug_workspace_v2::PathObservationOperation::FileBytes,
+        );
+        let digest = PathObservationDemand::new(
+            root.anchor().namespace(),
+            path,
+            slug_workspace_v2::PathObservationOperation::FileDigest,
+        );
+        let demands = [bytes.clone(), digest];
+        let first = root.observe(&demands, &scope, &|| true).unwrap();
+
+        // The sole receipt producer is the certified FileBytes read. The
+        // blind observation above also includes FileDigest, but earns none.
+        let before = scope.snapshot();
+        let work = read_work_for_test::begin();
+        let (observed, pending) = root
+            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&first), None)
+            .unwrap();
+        root.publish_archive_digests(pending);
+        assert_eq!(work.snapshot().digest_sha, b"process".len() as u64);
+        assert_eq!(
+            scope.snapshot().decoded_bytes - before.decoded_bytes,
+            b"process".len() as u64,
+        );
+        drop(work);
+        drop(observed);
+
+        let before = scope.snapshot();
+        let work = read_work_for_test::begin();
+        let (replayed, _) = root
+            .observe_with_archive_digests(&demands, &scope, &|| true, Some(&first), None)
+            .unwrap();
+        assert_eq!(replayed, first);
+        assert_eq!(work.snapshot().digest_payload, 0);
+        assert_eq!(work.snapshot().contents_payload, 0);
+        assert_eq!(scope.snapshot().decoded_bytes, before.decoded_bytes);
+
+        let foreign_scope = self::scope(&selected);
+        assert!(matches!(
+            root.observe_with_archive_digests(
+                &demands,
+                &foreign_scope,
+                &|| true,
+                Some(&first),
+                None
+            ),
+            Err(PhysicalRootError::SourceService(
+                SourceServiceError::ForeignScope
+            ))
+        ));
+        let (entry, _, _) = root.canonical_file("data").unwrap();
+        assert!(root.archive_digest_receipt(entry).is_none());
+    }
     let mut reader = sealed.root().open_member("data", &scope, &|| true).unwrap();
     drop(command);
     assert!(

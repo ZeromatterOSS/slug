@@ -809,6 +809,15 @@ impl SourceServiceScope {
         counter: SourceCounter,
         amount: u64,
     ) -> Result<(), SourceServiceError> {
+        #[cfg(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if counter == SourceCounter::DecodedBytes {
+            return self.decoded_at(Some(amount), "unattributed", "decode", 0, amount);
+        }
         #[cfg(all(test, target_os = "linux"))]
         if counter == SourceCounter::SourceAttempts {
             let (result, record) = self.charge_source_with_record_for_test(
@@ -826,6 +835,127 @@ impl SourceServiceScope {
         }
         let mut state = self.state();
         self.charge_locked(&mut state, counter, amount)
+    }
+
+    #[inline]
+    pub(in crate::runtime) fn charge_decoded_at(
+        &self,
+        amount: u64,
+        lane: &'static str,
+        operation: &'static str,
+        payload: u64,
+        read: u64,
+    ) -> Result<(), SourceServiceError> {
+        #[cfg(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        return self.decoded_at(Some(amount), lane, operation, payload, read);
+        #[cfg(not(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        {
+            let _ = (lane, operation, payload, read);
+            self.charge(SourceCounter::DecodedBytes, amount)
+        }
+    }
+
+    pub(in crate::runtime) fn refuse_decoded_object_at(
+        &self,
+        lane: &'static str,
+        operation: &'static str,
+        payload: u64,
+    ) -> SourceServiceError {
+        #[cfg(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        return self
+            .decoded_at(None, lane, operation, payload, 0)
+            .unwrap_err();
+        #[cfg(not(all(
+            feature = "installed-cquery-diagnostic",
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        {
+            let _ = (lane, operation, payload);
+            self.poison(SourceServiceError::Limit(SourceCounter::DecodedBytes))
+        }
+    }
+
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn decoded_at(
+        &self,
+        amount: Option<u64>,
+        lane: &'static str,
+        operation: &'static str,
+        payload: u64,
+        read: u64,
+    ) -> Result<(), SourceServiceError> {
+        let counter = SourceCounter::DecodedBytes;
+        let limit_error = SourceServiceError::Limit(counter);
+        let mut state = self.state();
+        let first = state.first.is_none();
+        let result = match amount {
+            Some(amount) => self.charge_locked(&mut state, counter, amount),
+            None => Err(Self::poison_locked(
+                &mut state,
+                limit_error,
+                SourceTimeoutOrigin::unattributed(),
+            )),
+        };
+        let counters = state.counters;
+        drop(state);
+        if amount.is_none() {
+            self.cancelled.send_replace(true);
+        }
+        if first
+            && result == Err(limit_error)
+            && let Some(command) = &self.command
+            && matches!(
+                command.clock,
+                SourceCommandClock::InstalledCqueryQualification
+            )
+        {
+            use std::io::Write;
+
+            let stage = command.retired_stages;
+            let stage_limit = self.limits.maximum(counter);
+            let command_remaining = command.work.remaining(counter);
+            let ms = self
+                .work_deadline
+                .saturating_duration_since(Instant::now())
+                .as_millis();
+            let requested = amount.unwrap_or(0);
+            let reason = if amount.is_some() {
+                "cumulative"
+            } else {
+                "object"
+            };
+            let used = counters.decoded_bytes;
+            let attempts = counters.source_attempts;
+            // Best-effort notice after releasing the scope lock. Sticky
+            // refusals cannot issue this message again.
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "SLUG_SOURCE_DECODE_REFUSAL lane={lane} op={operation} reason={reason} stage={stage} used={used} requested={requested} stage_limit={stage_limit} stage_start_remaining={command_remaining} attempts={attempts} payload={payload} read={read} work_ms_left={ms}"
+            );
+        }
+        result
     }
     #[cfg(all(test, target_os = "linux"))]
     pub(super) fn charge_source_with_origin_record_for_test(

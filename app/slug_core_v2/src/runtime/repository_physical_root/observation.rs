@@ -41,6 +41,9 @@ impl<'a> SealedGeneralObservation<'a> {
     pub(in crate::runtime) fn active(&self) -> &dyn Fn() -> bool {
         self.active
     }
+    pub(in crate::runtime) fn workspace_mode(&self) -> RepositoryWorkspaceMode {
+        self.root.mode
+    }
 
     pub(in crate::runtime) fn owns_digest_receipts(
         &self,

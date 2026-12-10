@@ -1,12 +1,10 @@
-//! Optional scalar receipts for exact entries of the committed frozen Archive.
+//! Optional scalar receipts for exact entries of an authenticated frozen backing.
 
 use std::fmt;
 use std::mem::size_of;
 use std::path::Path;
 
 use slug_workspace_v2::FileContentDigest;
-use slug_workspace_v2::PathObservationResult;
-use slug_workspace_v2::PathOperationResult;
 
 use super::*;
 use crate::runtime::path_observation::rooted::ArchiveDigestReceipt;
@@ -131,6 +129,9 @@ impl RepositoryPhysicalRoot {
     }
 
     pub(super) fn archive_digest_receipt(&self, entry: usize) -> Option<ArchiveDigestReceipt> {
+        if self.mode != RepositoryWorkspaceMode::Archive {
+            return None;
+        }
         match self.archive_digests.lock().ok()?.get(entry)? {
             ArchiveFileEvidence::Observed(receipt) => Some(receipt),
             ArchiveFileEvidence::Sealed(_) => None,
@@ -155,21 +156,6 @@ impl<'root> PendingArchiveDigestReceipts<'root> {
 
     pub(super) fn belongs_to(&self, root: &RepositoryPhysicalRoot) -> bool {
         std::ptr::eq(self.root, root)
-    }
-
-    pub(in crate::runtime) fn matching(
-        &self,
-        entry: usize,
-        demand: &PathObservationDemand,
-        certificate: Option<&PathObservationEpoch>,
-    ) -> Option<ArchiveDigestReceipt> {
-        let PathObservationResult::FileDigest(PathOperationResult::Present(expected)) =
-            certificate?.get(demand)?.as_ref()
-        else {
-            return None;
-        };
-        let receipt = self.root.archive_digest_receipt(entry)?;
-        (receipt.digest() == *expected).then_some(receipt)
     }
 
     pub(in crate::runtime) fn record(&mut self, entry: usize, receipt: ArchiveDigestReceipt) {

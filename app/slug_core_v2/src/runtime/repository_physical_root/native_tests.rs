@@ -217,6 +217,13 @@ fn native_archive_and_process_roots_seal_same_backing_and_readers_own_last_relea
             scope.snapshot().decoded_bytes - before.decoded_bytes,
             BODY.len() as u64
         );
+        assert!(!root.has_frozen_content_backing());
+        let before = scope.snapshot().decoded_bytes;
+        let (reobserved, _) = root
+            .observe_with_archive_digests(&[bytes], &scope, &|| true, Some(&observed), None)
+            .unwrap();
+        assert_eq!(reobserved, observed);
+        assert_eq!(scope.snapshot().decoded_bytes - before, BODY.len() as u64);
         // The selected spelling can later name a foreign Host tree. Neither
         // sealed membership nor reader IO may reopen that tree.
         std::fs::create_dir_all(display.join("dir")).unwrap();

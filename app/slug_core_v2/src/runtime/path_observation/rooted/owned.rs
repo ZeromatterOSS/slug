@@ -56,14 +56,21 @@ pub(super) fn verify_with_frame(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
     sealed: Option<ArchiveFileFrame>,
+    record_bytes_digest: bool,
+    lane: &'static str,
 ) -> Result<(PathObservationResult, Option<ArchiveDigestReceipt>), RootedObservationError> {
     check(scope, active)?;
     let sealed_digest = sealed.as_ref().map(ArchiveFileFrame::digest);
+    let operation_name = if operation == PathObservationOperation::FileBytes {
+        "owned-file-bytes"
+    } else {
+        "owned-file-digest"
+    };
     if operation == PathObservationOperation::FileBytes
         && body.len() > crate::runtime::dice::source_service::HOST_FILE_OBJECT_BYTES
     {
         return Err(scope
-            .poison(SourceServiceError::Limit(SourceCounter::DecodedBytes))
+            .refuse_decoded_object_at(lane, operation_name, body.len() as u64)
             .into());
     }
     let _decode = if body.raw_arc().is_none() && sealed.is_none() {
@@ -111,7 +118,13 @@ pub(super) fn verify_with_frame(
                 check(scope, active)?;
                 // Every returned body keeps this independent monotonic history
                 // debit even after the native State owner's credit retires.
-                scope.charge(SourceCounter::DecodedBytes, chunk.len() as u64)?;
+                scope.charge_decoded_at(
+                    chunk.len() as u64,
+                    lane,
+                    operation_name,
+                    body.len() as u64,
+                    offset.saturating_add(chunk.len()) as u64,
+                )?;
                 let end = offset
                     .checked_add(chunk.len())
                     .filter(|end| *end <= body.len())
@@ -142,7 +155,9 @@ pub(super) fn verify_with_frame(
         };
         // With a seal digest, perform the complete fresh read and
         // charge decoded history in order, including through the final EOF.
-        if operation == PathObservationOperation::FileDigest && sealed_digest.is_none() {
+        if sealed_digest.is_none()
+            && (operation == PathObservationOperation::FileDigest || record_bytes_digest)
+        {
             root.read_file(path, &running, capture)
                 .map(|capture| (capture.metadata, Some(capture.digest)))
         } else {
@@ -165,6 +180,14 @@ pub(super) fn verify_with_frame(
     if offset != body.len() || !unchanged(&before, &metadata) {
         return Err(RootedObservationError::Unstable);
     }
+    let digest = match (sealed_digest, digest) {
+        (Some(digest), _) => Some(digest),
+        (None, Some(sha256)) => Some(
+            FileContentDigest::new(sha256, body.len() as u64)
+                .ok_or(RootedObservationError::Bound)?,
+        ),
+        (None, None) => None,
+    };
     let result = match operation {
         PathObservationOperation::FileBytes => {
             let bytes = match body.raw_arc() {
@@ -175,33 +198,21 @@ pub(super) fn verify_with_frame(
                     unsafe { materialized.bytes.take().unwrap().assume_init() }
                 }
             };
-            (
-                PathObservationResult::FileBytes(PathOperationResult::Present(bytes)),
-                None,
-            )
+            PathObservationResult::FileBytes(PathOperationResult::Present(bytes))
         }
-        PathObservationOperation::FileDigest => {
-            let digest = match sealed_digest {
-                Some(digest) => digest,
-                None => FileContentDigest::new(
-                    digest.expect("digest capture yields SHA-256"),
-                    body.len() as u64,
-                )
-                .ok_or(RootedObservationError::Bound)?,
-            };
-            let receipt = ArchiveDigestReceipt {
-                digest,
-                frame: (&metadata).into(),
-            };
-            (
-                PathObservationResult::FileDigest(PathOperationResult::Present(digest)),
-                Some(receipt),
-            )
-        }
+        PathObservationOperation::FileDigest => PathObservationResult::FileDigest(
+            PathOperationResult::Present(digest.expect("digest capture yields SHA-256")),
+        ),
         _ => unreachable!("batch owner selects only content operations"),
     };
     check(scope, active)?;
-    Ok(result)
+    Ok((
+        result,
+        digest.map(|digest| ArchiveDigestReceipt {
+            digest,
+            frame: (&metadata).into(),
+        }),
+    ))
 }
 
 #[cfg(test)]
@@ -214,10 +225,22 @@ pub(super) fn verify(
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<PathObservationResult, RootedObservationError> {
-    verify_with_frame(root, path, body, mode, operation, scope, active, None)
-        .map(|(result, _)| result)
+    verify_with_frame(
+        root,
+        path,
+        body,
+        mode,
+        operation,
+        scope,
+        active,
+        None,
+        false,
+        "owned-test",
+    )
+    .map(|(result, _)| result)
 }
 
+#[cfg(test)]
 pub(super) fn verify_prior_digest(
     root: &RootIo<'_>,
     path: &Path,

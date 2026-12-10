@@ -684,7 +684,17 @@ fn rooted_observation_rootio_bounds_and_changed_framing_are_operational_failures
     let framed = root.lstat(Path::new("a")).unwrap();
     fs::remove_file(fixture.path().join("a")).unwrap();
     symlink("b", fixture.path().join("a")).unwrap();
-    assert!(file_bytes(&root, Path::new("a"), &framed, &resources, &|| true).is_err());
+    assert!(
+        file_bytes(
+            &root,
+            Path::new("a"),
+            &framed,
+            &resources,
+            &|| true,
+            "test-root"
+        )
+        .is_err()
+    );
     assert_eq!(resources.snapshot().decoded_bytes, 0);
     assert_eq!(resources.snapshot().live_buffer_bytes, 0);
     assert_eq!(fs::read(fixture.path().join("b")).unwrap(), b"b");

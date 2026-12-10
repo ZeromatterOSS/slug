@@ -63,7 +63,10 @@ and exhausts the decoded-byte budget during request revalidation. Frozen
 Archive reads now reuse exact certified bytes after verifying their sealed
 digest and freshly opening the same read-only file frame. Three native and
 two focused O3 controls pass. The protected rerun stops at the same 393
-records in 934.06 s. The remaining decoded-byte lane needs attribution.
+records in 934.06 s. Finalized Process roots now retain exact demanded file
+frames only after reaping and freezing the original backing. Five O3 native
+controls pass, including foreign scope and bare-root rereads. The protected
+diagnostic reports the first decoded-byte refusal's observer and counters.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The

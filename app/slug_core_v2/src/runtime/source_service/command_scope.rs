@@ -52,8 +52,8 @@ impl SourceWorkBudget {
 pub(super) struct CommandScope {
     pub(super) resources: Arc<RepositoryRootResources>,
     pub(super) work: SourceWorkBudget,
-    clock: SourceCommandClock,
-    retired_stages: u64,
+    pub(super) clock: SourceCommandClock,
+    pub(super) retired_stages: u64,
     retired_source_attempts: u64,
     // The scope payload and bank reference retire before their control credit.
     _control: ResourceCredit,

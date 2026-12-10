@@ -58,6 +58,8 @@ impl From<SourceServiceError> for RegularFileError {
 pub(super) enum ReadPolicy {
     Registry,
     Host,
+    #[cfg(target_os = "linux")]
+    Rooted(&'static str),
     #[cfg(all(test, target_os = "linux"))]
     KnownShas,
 }
@@ -66,6 +68,8 @@ impl ReadPolicy {
         match self {
             Self::Registry => false,
             Self::Host => true,
+            #[cfg(target_os = "linux")]
+            Self::Rooted(_) => true,
             #[cfg(all(test, target_os = "linux"))]
             Self::KnownShas => true,
         }
@@ -74,6 +78,8 @@ impl ReadPolicy {
         match self {
             Self::Registry => scope.limits().registry_object_bytes as usize,
             Self::Host => HOST_FILE_OBJECT_BYTES,
+            #[cfg(target_os = "linux")]
+            Self::Rooted(_) => HOST_FILE_OBJECT_BYTES,
             #[cfg(all(test, target_os = "linux"))]
             Self::KnownShas => KNOWN_SHAS_OBJECT_BYTES,
         }
@@ -83,6 +89,13 @@ impl ReadPolicy {
             SourceCounter::DecodedBytes
         } else {
             SourceCounter::RegistryBytes
+        }
+    }
+    fn decoded_lane(self) -> &'static str {
+        match self {
+            #[cfg(target_os = "linux")]
+            Self::Rooted(lane) => lane,
+            _ => "host-file",
         }
     }
     fn capture_site(self) -> SourceBufferSite {
@@ -200,6 +213,7 @@ enum ReadCapture {
     Host {
         bytes: Arc<[std::mem::MaybeUninit<u8>]>,
         initialized: usize,
+        lane: &'static str,
         _credit: SourceBufferReservation,
     },
     Registry(Capture),
@@ -225,6 +239,7 @@ impl ReadCapture {
                 Self::Host {
                     bytes,
                     initialized: 0,
+                    lane: policy.decoded_lane(),
                     _credit: credit,
                 },
                 scratch,
@@ -249,7 +264,10 @@ impl ReadCapture {
         match self {
             Self::Registry(capture) => capture.append(scope, chunk),
             Self::Host {
-                bytes, initialized, ..
+                bytes,
+                initialized,
+                lane,
+                ..
             } => {
                 let next = initialized.checked_add(chunk.len()).ok_or_else(|| {
                     scope.poison(SourceServiceError::Overflow(SourceCounter::DecodedBytes))
@@ -257,7 +275,13 @@ impl ReadCapture {
                 if next > bytes.len() {
                     return Err(scope.poison(SourceServiceError::Allocation));
                 }
-                scope.charge(SourceCounter::DecodedBytes, chunk.len() as u64)?;
+                scope.charge_decoded_at(
+                    chunk.len() as u64,
+                    *lane,
+                    "fallback-file-bytes",
+                    bytes.len() as u64,
+                    next as u64,
+                )?;
                 let slots = Arc::get_mut(bytes).expect("unpublished Host capture is unique");
                 for (slot, value) in slots[*initialized..next].iter_mut().zip(chunk) {
                     slot.write(*value);
@@ -278,6 +302,7 @@ impl ReadCapture {
                 bytes,
                 initialized,
                 _credit,
+                ..
             } => {
                 scope.check()?;
                 if initialized != bytes.len() {
@@ -480,9 +505,16 @@ fn read_regular_with(
         });
     }
     if before.len() > policy.maximum(scope) as u64 {
-        return Err(scope
-            .poison(SourceServiceError::Limit(policy.counter()))
-            .into());
+        let error = if policy.is_host() {
+            scope.refuse_decoded_object_at(
+                policy.decoded_lane(),
+                "fallback-file-bytes",
+                before.len(),
+            )
+        } else {
+            scope.poison(SourceServiceError::Limit(policy.counter()))
+        };
+        return Err(error.into());
     }
     hook(ReadPoint::Pinned, &pin);
     scope.check()?;

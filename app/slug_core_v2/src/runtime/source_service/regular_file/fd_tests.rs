@@ -122,7 +122,8 @@ fn open_fd_capture_after_attempt_preserves_single_preopen_admission() {
     owner.charge(SourceCounter::SourceAttempts, 1).unwrap();
     let input = File::open(path).unwrap();
     let expected = input.metadata().unwrap();
-    let bytes = read_open_regular_file_after_attempt(&owner, input, &expected).unwrap();
+    let bytes =
+        read_open_regular_file_after_attempt(&owner, input, &expected, "rooted-test").unwrap();
     assert_eq!(bytes.as_ref(), b"body");
     assert_eq!(owner.snapshot().source_attempts, 1);
     assert_eq!(owner.snapshot().decoded_bytes, 4);
