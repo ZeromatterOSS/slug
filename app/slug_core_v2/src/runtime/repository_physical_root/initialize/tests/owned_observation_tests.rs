@@ -437,44 +437,54 @@ fn verify_native_owned_observation(finalize_archive: bool) {
             &mut |_, _, _| {},
         )
         .unwrap();
-    let digest_bytes = if finalize_archive {
+    let read_bytes = if finalize_archive {
         0
     } else {
         BODY.len() as u64
     };
-    assert_eq!(work.snapshot().digest_payload, digest_bytes);
-    assert_eq!(work.snapshot().digest_sha, digest_bytes);
-    assert_eq!(work.snapshot().contents_payload, BODY.len() as u64);
+    assert_eq!(work.snapshot().digest_payload, read_bytes);
+    assert_eq!(work.snapshot().digest_sha, read_bytes);
+    assert_eq!(work.snapshot().contents_payload, read_bytes);
     let after_certified = scope.snapshot();
     assert_eq!(
         after_certified.decoded_bytes - after_ordinary.decoded_bytes,
-        BODY.len() as u64 + digest_bytes
+        2 * read_bytes
     );
     assert_eq!(repeated, first);
     drop(work);
 
-    let wrong = PathObservationEpoch::new([(
-        hash.clone(),
-        PathObservationResult::FileDigest(PathOperationResult::Present(digest(b"wrong"))),
-    )])
+    let wrong = PathObservationEpoch::new([
+        (
+            hash.clone(),
+            PathObservationResult::FileDigest(PathOperationResult::Present(digest(b"wrong"))),
+        ),
+        (
+            bytes.clone(),
+            PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
+                [0; BODY.len()],
+            ))),
+        ),
+    ])
     .unwrap();
     let work = read_work_for_test::begin();
     let fallback = actor
         .observe_native_certificate(
             token,
-            vec![hash.clone()],
+            vec![bytes.clone(), hash.clone()],
             &wrong,
             &mut |_| {},
             &mut |_, _, _| {},
         )
         .unwrap();
-    assert_eq!(fallback.get(&hash), first.get(&hash));
+    assert_eq!(fallback, first);
     assert_eq!(work.snapshot().digest_sha, BODY.len() as u64);
+    assert_eq!(work.snapshot().contents_payload, BODY.len() as u64);
+    drop(fallback);
     drop(work);
     let after_repeat = scope.snapshot();
     assert_eq!(
         after_repeat.decoded_bytes - after_certified.decoded_bytes,
-        BODY.len() as u64
+        2 * BODY.len() as u64
     );
     let same_repeat = repeated.observations().values().any(|value| matches!(value.as_ref(),PathObservationResult::FileBytes(PathOperationResult::Present(body)) if Arc::ptr_eq(body,canonical.raw_arc().unwrap())));
     drop(first);

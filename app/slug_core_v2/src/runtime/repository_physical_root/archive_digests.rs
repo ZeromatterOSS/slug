@@ -10,6 +10,7 @@ use slug_workspace_v2::PathOperationResult;
 
 use super::*;
 use crate::runtime::path_observation::rooted::ArchiveDigestReceipt;
+use crate::runtime::repository_root_io::RootedFrame;
 
 // This bounds optional acceleration, not observation admission. Rows beyond
 // this limit or unavailable native credit use the ordinary full read.
@@ -184,6 +185,18 @@ impl<'root> PendingArchiveDigestReceipts<'root> {
             ArchiveFileEvidence::Sealed(frame) => Some(frame),
             ArchiveFileEvidence::Observed(_) => None,
         }
+    }
+
+    /// A full observation can replace seal evidence while retaining the exact
+    /// owner, member, digest and rooted frame needed for certificate checks.
+    pub(in crate::runtime) fn certificate_frame(
+        &self,
+        entry: usize,
+    ) -> Option<(FileContentDigest, RootedFrame)> {
+        Some(match self.root.archive_digests.lock().ok()?.get(entry)? {
+            ArchiveFileEvidence::Sealed(frame) => (frame.digest(), frame.rooted_frame()),
+            ArchiveFileEvidence::Observed(receipt) => (receipt.digest(), receipt.rooted_frame()),
+        })
     }
 
     pub(super) fn publish(self, root: &RepositoryPhysicalRoot) {

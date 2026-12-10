@@ -591,16 +591,16 @@ fn native_command_scope_origin_survives_acceptance_without_renewal_by_next_comma
     let read_b = lease_b.physical().unwrap().read_view().unwrap();
     let rooted_b = SealedGeneralObservation::new(&read_b, &scope_b, &|| true, None).unwrap();
     let mut receipts_a = PendingArchiveDigestReceipts::new(&root_a);
-    let digest_b = PathObservationDemand::new(
+    let bytes_b = PathObservationDemand::new(
         b.source.namespace(),
         b.source.real_path().clone(),
-        PathObservationOperation::FileDigest,
+        PathObservationOperation::FileBytes,
     );
     let decoded_before = scope_b.snapshot().decoded_bytes;
     assert!(matches!(
         crate::runtime::path_observation::rooted::observe_sealed_general(
             &rooted_b,
-            &[digest_b],
+            &[bytes_b],
             Some((&mut receipts_a, None)),
         ),
         Err(crate::runtime::path_observation::rooted::RootedObservationError::RootIo(error))

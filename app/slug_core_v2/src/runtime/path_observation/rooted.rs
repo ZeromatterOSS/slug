@@ -28,6 +28,7 @@ use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
 use crate::runtime::repository_root_io::RootIo;
+use crate::runtime::repository_root_io::RootedFrame;
 use crate::runtime::repository_root_io::unchanged;
 
 mod owned;
@@ -309,13 +310,24 @@ fn observe_batch(
             .then(|| owner.and_then(|owner| owner.file(path)))
             .flatten();
         let result = if let Some((entry, body, mode)) = canonical {
+            let reused_bytes = if demand.operation() == PathObservationOperation::FileBytes
+                && let Some((pending, Some(certificate))) = tracking.as_ref()
+                && let Some(previous) = certificate.get(demand)
+                && let Some((digest, frame)) = pending.certificate_frame(entry)
+            {
+                reobserve_file_certificate(root, path, previous, digest, &frame, scope, active)?
+            } else {
+                None
+            };
             let digests = tracking
                 .as_mut()
                 .filter(|_| demand.operation() == PathObservationOperation::FileDigest);
             let matching = digests
                 .as_ref()
                 .and_then(|(pending, certificate)| pending.matching(entry, demand, *certificate));
-            if let Some(receipt) = matching {
+            if let Some(result) = reused_bytes {
+                result
+            } else if let Some(receipt) = matching {
                 // A selected receipt still authenticates a freshly rooted
                 // named open; a failed frame never becomes a successful hit.
                 owned::verify_prior_digest(root, path, receipt, scope, active)?
@@ -372,11 +384,31 @@ fn reobserve_source_certificate(
     let Some((digest, frame)) = owner.file(path) else {
         return Ok(None);
     };
-    if !certificate_content_matches(digest, previous, owner.scope(), owner.active())? {
+    reobserve_file_certificate(
+        owner.io(),
+        path,
+        previous,
+        digest,
+        frame,
+        owner.scope(),
+        owner.active(),
+    )
+}
+
+fn reobserve_file_certificate(
+    root: &RootIo<'_>,
+    path: &Path,
+    previous: &PathObservationResult,
+    digest: FileContentDigest,
+    frame: &RootedFrame,
+    scope: &Arc<SourceServiceScope>,
+    active: &dyn Fn() -> bool,
+) -> Result<Option<PathObservationResult>, RootedObservationError> {
+    if !certificate_content_matches(digest, previous, scope, active)? {
         return Ok(None);
     }
-    owned::verify_prior_frame(owner.io(), path, frame, owner.scope(), owner.active())?;
-    Ok(Some(previous.as_ref().clone()))
+    owned::verify_prior_frame(root, path, frame, scope, active)?;
+    Ok(Some(previous.clone()))
 }
 
 fn certificate_content_matches(

@@ -13,6 +13,10 @@ pub(in crate::runtime) struct ArchiveDigestReceipt {
 }
 
 impl ArchiveDigestReceipt {
+    pub(in crate::runtime) fn rooted_frame(self) -> RootedFrame {
+        self.frame
+    }
+
     pub(in crate::runtime) fn digest(&self) -> FileContentDigest {
         self.digest
     }

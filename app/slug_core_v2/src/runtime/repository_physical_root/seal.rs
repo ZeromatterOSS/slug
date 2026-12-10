@@ -21,6 +21,10 @@ pub(in crate::runtime) struct ArchiveFileFrame {
 }
 
 impl ArchiveFileFrame {
+    pub(super) fn rooted_frame(self) -> RootedFrame {
+        self.frame
+    }
+
     pub(in crate::runtime) fn matches(&self, actual: &libc::stat) -> bool {
         self.frame.matches(actual)
     }

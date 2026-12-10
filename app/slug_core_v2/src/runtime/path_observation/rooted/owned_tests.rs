@@ -143,6 +143,27 @@ fn prior_digest_frame_checks_actual_rooted_name_without_reading_payload() {
     let receipt = receipt.unwrap();
     assert_eq!(receipt.digest(), fixture.digest());
     assert!(receipt.matches_file(fixture.digest(), &root.lstat(path).unwrap()));
+    let prior_bytes =
+        PathObservationResult::FileBytes(PathOperationResult::Present(fixture.body.clone()));
+    let reobserve = |previous| {
+        reobserve_file_certificate(
+            &root,
+            path,
+            previous,
+            receipt.digest(),
+            &receipt.rooted_frame(),
+            &resources,
+            &|| true,
+        )
+    };
+    assert_eq!(
+        reobserve(&prior_bytes).unwrap().as_ref(),
+        Some(&prior_bytes)
+    );
+    let wrong = PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(
+        &b"forged bytes"[..],
+    )));
+    assert!(reobserve(&wrong).unwrap().is_none());
     assert_eq!(
         owned::verify_prior_digest(&root, path, receipt, &resources, &|| true).unwrap(),
         observed
@@ -163,6 +184,10 @@ fn prior_digest_frame_checks_actual_rooted_name_without_reading_payload() {
     fs::write(&replacement, fixture.body.as_ref()).unwrap();
     fs::rename(replacement, fixture.path()).unwrap();
     assert!(!receipt.matches_file(fixture.digest(), &root.lstat(path).unwrap()));
+    assert!(matches!(
+        reobserve(&prior_bytes),
+        Err(RootedObservationError::Unstable)
+    ));
     assert!(matches!(
         owned::verify_prior_digest(&root, path, receipt, &resources, &|| true),
         Err(RootedObservationError::Unstable)
