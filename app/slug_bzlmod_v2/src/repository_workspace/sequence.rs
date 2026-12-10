@@ -1030,8 +1030,41 @@ impl RepositoryWorkspaceTranscript {
         }
         Ok(RepositoryWorkspaceRealization {
             transcript: self.clone(),
+            created_boundary: None,
             source_identity: Default::default(),
         })
+    }
+
+    /// Complete a successful original repository rule, leaving its authored
+    /// operation history intact and including Bazel's default root boundary.
+    #[doc(hidden)]
+    pub fn realize_successful_repository_for_seal(
+        &self,
+        consumed: usize,
+    ) -> Result<RepositoryWorkspaceRealization, RepositoryWorkspaceError> {
+        let mut realization = self.realize_for_seal(consumed)?;
+        let state = self.current();
+        if state.needs_default_repo_boundary()? {
+            let (retained_bytes, scratch_bytes) = state.repo_boundary_storage()?;
+            let peak = add(retained_bytes, scratch_bytes)?;
+            if add(self.retention.metadata_bytes, peak)? > self.reservation.limits.metadata_bytes()
+            {
+                return Err(RepositoryWorkspaceError::RetentionLimit);
+            }
+            let entry = RepositoryWorkspaceEntry::new(
+                state::REPO_BOUNDARY.into(),
+                0o644,
+                RepositoryWorkspaceNode::File(RepositoryWorkspaceBody::from_arc(Arc::from(
+                    &b""[..],
+                ))),
+            )?;
+            realization.created_boundary = Some(CreatedRepoBoundary {
+                final_state: Arc::new(state.with_default_repo_boundary(entry)?),
+                retained_bytes,
+                scratch_bytes,
+            });
+        }
+        Ok(realization)
     }
 
     fn is_pinned_archive(&self) -> bool {
@@ -1206,11 +1239,21 @@ pub struct PinnedArchiveContentIdentity {
 #[derive(Debug, Clone, Allocative)]
 pub struct RepositoryWorkspaceRealization {
     transcript: RepositoryWorkspaceTranscript,
+    created_boundary: Option<CreatedRepoBoundary>,
     source_identity: std::sync::OnceLock<Arc<str>>,
 }
+
+#[derive(Debug, Clone, Allocative)]
+struct CreatedRepoBoundary {
+    final_state: Arc<RepositoryWorkspaceState>,
+    retained_bytes: usize,
+    scratch_bytes: usize,
+}
+
 impl PartialEq for RepositoryWorkspaceRealization {
     fn eq(&self, other: &Self) -> bool {
-        self.transcript == other.transcript
+        self.created_boundary.is_some() == other.created_boundary.is_some()
+            && self.transcript == other.transcript
     }
 }
 impl Eq for RepositoryWorkspaceRealization {}
@@ -1226,7 +1269,9 @@ impl RepositoryWorkspaceRealization {
             crate::RepositoryWorkspaceReadViewStateRef<'_>,
         ) -> Result<bool, E>,
     ) -> Result<bool, E> {
-        if self.source_identity() != other.source_identity() {
+        if self.created_boundary.is_some() != other.created_boundary.is_some()
+            || self.source_identity() != other.source_identity()
+        {
             return Ok(false);
         }
         self.transcript
@@ -1244,9 +1289,43 @@ impl RepositoryWorkspaceRealization {
         if &self.transcript != transcript {
             return Err(RepositoryWorkspaceError::ForeignPredecessor);
         }
+        let mut created_boundary = self.created_boundary.clone();
+        if let Some(boundary) = &mut created_boundary
+            && !Arc::ptr_eq(self.transcript.current(), transcript.current())
+        {
+            let marker = self
+                .created_repo_boundary()
+                .expect("derived boundary entry");
+            boundary.final_state = Arc::new(
+                transcript
+                    .current()
+                    .with_default_repo_boundary(marker.clone())?,
+            );
+        }
         Ok(Self {
             transcript: transcript.clone(),
+            created_boundary,
             source_identity: self.source_identity.clone(),
+        })
+    }
+
+    /// The exact new repository marker to create under the still-owned root.
+    #[doc(hidden)]
+    pub fn created_repo_boundary(&self) -> Option<&RepositoryWorkspaceEntry> {
+        self.created_boundary.as_ref().map(|boundary| {
+            boundary
+                .final_state
+                .entry(state::REPO_BOUNDARY)
+                .expect("derived boundary entry")
+        })
+    }
+
+    /// Peak for rebuilding the derived state on an exactly equal transcript
+    /// with different entry allocation owners.
+    #[doc(hidden)]
+    pub fn terminal_state_copy_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
+        self.created_boundary.as_ref().map_or(Ok(0), |boundary| {
+            add(boundary.retained_bytes, boundary.scratch_bytes)
         })
     }
 
@@ -1281,9 +1360,14 @@ impl RepositoryWorkspaceRealization {
     pub fn storage_partition(
         &self,
     ) -> Result<RepositoryWorkspaceStoragePartition, RepositoryWorkspaceError> {
-        self.transcript
-            .storage_partition()?
-            .add_owned(add(std::mem::size_of::<Self>(), array_bytes::<u8>(64)?)?)
+        let boundary_bytes = self
+            .created_boundary
+            .as_ref()
+            .map_or(0, |boundary| boundary.retained_bytes);
+        self.transcript.storage_partition()?.add_owned(add(
+            add(std::mem::size_of::<Self>(), array_bytes::<u8>(64)?)?,
+            boundary_bytes,
+        )?)
     }
     pub fn retained_storage_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
         self.storage_partition()?.total_bytes()
@@ -1296,7 +1380,10 @@ impl RepositoryWorkspaceRealization {
         &self.transcript
     }
     pub fn final_state(&self) -> &Arc<RepositoryWorkspaceState> {
-        self.transcript.current()
+        self.created_boundary.as_ref().map_or_else(
+            || self.transcript.current(),
+            |boundary| &boundary.final_state,
+        )
     }
     pub fn reservation(&self) -> &Arc<RepositoryWorkspaceReservation> {
         self.transcript.reservation()

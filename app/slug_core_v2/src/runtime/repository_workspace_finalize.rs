@@ -1,5 +1,7 @@
 //! Consuming trusted finalization. The command and its entire immutable history
 //! remain owned until setup is reaped and the existing full seal succeeds.
+use std::path::Path;
+
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
 
 use super::super::super::mount_lease::AttachedMountClone;
@@ -12,6 +14,7 @@ use super::super::super::process_owner;
 use super::super::super::process_owner::ReapedCapture;
 use super::*;
 use crate::runtime::repository_process_wire::RunMode;
+use crate::runtime::repository_root_io::WriteMode;
 
 pub(in crate::runtime::repository_physical_root) struct NativeViewFinalization {
     seal_admission: MaterializationSealAdmission,
@@ -65,6 +68,9 @@ impl RepositoryWorkspaceCommand {
     > {
         let launcher = self.launcher().clone();
         let mut admission = self.admit_view_finalization(request, scope, active)?;
+        admission
+            .complete_repository_boundary(&launcher, scope, active)
+            .await?;
         if matches!(
             admission.builder().mount,
             RepositoryMount::ArchiveOverlay(_)
@@ -106,6 +112,65 @@ impl RepositoryWorkspaceCommand {
     }
 }
 impl NativeViewFinalization {
+    async fn complete_repository_boundary(
+        &mut self,
+        launcher: &RepositoryWorkspaceLauncher,
+        scope: &Arc<SourceServiceScope>,
+        active: &(dyn Fn() -> bool + Sync),
+    ) -> Result<(), PhysicalRootError> {
+        let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
+            &self.seal_admission.request.kind
+        else {
+            return Err(PhysicalRootError::Reservation);
+        };
+        let Some(entry) = expected.created_repo_boundary() else {
+            return Ok(());
+        };
+        let RepositoryWorkspaceNode::File(body) = entry.node() else {
+            return Err(PhysicalRootError::Reservation);
+        };
+        if entry.path() != "REPO.bazel" || !body.is_empty() || entry.mode() != 0o644 {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let operation = RepositoryWorkspaceOperation::File {
+            path: "REPO.bazel".into(),
+            body: body.clone(),
+            mode: 0o644,
+        };
+        if let Some(growth) = self.builder().archive_growth_for(&operation)? {
+            let domain = self.domain().clone();
+            let retirement = self.retirement_observer();
+            grow_bound_archive(
+                &mut self.seal_admission.command.roots[self.seal_admission.slot]
+                    .progress
+                    .as_mut()
+                    .ok_or(PhysicalRootError::Reservation)?
+                    .builder,
+                growth,
+                &domain,
+                retirement,
+                launcher,
+                scope,
+                active,
+            )
+            .await?;
+        }
+        let builder = self.builder();
+        builder.check_origin(scope, active)?;
+        builder.check_writable_backing()?;
+        builder.check_archive_write_capacity(&operation)?;
+        let _scratch = builder.resources.reserve(IO_SCRATCH, 3, 0)?;
+        let root = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;
+        root.write_file(
+            Path::new("REPO.bazel"),
+            b"",
+            0o644,
+            WriteMode::CreateNew,
+            &|| active() && scope.check().is_ok(),
+        )?;
+        check(scope, active)
+    }
+
     #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) fn process_probe(
         &self,

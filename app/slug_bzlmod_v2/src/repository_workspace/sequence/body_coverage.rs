@@ -233,7 +233,14 @@ impl RepositoryWorkspaceRealization {
         &self,
         visit: &mut impl FnMut(&RepositoryWorkspaceBody) -> Result<(), E>,
     ) -> Result<(), E> {
-        self.transcript.try_visit_body_allocations(visit)
+        self.transcript.try_visit_body_allocations(visit)?;
+        if let Some(marker) = self.created_repo_boundary() {
+            let RepositoryWorkspaceNode::File(body) = marker.node() else {
+                unreachable!("derived boundary must be an empty regular file");
+            };
+            visit(body)?;
+        }
+        Ok(())
     }
 
     #[doc(hidden)]

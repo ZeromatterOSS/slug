@@ -258,7 +258,7 @@ impl WorkspaceReplay {
             return Err(error.clone());
         }
         self.transcript
-            .realize_for_seal(self.index)
+            .realize_successful_repository_for_seal(self.index)
             .map_err(RepositoryRuleInvocationError::Workspace)
     }
     fn declare(

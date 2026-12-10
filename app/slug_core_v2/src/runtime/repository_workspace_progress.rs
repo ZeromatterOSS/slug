@@ -658,6 +658,17 @@ impl RepositoryWorkspaceProgress {
         }
         self.check_scope(scope)?;
         let _realization_credit = self.realization_credit()?;
+        let _terminal_credit = if Arc::ptr_eq(
+            realization.transcript().current(),
+            self.transcript().current(),
+        ) {
+            None
+        } else {
+            let bytes = realization
+                .terminal_state_copy_storage_bytes()
+                .map_err(PhysicalRootError::Protocol)?;
+            Some(self.builder.resources.reserve(bytes, 0, 0)?)
+        };
         // Preserve any existing SHA while selecting the native allocation graph.
         // Keep decoder working credit through canonicalized_for's full Eq.
         let canonical = realization
@@ -740,9 +751,8 @@ impl RepositoryWorkspaceProgress {
         let final_bodies = input.progress.body_ledger().final_set(
             |visit| {
                 input
-                    .progress
-                    .transcript()
-                    .current()
+                    .realization
+                    .final_state()
                     .try_visit_body_allocations(&mut |body| visit(body))
             },
             active,

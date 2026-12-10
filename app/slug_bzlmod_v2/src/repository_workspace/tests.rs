@@ -410,6 +410,163 @@ fn replay_requires_full_operation_index_predecessor_and_generation() {
 }
 
 #[test]
+fn successful_repository_boundary_preserves_history_and_uses_actual_empty_file_identity() {
+    let authored = write(&transcript(), b"data").unwrap();
+    assert_eq!(
+        authored
+            .realize_successful_repository_for_seal(0)
+            .unwrap_err(),
+        RepositoryWorkspaceError::UnusedRecords
+    );
+    let literal = authored.realize_for_seal(1).unwrap();
+    let completed = authored.realize_successful_repository_for_seal(1).unwrap();
+    assert_eq!(completed.transcript(), &authored);
+    assert!(literal.final_state().entry("REPO.bazel").is_none());
+    assert_ne!(literal.source_identity(), completed.source_identity());
+    assert_ne!(literal, completed);
+
+    let marker = completed.created_repo_boundary().unwrap();
+    assert_eq!(marker.path(), "REPO.bazel");
+    assert_eq!(marker.mode(), 0o644);
+    let RepositoryWorkspaceNode::File(body) = marker.node() else {
+        panic!("regular boundary")
+    };
+    assert!(body.equals_slice(b""));
+    let explicit = authored
+        .complete(
+            authored
+                .request(RepositoryWorkspaceOperation::File {
+                    path: marker.path().into(),
+                    body: body.clone(),
+                    mode: marker.mode(),
+                })
+                .unwrap(),
+            RepositoryWorkspaceResult::Unit,
+            authored.current().mode(),
+            completed.final_state().entries().to_vec(),
+        )
+        .unwrap()
+        .realize_for_seal(2)
+        .unwrap();
+    assert_eq!(completed.source_identity(), explicit.source_identity());
+    let equal_foreign = write(&transcript(), b"data").unwrap();
+    let canonical = completed.canonicalized_for(&equal_foreign).unwrap();
+    assert_eq!(canonical, completed);
+    assert!(!Arc::ptr_eq(
+        canonical.final_state(),
+        completed.final_state()
+    ));
+    let reused = canonical.canonicalized_for(&equal_foreign).unwrap();
+    assert!(Arc::ptr_eq(canonical.final_state(), reused.final_state()));
+    let mut visits = 0;
+    canonical
+        .try_visit_body_allocations(&mut |candidate| {
+            visits += usize::from(candidate.ptr_eq(body));
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    assert_eq!(visits, 1);
+}
+
+#[test]
+fn successful_repository_boundary_respects_present_markers_and_refuses_dangling_repo() {
+    let start = transcript();
+    let source = file(
+        "data",
+        RepositoryWorkspaceBody::from_arc(Arc::from(&b"authored contents"[..])),
+    );
+    let captured = |marker: RepositoryWorkspaceEntry| {
+        start
+            .complete(
+                start.request(execute()).unwrap(),
+                RepositoryWorkspaceResult::Execute(RepositoryExecuteResult::new(
+                    0,
+                    Arc::from([]),
+                    Arc::from([]),
+                )),
+                RepositoryWorkspaceMode::Process,
+                vec![root(), marker, source.clone()],
+            )
+            .unwrap()
+    };
+    for marker in [
+        file(
+            "REPO.bazel",
+            RepositoryWorkspaceBody::from_arc(Arc::from(&b"# authored metadata"[..])),
+        ),
+        file(
+            "MODULE.bazel",
+            RepositoryWorkspaceBody::from_arc(Arc::from(&b"# module"[..])),
+        ),
+        RepositoryWorkspaceEntry::new(
+            "WORKSPACE".into(),
+            0o755,
+            RepositoryWorkspaceNode::Directory,
+        )
+        .unwrap(),
+        RepositoryWorkspaceEntry::new(
+            "WORKSPACE.bazel".into(),
+            0o777,
+            RepositoryWorkspaceNode::Link("data".into()),
+        )
+        .unwrap(),
+    ] {
+        let original = captured(marker);
+        let complete = original.realize_successful_repository_for_seal(1).unwrap();
+        assert!(complete.created_repo_boundary().is_none());
+        assert!(Arc::ptr_eq(complete.final_state(), original.current()));
+    }
+    let dangling = captured(
+        RepositoryWorkspaceEntry::new(
+            "REPO.bazel".into(),
+            0o777,
+            RepositoryWorkspaceNode::Link("missing".into()),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        dangling
+            .realize_successful_repository_for_seal(1)
+            .unwrap_err(),
+        RepositoryWorkspaceError::RepoBoundaryCollision,
+    );
+}
+
+#[test]
+fn successful_repository_boundary_checks_exact_metadata_peak() {
+    let sample = transcript();
+    let complete = sample.realize_successful_repository_for_seal(0).unwrap();
+    let peak = complete.terminal_state_copy_storage_bytes().unwrap();
+    let retained = complete.retained_storage_bytes().unwrap()
+        - sample
+            .realize_for_seal(0)
+            .unwrap()
+            .retained_storage_bytes()
+            .unwrap();
+    assert_eq!(
+        peak,
+        retained + 2 * std::mem::size_of::<RepositoryWorkspaceEntry>()
+    );
+    let exact = sample.retention().metadata_bytes() + peak;
+    for (max, succeeds) in [(exact, true), (exact - 1, false)] {
+        let limits = RepositoryWorkspaceRetentionLimits::new(1, max, 1).unwrap();
+        let original =
+            RepositoryWorkspaceTranscript::new(reservation_with(7, 11, limits), 0o755).unwrap();
+        let completed = original.realize_successful_repository_for_seal(0);
+        if succeeds {
+            assert!(completed.unwrap().created_repo_boundary().is_some());
+        } else {
+            assert_eq!(
+                completed.unwrap_err(),
+                RepositoryWorkspaceError::RetentionLimit
+            );
+        }
+        assert!(original.records().is_empty());
+        assert!(original.current().entry("REPO.bazel").is_none());
+    }
+}
+
+#[test]
 fn exact_next_request_binds_to_retained_transcript_owners() {
     let native = write(&transcript(), b"same").unwrap();
     let published = write(&transcript(), b"same").unwrap();

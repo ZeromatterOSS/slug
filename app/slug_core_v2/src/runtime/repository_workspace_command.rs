@@ -2098,6 +2098,16 @@ impl MaterializationSealAdmission {
             return Err(PhysicalRootError::Reservation);
         }
         command.check_transcript_body_coverage(progress.transcript(), scope, active)?;
+        let terminal_copy = if Arc::ptr_eq(
+            expected.transcript().current(),
+            progress.transcript().current(),
+        ) {
+            0
+        } else {
+            expected
+                .terminal_state_copy_storage_bytes()
+                .map_err(PhysicalRootError::Protocol)?
+        };
         let canonical_bytes = add(
             progress
                 .transcript()
@@ -2105,13 +2115,16 @@ impl MaterializationSealAdmission {
                 .map_err(PhysicalRootError::Protocol)?
                 .owned_bytes(),
             add(
-                self.request
-                    .repo_spec
-                    .workspace_retained_storage_bytes()
-                    .map_err(PhysicalRootError::Protocol)?,
+                terminal_copy,
                 add(
-                    arc_bytes::<slug_bzlmod_v2::RepositoryMaterializationRequest>()?,
-                    arc_bytes::<NativeWorkspaceHistoryGuard>()?,
+                    self.request
+                        .repo_spec
+                        .workspace_retained_storage_bytes()
+                        .map_err(PhysicalRootError::Protocol)?,
+                    add(
+                        arc_bytes::<slug_bzlmod_v2::RepositoryMaterializationRequest>()?,
+                        arc_bytes::<NativeWorkspaceHistoryGuard>()?,
+                    )?,
                 )?,
             )?,
         )?;
@@ -2142,7 +2155,17 @@ impl MaterializationSealAdmission {
             0,
             0,
         )?;
-        let bodies = command.materialization_body_candidates(&request, scope, active)?;
+        let mut bodies = command.materialization_body_candidates(&request, scope, active)?;
+        if let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
+            &request.kind
+            && let Some(entry) = realization.created_repo_boundary()
+        {
+            let RepositoryWorkspaceNode::File(body) = entry.node() else {
+                return Err(PhysicalRootError::Reservation);
+            };
+            let ledger = bodies.ledger().clone();
+            ledger.commit_canonical(&mut bodies, |visit| visit(body), active)?;
+        }
         let retained = CreditedRequest {
             request,
             bodies,

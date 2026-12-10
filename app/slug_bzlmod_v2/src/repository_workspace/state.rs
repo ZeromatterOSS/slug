@@ -1,5 +1,13 @@
 use super::*;
 
+pub(super) const REPO_BOUNDARY: &str = "REPO.bazel";
+const REPO_BOUNDARIES: [&str; 4] = [
+    "WORKSPACE.bazel",
+    "WORKSPACE",
+    "MODULE.bazel",
+    REPO_BOUNDARY,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
 pub enum RepositoryWorkspaceMode {
     Archive,
@@ -132,6 +140,86 @@ impl RepositoryWorkspaceState {
             .ok()
     }
 
+    /// Bazel tests existence following symlinks after the rule returns.
+    pub(super) fn needs_default_repo_boundary(&self) -> Result<bool, RepositoryWorkspaceError> {
+        let entries = REPO_BOUNDARIES
+            .into_iter()
+            .filter_map(|path| self.entry(path));
+        if entries
+            .clone()
+            .any(|entry| !matches!(entry.node(), RepositoryWorkspaceNode::Link(_)))
+        {
+            return Ok(false);
+        }
+        let mut unresolved = None;
+        for entry in entries {
+            match self.exists(entry.path()) {
+                Ok(true) => return Ok(false),
+                Ok(false) => {}
+                Err(error) => {
+                    unresolved = Some(error);
+                }
+            }
+        }
+        if let Some(error) = unresolved {
+            return Err(error);
+        }
+        if self.entry(REPO_BOUNDARY).is_some() {
+            return Err(RepositoryWorkspaceError::RepoBoundaryCollision);
+        }
+        Ok(true)
+    }
+
+    /// Additional owned storage; cloned body, source and reservation owners
+    /// retain their existing allocations through the original transcript.
+    pub(super) fn repo_boundary_storage(&self) -> Result<(usize, usize), RepositoryWorkspaceError> {
+        let (max_entries, max_names, _) = state_limits(self.mode);
+        let count = add(self.entries.len(), 1)?;
+        let mut names = REPO_BOUNDARY.len();
+        for entry in self.entries() {
+            names = add(names, entry.path().len())?;
+            if let RepositoryWorkspaceNode::Link(target) = entry.node() {
+                names = add(names, target.len())?;
+            }
+        }
+        let absolute_bytes = self.reservation.display_root().as_path().as_os_str().len();
+        if count > max_entries
+            || names > max_names
+            || add(absolute_bytes, REPO_BOUNDARY.len() + 1)? > 4096
+        {
+            return Err(RepositoryWorkspaceError::StateLimit);
+        }
+        let rows = array_bytes::<RepositoryWorkspaceEntry>(count)?;
+        let scratch = count
+            .checked_mul(std::mem::size_of::<RepositoryWorkspaceEntry>())
+            .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+        let empty_body = array_bytes::<u8>(0)?;
+        let retained = add(array_bytes::<Self>(1)?, add(rows, add(names, empty_body)?)?)?;
+        Ok((retained, scratch))
+    }
+
+    pub(super) fn with_default_repo_boundary(
+        &self,
+        marker: RepositoryWorkspaceEntry,
+    ) -> Result<Self, RepositoryWorkspaceError> {
+        let index = self
+            .entries
+            .binary_search_by(|entry| entry.path().cmp(REPO_BOUNDARY))
+            .err()
+            .ok_or(RepositoryWorkspaceError::RepoBoundaryCollision)?;
+        let mut entries = Vec::with_capacity(self.entries.len() + 1);
+        entries.extend_from_slice(&self.entries[..index]);
+        entries.push(marker);
+        entries.extend_from_slice(&self.entries[index..]);
+        Ok(Self {
+            reservation: self.reservation.clone(),
+            mode: self.mode,
+            entries: entries.into(),
+            source_bindings: self.source_bindings.clone(),
+            source_digest: Default::default(),
+        })
+    }
+
     pub fn source_bindings(&self) -> &[RepositoryWorkspaceReadView] {
         &self.source_bindings
     }
@@ -229,15 +317,7 @@ impl RepositoryWorkspaceState {
         entries: &[RepositoryWorkspaceEntry],
     ) -> Result<usize, RepositoryWorkspaceError> {
         let process = mode == RepositoryWorkspaceMode::Process;
-        let (max_entries, max_names, max_body) = if process {
-            (
-                REPOSITORY_WORKSPACE_PROCESS_ENTRIES,
-                REPOSITORY_WORKSPACE_PROCESS_NAMES,
-                REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
-            )
-        } else {
-            (131_072, 4 * 1024 * 1024, 1024 * 1024 * 1024)
-        };
+        let (max_entries, max_names, max_body) = state_limits(mode);
         if entries.is_empty() || entries.len() > max_entries {
             return Err(RepositoryWorkspaceError::StateLimit);
         }
@@ -341,5 +421,16 @@ impl RepositoryWorkspaceState {
             return Err(RepositoryWorkspaceError::StateLimit);
         }
         Ok(metadata)
+    }
+}
+
+fn state_limits(mode: RepositoryWorkspaceMode) -> (usize, usize, u64) {
+    match mode {
+        RepositoryWorkspaceMode::Process => (
+            REPOSITORY_WORKSPACE_PROCESS_ENTRIES,
+            REPOSITORY_WORKSPACE_PROCESS_NAMES,
+            REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
+        ),
+        RepositoryWorkspaceMode::Archive => (131_072, 4 * 1024 * 1024, 1024 * 1024 * 1024),
     }
 }

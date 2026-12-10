@@ -40,6 +40,11 @@ reported missing examples are `REPO.bazel`. Seven focused checks pass.
 The Bazel CLI executable and runfiles reach 1,379 declarations without C++
 actions or workspace-status consumers.
 
+Successful General repositories now create Bazel's default empty `REPO.bazel`
+when no boundary exists. Creation is rooted before sealing and leaves authored
+operations intact. Three O3 model checks and the native repository glob and
+lease tests pass. The whole-root source comparison needs a new receipt.
+
 The protected requested Build now shares repository replay, source
 certification, normal action planning and output publication in one command.
 The diagnostic admits two exact targets. Its O3 control refuses both before
@@ -51,6 +56,9 @@ controls pass. The rerun reaches the physical lease origin-scope refusal in
 667.19 s before any NativeLink action. Native selection now retains exact
 successor-scope read authority for authenticated carried roots. Three O3
 native checks include exact prior-generation reads and foreign-scope refusal.
+The next LALRPOP run reaches 393 NativeLink action-cache entries in 933.57 s.
+Request revalidation then exhausts the decoded-byte budget before final
+publication.
 
 Pinned static O3 worker tests verify artifact aliases and both runfiles
 manifests on fresh and warm NativeLink builds. The worker renders ordered

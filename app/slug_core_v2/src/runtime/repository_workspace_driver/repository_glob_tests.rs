@@ -1,15 +1,19 @@
 //! Genuine authored General repository glob through the ordinary cquery graph.
 use slug_bzlmod_v2::RepositoryWorkspaceNode;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation;
+use slug_bzlmod_v2::RepositoryWorkspaceResult;
+use slug_workspace_v2::PathDirectoryEntryKind;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
+use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
 
 use super::*;
 
 #[test]
 #[ignore = "actual compiled CLI + original General repository glob; finite native supervisor and SLUG_V2_BIN required"]
 fn native_original_general_repository_glob_retains_anchor_and_retires_owners() {
-    const BUILD: &str = "filegroup(name='collected', srcs=glob(['**/*.txt'], exclude=['**/skip.txt']), visibility=['//visibility:public'])\n";
+    const BUILD: &str = "filegroup(name='collected', srcs=glob(['**/*.txt', 'REPO.*'], exclude=['**/skip.txt']), visibility=['//visibility:public'])\n";
     let source = format!(
         r#"
 def _repository(ctx):
@@ -17,6 +21,7 @@ def _repository(ctx):
     ctx.file("sub/deep.txt", "deep\n", executable=False)
     ctx.file("sub/skip.txt", "excluded\n", executable=False)
     ctx.file("BUILD.bazel", {build:?}, executable=False)
+    if ctx.path("REPO.bazel").exists: fail("default boundary must follow repository rule success")
 repository = repository_rule(implementation=_repository)
 def _extension(ctx):
     repository(name="proof")
@@ -39,7 +44,7 @@ ext = module_extension(implementation=_extension)
         .enable_general_repository_workspaces_for_test(resources.clone(), limits())
         .unwrap();
 
-    // The original repository_rule creates every real file and native root.
+    // The original repository_rule creates the authored files in a native root.
     // No request, materialization result, State, lease or path epoch is injected.
     let accepted = runtime
         .cquery_command_with_bzlmod_inputs(
@@ -88,6 +93,8 @@ ext = module_extension(implementation=_extension)
     );
     let realization = general[0];
     let reservation = realization.reservation();
+    let marker_label = format!("{}//:REPO.bazel", reservation.repository());
+    assert!(labels.lines().any(|label| label == marker_label.as_str()));
     let namespace = PathObservationNamespace::Materialization(reservation.instance());
     let root = reservation.display_root();
     let anchor = realization.final_state().resolution_anchor().unwrap();
@@ -101,16 +108,15 @@ ext = module_extension(implementation=_extension)
         .transcript()
         .records()
         .iter()
-        .filter(|record| {
-            matches!(
-                record.request().operation(),
-                RepositoryWorkspaceOperation::File { .. }
-            )
+        .filter_map(|record| match record.request().operation() {
+            RepositoryWorkspaceOperation::File { path, .. } => Some(path.as_str()),
+            _ => None,
         })
-        .count();
+        .collect::<Vec<_>>();
     assert_eq!(
-        files, 4,
-        "actual File records arise from the four original calls"
+        files,
+        ["top.txt", "sub/deep.txt", "sub/skip.txt", "BUILD.bazel"],
+        "File records arise from the four original calls"
     );
     assert!(realization.transcript().records().iter().all(|record| {
         !matches!(
@@ -118,6 +124,24 @@ ext = module_extension(implementation=_extension)
             RepositoryWorkspaceOperation::Execute(_) | RepositoryWorkspaceOperation::Archive(_)
         )
     }));
+    let last = realization.transcript().records().last().unwrap();
+    assert!(
+        matches!(last.request().operation(), RepositoryWorkspaceOperation::Exists(path) if path == "REPO.bazel")
+    );
+    assert!(matches!(
+        last.result(),
+        RepositoryWorkspaceResult::Exists(false)
+    ));
+    assert!(
+        realization
+            .transcript()
+            .current()
+            .entry("REPO.bazel")
+            .is_none()
+    );
+    let marker = realization.final_state().entry("REPO.bazel").unwrap();
+    assert_eq!(marker.mode(), 0o644);
+    assert!(matches!(marker.node(), RepositoryWorkspaceNode::File(body) if body.is_empty()));
     for (path, expected) in [
         ("top.txt", b"top\n".as_slice()),
         ("sub/deep.txt", b"deep\n".as_slice()),
@@ -143,13 +167,16 @@ ext = module_extension(implementation=_extension)
             .all(|demand| demand.path().as_path().starts_with(root.as_path())),
         "every own-incarnation observation remains beneath the exact native root"
     );
-    assert!(
-        own.iter().any(
-            |demand| demand.operation() == PathObservationOperation::DirectoryEntries
-                && demand.path() == root
-        ),
-        "glob observes the actual root listing"
-    );
+    let marker_path = root.as_path().join("REPO.bazel");
+    assert!(observations.iter().any(|(demand, row)| {
+        demand.namespace() == namespace && demand.path() == root
+            && matches!(row.as_ref(), PathObservationResult::DirectoryEntries(PathOperationResult::Present(entries))
+                if entries.entries().iter().any(|entry| entry.name().as_os_str() == "REPO.bazel" && entry.kind() == PathDirectoryEntryKind::File))
+    }), "glob observes the marker in the actual root listing");
+    assert!(observations.iter().any(|(demand, row)| {
+        demand.namespace() == namespace && demand.path().as_path() == marker_path
+            && matches!(row.as_ref(), PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) if bytes.is_empty())
+    }), "repository metadata reads the marker's zero bytes through that native root");
     assert!(
         own.iter().any(
             |demand| demand.operation() == PathObservationOperation::DirectoryEntries

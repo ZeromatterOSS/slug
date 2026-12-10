@@ -61,6 +61,7 @@ pub enum RepositoryWorkspaceError {
     Revoked,
     ReplayConflict,
     UnusedRecords,
+    RepoBoundaryCollision,
 }
 
 impl fmt::Display for RepositoryWorkspaceError {
