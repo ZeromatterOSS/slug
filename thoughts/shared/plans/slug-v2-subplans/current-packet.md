@@ -31,45 +31,29 @@ yield 2,137 unique candidates and six ambiguous symlink buckets. Six repeated
 Bazel output IDs have identical captured declaration rows. No Slug shape is
 unpaired. This 645.44 s run leaves producer edges and full fields to compare.
 
-The protected O3 edge comparison pairs 2,143 actions across two configurations
-and finds all 43,788 generated-output and workspace-status memberships equal.
-Six repeated Bazel symlinks match Slug's typed source and platform. The 692.33 s
-replay also compares distinct declared source exec paths. It finds 1,783
-Bazel-only memberships and one Slug-only membership across 623 actions. The
-reported missing examples are `REPO.bazel`. Seven focused checks pass.
-The Bazel CLI executable and runfiles reach 1,379 declarations without C++
-actions or workspace-status consumers.
+The protected O3 comparison pairs 2,143 actions across two configurations.
+All 43,788 generated and workspace-status memberships match. The stable
+656.74 s rerun also matches all declared source execution-path memberships.
+Six repeated Bazel symlinks match typed source and platform. The CLI binary
+and runfiles reach 1,379 declarations without C++ or workspace-status inputs.
 
-Successful General repositories now create Bazel's default empty `REPO.bazel`
-when no boundary exists. Three O3 model checks and the native repository glob
-and lease tests pass. A 721.65 s whole-root O3 replay finds zero Bazel-only
-source memberships and retains the exact generated memberships. Four Rustc
-source paths were added to the checkout between oracle and candidate. Repeat
-against an unchanged source inventory before closing the source graph gate.
+Successful General repositories create Bazel's default empty `REPO.bazel`
+when no boundary exists. Three O3 model checks and native glob and lease
+checks pass. Ordered argv and fixed environment coverage remains open.
 
-The protected requested Build now shares repository replay, source
-certification, normal action planning and output publication in one command.
-The diagnostic admits two exact targets. Its O3 control refuses both before
-output setup or transport when admission is absent. The first installed
-LALRPOP Build exhausts the existing 1,200 s Source clock after authenticated
-Execute 1, with zero NativeLink action records. Source staging now batches up
-to 32 compatible path needs and seals one exact observation epoch. Three O3
-controls pass. The rerun reaches the physical lease origin-scope refusal in
-667.19 s before any NativeLink action. Native selection now retains exact
-successor-scope read authority for authenticated carried roots. Three O3
-native checks include exact prior-generation reads and foreign-scope refusal.
-The next LALRPOP run reaches 393 NativeLink action-cache entries in 933.57 s
-and exhausts the decoded-byte budget during request revalidation. Frozen
-Archive reads now reuse exact certified bytes after verifying their sealed
-digest and freshly opening the same read-only file frame. Three native and
-two focused O3 controls pass. The protected rerun stops at the same 393
-records in 934.06 s. Finalized Process roots now retain exact demanded file
-frames only after reaping and freezing the original backing. Five O3 native
-controls pass, including foreign scope and bare-root rereads. The protected
-diagnostic reports the first decoded-byte refusal's observer and counters.
-The next protected run clears that limit and reaches 540 action-cache records
-in 1,012.84 s. It stops on a missing verified CAS input. The fixture can now
-size durable CAS separately from fast cache and AC, under the same disk guard.
+The protected Build shares repository replay, source certification, action
+planning and publication. Both exact targets refuse without admission.
+Source staging batches up to 32 compatible paths. Carried roots preserve
+exact successor-scope authority. Frozen Archive and finalized Process
+certificates reuse exact demanded bytes after a fresh rooted frame check.
+Five O3 native controls cover Process finalization, layered roots, Archive
+replay, foreign scope and charged rereads on bare roots.
+
+The protected O3 LALRPOP Build passes in 1,030.95 s at 3,327,392 KiB peak RSS.
+NativeLink produces nonempty `syntax/grammar.rs` and Rustc consumes that exact
+tree. Slug publishes the requested `.rlib`. The plan has 823 steps and 562
+REAPI results on this route. Durable CAS retains 1,116,512,902 bytes, above
+the prior 1 GB fixture cap. The scratch guard remains 8 GiB.
 
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
