@@ -409,35 +409,11 @@ fn nativelink_artifact_alias_publication_replacement_and_manifest_backing_surviv
 #[test]
 #[ignore = "requires a fresh verifying NativeLink worker with slug-native-support-abi=linux-x86_64-v1 and the pinned native support image"]
 fn nativelink_native_support_worker_executes_and_reuses_artifact_symlinks() {
-    use std::io::Read;
-    use std::os::unix::fs::OpenOptionsExt;
     use std::path::Component;
 
     use artifact_symlink::FileBacking;
 
-    let digest =
-        ReapiDigest::parse(&std::env::var("SLUG_V2_NATIVE_SUPPORT_WORKER_DIGEST").unwrap())
-            .unwrap();
-    assert!((64..=2 * 1024 * 1024).contains(&digest.size_bytes()));
-    let image_path = std::env::var_os("SLUG_V2_NATIVE_SUPPORT_WORKER").unwrap();
-    let image = fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK)
-        .open(image_path)
-        .unwrap();
-    let metadata = image.metadata().unwrap();
-    assert!(metadata.is_file());
-    assert_eq!(metadata.len(), digest.size_bytes());
-    let mut bytes = Vec::new();
-    image
-        .take(digest.size_bytes() + 1)
-        .read_to_end(&mut bytes)
-        .unwrap();
-    let endpoint = std::env::var("SLUG_V2_NATIVELINK_ENDPOINT").unwrap();
-    let config = RemoteConfig::from_args(&[&format!("--remote_executor={endpoint}")]).unwrap();
-    let transport =
-        ActionChainReapiTransport::with_native_support_worker(config, bytes, &digest).unwrap();
-
+    let (transport, digest) = native_support_worker::fixture_transport();
     let mut fixture = Fixture::new();
     let mut cold_receipts = None;
     let mut bin = None;
@@ -453,7 +429,11 @@ fn nativelink_native_support_worker_executes_and_reuses_artifact_symlinks() {
                     let results = accepted.output().unwrap().results();
                     assert_eq!(plan.actions().len(), results.len());
                     let mut receipts = BTreeMap::new();
-                    let mut worker_uploads = 0;
+                    let worker_uploads = results
+                        .iter()
+                        .filter_map(ActionChainStepResult::worker_receipt)
+                        .filter(|receipt| receipt.evidence.uploaded_digests.contains(&digest))
+                        .count();
                     let mut source_backed = false;
                     let mut generated_backed = false;
                     let mut local_backed = false;
@@ -482,9 +462,6 @@ fn nativelink_native_support_worker_executes_and_reuses_artifact_symlinks() {
                         assert_eq!(receipt.evidence.direct_local_actions, 0);
                         assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
                         assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
-                        worker_uploads +=
-                            usize::from(receipt.evidence.uploaded_digests.contains(&digest));
-
                         // Resolve the verified wire spelling independently of the lowering.
                         let [input] = step.inputs() else {
                             panic!("artifact alias must have one planned input");

@@ -384,10 +384,17 @@ pub(crate) enum ActionCacheLookup {
     Orphaned,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum OutputExpectation<'a> {
+    Declared,
+    ArtifactSymlink(&'a ArtifactSymlinkExpectation),
+    ExactWorkerFile(&'a ReapiDigest),
+}
+
 pub(crate) struct MetadataExecution<'a> {
     pub(crate) requested: bool,
     pub(crate) action_cache: Option<ActionCacheLookup>,
-    pub(crate) artifact_symlink: Option<&'a ArtifactSymlinkExpectation>,
+    pub(crate) output_expectation: OutputExpectation<'a>,
 }
 
 enum StagedOutputMode<'a> {
@@ -428,18 +435,18 @@ async fn execute_staged_outputs(
     uploads: Vec<ReapiDigest>,
     output_mode: StagedOutputMode<'_>,
 ) -> Result<StagedExecution, RemoteExecutionError> {
-    let (retain_bytes, requested, action_cache, artifact_symlink) = match output_mode {
-        StagedOutputMode::RetainBytes => (true, false, None, None),
+    let (retain_bytes, requested, action_cache, output_expectation) = match output_mode {
+        StagedOutputMode::RetainBytes => (true, false, None, OutputExpectation::Declared),
         StagedOutputMode::Metadata(metadata) => (
             false,
             metadata.requested,
             metadata.action_cache,
-            metadata.artifact_symlink,
+            metadata.output_expectation,
         ),
     };
     let lookup = match action_cache {
         Some(lookup) => {
-            validate_artifact_symlink_declaration(command, artifact_symlink)?;
+            validate_output_declaration(command, output_expectation)?;
             lookup
         }
         None => {
@@ -449,7 +456,7 @@ async fn execute_staged_outputs(
                 identity,
                 inline_output_files.clone(),
                 retain_bytes,
-                artifact_symlink,
+                output_expectation,
             )
             .await?
         }
@@ -457,14 +464,23 @@ async fn execute_staged_outputs(
     let skip_cache_lookup = match lookup {
         ActionCacheLookup::Hit(result) => {
             let mut result = *result;
-            match (artifact_symlink, result.result.artifact_symlink()) {
-                (None, None) => {}
-                (Some(expected), Some(link))
+            match (output_expectation, result.result.artifact_symlink()) {
+                (OutputExpectation::Declared, None) => {}
+                (OutputExpectation::ArtifactSymlink(expected), Some(link))
                     if result.action_digest == identity.action_digest
                         && result.result.output_files().is_empty()
                         && result.result.output_directories().is_empty()
                         && link.path() == expected.path()
                         && link.target() == expected.target() => {}
+                (OutputExpectation::ExactWorkerFile(expected), None)
+                    if result.action_digest == identity.action_digest
+                        && result.result.output_directories().is_empty() =>
+                {
+                    validate_exact_worker_file(command, result.result.output_files(), expected)?;
+                }
+                (OutputExpectation::ExactWorkerFile(_), _) => {
+                    return Err(exact_worker_file_error());
+                }
                 _ => {
                     return Err(RemoteExecutionError::Protocol(
                         "cached REAPI output does not match the current artifact symlink expectation"
@@ -507,7 +523,7 @@ async fn execute_staged_outputs(
         )));
     }
     let verified =
-        verify_action_outputs(cache, command, &result, retain_bytes, artifact_symlink).await?;
+        verify_action_outputs(cache, command, &result, retain_bytes, output_expectation).await?;
     Ok(StagedExecution::Succeeded(verified.finish(
         identity,
         command,
@@ -522,9 +538,9 @@ pub(crate) async fn lookup_action_cache(
     identity: &ReapiActionIdentity,
     inline_output_files: Vec<String>,
     retain_bytes: bool,
-    artifact_symlink: Option<&ArtifactSymlinkExpectation>,
+    output_expectation: OutputExpectation<'_>,
 ) -> Result<ActionCacheLookup, RemoteExecutionError> {
-    validate_artifact_symlink_declaration(command, artifact_symlink)?;
+    validate_output_declaration(command, output_expectation)?;
     let Some(result) = cache
         .get_action_result(&identity.action_digest, inline_output_files)
         .await
@@ -537,7 +553,7 @@ pub(crate) async fn lookup_action_cache(
             "cached REAPI ActionResult has a nonzero exit code".to_owned(),
         ));
     }
-    match verify_action_outputs(cache, command, &result, retain_bytes, artifact_symlink).await {
+    match verify_action_outputs(cache, command, &result, retain_bytes, output_expectation).await {
         Ok(verified) => Ok(ActionCacheLookup::Hit(Box::new(verified.finish(
             identity,
             command,
@@ -549,17 +565,44 @@ pub(crate) async fn lookup_action_cache(
     }
 }
 
-fn validate_artifact_symlink_declaration(
+fn validate_output_declaration(
     command: &ReapiCommand,
-    expectation: Option<&ArtifactSymlinkExpectation>,
+    expectation: OutputExpectation<'_>,
 ) -> Result<(), RemoteExecutionError> {
-    if let Some(link) = expectation
-        && (!matches!(command.output_files.as_slice(), [path] if path == link.path())
-            || !command.output_directories.is_empty())
+    let sole_file = match command.output_files.as_slice() {
+        [file] if command.output_directories.is_empty() => Some(file.as_str()),
+        _ => None,
+    };
+    match expectation {
+        OutputExpectation::ArtifactSymlink(link) if sole_file != Some(link.path()) => {
+            Err(RemoteExecutionError::Protocol(
+                "REAPI artifact symlink must be the command's only declared output".to_owned(),
+            ))
+        }
+        OutputExpectation::ExactWorkerFile(_) if sole_file.is_none() => {
+            Err(RemoteExecutionError::Protocol(
+                "REAPI worker file must be the command's only declared output".to_owned(),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn exact_worker_file_error() -> RemoteExecutionError {
+    RemoteExecutionError::Protocol(
+        "REAPI worker output differs from the exact expected file".into(),
+    )
+}
+
+fn validate_exact_worker_file(
+    command: &ReapiCommand,
+    outputs: &[GeneratedOutput],
+    expected: &ReapiDigest,
+) -> Result<(), RemoteExecutionError> {
+    if !matches!((command.output_files.as_slice(), outputs), ([path], [file])
+        if file.path() == path.as_str() && file.digest() == expected && !file.is_executable())
     {
-        return Err(RemoteExecutionError::Protocol(
-            "REAPI artifact symlink must be the command's only declared output".to_owned(),
-        ));
+        return Err(exact_worker_file_error());
     }
     Ok(())
 }
@@ -601,14 +644,14 @@ async fn verify_action_outputs(
     command: &ReapiCommand,
     result: &proto::ActionResult,
     retain_bytes: bool,
-    artifact_symlink: Option<&ArtifactSymlinkExpectation>,
+    output_expectation: OutputExpectation<'_>,
 ) -> Result<VerifiedActionOutputs, RemoteExecutionError> {
-    let link = match artifact_symlink {
-        Some(expected) => Some(
+    let link = match output_expectation {
+        OutputExpectation::ArtifactSymlink(expected) => Some(
             validate_artifact_symlink_result(result, expected.path(), expected.target())
                 .map_err(|message| RemoteExecutionError::Protocol(message.to_owned()))?,
         ),
-        None => {
+        OutputExpectation::Declared | OutputExpectation::ExactWorkerFile(_) => {
             validate_result_shape(result, command)?;
             None
         }
@@ -631,6 +674,9 @@ async fn verify_action_outputs(
             ))
         })
         .collect::<Result<Vec<_>, RemoteExecutionError>>()?;
+    if let OutputExpectation::ExactWorkerFile(expected) = output_expectation {
+        validate_exact_worker_file(command, &outputs, expected)?;
+    }
     let blobs = fetch_outputs(cache, result, &outputs, retain_bytes).await?;
     let directories =
         crate::output_tree::fetch_output_trees(cache, &result.output_directories).await?;
@@ -1188,9 +1234,17 @@ mod tests {
         let expectation = ArtifactSymlinkExpectation::new(path.into(), target.into());
         let other = ArtifactSymlinkExpectation::new(path.into(), "../other".into());
         let command = ReapiCommand::file_write(path, false, BTreeMap::new());
-        assert!(validate_artifact_symlink_declaration(&command, Some(&expectation)).is_ok());
+        let expectation = OutputExpectation::ArtifactSymlink(&expectation);
+        let other = OutputExpectation::ArtifactSymlink(&other);
+        assert!(validate_output_declaration(&command, expectation).is_ok());
         let wrong_output = ArtifactSymlinkExpectation::new("pkg/other".into(), target.into());
-        assert!(validate_artifact_symlink_declaration(&command, Some(&wrong_output)).is_err());
+        assert!(
+            validate_output_declaration(
+                &command,
+                OutputExpectation::ArtifactSymlink(&wrong_output)
+            )
+            .is_err()
+        );
         let identity = ReapiActionIdentity::new(&command, ReapiDigest::of_bytes(b""), None);
         let wire = proto::ActionResult {
             output_symlinks: vec![proto::OutputSymlink {
@@ -1204,16 +1258,16 @@ mod tests {
         let cache =
             CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap();
         assert!(
-            verify_action_outputs(&cache, &command, &wire, false, None)
+            verify_action_outputs(&cache, &command, &wire, false, OutputExpectation::Declared)
                 .await
                 .is_err()
         );
         assert!(
-            verify_action_outputs(&cache, &command, &wire, false, Some(&other))
+            verify_action_outputs(&cache, &command, &wire, false, other)
                 .await
                 .is_err()
         );
-        let verified = verify_action_outputs(&cache, &command, &wire, false, Some(&expectation))
+        let verified = verify_action_outputs(&cache, &command, &wire, false, expectation)
             .await
             .unwrap();
         assert!(verified.blobs.is_empty());
@@ -1235,9 +1289,9 @@ mod tests {
         let config = RemoteConfig::from_args(&[]).unwrap();
         let cached = verified.finish(&identity, &command, true, Vec::new());
         for (expected, accepted) in [
-            (Some(&expectation), true),
-            (Some(&other), false),
-            (None, false),
+            (expectation, true),
+            (other, false),
+            (OutputExpectation::Declared, false),
         ] {
             let result = execute_staged_metadata(
                 &config,
@@ -1249,7 +1303,64 @@ mod tests {
                 MetadataExecution {
                     requested: false,
                     action_cache: Some(ActionCacheLookup::Hit(Box::new(cached.clone()))),
-                    artifact_symlink: expected,
+                    output_expectation: expected,
+                },
+            )
+            .await;
+            assert_eq!(result.is_ok(), accepted);
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_worker_file_rejects_metadata_before_cas_and_on_preprobed_hit() {
+        let path = "pkg/repo_mapping";
+        let command = ReapiCommand::file_write(path, false, BTreeMap::new());
+        let expected = ReapiDigest::of_bytes(b",name,canonical\n");
+        let other = ReapiDigest::new(expected.hash().to_owned(), 1 << 30).unwrap();
+        let channel = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+        let cache =
+            CacheClient::new(channel.clone(), String::new(), TransferPolicy::default()).unwrap();
+
+        // This endpoint cannot supply the blob. The precise metadata error must
+        // take precedence over any transport or missing-CAS error.
+        for (digest, is_executable) in [(&other, false), (&expected, true)] {
+            let wire = proto::ActionResult {
+                output_files: vec![proto::OutputFile {
+                    path: path.into(),
+                    digest: Some(digest_to_proto(digest)),
+                    is_executable,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            assert!(matches!(
+                verify_action_outputs(
+                    &cache, &command, &wire, false, OutputExpectation::ExactWorkerFile(&expected),
+                ).await,
+                Err(RemoteExecutionError::Protocol(message))
+                    if message == "REAPI worker output differs from the exact expected file"
+            ));
+        }
+
+        let identity = ReapiActionIdentity::new(&command, ReapiDigest::of_bytes(b""), None);
+        let cached = VerifiedActionOutputs {
+            result: ActionResult::new(vec![GeneratedOutput::new(path, expected.clone(), false)]),
+            blobs: BTreeMap::new(),
+        }
+        .finish(&identity, &command, true, Vec::new());
+        let config = RemoteConfig::from_args(&[]).unwrap();
+        for (expected, accepted) in [(&expected, true), (&other, false)] {
+            let result = execute_staged_metadata(
+                &config,
+                &command,
+                &identity,
+                &cache,
+                channel.clone(),
+                Vec::new(),
+                MetadataExecution {
+                    requested: false,
+                    action_cache: Some(ActionCacheLookup::Hit(Box::new(cached.clone()))),
+                    output_expectation: OutputExpectation::ExactWorkerFile(expected),
                 },
             )
             .await;

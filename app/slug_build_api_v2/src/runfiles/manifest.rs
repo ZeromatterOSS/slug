@@ -1,5 +1,6 @@
 //! Pure byte encoders over retained runfiles owners and caller-owned target paths.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use compact_str::CompactString;
@@ -167,8 +168,29 @@ fn append_path(bytes: &mut Vec<u8>, path: &str, escaped: bool, logical: bool) {
 }
 
 impl RunfilesSupportActionSpec {
-    /// Repo presence comes from the raw runfiles owner, never the filtered layout.
     pub fn repo_mapping_manifest_bytes(&self) -> Result<Vec<u8>, RunfilesManifestError> {
+        let mut bytes = Vec::new();
+        self.visit_repo_mapping_manifest_rows(|source, apparent, canonical| {
+            bytes.extend_from_slice(source.as_bytes());
+            bytes.push(b',');
+            bytes.extend_from_slice(apparent.as_bytes());
+            bytes.push(b',');
+            bytes.extend_from_slice(canonical.as_bytes());
+            bytes.push(b'\n');
+            Ok::<_, RunfilesManifestError>(())
+        })?;
+        Ok(bytes)
+    }
+
+    /// Visits source selector, apparent name and canonical output name in manifest order.
+    /// Presence comes from the raw runfiles owner. A canonical root maps to the workspace name.
+    pub fn visit_repo_mapping_manifest_rows<E>(
+        &self,
+        mut visit: impl FnMut(&str, &str, &str) -> Result<(), E>,
+    ) -> Result<(), E>
+    where
+        E: From<RunfilesManifestError>,
+    {
         let Self::RepoMappingManifest {
             support,
             packages,
@@ -177,7 +199,7 @@ impl RunfilesSupportActionSpec {
             ..
         } = self
         else {
-            return Err(RunfilesManifestError::NotRepositoryMappingAction);
+            return Err(RunfilesManifestError::NotRepositoryMappingAction.into());
         };
         let mut present = SmallSet::<CompactString>::new();
         if !support.runfiles.symlinks.is_empty() {
@@ -216,7 +238,6 @@ impl RunfilesSupportActionSpec {
         })?;
         let mut mappings = mappings.into_iter().collect::<Vec<_>>();
         mappings.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
-        let mut bytes = Vec::new();
         // Several repositories can share one immutable mapping slice. Reuse its
         // filtered rows within this invocation, including noncompact encoding.
         let mut relevant_by_slice = SmallMap::new();
@@ -237,10 +258,10 @@ impl RunfilesSupportActionSpec {
                 }
             }
             let source = if next == index + 1 {
-                repo.as_str().to_owned()
+                Cow::Borrowed(repo.as_str())
             } else {
                 let (prefix, _) = repo.as_str().rsplit_once('+').expect("checked prefix");
-                format!("{prefix}+*")
+                Cow::Owned(format!("{prefix}+*"))
             };
             let entries = mapping.entries();
             let relevant = relevant_by_slice
@@ -256,20 +277,16 @@ impl RunfilesSupportActionSpec {
                     relevant
                 });
             for (apparent, canonical) in relevant.iter() {
-                bytes.extend_from_slice(source.as_bytes());
-                bytes.push(b',');
-                bytes.extend_from_slice(apparent.as_str().as_bytes());
-                bytes.push(b',');
-                bytes.extend_from_slice(if canonical.is_root() {
-                    workspace_name.as_bytes()
+                let canonical = if canonical.is_root() {
+                    workspace_name.as_str()
                 } else {
-                    canonical.as_str().as_bytes()
-                });
-                bytes.push(b'\n');
+                    canonical.as_str()
+                };
+                visit(&source, apparent.as_str(), canonical)?;
             }
             index = next;
         }
-        Ok(bytes)
+        Ok(())
     }
 }
 

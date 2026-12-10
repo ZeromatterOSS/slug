@@ -15,7 +15,7 @@ _NO_CRT = [
 
 rust_binary(
     name = "native_support_worker",
-    srcs = ["main.rs"],
+    srcs = ["main.rs", "repo_mapping.rs"],
     edition = "2024",
     rustc_flags = _NO_CRT,
     target_compatible_with = _WORKER_PLATFORM,
@@ -27,7 +27,7 @@ rust_binary(
 
 rust_test(
     name = "native_support_worker_test",
-    srcs = ["main.rs"],
+    srcs = ["main.rs", "repo_mapping.rs"],
     edition = "2024",
     size = "small",
     target_compatible_with = _WORKER_PLATFORM,

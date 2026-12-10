@@ -210,6 +210,118 @@ fn nativelink_requested_binary_runfiles_backing_change_restore_survives_shutdown
 }
 
 #[test]
+#[ignore = "requires a fresh verifying NativeLink worker with slug-native-support-abi=linux-x86_64-v1 and the pinned native support image"]
+fn nativelink_native_support_worker_executes_and_reuses_repo_mapping() {
+    let mut fixture = Fixture::new();
+    let (transport, worker) = native_support_worker::fixture_transport();
+    let mut cold_digest = None;
+    let mut publication = None;
+
+    for warm in [false, true] {
+        drop(fixture.publish(&["//:one"], &transport).project(|accepted| {
+            let accepted = accepted.as_ref().unwrap();
+            let plan = accepted.inputs().plan().unwrap();
+            let results = accepted.output().unwrap().results();
+            assert_eq!(plan.actions().len(), 6);
+            assert_eq!(plan.actions().len(), results.len());
+            let mut mappings = plan.actions().iter().enumerate().filter_map(|(index, step)| {
+                let spec = step.action().runfiles_support_spec()?;
+                matches!(spec, RunfilesSupportActionSpec::RepoMappingManifest { .. })
+                    .then_some((index, spec))
+            });
+            let (index, spec) = mappings.next().expect("requested tree needs a repo mapping");
+            assert!(mappings.next().is_none());
+            assert_eq!(spec.output().root_relative_path(), "binary.repo_mapping");
+            let expected = spec.repo_mapping_manifest_bytes().unwrap();
+            let csv = std::str::from_utf8(&expected).unwrap();
+            assert!(csv.lines().any(|line| line == ",generated,+repo+generated"));
+
+            let receipt = results[index].remote().expect("repo mapping must cross REAPI");
+            let [file] = receipt.result.output_files() else {
+                panic!("repo mapping must return one regular CAS file");
+            };
+            assert_eq!(file.path(), spec.output().path());
+            assert_eq!(file.digest(), &ReapiDigest::of_bytes(&expected));
+            assert!(receipt.result.output_directories().is_empty());
+            assert!(receipt.output_blobs.is_empty());
+            assert_eq!(receipt.platform_properties["slug-native-support-abi"], "linux-x86_64-v1");
+            assert_eq!(receipt.evidence.reapi_actions, 1);
+            assert_eq!(receipt.evidence.direct_local_actions, 0);
+            assert_eq!(receipt.evidence.ac_hits, u64::from(warm));
+            assert_eq!(receipt.evidence.ac_misses, u64::from(!warm));
+
+            // Derive the worker ABI input from the independently rendered CSV.
+            let mut recipe = b"SLUGRM\x01\0".to_vec();
+            recipe.extend_from_slice(&u32::try_from(csv.lines().count()).unwrap().to_le_bytes());
+            for line in csv.lines() {
+                let fields: Vec<_> = line.split(',').collect();
+                assert_eq!(fields.len(), 3);
+                for field in fields {
+                    recipe.extend_from_slice(&u16::try_from(field.len()).unwrap().to_le_bytes());
+                    recipe.extend_from_slice(field.as_bytes());
+                }
+            }
+            let uploads = &receipt.evidence.uploaded_digests;
+            assert_eq!(uploads.contains(&worker), !warm);
+            assert_eq!(uploads.contains(&ReapiDigest::of_bytes(&recipe)), !warm);
+            if warm {
+                assert_eq!(cold_digest.as_ref(), Some(&receipt.action_digest));
+                assert!(uploads.is_empty());
+            } else {
+                cold_digest = Some(receipt.action_digest.clone());
+            }
+
+            let mut tree_consumes_mapping = false;
+            for (ordinal, (step, result)) in plan.actions().iter().zip(results).enumerate() {
+                match step.action().runfiles_support_spec() {
+                    Some(RunfilesSupportActionSpec::SourceSymlinkManifest { .. }) => {
+                        assert!(matches!(result, ActionChainStepResult::Manifest(_)));
+                    }
+                    Some(RunfilesSupportActionSpec::SymlinkTree { .. }) => {
+                        assert!(matches!(result, ActionChainStepResult::SymlinkTree(_)));
+                    }
+                    Some(RunfilesSupportActionSpec::RunfilesTree { .. }) => {
+                        assert!(matches!(result, ActionChainStepResult::RunfilesTree { .. }));
+                        assert!(index < ordinal);
+                        tree_consumes_mapping = step.inputs().iter().any(|input| {
+                            input.producer() == Some(index)
+                                && matches!(input.artifact(), AnalysisArtifact::Derived { output, .. }
+                                    if output == spec.output())
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            assert!(tree_consumes_mapping);
+            assert_eq!(results.iter().filter_map(ActionChainStepResult::remote).count(), 3);
+
+            let outputs = accepted.published_outputs().iter().find(|group| {
+                group.outputs().outputs().iter().any(|output| output == spec.output())
+            }).expect("verified repository mapping was published");
+            publication = Some((outputs.outputs().root().to_owned(), expected));
+            TerminalOutput::new(0, String::new(), String::new())
+        }));
+
+        let (root, expected) = publication.as_ref().unwrap();
+        assert_eq!(
+            fs::read(root.join("binary.repo_mapping")).unwrap(),
+            *expected
+        );
+        assert_eq!(
+            fs::read(root.join("binary.runfiles/_repo_mapping")).unwrap(),
+            *expected
+        );
+        authored::check_tree(&fixture.root, root, b"aaa");
+    }
+    drop(fixture.runtime.take());
+    let (root, expected) = publication.unwrap();
+    assert_eq!(
+        fs::read(root.join("binary.runfiles/_repo_mapping")).unwrap(),
+        expected
+    );
+}
+
+#[test]
 #[ignore = "requires supervised fresh verifying NativeLink and Linux publication"]
 fn nativelink_requested_manifest_root_publishes_complete_runfiles_backing() {
     let fixture = Fixture::new();

@@ -33,6 +33,7 @@ pub enum InputTreeEntryKind {
     Input,
     Tool,
     ParamFile,
+    WorkerRecipe,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -220,6 +221,23 @@ impl ReapiInputTree {
                 .with_executable(true);
         let mut tree = Self::from_source_entries(inputs.into_iter().chain([tool_entry]))?;
         tree.inline_blobs.push(tool.clone());
+        Ok(tree)
+    }
+
+    pub(crate) fn from_worker_recipe(
+        recipe_path: &str,
+        recipe: Vec<u8>,
+        tool_path: &str,
+        tool: &ReapiBlob,
+    ) -> Result<Self, InputTreeError> {
+        let recipe = ReapiBlob::from_bytes(recipe);
+        let entry = ReapiInputTreeEntry::new(
+            recipe_path,
+            recipe.digest().clone(),
+            InputTreeEntryKind::WorkerRecipe,
+        );
+        let mut tree = Self::from_entries_with_inline_tool([entry], tool_path, tool)?;
+        tree.inline_blobs.push(recipe);
         Ok(tree)
     }
 

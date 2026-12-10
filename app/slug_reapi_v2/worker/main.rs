@@ -2,6 +2,8 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(not(test), no_main)]
 
+mod repo_mapping;
+
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_COMPONENTS: usize = 256;
 const MAX_COMPONENT_BYTES: usize = 255;
@@ -98,6 +100,17 @@ impl<'a> ArtifactSymlink<'a> {
     }
 }
 
+fn repo_mapping_output<'a>(args: &[&'a str]) -> WorkerResult<&'a str> {
+    let ["repo-mapping-manifest", output] = args else {
+        return Err("expected repo-mapping-manifest OUTPUT");
+    };
+    path_depth(output)?;
+    if output.split('/').next() == repo_mapping::RECIPE_PATH.split('/').next() {
+        return Err("repository mapping output overlaps the reserved worker namespace");
+    }
+    Ok(output)
+}
+
 #[cfg(not(test))]
 mod linux {
     use core::arch::asm;
@@ -112,10 +125,14 @@ mod linux {
     use super::MAX_COMPONENT_BYTES;
     use super::MAX_PATH_BYTES;
     use super::WorkerResult;
+    use super::repo_mapping;
+    use super::repo_mapping_output;
 
     // Linux x86_64 UAPI: asm/unistd_64.h, asm-generic/fcntl.h and linux/stat.h.
+    const SYS_READ: usize = 0;
     const SYS_WRITE: usize = 1;
     const SYS_CLOSE: usize = 3;
+    const SYS_LSEEK: usize = 8;
     const SYS_EXIT_GROUP: usize = 231;
     const SYS_OPENAT: usize = 257;
     const SYS_SYMLINKAT: usize = 266;
@@ -124,6 +141,10 @@ mod linux {
     const AT_EMPTY_PATH: usize = 0x1000;
     const AT_SYMLINK_NOFOLLOW: usize = 0x100;
     const O_CLOEXEC: usize = 0o2000000;
+    const O_NONBLOCK: usize = 0o4000;
+    const O_WRONLY: usize = 1;
+    const O_CREAT: usize = 0o100;
+    const O_EXCL: usize = 0o200;
     const O_PATH: usize = 0o10000000;
     const O_DIRECTORY: usize = 0o200000;
     const O_NOFOLLOW: usize = 0o400000;
@@ -132,6 +153,7 @@ mod linux {
     const S_IFMT: u16 = 0o170000;
     const S_IFREG: u16 = 0o100000;
     const S_IXUSR: u16 = 0o100;
+    const EINTR: isize = -4;
 
     // Only the statx mask and mode are read. The kernel writes the complete
     // 256-byte structure on success.
@@ -283,6 +305,93 @@ mod linux {
         Ok(())
     }
 
+    fn read_recipe(file: &Fd, bytes: &mut [u8]) -> WorkerResult<usize> {
+        loop {
+            // SAFETY: the file is pinned and bytes is a live writable buffer.
+            let count = unsafe {
+                syscall(
+                    SYS_READ,
+                    file.0,
+                    bytes.as_mut_ptr() as usize,
+                    bytes.len(),
+                    0,
+                    0,
+                )
+            };
+            match count {
+                EINTR => continue,
+                ..0 => return Err("could not read repository mapping recipe"),
+                count => return Ok(count as usize),
+            }
+        }
+    }
+
+    fn write_manifest(file: &Fd, mut bytes: &[u8]) -> WorkerResult<()> {
+        while !bytes.is_empty() {
+            // SAFETY: the file is pinned and bytes stays live through the write.
+            let count = unsafe {
+                syscall(
+                    SYS_WRITE,
+                    file.0,
+                    bytes.as_ptr() as usize,
+                    bytes.len(),
+                    0,
+                    0,
+                )
+            };
+            match count {
+                EINTR => continue,
+                ..=0 => return Err("could not write repository mapping manifest"),
+                count => bytes = &bytes[count as usize..],
+            }
+        }
+        Ok(())
+    }
+
+    fn execute_repo_mapping(output: &str) -> WorkerResult<()> {
+        let mut name = [0; MAX_COMPONENT_BYTES + 1];
+        let (recipe_parent, recipe_name) = open_parent(repo_mapping::RECIPE_PATH)?;
+        let recipe = open_at(
+            recipe_parent.0,
+            component_name(recipe_name, &mut name)?,
+            O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+        )?;
+        if target_mode(&recipe)? & S_IFMT != S_IFREG {
+            return Err("repository mapping recipe must be a regular file");
+        }
+
+        // Reject malformed recipes before creating an output. Rewind this
+        // same pinned input instead of resolving its pathname a second time.
+        repo_mapping::render(|bytes| read_recipe(&recipe, bytes), |_| Ok(()))?;
+        // SAFETY: lseek receives a live regular file and SEEK_SET at offset 0.
+        if unsafe { syscall(SYS_LSEEK, recipe.0, 0, 0, 0, 0) } != 0 {
+            return Err("could not rewind repository mapping recipe");
+        }
+
+        let (output_parent, output_name) = open_parent(output)?;
+        let output_name = component_name(output_name, &mut name)?;
+        // SAFETY: the leaf is terminated, the parent is pinned, and O_EXCL
+        // prevents replacing any existing file or link.
+        let output_fd = unsafe {
+            syscall(
+                SYS_OPENAT,
+                output_parent.0,
+                output_name.as_ptr() as usize,
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                0o444,
+                0,
+            )
+        };
+        if output_fd < 0 {
+            return Err("could not create the declared repository mapping manifest");
+        }
+        let output = Fd(output_fd as usize);
+        repo_mapping::render(
+            |bytes| read_recipe(&recipe, bytes),
+            |bytes| write_manifest(&output, bytes),
+        )
+    }
+
     unsafe fn argument(pointer: *const u8) -> WorkerResult<&'static str> {
         if pointer.is_null() {
             return Err("missing worker argument");
@@ -301,15 +410,20 @@ mod linux {
     unsafe fn run(stack: *const usize) -> WorkerResult<()> {
         // SAFETY: _start supplies the initial Linux process stack, which
         // begins with argc and exactly argc initialized argv pointers.
-        if unsafe { stack.read() } != 5 {
-            return Err("expected artifact-symlink INPUT OUTPUT plain|executable");
-        }
+        let count = match unsafe { stack.read() } {
+            3 => 2,
+            5 => 4,
+            _ => return Err("incorrect native support worker argument count"),
+        };
         let mut args = [""; 4];
-        for (index, arg) in args.iter_mut().enumerate() {
+        for (index, arg) in args[..count].iter_mut().enumerate() {
             let pointer = unsafe { stack.add(index + 2).read() } as *const u8;
             *arg = unsafe { argument(pointer)? };
         }
-        execute(ArtifactSymlink::parse(&args)?)
+        match args[0] {
+            "repo-mapping-manifest" => execute_repo_mapping(repo_mapping_output(&args[..count])?),
+            _ => execute(ArtifactSymlink::parse(&args[..count])?),
+        }
     }
 
     extern "C" fn entry(stack: *const usize) -> ! {
@@ -448,6 +562,23 @@ mod tests {
             &["artifact-symlink", "file", "link", "auto"],
         ] {
             assert!(ArtifactSymlink::parse(args).is_err());
+        }
+    }
+
+    #[test]
+    fn repo_mapping_worker_accepts_only_one_nonreserved_output() {
+        assert_eq!(
+            repo_mapping_output(&["repo-mapping-manifest", "bazel-out/bin/repo_mapping"]).unwrap(),
+            "bazel-out/bin/repo_mapping"
+        );
+        for args in [
+            &["repo-mapping-manifest"][..],
+            &["repo-mapping-manifest", "__slug_native_support__"],
+            &["repo-mapping-manifest", repo_mapping::RECIPE_PATH],
+            &["repo-mapping-manifest", "../repo_mapping"],
+            &["repo-mapping-manifest", "repo_mapping", "extra"],
+        ] {
+            assert!(repo_mapping_output(args).is_err());
         }
     }
 

@@ -17,21 +17,13 @@ The whole protected O3 self-query exits 0 and returns exactly
 selection scratch before reobservation clears the retained-bank refusal under
 the existing 512 MiB limit. Six focused O3 checks pass on the final code.
 
-Protected Slug O3 and pinned Bazel 9.2 agree on the cache leaf
-`CargoBuildScriptRun` owner, exact `SLUG_BAZEL_PROTOC` and its declared input.
-Slug also reports the output tree. Two ordinary one-shot and daemon aquery
-checks pass. The protected query takes 214.02 s and retires its scratch.
-Pinned Bazel 9.2 and protected Slug O3 agree on the LALRPOP grammar input
-and generated output path consumed by Rustc. Bounded original Args replay
-returns both selected actions in 352.41 s. Ten focused O3 checks cover resumed
-replay, exact frozen ownership and conflicting carriers. A paired O3 test checks
-the declared grammar input and exact directory edge within the target
-configuration in Slug's retained graph and Bazel's artifact IDs. It passes in
-361.95 s and rejects a different artifact ID at the same path.
-An ordinary O3 fixture matches Bazel 9.2's generated-file argv slots, fixed
-environment and declared multiline parameter recipe. It rejects changed
-artifact IDs, parameter paths, word order and near-match literals. Whole
-action graph parity and the isolated REAPI fixed point remain open.
+Pinned Bazel 9.2 and protected Slug O3 agree on the cache leaf build-script
+owner, `SLUG_BAZEL_PROTOC` and its declared input. The LALRPOP pair confirms
+the grammar input and generated directory producer consumed by Rustc in
+361.95 s. It rejects a different artifact ID at the same path. An ordinary O3
+fixture matches declared generated-file argv, fixed environment and the
+multiline parameter recipe, with negative controls for IDs and literal bytes.
+Whole action fields and the isolated REAPI fixed point remain open.
 
 The protected O3 whole-root census observes 2,149 Bazel 9.2 and 2,143 Slug
 declarations. Owner, family, configuration role and bin-relative output names
@@ -55,13 +47,15 @@ output setup or transport when admission is absent. The first installed
 LALRPOP Build exhausts the existing 1,200 s Source clock after authenticated
 Execute 1, with zero NativeLink action records. Source staging now batches up
 to 32 compatible path needs and seals one exact observation epoch. Three O3
-controls pass. The protected Build rerun remains open.
+controls pass. The rerun reaches the physical lease origin-scope refusal in
+667.19 s, again before any NativeLink action.
 
-The pinned static O3 alias worker passes four pure checks and a fresh
-NativeLink cold and warm Build. Each planned artifact alias has a verified
-worker link. All eight action cache entries are reused with identical
-identities, and published link contents survive runtime shutdown. Fifteen O3
-transport controls pass. This lane is opt-in and covers artifact aliases.
+Pinned static O3 worker tests verify artifact aliases and repository mappings
+on separate cold and warm NativeLink builds. Both retain identical action
+identities on warm hits. The worker renders the ordered mapping recipe, and
+the client checks digest and mode before reading CAS. Published links and
+mapping bytes survive runtime shutdown. Nine worker, five Build API and
+fifteen selected transport controls pass. The worker lane is opt-in.
 
 ### Configured publication
 

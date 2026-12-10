@@ -8,6 +8,7 @@ use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::ExpandedSpawnCommandLine;
+use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_core_v2::runtime::ActionChainCacheProbe;
 use slug_core_v2::runtime::ActionChainStage;
 use slug_core_v2::runtime::ActionChainTransport;
@@ -21,6 +22,7 @@ use slug_reapi_cache_v2::TransferPolicy;
 
 use crate::executor::ActionCacheLookup;
 use crate::executor::MetadataExecution;
+use crate::executor::OutputExpectation;
 use crate::executor::StagedExecution;
 use crate::executor::cache_error;
 use crate::executor::execute_staged_metadata;
@@ -40,7 +42,10 @@ use binding::Binding;
 use binding::BoundInputs;
 use binding::validate_paths;
 
+mod native_support_worker;
 mod output_staging;
+mod repo_mapping_worker;
+use repo_mapping_worker::RepoMappingTemplate;
 mod result;
 pub use result::ActionChainStepResult;
 pub use result::LocalManifestResult;
@@ -196,13 +201,14 @@ enum StagedPayload {
         identity: ReapiActionIdentity,
         uploaded: Vec<ReapiDigest>,
         action_cache: Option<ActionCacheLookup>,
-        alias: Option<Box<PendingArtifactSymlink>>,
+        completion: Option<Box<NativeSupportCompletion>>,
     },
     Local(ActionChainStepResult),
 }
 
 enum Template {
     ArtifactSymlink(ArtifactSymlinkTemplate),
+    RepoMapping(RepoMappingTemplate),
     Runfiles(ActionChainStepResult),
     Write(FileWriteReapiPlan),
     Spawn {
@@ -223,17 +229,56 @@ struct BoundAction {
 struct LookupAction {
     bound: BoundAction,
     identity: ReapiActionIdentity,
-    alias: Option<Box<PendingArtifactSymlink>>,
+    completion: Option<Box<NativeSupportCompletion>>,
+}
+
+enum NativeSupportCompletion {
+    Alias(PendingArtifactSymlink),
+    RepoMapping(ReapiDigest),
+}
+
+impl NativeSupportCompletion {
+    fn alias(&self) -> Option<&PendingArtifactSymlink> {
+        match self {
+            Self::Alias(alias) => Some(alias),
+            Self::RepoMapping(_) => None,
+        }
+    }
+
+    fn output_expectation(&self) -> OutputExpectation<'_> {
+        match self {
+            Self::Alias(alias) => OutputExpectation::ArtifactSymlink(&alias.expected),
+            Self::RepoMapping(expected) => OutputExpectation::ExactWorkerFile(expected),
+        }
+    }
+
+    fn complete(
+        self,
+        result: RemoteExecutionResult,
+    ) -> Result<ActionChainStepResult, RemoteExecutionError> {
+        match self {
+            Self::Alias(alias) => alias.complete(result),
+            Self::RepoMapping(expected) => {
+                if !matches!(result.result.output_files(), [file] if file.digest() == &expected && !file.is_executable())
+                {
+                    return Err(protocol(
+                        "worker repository mapping differs from its retained recipe",
+                    ));
+                }
+                Ok(ActionChainStepResult::Remote(result))
+            }
+        }
+    }
 }
 
 impl LookupAction {
-    fn new(bound: BoundAction, alias: Option<Box<PendingArtifactSymlink>>) -> Self {
+    fn new(bound: BoundAction, completion: Option<Box<NativeSupportCompletion>>) -> Self {
         let identity =
             ReapiActionIdentity::new(&bound.command, bound.tree.root_digest().clone(), None);
         Self {
             bound,
             identity,
-            alias,
+            completion,
         }
     }
 
@@ -247,7 +292,7 @@ impl LookupAction {
             identity: self.identity,
             uploaded,
             action_cache,
-            alias: self.alias,
+            completion: self.completion,
         }
     }
 }
@@ -277,7 +322,8 @@ impl ActionChainReapiTransport {
         expected: &ReapiDigest,
     ) -> Result<Self, RemoteExecutionError> {
         let mut transport = Self::new(config)?;
-        transport.native_support_worker = Some(artifact_symlink::pinned_worker(image, expected)?);
+        transport.native_support_worker =
+            Some(native_support_worker::pinned_worker(image, expected)?);
         Ok(transport)
     }
 }
@@ -327,11 +373,34 @@ impl Template {
             .zip(expanded)
             .map(|(step, expanded)| {
                 let action = step.action();
-                if action.runfiles_support_spec().is_some()
+                if let Some(spec) = action.runfiles_support_spec()
                     && let Some(runfiles) = inputs
                         .prepare_runfiles_action(action)
                         .map_err(command_error)?
                 {
+                    if let Some(worker) = native_support_worker
+                        && matches!(spec, RunfilesSupportActionSpec::RepoMappingManifest { .. })
+                    {
+                        let PreparedRunfilesAction::Manifest { output, bytes } = &runfiles else {
+                            return Err(protocol(
+                                "native repository mapping lacks its retained manifest",
+                            ));
+                        };
+                        if !step.inputs().is_empty() {
+                            return Err(protocol(
+                                "native repository mapping has unexpected declared inputs",
+                            ));
+                        }
+                        return RepoMappingTemplate::prepare(
+                            spec,
+                            output,
+                            bytes,
+                            worker,
+                            action.context(),
+                            defaults,
+                        )
+                        .map(Self::RepoMapping);
+                    }
                     return Ok(Self::Runfiles(ActionChainStepResult::from_runfiles(
                         runfiles,
                     )));
@@ -483,7 +552,7 @@ impl ActionChainTransport for ActionChainReapiTransport {
                 let remote = templates.iter().any(|template| match template {
                     Template::Runfiles(_) => false,
                     Template::ArtifactSymlink(alias) => alias.uses_worker(),
-                    Template::Write(_) | Template::Spawn { .. } => true,
+                    Template::RepoMapping(_) | Template::Write(_) | Template::Spawn { .. } => true,
                 });
                 let channel = if remote {
                     crate::transport::connect(&endpoint)
@@ -570,31 +639,35 @@ impl ActionChainTransport for ActionChainReapiTransport {
         native_scope
             .run_while_active(async move {
                 staged.validate(session, index)?;
-                let (command, identity, alias) = match &staged.payload {
+                let (command, identity, completion) = match &staged.payload {
                     StagedPayload::CacheLookup(action) => (
                         &action.bound.command,
                         &action.identity,
-                        action.alias.as_deref(),
+                        action.completion.as_deref(),
                     ),
                     StagedPayload::Remote {
                         command,
                         identity,
                         action_cache: None,
-                        alias,
+                        completion,
                         ..
-                    } => (command, identity, alias.as_deref()),
+                    } => (command, identity, completion.as_deref()),
                     StagedPayload::Remote { .. } => {
                         return Err(protocol("staged action cache was already probed"));
                     }
                     StagedPayload::Local(_) => return Ok(ActionChainCacheProbe::Deferred(staged)),
                 };
+                let alias = completion.and_then(NativeSupportCompletion::alias);
                 let action_cache = Box::pin(lookup_action_cache(
                     &session.cache,
                     command,
                     identity,
                     Vec::new(),
                     false,
-                    alias.map(|alias| &alias.expected),
+                    completion.map_or(
+                        OutputExpectation::Declared,
+                        NativeSupportCompletion::output_expectation,
+                    ),
                 ))
                 .await?;
                 let hit = matches!(&action_cache, ActionCacheLookup::Hit(_));
@@ -619,14 +692,14 @@ impl ActionChainTransport for ActionChainReapiTransport {
                         command,
                         identity,
                         uploaded,
-                        alias,
+                        completion,
                         ..
                     } => StagedPayload::Remote {
                         command,
                         identity,
                         uploaded,
                         action_cache: Some(action_cache),
-                        alias,
+                        completion,
                     },
                     StagedPayload::Local(_) => unreachable!("local stages have no cache probe"),
                 };
@@ -708,11 +781,12 @@ impl ActionChainReapiTransport {
             .ok_or_else(|| protocol("unknown chain step"))?;
         let payload = match template {
             Template::Runfiles(result) => StagedPayload::Local(result.clone()),
+            Template::RepoMapping(mapping) => StagedPayload::CacheLookup(Box::new(mapping.bind())),
             Template::ArtifactSymlink(alias) if alias.uses_worker() => {
                 let (bound, alias) = alias.bind_worker(&session.results)?;
                 StagedPayload::CacheLookup(Box::new(LookupAction::new(
                     bound,
-                    Some(Box::new(alias)),
+                    Some(Box::new(NativeSupportCompletion::Alias(alias))),
                 )))
             }
             Template::ArtifactSymlink(alias) => {
@@ -896,7 +970,7 @@ impl ActionChainReapiTransport {
                         identity,
                         uploaded,
                         action_cache,
-                        alias,
+                        completion,
                     } => {
                         match execute_staged_metadata(
                             &session.config,
@@ -908,13 +982,16 @@ impl ActionChainReapiTransport {
                             MetadataExecution {
                                 requested,
                                 action_cache,
-                                artifact_symlink: alias.as_deref().map(|alias| &alias.expected),
+                                output_expectation: completion.as_deref().map_or(
+                                    OutputExpectation::Declared,
+                                    NativeSupportCompletion::output_expectation,
+                                ),
                             },
                         )
                         .await?
                         {
-                            StagedExecution::Succeeded(result) => match alias {
-                                Some(alias) => alias.complete(result)?,
+                            StagedExecution::Succeeded(result) => match completion {
+                                Some(completion) => completion.complete(result)?,
                                 None => ActionChainStepResult::Remote(result),
                             },
                             StagedExecution::Failed(failure) => {

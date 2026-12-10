@@ -355,7 +355,13 @@ fn repository_mapping_compacts_only_shared_identical_consecutive_prefixes() {
             mapping(&[("renamed", "")], Some("extension")),
         ),
         package("other+repo5", "", shared.clone()),
-        package("ordinary", "", shared),
+        package("ordinary", "", shared.clone()),
+        package("partial+one", "", shared),
+        package(
+            "partial+two",
+            "",
+            mapping(&[("main", ""), ("unused", "unused+")], Some("extension")),
+        ),
         package("plain+one", "", mapping(&[("main", "")], None)),
         package("plain+two", "", mapping(&[("main", "")], None)),
     ];
@@ -368,10 +374,28 @@ fn repository_mapping_compacts_only_shared_identical_consecutive_prefixes() {
             "ext+repo4,renamed,workspace\n",
             "ordinary,main,workspace\n",
             "other+repo5,main,workspace\n",
+            "partial+one,main,workspace\npartial+two,main,workspace\n",
             "plain+one,main,workspace\nplain+two,main,workspace\n",
         )
         .as_bytes()
     );
+    let mut rows = 0;
+    assert_eq!(
+        compact.visit_repo_mapping_manifest_rows(|source, apparent, canonical| {
+            rows += 1;
+            if rows == 1 {
+                assert_eq!(
+                    (source, apparent, canonical),
+                    ("ext+*", "main", "workspace")
+                );
+                Ok(())
+            } else {
+                Err(RunfilesManifestError::NonArtifactFile)
+            }
+        }),
+        Err(RunfilesManifestError::NonArtifactFile)
+    );
+    assert_eq!(rows, 2);
     let expanded = mapping_action(support, packages, false)
         .repo_mapping_manifest_bytes()
         .unwrap();
