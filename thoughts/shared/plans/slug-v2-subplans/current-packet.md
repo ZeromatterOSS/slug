@@ -21,12 +21,12 @@ Protected Slug O3 and pinned Bazel 9.2 agree on the cache leaf
 `CargoBuildScriptRun` owner, exact `SLUG_BAZEL_PROTOC` and its declared input.
 Slug also reports the output tree. Two ordinary one-shot and daemon aquery
 checks pass. The protected query takes 214.02 s and retires its scratch.
-Pinned Bazel confirms the LALRPOP grammar, generated output tree and Rustc
-input edge. Charging original Args handles and their actual bounded replay
-clears direct crate argument expansion in Slug. The transitive Rustc callback
-refuses original carrier replay at input 115 of 130 after bounded frozen-owner
-lookup. Two owner and six callback tests pass at O3. The typed whole action
-graph and isolated REAPI fixed point remain open.
+Pinned Bazel 9.2 and protected Slug O3 agree on the LALRPOP grammar input
+and generated output path consumed by Rustc. Bounded original Args replay
+returns both selected actions in 352.41 s. Ten focused O3 checks cover resumed
+replay, exact frozen ownership and conflicting carriers. The scoped public
+aquery is evidence for the rendered paths. The typed whole action graph and
+isolated REAPI fixed point remain open.
 
 ### Configured publication
 

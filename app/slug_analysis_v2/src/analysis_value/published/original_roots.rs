@@ -2,6 +2,7 @@
 //! root's exact children. Logical slots and executable roots stay stable.
 use std::mem::size_of;
 use std::num::NonZeroU16;
+use std::ops::Range;
 
 use slug_build_api_v2::published_value::*;
 use slug_loading_v2::provider::StarlarkDepset;
@@ -25,6 +26,7 @@ const BLOCK_SIZE: usize = u64::BITS as usize;
 pub(crate) struct RootLayout {
     omitted: usize,
     blocks: Box<[RootBlock]>,
+    // Only regional placement uses sparse blocks and certifies slot order.
     sparse: bool,
 }
 
@@ -176,6 +178,73 @@ fn sparse_original_blocks_preserve_anchor_indices_across_gaps() {
     }
     assert_eq!(layout.root_count(anchor), 260);
     assert_eq!(layout.retained_records(anchor), 259);
+}
+
+#[cfg(test)]
+#[test]
+fn original_prefix_rejects_conflicting_earlier_carriers() {
+    use std::sync::Arc;
+
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    let module = Module::new();
+    let text = "equal values from distinct frozen heaps";
+    let left = OwnedFrozenValue::alloc(text);
+    let right = OwnedFrozenValue::alloc(text);
+    assert!(!left.value().ptr_eq(right.value()));
+    let parent = |value: &OwnedFrozenValue| {
+        module
+            .heap()
+            .alloc(AllocTuple([value.owned_value(module.frozen_heap())]))
+    };
+    module.set_extra_value(
+        module
+            .heap()
+            .alloc(AllocTuple([parent(&left), parent(&right)])),
+    );
+    let roots = module.freeze().unwrap().owned_extra_value().unwrap();
+    let mut graph = PublishedValueArenaBuilder::new();
+    let first = graph.reserve().unwrap();
+    let second = graph.reserve().unwrap();
+    let child = graph.reserve().unwrap();
+    let edges = graph.compact_edges(&[PublishedEdge::Local(child)]).unwrap();
+    for parent in [first, second] {
+        graph.set_node(parent, PublishedNode::Tuple(edges)).unwrap();
+    }
+    let leaf = graph.string_leaf(text).unwrap();
+    graph.set_node(child, leaf).unwrap();
+    for id in [first, second, child] {
+        graph
+            .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+            .unwrap();
+    }
+    let mut blocks = Vec::new();
+    RootBlock::omit_sparse(&mut blocks, child.index());
+    let layout = RootLayout {
+        omitted: 1,
+        blocks: blocks.into_boxed_slice(),
+        sparse: true,
+    };
+    let originals =
+        super::StarlarkPublishedOriginals::with_layout(roots, layout, Arc::new([])).unwrap();
+    let arena = graph.seal(Arc::new(originals)).unwrap();
+    let original = arena.value(child).unwrap();
+    let mut replay = OriginalReplay::default();
+    assert_eq!(
+        replay
+            .owned_root(&original, |_, _| Ok(()))
+            .unwrap_err()
+            .message(),
+        "publication child occurrence changed during freeze"
+    );
+    assert_eq!(
+        replay
+            .owned_root(&original, |_, _| unreachable!())
+            .unwrap_err()
+            .message(),
+        "original carrier replay failed"
+    );
 }
 
 /// Temporary evidence for one logical original slot. Each omitted original has
@@ -424,9 +493,35 @@ impl ReplayError {
 /// Each arena key keeps the exact frozen tuple owner alive for all its values.
 #[derive(Default)]
 pub(crate) struct OriginalReplay {
-    values: UnorderedMap<PublishedArenaIdentity, Box<[Option<FrozenValue>]>>,
+    values: UnorderedMap<PublishedArenaIdentity, DecodedOriginals>,
     charged_bytes: usize,
     map_credit: usize,
+}
+
+struct DecodedOriginals {
+    slots: Box<[Option<FrozenValue>]>,
+    // None guards against returning slots from a partially decoded row.
+    next_row: Option<usize>,
+}
+
+impl DecodedOriginals {
+    fn extend(
+        &mut self,
+        arena: &PublishedValueArena,
+        binding: &super::StarlarkPublishedOriginals,
+        rows: Range<usize>,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+    ) -> Result<(), ReplayError> {
+        let end = rows.end;
+        self.next_row = None;
+        decode_rows(arena, binding, rows, &mut self.slots, charge)?;
+        self.next_row = Some(end);
+        Ok(())
+    }
+
+    fn slot(&self, slot: usize) -> Result<FrozenValue, ReplayError> {
+        self.slots[slot].ok_or_else(|| "publication root lacks an owning edge".to_owned().into())
+    }
 }
 
 impl OriginalReplay {
@@ -464,26 +559,42 @@ impl OriginalReplay {
             return Ok(binding.owned_anchor(anchor));
         }
 
+        // Regional placement establishes increasing slot order. Check all
+        // earlier carriers before trusting even an already filled slot.
+        let end = if binding.layout.sparse {
+            original.node_id().index() + 1
+        } else {
+            arena.local_nodes().len()
+        };
         let key = arena.identity();
-        let value = if let Some(values) = self.values.get(&key) {
-            values[slot]
+        let value = if let Some(values) = self.values.get_mut(&key) {
+            let start = values
+                .next_row
+                .ok_or_else(|| "original carrier replay failed".to_owned())?;
+            if start < end {
+                charge(end - start, 0)?;
+                values.extend(arena, binding, start..end, &mut charge)?;
+            }
+            values.slot(slot)?
         } else {
             let map_credit = super::project::budget::map_peak::<
                 PublishedArenaIdentity,
-                Box<[Option<FrozenValue>]>,
+                DecodedOriginals,
             >(self.values.len() + 1)?;
             let bytes = binding.root_count * size_of::<Option<FrozenValue>>()
                 + (map_credit - self.map_credit);
-            self.reserve_scratch(bytes, || {
-                charge(arena.local_nodes().len() + binding.root_count, bytes)
-            })?;
+            self.reserve_scratch(bytes, || charge(binding.root_count + end, bytes))?;
             self.map_credit = map_credit;
-            let values = decode(arena, binding, &mut charge)?;
-            let value = values[slot];
+            let mut values = DecodedOriginals {
+                slots: vec![None; binding.root_count].into_boxed_slice(),
+                next_row: None,
+            };
+            let value = values
+                .extend(arena, binding, 0..end, &mut charge)
+                .and_then(|()| values.slot(slot));
             self.values.insert(key, values);
-            value
+            value?
         };
-        let value = value.ok_or_else(|| "publication root lacks an owning edge".to_owned())?;
         Ok(binding.roots.map(|_| value))
     }
 }
@@ -494,9 +605,26 @@ pub(super) fn decode(
     binding: &super::StarlarkPublishedOriginals,
     charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
 ) -> Result<Box<[Option<FrozenValue>]>, ReplayError> {
-    let anchors = TupleRef::from_value(binding.roots.value()).expect("checked frozen tuple");
     let mut values = vec![None; binding.root_count].into_boxed_slice();
-    for (id, row) in arena.local_nodes() {
+    decode_rows(
+        arena,
+        binding,
+        0..arena.local_nodes().len(),
+        &mut values,
+        charge,
+    )?;
+    Ok(values)
+}
+
+fn decode_rows(
+    arena: &PublishedValueArena,
+    binding: &super::StarlarkPublishedOriginals,
+    rows: Range<usize>,
+    values: &mut [Option<FrozenValue>],
+    charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
+) -> Result<(), ReplayError> {
+    let anchors = TupleRef::from_value(binding.roots.value()).expect("checked frozen tuple");
+    for (id, row) in arena.local_nodes().skip(rows.start).take(rows.len()) {
         let Some(slot) = arena.original_slot(id).map(PublishedRootSlot::index) else {
             continue;
         };
@@ -535,7 +663,7 @@ pub(super) fn decode(
             Ok(())
         })?;
     }
-    Ok(values)
+    Ok(())
 }
 
 pub(super) fn visit_children<'v, Charge>(

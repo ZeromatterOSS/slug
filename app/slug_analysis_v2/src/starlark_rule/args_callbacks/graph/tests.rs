@@ -557,28 +557,39 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
     .unwrap();
     let mut lowerer = AnalysisValueLowerer::default();
     let mut publisher = super::super::Publisher::new(&module);
-    let parent = publisher.capture(roots, &mut lowerer).unwrap();
-    let shared = publisher.capture(left.unwrap(), &mut lowerer).unwrap();
+    publisher.track_retention_regions().unwrap();
+    let parent = publisher.capture_provider(roots, &mut lowerer, 0).unwrap();
+    let shared = publisher
+        .capture_provider(left.unwrap(), &mut lowerer, 0)
+        .unwrap();
     let last = publisher
-        .capture(
+        .capture_provider(
             ListRef::from_value(left.unwrap()).unwrap().content()[69],
             &mut lowerer,
+            0,
         )
         .unwrap();
-    let draft = publisher.seal(&mut lowerer).unwrap();
+    let draft = publisher.seal_regions(&mut lowerer, &[&[parent]]).unwrap();
     drop(lowerer);
     let module = module.freeze().unwrap();
     let frozen =
         super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
             .unwrap();
-    assert!(frozen.aggregate().originals().root_count() > 64);
-    assert!(frozen.aggregate().originals().retained_root_records() < 8);
+    let parent_root = frozen.published(parent).unwrap();
+    let shared_root = frozen.published(shared).unwrap();
+    let last_root = frozen.published(last).unwrap();
+    let arena = parent_root.arena();
+    assert_eq!(arena.identity(), shared_root.arena().identity());
+    assert_eq!(arena.identity(), last_root.arena().identity());
+    assert!(arena.originals().root_count() > 64);
+    assert!(arena.originals().retained_root_records() < 8);
+    assert!(shared_root.node_id().index() < last_root.node_id().index());
     drop(loaded);
     drop(module);
 
     let mut replay = OriginalReplay::default();
     let parent = replay
-        .owned_root(&frozen.published(parent).unwrap(), |_, _| unreachable!())
+        .owned_root(&parent_root, |_, _| unreachable!())
         .unwrap();
     let fields = TupleRef::from_value(parent.value()).unwrap().content()[0];
     let (mut expected, mut equal_but_distinct) = (None, None);
@@ -592,18 +603,39 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
         Ok(())
     })
     .unwrap();
+    let (mut initial_work, mut initial_bytes) = (0, 0);
     let shared = replay
-        .owned_root(&frozen.published(shared).unwrap(), |_, _| Ok(()))
+        .owned_root(&shared_root, |work, bytes| {
+            initial_work += work;
+            initial_bytes += bytes;
+            Ok(())
+        })
         .unwrap();
+    assert!(initial_work > 0);
+    assert!(initial_bytes > 0);
     assert!(shared.value().ptr_eq(expected.unwrap()));
     assert!(!shared.value().ptr_eq(equal_but_distinct.unwrap()));
+    let mut extension_work = 0;
     let last = replay
-        .owned_root(&frozen.published(last).unwrap(), |_, _| unreachable!())
+        .owned_root(&last_root, |work, bytes| {
+            assert_eq!(bytes, 0);
+            extension_work += work;
+            Ok(())
+        })
         .unwrap();
+    assert!(extension_work > 0);
+    let repeated = replay
+        .owned_root(&shared_root, |_, _| unreachable!())
+        .unwrap();
+    assert!(repeated.value().ptr_eq(shared.value()));
+    drop((frozen, parent_root, shared_root, last_root));
+    drop((parent, shared, replay));
     assert!(
         last.value()
-            .ptr_eq(ListRef::from_value(shared.value()).unwrap().content()[69])
+            .ptr_eq(ListRef::from_value(repeated.value()).unwrap().content()[69])
     );
+    drop(repeated);
+    assert_eq!(last.value().unpack_str(), Some("69"));
 }
 
 #[test]
