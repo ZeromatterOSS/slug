@@ -732,7 +732,7 @@ fn native_changed_archive_body_requires_real_old_new_allocation_overlap() {
         &|| true,
     );
     assert!(
-        matches!(result, Err(PhysicalRootError::Resource)),
+        matches!(result, Err(error) if error.is_resource()),
         "changed bodies cannot reuse an old allocation lease by size or digest surrogate"
     );
     release(&bank, baseline, fd);
@@ -890,11 +890,11 @@ fn native_packed_metadata_helpers_keep_full_foreign_equality_and_ignore_poisoned
         assert!(root.matches_state(root.state()).unwrap());
         assert!(matches!(
             root.matches_state(&equal),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
         assert!(matches!(
             root.verify_direct_body_digest("payload", digest),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
         assert_eq!(bank.snapshot().retained_bytes, BANK);
         drop(filler);

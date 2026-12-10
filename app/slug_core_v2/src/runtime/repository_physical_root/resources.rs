@@ -77,8 +77,8 @@ impl RepositoryRootResources {
         // Existing BudgetInner is three usize-sized fields plus its Arc header.
         // 64 bytes conservatively covers that utility's owner and alignment.
         let control = bytes
-            .try_reserve(add(arc_bytes::<Self>()?, 64)?)
-            .map_err(|_| PhysicalRootError::Resource)?;
+            .try_reserve_reported(add(arc_bytes::<Self>()?, 64)?)
+            .map_err(PhysicalRootError::retained_budget_error)?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         let probe = crate::runtime::probe_observer::capture()
             .as_ref()
@@ -141,20 +141,8 @@ impl RepositoryRootResources {
         bytes: usize,
     ) -> Result<ImageDescriptorReservation, PhysicalRootError> {
         self.bytes
-            .try_reserve(bytes)
-            .map_err(|_| PhysicalRootError::Resource)
-    }
-    /// Only an actual byte-budget limit refusal permits bounded recovery.
-    /// Arithmetic/invariant failures retain their ordinary fatal Resource class.
-    pub(super) fn try_reserve_body_bytes(
-        &self,
-        bytes: usize,
-    ) -> Result<Option<ImageDescriptorReservation>, PhysicalRootError> {
-        match self.bytes.try_reserve(bytes) {
-            Ok(credit) => Ok(Some(credit)),
-            Err(slug_workspace_v2::ImageDescriptorBudgetError::ResourceLimit) => Ok(None),
-            Err(_) => Err(PhysicalRootError::Resource),
-        }
+            .try_reserve_reported(bytes)
+            .map_err(PhysicalRootError::retained_budget_error)
     }
     pub(super) fn owns_body_block<T>(
         &self,
@@ -184,13 +172,13 @@ impl RepositoryRootResources {
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
         let mut result = self.reserve_optional(bytes, fds, backing);
-        if matches!(result, Err(PhysicalRootError::Resource))
+        if result.as_ref().is_err_and(PhysicalRootError::is_resource)
             && let Some(archive) = self.archive_replay()
         {
             if archive.evict_packed() {
                 result = self.reserve_optional(bytes, fds, backing);
             }
-            if matches!(result, Err(PhysicalRootError::Resource)) && archive.evict() {
+            if result.as_ref().is_err_and(PhysicalRootError::is_resource) && archive.evict() {
                 result = self.reserve_optional(bytes, fds, backing);
             }
         }
@@ -225,18 +213,18 @@ impl RepositoryRootResources {
         backing: u64,
         selected_scratch: bool,
     ) -> Result<ResourceCredit, PhysicalRootError> {
-        let bytes = self.bytes.try_reserve(bytes).map_err(|_error| {
+        let bytes = self.bytes.try_reserve_reported(bytes).map_err(|error| {
             #[cfg(all(test, feature = "native-probe-observer"))]
-            if _error == slug_workspace_v2::ImageDescriptorBudgetError::ResourceLimit {
-                if let Some(observer) = crate::runtime::probe_observer::capture() {
-                    observer.record_retained_refusal(
-                        self.bytes.used_bytes(),
-                        bytes,
-                        self.limits.retained_bytes,
-                    );
-                }
+            if let slug_workspace_v2::ImageDescriptorBudgetRefusal::Limit {
+                used,
+                requested,
+                limit,
+            } = error
+                && let Some(observer) = crate::runtime::probe_observer::capture()
+            {
+                observer.record_retained_refusal(used, requested, limit);
             }
-            PhysicalRootError::Resource
+            PhysicalRootError::retained_budget_error(error)
         })?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         let caller = std::panic::Location::caller();
@@ -244,14 +232,26 @@ impl RepositoryRootResources {
         let fd_site;
         {
             let mut usage = self.usage.lock().map_err(|_| PhysicalRootError::Resource)?;
-            if selected_scratch && usage.selected_scratch >= 2 {
-                return Err(PhysicalRootError::Resource);
+            const SELECTED_SCRATCH_LIMIT: usize = 2;
+            if selected_scratch && usage.selected_scratch >= SELECTED_SCRATCH_LIMIT {
+                return Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::SelectedScratchSlots,
+                    used: usage.selected_scratch as u64,
+                    requested: 1,
+                    limit: SELECTED_SCRATCH_LIMIT as u64,
+                });
             }
             let Some(next_fds) = usage
                 .fds
                 .checked_add(fds)
                 .filter(|v| *v <= self.limits.native_fds)
             else {
+                let error = PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::NativeDescriptors,
+                    used: usage.fds as u64,
+                    requested: fds as u64,
+                    limit: self.limits.native_fds as u64,
+                };
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let (Some(sites), Some(observer)) = (
                     usage.fd_sites.as_ref(),
@@ -261,21 +261,25 @@ impl RepositoryRootResources {
                     drop(usage);
                     observer.record_native_fd_refusal(refusal);
                 }
-                return Err(PhysicalRootError::Resource);
+                return Err(error);
             };
             let Some(next_backing) = usage
                 .backing
                 .checked_add(backing)
                 .filter(|v| *v <= self.limits.backing_bytes)
             else {
-                #[cfg(all(test, feature = "native-probe-observer"))]
-                let live = usage.backing;
+                let used = usage.backing;
                 drop(usage);
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(observer) = crate::runtime::probe_observer::capture() {
-                    observer.record_backing_refusal(live, backing, self.limits.backing_bytes);
+                    observer.record_backing_refusal(used, backing, self.limits.backing_bytes);
                 }
-                return Err(PhysicalRootError::Resource);
+                return Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::BackingBytes,
+                    used,
+                    requested: backing,
+                    limit: self.limits.backing_bytes,
+                });
             };
             usage.fds = next_fds;
             usage.backing = next_backing;
@@ -323,7 +327,13 @@ fn native_fd_refusal_reports_the_worker_reservation() {
     let caller_line = std::thread::spawn(move || {
         let line = line!() + 1;
         let refused = worker_bank.reserve(0, 2, 0);
-        assert!(matches!(refused, Err(PhysicalRootError::Resource)));
+        assert!(matches!(
+            refused,
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::NativeDescriptors,
+                ..
+            })
+        ));
         line
     })
     .join()
@@ -343,7 +353,10 @@ fn native_fd_refusal_reports_the_worker_reservation() {
     drop(moved);
     assert!(matches!(
         resources.reserve(0, 4, 0),
-        Err(PhysicalRootError::Resource)
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::NativeDescriptors,
+            ..
+        })
     ));
     let report = probe.observer().workspace_setup_report();
     assert_eq!(
@@ -393,6 +406,12 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(super) fn grow_bytes(&mut self, additional: usize) -> Result<(), PhysicalRootError> {
+        self.bytes
+            .try_grow_reported(additional)
+            .map_err(PhysicalRootError::retained_budget_error)
+    }
+
     /// Separate descriptor lifetime from a backing that will have data-only
     /// owners. This moves the existing debit without reserving another FD.
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -472,7 +491,12 @@ impl ResourceCredit {
             .backing
             .checked_add(extra)
             .filter(|bytes| *bytes <= resources.limits.backing_bytes)
-            .ok_or(PhysicalRootError::Resource)?;
+            .ok_or(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::BackingBytes,
+                used: usage.backing,
+                requested: extra,
+                limit: resources.limits.backing_bytes,
+            })?;
         self.slots.backing += extra;
         usage.backing = backing;
         usage.peak_backing = usage.peak_backing.max(backing);
@@ -708,11 +732,7 @@ impl RepositoryRootBacking {
         let retained = reservation
             .retained_storage_bytes()
             .map_err(|_| PhysicalRootError::Resource)?;
-        state
-            .credit
-            .bytes
-            .try_grow(retained)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        state.credit.grow_bytes(retained)?;
         state.binding = Some((identity, reservation.clone()));
         Ok(())
     }
@@ -808,15 +828,11 @@ impl RepositoryRootBacking {
             }
             return Ok(());
         }
-        state
-            .credit
-            .bytes
-            .try_grow(
-                reservation
-                    .retained_storage_bytes()
-                    .map_err(PhysicalRootError::Protocol)?,
-            )
-            .map_err(|_| PhysicalRootError::Resource)?;
+        state.credit.grow_bytes(
+            reservation
+                .retained_storage_bytes()
+                .map_err(PhysicalRootError::Protocol)?,
+        )?;
         state.source_binding = Some((identity, reservation.clone()));
         Ok(())
     }

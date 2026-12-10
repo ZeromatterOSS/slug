@@ -232,10 +232,7 @@ fn capture(
                     }
                     snapshot::grow(&mut credit, &mut entries, limits.max_entries)?;
                     let allowance = end * 2 + 64;
-                    credit
-                        .bytes
-                        .try_grow(allowance)
-                        .map_err(|_| PhysicalRootError::Resource)?;
+                    credit.grow_bytes(allowance)?;
                     let path = CompactString::from(path);
                     if path.capacity() > allowance {
                         return Err(PhysicalRootError::Resource);
@@ -300,10 +297,7 @@ fn read_body(
         }
         Contents::Sealed(sealed.bytes.clone())
     } else {
-        credit
-            .bytes
-            .try_grow(size)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        credit.grow_bytes(size)?;
         let mut bytes = Vec::new();
         bytes
             .try_reserve_exact(size)

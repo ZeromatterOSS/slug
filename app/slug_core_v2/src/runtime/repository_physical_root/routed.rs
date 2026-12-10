@@ -66,19 +66,10 @@ impl WorkingCredit {
     ) -> Result<(), PhysicalRootError> {
         check(scope, active)?;
         if bound > self.paid {
-            self.credit
-                .bytes
-                .try_grow(bound - self.paid)
-                .map_err(|_| PhysicalRootError::Resource)?;
+            self.credit.grow_bytes(bound - self.paid)?;
             self.paid = bound;
         }
         Ok(())
-    }
-}
-fn model_error(error: slug_bzlmod_v2::RepositoryWorkspaceError) -> PhysicalRootError {
-    match error {
-        slug_bzlmod_v2::RepositoryWorkspaceError::RetentionLimit => PhysicalRootError::Resource,
-        other => PhysicalRootError::Protocol(other),
     }
 }
 pub(super) fn model(
@@ -132,22 +123,19 @@ pub(super) fn model(
                 if count > 131_072 || paths > 4 * 1024 * 1024 {
                     return Err(PhysicalRootError::Resource);
                 }
-                credit
-                    .bytes
-                    .try_grow(add(
-                        bytes.checked_mul(8).ok_or(PhysicalRootError::Resource)?,
-                        if matches!(demand.operation(), PathObservationOperation::ReadLink) {
-                            16 * 1024
-                        } else {
-                            1024
-                        },
-                    )?)
-                    .map_err(|_| PhysicalRootError::Resource)?;
+                credit.grow_bytes(add(
+                    bytes.checked_mul(8).ok_or(PhysicalRootError::Resource)?,
+                    if matches!(demand.operation(), PathObservationOperation::ReadLink) {
+                        16 * 1024
+                    } else {
+                        1024
+                    },
+                )?)?;
                 Ok(())
             },
             |bound| working.check(bound, scope, active),
         )?
-        .map_err(model_error)?;
+        .map_err(PhysicalRootError::Protocol)?;
     check(scope, active)?;
     Ok(ModeledRoute {
         resolved,
@@ -640,20 +628,14 @@ impl<'a> RouteRoots<'a> {
                             1024
                         },
                     )?;
-                    credit
-                        .bytes
-                        .try_grow(extra)
-                        .map_err(|_| PhysicalRootError::Resource)?;
+                    credit.grow_bytes(extra)?;
                     if frames.len() == frames.capacity() {
                         let amount = frames.capacity().max(8).min(131_072 - frames.len());
-                        credit
-                            .bytes
-                            .try_grow(
-                                amount
-                                    .checked_mul(2 * std::mem::size_of::<Frame>())
-                                    .ok_or(PhysicalRootError::Resource)?,
-                            )
-                            .map_err(|_| PhysicalRootError::Resource)?;
+                        credit.grow_bytes(
+                            amount
+                                .checked_mul(2 * std::mem::size_of::<Frame>())
+                                .ok_or(PhysicalRootError::Resource)?,
+                        )?;
                         frames
                             .try_reserve_exact(amount)
                             .map_err(|_| PhysicalRootError::Resource)?;
@@ -791,7 +773,7 @@ mod tests {
         let baseline = resources.snapshot().retained_bytes;
         assert!(matches!(
             model(&state, "link", &resources, &scope, &|| true),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
         assert_eq!(resources.snapshot().native_fds, 0);
         assert_eq!(resources.snapshot().retained_bytes, baseline);
@@ -815,7 +797,7 @@ mod tests {
         let before = tiny.snapshot();
         assert!(matches!(
             model(&state, "link", &tiny, &scope, &|| true),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
         assert_eq!(tiny.snapshot().native_fds, 0);
         assert_eq!(tiny.snapshot().retained_bytes, before.retained_bytes);

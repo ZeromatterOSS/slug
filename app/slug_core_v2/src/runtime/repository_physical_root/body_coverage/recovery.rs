@@ -15,6 +15,31 @@ pub(in crate::runtime) enum NativeBodyAdmission {
 pub(in crate::runtime) struct NativeBodyRefusal {
     length: usize,
     origin: Arc<Origin>,
+    limit: PayloadLimit,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PayloadLimit {
+    used: u64,
+    requested: u64,
+    limit: u64,
+}
+
+impl PayloadLimit {
+    fn error(self) -> PhysicalRootError {
+        PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used: self.used,
+            requested: self.requested,
+            limit: self.limit,
+        }
+    }
+}
+
+impl NativeBodyRefusal {
+    pub(in crate::runtime) fn error(&self) -> PhysicalRootError {
+        self.limit.error()
+    }
 }
 
 pub(in crate::runtime) struct NativeBodyRecovery<'a> {
@@ -54,19 +79,34 @@ impl PendingNativeBody {
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         self.origin.check(active)?;
-        match self.credit.try_grow(bytes) {
-            Ok(()) => Ok(()),
-            Err(slug_workspace_v2::ImageDescriptorBudgetError::ResourceLimit) => {
-                self.payload_refused = true;
-                Err(PhysicalRootError::Resource)
+        match self
+            .credit
+            .try_grow_reported(bytes)
+            .map_err(PhysicalRootError::retained_budget_error)
+        {
+            Err(
+                error @ PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                },
+            ) => {
+                self.payload_refusal = Some(PayloadLimit {
+                    used,
+                    requested,
+                    limit,
+                });
+                Err(error)
             }
-            Err(_) => Err(PhysicalRootError::Resource),
+            result => result,
         }
     }
     pub(in crate::runtime) fn take_payload_refusal(&mut self) -> Option<NativeBodyRefusal> {
-        std::mem::take(&mut self.payload_refused).then(|| NativeBodyRefusal {
+        self.payload_refusal.take().map(|limit| NativeBodyRefusal {
             length: self.length,
             origin: self.origin.clone(),
+            limit,
         })
     }
 }
@@ -85,17 +125,28 @@ impl NativeBodyCandidates {
             body_bytes(length)?,
             std::mem::size_of::<PendingNativeBody>(),
         )?;
-        match self.ledger.origin.resources.try_reserve_body_bytes(bytes)? {
-            Some(credit) => Ok(NativeBodyAdmission::New(PendingNativeBody {
+        match self.ledger.origin.resources.reserve_body_bytes(bytes) {
+            Ok(credit) => Ok(NativeBodyAdmission::New(PendingNativeBody {
                 length,
                 origin: self.ledger.origin.clone(),
                 credit,
-                payload_refused: false,
+                payload_refusal: None,
             })),
-            None => Ok(NativeBodyAdmission::Refused(NativeBodyRefusal {
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) => Ok(NativeBodyAdmission::Refused(NativeBodyRefusal {
                 length,
                 origin: self.ledger.origin.clone(),
+                limit: PayloadLimit {
+                    used,
+                    requested,
+                    limit,
+                },
             })),
+            Err(error) => Err(error),
         }
     }
 
@@ -111,13 +162,18 @@ impl NativeBodyCandidates {
         if refusal.length > MAX_BYTES {
             return Ok(None);
         }
-        let Some(credit) = self
+        let credit = match self
             .ledger
             .origin
             .resources
-            .try_reserve_body_bytes(control_bytes()?)?
-        else {
-            return Ok(None);
+            .reserve_body_bytes(control_bytes()?)
+        {
+            Ok(credit) => credit,
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                ..
+            }) => return Ok(None),
+            Err(error) => return Err(error),
         };
         let pending_end = self.storage.bodies.len();
         let committed_end = self

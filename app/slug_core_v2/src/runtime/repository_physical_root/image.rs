@@ -21,7 +21,7 @@ impl PhysicalImageAuthority {
             .reserve(std::mem::size_of::<ScopedImageSource>(), 1, 0)
             .map_err(|_| InputImageCaptureError::LimitExceeded)?;
         let read = root.read_view().map_err(|error| match error {
-            PhysicalRootError::Resource => InputImageCaptureError::LimitExceeded,
+            error if error.is_resource() => InputImageCaptureError::LimitExceeded,
             _ => InputImageCaptureError::StaleSource,
         })?;
         read.validate()

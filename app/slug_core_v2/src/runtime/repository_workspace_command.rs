@@ -936,10 +936,7 @@ impl RepositoryWorkspaceCommand {
             expected_storage,
             self.source_dependencies.covers_request(&expected.request),
         )?;
-        credit
-            .bytes
-            .try_grow(expected_bytes)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        credit.grow_bytes(expected_bytes)?;
         // The caller's memo can outlive this borrowed request validation.
         comparison.hold_workspace_coverage(bodies, self.source_dependencies.clone(), credit);
         if !request.try_eq_with_states(&expected.request, &mut |left, right| {
@@ -1172,17 +1169,19 @@ impl RepositoryWorkspaceCommand {
         if table.len() == table.capacity() {
             let capacity = table.capacity().saturating_mul(2).max(4).min(max_roots);
             if capacity <= table.len() {
-                return Err(PhysicalRootError::Resource);
+                return Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::WorkspaceRootSlots,
+                    used: table.len() as u64,
+                    requested: 1,
+                    limit: max_roots as u64,
+                });
             }
-            credit
-                .bytes
-                .try_grow(add(
-                    capacity
-                        .checked_mul(std::mem::size_of::<T>())
-                        .ok_or(PhysicalRootError::Resource)?,
-                    64,
-                )?)
-                .map_err(|_| PhysicalRootError::Resource)?;
+            credit.grow_bytes(add(
+                capacity
+                    .checked_mul(std::mem::size_of::<T>())
+                    .ok_or(PhysicalRootError::Resource)?,
+                64,
+            )?)?;
             table
                 .try_reserve_exact(capacity - table.len())
                 .map_err(|_| PhysicalRootError::Resource)?;
@@ -1201,8 +1200,14 @@ impl RepositoryWorkspaceCommand {
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
-        if self.total_root_slots() >= self.max_roots {
-            return Err(PhysicalRootError::Resource);
+        let used = self.total_root_slots();
+        if used >= self.max_roots {
+            return Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::WorkspaceRootSlots,
+                used: used as u64,
+                requested: 1,
+                limit: self.max_roots as u64,
+            });
         }
         self.check_epoch_body_coverage(scope, active)?;
         let forecast = self

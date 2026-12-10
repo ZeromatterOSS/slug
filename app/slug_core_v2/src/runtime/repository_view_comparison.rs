@@ -91,10 +91,7 @@ impl<'a> ViewComparison<'a> {
             let bytes = next
                 .checked_mul(std::mem::size_of::<NativeComparisonCoverage>())
                 .ok_or(PhysicalRootError::Resource)?;
-            self.credit
-                .bytes
-                .try_grow(bytes)
-                .map_err(|_| PhysicalRootError::Resource)?;
+            self.credit.grow_bytes(bytes)?;
             self.coverage
                 .try_reserve_exact(next - self.coverage.len())
                 .map_err(|_| PhysicalRootError::Resource)?;
@@ -146,9 +143,7 @@ impl<'a> ViewComparison<'a> {
                 .max(16)
                 .min(MAX_PAIRS);
             self.credit
-                .bytes
-                .try_grow(Self::allocation_bound(next, self.body_capacity)?)
-                .map_err(|_| PhysicalRootError::Resource)?;
+                .grow_bytes(Self::allocation_bound(next, self.body_capacity)?)?;
             self.states
                 .try_reserve(next.saturating_sub(self.states.len()))
                 .map_err(|_| PhysicalRootError::Resource)?;
@@ -171,9 +166,7 @@ impl<'a> ViewComparison<'a> {
                 .max(16)
                 .min(MAX_PAIRS);
             self.credit
-                .bytes
-                .try_grow(Self::allocation_bound(self.state_capacity, next)?)
-                .map_err(|_| PhysicalRootError::Resource)?;
+                .grow_bytes(Self::allocation_bound(self.state_capacity, next)?)?;
             self.bodies
                 .try_reserve(next.saturating_sub(self.bodies.len()))
                 .map_err(|_| PhysicalRootError::Resource)?;
@@ -455,7 +448,7 @@ mod tests {
             let b: RepositoryWorkspaceBody = Arc::<[u8]>::from(b"a".as_slice()).into();
             assert!(matches!(
                 comparison.body_equal(&a, &b),
-                Err(PhysicalRootError::Resource)
+                Err(error) if error.is_resource()
             ));
             assert!(comparison.bodies.is_empty());
             assert_eq!(tiny.snapshot().retained_bytes, admitted);

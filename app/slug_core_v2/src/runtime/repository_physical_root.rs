@@ -154,6 +154,15 @@ const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
     + std::mem::size_of::<libc::statvfs>()
     + 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) enum NativeResourceBank {
+    RetainedBytes,
+    NativeDescriptors,
+    BackingBytes,
+    SelectedScratchSlots,
+    WorkspaceRootSlots,
+}
+
 #[derive(Debug)]
 pub(in crate::runtime) enum PhysicalRootError {
     Io(io::Error),
@@ -166,11 +175,43 @@ pub(in crate::runtime) enum PhysicalRootError {
     Mutation(super::repository_io::ArchiveMaterializationError),
     Protocol(slug_bzlmod_v2::RepositoryWorkspaceError),
     Resource,
+    ResourceLimit {
+        bank: NativeResourceBank,
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
     SourceService(SourceServiceError),
     Inactive,
     Observation(RootedObservationError),
 }
 impl PhysicalRootError {
+    pub(super) fn is_resource(&self) -> bool {
+        matches!(
+            self,
+            Self::Resource
+                | Self::ResourceLimit { .. }
+                | Self::Protocol(slug_bzlmod_v2::RepositoryWorkspaceError::RetentionLimit)
+        )
+    }
+
+    fn retained_budget_error(error: slug_workspace_v2::ImageDescriptorBudgetRefusal) -> Self {
+        use slug_workspace_v2::ImageDescriptorBudgetRefusal;
+        match error {
+            ImageDescriptorBudgetRefusal::Limit {
+                used,
+                requested,
+                limit,
+            } => Self::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used: used as u64,
+                requested: requested as u64,
+                limit: limit as u64,
+            },
+            ImageDescriptorBudgetRefusal::Other(_) => Self::Resource,
+        }
+    }
+
     /// Recover an already recorded cause from the operation's checked scope.
     pub(in crate::runtime) fn with_source_cause(self, scope: &SourceServiceScope) -> Self {
         match self {

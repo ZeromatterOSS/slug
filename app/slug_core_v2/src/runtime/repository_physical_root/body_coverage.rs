@@ -82,7 +82,7 @@ pub(in crate::runtime) struct PendingNativeBody {
     length: usize,
     origin: Arc<Origin>,
     credit: ImageDescriptorReservation,
-    payload_refused: bool,
+    payload_refusal: Option<recovery::PayloadLimit>,
 }
 
 struct BodyMap {
@@ -111,8 +111,8 @@ impl BodyMap {
         // Retain all prior table credits while Vec2/index resize. Geometric
         // reservations sum to O(final capacity), with no version-table copies.
         self.credit
-            .try_grow(bound)
-            .map_err(|_| PhysicalRootError::Resource)?;
+            .try_grow_reported(bound)
+            .map_err(PhysicalRootError::retained_budget_error)?;
         self.bodies.reserve(next - self.bodies.len());
         if self.bodies.capacity() > next
             || self
@@ -383,7 +383,7 @@ impl NativeBodyCandidates {
                 body.native_storage_bytes(),
                 std::mem::size_of::<PendingNativeBody>(),
             )?)?,
-            payload_refused: false,
+            payload_refusal: None,
         };
         self.finish(pending, body.clone(), active)
     }
@@ -400,7 +400,7 @@ impl NativeBodyCandidates {
         Ok(PendingNativeBody {
             length,
             origin: self.ledger.origin.clone(),
-            payload_refused: false,
+            payload_refusal: None,
             credit: self
                 .ledger
                 .origin
@@ -415,7 +415,7 @@ impl NativeBodyCandidates {
     ) -> Result<PendingNativeBody, PhysicalRootError> {
         match self.reserve_new_for_capture(length, active)? {
             NativeBodyAdmission::New(pending) => Ok(pending),
-            NativeBodyAdmission::Refused(_) => Err(PhysicalRootError::Resource),
+            NativeBodyAdmission::Refused(refusal) => Err(refusal.error()),
         }
     }
     pub(in crate::runtime) fn finish(

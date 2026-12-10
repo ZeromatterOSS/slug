@@ -534,6 +534,15 @@ fn native_error(error: &NativeDemandSessionError) -> Value {
                 P::Snapshot => json!("snapshot"),
                 P::UnsupportedOperation => json!("unsupported_operation"),
                 P::Resource => json!("resource"),
+                P::ResourceLimit {
+                    bank,
+                    used,
+                    requested,
+                    limit,
+                } => json!({
+                    "kind":"resource_limit", "bank":format!("{bank:?}"), "used":used,
+                    "requested":requested, "limit":limit,
+                }),
                 P::Inactive => json!("inactive"),
                 P::Observation(_) => json!("observation"),
             };

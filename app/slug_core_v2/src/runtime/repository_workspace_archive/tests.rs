@@ -334,7 +334,7 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
         let _descriptors = bank.reserve(0, 15, 0).unwrap();
         assert!(matches!(
             bank.reserve(0, 1, 0),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
     }
     assert_eq!(bank.snapshot().peak_backing_bytes, CAPTURE_BYTES);
@@ -350,7 +350,7 @@ fn archive_capture_moves_actual_verified_file_into_rooted_extract_without_host_a
         let _credit = bank.reserve(0, 0, available).unwrap();
         assert!(matches!(
             bank.reserve(0, 0, 1),
-            Err(PhysicalRootError::Resource)
+            Err(error) if error.is_resource()
         ));
     }
     // The original source may change after capture. Extraction retains the
@@ -466,7 +466,20 @@ fn archive_capture_fd_and_backing_refusals_precede_source_io() {
     fs::write(&source, &bytes).unwrap();
     let request = request(&source, Sha256::digest(&bytes).into());
     let runtime = runtime();
-    for bank in [resources(7, CAPTURE_BYTES), resources(8, CAPTURE_BYTES - 1)] {
+    for (bank, receipt) in [
+        (
+            resources(7, CAPTURE_BYTES),
+            (NativeResourceBank::NativeDescriptors, 8, 7),
+        ),
+        (
+            resources(8, CAPTURE_BYTES - 1),
+            (
+                NativeResourceBank::BackingBytes,
+                CAPTURE_BYTES,
+                CAPTURE_BYTES - 1,
+            ),
+        ),
+    ] {
         let baseline = bank.snapshot().retained_bytes;
         let scope = scope();
         assert!(matches!(
@@ -478,7 +491,8 @@ fn archive_capture_fd_and_backing_refusals_precede_source_io() {
                 &scope,
                 &|| true
             ),
-            Err(PhysicalRootError::Resource)
+            Err(PhysicalRootError::ResourceLimit { bank, used: 0, requested, limit })
+                if (bank, requested, limit) == receipt
         ));
         assert_eq!(scope.snapshot().source_attempts, 0);
         assert_eq!(scope.snapshot().transferred_bytes, 0);

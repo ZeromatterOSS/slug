@@ -79,7 +79,8 @@ fn native_kind(error: &NativeDemandSessionError) -> &'static str {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        NativeDemandSessionError::RepositoryWorkspace(_) => "repository_workspace",
+        NativeDemandSessionError::RepositoryWorkspace(_)
+        | NativeDemandSessionError::RepositoryWorkspaceAt { .. } => "repository_workspace",
         NativeDemandSessionError::ArchiveInternalNonProgress => "archive_internal_non_progress",
         NativeDemandSessionError::RepositoryFilesystem(_) => "repository_archive",
         NativeDemandSessionError::ArchiveTranscript(_) => "filesystem_transcript",

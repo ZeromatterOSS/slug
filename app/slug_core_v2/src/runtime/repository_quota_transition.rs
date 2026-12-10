@@ -471,9 +471,7 @@ impl ProcessQuotaTransition {
         let (before, mut clone) = plain_seed(&mut admission)?;
         clone
             .credit
-            .bytes
-            .try_grow(admission.request_cover().owned_bytes())
-            .map_err(|_| PhysicalRootError::Resource)?;
+            .grow_bytes(admission.request_cover().owned_bytes())?;
         let lease = RepositoryMountLease {
             reservation: admission.request().reservation().clone(),
             root: admission.builder().identity,

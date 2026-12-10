@@ -33,6 +33,7 @@ pub use budget::BudgetedImageBlock;
 pub use budget::ImageChargedPath;
 pub use budget::ImageDescriptorBudget;
 pub use budget::ImageDescriptorBudgetError;
+pub use budget::ImageDescriptorBudgetRefusal;
 pub use budget::ImageDescriptorReservation;
 pub use observation::DirectoryObservationLimits;
 pub use observation::ImageObservationData;

@@ -41,7 +41,12 @@ fn resource_policy_and_bank_control_require_positive_exact_credits() {
     let control = arc_bytes::<RepositoryRootResources>().unwrap() + 64;
     assert!(matches!(
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(control - 1, 1, 1).unwrap()),
-        Err(PhysicalRootError::Resource)
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used: 0,
+            requested,
+            limit,
+        }) if requested == control as u64 && limit == (control - 1) as u64
     ));
     let bank =
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(control, 1, 1).unwrap())
@@ -49,7 +54,12 @@ fn resource_policy_and_bank_control_require_positive_exact_credits() {
     assert_eq!(bank.snapshot().retained_bytes, control);
     assert!(matches!(
         bank.reserve(1, 0, 0),
-        Err(PhysicalRootError::Resource)
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested: 1,
+            limit,
+        }) if used == control as u64 && limit == used
     ));
     assert_eq!(bank.snapshot().retained_bytes, control);
     assert_eq!(bank.snapshot().native_fds, 0);
@@ -69,10 +79,36 @@ fn resource_reservation_checks_all_domains_atomically_and_releases_on_last_owner
     assert_eq!(bank.snapshot().backing_bytes, 8);
     // Failure in each domain must roll back the earlier byte reservation and
     // leave the other counters unchanged; exact admission remains available.
-    for (bytes, fds, backing) in [(5, 0, 0), (4, 2, 0), (4, 1, 9), (0, usize::MAX, u64::MAX)] {
+    for (bytes, fds, backing, expected) in [
+        (
+            5,
+            0,
+            0,
+            (
+                NativeResourceBank::RetainedBytes,
+                (control + 4) as u64,
+                5,
+                (control + 8) as u64,
+            ),
+        ),
+        (4, 2, 0, (NativeResourceBank::NativeDescriptors, 1, 2, 2)),
+        (4, 1, 9, (NativeResourceBank::BackingBytes, 8, 9, 16)),
+        (
+            0,
+            usize::MAX,
+            u64::MAX,
+            (
+                NativeResourceBank::NativeDescriptors,
+                1,
+                usize::MAX as u64,
+                2,
+            ),
+        ),
+    ] {
         assert!(matches!(
             bank.reserve(bytes, fds, backing),
-            Err(PhysicalRootError::Resource)
+            Err(PhysicalRootError::ResourceLimit { bank, used, requested, limit })
+                if (bank, used, requested, limit) == expected
         ));
         let state = bank.snapshot();
         assert_eq!(
@@ -168,7 +204,12 @@ fn shared_backing_clones_hold_one_allowance_and_control_until_last_release() {
     assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);
     assert!(matches!(
         RepositoryRootBacking::new(&bank, RepositoryWorkspaceMode::Process),
-        Err(PhysicalRootError::Resource)
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::BackingBytes,
+            used: PROCESS_BYTES,
+            requested: PROCESS_BYTES,
+            ..
+        })
     ));
     drop(backing);
     assert_eq!(bank.snapshot().backing_bytes, PROCESS_BYTES);

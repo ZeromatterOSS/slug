@@ -79,9 +79,7 @@ pub(super) fn seal(
         .map_err(PhysicalRootError::Protocol)?;
     builder
         .credit
-        .bytes
-        .try_grow(add(retained.owned_bytes(), anchor_bound)?)
-        .map_err(|_| PhysicalRootError::Resource)?;
+        .grow_bytes(add(retained.owned_bytes(), anchor_bound)?)?;
     let _scratch = builder.resources.reserve(
         add(
             add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
@@ -143,9 +141,7 @@ pub(super) fn seal(
         RepositoryMount::SealedArchiveOverlay { backing, credit } => {
             builder
                 .credit
-                .bytes
-                .try_grow(std::mem::size_of::<SealedArchiveBacking>())
-                .map_err(|_| PhysicalRootError::Resource)?;
+                .grow_bytes(std::mem::size_of::<SealedArchiveBacking>())?;
             (ReadRootFile::archive(builder.file, credit)?, Some(backing))
         }
         RepositoryMount::ArchiveOverlay(_)

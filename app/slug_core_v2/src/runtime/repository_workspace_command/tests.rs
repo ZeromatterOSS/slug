@@ -72,7 +72,7 @@ fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
     let extra = resources.reserve(1, 0, 0).unwrap();
     assert!(matches!(
         owner.replace(&resources, plan, |_| panic!("must refuse before building")),
-        Err(PhysicalRootError::Resource)
+        Err(error) if error.is_resource()
     ));
     assert_eq!(owner.epoch.transcripts().unwrap()[0].records().len(), 7);
     assert_eq!(owner.credit.bytes.charged_bytes(), prior);

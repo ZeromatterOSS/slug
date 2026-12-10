@@ -1004,7 +1004,7 @@ fn report_physical_observation_refusal(
         E::UnsupportedOperation => ("unsupported_operation", None),
         E::Mutation(_) => ("mutation", None),
         E::Protocol(_) => ("protocol", None),
-        E::Resource => ("resource", None),
+        E::Resource | E::ResourceLimit { .. } => ("resource", None),
         E::SourceService(_) => ("source_service", None),
         E::Inactive => ("inactive", None),
         E::Observation(error) => match error {

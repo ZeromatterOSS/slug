@@ -784,7 +784,7 @@ impl NativeDemandCommand<'_> {
             .retire_workspace_stage(&runtime.runtime, &|| {
                 runtime.repository_materializer.session_is_active(token)
             })
-            .map_err(NativeDemandSessionError::RepositoryWorkspace)?;
+            .map_err(|error| native::physical_at(&previous, "writer_handoff", None, error))?;
         self.workspace_input_ledger
             .retain_workspace_stage(
                 &origin,
@@ -1100,9 +1100,47 @@ mod native {
         NativeDemandSessionError::RepositoryWorkspace(error)
     }
 
+    type OperationContext = (&'static str, usize);
+
+    fn operation_context(
+        operation: &RepositoryWorkspaceOperation,
+        index: usize,
+    ) -> OperationContext {
+        let kind = match operation {
+            RepositoryWorkspaceOperation::File { .. } => "File",
+            RepositoryWorkspaceOperation::Template { .. } => "Template",
+            RepositoryWorkspaceOperation::Symlink { .. } => "Symlink",
+            RepositoryWorkspaceOperation::Read(_) => "Read",
+            RepositoryWorkspaceOperation::Exists(_) => "Exists",
+            RepositoryWorkspaceOperation::Archive(_) => "Archive",
+            RepositoryWorkspaceOperation::Delete(_) => "Delete",
+            RepositoryWorkspaceOperation::Execute(_) => "Execute",
+        };
+        (kind, index)
+    }
+
+    pub(super) fn physical_at(
+        scope: &source_service::SourceServiceScope,
+        stage: &'static str,
+        operation: Option<OperationContext>,
+        error: PhysicalRootError,
+    ) -> NativeDemandSessionError {
+        if error.is_resource() && scope.installed_cquery_progress().is_some() {
+            NativeDemandSessionError::RepositoryWorkspaceAt {
+                error,
+                stage,
+                operation,
+            }
+        } else {
+            physical(error)
+        }
+    }
+
     fn physical_acquisition_error(
         error: PhysicalRootError,
         scope: &source_service::SourceServiceScope,
+        stage: &'static str,
+        operation: Option<OperationContext>,
         repository: &slug_identity_v2::CanonicalRepoName,
         acquisition: impl FnOnce() -> String,
     ) -> NativeDemandSessionError {
@@ -1111,7 +1149,7 @@ mod native {
             PhysicalRootError::SourceService(source_service::SourceServiceError::NetworkDisabled)
         ) || scope.installed_cquery_progress().is_none()
         {
-            return physical(error);
+            return physical_at(scope, stage, operation, error);
         }
         let error = physical(error);
         let name = repository.as_str();
@@ -1124,6 +1162,14 @@ mod native {
     }
 
     impl NativeWorkspaceProgress {
+        fn stage_error(
+            &self,
+            stage: &'static str,
+            operation: Option<OperationContext>,
+        ) -> impl Fn(PhysicalRootError) -> NativeDemandSessionError + '_ {
+            move |error| physical_at(&self.scope, stage, operation, error)
+        }
+
         #[cfg(all(test, feature = "native-probe-observer"))]
         pub(super) fn source_attempt_budget_at_refusal(&self) -> Option<(u64, u64, u64)> {
             self.scope.source_attempt_budget_at_refusal()
@@ -1151,7 +1197,7 @@ mod native {
                         runtime.repository_materializer.session_is_active(token)
                     }),
                 )
-                .map_err(physical)?;
+                .map_err(self.stage_error("selected_execute", None))?;
             self.command = Some(command);
             Ok(observation)
         }
@@ -1177,7 +1223,7 @@ mod native {
                     &runtime.scratch_resources,
                     &|| runtime.repository_materializer.session_is_active(token),
                 )
-                .map_err(physical)
+                .map_err(self.stage_error("selected_replay_authorization", None))
         }
 
         #[cfg(test)]
@@ -1244,7 +1290,11 @@ mod native {
                 )
                 .and_then(|n| n.checked_add(std::mem::size_of::<Self>() + 32768))
                 .ok_or_else(|| refusal("workspace ticket storage overflow"))?;
-            let credit = config.resources.reserve(bytes, 0, 0).map_err(physical)?;
+            let admission_error = |error| physical_at(&scope, "native_admission", None, error);
+            let credit = config
+                .resources
+                .reserve(bytes, 0, 0)
+                .map_err(admission_error)?;
             let admission = match config.workspace_staging {
                 Some(staging) => {
                     WorkspaceAdmissionLimits::staged(config.limits, staging.publications)
@@ -1265,7 +1315,7 @@ mod native {
                 config.launcher.clone(),
                 &|| runtime.repository_materializer.session_is_active(token),
             )
-            .map_err(physical)?;
+            .map_err(admission_error)?;
             let command = if let Some(sources) = staged_sources {
                 command.with_staged_source_views(sources)
             } else {
@@ -1313,7 +1363,9 @@ mod native {
             bytes: usize,
         ) -> Result<Arc<ResourceCredit>, NativeDemandSessionError> {
             Ok(Arc::new(
-                self.resources.reserve(bytes, 0, 0).map_err(physical)?,
+                self.resources
+                    .reserve(bytes, 0, 0)
+                    .map_err(self.stage_error("source_selection", None))?,
             ))
         }
         pub(super) fn retire(&mut self) -> Result<(), NativeDemandSessionError> {
@@ -1336,14 +1388,15 @@ mod native {
             right: &RepositoryMaterializationRequest,
             active: &dyn Fn() -> bool,
         ) -> Result<bool, NativeDemandSessionError> {
+            let comparison_error = self.stage_error("request_comparison", None);
             crate::runtime::repository_physical_root::ViewComparison::new(
                 &self.resources,
                 &self.scope,
                 active,
             )
-            .map_err(physical)?
+            .map_err(&comparison_error)?
             .request_equal(left, right)
-            .map_err(physical)
+            .map_err(comparison_error)
         }
         fn ticket(
             &self,
@@ -1359,13 +1412,14 @@ mod native {
             runtime: &WorkspaceRuntime,
             token: super::super::super::repository_io::RepositorySessionToken,
             reservation: &RepositoryWorkspaceReservation,
+            operation: Option<OperationContext>,
         ) -> Result<(), NativeDemandSessionError> {
             let needed = self
                 .command
                 .as_ref()
                 .ok_or_else(|| refusal("workspace command was consumed"))?
                 .root_binding_needed(reservation)
-                .map_err(physical)?;
+                .map_err(self.stage_error("bootstrap", operation))?;
             if !needed {
                 return Ok(());
             }
@@ -1387,13 +1441,14 @@ mod native {
                         &self.scope,
                         &|| runtime.repository_materializer.session_is_active(token),
                     ))
-                    .map_err(physical)?,
+                    .map_err(self.stage_error("bootstrap", operation))?,
             );
             Ok(())
         }
         fn selected(
             &self,
             demand: &slug_bzlmod_v2::RepositoryWorkspaceOperationDemand,
+            operation: Option<OperationContext>,
         ) -> Result<OperationSelection, NativeDemandSessionError> {
             let entries = demand.selected_entries();
             let dynamic = entries.iter().try_fold(0usize, |total, entry| {
@@ -1430,7 +1485,10 @@ mod native {
                 .and_then(|n| n.checked_add(dynamic))
                 .and_then(|n| n.checked_add(4096))
                 .ok_or_else(|| refusal("workspace selection storage overflow"))?;
-            let credit = self.resources.reserve(bytes, 0, 0).map_err(physical)?;
+            let credit = self
+                .resources
+                .reserve(bytes, 0, 0)
+                .map_err(self.stage_error("operation_selection", operation))?;
             let requests = entries.iter().map(|entry| entry.request.clone()).collect();
             let epoch = RepositoryMaterializationResultEpoch::new(
                 demand.request().reservation().workspace().clone(),
@@ -1557,8 +1615,11 @@ mod native {
                 &self.scope,
                 &active,
             )
-            .map_err(physical)?;
+            .map_err(self.stage_error("frontier_preflight", None))?;
             for demand in needs.workspace_operations().values() {
+                let request = demand.request();
+                let operation = Some(operation_context(request.operation(), request.index()));
+                let preflight_error = self.stage_error("frontier_preflight", operation);
                 self.ticket(demand.request().reservation())?;
                 self.command
                     .as_ref()
@@ -1569,13 +1630,13 @@ mod native {
                         &active,
                         &mut comparison,
                     )
-                    .map_err(physical)?;
+                    .map_err(&preflight_error)?;
                 if let RepositoryWorkspaceOperation::Execute(execute) = demand.request().operation()
                 {
                     if execute.environment() != environment {
                         return Err(NativeDemandSessionError::ExecuteEnvironmentMismatch);
                     }
-                    let selected = self.selected(demand)?;
+                    let selected = self.selected(demand, operation)?;
                     let checked = runtime
                         .repository_materializer
                         .selected_process_sources(
@@ -1586,7 +1647,7 @@ mod native {
                             &self.scope,
                             &|| runtime.repository_materializer.session_is_active(token),
                         )
-                        .map_err(physical)?;
+                        .map_err(&preflight_error)?;
                     checked
                         .validate_manifest(
                             execute.read_views(),
@@ -1595,11 +1656,11 @@ mod native {
                             &self.scope,
                             &|| runtime.repository_materializer.session_is_active(token),
                         )
-                        .map_err(physical)?;
+                        .map_err(preflight_error)?;
                 }
                 // Authenticate the complete current Source epoch independently
                 // of the exact prefix that may grant this operation access.
-                let selected = self.selected(demand)?;
+                let selected = self.selected(demand, operation)?;
                 runtime
                     .repository_materializer
                     .pin_selected_roots(
@@ -1667,14 +1728,22 @@ mod native {
                         let Some(demand) = first_pending.take() else {
                             break;
                         };
+                        let request = demand.request();
+                        let operation =
+                            Some(operation_context(request.operation(), request.index()));
                         let project_archive = self
                             .command
                             .as_ref()
                             .ok_or_else(|| refusal("workspace command was consumed"))?
-                            .can_project_pending_archive(demand.request())
-                            .map_err(physical)?;
+                            .can_project_pending_archive(request)
+                            .map_err(self.stage_error("archive_projection", operation))?;
                         if !project_archive {
-                            self.bind_pending_root(runtime, token, demand.request().reservation())?;
+                            self.bind_pending_root(
+                                runtime,
+                                token,
+                                request.reservation(),
+                                operation,
+                            )?;
                         }
                         #[cfg(test)]
                         if project_archive {
@@ -1723,7 +1792,9 @@ mod native {
                             .request_at(demand.request().reservation(), index, operation.clone())
                             .map_err(|error| physical(PhysicalRootError::Protocol(error)))?
                     };
-                    let selected = self.selected(demand)?;
+                    let ordinal = request.index();
+                    let operation_index = Some(operation_context(operation, ordinal));
+                    let selected = self.selected(demand, operation_index)?;
                     self.command = Some(
                         if matches!(operation, RepositoryWorkspaceOperation::Execute(_)) {
                             #[cfg(test)]
@@ -1752,13 +1823,12 @@ mod native {
                                             },
                                         ),
                                 )
-                                .map_err(physical)?
+                                .map_err(self.stage_error("execute", operation_index))?
                         } else {
                             #[cfg(test)]
                             runtime
                                 .native_demand_sessions
                                 .mark_workspace_stage("trusted_operation");
-                            let ordinal = request.index();
                             runtime
                                 .repository_materializer
                                 .apply_workspace_with_sources(
@@ -1778,11 +1848,14 @@ mod native {
                                 .map_err(|error| {
                                     let RepositoryWorkspaceOperation::Archive(archive) = operation
                                     else {
-                                        return physical(error);
+                                        return self
+                                            .stage_error("trusted_operation", operation_index)(error);
                                     };
                                     physical_acquisition_error(
                                         error,
                                         &self.scope,
+                                        "trusted_operation",
+                                        operation_index,
                                         demand.request().reservation().repository(),
                                         || {
                                             let checksum = archive.expected_sha256().map_or_else(
@@ -1861,6 +1934,8 @@ mod native {
                         physical_acquisition_error(
                             error.with_source_cause(&self.scope),
                             &self.scope,
+                            "source_capture",
+                            None,
                             request.repository(),
                             || "SourceSnapshot".to_owned(),
                         )
@@ -1886,7 +1961,11 @@ mod native {
                         &self.scope,
                         &active,
                     ))
-                    .map_err(|error| physical(error.with_source_cause(&self.scope)))?;
+                    .map_err(|error| {
+                        self.stage_error("source_bootstrap", None)(
+                            error.with_source_cause(&self.scope),
+                        )
+                    })?;
                 self.command = Some(command);
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 let adoption = span(Stage::SourceAdoption);
@@ -1948,7 +2027,7 @@ mod native {
                             &self.scope,
                             &active,
                         )
-                        .map_err(physical)?,
+                        .map_err(self.stage_error("reservation", None))?,
                 );
                 self.tickets.insert(demand.key().clone(), ticket);
                 #[cfg(all(test, feature = "native-probe-observer"))]
@@ -1991,8 +2070,8 @@ mod native {
                 .as_ref()
                 .ok_or_else(|| refusal("workspace command was consumed"))?
                 .validate_pending_terminal(realization, &self.scope, &active)
-                .map_err(physical)?;
-            self.bind_pending_root(runtime, token, realization.reservation())?;
+                .map_err(self.stage_error("terminal_validation", None))?;
+            self.bind_pending_root(runtime, token, realization.reservation(), None)?;
             #[cfg(test)]
             runtime
                 .native_demand_sessions
@@ -2010,7 +2089,7 @@ mod native {
             let (command, sealed) = runtime
                 .runtime
                 .block_on(command.finalize_workspace(request, &self.scope, &active))
-                .map_err(physical)?;
+                .map_err(self.stage_error("finalization", None))?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(finalization) = finalization {
                 finalization.finish();

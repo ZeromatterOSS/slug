@@ -67,7 +67,15 @@ fn covered_new_path_reuses_pending_bytes_but_mismatch_and_sticky_scope_stay_clos
                 assert!(RepositoryWorkspaceBody::ptr_eq(&actual, &old));
                 assert!(candidates.lookup(&actual, &|| true).unwrap().is_some());
             }
-            1 => assert!(matches!(result, Err(PhysicalRootError::Resource))),
+            1 => assert!(matches!(
+                result,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                }) if used + requested > limit
+            )),
             2 => assert!(matches!(
                 result,
                 Err(PhysicalRootError::SourceService(

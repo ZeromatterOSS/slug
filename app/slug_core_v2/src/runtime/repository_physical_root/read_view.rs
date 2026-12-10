@@ -55,10 +55,7 @@ impl ReadRootFile {
             file,
             _credit: descriptor,
         };
-        read._credit
-            .bytes
-            .try_grow(arc_bytes::<ArchiveReadFile>()?)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        read._credit.grow_bytes(arc_bytes::<ArchiveReadFile>()?)?;
         Ok(Self::Archive(RwLock::new(ArchiveReadStorage::Direct(
             Arc::new(read),
         ))))

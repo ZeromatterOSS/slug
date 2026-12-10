@@ -29,6 +29,27 @@ impl fmt::Display for ImageDescriptorBudgetError {
 }
 impl std::error::Error for ImageDescriptorBudgetError {}
 
+/// A refused descriptor debit. Limit values come from the same atomic
+/// observation used to decide admission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageDescriptorBudgetRefusal {
+    Limit {
+        used: usize,
+        requested: usize,
+        limit: usize,
+    },
+    Other(ImageDescriptorBudgetError),
+}
+
+impl From<ImageDescriptorBudgetRefusal> for ImageDescriptorBudgetError {
+    fn from(refusal: ImageDescriptorBudgetRefusal) -> Self {
+        match refusal {
+            ImageDescriptorBudgetRefusal::Limit { .. } => Self::ResourceLimit,
+            ImageDescriptorBudgetRefusal::Other(error) => error,
+        }
+    }
+}
+
 #[derive(Allocative)]
 struct BudgetInner {
     limit: usize,
@@ -79,11 +100,20 @@ impl ImageDescriptorBudget {
         &self,
         bytes: usize,
     ) -> Result<ImageDescriptorReservation, ImageDescriptorBudgetError> {
+        self.try_reserve_reported(bytes)
+            .map_err(ImageDescriptorBudgetError::from)
+    }
+
+    /// Reserve bytes and report the live admission values on a limit refusal.
+    pub fn try_reserve_reported(
+        &self,
+        bytes: usize,
+    ) -> Result<ImageDescriptorReservation, ImageDescriptorBudgetRefusal> {
         let mut reservation = ImageDescriptorReservation {
             budget: self.dupe(),
             charged: 0,
         };
-        reservation.try_grow(bytes)?;
+        reservation.try_grow_reported(bytes)?;
         Ok(reservation)
     }
 }
@@ -113,17 +143,28 @@ impl ImageDescriptorReservation {
     }
 
     pub fn try_grow(&mut self, additional: usize) -> Result<(), ImageDescriptorBudgetError> {
-        let charged = self
-            .charged
-            .checked_add(additional)
-            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
+        self.try_grow_reported(additional)
+            .map_err(ImageDescriptorBudgetError::from)
+    }
+
+    /// Grow this reservation and report the live values for a refused debit.
+    pub fn try_grow_reported(
+        &mut self,
+        additional: usize,
+    ) -> Result<(), ImageDescriptorBudgetRefusal> {
+        let overflow =
+            ImageDescriptorBudgetRefusal::Other(ImageDescriptorBudgetError::ChargeOverflow);
+        let charged = self.charged.checked_add(additional).ok_or(overflow)?;
+        let limit = self.budget.limit_bytes();
         let mut previous = self.budget.used_bytes();
         loop {
-            let next = previous
-                .checked_add(additional)
-                .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
-            if next > self.budget.limit_bytes() {
-                return Err(ImageDescriptorBudgetError::ResourceLimit);
+            let next = previous.checked_add(additional).ok_or(overflow)?;
+            if next > limit {
+                return Err(ImageDescriptorBudgetRefusal::Limit {
+                    used: previous,
+                    requested: additional,
+                    limit,
+                });
             }
             match self.budget.0.used.compare_exchange_weak(
                 previous,

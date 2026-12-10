@@ -288,7 +288,16 @@ fn selected_scratch_volume_seeds_after_reap_and_enforces_kernel_quotas() {
     let original_usage = resources.snapshot();
     let first = init().unwrap();
     let second = init().unwrap();
-    assert!(matches!(init(), Err(PhysicalRootError::Resource)));
+    assert!(matches!(
+        init(),
+        Err(PhysicalRootError::ResourceLimit {
+            bank:
+                crate::runtime::repository_physical_root::NativeResourceBank::SelectedScratchSlots,
+            used: 2,
+            requested: 1,
+            limit: 2,
+        })
+    ));
     assert_eq!(resources.snapshot().backing_bytes, 2 * (128 << 20));
     let limits = RootIoLimits {
         max_path_bytes: 4096,

@@ -795,16 +795,12 @@ impl RepositoryMountLease {
         {
             return Err(MountLeaseError::Completion);
         }
-        self.clone
-            .credit
-            .bytes
-            .try_grow(
-                record
-                    .next()
-                    .retained_storage_bytes()
-                    .map_err(|_| PhysicalRootError::Resource)?,
-            )
-            .map_err(|_| PhysicalRootError::Resource)?;
+        self.clone.credit.grow_bytes(
+            record
+                .next()
+                .retained_storage_bytes()
+                .map_err(|_| PhysicalRootError::Resource)?,
+        )?;
         self.index = self
             .index
             .checked_add(1)
@@ -860,11 +856,7 @@ impl RepositoryMountLease {
         active: &dyn Fn() -> bool,
     ) -> Result<RepositoryMountAttempt, MountLeaseError> {
         self.validate_request(root, request.request(), scope, active)?;
-        self.clone
-            .credit
-            .bytes
-            .try_grow(request.owned_bytes())
-            .map_err(|_| PhysicalRootError::Resource)?;
+        self.clone.credit.grow_bytes(request.owned_bytes())?;
         Ok(RepositoryMountAttempt {
             lease: self,
             request,
@@ -959,14 +951,10 @@ impl MountInFlight {
             return Err(MountLeaseError::AttachedRoot);
         }
         successor.backing = Some(self.backing.clone());
-        successor
-            .credit
-            .bytes
-            .try_grow(add(
-                std::mem::size_of::<PendingMountLease>(),
-                self.request.owned_bytes(),
-            )?)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        successor.credit.grow_bytes(add(
+            std::mem::size_of::<PendingMountLease>(),
+            self.request.owned_bytes(),
+        )?)?;
         Ok(PendingMountLease {
             successor,
             reservation: self.reservation,
@@ -1011,9 +999,7 @@ impl PendingMountLease {
         successor.backing = Some(root.backing.clone());
         successor
             .credit
-            .bytes
-            .try_grow(add(std::mem::size_of::<Self>(), request.owned_bytes())?)
-            .map_err(|_| PhysicalRootError::Resource)?;
+            .grow_bytes(add(std::mem::size_of::<Self>(), request.owned_bytes())?)?;
         Ok(Self {
             reservation: root.reservation.clone(),
             root: root.identity,
@@ -1041,17 +1027,13 @@ impl PendingMountLease {
             .index()
             .checked_add(1)
             .ok_or(MountLeaseError::Completion)?;
-        self.successor
-            .credit
-            .bytes
-            .try_grow(
-                completion
-                    .record
-                    .next()
-                    .retained_storage_bytes()
-                    .map_err(|_| PhysicalRootError::Resource)?,
-            )
-            .map_err(|_| PhysicalRootError::Resource)?;
+        self.successor.credit.grow_bytes(
+            completion
+                .record
+                .next()
+                .retained_storage_bytes()
+                .map_err(|_| PhysicalRootError::Resource)?,
+        )?;
         let clone = self.successor;
         Ok(RepositoryMountLease {
             clone,

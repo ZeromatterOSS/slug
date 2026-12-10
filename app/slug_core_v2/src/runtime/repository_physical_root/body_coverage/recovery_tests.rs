@@ -60,6 +60,17 @@ fn refuse(
     else {
         panic!("expected actual payload-budget refusal")
     };
+    assert!(matches!(
+        token.error(),
+        PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        } if used as usize == BANK_BYTES - spare
+            && requested as usize == body_bytes(length).unwrap() + std::mem::size_of::<PendingNativeBody>()
+            && limit as usize == BANK_BYTES
+    ));
     (token, held)
 }
 
@@ -247,13 +258,17 @@ fn recovery_refuses_foreign_origin_inactive_scope_and_missing_control_room() {
 fn recovery_only_follows_resource_limit_not_map_layout_or_arithmetic_refusals() {
     let bank = resources();
     let baseline = bank.snapshot().retained_bytes;
-    assert!(
-        bank.try_reserve_body_bytes(BANK_BYTES + 1)
-            .unwrap()
-            .is_none()
-    );
     assert!(matches!(
-        bank.try_reserve_body_bytes(usize::MAX),
+        bank.reserve_body_bytes(BANK_BYTES + 1),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        }) if used as usize == baseline && requested as usize == BANK_BYTES + 1 && limit as usize == BANK_BYTES
+    ));
+    assert!(matches!(
+        bank.reserve_body_bytes(usize::MAX),
         Err(PhysicalRootError::Resource)
     ));
     let ledger = ledger(&bank);
@@ -269,7 +284,12 @@ fn recovery_only_follows_resource_limit_not_map_layout_or_arithmetic_refusals() 
     assert!(
         matches!(
             empty.reserve_new_for_capture(4096, &|| true),
-            Err(PhysicalRootError::Resource)
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if used == BANK_BYTES as u64 && limit == used && requested == map_bound(4).unwrap() as u64
         ),
         "map control refusal must not create a recovery token"
     );
@@ -289,4 +309,43 @@ fn recovery_only_follows_resource_limit_not_map_layout_or_arithmetic_refusals() 
     );
     drop((held, candidates, ledger));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
+fn packed_payload_receipt_survives_retirement_without_resampling_the_bank() {
+    let bank = resources();
+    let ledger = ledger(&bank);
+    let mut candidates = ledger.candidates().unwrap();
+    let mut pending = candidates.reserve_packed(4096, &|| true).unwrap();
+    assert!(matches!(
+        pending.admit_packed_payload(usize::MAX, &|| true),
+        Err(PhysicalRootError::Resource)
+    ));
+    assert!(pending.take_payload_refusal().is_none());
+
+    let spare = 64;
+    let held = bank
+        .reserve(BANK_BYTES - bank.snapshot().retained_bytes - spare, 0, 0)
+        .unwrap();
+    let is_receipt = |error| {
+        matches!(
+            error,
+            PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            } if used as usize == BANK_BYTES - spare && requested as usize == spare + 1 && limit as usize == BANK_BYTES
+        )
+    };
+    let error = pending
+        .admit_packed_payload(spare + 1, &|| true)
+        .unwrap_err();
+    assert!(is_receipt(error));
+    let refusal = pending.take_payload_refusal().unwrap();
+    assert!(pending.take_payload_refusal().is_none());
+    drop((pending, held));
+    assert!(bank.snapshot().retained_bytes < BANK_BYTES - spare);
+    assert!(is_receipt(refusal.error()));
+    assert!(candidates.recovery(refusal, &|| true).unwrap().is_none());
 }

@@ -973,6 +973,16 @@ pub(in crate::runtime) enum NativeDemandSessionError {
         target_pointer_width = "64"
     ))]
     RepositoryWorkspace(super::repository_physical_root::PhysicalRootError),
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    RepositoryWorkspaceAt {
+        error: super::repository_physical_root::PhysicalRootError,
+        stage: &'static str,
+        operation: Option<(&'static str, usize)>,
+    },
     RevisionInternalNonProgress,
     Revision(RequestRevisionError),
     AfterOutputPublication(Box<NativeDemandSessionError>),
@@ -1108,6 +1118,22 @@ impl fmt::Display for NativeDemandSessionError {
                 target_pointer_width = "64"
             ))]
             Self::RepositoryWorkspace(error) => write!(f, "repository workspace: {error:?}"),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::RepositoryWorkspaceAt {
+                error,
+                stage,
+                operation,
+            } => {
+                write!(f, "repository workspace: {error:?} at {stage}")?;
+                if let Some((kind, index)) = operation {
+                    write!(f, " ({kind} index={index})")?;
+                }
+                Ok(())
+            }
             Self::ArchiveInternalNonProgress => {
                 f.write_str("repository archive preparation made no progress")
             }

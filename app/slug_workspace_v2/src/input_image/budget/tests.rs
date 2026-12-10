@@ -64,6 +64,40 @@ fn reservation_highwater_records_retired_overlap_and_refuses_without_growth() {
 }
 
 #[test]
+fn reported_refusals_preserve_exact_live_and_owner_charges() {
+    let budget = ImageDescriptorBudget::new(32);
+    let mut first = budget.try_reserve_reported(8).unwrap();
+    let second = budget.try_reserve_reported(16).unwrap();
+    assert_eq!(
+        first.try_grow_reported(9),
+        Err(ImageDescriptorBudgetRefusal::Limit {
+            used: 24,
+            requested: 9,
+            limit: 32,
+        })
+    );
+    assert_eq!((first.charged_bytes(), budget.used_bytes()), (8, 24));
+    first.try_grow_reported(8).unwrap();
+    assert_eq!(
+        budget.try_reserve_reported(1).unwrap_err(),
+        ImageDescriptorBudgetRefusal::Limit {
+            used: 32,
+            requested: 1,
+            limit: 32,
+        }
+    );
+    assert_eq!(
+        first.try_grow_reported(usize::MAX),
+        Err(ImageDescriptorBudgetRefusal::Other(
+            ImageDescriptorBudgetError::ChargeOverflow
+        ))
+    );
+    assert_eq!((first.charged_bytes(), budget.used_bytes()), (16, 32));
+    drop((first, second));
+    assert_eq!(budget.used_bytes(), 0);
+}
+
+#[test]
 fn concurrent_reservations_share_highwater_and_foreign_banks_stay_separate() {
     let budget = ImageDescriptorBudget::new(32);
     let clone = budget.dupe();

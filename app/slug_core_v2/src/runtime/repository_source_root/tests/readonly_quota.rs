@@ -154,7 +154,15 @@ fn source_bootstrap_admits_exact_backing_budget_and_refuses_one_more_byte_before
 
     let extra = resources.reserve(0, 0, 1).unwrap();
     let over = live();
-    assert!(matches!(bootstrap(), Err(PhysicalRootError::Resource)));
+    assert!(matches!(
+        bootstrap(),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: crate::runtime::repository_physical_root::NativeResourceBank::BackingBytes,
+            used,
+            requested: ARCHIVE_BYTES,
+            limit: BANK_BACKING,
+        }) if used == over.2
+    ));
     assert_eq!(live(), over);
     assert_eq!(resources.snapshot().peak_backing_bytes, over.2);
     drop(extra);

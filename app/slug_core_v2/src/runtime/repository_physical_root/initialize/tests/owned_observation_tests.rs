@@ -418,7 +418,7 @@ fn verify_native_owned_observation(finalize_archive: bool) {
                 Err(PhysicalRootError::Snapshot)
             ));
         } else {
-            assert!(matches!(direct, Err(PhysicalRootError::Resource)));
+            assert!(matches!(direct, Err(error) if error.is_resource()));
         }
     }
     let ordinary = actor

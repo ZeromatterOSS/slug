@@ -158,7 +158,7 @@ fn capture_refuses_before_allocation_when_credit_is_insufficient() {
     let before = resources.snapshot().retained_bytes;
     assert!(matches!(
         capture::Captures::new(&resources),
-        Err(PhysicalRootError::Resource)
+        Err(error) if error.is_resource()
     ));
     assert_eq!(resources.snapshot().retained_bytes, before);
 }

@@ -535,16 +535,12 @@ fn capture_at_with_sources<'prior>(
                         grow::<Row>(&mut capture.credit, &mut rows, limits.entries)?;
                         // CompactString's inline capacity is conservative here;
                         // heap allocation is exact/bounded and checked afterward.
-                        capture
-                            .credit
-                            .bytes
-                            .try_grow(add(
-                                child_len
-                                    .checked_mul(2)
-                                    .ok_or(PhysicalRootError::Resource)?,
-                                64,
-                            )?)
-                            .map_err(|_| PhysicalRootError::Resource)?;
+                        capture.credit.grow_bytes(add(
+                            child_len
+                                .checked_mul(2)
+                                .ok_or(PhysicalRootError::Resource)?,
+                            64,
+                        )?)?;
                         let path = CompactString::from(child);
                         if path.capacity() > child_len.saturating_mul(2).saturating_add(64) {
                             return Err(PhysicalRootError::Resource);
@@ -611,17 +607,13 @@ fn capture_at_with_sources<'prior>(
                 if names > limits.names {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                capture
-                    .credit
-                    .bytes
-                    .try_grow(add(
-                        target
-                            .len()
-                            .checked_mul(2)
-                            .ok_or(PhysicalRootError::Resource)?,
-                        64,
-                    )?)
-                    .map_err(|_| PhysicalRootError::Resource)?;
+                capture.credit.grow_bytes(add(
+                    target
+                        .len()
+                        .checked_mul(2)
+                        .ok_or(PhysicalRootError::Resource)?,
+                    64,
+                )?)?;
                 let retained = CompactString::from(target);
                 if retained.capacity() > target.len().saturating_mul(2).saturating_add(64) {
                     return Err(PhysicalRootError::Resource);
@@ -672,11 +664,7 @@ fn capture_at_with_sources<'prior>(
         .checked_mul(std::mem::size_of::<RepositoryWorkspaceEntry>())
         .and_then(|n| n.checked_add(64))
         .ok_or(PhysicalRootError::Resource)?;
-    capture
-        .credit
-        .bytes
-        .try_grow(bytes)
-        .map_err(|_| PhysicalRootError::Resource)?;
+    capture.credit.grow_bytes(bytes)?;
     capture
         .entries
         .try_reserve_exact(rows.len())
@@ -718,15 +706,12 @@ pub(super) fn grow<T>(
         if capacity <= values.len() {
             return Err(PhysicalRootError::Snapshot);
         }
-        credit
-            .bytes
-            .try_grow(
-                capacity
-                    .checked_mul(std::mem::size_of::<T>())
-                    .and_then(|n| n.checked_add(64))
-                    .ok_or(PhysicalRootError::Resource)?,
-            )
-            .map_err(|_| PhysicalRootError::Resource)?;
+        credit.grow_bytes(
+            capacity
+                .checked_mul(std::mem::size_of::<T>())
+                .and_then(|n| n.checked_add(64))
+                .ok_or(PhysicalRootError::Resource)?,
+        )?;
         values
             .try_reserve_exact(capacity - values.len())
             .map_err(|_| PhysicalRootError::Resource)?;
@@ -780,10 +765,7 @@ fn capture_body_covered(
     let length = usize::try_from(framed.size).map_err(|_| PhysicalRootError::Snapshot)?;
     // Pure sampler retains its original full, conservative body forecast.
     if candidates.is_none() {
-        credit
-            .bytes
-            .try_grow(body_bytes(length)?)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        credit.grow_bytes(body_bytes(length)?)?;
     }
     let running = || active() && scope.check().is_ok();
     let text = path.to_str().ok_or(PhysicalRootError::Snapshot)?;

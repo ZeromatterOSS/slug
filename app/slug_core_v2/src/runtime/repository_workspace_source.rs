@@ -73,7 +73,7 @@ impl RepositoryWorkspaceCommand {
                 active,
             );
             #[cfg(all(test, feature = "native-probe-observer"))]
-            if matches!(&launch, Err(PhysicalRootError::Resource))
+            if launch.as_ref().is_err_and(PhysicalRootError::is_resource)
                 && let Some(probe) = crate::runtime::probe_observer::capture()
             {
                 drop(bootstrap.take());

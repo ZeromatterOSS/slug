@@ -15,6 +15,7 @@ pub(super) fn capture_existing(
     // This is reached only after the exact fresh-payload bank limit refuses.
     // New deadline/cancellation/IO/frame errors outrank that original Resource.
     check(scope, active)?;
+    let original = refusal.error();
     if let Some(mut search) = candidates.recovery(refusal, active)? {
         // next() prepays control and debits the full length against finite work
         // windows before returning a lease. No ledger lock survives this call.
@@ -27,7 +28,7 @@ pub(super) fn capture_existing(
             }
         }
     }
-    Err(PhysicalRootError::Resource)
+    Err(original)
 }
 
 pub(in crate::runtime::repository_physical_root) fn observed_equal(

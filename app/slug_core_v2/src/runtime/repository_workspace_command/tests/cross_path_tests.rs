@@ -193,7 +193,7 @@ fn native_deleted_history_different_bytes_at_new_path_still_refuse_full_overlap(
         &|| true,
     );
     assert!(
-        matches!(result, Err(PhysicalRootError::Resource)),
+        matches!(result, Err(error) if error.is_resource()),
         "same length/new path cannot stand in for full rooted byte equality"
     );
     assert_eq!(scope.snapshot().source_attempts, 2);

@@ -355,7 +355,7 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
             &scope,
             &|| true
         ),
-        Err(MountLeaseError::Root(PhysicalRootError::Resource))
+        Err(MountLeaseError::Root(error)) if error.is_resource()
     ));
     for fd in [token, namespace] {
         assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);

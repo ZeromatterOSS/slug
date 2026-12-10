@@ -9,9 +9,11 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 The pinned O3 `sorted_vector_map` query matches
 [Bazel 9.2 CrateInfo and artifact paths][configured-frontier] in 24.734 s.
 The [protected checks][installed-sweep] cover four pinned Rust CrateInfo and
-action projections on both CLI routes. The 27 s Slug self-cquery gate remains
-open. The single-scope O3 probe with 16 test workers returns all 903 locked
-Generate entries. It reaches 40 Archives and 82 finalizations before
+action projections on both CLI routes. The whole Slug self-cquery correctness
+gate remains open. The ordinary installed deadline is 27 s. Compare performance
+only after exact output passes, with a 10× Bazel allowance in each matched cold
+or retained mode. The single-scope O3 probe with 16 test workers returns all
+903 locked Generate entries. It reaches 40 Archives and 82 finalizations before
 `SourceAttempts` refusal at 18.4–18.5 s. The [command-owned][cold-stages]
 24-root O3 sweep at `b39fce6d1` returns all 903 locked Generate entries and
 reaches `WorkDeadline` in every lane. At 1, 4, 8 and 16 workers it completes
@@ -285,8 +287,11 @@ confirms the location and Make expansion used by Cargo build scripts. All
 503 O3 Build API, 2 parser and 24 configured integration tests pass. The full
 protected O3 query reproduces all 903 Generate entries and exits 2 with a
 physical workspace `Resource` error (624.77 s, 4,647,876 KiB peak RSS).
-The supervised scratch is removed. Identify the refused workspace resource
-before changing admission or returning to performance.
+The typed O3 replay reaches terminal source selection with 473,428,504 bytes
+live and refuses 92,617,120 bytes against 536,870,912 (624.77 s, 4,540,544 KiB
+peak RSS). It retains all 903 locked Generate entries. Selection clones path
+handles. The eight O3 resource controls pass and scratch is removed. Correct
+path storage accounting before changing the bank limit.
 
 The [prior visibility refusal](https://github.com/ZeromatterOSS/slug/blob/fa9e199c17e5c0e6fa8be0e6db8cc421fa017bf1/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L282-L288)
 records the full query before implicit source visibility was admitted.
