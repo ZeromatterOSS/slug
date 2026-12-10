@@ -76,13 +76,13 @@ The optional Rustc witness finds the exact argument and input leaf. Its
 mode expectation conflicts with executable virtual inputs in pinned Bazel
 and Slug. CAS payload comparison and the public Stage 1/2 fixed point remain open.
 
-The opt-in public `:slug` package embeds the repository helper, native worker,
-reviewed admission and worker digest. Bazel 9.2 `aquery` verifies the release
-Rustc bindings and the generic entry point. Twenty-one O3 controls cover the
-release startup, exact configured graph clock and ordered worker receipt with
-the installed cquery diagnostic disabled. A live NativeLink fixture reads the
-executable parameter input by verified digest and matches all bytes across
-cold, warm, changed and restored inputs. Whole-Slug byte parity stays open.
+The public release embeds the reviewed helper, worker, admission and worker pin.
+Bazel 9.2 verifies the release Rustc bindings. Raw refresh now uses one
+descriptor debit with exact rereads and deadline and coverage checks. Nine O3
+controls cover the bounded refresh, installed loading/configured extension
+replay, and real NativeLink cold Build → Cquery → full reset → warm Build
+(seven misses, seven hits). Whole-bootstrap graph and action parity remain open.
+
 At `268ca2782`, pinned Bazel 9.2 Stage 0 builds the O3 release in 251.71 s and
 passes one-shot and managed startup. Stage 1 and Stage 2 each complete 2,589
 cold, verified REAPI actions with zero direct-local actions in 3,955.35 s and

@@ -2,6 +2,8 @@
 //! and durable runfiles. No source metadata, native root or result constructors.
 use std::fs;
 use std::io::Read;
+#[cfg(target_env = "gnu")]
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::path::PathBuf;
@@ -178,25 +180,26 @@ impl Fixture {
         );
     }
 }
+fn make_owned_directories_writable(path: &Path) {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return;
+    };
+    if !metadata.is_dir() {
+        return;
+    }
+    fs::set_permissions(
+        path,
+        fs::Permissions::from_mode(metadata.permissions().mode() | 0o700),
+    )
+    .unwrap();
+    for child in fs::read_dir(path).unwrap() {
+        make_owned_directories_writable(&child.unwrap().path());
+    }
+}
+
 impl Drop for Fixture {
     fn drop(&mut self) {
-        fn writable(path: &Path) {
-            let Ok(metadata) = fs::symlink_metadata(path) else {
-                return;
-            };
-            if !metadata.is_dir() {
-                return;
-            }
-            fs::set_permissions(
-                path,
-                fs::Permissions::from_mode(metadata.permissions().mode() | 0o700),
-            )
-            .unwrap();
-            for child in fs::read_dir(path).unwrap() {
-                writable(&child.unwrap().path());
-            }
-        }
-        writable(&self.root);
+        make_owned_directories_writable(&self.root);
         fs::remove_dir_all(&self.root).unwrap();
     }
 }
@@ -435,6 +438,135 @@ fn nativelink_original_repository_execute_physical_sources_cache_and_runfiles_su
     drop(generations);
     fixture.retired(&transport);
     authored::check_tree(&fixture.root, &root.unwrap(), b"aaa");
+}
+
+#[cfg(target_env = "gnu")]
+#[test]
+#[ignore = "requires actual compiled CLI and supervised fresh NativeLink with the pinned native support worker"]
+fn nativelink_original_repository_build_cquery_and_warm_republication_share_one_runtime() {
+    let fixture = Fixture::new();
+    let (transport, _) = native_support_worker::fixture_transport();
+    let build = |warm: bool| {
+        let mut receipt = None;
+        drop(fixture.publish(&transport).unwrap().project(|accepted| {
+            let accepted = accepted.as_ref().unwrap();
+            let actions = accepted.inputs().plan().unwrap().actions();
+            let results = accepted.output().unwrap().results();
+            assert_eq!(actions.len(), results.len());
+            assert_eq!(results.len(), 7);
+            let digests = results
+                .iter()
+                .map(|step| {
+                    let worker = step
+                        .worker_receipt()
+                        .expect("every step uses the pinned worker lane");
+                    assert_eq!(worker.evidence.reapi_actions, 1);
+                    assert_eq!(worker.evidence.ac_hits, u64::from(warm));
+                    assert_eq!(worker.evidence.ac_misses, u64::from(!warm));
+                    if warm {
+                        assert!(worker.evidence.uploaded_digests.is_empty());
+                    }
+                    worker.action_digest.clone()
+                })
+                .collect::<Vec<_>>();
+            let source = accepted
+                .inputs()
+                .sources()
+                .find(|source| {
+                    source.anchor().is_some() && source.label().target().as_str() == "tool"
+                })
+                .expect("real original repository tool");
+            assert!(matches!(
+                source.namespace(),
+                slug_workspace_v2::PathObservationNamespace::Materialization(_)
+            ));
+            let root = published_root(accepted);
+            authored::check_tree(&fixture.root, &root, b"aaa");
+            assert_eq!(fs::read(root.join("consumer.out")).unwrap(), b"aaaaaaaaa");
+            receipt = Some((root, digests, source.namespace()));
+            TerminalOutput::new(0, String::new(), String::new())
+        }));
+        receipt.unwrap()
+    };
+
+    let (cold_root, cold_digests, cold_source) = build(false);
+    let accepted = fixture
+        .runtime
+        .as_ref()
+        .unwrap()
+        .cquery_command_with_bzlmod_inputs(
+            "deps(//:one)",
+            false,
+            true,
+            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Update,
+            &[format!("file://{}/empty-registry", fixture.root.display())],
+            Default::default(),
+        )
+        .unwrap();
+    drop(accepted.project(|evaluation| {
+        use slug_analysis_v2::ConfiguredEdgeKind;
+        use slug_identity_v2::CanonicalLabel;
+
+        let evaluation = evaluation.as_ref().as_ref().unwrap();
+        let root = CanonicalLabel::parse("@@//:one").unwrap();
+        let tool = CanonicalLabel::parse("@@+repo+generated//:tool").unwrap();
+        let configured = evaluation
+            .analyses()
+            .find(|node| {
+                node.configured_target_key().is_some()
+                    && node.key().label().bazel_natural_cmp(&root).is_eq()
+            })
+            .expect("configured :one in deps()");
+        let edge = configured
+            .edges()
+            .iter()
+            .find(|edge| {
+                matches!(edge.kind(), ConfiguredEdgeKind::Attribute {
+                attribute, hidden: false, ..
+            } if attribute == "tool")
+                    && edge.target().label().bazel_natural_cmp(&tool).is_eq()
+            })
+            .expect("explicit tool edge to the materialized repository");
+        assert!(
+            evaluation
+                .analyses()
+                .any(|node| node.key() == edge.target())
+        );
+        TerminalOutput::new(0, String::new(), String::new())
+    }));
+
+    let output = fixture.root.join("bazel-out");
+    let markers = output.join(".slug-configurations");
+    let identity = |path: &Path| {
+        let metadata = fs::symlink_metadata(path).unwrap();
+        assert!(metadata.is_dir());
+        (metadata.dev(), metadata.ino())
+    };
+    let original_identity = (identity(&output), identity(&markers));
+    for entry in fs::read_dir(&output).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_name() == ".slug-configurations" {
+            continue;
+        }
+        if entry.file_type().unwrap().is_dir() {
+            make_owned_directories_writable(&entry.path());
+            fs::remove_dir_all(entry.path()).unwrap();
+        } else {
+            fs::remove_file(entry.path()).unwrap();
+        }
+    }
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 1);
+    assert!(
+        matches!(cold_root.symlink_metadata(), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+    );
+
+    let (warm_root, warm_digests, warm_source) = build(true);
+    assert_eq!(warm_root, cold_root);
+    assert_eq!(warm_digests, cold_digests);
+    assert_ne!(warm_source, cold_source);
+    assert_eq!((identity(&output), identity(&markers)), original_identity);
 }
 
 #[test]

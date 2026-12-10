@@ -443,12 +443,7 @@ impl<'a> ActiveSelectedExtension<'a> {
             .as_mut()
             .expect("active selected command")
             .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())
-            .map_err(|error| {
-                NativeDemandSessionError::Computation(
-                    anyhow::Error::new(error)
-                        .context("refreshing source inputs after repository Execute"),
-                )
-            })?;
+            .map_err(selected_scratch_source::repository_execute_refresh_context)?;
 
         let previous_images = if self.view.is_valid() {
             self.view.0.get().sources.tools().captured_images()
@@ -1197,18 +1192,22 @@ impl NativeDemandCommand<'_> {
         // Preparation's image observations belong to the completed process.
         // Keep its captured images under their leases and refresh only raw paths.
         let observations = self.path_observations.observations();
-        let raw = || {
-            observations.iter().filter(|(demand, _)| {
-                !matches!(demand.operation(), PathObservationOperation::InputImage(_))
-            })
+        let is_image = |demand: &PathObservationDemand| {
+            matches!(demand.operation(), PathObservationOperation::InputImage(_))
         };
-        let credit = selected_tool_source::demand_credit(self, raw().map(|(demand, _)| demand))?;
-        let baseline = PathObservationEpoch::from_shared(
-            raw().map(|(demand, result)| (demand.dupe(), result.dupe())),
-        )
-        .map_err(NativeDemandSessionError::PathEpoch)?;
-        self.path_observations = baseline;
-        drop(credit);
+        if observations.keys().any(is_image) {
+            let raw = || observations.iter().filter(|(demand, _)| !is_image(demand));
+            let _credit = selected_scratch_source::reserve_raw_refresh(
+                self,
+                "filter_images",
+                raw().map(|(demand, _)| demand),
+            )?;
+            let baseline = PathObservationEpoch::from_shared(
+                raw().map(|(demand, result)| (demand.dupe(), result.dupe())),
+            )
+            .map_err(NativeDemandSessionError::PathEpoch)?;
+            self.path_observations = baseline;
+        }
         // Preparation can commit cells after the last ordinary attempt was
         // confirmed. A full injection revokes all known process-only cells.
         self.path_input_ledger.forget_attempt();

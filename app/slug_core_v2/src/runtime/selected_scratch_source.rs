@@ -18,6 +18,7 @@ use slug_loading_v2::HostSelectedExtensionScratchPrefixKey;
 use slug_loading_v2::ObservedSelectedExtensionScratchPrefix;
 use slug_loading_v2::SelectedScratchPreparationDeadline;
 use slug_workspace_v2::BudgetedImageBlock;
+use slug_workspace_v2::ImageDescriptorBudgetRefusal;
 use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
@@ -39,12 +40,44 @@ enum ScratchSourceFailure {
     UnsupportedPlatform,
     InvalidPrefix,
     NoProgress,
+    RefreshDescriptor {
+        stage: &'static str,
+        rows: usize,
+        refusal: ImageDescriptorBudgetRefusal,
+    },
+    RefreshCoverage {
+        expected: usize,
+        observed: usize,
+    },
     Io(io::Error),
 }
 impl fmt::Display for ScratchSourceFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "selected scratch source I/O: {error}"),
+            Self::RefreshDescriptor {
+                stage,
+                rows,
+                refusal:
+                    ImageDescriptorBudgetRefusal::Limit {
+                        used,
+                        requested,
+                        limit,
+                    },
+            } => write!(
+                f,
+                "raw source refresh ({stage}, rows={rows}, debit_bytes={requested}, remaining_bytes={}, limit_bytes={limit})",
+                limit - used
+            ),
+            Self::RefreshDescriptor {
+                stage,
+                rows,
+                refusal,
+            } => write!(f, "raw source refresh ({stage}, rows={rows}, {refusal:?})"),
+            Self::RefreshCoverage { expected, observed } => write!(
+                f,
+                "raw source refresh returned different demand coverage (expected_rows={expected}, observed_rows={observed})"
+            ),
             _ => write!(f, "selected scratch source: {self:?}"),
         }
     }
@@ -450,6 +483,87 @@ pub(super) fn active(
     Ok(())
 }
 
+pub(super) fn reserve_raw_refresh<'a>(
+    command: &NativeDemandCommand<'_>,
+    stage: &'static str,
+    mut demands: impl Iterator<Item = &'a PathObservationDemand>,
+) -> Result<ImageDescriptorReservation, NativeDemandSessionError> {
+    // Pay the raw demand vector, replacement maps and retained Arc/header
+    // overlap. There is no image declaration or image observer in this batch.
+    let row = std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>();
+    let (rows, charge) = demands.try_fold((0usize, 512usize), |(rows, total), demand| {
+        if matches!(demand.operation(), PathObservationOperation::InputImage(_)) {
+            return Err(failure(ScratchSourceFailure::Unauthorized));
+        }
+        demand
+            .path()
+            .as_path()
+            .as_os_str()
+            .len()
+            .checked_add(row)
+            .and_then(|n| n.checked_mul(16))
+            .and_then(|n| total.checked_add(n))
+            .map(|charge| (rows + 1, charge))
+            .ok_or_else(|| failure(ScratchSourceFailure::InvalidPrefix))
+    })?;
+    command
+        .runtime
+        .scratch_resources
+        .descriptor_budget()
+        .try_reserve_reported(charge)
+        .map_err(|refusal| {
+            failure(ScratchSourceFailure::RefreshDescriptor {
+                stage,
+                rows,
+                refusal,
+            })
+        })
+}
+
+pub(super) fn repository_execute_refresh_context(
+    error: NativeDemandSessionError,
+) -> NativeDemandSessionError {
+    use crate::runtime::path_observation::PathObservationKernelError;
+    use crate::runtime::repository_io::RepositorySessionError;
+
+    let detail: std::borrow::Cow<'static, str> = match &error {
+        NativeDemandSessionError::SourceService(cause)
+        | NativeDemandSessionError::Repository(
+            RepositorySessionError::SourceService(cause)
+            | RepositorySessionError::NativeObservation(PathObservationKernelError::SourceService(
+                cause,
+            )),
+        ) => cause.to_string().into(),
+        NativeDemandSessionError::Repository(RepositorySessionError::NativeObservation(_)) => {
+            "native path observation refused".into()
+        }
+        NativeDemandSessionError::Repository(RepositorySessionError::NativeWorkspace(_)) => {
+            "repository root observation refused".into()
+        }
+        NativeDemandSessionError::Repository(_) => "repository session refused".into(),
+        NativeDemandSessionError::StaleLease => "stale workspace lease".into(),
+        NativeDemandSessionError::PathEpoch(_) => "raw epoch construction refused".into(),
+        NativeDemandSessionError::Computation(cause) => {
+            match cause.downcast_ref::<ScratchSourceFailure>() {
+                Some(
+                    ScratchSourceFailure::RefreshDescriptor { .. }
+                    | ScratchSourceFailure::RefreshCoverage { .. },
+                ) => return error,
+                Some(ScratchSourceFailure::Cancelled) => "raw observation scope expired".into(),
+                Some(ScratchSourceFailure::InvalidPrefix) => {
+                    "raw descriptor charge overflow".into()
+                }
+                Some(ScratchSourceFailure::Unauthorized) => "unauthorized raw observation".into(),
+                _ => "source computation refused".into(),
+            }
+        }
+        _ => "source refresh refused".into(),
+    };
+    NativeDemandSessionError::Computation(anyhow::Error::new(error).context(format!(
+        "refreshing source inputs after repository Execute ({detail})"
+    )))
+}
+
 pub(super) fn refresh_after_progress(
     command: &mut NativeDemandCommand<'_>,
     deadline: Instant,
@@ -457,41 +571,10 @@ pub(super) fn refresh_after_progress(
 ) -> Result<(), NativeDemandSessionError> {
     active(command, deadline)?;
     let previous = &command.path_observations;
-    // Precharge clone/header/row/replacement peaks before allocating. Results
-    // remain raw baseline Core observations, including injected DICE history;
-    // this transient credit is not a retained-prefix/result storage claim.
-    let row = std::mem::size_of::<(PathObservationDemand, Arc<PathObservationResult>)>();
-    let charge = previous
-        .observations()
-        .iter()
-        .try_fold(512usize, |total, (demand, _)| {
-            if matches!(demand.operation(), PathObservationOperation::InputImage(_)) {
-                return Err(failure(ScratchSourceFailure::Unauthorized));
-            }
-            demand
-                .path()
-                .as_path()
-                .as_os_str()
-                .len()
-                .checked_add(row)
-                .and_then(|n| n.checked_mul(16))
-                .and_then(|n| total.checked_add(n))
-                .ok_or_else(|| failure(ScratchSourceFailure::InvalidPrefix))
-        })?;
-    let _credit = command
-        .runtime
-        .scratch_resources
-        .descriptor_budget()
-        .try_reserve(charge)
-        .map_err(|error| NativeDemandSessionError::InputImage(error.into()))?;
-    let fresh = input_image_bridge::observe_command_paths(
-        command,
-        previous
-            .observations()
-            .keys()
-            .map(|demand| demand.dupe())
-            .collect(),
-    )?;
+    let _credit = reserve_raw_refresh(command, "observe_raw", previous.observations().keys())?;
+    let demands = previous.observations().keys().cloned().collect();
+    active(command, deadline)?;
+    let fresh = input_image_bridge::observe_raw_command_paths(command, demands)?;
     if fresh.observations().len() != previous.observations().len()
         || fresh
             .observations()
@@ -499,7 +582,10 @@ pub(super) fn refresh_after_progress(
             .zip(previous.observations().keys())
             .any(|(left, right)| left != right)
     {
-        return Err(failure(ScratchSourceFailure::Unauthorized));
+        return Err(failure(ScratchSourceFailure::RefreshCoverage {
+            expected: previous.observations().len(),
+            observed: fresh.observations().len(),
+        }));
     }
     active(command, deadline)?;
     #[cfg(test)]

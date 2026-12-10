@@ -409,28 +409,7 @@ pub(in crate::runtime::dice) fn observe_image_rows(
     let native = if legacy.is_empty() {
         None
     } else {
-        #[cfg(all(test, target_os = "linux"))]
-        let observed = {
-            let materializer = &command.runtime.repository_materializer;
-            let context = crate::runtime::source_attempt_context::SourceAttemptContext::need_paths(
-                materializer.workspace(),
-                Some(&command.repository_results),
-            );
-            materializer
-                .observe_native_with_charge_census(
-                    command.repository_session,
-                    legacy,
-                    &mut |demand| context.report(demand),
-                    &mut |scope, demand, record| context.report_charge(scope, demand, record),
-                )
-                .map_err(NativeDemandSessionError::Repository)?
-        };
-        #[cfg(not(all(test, target_os = "linux")))]
-        let observed = command
-            .runtime
-            .repository_materializer
-            .observe_native(command.repository_session, legacy)
-            .map_err(NativeDemandSessionError::Repository)?;
+        let observed = observe_raw_command_paths(command, legacy)?;
         if observations.is_empty() {
             Some(observed)
         } else {
@@ -450,6 +429,30 @@ pub(in crate::runtime::dice) fn observe_image_rows(
         return Ok(native);
     }
     PathObservationEpoch::from_shared(observations).map_err(NativeDemandSessionError::PathEpoch)
+}
+
+/// Raw demands have already passed the caller's descriptor admission.
+pub(super) fn observe_raw_command_paths(
+    command: &NativeDemandCommand<'_>,
+    demands: Vec<PathObservationDemand>,
+) -> Result<PathObservationEpoch, NativeDemandSessionError> {
+    let materializer = &command.runtime.repository_materializer;
+    #[cfg(all(test, target_os = "linux"))]
+    let result = {
+        let context = crate::runtime::source_attempt_context::SourceAttemptContext::need_paths(
+            materializer.workspace(),
+            Some(&command.repository_results),
+        );
+        materializer.observe_native_with_charge_census(
+            command.repository_session,
+            demands,
+            &mut |demand| context.report(demand),
+            &mut |scope, demand, record| context.report_charge(scope, demand, record),
+        )
+    };
+    #[cfg(not(all(test, target_os = "linux")))]
+    let result = materializer.observe_native(command.repository_session, demands);
+    result.map_err(NativeDemandSessionError::Repository)
 }
 
 pub(super) fn preflight_declared_image_paths(

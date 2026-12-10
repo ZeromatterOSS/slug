@@ -935,6 +935,81 @@ ext = module_extension(implementation=_consumer, tag_classes={'path':path_tag})
 }
 
 #[test]
+fn raw_refresh_admits_one_descriptor_debit_and_reobserves_host_bytes() {
+    let fixture = Fixture::new(&program("quota"));
+    let runtime = &fixture.runtime;
+    let mut guard = NativeDemandAbortGuard::new(
+        runtime
+            .begin_native_demand_command()
+            .unwrap()
+            .into_command(),
+    );
+    let command = guard.command.as_mut().unwrap();
+    let path = fixture.workspace.path().join("marker");
+    let demand = PathObservationDemand::new(
+        slug_workspace_v2::PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(path.clone()).unwrap(),
+        PathObservationOperation::FileBytes,
+    );
+    command.path_observations =
+        input_image_bridge::observe_command_paths(command, vec![demand.dupe()]).unwrap();
+    let prior = command.path_observations.dupe();
+    let budget = runtime.image_resources.descriptor_budget();
+    assert!(budget.same_instance(runtime.scratch_resources.descriptor_budget()));
+    let charge = reserve_raw_refresh(command, "observe_raw", std::iter::once(&demand))
+        .unwrap()
+        .charged_bytes();
+    let mut held = budget
+        .try_reserve(budget.limit_bytes() - budget.used_bytes() - charge)
+        .unwrap();
+    {
+        let _refresh =
+            reserve_raw_refresh(command, "observe_raw", std::iter::once(&demand)).unwrap();
+        // The legacy image bridge would reserve the raw batch a second time.
+        assert!(matches!(
+            input_image_bridge::observe_command_paths(command, vec![demand.dupe()]),
+            Err(NativeDemandSessionError::InputImage(_))
+        ));
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
+    refresh_after_progress(command, deadline, None).unwrap();
+    assert!(command.path_observations.shares_observations(&prior));
+    fs::write(&path, b"edited").unwrap();
+    refresh_after_progress(command, deadline, None).unwrap();
+    assert!(matches!(
+        command.path_observations.get(&demand).unwrap().as_ref(),
+        PathObservationResult::FileBytes(PathOperationResult::Present(bytes))
+            if bytes.as_ref() == b"edited"
+    ));
+
+    let fresh = command.path_observations.dupe();
+    held.try_grow(1).unwrap();
+    fs::write(&path, b"third!").unwrap();
+    let error = repository_execute_refresh_context(
+        refresh_after_progress(command, deadline, None).unwrap_err(),
+    );
+    let NativeDemandSessionError::Computation(cause) = &error else {
+        panic!("expected typed refresh descriptor failure");
+    };
+    assert!(matches!(
+        cause.downcast_ref::<ScratchSourceFailure>(),
+        Some(ScratchSourceFailure::RefreshDescriptor {
+            stage: "observe_raw",
+            rows: 1,
+            refusal: ImageDescriptorBudgetRefusal::Limit { used, requested, limit },
+        }) if *requested == charge && limit - used == charge - 1
+    ));
+    assert!(error.to_string().contains(&format!(
+        "debit_bytes={charge}, remaining_bytes={}",
+        charge - 1
+    )));
+    assert!(!error.to_string().contains("marker"));
+    assert!(command.path_observations.shares_observations(&fresh));
+    drop(held);
+    guard.discard().unwrap();
+}
+
+#[test]
 fn native_scratch_descriptor_and_logical_exhaustion_repair() {
     let mut fixture = Fixture::new(&program("quota"));
     let descriptor = fixture.runtime.scratch_resources.descriptor_budget().dupe();
