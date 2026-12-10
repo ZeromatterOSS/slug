@@ -6,6 +6,7 @@ use std::collections::hash_map::Entry;
 
 use serde_json::Value;
 use serde_json::json;
+use slug_identity_v2::CanonicalRepoName;
 
 use super::inventory::ConfigurationRole;
 use super::inventory::MAX_ACTIONS;
@@ -301,6 +302,42 @@ struct FamilyReport {
     example: Option<Value>,
 }
 
+#[derive(Default)]
+struct SourceFamilyReport<'a> {
+    differing_consumers: usize,
+    unsupported: usize,
+    missing: SourcePathDifferences<'a>,
+    extra: SourcePathDifferences<'a>,
+}
+
+#[derive(Default)]
+struct SourcePathDifferences<'a> {
+    count: usize,
+    external_root_repo_bazel: usize,
+    example: Option<(&'a str, &'a str)>,
+}
+
+impl<'a> SourcePathDifferences<'a> {
+    fn record(&mut self, consumer: &'a str, path: &'a str) {
+        self.count += 1;
+        self.example.get_or_insert((consumer, path));
+        // A diagnostic about the spelling only. The exec path may be shared
+        // by different possible labels across the two independent graphs.
+        if path
+            .strip_prefix("external/")
+            .and_then(|tail| tail.strip_suffix("/REPO.bazel"))
+            .is_some_and(|repo| CanonicalRepoName::new(repo).is_ok())
+        {
+            self.external_root_repo_bazel += 1;
+        }
+    }
+
+    fn example(&self) -> Option<Value> {
+        self.example
+            .map(|(consumer, path)| json!({ "consumer": clipped(consumer), "path": clipped(path) }))
+    }
+}
+
 fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: &[usize]) -> Value {
     let (bazel_to_slug, slug_to_bazel) = {
         let slug_paths: HashMap<_, _> = slug
@@ -324,7 +361,7 @@ fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: 
             .collect::<Vec<_>>();
         (bazel_to_slug, slug_to_bazel)
     };
-    let mut families = BTreeMap::<&str, FamilyReport>::new();
+    let mut families = BTreeMap::<&str, SourceFamilyReport<'_>>::new();
     let mut comparable_consumers = 0;
     let mut bazel_memberships = 0;
     let mut slug_memberships = 0;
@@ -352,14 +389,11 @@ fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: 
         }
         let family = families.entry(&left.family).or_default();
         family.differing_consumers += 1;
-        family.missing_in_slug += usize::from(first_missing.is_some()) + missing.count();
-        family.extra_in_slug += usize::from(first_extra.is_some()) + extra.count();
-        if family.example.is_none() {
-            family.example = Some(json!({
-                "consumer": clipped(&left.owner),
-                "missing_in_slug": first_missing.map(|id| clipped(&bazel.source_paths[id])),
-                "extra_in_slug": first_extra.map(|id| clipped(&slug.source_paths[id])),
-            }));
+        for id in first_missing.into_iter().chain(missing) {
+            family.missing.record(&left.owner, &bazel.source_paths[id]);
+        }
+        for id in first_extra.into_iter().chain(extra) {
+            family.extra.record(&right.owner, &slug.source_paths[id]);
         }
     }
     let differing_consumers: usize = families
@@ -367,7 +401,39 @@ fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: 
         .map(|family| family.differing_consumers)
         .sum();
     let unsupported_consumers = bazel.actions.len() - comparable_consumers;
-    let examples = family_examples(&families);
+    let examples: Vec<_> = families
+        .iter()
+        .take(MAX_EXAMPLES)
+        .map(|(family, report)| {
+            json!({
+                "family": family,
+                "differing_consumers": report.differing_consumers,
+                "unsupported": report.unsupported,
+                "missing_in_slug": report.missing.count,
+                "extra_in_slug": report.extra.count,
+                "missing_external_root_repo_bazel": report.missing.external_root_repo_bazel,
+                "extra_external_root_repo_bazel": report.extra.external_root_repo_bazel,
+                "missing_example": report.missing.example(),
+                "extra_example": report.extra.example(),
+            })
+        })
+        .collect();
+    let missing = families
+        .values()
+        .map(|family| family.missing.count)
+        .sum::<usize>();
+    let extra = families
+        .values()
+        .map(|family| family.extra.count)
+        .sum::<usize>();
+    let missing_root_repo_bazel = families
+        .values()
+        .map(|family| family.missing.external_root_repo_bazel)
+        .sum::<usize>();
+    let extra_root_repo_bazel = families
+        .values()
+        .map(|family| family.extra.external_root_repo_bazel)
+        .sum::<usize>();
     json!({
         "scope": "declared source execution-path membership",
         "comparable_consumers": comparable_consumers,
@@ -379,6 +445,10 @@ fn compare_source_exec_paths(bazel: &EdgeGraph, slug: &EdgeGraph, counterparts: 
         "comparable_slug_memberships": slug_memberships,
         "bazel_source_id_visits": bazel.source_visits,
         "slug_source_traversal_visits": slug.source_visits,
+        "missing_external_root_repo_bazel": missing_root_repo_bazel,
+        "extra_external_root_repo_bazel": extra_root_repo_bazel,
+        "missing_other_paths": missing - missing_root_repo_bazel,
+        "extra_other_paths": extra - extra_root_repo_bazel,
         "edges_equal": unsupported_consumers == 0 && differing_consumers == 0,
         "omitted_families": families.len() - examples.len(),
         "family_examples": examples,
@@ -565,16 +635,41 @@ mod tests {
         assert_eq!(sources["comparable_slug_memberships"], 3);
         assert_eq!(sources["slug_source_traversal_visits"], 6);
 
-        slug.source_paths[0] = "external/another+/src/lib.rs".to_owned();
+        let missing_boundary = "external/dep+/REPO.bazel";
+        let extra_nested = "external/another+/nested/REPO.bazel";
+        bazel.source_paths[1] = missing_boundary.to_owned();
+        slug.source_paths[0] = extra_nested.to_owned();
+        slug.source_paths
+            .push("external/another+/REPO.bazel".to_owned());
+        slug.actions[1].source_inputs = vec![1];
+        slug.actions[0].source_inputs = vec![0, 1, 2];
         let report = compare_generated_edges(&bazel, &slug).unwrap();
         assert_eq!(report["edges_equal"], true);
         assert_eq!(report["comparable_slug_memberships"], 1);
-        assert_eq!(report["source_exec_paths"]["edges_equal"], false);
-        assert_eq!(report["source_exec_paths"]["differing_consumers"], 1);
-        let family = &report["source_exec_paths"]["family_examples"][0];
+        let sources = &report["source_exec_paths"];
+        assert_eq!(sources["edges_equal"], false);
+        assert_eq!(sources["differing_consumers"], 2);
+        assert_eq!(sources["missing_external_root_repo_bazel"], 1);
+        assert_eq!(sources["extra_external_root_repo_bazel"], 1);
+        assert_eq!(sources["missing_other_paths"], 0);
+        assert_eq!(sources["extra_other_paths"], 1);
+        let family = &sources["family_examples"][0];
         assert_eq!(family["missing_in_slug"], 1);
-        assert_eq!(family["extra_in_slug"], 1);
-        assert_eq!(family["example"]["missing_in_slug"], external);
+        assert_eq!(family["extra_in_slug"], 2);
+        assert_eq!(
+            family["missing_example"],
+            json!({
+                "consumer": "@@//pkg:consumer",
+                "path": missing_boundary,
+            })
+        );
+        assert_eq!(
+            family["extra_example"],
+            json!({
+                "consumer": "@@//pkg:other",
+                "path": extra_nested,
+            })
+        );
     }
 
     #[test]
