@@ -224,6 +224,21 @@ impl<T> SmallSet<T> {
         self.0.get_full_hashed(value).map(|(_, t, _)| t)
     }
 
+    /// Test membership after admitting the control scans and equality probes.
+    /// The caller admits hashing and uses the same canonical hash for insertion.
+    pub fn contains_hashed_bounded<E>(
+        &self,
+        value: Hashed<&T>,
+        charge: impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<bool, BoundedMapError<E>>
+    where
+        T: Eq,
+    {
+        self.0
+            .get_hashed_bounded(value.hash(), |key| Ok(key == *value.key()), charge)
+            .map(|entry| entry.is_some())
+    }
+
     /// Find an entry by an index.
     #[inline]
     pub fn get_index(&self, index: usize) -> Option<&T> {

@@ -846,12 +846,22 @@ impl<'a> AnalysisValueMaterializer<'a> {
     ) -> starlark::Result<FrozenValue> {
         use published::original_roots::ReplayError;
         let budget = self.original_replay_budget.or(self.budget);
+        let args_replay = self.original_replay_budget.is_some();
+        let phase_limit = |phase, limit: ExecutionLimit| {
+            if args_replay {
+                projection_error(format!("{phase}: {limit}"))
+            } else {
+                limit.into()
+            }
+        };
         let replay_error = |error| match error {
             ReplayError::Limit(limit) => limit.into(),
             ReplayError::Invalid(message) => projection_error(message),
         };
         if let Some(budget) = budget {
-            budget.charge(1, 0)?;
+            budget
+                .charge(1, 0)
+                .map_err(|limit| phase_limit("original slot lookup", limit))?;
         }
         let root = self
             .originals
@@ -861,9 +871,14 @@ impl<'a> AnalysisValueMaterializer<'a> {
                 }
                 Ok(())
             })
-            .map_err(replay_error)?;
+            .map_err(|error| match error {
+                ReplayError::Limit(limit) => phase_limit("original carrier replay", limit),
+                error => replay_error(error),
+            })?;
         let value = match budget {
-            Some(budget) => root.owned_value_budgeted(self.heap, budget)?,
+            Some(budget) => root
+                .owned_value_budgeted(self.heap, budget)
+                .map_err(|limit| phase_limit("frozen owner attachment", limit))?,
             None => root.owned_value(self.heap),
         };
         let value = value

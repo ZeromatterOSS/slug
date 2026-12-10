@@ -24,8 +24,9 @@ checks pass. The protected query takes 214.02 s and retires its scratch.
 Pinned Bazel confirms the LALRPOP grammar, generated output tree and Rustc
 input edge. Charging original Args handles and their actual bounded replay
 clears direct crate argument expansion in Slug. The transitive Rustc callback
-still refuses projection work. The typed whole action graph and isolated
-REAPI fixed point remain open.
+refuses original carrier replay at input 115 of 130 after bounded frozen-owner
+lookup. Two owner and six callback tests pass at O3. The typed whole action
+graph and isolated REAPI fixed point remain open.
 
 ### Configured publication
 

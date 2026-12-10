@@ -185,7 +185,7 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
             .map_err(projection_limit)?;
         roots.push(callable.unpack_frozen().expect("owned callback is frozen"));
         roots.push(expander);
-        for value in &values {
+        for (index, value) in values.iter().enumerate() {
             if check() {
                 return Err(stopped.get().unwrap().error());
             }
@@ -193,10 +193,18 @@ impl RuntimeMapper for StarlarkRuntimeMapper {
                 if check() {
                     return stopped.get().unwrap().error();
                 }
-                budget.check().err().map_or_else(
-                    || ArgsExpansionError::Unsupported(error.into()),
-                    projection_limit,
-                )
+                if budget.check().is_err() {
+                    ArgsExpansionError::Limit(
+                        format!(
+                            "callback projection at input {} of {}: {error}",
+                            index + 1,
+                            values.len()
+                        )
+                        .into(),
+                    )
+                } else {
+                    ArgsExpansionError::Unsupported(error.into())
+                }
             })?);
         }
         budget.check().map_err(projection_limit)?;

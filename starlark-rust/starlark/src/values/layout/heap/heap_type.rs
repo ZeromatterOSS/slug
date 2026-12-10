@@ -390,21 +390,22 @@ impl FrozenHeap {
         }
 
         let mut refs = self.refs.borrow_mut();
-        budget.charge(refs.len(), 0)?;
-        // Owner equality compares pointers. Pay for the complete linear walk
-        // without invoking the ordinary hash-based membership lookup.
-        if refs.iter().any(|retained| retained == heap) {
-            return Ok(());
-        }
-        refs.try_insert_unique_hashed_bounded(Hashed::new(heap.dupe()), |work, bytes| {
-            budget.charge(work, bytes)
-        })
-        .map_err(|error| match error {
+        let key = Hashed::new(heap);
+        let charge = |work, bytes| budget.charge(work, bytes);
+        let map_error = |error| match error {
             BoundedMapError::Operation(limit) => limit,
             BoundedMapError::SizeOverflow => budget.refuse(ExecutionLimit::AllocationBytes),
             BoundedMapError::AllocationFailed => budget.refuse(ExecutionLimit::AllocationFailed),
-            BoundedMapError::RowCountMismatch => unreachable!("bounded insert adds one row"),
-        })
+            BoundedMapError::RowCountMismatch => unreachable!("membership inserts at most one row"),
+        };
+        if refs
+            .contains_hashed_bounded(key, charge)
+            .map_err(map_error)?
+        {
+            return Ok(());
+        }
+        refs.try_insert_unique_hashed_bounded(key.cloned(), charge)
+            .map_err(map_error)
     }
 
     pub(in crate::values::layout) fn string_interner(
@@ -771,6 +772,7 @@ impl<'v> Tracer<'v> {
 #[cfg(test)]
 mod tests {
     use starlark_derive::starlark_module;
+    use starlark_map::Hashed;
     use starlark_map::small_set::SmallSet;
 
     use super::FrozenHeap;
@@ -811,11 +813,11 @@ mod tests {
         assert!(value.ptr_eq(original.value()));
         assert_eq!(exact.charge(0, 1), Err(ExecutionLimit::AllocationBytes));
 
-        let duplicate = ExecutionBudget::new(2, 0, 8);
+        let duplicate = ExecutionBudget::new(3, 0, 8);
         destination
             .add_reference_budgeted(original.owner(), &duplicate)
             .unwrap();
-        assert_eq!(duplicate.check(), Ok(()));
+        assert_eq!(duplicate.charge(1, 0), Err(ExecutionLimit::Work));
         assert_eq!(destination.refs.borrow().len(), 1);
         drop(original);
         assert_eq!(value.unpack_str(), Some("published original"));
@@ -852,8 +854,38 @@ mod tests {
             .unwrap();
         assert_retained_prefix(65);
 
+        let measure_lookup = |original: &OwnedFrozenValue| {
+            let mut work = 0;
+            let found = destination
+                .refs
+                .borrow()
+                .contains_hashed_bounded(Hashed::new(original.owner()), |steps, bytes| {
+                    assert_eq!(bytes, 0);
+                    work += steps;
+                    Ok::<_, ExecutionLimit>(())
+                })
+                .unwrap();
+            (found, work)
+        };
+        let (found, lookup_work) = measure_lookup(&originals[0]);
+        assert!(found);
+        assert!(lookup_work < destination.refs.borrow().len());
+        let short = ExecutionBudget::new(lookup_work, 0, 8);
+        assert_eq!(
+            destination.add_reference_budgeted(originals[0].owner(), &short),
+            Err(ExecutionLimit::Work)
+        );
+        let exact = ExecutionBudget::new(1 + lookup_work, 0, 8);
+        destination
+            .add_reference_budgeted(originals[0].owner(), &exact)
+            .unwrap();
+        assert_eq!(exact.charge(1, 0), Err(ExecutionLimit::Work));
+        assert_retained_prefix(65);
+
         // Admit membership and row production, with no remaining index probe work.
-        let short = ExecutionBudget::new(1 + 65 + 1, 0, 8);
+        let (found, lookup_work) = measure_lookup(&originals[65]);
+        assert!(!found);
+        let short = ExecutionBudget::new(1 + lookup_work + 1, 0, 8);
         assert_eq!(
             destination.add_reference_budgeted(originals[65].owner(), &short),
             Err(ExecutionLimit::Work)
