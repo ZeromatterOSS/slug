@@ -53,6 +53,18 @@ impl PreparedAqueryText<'_> {
 struct AqueryManifestRoot {
     build: BuildCommandRootObservationKey,
     scope: AqueryScope,
+    include_source_manifests: bool,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl guest_namespace::InstalledConfiguredReplayRoot for AqueryManifestRoot {
+    fn replay_workspace(&self) -> &NormalizedAbsolutePath {
+        &self.build.0.workspace
+    }
 }
 
 #[derive(Clone)]
@@ -140,6 +152,9 @@ impl NativeCommandRoot for AqueryManifestRoot {
             build,
             manifests: None,
         };
+        if !self.include_source_manifests {
+            return Ok(PreparationOutcome::Complete(terminal));
+        }
         let Ok(evaluation) = terminal.build.result.as_ref() else {
             return Ok(PreparationOutcome::Complete(terminal));
         };
@@ -195,7 +210,31 @@ impl WorkspaceRuntime {
         archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
     ) -> Result<AcceptedCommand<PreparedAqueryText<'a>>, BuildCommandError> {
         let targets = std::slice::from_ref(target);
-        if !options.may_include_source_manifest() {
+        let include_source_manifests = options.may_include_source_manifest();
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let admission = self.installed_cquery_admission.as_ref();
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let protected = admission.is_some();
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let protected = false;
+        if protected && !matches!(target, TargetPattern::Single(label) if label.repo().is_root()) {
+            return Err(BuildCommandError::infrastructure(
+                "protected aquery requires one main-repository literal target",
+            ));
+        }
+        if !protected && !include_source_manifests {
             return self
                 .build_command_with_repository_environment_and_distdirs(
                     targets,
@@ -234,10 +273,27 @@ impl WorkspaceRuntime {
                 "aquery manifest preparation requires an observed build root",
             )
         })?;
-        let accepted = self
-            .drive_command(request, AqueryManifestRoot { build, scope })
-            .map_err(BuildCommandError::infrastructure)?
-            .accepted;
+        let root = AqueryManifestRoot {
+            build,
+            scope,
+            include_source_manifests,
+        };
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let driven = match admission {
+            Some(admission) => self.drive_installed_configured_replay(request, root, admission),
+            None => self.drive_command(request, root),
+        };
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let driven = self.drive_command(request, root);
+        let accepted = driven.map_err(BuildCommandError::infrastructure)?.accepted;
         if let Ok(evaluation) = accepted.terminal().build.result.as_ref() {
             self.claim_configured_output_roots(evaluation)?;
         }

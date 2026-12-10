@@ -16,8 +16,12 @@ The whole protected O3 self-query exits 0 and returns exactly
 `@@//app/slug_cli_v2:slug` in 624.03 s at 4,643,056 KiB peak RSS. Retiring
 selection scratch before reobservation clears the retained-bank refusal under
 the existing 512 MiB limit. Six focused O3 checks pass on the final code.
-The supervised scratch retires. The protected Cargo build-script action
-query is the next correctness gate.
+
+Protected Slug O3 and pinned Bazel 9.2 agree on the cache leaf
+`CargoBuildScriptRun` owner, exact `SLUG_BAZEL_PROTOC` and its declared input.
+Slug also reports the output tree. Two ordinary one-shot and daemon aquery
+checks pass. The protected query takes 214.02 s and retires its scratch.
+The typed whole action graph and isolated REAPI fixed point remain open.
 
 ### Configured publication
 

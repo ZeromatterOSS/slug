@@ -595,21 +595,42 @@ impl PreparedGuestNamespaceViewLease {
         .map_err(|_| ())
     }
 }
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(super) trait InstalledConfiguredReplayRoot: NativeCommandRoot {
+    fn replay_workspace(&self) -> &NormalizedAbsolutePath;
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl InstalledConfiguredReplayRoot for CqueryCommandRoot {
+    fn replay_workspace(&self) -> &NormalizedAbsolutePath {
+        &self.workspace
+    }
+}
+
 impl WorkspaceRuntime {
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn drive_installed_cquery(
+    pub(super) fn drive_installed_configured_replay<R: InstalledConfiguredReplayRoot>(
         &self,
         mut request: NativeDemandRequestInputBundle,
-        root: CqueryCommandRoot,
+        root: R,
         admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
-    ) -> Result<DrivenCommand<CqueryCommandTerminal>, NativeDemandSessionError> {
+    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
         let budget = self.image_resources.descriptor_budget();
         let (runtime_policy, guest_policy) = admission
-            .policies(&root.workspace, budget)
+            .policies(root.replay_workspace(), budget)
             .map_err(NativeDemandSessionError::Computation)?;
         request.runtime_sources = Some(runtime_policy);
         request.guest_namespace = Some(guest_policy);

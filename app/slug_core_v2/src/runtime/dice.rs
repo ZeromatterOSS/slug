@@ -8357,7 +8357,7 @@ impl WorkspaceRuntime {
             target_pointer_width = "64"
         ))]
         let driven = match &self.installed_cquery_admission {
-            Some(admission) => self.drive_installed_cquery(request, root, admission),
+            Some(admission) => self.drive_installed_configured_replay(request, root, admission),
             None => self.drive_command(request, root),
         };
         #[cfg(not(all(
