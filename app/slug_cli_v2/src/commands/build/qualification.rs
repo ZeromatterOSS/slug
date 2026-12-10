@@ -2,16 +2,22 @@ use std::fs::OpenOptions;
 use std::io::Read;
 use std::net::SocketAddr;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use slug_core_v2::runtime::InstalledBuildQualification;
+use slug_core_v2::runtime::RequestedActionResult;
+use slug_reapi_v2::ActionChainRemoteResult;
 use slug_reapi_v2::ReapiDigest;
 
 use super::*;
 
-const TARGET: &str = "//starlark-rust/starlark_syntax:starlark_syntax";
+const LALRPOP_TARGET: &str = "//starlark-rust/starlark_syntax:starlark_syntax";
+const SLUG_TARGET: &str = "//app/slug_cli_v2:slug";
 const GENERATED: &str = "starlark-rust/starlark_syntax/build_script.out_dir";
 const GRAMMAR: &str = "starlark-rust/starlark_syntax/src/syntax/grammar.lalrpop";
+
+type InstalledBuildResult = RequestedActionResult<ActionChainRemoteResult>;
 
 fn pinned_image(path_env: &str, digest_env: &str, max_bytes: u64) -> (Vec<u8>, ReapiDigest) {
     let name = std::env::var_os(path_env).unwrap_or_else(|| panic!("set {path_env}"));
@@ -43,22 +49,32 @@ fn pinned_image(path_env: &str, digest_env: &str, max_bytes: u64) -> (Vec<u8>, R
 #[test]
 #[ignore = "requires the locked installed fixture and a fresh verifying NativeLink"]
 fn installed_lalrpop_build_executes_generated_tree_and_rustc() {
-    qualify_installed_lalrpop_build(false);
+    qualify_installed_build(InstalledBuildQualification::StarlarkSyntax, false);
 }
 
 #[test]
 #[ignore = "requires the locked installed fixture, pinned native support worker, and fresh verifying NativeLink"]
 fn installed_lalrpop_build_executes_every_step_with_native_support_worker() {
-    qualify_installed_lalrpop_build(true);
+    qualify_installed_build(InstalledBuildQualification::StarlarkSyntax, true);
 }
 
-fn qualify_installed_lalrpop_build(use_native_worker: bool) {
+#[test]
+#[ignore = "requires the locked installed fixture, pinned native support worker, and fresh verifying NativeLink"]
+fn installed_slug_build_executes_every_step_and_publishes_executable() {
+    qualify_installed_build(InstalledBuildQualification::Slug, true);
+}
+
+fn qualify_installed_build(target: InstalledBuildQualification, use_native_worker: bool) {
+    let target_pattern = match target {
+        InstalledBuildQualification::StarlarkSyntax => LALRPOP_TARGET,
+        InstalledBuildQualification::Slug => SLUG_TARGET,
+    };
     let workspace = std::env::current_dir().unwrap();
     let args =
         std::env::var("SLUG_INSTALLED_BUILD_ARGUMENTS").expect("set fixture Build arguments");
     let mut args: Vec<String> =
         serde_json::from_str(&args).expect("invalid fixture Build arguments");
-    args.push(TARGET.to_owned());
+    args.push(target_pattern.to_owned());
     let request = BuildRequest::parse_at_workspace(&args, &workspace).unwrap();
     assert_eq!(request.targets.len(), 1);
     assert!(matches!(request.registry_urls.as_slice(), [url] if url.starts_with("file:///")));
@@ -113,7 +129,7 @@ fn qualify_installed_lalrpop_build(use_native_worker: bool) {
     .unwrap();
     let accepted = runtime
         .qualify_installed_build(
-            InstalledBuildQualification::StarlarkSyntax,
+            target,
             request.bzlmod_policy,
             normalize_bzlmod_environment_value(None).unwrap(),
             request.lockfile_mode,
@@ -129,6 +145,11 @@ fn qualify_installed_lalrpop_build(use_native_worker: bool) {
             let result = result
                 .as_ref()
                 .unwrap_or_else(|error| panic!("installed Build execution: {error}"));
+            if target == InstalledBuildQualification::Slug {
+                let remote_count = verify_remote_steps(result, worker_digest.as_ref(), target);
+                verify_slug_result(result, remote_count);
+                return TerminalOutput::new(0, String::new(), String::new());
+            }
             let plan = result.inputs().plan().unwrap();
             let steps = plan.actions();
             let (producer, step) = steps
@@ -176,53 +197,8 @@ fn qualify_installed_lalrpop_build(use_native_worker: bool) {
                 consumers.next().is_none(),
                 "ambiguous LALRPOP Rustc consumer"
             );
+            let remote_count = verify_remote_steps(result, worker_digest.as_ref(), target);
             let outcomes = result.output().expect("missing worker results").results();
-            assert_eq!(steps.len(), outcomes.len());
-            let remote_count = if let Some(worker_digest) = &worker_digest {
-                let mut worker_actions = 0;
-                let mut worker_uploads = 0;
-                let mut misses = 0;
-                for (index, (step, outcome)) in steps.iter().zip(outcomes).enumerate() {
-                    let action = step.action();
-                    let receipt = outcome.worker_receipt().unwrap_or_else(|| {
-                        panic!("step {index} {} has no REAPI receipt", action.mnemonic())
-                    });
-                    let evidence = &receipt.evidence;
-                    assert_eq!(evidence.executor_boundary, "reapi");
-                    assert_eq!(evidence.reapi_actions, 1);
-                    assert_eq!(evidence.direct_local_actions, 0);
-                    assert_eq!(evidence.ac_hits + evidence.ac_misses, 1);
-                    misses += evidence.ac_misses;
-                    if action.runfiles_support_spec().is_some()
-                        || action.symlink_spec().is_some()
-                        || action.solib_symlink_spec().is_some()
-                    {
-                        assert_eq!(
-                            receipt.platform_properties["slug-native-support-abi"],
-                            "linux-x86_64-v1",
-                            "step {index} {}",
-                            action.mnemonic(),
-                        );
-                        worker_actions += 1;
-                        worker_uploads += evidence
-                            .uploaded_digests
-                            .iter()
-                            .filter(|digest| *digest == worker_digest)
-                            .count();
-                    }
-                }
-                assert!(worker_actions > 0);
-                assert_eq!(worker_uploads, 1);
-                eprintln!(
-                    "INSTALLED_LALRPOP_NATIVE_SUPPORT worker={worker_digest} actions={worker_actions} ac_misses={misses}"
-                );
-                outcomes.len()
-            } else {
-                outcomes
-                    .iter()
-                    .filter(|outcome| outcome.remote().is_some())
-                    .count()
-            };
             let generation = outcomes[producer]
                 .remote()
                 .expect("generation must cross REAPI");
@@ -267,4 +243,136 @@ fn qualify_installed_lalrpop_build(use_native_worker: bool) {
         })
         .publish();
     assert_eq!(published.into_parts().1, 0);
+}
+
+fn verify_remote_steps(
+    result: &InstalledBuildResult,
+    worker_digest: Option<&ReapiDigest>,
+    target: InstalledBuildQualification,
+) -> usize {
+    let plan = result.inputs().plan().unwrap();
+    let steps = plan.actions();
+    let outcomes = result.output().expect("missing worker results").results();
+    assert_eq!(steps.len(), outcomes.len());
+    if let Some(worker_digest) = worker_digest {
+        let mut worker_actions = 0;
+        let mut worker_uploads = 0;
+        let mut misses = 0;
+        for (index, (step, outcome)) in steps.iter().zip(outcomes).enumerate() {
+            let action = step.action();
+            let receipt = outcome.worker_receipt().unwrap_or_else(|| {
+                panic!("step {index} {} has no REAPI receipt", action.mnemonic())
+            });
+            let evidence = &receipt.evidence;
+            assert_eq!(evidence.executor_boundary, "reapi");
+            assert_eq!(evidence.reapi_actions, 1);
+            assert_eq!(evidence.direct_local_actions, 0);
+            assert_eq!(evidence.ac_hits + evidence.ac_misses, 1);
+            misses += evidence.ac_misses;
+            if action.runfiles_support_spec().is_some()
+                || action.symlink_spec().is_some()
+                || action.solib_symlink_spec().is_some()
+            {
+                assert_eq!(
+                    receipt.platform_properties["slug-native-support-abi"],
+                    "linux-x86_64-v1",
+                    "step {index} {}",
+                    action.mnemonic(),
+                );
+                worker_actions += 1;
+                worker_uploads += evidence
+                    .uploaded_digests
+                    .iter()
+                    .filter(|digest| *digest == worker_digest)
+                    .count();
+            }
+        }
+        assert!(worker_actions > 0);
+        assert_eq!(worker_uploads, 1);
+        let marker = match target {
+            InstalledBuildQualification::StarlarkSyntax => "INSTALLED_LALRPOP_NATIVE_SUPPORT",
+            InstalledBuildQualification::Slug => "INSTALLED_SLUG_NATIVE_SUPPORT",
+        };
+        eprintln!("{marker} worker={worker_digest} actions={worker_actions} ac_misses={misses}");
+        outcomes.len()
+    } else {
+        outcomes
+            .iter()
+            .filter(|outcome| outcome.remote().is_some())
+            .count()
+    }
+}
+
+fn verify_slug_result(result: &InstalledBuildResult, remote_count: usize) {
+    const SLUG_OUTPUT: &str = "app/slug_cli_v2/slug";
+    const MAX_EXECUTABLE_BYTES: u64 = 256 * 1024 * 1024;
+
+    let plan = result.inputs().plan().unwrap();
+    let steps = plan.actions();
+    let mut binaries = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| {
+            let action = step.action();
+            let owner = action.context().owner().label();
+            action.mnemonic() == "Rustc"
+                && owner.package().repo().is_root()
+                && owner.package().package().as_str() == "app/slug_cli_v2"
+                && owner.target().as_str() == "slug"
+        })
+        .flat_map(|(index, step)| {
+            step.action()
+                .outputs()
+                .iter()
+                .filter(|output| output.root_relative_path() == SLUG_OUTPUT)
+                .map(move |output| (index, output))
+        });
+    let (index, output) = binaries
+        .next()
+        .expect("missing the exact Slug Rustc output");
+    assert!(binaries.next().is_none(), "ambiguous Slug Rustc output");
+
+    let rustc = result.output().unwrap().results()[index]
+        .remote()
+        .expect("Slug Rustc must cross REAPI");
+    assert_eq!(rustc.evidence.ac_misses, 1);
+    assert_eq!(rustc.evidence.ac_hits, 0);
+    let expected = rustc
+        .result
+        .output_files()
+        .iter()
+        .find(|file| file.path() == output.path())
+        .expect("worker omitted the declared Slug executable");
+    assert!(expected.is_executable());
+    let digest = expected.digest();
+    let size = digest.size_bytes();
+    assert!((64..=MAX_EXECUTABLE_BYTES).contains(&size));
+
+    let published = result
+        .published_outputs()
+        .iter()
+        .find(|group| group.action_index() == index && group.outputs().outputs().contains(output))
+        .expect("the requested Slug executable was not published")
+        .outputs();
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(published.root().join(SLUG_OUTPUT))
+        .unwrap();
+    let metadata = file.metadata().unwrap();
+    assert!(metadata.is_file() && metadata.permissions().mode() & 0o100 != 0);
+    assert_eq!(metadata.len(), size);
+    let mut bytes = vec![0; usize::try_from(size).unwrap()];
+    file.read_exact(&mut bytes).unwrap();
+    assert_eq!(file.read(&mut [0]).unwrap(), 0);
+    digest
+        .verify_bytes(&bytes)
+        .expect("published Slug differs from the verified REAPI result");
+    assert_eq!(&bytes[..7], b"\x7fELF\x02\x01\x01");
+    assert!(matches!(&bytes[16..20], [2 | 3, 0, 62, 0]));
+    eprintln!(
+        "INSTALLED_SLUG_BUILD planned={} remote={remote_count} rustc={} executable={digest}",
+        steps.len(),
+        rustc.action_digest,
+    );
 }

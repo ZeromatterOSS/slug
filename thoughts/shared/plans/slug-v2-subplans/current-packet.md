@@ -57,6 +57,11 @@ REAPI receipts, including 261 native support actions. Both runs give the same
 generation, compiler and Tree digests. Durable CAS retains about 1.12 GB under
 the 8 GiB scratch guard.
 
+The whole `:slug` O3 Build reaches the protected source deadline at 1,203.31 s
+before REAPI. It records 18 writer handoffs, 2,960 graph needs and 2,840
+certificate hits. Both NativeLink stores remain empty. The gate verifies the
+published executable against its exact Rustc result when the Build completes.
+
 The opt-in static O3 worker renders both manifests, creates the physical
 SymlinkTree, and reads virtual RunfilesTree metadata from bound inputs. The
 client checks exact topology, mode and digest. Fresh and warm NativeLink
