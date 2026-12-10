@@ -44,6 +44,7 @@ use binding::BoundInputs;
 use binding::validate_paths;
 
 mod native_support_worker;
+pub use native_support_worker::NativeSupportWorker;
 mod output_staging;
 mod runfiles_manifest_worker;
 use runfiles_manifest_worker::RunfilesManifestTemplate;
@@ -58,7 +59,7 @@ pub use result::LocalManifestResult;
 /// Immutable remote policy. Each Core attempt creates an independent session.
 pub struct ActionChainReapiTransport {
     config: RemoteConfig,
-    native_support_worker: Option<ReapiBlob>,
+    native_support_worker: Option<NativeSupportWorker>,
 }
 
 /// Remote and local outcomes in plan order, exposed only after native acceptance.
@@ -350,11 +351,20 @@ fn protocol(value: impl Into<String>) -> RemoteExecutionError {
 
 impl ActionChainReapiTransport {
     pub fn new(config: RemoteConfig) -> Result<Self, RemoteExecutionError> {
+        Self::new_with_verified_worker(config, None)
+    }
+
+    /// Select a worker already verified and retained by the installed startup.
+    #[doc(hidden)]
+    pub fn new_with_verified_worker(
+        config: RemoteConfig,
+        worker: Option<&NativeSupportWorker>,
+    ) -> Result<Self, RemoteExecutionError> {
         // Share the established policy allowlist, without opening a connection.
         SourceReapiTransport::new(config.clone())?;
         Ok(Self {
             config,
-            native_support_worker: None,
+            native_support_worker: worker.cloned(),
         })
     }
 
@@ -366,8 +376,10 @@ impl ActionChainReapiTransport {
         expected: &ReapiDigest,
     ) -> Result<Self, RemoteExecutionError> {
         let mut transport = Self::new(config)?;
-        transport.native_support_worker =
-            Some(native_support_worker::pinned_worker(image, expected)?);
+        transport.native_support_worker = Some(NativeSupportWorker::from_pinned_image(
+            std::borrow::Cow::Owned(image),
+            expected,
+        )?);
         Ok(transport)
     }
 }
@@ -619,7 +631,9 @@ impl ActionChainTransport for ActionChainReapiTransport {
                     &inputs,
                     &self.config.default_exec_properties,
                     args_context,
-                    self.native_support_worker.as_ref(),
+                    self.native_support_worker
+                        .as_ref()
+                        .map(NativeSupportWorker::blob),
                 )?;
                 let endpoint =
                     tonic_endpoint(self.config.executor.as_deref().expect("validated executor"))?;

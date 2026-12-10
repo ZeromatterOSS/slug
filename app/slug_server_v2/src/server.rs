@@ -438,6 +438,7 @@ pub fn serve_managed_listener(
     workspace.require_runtime_workspace(runtime.workspace())?;
     let daemon = Daemon::from_runtime(
         runtime,
+        workspace.native_support_worker().cloned(),
         #[cfg(test)]
         None,
     );

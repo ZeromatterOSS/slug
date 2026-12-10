@@ -99,6 +99,12 @@ pub(in crate::runtime) use regular_file::read_host_file_with_known_shas_allowanc
 pub(in crate::runtime) use regular_file::read_open_regular_file;
 #[cfg(target_os = "linux")]
 pub(in crate::runtime) use regular_file::read_open_regular_file_after_attempt;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use scope::InstalledCommandClock;
 pub(in crate::runtime) use scope::SourceBufferReservation;
 pub(in crate::runtime) use scope::SourceCounter;
 pub(in crate::runtime) use scope::SourceDecoderReservation;

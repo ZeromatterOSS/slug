@@ -27,9 +27,14 @@ use std::time::Instant;
 
 use anyhow::Context;
 use slug_core_v2::runtime::WorkspaceRuntime;
+#[cfg(test)]
+use slug_reapi_v2::NativeSupportWorker;
 use slug_server_v2::ManagedDaemonConnection;
+#[cfg(test)]
 use slug_server_v2::ManagedStartupProfile;
 use slug_server_v2::ManagedWorkspace;
+
+use super::InstalledAssets;
 
 pub(super) const CHILD_ROLE: &str = "--installed-daemon-startup-v1";
 const CONTROL: &str = ".slugd-installed";
@@ -58,9 +63,9 @@ pub(super) fn connect(
     base: &Path,
     workspace: &Path,
     helper: &'static [u8],
-    cquery_admission: Option<&'static [u8]>,
+    assets: &InstalledAssets,
 ) -> anyhow::Result<ManagedDaemonConnection> {
-    let profile = ManagedStartupProfile::for_installed_image(helper, cquery_admission)?;
+    let profile = assets.managed_profile(helper)?;
     let workspace = ManagedWorkspace::pin(
         workspace,
         open_workspace_root(Path::new("."))?,
@@ -169,7 +174,7 @@ fn commit_child_binding(
 pub(super) fn child(
     args: &[String],
     helper: &'static [u8],
-    cquery_admission: Option<&'static [u8]>,
+    assets: &InstalledAssets,
 ) -> anyhow::Result<()> {
     let stream = take_channel()?;
     let mut channel = Channel {
@@ -181,7 +186,7 @@ pub(super) fn child(
             Path::new(base),
             Path::new(workspace),
             helper,
-            cquery_admission,
+            assets,
             &mut channel,
         ),
         _ => Err(anyhow::anyhow!(
@@ -218,7 +223,7 @@ fn prepare(
     base: &Path,
     workspace: &Path,
     helper: &'static [u8],
-    cquery_admission: Option<&'static [u8]>,
+    assets: &InstalledAssets,
     channel: &mut Channel,
 ) -> anyhow::Result<Option<Prepared>> {
     let base = protected_base(base)?;
@@ -239,22 +244,32 @@ fn prepare(
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
 
-    let profile = ManagedStartupProfile::for_installed_image(helper, cquery_admission)?;
+    let profile = assets.managed_profile(helper)?;
     let workspace = ManagedWorkspace::pin(
         workspace,
         open_workspace_root(workspace)?,
         open_workspace_root,
         profile,
     )?;
-    // The child re-executes the same image and receives its embedded admission
-    // through the entry point.
-    let runtime = match cquery_admission {
-        Some(admission) => WorkspaceRuntime::new_for_installed_daemon_with_cquery_admission(
+    // The re-executed image selects its embedded assets again at its entry point.
+    let runtime = match assets {
+        InstalledAssets::Repository {
+            admission: Some(admission),
+        } => WorkspaceRuntime::new_for_installed_daemon_with_cquery_admission(
             workspace.path(),
             helper,
             admission,
         ),
-        None => WorkspaceRuntime::new_for_installed_daemon(workspace.path(), helper),
+        InstalledAssets::Repository { admission: None } => {
+            WorkspaceRuntime::new_for_installed_daemon(workspace.path(), helper)
+        }
+        InstalledAssets::Bootstrap { admission, .. } => {
+            WorkspaceRuntime::new_for_installed_bootstrap_daemon(
+                workspace.path(),
+                helper,
+                admission,
+            )
+        }
     }
     .map_err(|error| anyhow::anyhow!("{error:#}"))?;
     workspace.require_runtime_workspace(runtime.workspace())?;
@@ -689,9 +704,20 @@ mod tests {
         )
     }
 
-    fn pin_workspace(path: &Path, cquery_admission: Option<&'static [u8]>) -> ManagedWorkspace {
-        let profile =
-            ManagedStartupProfile::for_installed_image(b"test helper", cquery_admission).unwrap();
+    fn pin_workspace(
+        path: &Path,
+        cquery_admission: Option<&'static [u8]>,
+        worker: Option<NativeSupportWorker>,
+    ) -> ManagedWorkspace {
+        let profile = match worker {
+            Some(worker) => ManagedStartupProfile::for_installed_bootstrap(
+                b"test helper",
+                cquery_admission.unwrap(),
+                worker,
+            ),
+            None => ManagedStartupProfile::for_installed_image(b"test helper", cquery_admission),
+        }
+        .unwrap();
         ManagedWorkspace::pin(
             path,
             open_workspace_root(path).unwrap(),
@@ -707,7 +733,7 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let live = root.0.join(LIVE);
         let (mut parent, mut child) = channel_pair();
-        let workspace = pin_workspace(&root.0, None);
+        let workspace = pin_workspace(&root.0, None, None);
         assert!(!live.exists());
         parent.send(COMMIT, "").unwrap();
         generation
@@ -734,7 +760,7 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let live = root.0.join(LIVE);
         let (mut parent, mut child) = channel_pair();
-        let workspace = pin_workspace(&root.0, None);
+        let workspace = pin_workspace(&root.0, None, None);
         parent.stream.shutdown(Shutdown::Write).unwrap();
         assert!(
             generation
@@ -755,10 +781,10 @@ mod tests {
         let (mut generation, listener) = root.stage();
         let workspace = root.0.join("workspace");
         fs::create_dir(&workspace).unwrap();
-        let expected = pin_workspace(&workspace, None);
+        let expected = pin_workspace(&workspace, None, None);
         fs::rename(&workspace, root.0.join("moved")).unwrap();
         fs::create_dir(&workspace).unwrap();
-        let actual = pin_workspace(&workspace, None);
+        let actual = pin_workspace(&workspace, None, None);
         assert_eq!(expected.path(), actual.path());
 
         let live = root.0.join(LIVE);
@@ -780,8 +806,37 @@ mod tests {
     #[test]
     fn parent_refuses_a_different_startup_profile_before_commit() {
         let root = TestRoot::new();
-        let expected = pin_workspace(&root.0, None);
-        let actual = pin_workspace(&root.0, Some(b"test admission"));
+        let expected = pin_workspace(&root.0, None, None);
+        let actual = pin_workspace(&root.0, Some(b"test admission"), None);
+        assert_startup_profile_mismatch(&root, expected, actual);
+    }
+
+    #[test]
+    fn parent_refuses_a_different_native_worker_before_commit() {
+        let worker = |marker| {
+            // Synthetic ELF header for the startup binding only.
+            let mut image = vec![0; 120];
+            image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+            image[16..20].copy_from_slice(&[2, 0, 62, 0]);
+            image[32..40].copy_from_slice(&64u64.to_le_bytes());
+            image[54..58].copy_from_slice(&[56, 0, 1, 0]);
+            image[64] = 1;
+            image[68] = 1;
+            image[119] = marker;
+            let digest = slug_reapi_v2::ReapiDigest::of_bytes(&image);
+            NativeSupportWorker::from_pinned_image(std::borrow::Cow::Owned(image), &digest).unwrap()
+        };
+        let root = TestRoot::new();
+        let expected = pin_workspace(&root.0, Some(b"test admission"), Some(worker(1)));
+        let actual = pin_workspace(&root.0, Some(b"test admission"), Some(worker(2)));
+        assert_startup_profile_mismatch(&root, expected, actual);
+    }
+
+    fn assert_startup_profile_mismatch(
+        root: &TestRoot,
+        expected: ManagedWorkspace,
+        actual: ManagedWorkspace,
+    ) {
         let (mut generation, listener) = root.stage();
         let stage = generation.path.clone();
         let live = root.0.join(LIVE);

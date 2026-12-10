@@ -1,5 +1,6 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load(":bootstrap_release.bzl", "bootstrap_bool_flag", "bootstrap_source")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -28,12 +29,85 @@ rust_test(
     visibility = ["//visibility:private"],
 )
 
+bootstrap_bool_flag(
+    name = "bootstrap_release",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "_bootstrap_release_enabled",
+    flag_values = {":bootstrap_release": "true"},
+    visibility = ["//visibility:private"],
+)
+
+filegroup(
+    name = "_bootstrap_input_unset",
+    srcs = [],
+    visibility = ["//visibility:private"],
+)
+
+label_flag(
+    name = "bootstrap_admission",
+    build_setting_default = ":_bootstrap_input_unset",
+)
+
+label_flag(
+    name = "bootstrap_worker_pin",
+    build_setting_default = ":_bootstrap_input_unset",
+)
+
+bootstrap_source(
+    name = "_bootstrap_admission",
+    source = ":bootstrap_admission",
+    visibility = ["//visibility:private"],
+)
+
+bootstrap_source(
+    name = "_bootstrap_worker_pin",
+    source = ":bootstrap_worker_pin",
+    visibility = ["//visibility:private"],
+)
+
+_BOOTSTRAP_HELPER = "//app/slug_repository_helper_v2"
+_BOOTSTRAP_WORKER = "//app/slug_reapi_v2/worker:native_support_worker"
+
 rust_binary(
     name = "slug",
-    crate_root = "src/main.rs",
+    srcs = select({
+        ":_bootstrap_release_enabled": ["bootstrap_main.rs"],
+        "//conditions:default": ["src/main.rs"],
+    }),
+    compile_data = select({
+        ":_bootstrap_release_enabled": [
+            ":_bootstrap_admission",
+            ":_bootstrap_worker_pin",
+            _BOOTSTRAP_HELPER,
+            _BOOTSTRAP_WORKER,
+        ],
+        "//conditions:default": [],
+    }),
     crate_features = ["default"],
+    crate_root = select({
+        ":_bootstrap_release_enabled": "bootstrap_main.rs",
+        "//conditions:default": "src/main.rs",
+    }),
     edition = crate_edition(),
-    srcs = ["src/main.rs"],
+    rustc_env = select({
+        ":_bootstrap_release_enabled": {
+            "SLUG_BOOTSTRAP_ADMISSION": "$(execpath :_bootstrap_admission)",
+            "SLUG_BOOTSTRAP_HELPER": "$(execpath %s)" % _BOOTSTRAP_HELPER,
+            "SLUG_BOOTSTRAP_WORKER": "$(execpath %s)" % _BOOTSTRAP_WORKER,
+            "SLUG_BOOTSTRAP_WORKER_PIN": "$(execpath :_bootstrap_worker_pin)",
+        },
+        "//conditions:default": {},
+    }),
+    target_compatible_with = select({
+        ":_bootstrap_release_enabled": [
+            "@platforms//cpu:x86_64",
+            "@platforms//os:linux",
+        ],
+        "//conditions:default": [],
+    }),
     deps = [":slug_cli_v2"],
 )
 

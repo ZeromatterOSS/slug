@@ -624,9 +624,29 @@ impl WorkspaceRuntime {
     ))]
     pub(super) fn drive_installed_configured_replay<R: InstalledConfiguredReplayRoot>(
         &self,
+        request: NativeDemandRequestInputBundle,
+        root: R,
+        admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
+    ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        self.drive_installed_configured_replay_with_clock(
+            request,
+            root,
+            admission,
+            source_service::InstalledCommandClock::Cquery,
+        )
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn drive_installed_configured_replay_with_clock<R: InstalledConfiguredReplayRoot>(
+        &self,
         mut request: NativeDemandRequestInputBundle,
         root: R,
         admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
+        clock: source_service::InstalledCommandClock,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
         let budget = self.image_resources.descriptor_budget();
         let (runtime_policy, guest_policy) = admission
@@ -639,7 +659,7 @@ impl WorkspaceRuntime {
             request,
             root.clone(),
             slug_bzlmod_v2::SelectedScratchPolicy::plain(),
-            NativeDemandSourceScope::InstalledCquery,
+            NativeDemandSourceScope::Installed(clock),
         )?;
         loop {
             let claim = match outcome {

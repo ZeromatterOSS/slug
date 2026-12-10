@@ -12,20 +12,25 @@ fn bank() -> Arc<RepositoryRootResources> {
     .unwrap()
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
 #[tokio::test]
 async fn terminal_handoff_resumes_with_the_exact_permit_and_cleans_up_after_cancellation() {
-    let scope = source_service::SourceServiceScope::new_installed_cquery_command(
+    let scope = source_service::SourceServiceScope::new_installed_command(
         NormalizedAbsolutePath::new("/terminal-handoff").unwrap(),
         source_service::SourceServiceLimits::default(),
         source_service::SourceWorkBudget::staged_cquery_qualification(),
         bank(),
+        source_service::InstalledCommandClock::BootstrapBuild,
     )
     .unwrap();
     let handoff = TerminalSourceHandoff::default();
     let terminal_deadline = command_attempt_source_work(Some(&scope), &handoff, async {
         assert!(scope.terminal_permit().is_none());
-        let permit = scope.admit_terminal(std::num::NonZeroUsize::MIN).unwrap();
+        let work = Duration::from_secs(1_679);
+        let start = Instant::now();
+        let permit = scope
+            .admit_terminal(std::num::NonZeroUsize::new(1_379).unwrap())
+            .unwrap();
+        assert!((start + work..=Instant::now() + work).contains(&permit.work_deadline()));
         handoff.enter(permit.clone()).await?;
         assert!(scope.terminal_permit().is_some());
         assert_eq!(scope.work_deadline(), permit.work_deadline());

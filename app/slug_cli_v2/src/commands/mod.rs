@@ -33,6 +33,7 @@ use slug_commands_v2::CommandPlaceholderError;
 use slug_core_v2::error::json_escape;
 use slug_core_v2::runtime::ProcessHostOwner;
 use slug_core_v2::runtime::WorkspaceRuntime;
+use slug_reapi_v2::NativeSupportWorker;
 use slug_server_v2::DaemonRequest;
 use slug_server_v2::DaemonResponse;
 
@@ -74,7 +75,7 @@ impl DaemonConnection {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum RuntimeStartup {
     Generic,
     #[cfg(all(
@@ -84,12 +85,69 @@ pub(crate) enum RuntimeStartup {
     ))]
     Installed {
         helper: &'static [u8],
-        cquery_admission: Option<&'static [u8]>,
+        assets: InstalledAssets,
     },
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Clone)]
+pub(crate) enum InstalledAssets {
+    Repository {
+        admission: Option<&'static [u8]>,
+    },
+    Bootstrap {
+        admission: &'static [u8],
+        worker: NativeSupportWorker,
+    },
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl InstalledAssets {
+    fn worker(&self) -> Option<&NativeSupportWorker> {
+        match self {
+            Self::Repository { .. } => None,
+            Self::Bootstrap { worker, .. } => Some(worker),
+        }
+    }
+
+    fn managed_profile(
+        &self,
+        helper: &'static [u8],
+    ) -> anyhow::Result<slug_server_v2::ManagedStartupProfile> {
+        use slug_server_v2::ManagedStartupProfile;
+        match self {
+            Self::Repository { admission } => {
+                ManagedStartupProfile::for_installed_image(helper, *admission)
+            }
+            Self::Bootstrap { admission, worker } => {
+                ManagedStartupProfile::for_installed_bootstrap(helper, admission, worker.clone())
+            }
+        }
+    }
+}
+
 impl RuntimeStartup {
-    fn new_runtime(self, workspace: &Path) -> Result<WorkspaceRuntime, String> {
+    fn native_support_worker(&self) -> Option<&NativeSupportWorker> {
+        match self {
+            Self::Generic => None,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::Installed { assets, .. } => assets.worker(),
+        }
+    }
+
+    fn new_runtime(&self, workspace: &Path) -> Result<WorkspaceRuntime, String> {
         match self {
             Self::Generic => WorkspaceRuntime::new(workspace, ProcessHostOwner::native())
                 .map_err(|error| error.to_string()),
@@ -98,23 +156,25 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed {
-                helper,
-                cquery_admission,
-            } => match cquery_admission {
-                Some(admission) => {
-                    WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
-                        workspace, helper, admission,
-                    )
+            Self::Installed { helper, assets } => match assets {
+                InstalledAssets::Repository {
+                    admission: Some(admission),
+                } => WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
+                    workspace, helper, admission,
+                ),
+                InstalledAssets::Repository { admission: None } => {
+                    WorkspaceRuntime::new_with_installed_repository_launcher(workspace, helper)
                 }
-                None => WorkspaceRuntime::new_with_installed_repository_launcher(workspace, helper),
+                InstalledAssets::Bootstrap { admission, .. } => {
+                    WorkspaceRuntime::new_for_installed_bootstrap(workspace, helper, admission)
+                }
             }
             .map_err(|error| format!("{error:#}")),
         }
     }
 
     fn daemon_connection(
-        self,
+        &self,
         output_base: &Path,
         _workspace: &Path,
     ) -> anyhow::Result<DaemonConnection> {
@@ -132,11 +192,10 @@ impl RuntimeStartup {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed {
-                helper,
-                cquery_admission,
-            } => installed_daemon::connect(output_base, _workspace, helper, cquery_admission)
-                .map(DaemonConnection::Managed),
+            Self::Installed { helper, assets } => {
+                installed_daemon::connect(output_base, _workspace, helper, assets)
+                    .map(DaemonConnection::Managed)
+            }
         }
     }
 }
@@ -188,19 +247,12 @@ where
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    if let RuntimeStartup::Installed {
-        helper,
-        cquery_admission,
-    } = startup
+    if let RuntimeStartup::Installed { helper, assets } = &startup
         && args
             .first()
             .is_some_and(|arg| arg == installed_daemon::CHILD_ROLE)
     {
-        return serve_status(installed_daemon::child(
-            &args[1..],
-            helper,
-            cquery_admission,
-        ));
+        return serve_status(installed_daemon::child(&args[1..], helper, assets));
     }
     // Preserve the last complete output-base option, wherever it appears.
     let mut output_base = None;

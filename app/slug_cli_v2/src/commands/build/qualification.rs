@@ -123,7 +123,10 @@ fn qualify_installed_build(target: InstalledBuildQualification, use_native_worke
     );
     let runtime = RuntimeStartup::Installed {
         helper: Box::leak(helper.into_boxed_slice()),
-        cquery_admission: Some(include_bytes!(env!("SLUG_CQUERY_ADMISSION_FILE"))),
+        assets: super::super::InstalledAssets::Repository {
+            admission: Some(include_bytes!(env!("SLUG_CQUERY_ADMISSION_FILE"))),
+            worker: None,
+        },
     }
     .new_runtime(&workspace)
     .unwrap();

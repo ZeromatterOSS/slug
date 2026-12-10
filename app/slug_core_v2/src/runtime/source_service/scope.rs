@@ -243,6 +243,35 @@ struct ScopeState {
     census: Option<super::source_charge_census::CensusState>,
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Clone, Copy)]
+pub(in crate::runtime) enum InstalledCommandClock {
+    Cquery,
+    BootstrapBuild,
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    ProtectedBuildQualification,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl InstalledCommandClock {
+    pub(in crate::runtime) fn uses_terminal_clock(self) -> bool {
+        match self {
+            Self::Cquery => false,
+            Self::BootstrapBuild => true,
+            #[cfg(feature = "installed-cquery-diagnostic")]
+            Self::ProtectedBuildQualification => true,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum SourceCommandClock {
     Default,
@@ -251,7 +280,7 @@ enum SourceCommandClock {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    InstalledCqueryQualification,
+    Installed(InstalledCommandClock),
 }
 
 impl SourceCommandClock {
@@ -265,18 +294,40 @@ impl SourceCommandClock {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::InstalledCqueryQualification => {
+            Self::Installed(InstalledCommandClock::Cquery) => {
                 #[cfg(feature = "installed-cquery-diagnostic")]
                 let seconds = 1_200;
                 #[cfg(not(feature = "installed-cquery-diagnostic"))]
                 let seconds = 54;
                 Duration::from_secs(seconds)
             }
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::Installed(InstalledCommandClock::BootstrapBuild) => Duration::from_secs(1_200),
+            #[cfg(all(
+                feature = "installed-cquery-diagnostic",
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::Installed(InstalledCommandClock::ProtectedBuildQualification) => {
+                Duration::from_secs(1_200)
+            }
         }
     }
 }
 
-#[cfg(any(test, feature = "installed-cquery-diagnostic"))]
+#[cfg(any(
+    test,
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )
+))]
 fn terminal_work_for_actions(actions: NonZeroUsize) -> Duration {
     // Reserve time for chain preflight and publication alongside the work
     // allowance for each declared action. The whole chain shares one deadline.
@@ -627,7 +678,6 @@ impl SourceServiceScope {
         _actions: NonZeroUsize,
     ) -> Result<TerminalSourcePermit, SourceServiceError> {
         #[cfg(all(
-            feature = "installed-cquery-diagnostic",
             target_os = "linux",
             target_arch = "x86_64",
             target_pointer_width = "64"
@@ -636,7 +686,6 @@ impl SourceServiceScope {
             self.admit_terminal_with_work(terminal_work_for_actions(_actions))
         }
         #[cfg(not(all(
-            feature = "installed-cquery-diagnostic",
             target_os = "linux",
             target_arch = "x86_64",
             target_pointer_width = "64"
@@ -644,29 +693,17 @@ impl SourceServiceScope {
         Err(SourceServiceError::UnsupportedSourceOwner)
     }
 
-    #[cfg(any(
-        all(
-            test,
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        ),
-        all(
-            feature = "installed-cquery-diagnostic",
-            target_os = "linux",
-            target_arch = "x86_64",
-            target_pointer_width = "64"
-        )
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
     ))]
     fn admit_terminal_with_work(
         self: &Arc<Self>,
         work: Duration,
     ) -> Result<TerminalSourcePermit, SourceServiceError> {
         if !self.command.as_ref().is_some_and(|command| {
-            matches!(
-                command.clock,
-                SourceCommandClock::InstalledCqueryQualification
-            )
+            matches!(command.clock, SourceCommandClock::Installed(profile) if profile.uses_terminal_clock())
         }) {
             return Err(SourceServiceError::UnsupportedSourceOwner);
         }
@@ -1138,10 +1175,7 @@ impl SourceServiceScope {
         if first
             && result == Err(limit_error)
             && let Some(command) = &self.command
-            && matches!(
-                command.clock,
-                SourceCommandClock::InstalledCqueryQualification
-            )
+            && matches!(command.clock, SourceCommandClock::Installed(_))
         {
             use std::io::Write;
 

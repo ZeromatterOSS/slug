@@ -1,6 +1,10 @@
 //! DICE-owned source preparation for selected actions and requested forests.
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 use std::sync::Weak;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use std::sync::atomic::AtomicU64;
@@ -13,7 +17,11 @@ use slug_build_api_v2::AnalysisArtifact;
 
 use super::source_staging::checked_build_frontier;
 use super::source_staging::observe_declared_sources;
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 use super::source_staging::source_need_fits_batch;
 use super::*;
 use crate::runtime::ActionPrerequisitePlan;
@@ -124,13 +132,21 @@ enum ActionSelection {
     Requested,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[derive(Default)]
 pub(super) struct ActionSourceLookahead {
     state: Mutex<ActionSourceLookaheadState>,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[derive(Default)]
 enum ActionSourceLookaheadState {
     #[default]
@@ -139,7 +155,11 @@ enum ActionSourceLookaheadState {
     Spent,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 struct ActionSourceLookaheadSeed {
     key: ActionChainStagingKey,
     scope: Weak<source_service::SourceServiceScope>,
@@ -147,7 +167,11 @@ struct ActionSourceLookaheadSeed {
     observations: PathObservationEpoch,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 impl ActionSourceLookahead {
     pub(super) fn clear(&self) {
         let mut state = self.state.lock().unwrap();
@@ -157,14 +181,22 @@ impl ActionSourceLookahead {
     }
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[derive(Clone)]
 pub(super) struct ActionSourceLookaheadFrame {
     store: Arc<ActionSourceLookahead>,
     scope: Arc<source_service::SourceServiceScope>,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 impl ActionSourceLookaheadFrame {
     pub(super) fn new(
         store: Arc<ActionSourceLookahead>,
@@ -215,25 +247,41 @@ impl ActionSourceLookaheadFrame {
     }
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 pub(super) enum ActionSourceLookaheadOutcome {
     Inactive,
     Needs(slug_bzlmod_v2::SourcePreparationNeeds),
     Replan,
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 struct ActionSourceLookaheadKey(ActionChainStagingKey);
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 impl fmt::Display for ActionSourceLookaheadKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "action-source-lookahead:{}", self.0)
     }
 }
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[async_trait]
 impl Key for ActionSourceLookaheadKey {
     type Value = Option<slug_bzlmod_v2::SourcePreparationNeeds>;
@@ -317,9 +365,17 @@ impl ActionSelection {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 struct ActionChainPlanningKey(ActionChainStagingKey);
 
-#[cfg(feature = "installed-cquery-diagnostic")]
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 type PlannedActionSources = Arc<SmallSet<AnalysisArtifact>>;
-#[cfg(not(feature = "installed-cquery-diagnostic"))]
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+)))]
 type PlannedActionSources = SmallSet<AnalysisArtifact>;
 
 // Source demand advances independently from the analyzed build frontier.
@@ -395,7 +451,6 @@ impl ActionChainStagingKey {
     }
 
     #[cfg(all(
-        feature = "installed-cquery-diagnostic",
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
@@ -406,7 +461,11 @@ impl ActionChainStagingKey {
 
     /// This attempt can issue source path demands only. The caller discards
     /// its activation closure before re-entering the full root on `Replan`.
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     pub(super) async fn provisional_source_needs(
         &self,
         tx: &mut dice::DiceTransaction,
@@ -454,7 +513,11 @@ impl ActionChainStagingKey {
         .await?
         {
             PreparationOutcome::Need(need) => {
-                #[cfg(feature = "installed-cquery-diagnostic")]
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
                 if matches!(self.selection, ActionSelection::Requested)
                     && planned.plan.is_ok()
                     && source_need_fits_batch(&need)
@@ -922,11 +985,16 @@ fn qualification_staging_distinguishes_ready_and_interrupted_phases() {
     assert_eq!(snapshot, [(2, 1), (1, 0), (0, 0), (0, 0)]);
 }
 
-#[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 #[test]
 fn action_source_lookahead_is_single_use_and_exact_scope_owned() {
     let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
-    let now = Instant::now();
+    let now = std::time::Instant::now();
     let deadline = now + std::time::Duration::from_secs(10);
     let scope = || {
         source_service::SourceServiceScope::new_for_test(

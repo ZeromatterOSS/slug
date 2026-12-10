@@ -100,7 +100,10 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
     };
     // Validate the entire immutable Execute policy before daemon startup or dispatch.
     let transport = if remote.mode() == RemoteMode::Execute {
-        match ActionChainReapiTransport::new(remote.clone()) {
+        match ActionChainReapiTransport::new_with_verified_worker(
+            remote.clone(),
+            startup.native_support_worker(),
+        ) {
             Ok(transport) => Some(transport),
             Err(error) => {
                 eprint!(

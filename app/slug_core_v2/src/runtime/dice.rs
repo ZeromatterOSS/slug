@@ -585,6 +585,12 @@ pub struct WorkspaceRuntime {
         target_pointer_width = "64"
     ))]
     installed_cquery_admission: Option<super::installed_cquery_admission::InstalledCqueryAdmission>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    installed_bootstrap_build: bool,
     scratch_resources: slug_bzlmod_v2::SelectedScratchResources,
     // Retained now so the request-projection packet cannot accidentally create
     // a second process owner at observation time.
@@ -1275,7 +1281,7 @@ enum NativeDemandSourceScope<'a> {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    InstalledCquery,
+    Installed(source_service::InstalledCommandClock),
 }
 
 #[allow(dead_code)]
@@ -1321,6 +1327,10 @@ struct NativeDemandAbortGuard<'a> {
     attempt: Option<NativeDemandAttempt>,
     phase: NativeDemandAbortPhase,
     qualification_graph: Option<QualificationGraphProgress>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    action_source_lookahead: Option<Arc<action_chain_staging::ActionSourceLookahead>>,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    used_action_source_lookahead: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1398,8 +1408,6 @@ struct QualificationGraphProgress {
     last_need: Option<QualificationNeed>,
     #[cfg(feature = "installed-cquery-diagnostic")]
     action_staging: Arc<action_chain_staging::QualificationActionStaging>,
-    #[cfg(feature = "installed-cquery-diagnostic")]
-    action_source_lookahead: Arc<action_chain_staging::ActionSourceLookahead>,
     #[cfg(feature = "installed-cquery-diagnostic")]
     action_source_rounds: u32,
 }
@@ -1562,7 +1570,7 @@ const MAX_NATIVE_REVISION_RETRIES: usize = 8;
 #[allow(dead_code)]
 enum CommandAttemptResult<T> {
     Retry(slug_bzlmod_v2::SourcePreparationNeeds),
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     RetryWhole,
     PrepareSelected(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     ClaimExtension(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
@@ -1615,7 +1623,7 @@ struct NativeCommandCompletionContext<'a, 'runtime> {
     transaction: &'a dice::DiceTransaction,
     selected_repository_requests: &'a [Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>],
     selected_repository_results: &'a slug_bzlmod_v2::RepositoryMaterializationResultEpoch,
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     used_action_source_lookahead: bool,
 }
 
@@ -1744,7 +1752,7 @@ trait NativeCommandRoot: Clone {
         Ok(None)
     }
 
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     fn provisional_source_needs<'a>(
         &'a self,
         _transaction: &'a mut dice::DiceTransaction,
@@ -6851,6 +6859,53 @@ impl WorkspaceRuntime {
         Self::new_installed(workspace, helper, Some(admission), true)
     }
 
+    /// Install the embedded bootstrap authority for the one-shot Build command.
+    #[doc(hidden)]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn new_for_installed_bootstrap(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+        admission: &'static [u8],
+    ) -> anyhow::Result<Self> {
+        Self::new_installed_bootstrap(workspace, helper, admission, false)
+    }
+
+    /// Install the embedded bootstrap authority for the managed Build daemon.
+    #[doc(hidden)]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub fn new_for_installed_bootstrap_daemon(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+        admission: &'static [u8],
+    ) -> anyhow::Result<Self> {
+        Self::new_installed_bootstrap(workspace, helper, admission, true)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn new_installed_bootstrap(
+        workspace: impl Into<PathBuf>,
+        helper: &'static [u8],
+        admission: &'static [u8],
+        retain_decoded_archives: bool,
+    ) -> anyhow::Result<Self> {
+        let mut runtime =
+            Self::new_installed(workspace, helper, Some(admission), retain_decoded_archives)?;
+        runtime.installed_bootstrap_build = true;
+        Ok(runtime)
+    }
+
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -7086,6 +7141,12 @@ impl WorkspaceRuntime {
                 target_pointer_width = "64"
             ))]
             installed_cquery_admission: None,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            installed_bootstrap_build: false,
             scratch_resources,
             workspace,
             process_host,
@@ -7242,7 +7303,7 @@ impl WorkspaceRuntime {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            NativeDemandSourceScope::InstalledCquery => self.new_installed_cquery_source_scope(),
+            NativeDemandSourceScope::Installed(clock) => self.new_installed_source_scope(clock),
         };
         let (command_scope, owns_command_scope) = match scope {
             Ok(scope) => scope,
@@ -7586,7 +7647,11 @@ impl WorkspaceRuntime {
                 if let Some(graph) = &mut guard.qualification_graph {
                     graph.start_root();
                 }
-                #[cfg(feature = "installed-cquery-diagnostic")]
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
                 let root_outcome = {
                     use action_chain_staging::ActionSourceLookaheadOutcome;
                     let lookahead = match guard.action_source_lookahead_frame() {
@@ -7596,6 +7661,8 @@ impl WorkspaceRuntime {
                     match lookahead {
                         ActionSourceLookaheadOutcome::Inactive => attempt_root.compute(&mut transaction).await,
                         ActionSourceLookaheadOutcome::Needs(needs) => {
+                            guard.used_action_source_lookahead = true;
+                            #[cfg(feature = "installed-cquery-diagnostic")]
                             if let Some(graph) = &mut guard.qualification_graph {
                                 graph.action_source_rounds = graph.action_source_rounds.saturating_add(1);
                             }
@@ -7609,7 +7676,11 @@ impl WorkspaceRuntime {
                         }
                     }
                 };
-                #[cfg(not(feature = "installed-cquery-diagnostic"))]
+                #[cfg(not(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                )))]
                 let root_outcome = attempt_root.compute(&mut transaction).await;
                 if let Some(graph) = &mut guard.qualification_graph {
                     graph.finish_root(&root_outcome);
@@ -7818,10 +7889,12 @@ impl WorkspaceRuntime {
                                 .selected
                                 .repository_requests(),
                             selected_repository_results: &prepared.snapshot.repository_results,
-                            #[cfg(feature = "installed-cquery-diagnostic")]
-                            used_action_source_lookahead: guard.qualification_graph
-                                .as_ref()
-                                .is_some_and(|graph| graph.action_source_rounds != 0),
+                            #[cfg(all(
+                                target_os = "linux",
+                                target_arch = "x86_64",
+                                target_pointer_width = "64"
+                            ))]
+                            used_action_source_lookahead: guard.used_action_source_lookahead,
                         };
                         #[cfg(all(
                             target_os = "linux",
@@ -8041,7 +8114,11 @@ impl WorkspaceRuntime {
             }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
-                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    #[cfg(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    ))]
                     guard.clear_action_source_lookahead();
                     if let Some(graph) = &mut guard.qualification_graph {
                         graph.set_phase(QualificationGraphPhase::Claim);
@@ -8124,7 +8201,11 @@ impl WorkspaceRuntime {
                     });
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, Some(&progress));
-                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    #[cfg(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    ))]
                     if needs.only_path_observations().is_none()
                         || !matches!(&progress, Ok(NativeDemandProgress::Paths))
                     {
@@ -8136,12 +8217,20 @@ impl WorkspaceRuntime {
                         return guard.abort(error);
                     }
                 }
-                #[cfg(feature = "installed-cquery-diagnostic")]
+                #[cfg(all(
+                    target_os = "linux",
+                    target_arch = "x86_64",
+                    target_pointer_width = "64"
+                ))]
                 CommandAttemptResult::RetryWhole => {
                     guard.clear_action_source_lookahead();
                 }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
-                    #[cfg(feature = "installed-cquery-diagnostic")]
+                    #[cfg(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    ))]
                     guard.clear_action_source_lookahead();
                     let command = guard.command.as_mut().unwrap();
                     command.forget_attempt_inputs();
@@ -10388,7 +10477,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
         let qualification_graph = command
             .command_scope
             .as_ref()
-            .and_then(|scope| scope.installed_cquery_progress())
+            .filter(|scope| scope.reports_qualification_graph())
             .map(|_| QualificationGraphProgress::default());
         #[cfg(not(all(
             target_os = "linux",
@@ -10396,11 +10485,34 @@ impl<'a> NativeDemandAbortGuard<'a> {
             target_pointer_width = "64"
         )))]
         let qualification_graph = None;
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let action_source_lookahead = (command.owns_command_scope
+            && command
+                .command_scope
+                .as_ref()
+                .is_some_and(|scope| scope.allows_action_source_lookahead()))
+        .then(|| Arc::new(action_chain_staging::ActionSourceLookahead::default()));
         Self {
             command: Some(command),
             attempt: None,
             phase: NativeDemandAbortPhase::Restorable,
             qualification_graph,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            action_source_lookahead,
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            used_action_source_lookahead: false,
         }
     }
 
@@ -10431,29 +10543,37 @@ impl<'a> NativeDemandAbortGuard<'a> {
         #[cfg(feature = "installed-cquery-diagnostic")]
         if let Some(graph) = &self.qualification_graph {
             data.data.set(graph.action_staging.clone());
-            if let Some(frame) = self.action_source_lookahead_frame() {
-                data.data.set(frame);
-            }
+        }
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if let Some(frame) = self.action_source_lookahead_frame() {
+            data.data.set(frame);
         }
         Ok(data)
     }
 
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     fn action_source_lookahead_frame(
         &self,
     ) -> Option<action_chain_staging::ActionSourceLookaheadFrame> {
-        let graph = self.qualification_graph.as_ref()?;
+        let store = self.action_source_lookahead.as_ref()?;
         let scope = self.command().command_scope.as_ref()?;
+        if !scope.allows_action_source_lookahead() {
+            return None;
+        }
         Some(action_chain_staging::ActionSourceLookaheadFrame::new(
-            graph.action_source_lookahead.clone(),
+            store.clone(),
             scope.clone(),
         ))
     }
 
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     fn clear_action_source_lookahead(&self) {
-        if let Some(graph) = &self.qualification_graph {
-            graph.action_source_lookahead.clear();
+        if let Some(store) = &self.action_source_lookahead {
+            store.clear();
         }
     }
 

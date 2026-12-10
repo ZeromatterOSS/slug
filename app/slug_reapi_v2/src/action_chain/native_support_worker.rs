@@ -1,5 +1,7 @@
 //! Identity and routing shared by the declared native support actions.
 
+use std::borrow::Cow;
+
 use super::*;
 use crate::source_spawn::configured_platform_properties;
 
@@ -8,22 +10,37 @@ const WORKER_PLATFORM_PROPERTY: &str = "slug-native-support-abi";
 const WORKER_ABI: &str = "linux-x86_64-v1";
 const MAX_WORKER_BYTES: usize = 2 * 1024 * 1024;
 
-pub(super) fn pinned_worker(
-    image: Vec<u8>,
-    expected: &ReapiDigest,
-) -> Result<ReapiBlob, RemoteExecutionError> {
-    if !(64..=MAX_WORKER_BYTES).contains(&image.len()) || !static_linux_x86_64(&image) {
-        return Err(command_error(
-            "native support worker requires a bounded static Linux x86_64 ELF",
-        ));
+/// An immutable worker admitted by its ELF shape and its full REAPI digest.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct NativeSupportWorker(Arc<ReapiBlob>);
+
+impl NativeSupportWorker {
+    pub fn from_pinned_image(
+        image: Cow<'_, [u8]>,
+        expected: &ReapiDigest,
+    ) -> Result<Self, RemoteExecutionError> {
+        if !(64..=MAX_WORKER_BYTES).contains(&image.len()) || !static_linux_x86_64(&image) {
+            return Err(command_error(
+                "native support worker requires a bounded static Linux x86_64 ELF",
+            ));
+        }
+        let blob = ReapiBlob::from_bytes(image.into_owned());
+        if blob.digest() != expected {
+            return Err(command_error(
+                "native support worker differs from its pinned digest",
+            ));
+        }
+        Ok(Self(Arc::new(blob)))
     }
-    let blob = ReapiBlob::from_bytes(image);
-    if blob.digest() != expected {
-        return Err(command_error(
-            "native support worker differs from its pinned digest",
-        ));
+
+    pub fn digest(&self) -> &ReapiDigest {
+        self.blob().digest()
     }
-    Ok(blob)
+
+    pub(super) fn blob(&self) -> &ReapiBlob {
+        &self.0
+    }
 }
 
 fn static_linux_x86_64(image: &[u8]) -> bool {
@@ -138,4 +155,85 @@ pub(super) fn fixture_transport() -> (ActionChainReapiTransport, ReapiDigest) {
     let transport =
         ActionChainReapiTransport::with_native_support_worker(config, bytes, &digest).unwrap();
     (transport, digest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn worker_image() -> Vec<u8> {
+        // A single executable PT_LOAD. No test invokes this synthetic header.
+        let mut image = vec![0; 120];
+        image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        image[16..20].copy_from_slice(&[2, 0, 62, 0]);
+        image[32..40].copy_from_slice(&64u64.to_le_bytes());
+        image[54..56].copy_from_slice(&56u16.to_le_bytes());
+        image[56..58].copy_from_slice(&1u16.to_le_bytes());
+        image[64..68].copy_from_slice(&1u32.to_le_bytes());
+        image[68] = 1;
+        image
+    }
+
+    #[test]
+    fn pinned_worker_requires_static_elf_and_exact_digest() {
+        let image = worker_image();
+        let digest = ReapiDigest::of_bytes(&image);
+        let worker =
+            NativeSupportWorker::from_pinned_image(Cow::Borrowed(&image), &digest).unwrap();
+        assert_eq!(worker.digest(), &digest);
+
+        let mut changed = image.clone();
+        changed[63] = 1;
+        assert!(matches!(
+            NativeSupportWorker::from_pinned_image(Cow::Owned(changed), &digest),
+            Err(RemoteExecutionError::Command(message))
+                if message == "native support worker differs from its pinned digest"
+        ));
+
+        let mut dynamic = image;
+        dynamic[64..68].copy_from_slice(&3u32.to_le_bytes());
+        let digest = ReapiDigest::of_bytes(&dynamic);
+        assert!(matches!(
+            NativeSupportWorker::from_pinned_image(Cow::Owned(dynamic), &digest),
+            Err(RemoteExecutionError::Command(message))
+                if message == "native support worker requires a bounded static Linux x86_64 ELF"
+        ));
+    }
+
+    #[test]
+    fn verified_worker_is_shared_by_transport_instances() {
+        let image = worker_image();
+        let digest = ReapiDigest::of_bytes(&image);
+        let worker =
+            NativeSupportWorker::from_pinned_image(Cow::Borrowed(&image), &digest).unwrap();
+        let config = RemoteConfig::from_args(&["--remote_executor=grpc://127.0.0.1:8980"]).unwrap();
+        for _ in 0..2 {
+            let transport =
+                ActionChainReapiTransport::new_with_verified_worker(config.clone(), Some(&worker))
+                    .unwrap();
+            let configured = transport.native_support_worker.as_ref().unwrap();
+            assert!(Arc::ptr_eq(&worker.0, &configured.0));
+        }
+        assert!(
+            ActionChainReapiTransport::new(config.clone())
+                .unwrap()
+                .native_support_worker
+                .is_none()
+        );
+
+        let legacy =
+            ActionChainReapiTransport::with_native_support_worker(config, image, &digest).unwrap();
+        assert_eq!(
+            legacy.native_support_worker.as_ref().unwrap().digest(),
+            &digest
+        );
+        assert!(matches!(
+            ActionChainReapiTransport::with_native_support_worker(
+                RemoteConfig::from_args(&[]).unwrap(),
+                Vec::new(),
+                &digest,
+            ),
+            Err(RemoteExecutionError::MissingExecutor)
+        ));
+    }
 }

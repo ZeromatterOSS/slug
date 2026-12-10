@@ -96,14 +96,15 @@ impl SourceServiceScope {
         )
     }
 
-    /// Own the installed cquery clock fixed by the build profile.
-    pub(in crate::runtime) fn new_installed_cquery_command(
+    /// Own the clock fixed by the installed command profile.
+    pub(in crate::runtime) fn new_installed_command(
         workspace: NormalizedAbsolutePath,
         limits: SourceServiceLimits,
         work: SourceWorkBudget,
         resources: Arc<RepositoryRootResources>,
+        profile: InstalledCommandClock,
     ) -> Result<Arc<Self>, SourceServiceError> {
-        let clock = SourceCommandClock::InstalledCqueryQualification;
+        let clock = SourceCommandClock::Installed(profile);
         let work_deadline = Instant::now() + clock.work();
         Self::new_owned_command(
             workspace,
@@ -172,12 +173,26 @@ impl SourceServiceScope {
         self.command.as_ref().map(|command| &command.resources)
     }
 
+    pub(in crate::runtime) fn allows_action_source_lookahead(&self) -> bool {
+        match self.command.as_ref().map(|command| command.clock) {
+            Some(SourceCommandClock::Installed(profile)) => {
+                profile.uses_terminal_clock() || cfg!(feature = "installed-cquery-diagnostic")
+            }
+            _ => false,
+        }
+    }
+
+    pub(in crate::runtime) fn reports_qualification_graph(&self) -> bool {
+        match self.command.as_ref().map(|command| command.clock) {
+            Some(SourceCommandClock::Installed(InstalledCommandClock::Cquery)) => true,
+            Some(SourceCommandClock::Installed(_)) => cfg!(feature = "installed-cquery-diagnostic"),
+            _ => false,
+        }
+    }
+
     pub(in crate::runtime) fn installed_cquery_progress(&self) -> Option<(u64, u64)> {
         let command = self.command.as_ref()?;
-        if !matches!(
-            command.clock,
-            SourceCommandClock::InstalledCqueryQualification
-        ) {
+        if !matches!(command.clock, SourceCommandClock::Installed(_)) {
             return None;
         }
         Some((
@@ -271,6 +286,21 @@ fn command_control_bytes(workspace: &NormalizedAbsolutePath) -> Result<usize, So
 
 #[test]
 fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
+    let seconds = if cfg!(feature = "installed-cquery-diagnostic") {
+        1_200
+    } else {
+        54
+    };
+    assert_installed_clock_survives_writer_handoff(InstalledCommandClock::Cquery, seconds);
+}
+
+#[test]
+fn installed_bootstrap_clock_survives_writer_handoff_without_resetting_work() {
+    assert_installed_clock_survives_writer_handoff(InstalledCommandClock::BootstrapBuild, 1_200);
+}
+
+#[cfg(test)]
+fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock, seconds: u64) {
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 
     let workspace = NormalizedAbsolutePath::new("/installed-cquery-clock").unwrap();
@@ -279,23 +309,25 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
             .unwrap();
     let limits = SourceServiceLimits::default();
     let start = Instant::now();
-    let scope = SourceServiceScope::new_installed_cquery_command(
+    let scope = SourceServiceScope::new_installed_command(
         workspace.clone(),
         limits,
         SourceWorkBudget::staged_cquery_qualification(),
         resources.clone(),
+        profile,
     )
     .unwrap();
+    let diagnostic = cfg!(feature = "installed-cquery-diagnostic");
+    let allows_lookahead = matches!(profile, InstalledCommandClock::BootstrapBuild) || diagnostic;
+    let reports_graph = matches!(profile, InstalledCommandClock::Cquery) || diagnostic;
+    assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
+    assert_eq!(scope.reports_qualification_graph(), reports_graph);
     let work = scope.work_deadline();
     let cleanup = scope.cleanup_deadline();
-    let expected = if cfg!(feature = "installed-cquery-diagnostic") {
-        Duration::from_secs(1_200)
-    } else {
-        Duration::from_secs(54)
-    };
+    let expected = Duration::from_secs(seconds);
     assert!((start + expected..=Instant::now() + expected).contains(&work));
     assert_eq!(cleanup - work, Duration::from_secs(3));
-    let clock = SourceCommandClock::InstalledCqueryQualification;
+    let clock = SourceCommandClock::Installed(profile);
     let overshoot = Instant::now() + expected + Duration::from_secs(1);
     assert!(matches!(
         SourceServiceScope::new_with_clock(
@@ -317,6 +349,20 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
         ),
         Err(SourceServiceError::InvalidLimits)
     ));
+    let ordinary_work = Instant::now() + Duration::from_secs(27);
+    let ordinary = SourceServiceScope::new_command(
+        workspace.clone(),
+        ordinary_work,
+        ordinary_work + Duration::from_secs(3),
+        limits,
+        resources.clone(),
+    )
+    .unwrap();
+    assert!(!ordinary.allows_action_source_lookahead());
+    assert!(!ordinary.reports_qualification_graph());
+    assert!(ordinary.installed_cquery_progress().is_none());
+    drop(ordinary);
+
     let ordinary_overshoot = Instant::now() + Duration::from_secs(28);
     let ordinary_cleanup = ordinary_overshoot + Duration::from_secs(3);
     assert!(matches!(
@@ -339,6 +385,8 @@ fn installed_cquery_clock_survives_writer_handoff_without_resetting_work() {
     assert_eq!(successor.work_deadline(), work);
     assert_eq!(successor.cleanup_deadline(), cleanup);
     assert_eq!(successor.limits().source_attempts, limits.source_attempts);
+    assert_eq!(successor.allows_action_source_lookahead(), allows_lookahead);
+    assert_eq!(successor.reports_qualification_graph(), reports_graph);
     assert_eq!(successor.installed_cquery_progress(), Some((1, 8)));
     assert_eq!(
         successor
@@ -383,9 +431,15 @@ async fn terminal_source_permit_is_lexical_and_shares_the_preparation_bank() {
         ordinary.admit_terminal_with_work(Duration::from_secs(1)),
         Err(SourceServiceError::UnsupportedSourceOwner)
     ));
-    let scope = scope_for(SourceCommandClock::InstalledCqueryQualification);
-    let late = scope_for(SourceCommandClock::InstalledCqueryQualification);
-    let expired_terminal = scope_for(SourceCommandClock::InstalledCqueryQualification);
+    let cquery = scope_for(SourceCommandClock::Installed(InstalledCommandClock::Cquery));
+    assert!(matches!(
+        cquery.admit_terminal_with_work(Duration::from_secs(1)),
+        Err(SourceServiceError::UnsupportedSourceOwner)
+    ));
+    let bootstrap_clock = SourceCommandClock::Installed(InstalledCommandClock::BootstrapBuild);
+    let scope = scope_for(bootstrap_clock);
+    let late = scope_for(bootstrap_clock);
+    let expired_terminal = scope_for(bootstrap_clock);
     let expired = expired_terminal
         .admit_terminal_with_work(Duration::ZERO)
         .unwrap();

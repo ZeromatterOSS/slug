@@ -3977,18 +3977,56 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
     let listener = UnixListener::bind(&socket).unwrap();
     let server_path = socket.clone();
     let server_workspace = workspace.clone();
-    let installed = crate::ManagedStartupProfile::for_installed_image(b"helper", None).unwrap();
-    let foreign_admission =
-        crate::ManagedStartupProfile::for_installed_image(b"helper", Some(b"")).unwrap();
-    let foreign_helper =
-        crate::ManagedStartupProfile::for_installed_image(b"alternate-helper", None).unwrap();
+    // A synthetic eligible ELF header proves the fixed profile commitment.
+    // This listener test sends Query, so it never executes the image.
+    let worker = |marker| {
+        let mut image = vec![0; 120];
+        image[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
+        image[16..20].copy_from_slice(&[2, 0, 62, 0]);
+        image[32..40].copy_from_slice(&64u64.to_le_bytes());
+        image[54..58].copy_from_slice(&[56, 0, 1, 0]);
+        image[64] = 1;
+        image[68] = 1;
+        image[119] = marker;
+        let digest = slug_reapi_v2::ReapiDigest::of_bytes(&image);
+        slug_reapi_v2::NativeSupportWorker::from_pinned_image(
+            std::borrow::Cow::Owned(image),
+            &digest,
+        )
+        .unwrap()
+    };
+    let native_support_worker = worker(1);
+    let installed = crate::ManagedStartupProfile::for_installed_bootstrap(
+        b"helper",
+        b"admission",
+        native_support_worker.clone(),
+    )
+    .unwrap();
+    let foreign_admission = crate::ManagedStartupProfile::for_installed_bootstrap(
+        b"helper",
+        b"",
+        native_support_worker.clone(),
+    )
+    .unwrap();
+    let foreign_helper = crate::ManagedStartupProfile::for_installed_bootstrap(
+        b"alternate-helper",
+        b"admission",
+        native_support_worker,
+    )
+    .unwrap();
+    let foreign_worker =
+        crate::ManagedStartupProfile::for_installed_bootstrap(b"helper", b"admission", worker(2))
+            .unwrap();
+    let repository_profile =
+        crate::ManagedStartupProfile::for_installed_image(b"helper", Some(b"admission")).unwrap();
+    let server_profile = installed.clone();
     let server = std::thread::spawn(move || {
         let runtime = WorkspaceRuntime::new(&server_workspace, ProcessHostOwner::native()).unwrap();
         let workspace = crate::ManagedWorkspace::pin(
             runtime.workspace(),
             open_directory(runtime.workspace()).unwrap(),
             open_directory,
-            installed,
+            server_profile,
         )
         .unwrap();
         crate::serve_managed_listener(listener, &server_path, runtime, workspace).unwrap();
@@ -4003,7 +4041,7 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
         .unwrap();
         crate::ManagedDaemonConnection::connect(socket, workspace)
     };
-    let connect = |path: &Path| connect_profile(&socket, path, installed);
+    let connect = |path: &Path| connect_profile(&socket, path, installed.clone());
     let query = || {
         DaemonRequest::Query(QueryRequest {
             expression: "allpaths(//:linear_start, //:linear_end)".into(),
@@ -4032,7 +4070,12 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
         assert_eq!(error.to_string(), "managed daemon workspace mismatch");
     };
     mismatch(foreign.path());
-    for profile in [foreign_admission, foreign_helper] {
+    for profile in [
+        foreign_admission,
+        foreign_helper,
+        foreign_worker,
+        repository_profile,
+    ] {
         let refusal = connect_profile(&socket, &workspace, profile)
             .err()
             .expect("foreign startup profile refused before dispatch");
@@ -4070,7 +4113,7 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
         assert_eq!(&old_header[..4], b"SWK\x02");
         stream.write_all(b"SWK\x01\x01").unwrap();
     });
-    let refusal = connect_profile(&previous_socket, &workspace, installed)
+    let refusal = connect_profile(&previous_socket, &workspace, installed.clone())
         .err()
         .expect("the previous wire version must refuse the connection");
     assert_eq!(

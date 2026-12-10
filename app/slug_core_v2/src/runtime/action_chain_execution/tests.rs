@@ -283,6 +283,42 @@ fn installed_build_qualification_requires_admission_before_output_or_transport()
     assert!(!root.path().join("bazel-out").exists());
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn installed_public_bootstrap_requires_authority_and_the_exact_single_root() {
+    let root = TargetPattern::parse("//app/slug_cli_v2:slug").unwrap();
+    let other = TargetPattern::parse("//starlark-rust/starlark_syntax:starlark_syntax").unwrap();
+    assert!(matches!(
+        ActionChainDriver::for_public_build(true, std::slice::from_ref(&root)),
+        ActionChainDriver::Installed(source_service::InstalledCommandClock::BootstrapBuild)
+    ));
+    assert!(matches!(
+        ActionChainDriver::for_public_build(false, std::slice::from_ref(&root)),
+        ActionChainDriver::Ordinary
+    ));
+    for spelling in [
+        "@foreign//app/slug_cli_v2:slug",
+        "//app/slug_cli_v2:all",
+        "//app/...",
+    ] {
+        let alternate = TargetPattern::parse(spelling).unwrap();
+        assert!(matches!(
+            ActionChainDriver::for_public_build(true, &[alternate]),
+            ActionChainDriver::Ordinary
+        ));
+    }
+    for targets in [vec![], vec![root.clone(), other], vec![root.clone(), root]] {
+        assert!(matches!(
+            ActionChainDriver::for_public_build(true, &targets),
+            ActionChainDriver::Ordinary
+        ));
+    }
+}
+
 struct Session {
     inputs: crate::runtime::NativeActionChainInputs,
     attempt: usize,

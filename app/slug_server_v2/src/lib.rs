@@ -35,6 +35,8 @@ use slug_query_v2::AqueryScope;
 use slug_query_v2::QueryOrder;
 use slug_query_v2::QueryOutputCompletion;
 use slug_query_v2::QueryPolicy;
+use slug_reapi_v2::ActionChainReapiTransport;
+use slug_reapi_v2::NativeSupportWorker;
 use slug_reapi_v2::RemoteConfig;
 use slug_reapi_v2::RemoteMode;
 use workspace_metrics::FilesystemObservationAdapter;
@@ -45,6 +47,7 @@ use workspace_metrics::FilesystemObservationAdapter;
 pub struct Daemon {
     workspace: PathBuf,
     runtime: WorkspaceRuntime,
+    native_support_worker: Option<NativeSupportWorker>,
     observations: FilesystemObservationAdapter,
     #[cfg(test)]
     forwarded_bzlmod_inputs: Vec<crate::server::BzlmodRequestInputs>,
@@ -66,6 +69,7 @@ impl Daemon {
             WorkspaceRuntime::new(workspace.as_ref().to_path_buf(), process_host.clone())?;
         Ok(Self::from_runtime(
             runtime,
+            None,
             #[cfg(test)]
             Some(process_host),
         ))
@@ -73,6 +77,7 @@ impl Daemon {
 
     fn from_runtime(
         runtime: WorkspaceRuntime,
+        native_support_worker: Option<NativeSupportWorker>,
         #[cfg(test)] process_host_for_test: Option<std::sync::Arc<ProcessHostOwner>>,
     ) -> Self {
         Self {
@@ -80,6 +85,7 @@ impl Daemon {
             #[cfg(test)]
             process_host_for_test,
             runtime,
+            native_support_worker,
             observations: FilesystemObservationAdapter::default(),
             #[cfg(test)]
             forwarded_bzlmod_inputs: Vec::new(),
@@ -280,7 +286,10 @@ impl Daemon {
                 .push(archive_distdirs.clone());
         }
         if !run && remote.mode() == RemoteMode::Execute {
-            let transport = match slug_reapi_v2::ActionChainReapiTransport::new(remote.clone()) {
+            let transport = match ActionChainReapiTransport::new_with_verified_worker(
+                remote.clone(),
+                self.native_support_worker.as_ref(),
+            ) {
                 Ok(transport) => transport,
                 Err(error) => {
                     return (

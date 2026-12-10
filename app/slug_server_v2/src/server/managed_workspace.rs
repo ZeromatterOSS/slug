@@ -17,6 +17,7 @@ use std::time::Instant;
 use anyhow::Context;
 use sha2::Digest;
 use sha2::Sha256;
+use slug_reapi_v2::NativeSupportWorker;
 
 use super::DaemonRequest;
 use super::DaemonResponse;
@@ -37,17 +38,34 @@ const SHUTDOWN: &[u8] = b"shutdown\n";
 type OpenDirectory = fn(&Path) -> io::Result<File>;
 
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone)]
 pub struct ManagedStartupProfile {
     device: u64,
     inode: u64,
     embedded: [u8; 32],
+    native_support_worker: Option<NativeSupportWorker>,
 }
 
 impl ManagedStartupProfile {
     pub fn for_installed_image(
         helper: &'static [u8],
         cquery_admission: Option<&'static [u8]>,
+    ) -> anyhow::Result<Self> {
+        Self::new(helper, cquery_admission, None)
+    }
+
+    pub fn for_installed_bootstrap(
+        helper: &'static [u8],
+        admission: &'static [u8],
+        worker: NativeSupportWorker,
+    ) -> anyhow::Result<Self> {
+        Self::new(helper, Some(admission), Some(worker))
+    }
+
+    fn new(
+        helper: &'static [u8],
+        cquery_admission: Option<&'static [u8]>,
+        native_support_worker: Option<NativeSupportWorker>,
     ) -> anyhow::Result<Self> {
         let executable = std::fs::metadata("/proc/self/exe")?;
         anyhow::ensure!(
@@ -68,14 +86,22 @@ impl ManagedStartupProfile {
                 digest.update(admission);
             }
         }
+        if let Some(worker) = &native_support_worker {
+            // The bootstrap profile appends its verified, fixed-width worker
+            // identity. The repository profile keeps its existing binding.
+            digest.update([4]);
+            digest.update(worker.digest().size_bytes().to_be_bytes());
+            digest.update(worker.digest().hash().as_bytes());
+        }
         Ok(Self {
             device: executable.dev(),
             inode: executable.ino(),
             embedded: digest.finalize().into(),
+            native_support_worker,
         })
     }
 
-    fn binding_bytes(self) -> [u8; PROFILE_BYTES] {
+    fn binding_bytes(&self) -> [u8; PROFILE_BYTES] {
         let mut bytes = [0; PROFILE_BYTES];
         bytes[..8].copy_from_slice(&self.device.to_be_bytes());
         bytes[8..16].copy_from_slice(&self.inode.to_be_bytes());
@@ -122,6 +148,10 @@ impl ManagedWorkspace {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(super) fn native_support_worker(&self) -> Option<&NativeSupportWorker> {
+        self.profile.native_support_worker.as_ref()
     }
 
     pub fn require_runtime_workspace(&self, workspace: &Path) -> anyhow::Result<()> {

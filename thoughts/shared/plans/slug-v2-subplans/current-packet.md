@@ -76,6 +76,11 @@ The optional Rustc witness finds the exact argument and input leaf. Its
 mode expectation conflicts with executable virtual inputs in pinned Bazel
 and Slug. CAS payload comparison and the public Stage 1/2 fixed point remain open.
 
+The opt-in public `:slug` package embeds the repository helper, native worker,
+reviewed admission and worker digest. Bazel 9.2 `aquery` verifies the release
+Rustc bindings and the generic entry point. Seventeen O3 controls pass with the
+installed cquery diagnostic disabled. Stage 0 binary qualification is open.
+
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
 replay meters carrier work across the batch and retains scratch only for

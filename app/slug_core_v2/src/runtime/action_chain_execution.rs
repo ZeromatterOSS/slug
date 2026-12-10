@@ -254,12 +254,31 @@ struct ActionChainExecutionRoot<'a, T, P> {
 enum ActionChainDriver {
     Ordinary,
     #[cfg(all(
-        feature = "installed-cquery-diagnostic",
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    InstalledQualification { terminal_clock: bool },
+    Installed(source_service::InstalledCommandClock),
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl ActionChainDriver {
+    fn for_public_build(bootstrap: bool, targets: &[TargetPattern]) -> Self {
+        if bootstrap
+            && matches!(targets, [TargetPattern::Single(label)]
+                if label.repo().is_root()
+                    && label.package().as_str() == "app/slug_cli_v2"
+                    && label.target().as_str() == "slug")
+        {
+            Self::Installed(source_service::InstalledCommandClock::BootstrapBuild)
+        } else {
+            Self::Ordinary
+        }
+    }
 }
 
 /// Exact requested targets admitted to the protected Build qualification.
@@ -289,7 +308,6 @@ impl<T, P: Clone> Clone for ActionChainExecutionRoot<'_, T, P> {
 }
 
 #[cfg(all(
-    feature = "installed-cquery-diagnostic",
     target_os = "linux",
     target_arch = "x86_64",
     target_pointer_width = "64"
@@ -353,7 +371,11 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
         Ok(Some(actions))
     }
 
-    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
     fn provisional_source_needs<'a>(
         &'a self,
         transaction: &'a mut dice::DiceTransaction,
@@ -478,7 +500,11 @@ impl<T: ActionChainTransport, P: PublicationPolicy<T>> NativeCommandRoot
             let args_context = super::source_execution::RequestArgsContext::new(
                 context.command.command_source_scope().map(Arc::as_ref),
             );
-            #[cfg(feature = "installed-cquery-diagnostic")]
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
             if context.used_action_source_lookahead && !sources_prechecked {
                 let certificate = self.source_certificate(terminal).ok_or_else(|| {
                     NativeDemandSessionError::Computation(anyhow::anyhow!(
@@ -660,6 +686,18 @@ impl WorkspaceRuntime {
         AcceptedCommand<Result<RequestedActionResult<T::Output>, BuildCommandError>>,
         BuildCommandError,
     > {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let driver = ActionChainDriver::for_public_build(self.installed_bootstrap_build, targets);
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let driver = ActionChainDriver::Ordinary;
         self.execute_requested_actions_with_policy(
             targets,
             command_policy,
@@ -671,7 +709,7 @@ impl WorkspaceRuntime {
             archive_distdirs,
             transport,
             PublishOutputs(&self.configured_output),
-            ActionChainDriver::Ordinary,
+            driver,
         )
     }
 
@@ -705,7 +743,14 @@ impl WorkspaceRuntime {
                 "installed Build qualification requires protected repository admission",
             ));
         }
-        let terminal_clock = target == InstalledBuildQualification::Slug;
+        let clock = match target {
+            InstalledBuildQualification::StarlarkSyntax => {
+                source_service::InstalledCommandClock::Cquery
+            }
+            InstalledBuildQualification::Slug => {
+                source_service::InstalledCommandClock::ProtectedBuildQualification
+            }
+        };
         let target = TargetPattern::parse(match target {
             InstalledBuildQualification::StarlarkSyntax => {
                 "//starlark-rust/starlark_syntax:starlark_syntax"
@@ -724,7 +769,7 @@ impl WorkspaceRuntime {
             archive_distdirs,
             transport,
             PublishOutputs(&self.configured_output),
-            ActionChainDriver::InstalledQualification { terminal_clock },
+            ActionChainDriver::Installed(clock),
         )
     }
 
@@ -746,6 +791,18 @@ impl WorkspaceRuntime {
         AcceptedCommand<Result<RequestedActionResult<T::Output>, BuildCommandError>>,
         BuildCommandError,
     > {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if matches!(driver, ActionChainDriver::Installed(_))
+            && self.installed_cquery_admission.is_none()
+        {
+            return Err(BuildCommandError::infrastructure(
+                "installed Build requires protected repository admission",
+            ));
+        }
         // The first output claim must not change workspace-root metadata after
         // that root enters the source certificate.
         self.configured_output
@@ -917,29 +974,29 @@ impl WorkspaceRuntime {
             protected_terminal_clock: match &driver {
                 ActionChainDriver::Ordinary => false,
                 #[cfg(all(
-                    feature = "installed-cquery-diagnostic",
                     target_os = "linux",
                     target_arch = "x86_64",
                     target_pointer_width = "64"
                 ))]
-                ActionChainDriver::InstalledQualification { terminal_clock } => *terminal_clock,
+                ActionChainDriver::Installed(clock) => clock.uses_terminal_clock(),
             },
         };
         let driven = match driver {
             ActionChainDriver::Ordinary => self.drive_command(request, root),
             #[cfg(all(
-                feature = "installed-cquery-diagnostic",
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            ActionChainDriver::InstalledQualification { .. } => self.drive_installed_configured_replay(
-                request,
-                root,
-                self.installed_cquery_admission
-                    .as_ref()
-                    .expect("protected admission was checked by the qualification entry point"),
-            ),
+            ActionChainDriver::Installed(clock) => self
+                .drive_installed_configured_replay_with_clock(
+                    request,
+                    root,
+                    self.installed_cquery_admission
+                        .as_ref()
+                        .expect("installed admission was checked before output setup"),
+                    clock,
+                ),
         };
         driven
             .map(|driven| driven.accepted)

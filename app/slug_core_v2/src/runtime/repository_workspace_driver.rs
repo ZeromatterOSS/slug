@@ -158,10 +158,16 @@ impl WorkspaceRuntime {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn new_installed_cquery_source_scope(
+    pub(super) fn new_installed_source_scope(
         &self,
+        clock: source_service::InstalledCommandClock,
     ) -> Result<(Option<Arc<source_service::SourceServiceScope>>, bool), NativeDemandSessionError>
     {
+        if matches!(clock, source_service::InstalledCommandClock::BootstrapBuild)
+            && !self.installed_bootstrap_build
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         let config = self
             .general_workspaces
             .as_ref()
@@ -169,7 +175,7 @@ impl WorkspaceRuntime {
         let staging = config
             .workspace_staging
             .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
-        let scope = source_service::SourceServiceScope::new_installed_cquery_command(
+        let scope = source_service::SourceServiceScope::new_installed_command(
             self.repository_materializer.workspace().dupe(),
             source_service::SourceServiceLimits {
                 allow_network: staging.allow_network,
@@ -177,6 +183,7 @@ impl WorkspaceRuntime {
             },
             staging.work,
             config.resources.dupe(),
+            clock,
         )
         .map_err(NativeDemandSessionError::SourceService)?;
         Ok((Some(scope), true))
