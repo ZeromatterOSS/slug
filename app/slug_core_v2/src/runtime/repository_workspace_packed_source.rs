@@ -1,4 +1,4 @@
-//! Bounded optional recording of the verified BCR gzip decoder's TAR bytes.
+//! Bounded optional recording of verified decoded TAR streams.
 use std::fs::File;
 use std::io::Read;
 use std::io::Write;
@@ -15,21 +15,26 @@ use std::sync::mpsc::SyncSender;
 use std::sync::mpsc::sync_channel;
 use std::thread;
 
+use lz4_flex::block::CompressTable;
+
 use super::BACKING_STEP;
 use super::PhysicalRootError;
 use super::RepositoryRootResources;
 use super::ResourceCredit;
 use super::SEALS;
-use crate::runtime::dice::source_service::SourceBufferReservation;
 use crate::runtime::dice::source_service::SourceServiceError;
 use crate::runtime::dice::source_service::SourceServiceScope;
 use crate::runtime::repository_archive_realize::DECOMPRESSED_LIMIT;
 use crate::runtime::repository_archive_realize::PARSER_BUFFER_BYTES;
 
 const FRAME: usize = 64 * 1024;
+pub(super) const REPLAY_SCRATCH_BYTES: usize = 2 * FRAME;
 const OUTPUT: usize = lz4_flex::block::get_maximum_output_size(FRAME);
 const WORKER_STACK: usize = 256 * 1024;
 const CONTROL_BYTES: usize = 4096;
+// lz4_flex 0.14's large table stores 4,096 u32 entries.
+const COMPRESSION_TABLE_BYTES: usize = 4096 * std::mem::size_of::<u32>();
+const ENCODER_BYTES: usize = OUTPUT + COMPRESSION_TABLE_BYTES;
 type Slab = Box<[u8]>;
 
 pub(in crate::runtime::repository_physical_root) struct PackedTar {
@@ -69,16 +74,25 @@ impl PackedTar {
         self.decoded.next_multiple_of(BACKING_STEP)
     }
 
-    fn append(&mut self, input: &[u8], scratch: &mut [u8]) -> Result<(), PhysicalRootError> {
+    fn append(
+        &mut self,
+        input: &[u8],
+        encoder: &mut FrameEncoder,
+        decoded_limit: u64,
+    ) -> Result<(), PhysicalRootError> {
         let decoded = self
             .decoded
             .checked_add(input.len() as u64)
-            .filter(|length| *length <= DECOMPRESSED_LIMIT)
+            .filter(|length| *length <= decoded_limit)
             .ok_or(PhysicalRootError::Resource)?;
-        let packed = lz4_flex::block::compress_into(input, scratch)
-            .map_err(|_| PhysicalRootError::Snapshot)?;
+        let packed = lz4_flex::block::compress_into_with_table(
+            input,
+            &mut encoder.output,
+            &mut encoder.table,
+        )
+        .map_err(|_| PhysicalRootError::Snapshot)?;
         let frame = if packed < input.len() {
-            &scratch[..packed]
+            &encoder.output[..packed]
         } else {
             input
         };
@@ -99,7 +113,7 @@ impl PackedTar {
     }
 
     fn seal(self) -> Option<Self> {
-        if self.decoded == 0 || self.encoded >= self.decoded {
+        if self.decoded == 0 {
             return None;
         }
         // SAFETY: This is the live, private recording descriptor.
@@ -119,8 +133,23 @@ impl PackedTar {
         &self,
         scope: &Arc<SourceServiceScope>,
     ) -> Result<impl Read + '_, SourceServiceError> {
-        let credit = scope.reserve_buffer(2 * FRAME + PARSER_BUFFER_BYTES)?;
-        Ok(PackedReader {
+        let credit = scope.reserve_buffer(REPLAY_SCRATCH_BYTES + PARSER_BUFFER_BYTES)?;
+        Ok(self.reader_with_credit(credit))
+    }
+
+    pub(super) fn replay_reader<'a>(
+        &'a self,
+        admission: &'a super::ReplayReadAdmission,
+    ) -> PackedReader<'a, &'a super::ReplayReadAdmission> {
+        self.reader_with_credit(admission)
+    }
+
+    pub(super) fn decoded_bytes(&self) -> u64 {
+        self.decoded
+    }
+
+    fn reader_with_credit<C>(&self, credit: C) -> PackedReader<'_, C> {
+        PackedReader {
             tar: self,
             remaining: self.decoded,
             offset: 0,
@@ -129,11 +158,11 @@ impl PackedTar {
             encoded: vec![0; FRAME].into_boxed_slice(),
             decoded: vec![0; FRAME].into_boxed_slice(),
             _credit: credit,
-        })
+        }
     }
 }
 
-struct PackedReader<'a> {
+pub(super) struct PackedReader<'a, C> {
     tar: &'a PackedTar,
     remaining: u64,
     offset: u64,
@@ -141,10 +170,10 @@ struct PackedReader<'a> {
     end: usize,
     encoded: Slab,
     decoded: Slab,
-    _credit: SourceBufferReservation,
+    _credit: C,
 }
 
-impl Read for PackedReader<'_> {
+impl<C> Read for PackedReader<'_, C> {
     fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
         if output.is_empty() {
             return Ok(0);
@@ -195,6 +224,87 @@ impl Read for PackedReader<'_> {
 
 fn invalid_frame() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "invalid packed Source frame")
+}
+
+struct FrameEncoder {
+    output: Slab,
+    table: CompressTable,
+}
+
+impl FrameEncoder {
+    fn new() -> Self {
+        Self {
+            output: vec![0; OUTPUT].into_boxed_slice(),
+            table: CompressTable::large(),
+        }
+    }
+}
+
+/// The generated XZ decoder emits fragments. Stage one admitted frame
+/// synchronously and seal the short last frame only after decoder EOF.
+pub(super) struct PackedRecording {
+    tar: PackedTar,
+    frame: Slab,
+    encoder: FrameEncoder,
+    buffered: usize,
+    limit: u64,
+    _credit: ResourceCredit,
+}
+
+impl PackedRecording {
+    pub(super) fn new(resources: &Arc<RepositoryRootResources>, limit: u64) -> Option<Self> {
+        let credit = resources
+            .reserve_optional(FRAME + ENCODER_BYTES + CONTROL_BYTES, 0, 0)
+            .ok()?;
+        let tar = PackedTar::new(resources)?;
+        Some(Self {
+            tar,
+            frame: vec![0; FRAME].into_boxed_slice(),
+            encoder: FrameEncoder::new(),
+            buffered: 0,
+            limit,
+            _credit: credit,
+        })
+    }
+
+    pub(super) fn replay_slots(&self) -> super::ReplaySlots {
+        self.tar.replay_slots()
+    }
+
+    pub(super) fn retained_scratch_bytes(&self) -> usize {
+        self._credit.bytes.charged_bytes()
+    }
+
+    pub(super) fn record(&mut self, mut bytes: &[u8]) -> Result<(), PhysicalRootError> {
+        self.tar
+            .decoded
+            .checked_add(self.buffered as u64)
+            .and_then(|decoded| decoded.checked_add(bytes.len() as u64))
+            .filter(|&decoded| decoded <= self.limit)
+            .ok_or(PhysicalRootError::Resource)?;
+        while !bytes.is_empty() {
+            let count = (FRAME - self.buffered).min(bytes.len());
+            let end = self.buffered + count;
+            self.frame[self.buffered..end].copy_from_slice(&bytes[..count]);
+            self.buffered = end;
+            bytes = &bytes[count..];
+            if end == FRAME {
+                self.tar
+                    .append(&self.frame, &mut self.encoder, self.limit)?;
+                self.buffered = 0;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn seal(mut self) -> Option<PackedTar> {
+        if self.buffered != 0 {
+            self.tar
+                .append(&self.frame[..self.buffered], &mut self.encoder, self.limit)
+                .ok()?;
+        }
+        self.tar.seal()
+    }
 }
 
 struct Recorder<R> {
@@ -257,9 +367,11 @@ pub(super) fn record<R: Read, T, E>(
     if !thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1) {
         return (extract(&mut decoder), None);
     }
-    let Ok(_scratch) =
-        resources.reserve_optional(2 * FRAME + OUTPUT + WORKER_STACK + CONTROL_BYTES, 0, 0)
-    else {
+    let Ok(_scratch) = resources.reserve_optional(
+        2 * FRAME + ENCODER_BYTES + WORKER_STACK + CONTROL_BYTES,
+        0,
+        0,
+    ) else {
         return (extract(&mut decoder), None);
     };
     let Some(mut tar) = PackedTar::new(resources) else {
@@ -278,17 +390,19 @@ pub(super) fn record<R: Read, T, E>(
         let child = thread::Builder::new()
             .stack_size(WORKER_STACK)
             .spawn_scoped(threads, move || {
-                let mut scratch = vec![0; OUTPUT];
+                let mut encoder = FrameEncoder::new();
                 while let Ok((slab, used)) = pending.recv() {
                     if stop.load(Relaxed)
                         || !active()
-                        || tar.append(&slab[..used], &mut scratch).is_err()
+                        || tar
+                            .append(&slab[..used], &mut encoder, DECOMPRESSED_LIMIT)
+                            .is_err()
                     {
                         return None;
                     }
                     let _ = recycle.send(slab);
                 }
-                (!stop.load(Relaxed) && active())
+                (!stop.load(Relaxed) && active() && tar.encoded < tar.decoded)
                     .then(|| tar.seal())
                     .flatten()
             });

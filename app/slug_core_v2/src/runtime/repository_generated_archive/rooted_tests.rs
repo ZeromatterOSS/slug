@@ -412,6 +412,7 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
         &mut replayed_bytes,
         Some(&replayed_scope),
         None,
+        None,
     )
     .unwrap();
     assert_eq!(replayed_bytes, AGGREGATE_DECODED_LIMIT);
@@ -439,6 +440,7 @@ fn replayed_archive_keeps_rooted_writes_modes_and_decoded_limits() {
             "prefix",
             &|| true,
             &mut over,
+            None,
             None,
             None,
         )

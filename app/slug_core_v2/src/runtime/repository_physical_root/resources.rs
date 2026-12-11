@@ -265,7 +265,24 @@ impl RepositoryRootResources {
         backing: u64,
         site: ReplayReserveSite,
     ) -> Result<ResourceCredit, PhysicalRootError> {
-        let result = self.reserve_optional(bytes, fds, backing);
+        let mut result = self.reserve_optional(bytes, fds, backing);
+        if let Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        }) = &result
+            && requested <= limit
+            && let Some(shortage) = used
+                .checked_add(*requested)
+                .and_then(|need| need.checked_sub(*limit))
+            && let Some(archive) = self.archive_replay()
+            && archive.reclaim_packed_encoder(shortage)
+        {
+            // The encoder is optional. Let the same mandatory allocation
+            // retry before its caller publishes a sticky Source refusal.
+            result = self.reserve_optional(bytes, fds, backing);
+        }
         if matches!(
             &result,
             Err(PhysicalRootError::ResourceLimit {

@@ -37,6 +37,7 @@ use super::repository_io::ArchiveMaterializationError;
 use super::repository_io::source_service::SourceCounter;
 use super::repository_io::source_service::SourceServiceScope;
 use super::repository_io::source_service::{self};
+use crate::runtime::dice::source_service::SourceBufferReservation;
 #[cfg(all(
     target_os = "linux",
     target_arch = "x86_64",
@@ -54,6 +55,18 @@ use destination::RootedDestination;
 
 const BLOCK: usize = 512;
 const PAYLOAD_BUFFER_BYTES: usize = 64 * 1024;
+const PARSER_BUFFER_BYTES: usize = PAYLOAD_BUFFER_BYTES + 2 * BLOCK;
+
+pub(super) struct ReplayTarParserPermit(SourceBufferReservation);
+
+impl ReplayTarParserPermit {
+    #[cfg(target_os = "linux")]
+    pub(super) fn try_reserve(
+        scope: &Arc<SourceServiceScope>,
+    ) -> Result<Self, source_service::SourceServiceError> {
+        scope.try_reserve_buffer(PARSER_BUFFER_BYTES).map(Self)
+    }
+}
 pub(in crate::runtime) const CALL_DECODED_LIMIT: u64 = 512 * 1024 * 1024;
 pub(in crate::runtime) const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024;
@@ -211,6 +224,7 @@ pub(super) fn extract_replayed_archive_at(
     aggregate_decoded: &mut u64,
     scope: Option<&Arc<SourceServiceScope>>,
     writes: Option<&dyn RootedArchiveWrites>,
+    parser: Option<&ReplayTarParserPermit>,
 ) -> Result<(), ArchiveMaterializationError> {
     let root = RootedDestination::new(root, writes)?;
     check_extraction(
@@ -228,6 +242,7 @@ pub(super) fn extract_replayed_archive_at(
         aggregate_decoded,
         GENERATED_DECODE_LIMITS,
         scope,
+        parser,
     )
 }
 
@@ -301,6 +316,7 @@ fn extract_with_destination_and_limits(
                 aggregate_decoded,
                 limits,
                 scope,
+                None,
             );
             #[cfg(all(
                 target_os = "linux",
@@ -323,6 +339,7 @@ fn extract_with_destination_and_limits(
                 aggregate_decoded,
                 limits,
                 scope,
+                None,
             )
         }
     }
@@ -373,9 +390,17 @@ fn extract_tar(
     aggregate_decoded: &mut u64,
     limits: DecodeLimits,
     scope: Option<&Arc<SourceServiceScope>>,
+    parser: Option<&ReplayTarParserPermit>,
 ) -> Result<(), ArchiveMaterializationError> {
-    let _decoder_buffer_credit =
-        source_service::buffer(scope, PAYLOAD_BUFFER_BYTES + 2 * BLOCK).map_err(materialization)?;
+    let _decoder_buffer_credit = match parser {
+        Some(parser) if scope.is_some_and(|scope| parser.0.same_scope(scope)) => None,
+        Some(_) => {
+            return Err(materialization(
+                source_service::SourceServiceError::ForeignScope.to_string(),
+            ));
+        }
+        None => source_service::buffer(scope, PARSER_BUFFER_BYTES).map_err(materialization)?,
+    };
     let mut tar = BoundedTarReader::new(decoder, active, aggregate_decoded, limits, scope);
     let mut payload_buffer = [0u8; PAYLOAD_BUFFER_BYTES];
     let mut physical_headers = 0usize;

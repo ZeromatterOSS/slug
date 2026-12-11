@@ -130,9 +130,10 @@ enum ArchiveInput {
     Compressed(CompressedCapture),
     Replayed {
         digest: [u8; 32],
-        tar: Arc<replay::DecodedTar>,
+        tar: Arc<replay::StoredDecodedTar>,
         watched: bool,
         _decode: resources::ResourceCredit,
+        read: replay::ReplayReadAdmission,
     },
 }
 
@@ -342,21 +343,26 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             if let Some(verification) = verification {
                 verification.finish();
             }
-            #[cfg(all(test, feature = "native-probe-observer"))]
-            if let Some(capture_span) = capture_span {
-                capture_span.finish();
+            // Acquire packed transport and parser credit only after the
+            // ordinary source verification no longer needs its buffers.
+            if let Ok(read) = tar.admit_reader(resources, scope) {
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                if let Some(capture_span) = capture_span {
+                    capture_span.finish();
+                }
+                return Ok(Self {
+                    capture: ArchiveInput::Replayed {
+                        digest,
+                        tar,
+                        watched,
+                        _decode: decode,
+                        read,
+                    },
+                    request,
+                    resources: resources.clone(),
+                    scope: scope.clone(),
+                });
             }
-            return Ok(Self {
-                capture: ArchiveInput::Replayed {
-                    digest,
-                    tar,
-                    watched,
-                    _decode: decode,
-                },
-                request,
-                resources: resources.clone(),
-                scope: scope.clone(),
-            });
         }
         let storage_credit = resources.reserve(0, 0, CAPTURE_BYTES)?;
         let captured = {
@@ -564,38 +570,52 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
         }
+        let late_hit;
         let (file, tar, compressed_bytes) = match &self.capture {
-            ArchiveInput::Compressed(capture) => (
-                Some(capture.verified_file(scope, active)?),
-                replay.and_then(|owner| owner.get(&capture.digest())),
-                Some(capture.len()),
-            ),
-            ArchiveInput::Replayed { tar, watched, .. } => {
-                (None, Some((tar.clone(), *watched)), None)
+            ArchiveInput::Compressed(capture) => {
+                let file = capture.verified_file(scope, active)?;
+                let replayed = replay.and_then(|owner| owner.get(&capture.digest()));
+                let already_parked = replayed.is_some();
+                late_hit = replayed.and_then(|(tar, watched)| {
+                    let admission = tar.admit_reader(&self.resources, scope).ok()?;
+                    Some((tar, watched, admission))
+                });
+                let admitted = late_hit
+                    .as_ref()
+                    .map(|(tar, watched, admission)| (tar.as_ref(), *watched, admission));
+                (
+                    Some(file),
+                    admitted,
+                    (!already_parked).then(|| capture.len()),
+                )
             }
+            ArchiveInput::Replayed {
+                tar, watched, read, ..
+            } => (None, Some((tar.as_ref(), *watched, read)), None),
         };
         let digest = self.capture.digest();
-        let watched_hit = tar.as_ref().is_some_and(|(_, watched)| *watched);
+        let watched_hit = tar.is_some_and(|(_, watched, _)| watched);
         let running = || active() && scope.check().is_ok();
         use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
-        let result = if let Some((tar, _)) = tar {
+        let result = if let Some((tar, _, admission)) = tar {
             generated::extract_replayed_archive_at(
-                tar.reader(),
+                tar.reader(admission)?,
                 root,
                 self.archive().strip_prefix(),
                 &running,
                 aggregate_decoded,
                 Some(scope),
                 writes,
+                admission.parser(),
             )
         } else {
-            writer = replay.and_then(|owner| {
-                let observed = compressed_bytes
-                    .filter(|_| scope.installed_cquery_progress().is_some())
-                    .map(|bytes| (digest, bytes));
-                owner.record(observed)
-            });
+            writer = replay
+                .zip(compressed_bytes)
+                .and_then(|(owner, compressed_bytes)| {
+                    let observed = scope.installed_cquery_progress().map(|_| digest);
+                    owner.record(compressed_bytes, observed)
+                });
             let recording = writer.is_some();
             let mut record = |bytes: &[u8]| {
                 if let Some(writer) = &mut writer {

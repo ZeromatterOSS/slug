@@ -324,7 +324,8 @@ impl SourceCommandClock {
                 target_pointer_width = "64"
             ))]
             Self::Installed(
-                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapConfiguredGraph,
+                InstalledCommandClock::BootstrapBuild
+                | InstalledCommandClock::BootstrapConfiguredGraph,
             ) => {
                 // Both observe the CLI and panic-abort helper configurations.
                 Duration::from_secs(2 * Self::BOOTSTRAP_CONFIGURATION_SECONDS)
@@ -1598,6 +1599,42 @@ impl SourceServiceScope {
             _command_credit: command_credit,
         })
     }
+    /// Optional I/O optimization. Capacity refusal leaves the work scope live.
+    #[cfg(target_os = "linux")]
+    pub(in crate::runtime) fn try_reserve_buffer(
+        self: &Arc<Self>,
+        bytes: usize,
+    ) -> Result<SourceBufferReservation, SourceServiceError> {
+        let mut state = self.state();
+        self.check_locked(&mut state, false)?;
+        let next = state
+            .counters
+            .live_buffer_bytes
+            .checked_add(bytes)
+            .filter(|&next| next <= self.limits.live_buffer_bytes)
+            .ok_or(SourceServiceError::BufferLimit)?;
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        let command_credit = self
+            .command_resources()
+            .map(|resources| {
+                let bytes = bytes
+                    .checked_add(std::mem::size_of::<SourceBufferReservation>())
+                    .ok_or(SourceServiceError::Allocation)?;
+                resources
+                    .reserve_optional(bytes, 0, 0)
+                    .map_err(SourceServiceError::from_retained_reservation)
+            })
+            .transpose()?;
+        state.counters.live_buffer_bytes = next;
+        state.counters.peak_buffer_bytes = state.counters.peak_buffer_bytes.max(next);
+        Ok(SourceBufferReservation {
+            scope: Arc::clone(self),
+            bytes,
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            _command_credit: command_credit,
+        })
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     fn record_buffer_reservation(
         &self,
@@ -1743,11 +1780,14 @@ pub(in crate::runtime) struct SourceBufferReservation {
     ))]
     _command_credit: Option<crate::runtime::repository_physical_root::ResourceCredit>,
 }
-#[cfg(all(test, target_os = "linux"))]
 impl SourceBufferReservation {
-    pub(super) fn same_scope(&self, scope: &Arc<SourceServiceScope>) -> bool {
+    pub(in crate::runtime) fn same_scope(&self, scope: &Arc<SourceServiceScope>) -> bool {
         Arc::ptr_eq(&self.scope, scope)
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+impl SourceBufferReservation {
     pub(super) fn registry_observation(
         &self,
     ) -> (

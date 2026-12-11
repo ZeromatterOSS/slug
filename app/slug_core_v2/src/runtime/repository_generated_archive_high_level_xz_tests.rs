@@ -65,6 +65,7 @@ fn high_level_xz_extracts_concatenated_padded_tar_and_repeats_eof_and_empty_read
         &mut decoded,
         GENERATED_DECODE_LIMITS,
         None,
+        None,
     )
     .unwrap();
     assert_eq!(decoded, tar.len() as u64);
@@ -126,6 +127,7 @@ fn high_level_xz_tar_extraction_refuses_late_footer_truncation_and_trailing_data
                 &|| true,
                 &mut decoded,
                 GENERATED_DECODE_LIMITS,
+                None,
                 None,
             )
             .is_err()
