@@ -1214,7 +1214,51 @@ impl fmt::Display for ObservedTerminalMismatch {
     }
 }
 
-impl std::error::Error for NativeDemandSessionError {}
+impl std::error::Error for NativeDemandSessionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::SourceService(error) => Some(error),
+            Self::Computation(error) => Some(error.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl NativeDemandSessionError {
+    fn source_service_cause(&self) -> Option<&source_service::SourceServiceError> {
+        use super::path_observation::PathObservationKernelError;
+        use super::repository_io::RepositorySessionError;
+        use super::repository_physical_root::PhysicalRootError;
+
+        match self {
+            Self::SourceService(error)
+            | Self::Repository(
+                RepositorySessionError::SourceService(error)
+                | RepositorySessionError::NativeObservation(
+                    PathObservationKernelError::SourceService(error),
+                ),
+            )
+            | Self::RepositoryWorkspace(PhysicalRootError::SourceService(error))
+            | Self::RepositoryWorkspaceAt {
+                error: PhysicalRootError::SourceService(error),
+                ..
+            } => Some(error),
+            Self::Computation(error) => error
+                .downcast_ref::<source_service::SourceServiceError>()
+                .or_else(|| {
+                    error
+                        .downcast_ref::<Self>()
+                        .and_then(Self::source_service_cause)
+                }),
+            _ => None,
+        }
+    }
+}
 
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -11037,12 +11081,9 @@ impl<'a> NativeDemandAbortGuard<'a> {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        let original = if matches!(
-            original,
-            NativeDemandSessionError::SourceService(
-                source_service::SourceServiceError::WorkDeadline
-            )
-        ) && let Some(graph) = &self.qualification_graph
+        let original = if original.source_service_cause()
+            == Some(&source_service::SourceServiceError::WorkDeadline)
+            && let Some(graph) = &self.qualification_graph
             && let Some((stages, attempts)) = self
                 .command()
                 .command_scope
@@ -11077,8 +11118,18 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 replay_work.pure_memo,
             ]
             .map(|timing| (timing.count, timing.elapsed.as_millis()));
+            let cause = if matches!(
+                original,
+                NativeDemandSessionError::SourceService(
+                    source_service::SourceServiceError::WorkDeadline
+                )
+            ) {
+                ""
+            } else {
+                " (source service refused: WorkDeadline)"
+            };
             let message = format!(
-                "{original} after {stages} writer handoffs and {attempts} source attempts with \
+                "{original}{cause} after {stages} writer handoffs and {attempts} source attempts with \
                  {admitted}/{eligible} pure admissions, {pure_hits} pure reuses, \
                  {certificate_hits} certificate hits, {size_refused} size refusals and \
                  {reserve_refused} budget refusals, memo descriptor bytes used/peak={used}/{peak}, \
@@ -16799,6 +16850,42 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 PathObservationOperation::Lstat,
             )),
         )
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn qualification_graph_timeout_keeps_the_exact_source_error() {
+        use source_service::SourceServiceError;
+
+        let primary = NativeDemandSessionError::SourceService(SourceServiceError::WorkDeadline);
+        let nested = NativeDemandSessionError::Computation(
+            anyhow::Error::new(primary).context("while resuming a source observation"),
+        );
+        assert_eq!(
+            nested.source_service_cause(),
+            Some(&SourceServiceError::WorkDeadline)
+        );
+        assert!(
+            anyhow::Error::new(nested)
+                .context("qualification graph progress")
+                .chain()
+                .any(|error| error.downcast_ref::<SourceServiceError>()
+                    == Some(&SourceServiceError::WorkDeadline))
+        );
+
+        let misleading = NativeDemandSessionError::Computation(anyhow::anyhow!(
+            "source service refused: WorkDeadline"
+        ));
+        assert_eq!(misleading.source_service_cause(), None);
+        let cleanup = NativeDemandSessionError::SourceService(SourceServiceError::CleanupDeadline);
+        assert_eq!(
+            cleanup.source_service_cause(),
+            Some(&SourceServiceError::CleanupDeadline)
+        );
     }
 
     #[test]

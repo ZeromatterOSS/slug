@@ -213,6 +213,7 @@ impl SourceServiceScope {
             Some(SourceCommandClock::Installed(
                 InstalledCommandClock::Cquery
                 | InstalledCommandClock::BootstrapBuild
+                | InstalledCommandClock::BootstrapGraph
                 | InstalledCommandClock::BootstrapConfiguredGraph,
             )) => true,
             Some(SourceCommandClock::Installed(_)) => cfg!(feature = "installed-cquery-diagnostic"),
@@ -372,6 +373,7 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
         profile,
         InstalledCommandClock::Cquery
             | InstalledCommandClock::BootstrapBuild
+            | InstalledCommandClock::BootstrapGraph
             | InstalledCommandClock::BootstrapConfiguredGraph
     ) || diagnostic;
     assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
