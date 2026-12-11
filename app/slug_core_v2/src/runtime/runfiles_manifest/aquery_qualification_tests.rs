@@ -259,6 +259,19 @@ fn installed_bootstrap_resolves_input_drift_producer() {
     let prior_count = index("prior_plan_count", 1, MAX_ACTIONS);
     let prior_ordinal = index("prior_plan_ordinal", 0, MAX_ACTIONS - 1);
     let prior_order = digest("prior_producer_order_sha256");
+    // A retired execution receipt can require the complete ordered plan in
+    // addition to the unique producer match. Ordinary lookup stays advisory.
+    let require_prior_plan = fixture.get("require_prior_plan").map_or(false, |value| {
+        value
+            .as_bool()
+            .expect("require_prior_plan must be a boolean")
+    });
+    if require_prior_plan {
+        assert!(
+            prior_count.is_some() && prior_ordinal.is_some() && prior_order.is_some(),
+            "strict producer lookup requires exact prior count, ordinal and order"
+        );
+    }
     if let Some((ordinal, count)) = prior_ordinal.zip(prior_count) {
         assert!(
             ordinal < count,
@@ -325,6 +338,17 @@ fn installed_bootstrap_resolves_input_drift_producer() {
     let plan_ordinal = last_match.unwrap();
     report["active_plan_ordinal"] = json!(plan_ordinal);
     report["prior_plan_ordinal_matches"] = json!(prior_ordinal.map(|prior| prior == plan_ordinal));
+    if require_prior_plan {
+        if prior_count != Some(count)
+            || prior_ordinal != Some(plan_ordinal)
+            || prior_order != Some(order)
+        {
+            report["refusal"] = json!("prior_plan_coordinate_mismatch");
+            println!("\nSLUG_BOOTSTRAP_PRODUCER {report}");
+            panic!("the unique producer is outside the attested ordered plan coordinate");
+        }
+        report["prior_plan_coordinate_verified"] = json!(true);
+    }
 
     let action = plan.actions()[plan_ordinal].action();
     let owner = action.context().owner();
@@ -357,6 +381,35 @@ fn installed_bootstrap_resolves_input_drift_producer() {
     report["configuration_kind"] = json!(format!("{:?}", owner.configuration().kind()));
     report["mnemonic"] = json!(action.mnemonic());
     report["outputs"] = json!(outputs);
+    if require_prior_plan {
+        let mut generated = Vec::new();
+        let mut bytes = 0;
+        let mut truncated = false;
+        for input in plan.actions()[plan_ordinal].inputs() {
+            let Some(producer_ordinal) = input.producer() else {
+                continue;
+            };
+            assert!(
+                producer_ordinal < plan_ordinal,
+                "input producer must precede its consumer"
+            );
+            let producer = plan.actions()[producer_ordinal].action();
+            let path = input.artifact().path();
+            let owner = producer.context().owner().label().to_string();
+            let size = path.len() + owner.len() + producer.mnemonic().len();
+            if generated.len() == 64 || bytes + size > 16 * 1024 {
+                truncated = true;
+                break;
+            }
+            bytes += size;
+            generated.push(json!({
+                "path": path, "producer_plan_ordinal": producer_ordinal,
+                "producer_owner": owner, "producer_mnemonic": producer.mnemonic(),
+            }));
+        }
+        report["generated_inputs"] = json!(generated);
+        report["generated_inputs_truncated"] = json!(truncated);
+    }
     let selected = evaluation.action_prerequisites(owner, action_ordinal);
     report["selected_action_chain_count"] =
         json!(selected.as_ref().ok().map(|plan| plan.actions().len()));

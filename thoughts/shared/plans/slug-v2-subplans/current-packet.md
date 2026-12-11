@@ -88,9 +88,9 @@ The O3 Slug stages complete 2,589 verified cold misses each in 3,828.88 s and
 3,829.81 s, with exact cache membership and zero direct-local actions. The
 five-row inventory, 14-entry manifest and ELF match across both stages.
 The final Rustc Action and 319 parameter lines match. Producer order matches.
-Four input roots differ, first at slot 784. The Directory comparison reaches
-the capture frontier. Warm Build and Query exhaust retained history
-credit at finalization. Later graph commands refuse the exact 64 MiB XZ
+Four input roots differ. O3 lookup identifies slot 784 as the exec
+`protoc-bin-vendored` Rustc with a 200-action closure. Warm Build and Query
+exhaust retained history credit at finalization. Later graphs refuse the 64 MiB XZ
 dictionary allocation. The scratch retires. Seven O3 controls verify shared
 history and final-state credit, comparison memo growth and replay eviction.
 

@@ -171,36 +171,56 @@ fn prepare(
         )
     }
     .expect("could not initialize the installed aquery runtime");
-    let mut configuration = Vec::new();
-    if bootstrap {
-        configuration.extend([
-            CommandConfigurationOccurrence::starlark(
-                "//app/slug_cli_v2:bootstrap_release",
-                Some("true"),
-                false,
-            ),
-            CommandConfigurationOccurrence::starlark(
-                "//app/slug_cli_v2:bootstrap_admission",
-                Some("@platforms//slug_bootstrap_profile:admission.tsv"),
-                false,
-            ),
-            CommandConfigurationOccurrence::starlark(
-                "//app/slug_cli_v2:bootstrap_worker_pin",
-                Some("@platforms//slug_bootstrap_profile:worker.digest"),
-                false,
-            ),
-            CommandConfigurationOccurrence::native(
-                NativeCommandOption::CompilationMode,
-                Some("opt"),
-                false,
-            ),
-        ]);
-    }
-    configuration.push(CommandConfigurationOccurrence::starlark(
-        "@rules_rust//rust/toolchain/channel",
-        Some("nightly"),
-        false,
-    ));
+    let configuration = if bootstrap {
+        let flags = fixture["configuration_flags"]
+            .as_array()
+            .expect("bootstrap fixture requires the reviewed profile's configuration flags");
+        assert!(
+            (1..=32).contains(&flags.len()),
+            "bootstrap configuration flag bound"
+        );
+        assert_eq!(
+            flags
+                .iter()
+                .filter(|flag| flag.as_str() == Some("--compilation_mode=opt"))
+                .count(),
+            1,
+            "bootstrap fixture requires exact opt compilation mode",
+        );
+        flags
+            .iter()
+            .map(|flag| {
+                let (name, value) = flag
+                    .as_str()
+                    .and_then(|flag| flag.strip_prefix("--"))
+                    .and_then(|flag| flag.split_once('='))
+                    .expect("expected a joined bootstrap configuration flag");
+                assert!(name.len() <= 256 && value.len() <= 4096);
+                if name == "compilation_mode" {
+                    assert_eq!(value, "opt");
+                    CommandConfigurationOccurrence::native(
+                        NativeCommandOption::CompilationMode,
+                        Some(value),
+                        false,
+                    )
+                } else {
+                    CommandConfigurationOccurrence::validate_apparent_starlark_flag(
+                        name,
+                        Some(value),
+                        false,
+                    )
+                    .expect("invalid bootstrap profile build setting");
+                    CommandConfigurationOccurrence::starlark(name, Some(value), false)
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        vec![CommandConfigurationOccurrence::starlark(
+            "@rules_rust//rust/toolchain/channel",
+            Some("nightly"),
+            false,
+        )]
+    };
     runtime
         .prepare_aquery_text_with_repository_environment_and_distdirs(
             &target,

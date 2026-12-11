@@ -112,6 +112,31 @@ impl VerifiedDirectories {
         Ok(())
     }
 
+    async fn expand(
+        &mut self,
+        client: &CacheClient,
+        roots: &[ReapiDigest],
+        archive: &mut impl Write,
+    ) -> WitnessResult<()> {
+        let mut queue: VecDeque<_> = roots.iter().cloned().map(|digest| (digest, 0)).collect();
+        let mut queued: BTreeSet<_> = roots.iter().cloned().collect();
+        while let Some((digest, depth)) = queue.pop_front() {
+            if depth == MAX_SELECTED_DEPTH {
+                break;
+            }
+            self.observe(client, &digest, MAX_BODY_BYTES, archive)
+                .await?;
+            if let Some(children) = self.children.get(&digest) {
+                for child in children {
+                    if queued.insert(child.clone()) {
+                        queue.push_back((child.clone(), depth + 1));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn frontier(&self, roots: &[ReapiDigest]) -> BTreeSet<ReapiDigest> {
         roots
             .iter()
@@ -147,6 +172,7 @@ async fn capture(
     endpoint: Endpoint,
     roots: &[ReapiDigest],
     archive: &mut impl Write,
+    optional_deadline: tokio::time::Instant,
 ) -> WitnessResult<serde_json::Value> {
     let client = CacheClient::new(
         endpoint.connect().await?,
@@ -164,28 +190,36 @@ async fn capture(
             .observe(&client, root, MAX_BODY_BYTES / 2, archive)
             .await?;
     }
-    let mut queue = VecDeque::from([(selected.clone(), 0)]);
-    let mut visited = BTreeSet::new();
-    while let Some((digest, depth)) = queue.pop_front() {
-        if !visited.insert(digest.clone()) {
-            continue;
+    found.expand(&client, &roots[..1], archive).await?;
+    let selected_phase_directories = found.children.len();
+    // Only CAS reads await in observe. A cancelled read leaves an attempted
+    // digest on the frontier. Verified records are appended synchronously.
+    let other_walk_timed_out = if roots.len() == 1 {
+        false
+    } else if tokio::time::Instant::now() >= optional_deadline {
+        true
+    } else {
+        match tokio::time::timeout_at(
+            optional_deadline,
+            found.expand(&client, &roots[1..], archive),
+        )
+        .await
+        {
+            Ok(result) => {
+                result?;
+                false
+            }
+            Err(_) => true,
         }
-        if depth == MAX_SELECTED_DEPTH {
-            break;
-        }
-        // The queue cannot borrow the map while observation inserts new nodes.
-        found
-            .observe(&client, &digest, MAX_BODY_BYTES, archive)
-            .await?;
-        if let Some(children) = found.children.get(&digest) {
-            queue.extend(children.iter().cloned().map(|child| (child, depth + 1)));
-        }
-    }
+    };
     let frontier = found.frontier(roots);
     for missing in &frontier {
         tagged_digest(archive, b'F', missing)?;
     }
     let selected_missing = found.selected_missing(selected);
+    // Every absent child encountered by the selected walk is also in the
+    // all-roots frontier. Count shared digests on the selected side once.
+    let other_frontier = frontier.len() - selected_missing as usize;
     archive.write_all(b"E")?;
     archive.write_all(&selected_missing.to_le_bytes())?;
     Ok(serde_json::json!({
@@ -195,6 +229,9 @@ async fn capture(
         "missing_roots": roots.iter().filter(|root| frontier.contains(*root)).count(),
         "selected_root": selected.to_string(),
         "selected_missing": selected_missing,
+        "other_frontier": other_frontier,
+        "other_walk_directories": found.children.len() - selected_phase_directories,
+        "other_walk_timed_out": other_walk_timed_out,
     }))
 }
 
@@ -217,9 +254,12 @@ fn nativelink_bootstrap_directory_witness() -> WitnessResult<()> {
         .enable_all()
         .build()?;
     let summary = runtime.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(90),
-            capture(endpoint, &roots, &mut archive),
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+        // Leave time to write the complete frontier after optional CAS reads.
+        let optional_deadline = deadline - Duration::from_secs(2);
+        tokio::time::timeout_at(
+            deadline,
+            capture(endpoint, &roots, &mut archive, optional_deadline),
         )
         .await?
     })?;
@@ -233,15 +273,93 @@ fn directory_witness_frontier_counts_shared_children_once() {
     let selected = ReapiDigest::of_bytes(b"selected");
     let shared = ReapiDigest::of_bytes(b"shared");
     let other = ReapiDigest::of_bytes(b"other root");
+    let other_child = ReapiDigest::of_bytes(b"other uncaptured child");
     let missing = ReapiDigest::of_bytes(b"missing");
     let mut found = VerifiedDirectories::default();
     found
         .children
         .insert(selected.clone(), vec![shared.clone(), shared.clone()]);
     found.children.insert(shared, vec![missing.clone()]);
-    assert_eq!(found.selected_missing(&selected), 1);
+    let roots = [selected.clone(), other.clone()];
     assert_eq!(
-        found.frontier(&[selected, other.clone()]),
-        BTreeSet::from([other, missing]),
+        found.frontier(&roots),
+        BTreeSet::from([other.clone(), missing.clone()]),
     );
+    found
+        .children
+        .insert(other, vec![missing.clone(), other_child.clone()]);
+    let frontier = found.frontier(&roots);
+    let selected_missing = found.selected_missing(&selected) as usize;
+    assert_eq!(selected_missing, 1);
+    assert_eq!(frontier, BTreeSet::from([missing, other_child]));
+    assert_eq!(frontier.len() - selected_missing, 1);
+}
+
+#[test]
+#[ignore = "requires a live supervised local NativeLink CAS"]
+fn nativelink_directory_witness_expands_other_roots_within_its_deadline() -> WitnessResult<()> {
+    use crate::InputTreeEntryKind;
+    use crate::ReapiInputTree;
+    use crate::ReapiInputTreeEntry;
+
+    let tree = |file: &[u8]| {
+        ReapiInputTree::from_entries_and_directories(
+            [ReapiInputTreeEntry::new(
+                "bazel-out/config/bin/pkg/input",
+                ReapiDigest::of_bytes(file),
+                InputTreeEntryKind::Input,
+            )],
+            [],
+        )
+    };
+    let selected = tree(b"selected leaf")?;
+    let other = tree(b"other leaf")?;
+    let roots = [selected.root_digest().clone(), other.root_digest().clone()];
+    let endpoint = loopback_endpoint(&std::env::var("SLUG_V2_NATIVELINK_ENDPOINT")?)?;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let client = CacheClient::new(
+                endpoint.clone().connect().await?,
+                String::new(),
+                TransferPolicy::default(),
+            )?;
+            for blob in selected
+                .directory_blobs()
+                .iter()
+                .chain(other.directory_blobs())
+            {
+                client
+                    .upload_reader_verified(blob.digest(), blob.data())
+                    .await?;
+            }
+            let mut selected_only = Vec::new();
+            let summary = capture(
+                endpoint.clone(),
+                &roots,
+                &mut selected_only,
+                tokio::time::Instant::now(),
+            )
+            .await?;
+            assert_eq!(summary["selected_missing"], 0);
+            assert_eq!(summary["other_frontier"], 1);
+            assert_eq!(summary["other_walk_directories"], 0);
+            assert_eq!(summary["other_walk_timed_out"], true);
+
+            let mut archive = Vec::new();
+            let summary = capture(
+                endpoint,
+                &roots,
+                &mut archive,
+                tokio::time::Instant::now() + Duration::from_secs(5),
+            )
+            .await?;
+            assert_eq!(summary["selected_missing"], 0);
+            assert_eq!(summary["other_frontier"], 0);
+            assert_eq!(summary["other_walk_directories"], 4);
+            assert_eq!(summary["other_walk_timed_out"], false);
+            assert!(archive.len() > selected_only.len());
+            Ok(())
+        })
 }

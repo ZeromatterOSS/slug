@@ -401,7 +401,13 @@ fn nativelink_directory_capture_verifies_bodies_and_frontier() -> WitnessResult<
                 .upload_reader_verified(&digest, body.as_slice())
                 .await?;
             let mut bytes = Vec::new();
-            let summary = capture(endpoint, &[digest.clone(), missing.clone()], &mut bytes).await?;
+            let summary = capture(
+                endpoint,
+                &[digest.clone(), missing.clone()],
+                &mut bytes,
+                tokio::time::Instant::now() + Duration::from_secs(12),
+            )
+            .await?;
             assert_eq!(summary["verified_directories"], 1);
             assert_eq!(summary["selected_missing"], 1);
             assert_eq!(summary["missing_roots"], 1);
