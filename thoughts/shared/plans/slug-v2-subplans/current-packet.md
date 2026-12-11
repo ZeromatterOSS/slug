@@ -91,8 +91,8 @@ Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
 needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-`84df89541` reaches Query's deadline and 1,133 CrateInfo carriers in Cquery.
-A 2 GiB immutable root opening evicts packed Clippy before Aquery replay.
+`b6b7f3fc2` Query times out at 5,787 Needs. Cquery hits a row limit after 1,133 CrateInfo carriers.
+Compact Source clears Aquery's backing refusal, then a symlink exceeds retained headroom.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
