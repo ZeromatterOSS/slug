@@ -76,6 +76,7 @@ struct ReclaimWitness {
     site: &'static Location<'static>,
     left: u64,
     refunded: u64,
+    victim_refund: u64,
     eligible: u16,
 }
 
@@ -89,15 +90,20 @@ impl ReplayHistory {
         site: &'static Location<'static>,
     ) {
         let bank = pressure_bank(needed, victim);
-        let (left, refunded) = match bank {
-            NativeResourceBank::NativeDescriptors => (needed.fds as u64, earlier_refund.fds as u64),
-            _ => (needed.backing, earlier_refund.backing),
+        let (left, refunded, victim_refund) = match bank {
+            NativeResourceBank::NativeDescriptors => (
+                needed.fds as u64,
+                earlier_refund.fds as u64,
+                victim.fds as u64,
+            ),
+            _ => (needed.backing, earlier_refund.backing, victim.backing),
         };
         self.last_eviction_bank = Some(bank);
         self.reclaim = Some(ReclaimWitness {
             site,
             left,
             refunded,
+            victim_refund,
             eligible,
         });
     }
@@ -129,10 +135,11 @@ impl std::fmt::Debug for ReplayHistory {
             let file = if file.len() <= 32 { file } else { "?" };
             write!(
                 f,
-                " reclaim={file}:{} left={} freed={} n={}",
+                " reclaim={file}:{} left={} freed={} victim={} n={}",
                 reclaim.site.line(),
                 reclaim.left,
                 reclaim.refunded,
+                reclaim.victim_refund,
                 reclaim.eligible
             )?;
         }
@@ -936,11 +943,12 @@ mod tests {
         assert_eq!(reclaim.site.line(), expected_line);
         assert_eq!(reclaim.left, 2 * BACKING_STEP);
         assert_eq!(reclaim.refunded, BACKING_STEP);
+        assert_eq!(reclaim.victim_refund, 3 * BACKING_STEP);
         assert_eq!(reclaim.eligible, 2);
         assert!(owner.get(&large).is_none());
         assert!(owner.get(&cheap).is_none());
         assert!(owner.get(&in_use).is_some());
-        assert!(format!("{history:?}").contains(" left=131072 freed=65536 n=2"));
+        assert!(format!("{history:?}").contains(" left=131072 freed=65536 victim=196608 n=2"));
         drop((pinned, required));
     }
 
