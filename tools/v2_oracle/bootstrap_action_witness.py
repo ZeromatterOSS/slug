@@ -125,6 +125,7 @@ def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary):
     )
     row = _selector_result(result, b"slug_rustc_parameter=", "Rustc parameter witness")
     if (row.get("action") != action or row.get("primary") != primary
+            or row.get("path") != f"{primary}-0.params" or row.get("is_executable") is not True
             or any(not isinstance(row.get(key), str) or not CAS_DIGEST.fullmatch(row[key])
                    for key in ("command", "input_root", "digest"))
             or not 0 < int(row["digest"].split("/")[1]) <= 4 << 20

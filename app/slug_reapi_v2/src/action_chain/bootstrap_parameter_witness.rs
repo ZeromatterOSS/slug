@@ -143,7 +143,8 @@ async fn observe(
     }
     Ok(serde_json::json!({
         "action": action.to_string(), "command": command.to_string(), "input_root": root.to_string(),
-        "primary": primary, "argument": argument, "digest": payload.to_string(), "lines": lines,
+        "primary": primary, "argument": argument, "path": path, "is_executable": true,
+        "digest": payload.to_string(), "lines": lines,
     }))
 }
 
@@ -220,32 +221,90 @@ fn rustc_parameter_witness_binds_the_primary_and_exact_file() -> WitnessResult<(
 #[test]
 #[ignore = "requires a live supervised local NativeLink CAS"]
 fn nativelink_bootstrap_rustc_parameter_witness_roundtrip() -> WitnessResult<()> {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsRecipe;
+    use slug_build_api_v2::RetainedCommandLine;
+    use slug_build_api_v2::RetainedCommandLineSegment;
+    use slug_build_api_v2::RetainedParamFileFormat;
+    use slug_build_api_v2::RetainedScalarArg;
+    use slug_build_api_v2::RetainedScalarValue;
+    use slug_build_api_v2::RetainedSpawnArgsSnapshot;
+    use slug_build_api_v2::RetainedSpawnInvocation;
+    use slug_build_api_v2::RetainedSpawnParamFilePolicy;
+    use slug_build_api_v2::SpawnExecutable;
+    use slug_build_api_v2::SpawnSpec;
+    use slug_build_api_v2::UnsupportedTreeArgsDirectoryContext;
+    use slug_configuration_v2::NormalizedBazelPath;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+
     use crate::InputTreeEntryKind;
     use crate::ReapiActionIdentity;
-    use crate::ReapiBlob;
     use crate::ReapiCommand;
     use crate::ReapiInputTree;
-    use crate::ReapiInputTreeEntry;
 
     let endpoint = loopback_endpoint(&std::env::var("SLUG_V2_NATIVELINK_ENDPOINT")?)?;
-    let primary = "bazel-out/native-control/bin/app/slug_cli_v2/slug";
+    let output = ActionOutput::new(
+        crate::test_roots::root(),
+        "app/slug_cli_v2/slug",
+        ActionOutputKind::File,
+    );
+    let primary = output.path();
     let path = parameter_path(primary)?;
-    let payload =
-        ReapiBlob::from_bytes(b"--cfg=one\n--cfg=one\n--remap-path-prefix=${pwd}=.\n".to_vec());
-    let entry = ReapiInputTreeEntry::new(
-        path.as_str(),
-        payload.digest().clone(),
-        InputTreeEntryKind::ParamFile,
-    )
-    .with_executable(true);
-    let tree = ReapiInputTree::from_entries_and_directories([entry], [])?;
+    let calls = ["--cfg=one", "--cfg=one", "--remap-path-prefix=${pwd}=."]
+        .into_iter()
+        .map(|word| {
+            RetainedArgCall::Scalar(RetainedScalarArg::new(
+                None::<&str>,
+                RetainedScalarValue::String(word.into()),
+                None::<&str>,
+            ))
+        })
+        .collect::<Vec<_>>();
+    let spawn = SpawnSpec::new(
+        RetainedSpawnInvocation::Executable(SpawnExecutable::Path(NormalizedBazelPath::new(
+            HostPathFlavor::Unix,
+            "process_wrapper",
+        )?)),
+        RetainedCommandLine::new(vec![
+            RetainedCommandLineSegment::LiteralRun(vec!["--".into(), "rustc".into()].into()),
+            RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(
+                RetainedArgsRecipe::new(calls, RetainedParamFileFormat::Multiline),
+                Some(RetainedSpawnParamFilePolicy::new("@%s", true)),
+            )),
+        ]),
+        ArtifactInputs::new(Vec::new()),
+        ArtifactInputs::new(Vec::new()),
+        vec![output.clone()],
+        None,
+        Default::default(),
+        Default::default(),
+        "Rustc",
+        None::<&str>,
+    );
+    let threshold = output.root().configuration().min_param_file_size()?;
+    let expanded =
+        spawn.expand_param_files_with_context(&UnsupportedTreeArgsDirectoryContext, threshold)?;
+    let tree = ReapiInputTree::from_entries_and_directories([], [])?
+        .with_spawn_param_files_executable(&expanded, true)?;
+    let [parameter] = tree.entries() else {
+        return Err("expected one expansion-owned parameter File".into());
+    };
+    let [payload] = tree.inline_blobs() else {
+        return Err("expected one expansion-owned parameter blob".into());
+    };
+    assert_eq!(parameter.path(), path);
+    assert_eq!(parameter.kind(), InputTreeEntryKind::ParamFile);
+    assert!(parameter.is_executable());
+    assert_eq!(parameter.digest(), payload.digest());
+    assert_eq!(
+        payload.data(),
+        b"--cfg=one\n--cfg=one\n--remap-path-prefix=${pwd}=.\n"
+    );
     let command = ReapiCommand {
-        argv: vec![
-            "process_wrapper".into(),
-            "--".into(),
-            "rustc".into(),
-            format!("@{path}"),
-        ],
+        argv: expanded.argv().to_vec(),
         env: Default::default(),
         output_files: vec![primary.into()],
         output_directories: Vec::new(),
@@ -262,7 +321,7 @@ fn nativelink_bootstrap_rustc_parameter_witness_roundtrip() -> WitnessResult<()>
                 String::new(),
                 TransferPolicy::default(),
             )?;
-            for blob in std::iter::once(&payload).chain(tree.directory_blobs()) {
+            for blob in std::iter::once(payload).chain(tree.directory_blobs()) {
                 client
                     .upload_reader_verified(blob.digest(), blob.data())
                     .await?;
@@ -282,6 +341,8 @@ fn nativelink_bootstrap_rustc_parameter_witness_roundtrip() -> WitnessResult<()>
             assert_eq!(receipt["input_root"], tree.root_digest().to_string());
             assert_eq!(receipt["primary"], primary);
             assert_eq!(receipt["argument"], 3);
+            assert_eq!(receipt["path"], path);
+            assert_eq!(receipt["is_executable"], true);
             assert_eq!(receipt["digest"], payload.digest().to_string());
             assert_eq!(receipt["lines"], 3);
 

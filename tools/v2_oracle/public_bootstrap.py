@@ -193,12 +193,10 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
             or not isinstance(hits, list) or len(hits) != count or any(hit is not warm for hit in hits)):
         raise RuntimeError("public Build does not prove the requested cache disposition for every action")
     producers = receipt.get("producer_sha256")
-    if "producer_sha256" in receipt and (
-        not isinstance(producers, list) or len(producers) != count
-        or not all(isinstance(item, str) and PRODUCER_SHA256.fullmatch(item) for item in producers)
-        or len(set(producers)) != count
-    ):
-        raise RuntimeError("public Build has invalid producer fingerprints")
+    if (not isinstance(producers, list) or len(producers) != count
+            or not all(isinstance(item, str) and PRODUCER_SHA256.fullmatch(item) for item in producers)
+            or len(set(producers)) != count):
+        raise RuntimeError("public Build is missing valid producer fingerprints")
     output = receipt["published_output"]
     path = output["path"]
     if (output.get("kind") != "file" or output.get("owner") != f"@@{TARGET}"
@@ -290,6 +288,33 @@ def _report_checkpoint(phase, **fields):
     print(json.dumps({"phase": phase, **fields}, sort_keys=True), file=sys.stderr, flush=True)
 
 
+def _require_declared_output_namespace(manifest, rows):
+    # Empty path components are forbidden in receipts. The empty key records
+    # the exact physical kind at that declared path in the prefix tree.
+    roots = {}
+    for row in rows:
+        node = roots
+        for part in row["path"].split("/")[1:]:
+            node = node.setdefault(part, {})
+        node[""] = row["physical_kind"]
+
+    for entry in manifest:
+        node = roots
+        for part in entry["path"].split("/"):
+            kind = node.get("")
+            if kind == "directory":
+                # The directory's verified publication owns its descendants.
+                break
+            if kind is not None or part not in node:
+                raise RuntimeError("physical stage output is outside the publication inventory")
+            node = node[part]
+        else:
+            # Undeclared prefixes can only be directories leading to a
+            # declared output. A leaf must match its reported physical kind.
+            if entry["type"] != node.get("", "directory"):
+                raise RuntimeError("physical stage output is outside the publication inventory")
+
+
 def publication(active, received, inventory):
     path = active / received["path"].partition("/")[2]
     image, mode = verified_elf(path, received["digest"])
@@ -298,6 +323,7 @@ def publication(active, received, inventory):
         if entry["path"].partition("/")[0] != CONFIGURATION_MARKERS
     ]
     rows, digests = inventory
+    _require_declared_output_namespace(manifest, rows)
     by_path = {entry["path"]: entry for entry in manifest}
     for item in rows:
         entry = by_path.get(item["path"].partition("/")[2])
@@ -424,6 +450,7 @@ def run_stages(custody, options):
     typed = getattr(options, "typed_graphs", False)
     cold_matches = {}
     action_component_comparison = None
+    action_components_verified = action_harness is None
     binary, expected = stage0, options.stage0_digest
 
     for number in (1, 2):
@@ -472,9 +499,8 @@ def run_stages(custody, options):
             if len(cache) != len(actions):
                 raise RuntimeError("each cold Build action must have one retained action-cache record")
             cold_digests = _build_digests(actions, output)
-            if producers is not None:
-                cold_digests["producer_order_sha256"] = _json_digest(producers)
-                cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
+            cold_digests["producer_order_sha256"] = _json_digest(producers)
+            cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
                    output=output, seconds=cold_seconds, **cold_digests)
             components = component_receipt = None
@@ -514,6 +540,12 @@ def run_stages(custody, options):
                         action_harness, workspace, env, backend.endpoint,
                         actions[receipt["producer"]], receipt["path"],
                     )
+                    selected = (component_receipt or {}).get("selected")
+                    if selected is not None and (
+                        parameter["command"] != selected["command_digest"]
+                        or parameter["input_root"] != selected["input_root_digest"]
+                    ):
+                        raise RuntimeError("Rustc parameter witness differs from the verified Action components")
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     parameter = {"error": str(error)[-1200:]}
                 report("public_bootstrap_rustc_parameter", stage=name, receipt=parameter)
@@ -524,11 +556,28 @@ def run_stages(custody, options):
                         first_actions, actions, first_components, components,
                         first_producers=first_producers, second_producers=producers,
                     )
+                    action_components_verified = (
+                        action_component_comparison["paired_by"] == "producer_sha256"
+                        and action_component_comparison["unpaired_slots"] == 0
+                        and action_component_comparison["equal_action_component_conflicts"] == 0
+                    )
                     report("public_bootstrap_action_component_comparison",
                            **action_component_comparison)
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
                 if verified_elf(published, receipt["digest"])[0] != image:
                     raise RuntimeError("Stage 2 publication changed before the retained replay")
+                cold_matches = {
+                    "action_order": actions == first_actions,
+                    "producer_order": producers == first_producers,
+                    "output_manifest": output == rows["stage1"]["output"],
+                    "publication_inventory": inventory == first_inventory,
+                }
+                cold_equal = all(cold_matches.values())
+                report("public_bootstrap_cold_build_comparison" if cold_equal
+                       else "public_bootstrap_cold_build_mismatch",
+                       stage1=first_cold_digests, stage2=cold_digests, matches=cold_matches,
+                       action_components_verified=action_components_verified if action_harness else None,
+                       **({} if cold_equal else {"actions": _action_difference(first_actions, actions)}))
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 _clear_stage_publication(active, stage_identity[name], scratch)
                 completed, warm_seconds = run_build()
@@ -583,16 +632,6 @@ def run_stages(custody, options):
                     if not graph_matches[verb]:
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
-                cold_matches = {
-                    "action_order": actions == first_actions,
-                    "producer_order": producers == first_producers,
-                    "output_manifest": output == rows["stage1"]["output"],
-                    "publication_inventory": inventory == first_inventory,
-                }
-                if not all(cold_matches.values()):
-                    report("public_bootstrap_cold_build_mismatch",
-                           stage1=first_cold_digests, stage2=cold_digests,
-                           matches=cold_matches, actions=_action_difference(first_actions, actions))
             rows[name] = {
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
@@ -631,11 +670,10 @@ def run_stages(custody, options):
             isinstance(first, dict) and isinstance(second, dict) and "digest" in first
             and first["digest"] == second.get("digest") and first.get("lines") == second.get("lines")
         )
-    action_components_verified = (
-        action_harness is None
-        or (action_component_comparison is not None
-            and action_component_comparison["equal_action_component_conflicts"] == 0)
-    )
+        graph_matches["rustc_parameter_placement"] = (
+            isinstance(first, dict) and isinstance(second, dict) and "path" in first
+            and all(first[key] == second.get(key) for key in ("path", "argument", "is_executable"))
+        )
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,

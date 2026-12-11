@@ -146,6 +146,7 @@ class PublicBootstrapTest(unittest.TestCase):
         row = {
             "action": action, "primary": primary, "digest": payload, "lines": 3,
             "command": f"{'b' * 64}/1024", "input_root": f"{'c' * 64}/331", "argument": 7,
+            "path": f"{primary}-0.params", "is_executable": True,
         }
 
         def capture(argv, *, env, **_):
@@ -158,9 +159,13 @@ class PublicBootstrapTest(unittest.TestCase):
         args = (Path("harness"), Path("."), {}, "loopback", action, primary)
         with mock.patch.object(witness, "capture", side_effect=capture):
             self.assertEqual(witness.capture_rustc_parameter(*args)["digest"], payload)
-            row["action"] = f"{'e' * 64}/128"
-            with self.assertRaisesRegex(RuntimeError, "could not bind"):
-                witness.capture_rustc_parameter(*args)
+            for key, changed in (("action", f"{'e' * 64}/128"),
+                                 ("path", f"{primary}-1.params"), ("is_executable", False)):
+                original = row[key]
+                row[key] = changed
+                with self.assertRaisesRegex(RuntimeError, "could not bind"):
+                    witness.capture_rustc_parameter(*args)
+                row[key] = original
 
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
@@ -227,12 +232,17 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode)
 
+    def test_equal_rustc_parameter_bytes_do_not_hide_a_moved_argument(self) -> None:
+        self._check_bootstrap_warm_retry("hit", parameter_placement_identical=False)
+
     def test_unfinished_bootstrap_writer_prevents_graphs(self) -> None:
         for mode in ("timeout", "disconnect", "unsafe_reset"):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode)
 
-    def _check_bootstrap_warm_retry(self, mode, *, cold_identical=True) -> None:
+    def _check_bootstrap_warm_retry(
+        self, mode, *, cold_identical=True, parameter_placement_identical=True,
+    ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
 
@@ -259,6 +269,11 @@ class PublicBootstrapTest(unittest.TestCase):
                     sequence.append((fields["stage"], "parameters"))
                 elif phase == "public_bootstrap_action_component_comparison":
                     sequence.append(("stage2", "component_comparison"))
+                elif phase in ("public_bootstrap_cold_build_comparison", "public_bootstrap_cold_build_mismatch"):
+                    self.assertEqual(fields["matches"]["action_order"], cold_identical)
+                    self.assertTrue(fields["matches"]["producer_order"])
+                    self.assertTrue(fields["action_components_verified"])
+                    sequence.append(("stage2", "cold_comparison"))
 
             options = SimpleNamespace(
                 profile=root, repo_env=["PATH=/usr/bin"], stage0=executable,
@@ -294,7 +309,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 sequence.append((stage, "warm_build" if warm else "cold_build"))
                 if warm and (mode == "miss" or result.returncode):
                     raise RuntimeError("warm command did not yield all cache hits")
-                return next(results), output, (), None
+                return next(results), output, (), ["a" * 64, "b" * 64]
 
             def read_graphs(_run, _repositories, _configured, *, stage, **_details):
                 sequence.append((stage, "graphs"))
@@ -303,6 +318,12 @@ class PublicBootstrapTest(unittest.TestCase):
                     rows["cquery"] = {"exit": 2}
                 return rows
 
+            recorded_digest = f"{'0' * 64}/0"
+            parameter = {
+                "digest": "parameter", "lines": 3, "command": recorded_digest,
+                "input_root": recorded_digest, "path": f"{output['path']}-0.params",
+                "is_executable": True, "argument": 3,
+            }
             records = {"first": "checked", "second": "checked"}
             reset = mock.Mock(side_effect=RuntimeError("output custody changed")
                               if mode == "unsafe_reset" else None)
@@ -320,8 +341,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 capture=capture,
                 capture_components=mock.Mock(return_value=bytes(2 * ROW_BYTES)),
                 capture_rustc_parameter=mock.Mock(side_effect=[
-                    {"digest": "parameter", "lines": 3, "input_root": "first"},
-                    {"digest": "parameter", "lines": 3, "input_root": "second"},
+                    parameter, dict(parameter, argument=3 if parameter_placement_identical else 4),
                 ]),
                 build_receipt=read_build,
                 publication=lambda active, *_: ((active / "slug", image), output),
@@ -339,7 +359,7 @@ class PublicBootstrapTest(unittest.TestCase):
             expected = [
                 ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
                 ("stage1", "graphs"), ("stage2", "cold_build"), ("stage2", "components"),
-                ("stage2", "parameters"), ("stage2", "component_comparison"),
+                ("stage2", "parameters"), ("stage2", "component_comparison"), ("stage2", "cold_comparison"),
             ]
             if mode in ("hit", "miss", "refusal"):
                 self.assertEqual(sequence, [*expected, ("stage2", "warm_build"), ("stage2", "graphs")])
@@ -351,6 +371,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(report["graph_matches"]["cquery"], mode == "hit")
                 self.assertTrue(report["graph_matches"]["aquery"])
                 self.assertTrue(report["graph_matches"]["rustc_parameter"])
+                self.assertEqual(report["graph_matches"]["rustc_parameter_placement"],
+                                 parameter_placement_identical)
                 self.assertEqual(report["stages"]["stage2"]["action_components"]["rows"], 2)
                 if mode != "hit":
                     self.assertIn("cache hits", stage2["warm"]["error"])
@@ -447,6 +469,44 @@ class PublicBootstrapTest(unittest.TestCase):
                             storage.cleanup.assert_not_called()
                         storage.cleanup.assert_called_once_with()
 
+    def test_bootstrap_publication_refuses_an_unreported_physical_output(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        main = "opt/bin/app/slug_cli_v2/slug"
+        tree = main + ".runfiles"
+        digest = f"{'b' * 64}/2"
+        rows = [
+            {"path": f"bazel-out/{main}", "physical_kind": "file", "materialized_start": 0},
+            {"path": f"bazel-out/{tree}", "kind": "runfiles_tree", "physical_kind": "directory"},
+        ]
+        manifest = [
+            {"path": parent, "type": "directory"}
+            for parent in ["opt", "opt/bin", "opt/bin/app", "opt/bin/app/slug_cli_v2"]
+        ] + [
+            {"path": main, "type": "file", "digest": "b" * 64, "size": 2},
+            {"path": tree, "type": "directory"},
+            {"path": tree + "/_main", "type": "directory"},
+            {"path": tree + "/_main/data", "type": "symlink"},
+        ]
+        args = (Path("/active"), {"path": f"bazel-out/{main}", "digest": digest}, (rows, [digest]))
+
+        with mock.patch.object(public_bootstrap, "verified_elf", return_value=((1, 2), 0o555)), \
+             mock.patch.object(public_bootstrap, "collect_manifest", return_value=manifest):
+            _, output = public_bootstrap.publication(*args)
+            self.assertEqual(output["manifest_entries"], len(manifest))
+            for extra in (
+                {"path": main + "-unexpected", "type": "file"},
+                {"path": tree + "-unclaimed", "type": "directory"},
+                {"path": main + "/child", "type": "symlink"},
+            ):
+                with self.subTest(extra=extra):
+                    manifest.append(extra)
+                    try:
+                        with self.assertRaisesRegex(RuntimeError, "outside the publication inventory"):
+                            public_bootstrap.publication(*args)
+                    finally:
+                        manifest.pop()
+
     def test_bootstrap_receipt_requires_per_action_cache_disposition(self) -> None:
         from tools.v2_oracle import public_bootstrap
 
@@ -482,14 +542,15 @@ class PublicBootstrapTest(unittest.TestCase):
             stderr = json.dumps(row, separators=(",", ":")).encode()
             return subprocess.CompletedProcess([], 0, b"", stderr)
 
+        with self.assertRaisesRegex(RuntimeError, "producer fingerprints"):
+            public_bootstrap.build_receipt(receipt(), warm=True)
+        row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
         actions, primary, inventory, producers = public_bootstrap.build_receipt(receipt(), warm=True)
         self.assertEqual(actions, [action])
         self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
-        self.assertIsNone(producers)
-        row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
-        self.assertEqual(public_bootstrap.build_receipt(receipt(), warm=True)[3], ["b" * 64])
+        self.assertEqual(producers, ["b" * 64])
         row["bootstrap_receipt"]["producer_sha256"] = [None]
-        with self.assertRaisesRegex(RuntimeError, "invalid producer fingerprints"):
+        with self.assertRaisesRegex(RuntimeError, "producer fingerprints"):
             public_bootstrap.build_receipt(receipt(), warm=True)
         row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
         row["bootstrap_receipt"]["cache_hits_by_action"] = [False]
