@@ -269,7 +269,7 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
     assert_eq!(next.snapshot().transferred_bytes, original.len() as u64);
     assert_eq!(next.snapshot().written_bytes, 0);
     assert_eq!(bank.snapshot().backing_bytes, parked);
-    assert!(replay.evict());
+    assert!(replay.evict(NativeResourceBank::BackingBytes));
     assert_eq!(bank.snapshot().backing_bytes, parked);
     assert_eq!(write(&capture, &next), (decoded, false));
     assert_eq!(next.snapshot().decoded_bytes, decoded);

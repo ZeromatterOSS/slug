@@ -89,10 +89,10 @@ roots differ. Two O3 replays trace the first to eight Protoc libraries with
 worker paths. Bazel's declared tool drops nine wrapper Rustc actions and
 matches all six Cargo outputs.
 At `44a9f911f`, one O3 stage verifies 2,571 cold misses and zero direct-local
-actions in 3,860.06 s. After Execute 1, warm Build refuses a 9,175,040-byte
-source bootstrap reservation at 530,949,823 bytes. Warm replay has zero hits.
-All three graph verbs miss the pinned rustc archive replay and refuse the
-67,109,520-byte XZ allocation at 506,941,992 bytes. The scratch retires.
+actions in 3,860.06 s. Warm Build refuses 9,175,040 bytes at 530,949,823.
+All graph verbs refuse the pinned rustc XZ allocation of 67,109,520 bytes.
+The helper now reserves 1,835,008 bytes for metadata. Source transfers its
+paid state. Thirteen O3 checks cover both changes and XZ replay history.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

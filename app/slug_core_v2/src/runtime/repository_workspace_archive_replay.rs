@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use slug_workspace_v2::ImageDescriptorReservation;
 use starlark_map::small_map::SmallMap;
 
+use super::super::NativeResourceBank;
 use super::super::PhysicalRootError;
 use super::super::RepositoryRootResources;
 use super::super::arc_bytes;
@@ -39,10 +40,68 @@ pub(in crate::runtime) struct ArchiveReplay {
 struct Parked {
     entries: SmallMap<[u8; 32], Arc<DecodedTar>>,
     logical_backing: u64,
-    recording: Option<(u64, DecodedTar)>,
+    recording: Option<(u64, Option<[u8; 32]>, DecodedTar)>,
     next_recording: u64,
+    witness: Option<ReplayWitness>,
     packed: Option<PackedEntry>,
     packed_recording: Option<(u64, bool)>,
+}
+
+// One lifetime-bounded diagnostic lane, independent of replay admission.
+struct ReplayWitness {
+    digest: [u8; 32],
+    compressed_bytes: u64,
+    observed: ReplayHistory,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::runtime::repository_physical_root) struct ReplayHistory {
+    started: u16,
+    skipped: u16,
+    descriptor_refused: u16,
+    backing_abandoned: u16,
+    other_abandoned: u16,
+    recording_evicted: u16,
+    published: u16,
+    evicted: u16,
+    replayed: u16,
+    last_eviction_bank: Option<NativeResourceBank>,
+}
+
+impl std::fmt::Debug for ReplayHistory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let bank = match self.last_eviction_bank {
+            Some(NativeResourceBank::NativeDescriptors) => "fd",
+            Some(NativeResourceBank::BackingBytes) => "backing",
+            _ => "none",
+        };
+        write!(
+            f,
+            "start={} skip={} fd={} backing={} drop={} pub={} evict={}/{} hit={} bank={bank}",
+            self.started,
+            self.skipped,
+            self.descriptor_refused,
+            self.backing_abandoned,
+            self.other_abandoned,
+            self.published,
+            self.evicted,
+            self.recording_evicted,
+            self.replayed
+        )
+    }
+}
+
+impl Parked {
+    fn history_mut(&mut self, digest: Option<[u8; 32]>) -> Option<&mut ReplayHistory> {
+        self.witness
+            .as_mut()
+            .filter(|witness| Some(witness.digest) == digest)
+            .map(|witness| &mut witness.observed)
+    }
+}
+
+fn count(value: &mut u16) {
+    *value = value.saturating_add(1);
 }
 
 struct PackedEntry {
@@ -75,6 +134,7 @@ impl ArchiveReplay {
                 logical_backing: 0,
                 recording: None,
                 next_recording: 0,
+                witness: None,
                 packed: None,
                 packed_recording: None,
             }),
@@ -133,12 +193,29 @@ impl ArchiveReplay {
         })
     }
 
-    pub(in crate::runtime::repository_physical_root) fn evict(&self) -> bool {
+    pub(in crate::runtime::repository_physical_root) fn evict(
+        &self,
+        bank: NativeResourceBank,
+    ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
         if state.entries.is_empty() && state.recording.is_none() {
             return false;
+        }
+        let parked = state
+            .witness
+            .as_ref()
+            .filter(|witness| state.entries.contains_key(&witness.digest))
+            .map(|witness| witness.digest);
+        let current = state.recording.as_ref().and_then(|(_, digest, _)| *digest);
+        if let Some(history) = state.history_mut(parked) {
+            count(&mut history.evicted);
+            history.last_eviction_bank = Some(bank);
+        }
+        if let Some(history) = state.history_mut(current) {
+            count(&mut history.recording_evicted);
+            history.last_eviction_bank = Some(bank);
         }
         // Resource reserve releases its usage lock before calling evict.
         state.entries.clear();
@@ -147,39 +224,101 @@ impl ArchiveReplay {
         true
     }
 
-    pub(super) fn get(&self, digest: &[u8; 32]) -> Option<Arc<DecodedTar>> {
-        self.state.lock().ok()?.entries.get(digest).cloned()
+    pub(super) fn get(&self, digest: &[u8; 32]) -> Option<(Arc<DecodedTar>, bool)> {
+        let state = self.state.lock().ok()?;
+        let tar = state.entries.get(digest)?.clone();
+        let watched = state
+            .witness
+            .as_ref()
+            .is_some_and(|witness| &witness.digest == digest);
+        Some((tar, watched))
     }
 
     pub(super) fn belongs_to(&self, resources: &Arc<RepositoryRootResources>) -> bool {
         Arc::ptr_eq(&self.resources, resources)
     }
 
-    pub(super) fn record(&self) -> Option<Writer<'_>> {
+    pub(super) fn history(&self, digest: [u8; 32]) -> Option<ReplayHistory> {
+        let state = self.state.lock().ok()?;
+        state
+            .witness
+            .as_ref()
+            .filter(|witness| witness.digest == digest)
+            .map(|witness| witness.observed)
+    }
+
+    pub(super) fn record_hit(&self, digest: [u8; 32]) {
+        if let Ok(mut state) = self.state.lock()
+            && let Some(history) = state.history_mut(Some(digest))
+        {
+            count(&mut history.replayed);
+        }
+    }
+
+    pub(super) fn record(&self, observed: Option<([u8; 32], u64)>) -> Option<Writer<'_>> {
         let mut state = self.state.lock().ok()?;
+        if let Some((digest, compressed_bytes)) = observed
+            && state
+                .witness
+                .as_ref()
+                .is_none_or(|witness| compressed_bytes > witness.compressed_bytes)
+        {
+            state.witness = Some(ReplayWitness {
+                digest,
+                compressed_bytes,
+                observed: ReplayHistory::default(),
+            });
+        }
+        let observed = observed.map(|(digest, _)| digest);
         if state.entries.len() >= self.max_entries || state.recording.is_some() {
+            if let Some(history) = state.history_mut(observed) {
+                count(&mut history.skipped);
+            }
             return None;
         }
         let index = state.next_recording.checked_add(1)?;
-        let tar = DecodedTar::new(&self.resources)?;
+        let tar = match DecodedTar::new(&self.resources) {
+            Ok(tar) => tar,
+            Err(error) => {
+                if let Some(history) = state.history_mut(observed) {
+                    match error {
+                        PhysicalRootError::ResourceLimit {
+                            bank: NativeResourceBank::NativeDescriptors,
+                            ..
+                        } => count(&mut history.descriptor_refused),
+                        _ => count(&mut history.skipped),
+                    }
+                }
+                return None;
+            }
+        };
+        if let Some(history) = state.history_mut(observed) {
+            count(&mut history.started);
+        }
         state.next_recording = index;
-        state.recording = Some((index, tar));
+        state.recording = Some((index, observed, tar));
         Some(Writer { owner: self, index })
     }
 
-    fn take_recording(&self, index: u64) -> Option<DecodedTar> {
+    fn take_recording(&self, index: u64) -> Option<(Option<[u8; 32]>, DecodedTar)> {
         let mut state = self.state.lock().ok()?;
         if state.recording.as_ref()?.0 != index {
             return None;
         }
-        state.recording.take().map(|(_, tar)| tar)
+        state
+            .recording
+            .take()
+            .map(|(_, observed, tar)| (observed, tar))
     }
 
-    fn publish(&self, digest: [u8; 32], tar: DecodedTar) {
+    fn publish(&self, digest: [u8; 32], tar: DecodedTar, observed: Option<[u8; 32]>) {
         let Ok(mut state) = self.state.lock() else {
             return;
         };
         if state.entries.len() >= self.max_entries || state.entries.contains_key(&digest) {
+            if let Some(history) = state.history_mut(observed) {
+                count(&mut history.other_abandoned);
+            }
             return;
         }
         let Some(logical_backing) = state
@@ -187,6 +326,9 @@ impl ArchiveReplay {
             .checked_add(tar.logical_backing)
             .filter(|bytes| *bytes <= AGGREGATE_DECODED_LIMIT)
         else {
+            if let Some(history) = state.history_mut(observed) {
+                count(&mut history.other_abandoned);
+            }
             return;
         };
         if state.packed.as_ref().is_some_and(|entry| {
@@ -194,6 +336,9 @@ impl ArchiveReplay {
                 || logical_backing + entry.tar.logical_backing() > AGGREGATE_DECODED_LIMIT
         }) {
             state.packed = None;
+        }
+        if let Some(history) = state.history_mut(observed.filter(|key| *key == digest)) {
+            count(&mut history.published);
         }
         state.entries.insert(digest, Arc::new(tar));
         state.logical_backing = logical_backing;
@@ -291,12 +436,13 @@ pub(super) struct Writer<'a> {
 }
 
 impl DecodedTar {
-    fn new(resources: &Arc<RepositoryRootResources>) -> Option<Self> {
+    fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
         // SAFETY: _SC_PAGESIZE is a valid, read-only sysconf selector.
         let page_bytes = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
             .ok()
-            .filter(|bytes| *bytes > 0)?;
-        let credit = resources.reserve_optional(0, 1, 0).ok()?;
+            .filter(|bytes| *bytes > 0)
+            .ok_or(PhysicalRootError::Resource)?;
+        let credit = resources.reserve_optional(0, 1, 0)?;
         let fd = unsafe {
             libc::memfd_create(
                 c"slug-decoded-archive".as_ptr(),
@@ -304,9 +450,9 @@ impl DecodedTar {
             )
         };
         if fd < 0 {
-            return None;
+            return Err(io::Error::last_os_error().into());
         }
-        Some(Self {
+        Ok(Self {
             file: unsafe { File::from_raw_fd(fd) },
             len: 0,
             logical_backing: 0,
@@ -321,28 +467,50 @@ impl Writer<'_> {
         let Ok(mut state) = self.owner.state.lock() else {
             return;
         };
-        if let Some((index, tar)) = &mut state.recording
+        if let Some((index, observed, tar)) = &mut state.recording
             && *index == self.index
-            && tar.record(bytes).is_err()
+            && let Err(error) = tar.record(bytes)
         {
+            let observed = *observed;
             state.recording = None;
+            if let Some(history) = state.history_mut(observed) {
+                match error {
+                    PhysicalRootError::ResourceLimit {
+                        bank: NativeResourceBank::BackingBytes,
+                        ..
+                    } => count(&mut history.backing_abandoned),
+                    _ => count(&mut history.other_abandoned),
+                }
+            }
         }
     }
 
     pub(super) fn publish(self, digest: [u8; 32]) {
-        let Some(mut tar) = self.owner.take_recording(self.index) else {
+        let Some((observed, mut tar)) = self.owner.take_recording(self.index) else {
             return;
         };
         if tar.seal().is_err() {
+            self.note_abandoned(observed);
             return;
         }
-        self.owner.publish(digest, tar);
+        self.owner.publish(digest, tar, observed);
+    }
+
+    fn note_abandoned(&self, observed: Option<[u8; 32]>) {
+        if let Some(digest) = observed
+            && let Ok(mut state) = self.owner.state.lock()
+            && let Some(history) = state.history_mut(Some(digest))
+        {
+            count(&mut history.other_abandoned);
+        }
     }
 }
 
 impl Drop for Writer<'_> {
     fn drop(&mut self) {
-        let _ = self.owner.take_recording(self.index);
+        if let Some((observed, _tar)) = self.owner.take_recording(self.index) {
+            self.note_abandoned(observed);
+        }
     }
 }
 
@@ -429,6 +597,47 @@ mod tests {
     }
 
     #[test]
+    fn watched_replay_keeps_its_exact_published_hit_and_pressure_history() {
+        let resources = bank();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let digest = [1; 32];
+
+        let held_fds = resources.reserve(0, 8, 0).unwrap();
+        assert!(owner.record(Some((digest, 20))).is_none());
+        drop(held_fds);
+        let mut writer = owner.record(Some((digest, 20))).unwrap();
+        let held_backing = resources.reserve(0, 0, BACKING_STEP).unwrap();
+        writer.record(b"abandoned under backing pressure");
+        writer.publish(digest);
+        drop(held_backing);
+
+        let mut writer = owner.record(Some((digest, 20))).unwrap();
+        writer.record(b"verified stream");
+        writer.publish(digest);
+        assert!(owner.get(&digest).is_some_and(|(_, watched)| watched));
+        owner.record_hit(digest);
+        let required = resources.reserve(0, 8, 0).unwrap();
+        assert!(owner.get(&digest).is_none());
+        drop(required);
+
+        let smaller = [2; 32];
+        drop(owner.record(Some((smaller, 10))));
+        assert!(owner.history(smaller).is_none());
+        let history = owner.history(digest).unwrap();
+        assert_eq!(history.started, 2);
+        assert_eq!(history.descriptor_refused, 1);
+        assert_eq!(history.backing_abandoned, 1);
+        assert_eq!(
+            (history.published, history.replayed, history.evicted),
+            (1, 1, 1)
+        );
+        assert_eq!(
+            history.last_eviction_bank,
+            Some(NativeResourceBank::NativeDescriptors)
+        );
+    }
+
+    #[test]
     fn retiring_replay_releases_registration_while_a_reader_keeps_its_credit() {
         let resources = bank();
         let baseline = resources.snapshot();
@@ -436,10 +645,10 @@ mod tests {
         assert!(Arc::ptr_eq(&resources.archive_replay().unwrap(), &owner));
         assert!(resources.enable_archive_replay(2).is_err());
         let digest = [1; 32];
-        let mut writer = owner.record().unwrap();
+        let mut writer = owner.record(None).unwrap();
         writer.record(b"immutable decoded archive");
         writer.publish(digest);
-        let stored = owner.get(&digest).unwrap();
+        let (stored, _) = owner.get(&digest).unwrap();
         drop(owner);
         assert!(resources.archive_replay().is_none());
         assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
@@ -459,11 +668,11 @@ mod tests {
         let resources = bank();
         let owner = resources.enable_archive_replay(2).unwrap();
         let digest = [1; 32];
-        let mut writer = owner.record().unwrap();
+        let mut writer = owner.record(None).unwrap();
         writer.record(b"immutable decoded archive");
         writer.publish(digest);
         assert!(owner.get(&[2; 32]).is_none());
-        let stored = owner.get(&digest).unwrap();
+        let (stored, _) = owner.get(&digest).unwrap();
         assert!(stored.file.write_at(b"replace", 0).is_err());
         let mut body = Vec::new();
         stored.reader().read_to_end(&mut body).unwrap();
@@ -497,12 +706,12 @@ mod tests {
     fn recording_evicted_under_pressure_cannot_publish_or_retire_a_successor() {
         let resources = bank();
         let owner = resources.enable_archive_replay(2).unwrap();
-        let mut first = owner.record().unwrap();
+        let mut first = owner.record(None).unwrap();
         first.record(b"old");
         let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
         assert_eq!(resources.snapshot().native_fds, 0);
         drop(required);
-        let mut second = owner.record().unwrap();
+        let mut second = owner.record(None).unwrap();
         second.record(b"new");
         first.record(b"ignored");
         first.publish([1; 32]);
@@ -526,14 +735,14 @@ mod tests {
         let mut bytes = vec![0; 4 * BACKING_STEP as usize + 13];
         bytes[17] = 1;
         bytes[2 * BACKING_STEP as usize + 11] = 2;
-        let mut writer = owner.record().unwrap();
+        let mut writer = owner.record(None).unwrap();
         for part in bytes.chunks(511) {
             writer.record(part);
         }
         assert_eq!(resources.snapshot().backing_bytes, 5 * BACKING_STEP);
         writer.publish(digest);
 
-        let stored = owner.get(&digest).unwrap();
+        let (stored, _) = owner.get(&digest).unwrap();
         let mut replayed = Vec::new();
         stored.reader().read_to_end(&mut replayed).unwrap();
         assert_eq!(replayed, bytes);
@@ -547,7 +756,7 @@ mod tests {
             owner.state.lock().unwrap().logical_backing,
             5 * BACKING_STEP
         );
-        assert!(owner.evict());
+        assert!(owner.evict(NativeResourceBank::BackingBytes));
         assert!(resources.snapshot().backing_bytes > 0);
         drop(stored);
         assert_eq!(resources.snapshot().backing_bytes, 0);
@@ -561,7 +770,7 @@ mod tests {
         )
         .unwrap();
         let owner = resources.enable_archive_replay(2).unwrap();
-        let mut writer = owner.record().unwrap();
+        let mut writer = owner.record(None).unwrap();
         writer.record(b"decoded XZ TAR");
         writer.publish([1; 32]);
         let attempt = owner

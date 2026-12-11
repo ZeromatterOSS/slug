@@ -195,6 +195,7 @@ pub(in crate::runtime) struct XzArchiveRetainedError {
     archive_sha256: [u8; 32],
     ordinal: usize,
     replay: &'static str,
+    replay_history: Option<archive::ReplayHistory>,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -208,7 +209,12 @@ impl std::fmt::Debug for XzArchiveRetainedError {
             f,
             " archive_ordinal={} replay={}",
             self.ordinal, self.replay
-        )
+        )?;
+        if let Some(history) = self.replay_history {
+            write!(f, " history[{history:?}]")
+        } else {
+            f.write_str(" history=untracked")
+        }
     }
 }
 

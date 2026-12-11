@@ -27,6 +27,7 @@ use crate::runtime::repository_archive_http::verify_scoped_archive;
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
 pub(in crate::runtime) use replay::ArchiveReplay;
+pub(super) use replay::ReplayHistory;
 
 const CAPTURE_BYTES: u64 = CAPTURE_LIMIT;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -130,6 +131,7 @@ enum ArchiveInput {
     Replayed {
         digest: [u8; 32],
         tar: Arc<replay::DecodedTar>,
+        watched: bool,
         _decode: resources::ResourceCredit,
     },
 }
@@ -322,7 +324,8 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let credit = resources.reserve(add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?, 8, 0)?;
 
         if let Some(digest) = archive.expected_sha256()
-            && let Some(tar) = replay_for(resources, archive).and_then(|owner| owner.get(&digest))
+            && let Some((tar, watched)) =
+                replay_for(resources, archive).and_then(|owner| owner.get(&digest))
             && let Ok(decode) = resources.reserve_optional(
                 add(
                     add(IO_SCRATCH, DECODE_CONTROL)?,
@@ -347,6 +350,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 capture: ArchiveInput::Replayed {
                     digest,
                     tar,
+                    watched,
                     _decode: decode,
                 },
                 request,
@@ -560,17 +564,22 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if replay.is_some_and(|owner| !owner.belongs_to(&self.resources)) {
             return Err(PhysicalRootError::Resource);
         }
-        let (file, tar) = match &self.capture {
+        let (file, tar, compressed_bytes) = match &self.capture {
             ArchiveInput::Compressed(capture) => (
                 Some(capture.verified_file(scope, active)?),
                 replay.and_then(|owner| owner.get(&capture.digest())),
+                Some(capture.len()),
             ),
-            ArchiveInput::Replayed { tar, .. } => (None, Some(tar.clone())),
+            ArchiveInput::Replayed { tar, watched, .. } => {
+                (None, Some((tar.clone(), *watched)), None)
+            }
         };
+        let digest = self.capture.digest();
+        let watched_hit = tar.as_ref().is_some_and(|(_, watched)| *watched);
         let running = || active() && scope.check().is_ok();
         use crate::runtime::repository_generated_archive as generated;
         let mut writer = None;
-        let result = if let Some(tar) = tar {
+        let result = if let Some((tar, _)) = tar {
             generated::extract_replayed_archive_at(
                 tar.reader(),
                 root,
@@ -581,7 +590,12 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 writes,
             )
         } else {
-            writer = replay.and_then(ArchiveReplay::record);
+            writer = replay.and_then(|owner| {
+                let observed = compressed_bytes
+                    .filter(|_| scope.installed_cquery_progress().is_some())
+                    .map(|bytes| (digest, bytes));
+                owner.record(observed)
+            });
             let recording = writer.is_some();
             let mut record = |bytes: &[u8]| {
                 if let Some(writer) = &mut writer {
@@ -611,6 +625,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 && xz_library_retained == Some(*cause)
                 && scope.installed_cquery_progress().is_some()
             {
+                let replay_history = replay.and_then(|owner| owner.history(digest));
                 let replay = match (replay.is_some(), writer.is_some()) {
                     (false, _) => "unavailable",
                     (true, false) => "miss",
@@ -618,9 +633,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 };
                 return PhysicalRootError::XzArchiveRetained(XzArchiveRetainedError {
                     error: *cause,
-                    archive_sha256: self.capture.digest(),
+                    archive_sha256: digest,
                     ordinal: self.request.index(),
                     replay,
+                    replay_history,
                 });
             }
             error
@@ -633,10 +649,10 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         if let Some(extract_span) = extract_span {
             extract_span.finish();
         }
-        Ok((
-            RepositoryWorkspaceResult::Archive(self.capture.digest()),
-            writer,
-        ))
+        if watched_hit && let Some(owner) = replay {
+            owner.record_hit(digest);
+        }
+        Ok((RepositoryWorkspaceResult::Archive(digest), writer))
     }
 }
 

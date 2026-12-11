@@ -173,23 +173,24 @@ impl RepositoryRootResources {
     ) -> Result<ResourceCredit, PhysicalRootError> {
         // Replay payloads reserve descriptors and backing. Their table
         // storage remains charged to the replay owner after eviction.
-        let replay_pressure = |result: &Result<ResourceCredit, PhysicalRootError>| {
-            matches!(
-                result,
-                Err(PhysicalRootError::ResourceLimit {
-                    bank: NativeResourceBank::NativeDescriptors | NativeResourceBank::BackingBytes,
-                    ..
-                })
-            )
+        let replay_pressure = |result: &Result<ResourceCredit, PhysicalRootError>| match result {
+            Err(PhysicalRootError::ResourceLimit {
+                bank:
+                    bank @ (NativeResourceBank::NativeDescriptors | NativeResourceBank::BackingBytes),
+                ..
+            }) => Some(*bank),
+            _ => None,
         };
         let mut result = self.reserve_optional(bytes, fds, backing);
-        if replay_pressure(&result)
+        if replay_pressure(&result).is_some()
             && let Some(archive) = self.archive_replay()
         {
             if archive.evict_packed() {
                 result = self.reserve_optional(bytes, fds, backing);
             }
-            if replay_pressure(&result) && archive.evict() {
+            if let Some(bank) = replay_pressure(&result)
+                && archive.evict(bank)
+            {
                 result = self.reserve_optional(bytes, fds, backing);
             }
         }
