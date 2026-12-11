@@ -83,16 +83,16 @@ the consumed tree and library. Both exclude the probe and match Bazel's cfg
 flags and empty environment. The single scratch retires. Quiet finalization
 reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 
-At `9fa2e6c79`, two O3 stages each verify 2,589 cold misses and publish the
-same ELF and 14-entry manifest. Producer order and final Rustc match. Four input
-roots differ. Two O3 replays trace the first to eight Protoc libraries with
-worker paths. Bazel's declared tool drops nine wrapper Rustc actions and
-matches all six Cargo outputs.
-At `44a9f911f`, one O3 stage verifies 2,571 cold misses and zero direct-local
-actions in 3,860.06 s. Warm Build refuses 9,175,040 bytes at 530,949,823.
-All graph verbs refuse the pinned rustc XZ allocation of 67,109,520 bytes.
-The helper now reserves 1,835,008 bytes for metadata. Source transfers its
-paid state. Thirteen O3 checks cover both changes and XZ replay history.
+Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
+each. Four input roots differ. The first traces to Protoc library worker paths.
+The declared Protoc tool removes nine wrapper actions and matches Cargo output.
+At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions.
+Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
+The helper now reserves 1,835,008 bytes for metadata and Source transfers
+its paid state. Thirteen O3 checks cover these changes and XZ replay history.
+At `f830f8f6a`, O3 Stage 0 passes. Aquery hits the 1,200 s work deadline after
+Execute 1. Query refuses `@@rules_rust+//rust:toolchain_type` and Cquery refuses
+the selected extension checkpoint. The scout retires its scratch.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
