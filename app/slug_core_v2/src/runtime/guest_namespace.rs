@@ -622,8 +622,8 @@ impl PreparedGuestNamespaceViewLease {
 pub(super) trait InstalledConfiguredReplayRoot: NativeCommandRoot {
     fn replay_workspace(&self) -> &NormalizedAbsolutePath;
 
-    fn is_bootstrap_graph_root(&self) -> bool {
-        false
+    fn bootstrap_graph_clock(&self) -> Option<source_service::InstalledCommandClock> {
+        None
     }
 }
 
@@ -676,8 +676,9 @@ impl InstalledConfiguredReplayRoot for CqueryCommandRoot {
         &self.workspace
     }
 
-    fn is_bootstrap_graph_root(&self) -> bool {
+    fn bootstrap_graph_clock(&self) -> Option<source_service::InstalledCommandClock> {
         is_bootstrap_graph_expression(&self.expression)
+            .then_some(source_service::InstalledCommandClock::BootstrapGraph)
     }
 }
 
@@ -735,11 +736,11 @@ impl WorkspaceRuntime {
         root: R,
         admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
-        let clock = if self.installed_bootstrap_build && root.is_bootstrap_graph_root() {
-            source_service::InstalledCommandClock::BootstrapGraph
-        } else {
-            source_service::InstalledCommandClock::Cquery
-        };
+        let clock = self
+            .installed_bootstrap_build
+            .then(|| root.bootstrap_graph_clock())
+            .flatten()
+            .unwrap_or(source_service::InstalledCommandClock::Cquery);
         self.drive_installed_configured_replay_with_clock(request, root, admission, clock)
     }
 
@@ -755,6 +756,17 @@ impl WorkspaceRuntime {
         admission: &super::super::installed_cquery_admission::InstalledCqueryAdmission,
         clock: source_service::InstalledCommandClock,
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
+        if matches!(
+            clock,
+            source_service::InstalledCommandClock::BootstrapActionGraph
+        ) && !(self.installed_bootstrap_build
+            && matches!(
+                root.bootstrap_graph_clock(),
+                Some(source_service::InstalledCommandClock::BootstrapActionGraph)
+            ))
+        {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
         let budget = self.image_resources.descriptor_budget();
         let (runtime_policy, guest_policy) = admission
             .policies(root.replay_workspace(), budget)

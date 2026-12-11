@@ -103,9 +103,51 @@ impl guest_namespace::InstalledConfiguredReplayRoot for AqueryManifestRoot {
         &self.build.0.workspace
     }
 
-    fn is_bootstrap_graph_root(&self) -> bool {
+    fn bootstrap_graph_clock(&self) -> Option<source_service::InstalledCommandClock> {
         matches!(self.build.0.targets.as_ref(), [target]
             if guest_namespace::is_bootstrap_graph_target(target))
+        .then_some(source_service::InstalledCommandClock::BootstrapActionGraph)
+    }
+}
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn bootstrap_action_graph_clock_requires_one_exact_main_target() {
+    const SLUG: &str = "//app/slug_cli_v2:slug";
+    for (targets, expected) in [
+        (&[SLUG][..], true),
+        (&["//app/slug_cli_v2:all"][..], false),
+        (&["@foreign//app/slug_cli_v2:slug"][..], false),
+        (&[SLUG, "//app/slug_cli_v2:slug_cli_v2"][..], false),
+    ] {
+        let targets = targets
+            .iter()
+            .map(|target| TargetPattern::parse(target).unwrap())
+            .collect::<Vec<_>>();
+        let root = AqueryManifestRoot {
+            build: BuildCommandRootObservationKey(
+                BuildCommandRootKey::new(
+                    NormalizedAbsolutePath::new("/workspace").unwrap(),
+                    &targets,
+                    ConfigurationKey::target("abc123").unwrap(),
+                )
+                .unwrap(),
+            ),
+            scope: AqueryScope::Deps,
+            include_source_manifests: true,
+        };
+        assert_eq!(
+            matches!(
+                guest_namespace::InstalledConfiguredReplayRoot::bootstrap_graph_clock(&root),
+                Some(source_service::InstalledCommandClock::BootstrapActionGraph)
+            ),
+            expected
+        );
     }
 }
 

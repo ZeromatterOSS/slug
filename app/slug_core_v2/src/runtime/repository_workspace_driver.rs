@@ -167,6 +167,7 @@ impl WorkspaceRuntime {
             clock,
             source_service::InstalledCommandClock::BootstrapBuild
                 | source_service::InstalledCommandClock::BootstrapGraph
+                | source_service::InstalledCommandClock::BootstrapActionGraph
         ) && !self.installed_bootstrap_build
         {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);

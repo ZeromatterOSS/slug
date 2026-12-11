@@ -262,6 +262,7 @@ pub(in crate::runtime) enum InstalledCommandClock {
     Cquery,
     BootstrapBuild,
     BootstrapGraph,
+    BootstrapActionGraph,
     #[cfg(feature = "installed-cquery-diagnostic")]
     ProtectedBuildQualification,
 }
@@ -274,7 +275,7 @@ pub(in crate::runtime) enum InstalledCommandClock {
 impl InstalledCommandClock {
     pub(in crate::runtime) fn uses_terminal_clock(self) -> bool {
         match self {
-            Self::Cquery | Self::BootstrapGraph => false,
+            Self::Cquery | Self::BootstrapGraph | Self::BootstrapActionGraph => false,
             Self::BootstrapBuild => true,
             #[cfg(feature = "installed-cquery-diagnostic")]
             Self::ProtectedBuildQualification => true,
@@ -295,6 +296,12 @@ enum SourceCommandClock {
 
 impl SourceCommandClock {
     const CLEANUP: Duration = Duration::from_secs(3);
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    const BOOTSTRAP_CONFIGURATION_SECONDS: u64 = 1_200;
 
     fn work(self) -> Duration {
         match self {
@@ -316,18 +323,20 @@ impl SourceCommandClock {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed(InstalledCommandClock::BootstrapBuild) => {
-                // Core is configured for the CLI and again for the helper's
-                // panic-abort dependency graph. Reserve a single fixed window
-                // of two configuration allowances before preparation starts.
-                Duration::from_secs(2 * 1_200)
+            Self::Installed(
+                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapActionGraph,
+            ) => {
+                // Both observe the CLI and panic-abort helper configurations.
+                Duration::from_secs(2 * Self::BOOTSTRAP_CONFIGURATION_SECONDS)
             }
             #[cfg(all(
                 target_os = "linux",
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::Installed(InstalledCommandClock::BootstrapGraph) => Duration::from_secs(1_200),
+            Self::Installed(InstalledCommandClock::BootstrapGraph) => {
+                Duration::from_secs(Self::BOOTSTRAP_CONFIGURATION_SECONDS)
+            }
             #[cfg(all(
                 feature = "installed-cquery-diagnostic",
                 target_os = "linux",

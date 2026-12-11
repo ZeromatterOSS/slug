@@ -56,8 +56,10 @@ MAX_PUBLISHED_PATH_BYTES = 512 << 10
 CONFIGURATION_MARKERS = ".slug-configurations"
 MAX_BUILD_LOG = 8 << 20
 MAX_GRAPH_LOG = 64 << 20
-GRAPH_TIMEOUT = 1300
 GRAPH_VERBS = ("query", "cquery", "aquery")
+# The protected action graph can load both release configurations. Leave time
+# for the command's bounded cleanup and the installed daemon receipt.
+GRAPH_TIMEOUT_BY_VERB = {"query": 1300, "cquery": 1300, "aquery": 2500}
 
 
 def repository_environment(entries):
@@ -585,7 +587,8 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
             command = [str(binary), f"--output_base={base}"]
 
             def run(args, limit):
-                timeout = options.timeout if args[0] == "build" else GRAPH_TIMEOUT
+                verb = args[0]
+                timeout = options.timeout if verb == "build" else GRAPH_TIMEOUT_BY_VERB[verb]
                 return capture([*command, *args], cwd=workspace, env=env, timeout=timeout,
                                max_bytes=limit, disk_growth=disk_growth)
 
