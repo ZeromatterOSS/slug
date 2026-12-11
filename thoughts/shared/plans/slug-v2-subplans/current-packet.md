@@ -90,9 +90,9 @@ At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions
 Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
 The helper now reserves 1,835,008 bytes for metadata and Source transfers
 its paid state. Thirteen O3 checks cover these changes and XZ replay history.
-At `2483f921d`, Query reaches the native `platforms` alias. Cquery refuses
-tool traversal. The rustc TAR publishes once, serves three hits and is evicted
-for backing before Aquery refuses its XZ dictionary. The scratch retires.
+At `c3b2f5442`, Query reaches restricted visibility and Cquery hits the typed
+visit limit. Backing again evicts the rustc TAR after three replays. The release
+edge comparator exits 101 before reporting. The scratch retires.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
