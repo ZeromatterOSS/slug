@@ -700,9 +700,16 @@ fn cpp_node(
     } else {
         ConfiguredActionOwnerContext::unresolved_default(key.clone()).unwrap()
     };
+    cpp_node_with_context(original, specs, context)
+}
+fn cpp_node_with_context(
+    original: &ConfiguredNodeResult,
+    specs: Vec<ActionSpec>,
+    context: ConfiguredActionOwnerContext,
+) -> Arc<ConfiguredNodeResult> {
     Arc::new(
         ConfiguredNodeResult::new_rule(
-            key,
+            original.configured_target_key().unwrap().clone(),
             original.providers().clone(),
             None,
             original.runfiles_packages().clone(),
@@ -726,6 +733,70 @@ fn cpp_replaced(
 }
 fn cpp_spec(data: CppCompileData) -> ActionSpec {
     ActionSpec::cpp_compile(CppCompileSpec::new(data).unwrap())
+}
+
+#[tokio::test]
+async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
+    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_text::render_aquery_text_with_fields;
+
+    let dice = cpp_dice();
+    let mut tx = cpp_transaction(&dice, 32, "A").await;
+    let outcome = tx.compute(&cpp_key("//:compile")).await.unwrap();
+    let evaluation = cpp_evaluation(&outcome);
+    let owner = cpp_owner(evaluation);
+    let data = owner.actions()[1].cpp_compile_spec().unwrap().data();
+    let member = ArtifactInputs::new(vec![ArtifactInputSource::Direct(data.source.clone())]);
+    let project = |as_builtin: bool| {
+        let mut data = data.clone();
+        let empty = ArtifactInputs::new(Vec::new());
+        let (builtin, prunable) = if as_builtin {
+            (member.clone(), empty)
+        } else {
+            (empty, member.clone())
+        };
+        data.construction.builtin_inputs = builtin;
+        data.construction.additional_prunable_inputs = prunable;
+        let changed = cpp_replaced(evaluation, cpp_node(owner, vec![cpp_spec(data)], true));
+        let declarations = declarations(&changed).unwrap();
+        let mut fields = declarations.action_fields();
+        let text = render_aquery_text_with_fields(
+            &changed,
+            AqueryScope::Deps,
+            Default::default(),
+            &slug_build_api_v2::NoopArgsDirectoryContext,
+            None,
+            Some(&mut fields),
+        )
+        .unwrap();
+        assert_eq!(text, cpp_text(&changed, AqueryScope::Deps));
+        let terminal = declarations.terminal_json(fields, &changed).unwrap();
+        assert!(terminal.contains(r#""extra_cpp_input_sources_unprojected":0"#));
+        assert!(terminal.contains(r#""other_action_fields_unprojected":1"#));
+        assert!(terminal.contains(r#""reason":"cpp_compile_retained_recipe""#));
+        let digest = |section| {
+            terminal
+                .lines()
+                .filter_map(|line| {
+                    let value: serde_json::Value = serde_json::from_str(line).unwrap();
+                    let row = value.get("slug_graph_receipt")?;
+                    (row["section"].as_str() == Some(section))
+                        .then(|| row["sha256"].as_str().unwrap().to_owned())
+                })
+                .next()
+                .unwrap()
+        };
+        (
+            text,
+            digest("aquery_declarations"),
+            digest("aquery_action_fields"),
+        )
+    };
+    let (builtin_text, builtin_declarations, builtin_fields) = project(true);
+    let (prunable_text, prunable_declarations, prunable_fields) = project(false);
+    assert_eq!(builtin_text, prunable_text);
+    assert_ne!(builtin_declarations, prunable_declarations);
+    assert_eq!(builtin_fields, prunable_fields);
 }
 
 #[tokio::test]
@@ -823,6 +894,54 @@ async fn cpp_compile_aquery_metadata_guards_environment_identity_and_priority() 
     ));
     for omitted in ["FEATURE_ONLY", "INHERITED_ONLY", "PWD=", "(Constant)"] {
         assert!(!block.contains(omitted));
+    }
+    let automatic = "@@rules_cc+//cc:toolchain_type";
+    for (group, name) in [
+        (ConfiguredExecGroup::Named("cpp".into()), "cpp"),
+        (
+            ConfiguredExecGroup::automatic(CanonicalLabel::parse(automatic).unwrap()),
+            automatic,
+        ),
+    ] {
+        let default = node.actions()[0].context();
+        let platform = ConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:group_platform").unwrap(),
+            default
+                .execution_platform()
+                .unwrap()
+                .configuration()
+                .clone(),
+        );
+        let context = ConfiguredActionOwnerContext::new(
+            key.clone(),
+            group.clone(),
+            platform.clone(),
+            default.raw_platform_fact().unwrap().clone(),
+            &Default::default(),
+            &std::collections::BTreeMap::from([
+                ("group-only".to_owned(), "group".to_owned()),
+                ("shared".to_owned(), "group-value".to_owned()),
+            ]),
+            Vec::new(),
+            None,
+            ConfiguredActionAspectProvenance::Absent,
+        )
+        .unwrap();
+        let action = cpp_spec(modified.clone()).with_exec_group(name);
+        let grouped = cpp_node_with_context(original, vec![action.clone()], context);
+        let view =
+            ConfiguredCppCompileActionView::from_configured_action(&grouped.actions()[0]).unwrap();
+        assert_eq!(view.context().exec_group(), &group);
+        assert_eq!(view.execution_platform(), &platform);
+        assert_eq!(view.spec(), action.cpp_compile_spec().unwrap());
+        let grouped_text = cpp_text(&cpp_replaced(evaluation, grouped), AqueryScope::Deps);
+        assert_eq!(
+            grouped_text,
+            text.replace("//:platform", "//:group_platform").replace(
+                "ExecutionInfo: {owner-only:",
+                "ExecutionInfo: {group-only: group, owner-only:",
+            )
+        );
     }
     let saved = node.as_ref().clone();
     for _ in 0..2 {
@@ -944,7 +1063,7 @@ async fn cpp_compile_aquery_metadata_guards_environment_identity_and_priority() 
     );
     assert_eq!(
         ConfiguredCppCompileActionView::from_configured_action(&custom.actions()[0]).unwrap_err(),
-        "configured CppCompile query requires default action group and properties"
+        "configured CppCompile query does not support action-local exec properties"
     );
     let mut generated = data.clone();
     generated.construction.source = AnalysisArtifact::Derived {

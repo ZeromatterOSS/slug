@@ -22,7 +22,6 @@ use slug_configuration_v2::HostPathFlavor;
 use crate::ConfiguredAction;
 use crate::ConfiguredActionAspectProvenance;
 use crate::ConfiguredActionOwnerContext;
-use crate::ConfiguredExecGroup;
 use crate::key::ConfiguredTargetKey;
 
 /// Borrowed pre-discovery regular C/C++ query metadata, not a Spawn projection.
@@ -71,11 +70,12 @@ impl<'a> ConfiguredCppCompileActionView<'a> {
         if context.aspect() != ConfiguredActionAspectProvenance::Absent {
             return Err("configured CppCompile query does not support aspect provenance");
         }
-        if context.exec_group() != &ConfiguredExecGroup::Default
-            || action.exec_group().is_some()
-            || !action.exec_properties().is_empty()
-        {
-            return Err("configured CppCompile query requires default action group and properties");
+        // ConfiguredAction already binds the authored group to its exact
+        // selected platform context, including effective group properties.
+        if !action.exec_properties().is_empty() {
+            return Err(
+                "configured CppCompile query does not support action-local exec properties",
+            );
         }
         let configuration = context
             .owner()

@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
+use compact_str::CompactString;
 use slug_analysis_v2::ConfiguredAction;
+use slug_analysis_v2::ConfiguredCppCompileActionView;
 use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutput;
@@ -35,6 +37,8 @@ use super::aquery_file_action_fields::FileActionFields;
 use super::aquery_file_action_fields::FileActionOmission;
 use super::aquery_file_action_fields::ManifestLayoutReceipt;
 use super::aquery_file_action_fields::write_file_action_fields;
+use super::aquery_spawn_fields::pairs;
+use super::aquery_spawn_fields::texts;
 use super::aquery_spawn_fields::write_spawn_fields;
 use super::aquery_text::text_mnemonic;
 use super::configured_receipt::CONFIGURATION_BYTES;
@@ -99,8 +103,6 @@ pub(super) struct AqueryDeclarationReceipt {
     declarations: GraphReceiptDigest,
     action_count: usize,
     input_roles_unprojected: usize,
-    extra_cpp_input_sources_unprojected: usize,
-    samples: OmissionSamples,
 }
 
 impl AqueryDeclarationReceipt {
@@ -146,8 +148,7 @@ impl AqueryDeclarationReceipt {
         );
 
         let (fields, mut coverage) = fields.finish(self.action_count);
-        let mut samples = self.samples;
-        samples.merge(coverage.samples);
+        let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
             // Preserve the accepted argv/environment digest if the supplementary
@@ -197,11 +198,11 @@ impl AqueryDeclarationReceipt {
         }
         writeln!(output, concat!(
             r#"{{"slug_graph_coverage":{{"version":{},"verb":"aquery","input_roles_unprojected":{},"#,
-            r#""extra_cpp_input_sources_unprojected":{},"spawn_recipe_details_unprojected":{},"#,
+            r#""extra_cpp_input_sources_unprojected":0,"spawn_recipe_details_unprojected":{},"#,
             r#""inherited_environment_values_unprojected":{},"spawn_resources_unprojected":{},"#,
             r#""manifest_contents_unprojected":{},"build_info_callbacks_unprojected":{},"#,
             r#""other_action_fields_unprojected":{}}}}}"#,
-        ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected, self.extra_cpp_input_sources_unprojected,
+        ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
         if let Some(parameter) = coverage.rustc_parameter {
             // The producer admits only exec-relative ASCII path characters.
@@ -224,7 +225,6 @@ const FIELD_SECTION: &str = "aquery_action_fields";
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum Omission {
-    ExtraCpp,
     SpawnRecipe,
     Inherited,
     Resources,
@@ -235,8 +235,7 @@ enum Omission {
     AuthoredRefusal,
 }
 
-const SAMPLE_CATEGORIES: [&str; 9] = [
-    "extra_cpp_input_sources_unprojected",
+const SAMPLE_CATEGORIES: [&str; 8] = [
     "spawn_recipe_details_unprojected",
     "inherited_environment_values_unprojected",
     "spawn_resources_unprojected",
@@ -255,12 +254,6 @@ impl OmissionSamples {
         let slot = &mut self.0[category as usize];
         if slot.is_none_or(|(previous, _)| ordinal < previous) {
             *slot = Some((ordinal, reason));
-        }
-    }
-
-    fn merge(&mut self, other: Self) {
-        for (slot, recorded) in self.0.iter_mut().zip(other.0) {
-            *slot = slot.or(recorded);
         }
     }
 
@@ -495,6 +488,61 @@ impl ActionFields {
         });
     }
 
+    pub(super) fn cpp_compile(
+        &mut self,
+        view: ConfiguredCppCompileActionView<'_>,
+        options: &[CompactString],
+    ) {
+        self.record(|writer, ordinal, coverage| {
+            let data = view.data();
+            let environment = &data.environment;
+            let platform = view.context().platform_fact().expect("checked effective platform");
+            writer.record(9, |row| {
+                row.field(1, |value| value.u32(ordinal))?;
+                row.field(2, |value| value.text(&data.action_name))?;
+                row.field(3, |value| {
+                    value.sequence(options.len() + 1, |args| {
+                        args.item(|value| value.text(&data.selected_tool))?;
+                        for option in options {
+                            args.item(|value| value.text(option))?;
+                        }
+                        Ok(())
+                    })
+                })?;
+                row.field(4, |value| pairs(value, environment.declared_fixed()))?;
+                row.field(5, |value| pairs(value, environment.fixed().iter()))?;
+                row.field(6, |value| texts(value, environment.inherited().iter()))?;
+                row.field(7, |value| pairs(value, data.execution_requirements.iter()))?;
+                // The renderer takes C++ requirements over platform properties
+                // on equal keys. Retain both inputs to that exact merge.
+                row.field(8, |value| {
+                    pairs(
+                        value,
+                        platform.exec_properties.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                    )
+                })?;
+                row.field(9, |value| {
+                    texts(value, data.builtin_include_directories.iter().map(|p| p.as_str()))
+                })?;
+                row.field(10, |value| value.boolean(data.use_pic))?;
+                row.field(11, |value| value.boolean(data.needs_include_validation))
+            })?;
+            // Expanded options and the declared environment channels do not
+            // capture the feature, variables and include-discovery recipe.
+            coverage.other += 1;
+            coverage.samples.note(
+                Omission::Other,
+                Some(ordinal),
+                "cpp_compile_retained_recipe",
+            );
+            if environment.inherited().iter().len() != 0 {
+                coverage.inherited += 1;
+                coverage.samples.note(Omission::Inherited, Some(ordinal), "inherited_values");
+            }
+            Ok(())
+        });
+    }
+
     pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
         let mut layout = std::mem::take(&mut self.manifest_layout);
         self.record(|writer, ordinal, coverage| {
@@ -637,8 +685,6 @@ pub(super) fn declarations(
     )?;
     let mut members = 0;
     let mut runfiles_dag = None;
-    let mut extra_cpp_input_sources_unprojected = 0usize;
-    let mut samples = OmissionSamples::default();
     for (ordinal, action) in actions().enumerate() {
         let owner = action.context().owner().artifact_owner();
         let config = configurations.register(owner.configuration_backing())?;
@@ -694,7 +740,7 @@ pub(super) fn declarations(
         })?;
         let mut failure = None;
         let mut slot = 0;
-        let coverage = visit_action_input_roles(action, |role, input| {
+        let roles = visit_action_input_roles(action, |role, input| {
             if failure.is_some() {
                 return;
             }
@@ -722,14 +768,7 @@ pub(super) fn declarations(
         if let Some(error) = failure {
             return Err(error);
         }
-        let extra_cpp = coverage
-            .map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
-        if extra_cpp != 0 {
-            samples.note(Omission::ExtraCpp, Some(ordinal as u32), "cpp_input_roles");
-        }
-        extra_cpp_input_sources_unprojected = extra_cpp_input_sources_unprojected
-            .checked_add(extra_cpp)
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        roles.map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
     }
     if let Some(runfiles_dag) = runfiles_dag {
         runfiles_dag.write_definitions(&mut writer, |value, artifact| {
@@ -741,8 +780,6 @@ pub(super) fn declarations(
         declarations: writer.finish()?,
         action_count,
         input_roles_unprojected: 0,
-        extra_cpp_input_sources_unprojected,
-        samples,
     })
 }
 
@@ -907,6 +944,9 @@ enum ActionInputRole {
     RunfilesRootSymlink = 15,
     RunfilesPublicManifest = 16,
     RunfilesRepositoryMappingManifest = 17,
+    CppBuiltin = 18,
+    CppAdditionalPrunable = 19,
+    CppPrimarySource = 20,
 }
 
 /// Aquery declaration tag 5. Five big-endian u32 fields hold action, next
@@ -979,12 +1019,10 @@ fn write_member(
     }
 }
 
-/// Returns the number of known C++ source declarations outside the ordinary
-/// query surface.
 fn visit_action_input_roles(
     action: &ConfiguredAction,
     mut visit: impl FnMut(ActionInputRole, DeclaredInput<'_>),
-) -> Result<usize, &'static str> {
+) -> Result<(), &'static str> {
     use ActionInputRole::*;
     use DeclaredInputSource::Direct;
     use DeclaredInputSource::NativeProjection;
@@ -1028,21 +1066,17 @@ fn visit_action_input_roles(
             DeclaredInput::new(Direct, 0, Some(spec.input())),
         );
     } else if let Some(spec) = action.cpp_compile_spec() {
+        visit(CppPrimarySource, DeclaredInput::new(Direct, 0, Some(spec.source())));
         for (role, inputs) in [
             (CppMandatory, spec.mandatory_spawn_inputs()),
             (CppCacheKey, spec.cache_key_inputs()),
             (CppDeclaredHeader, spec.declared_headers()),
+            (CppBuiltin, &spec.data().builtin_inputs),
+            (CppAdditionalPrunable, &spec.data().additional_prunable_inputs),
         ] {
             visit_declared_artifact_sources(inputs, |input| visit(role, input))
                 .map_err(|_| "invalid C++ declared inputs")?;
         }
-        return spec
-            .data()
-            .builtin_inputs
-            .sources()
-            .len()
-            .checked_add(spec.data().additional_prunable_inputs.sources().len())
-            .ok_or("C++ extra input count");
     } else if let Some(spec) = action.build_info_transform_spec() {
         let [status, template] = spec.inputs() else {
             return Err("invalid BuildInfo declared roles");
@@ -1060,7 +1094,7 @@ fn visit_action_input_roles(
     {
         return Err("unprojected declaration roles");
     }
-    Ok(0)
+    Ok(())
 }
 
 #[test]

@@ -10,6 +10,7 @@ use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::ArtifactInputs;
 use starlark_map::small_set::SmallSet;
 
+use super::aquery_receipt::ActionFields;
 use super::aquery_text::append_command_line;
 use super::aquery_text::append_environment;
 use super::aquery_text::append_execution_info;
@@ -36,6 +37,7 @@ fn add_inputs(
 pub(super) fn append_cpp_compile(
     output: &mut String,
     view: ConfiguredCppCompileActionView<'_>,
+    fields: Option<&mut ActionFields>,
 ) -> Result<(), &'static str> {
     if cfg!(windows) {
         return Err("CppCompile aquery Windows command text is not admitted");
@@ -110,6 +112,9 @@ pub(super) fn append_cpp_compile(
             std::iter::once(view.data().selected_tool.as_str())
                 .chain(options.iter().map(|option| option.as_str())),
         );
+        if let Some(fields) = fields {
+            fields.cpp_compile(view, &options);
+        }
     }
     let requirements = &view.data().execution_requirements;
     append_execution_info(

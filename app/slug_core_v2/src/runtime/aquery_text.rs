@@ -163,14 +163,21 @@ pub(super) fn render_aquery_text_with_fields(
 ) -> Result<String, String> {
     let selected = |action: &&ConfiguredAction| options.selects_mnemonic(text_mnemonic(action));
     // Preserve the old FileWrite guard-before-render error priority across all
-    // selected owners. This pass only constructs borrowed views.
+    // selected owners. A bounded receipt reports several failures from the
+    // same borrowed validation pass without rendering a refused graph.
+    let mut refusals = ValidationRefusals::default();
     visit_owners(evaluation, scope, |owner| {
-        validate_actions(
-            owner.actions().iter().filter(&selected),
-            evaluation.workspace(),
-        )
-        .map_err(str::to_owned)
+        for action in owner.actions().iter().filter(&selected) {
+            if let Err(reason) = validate_action(action, evaluation.workspace()) {
+                if fields.is_none() {
+                    return Err(reason.to_owned());
+                }
+                refusals.record(reason);
+            }
+        }
+        Ok(())
     })?;
+    refusals.finish()?;
     let mut output = String::new();
     visit_owners(evaluation, scope, |owner| {
         append_actions(
@@ -215,30 +222,68 @@ fn visit_owners<'a>(
     }
 }
 
-fn validate_actions<'a>(
-    actions: impl Iterator<Item = &'a ConfiguredAction>,
-    workspace: &NormalizedAbsolutePath,
-) -> Result<(), &'static str> {
-    for action in actions {
-        if matches!(action.kind(), ActionKind::Write { .. }) {
-            validate_file_write_query_context(&ConfiguredActionView::from_configured_action(
-                action,
-            )?)?;
-        } else if action.symlink_spec().is_some() {
-            ConfiguredSymlinkActionView::from_configured_action(action)?;
-        } else if action.runfiles_support_spec().is_some() {
-            ConfiguredRunfilesSupportActionView::from_configured_action(action)?;
-        } else if action.solib_symlink_spec().is_some() {
-            ConfiguredSolibActionView::from_configured_action(action)?;
-        } else if action.build_info_transform_spec().is_some() {
-            ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?;
-        } else if action.cpp_compile_spec().is_some() {
-            ConfiguredCppCompileActionView::from_configured_action(action)?;
-        } else {
-            ConfiguredSpawnActionView::from_configured_action(action)?;
+#[derive(Default)]
+struct ValidationRefusals {
+    actions: usize,
+    reasons: [Option<&'static str>; 4],
+}
+
+impl ValidationRefusals {
+    fn record(&mut self, reason: &'static str) {
+        self.actions += 1;
+        if !self.reasons.contains(&Some(reason))
+            && let Some(slot) = self.reasons.iter_mut().find(|slot| slot.is_none())
+        {
+            *slot = Some(reason);
         }
     }
+
+    fn finish(self) -> Result<(), String> {
+        if self.actions == 0 {
+            return Ok(());
+        }
+        let reasons = self.reasons.into_iter().flatten().collect::<Vec<_>>();
+        Err(format!(
+            "configured action validation refused {} actions ({})",
+            self.actions,
+            reasons.join(" | ")
+        ))
+    }
+}
+
+fn validate_action(
+    action: &ConfiguredAction,
+    workspace: &NormalizedAbsolutePath,
+) -> Result<(), &'static str> {
+    if matches!(action.kind(), ActionKind::Write { .. }) {
+        validate_file_write_query_context(&ConfiguredActionView::from_configured_action(action)?)?;
+    } else if action.symlink_spec().is_some() {
+        ConfiguredSymlinkActionView::from_configured_action(action)?;
+    } else if action.runfiles_support_spec().is_some() {
+        ConfiguredRunfilesSupportActionView::from_configured_action(action)?;
+    } else if action.solib_symlink_spec().is_some() {
+        ConfiguredSolibActionView::from_configured_action(action)?;
+    } else if action.build_info_transform_spec().is_some() {
+        ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?;
+    } else if action.cpp_compile_spec().is_some() {
+        ConfiguredCppCompileActionView::from_configured_action(action)?;
+    } else {
+        ConfiguredSpawnActionView::from_configured_action(action)?;
+    }
     Ok(())
+}
+
+#[test]
+fn validation_refusals_keep_first_distinct_reasons_within_the_cap() {
+    assert!(ValidationRefusals::default().finish().is_ok());
+    let mut refusals = ValidationRefusals::default();
+    for reason in ["one", "one", "two", "three", "four", "five"] {
+        refusals.record(reason);
+    }
+    assert_eq!(
+        refusals.finish().unwrap_err(),
+        "configured action validation refused 6 actions (one | two | three | four)"
+    );
 }
 
 fn append_actions<'a>(
@@ -294,10 +339,8 @@ fn append_actions<'a>(
             append_cpp_compile(
                 output,
                 ConfiguredCppCompileActionView::from_configured_action(action)?,
+                fields.as_deref_mut(),
             )?;
-            if let Some(fields) = fields.as_deref_mut() {
-                fields.unprojected();
-            }
         } else {
             append_spawn(
                 output,
