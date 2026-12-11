@@ -59,6 +59,7 @@ use slug_loading_v2::keys::PackageLoadKey;
 use slug_loading_v2::keys::WorkspaceDirectoryEntryKind;
 use slug_loading_v2::keys::WorkspaceDirectoryKey;
 use slug_loading_v2::keys::WorkspaceDirectoryValue;
+use slug_loading_v2::package::ExplicitStarlarkQueryOutputs;
 use slug_loading_v2::package::NativeToolchainTarget;
 use slug_loading_v2::package::StarlarkRuleImplementation;
 use slug_workspace_v2::NormalizedAbsolutePath;
@@ -1416,7 +1417,23 @@ fn external_package_graph_from_targets<'a>(
     validate_external_package_group_includes(canonical_repo, package, targets)?;
     validate_external_restricted_visibility(canonical_repo, package, default_visibility, targets)?;
 
+    let explicit_outputs = ExplicitStarlarkQueryOutputs::new(targets);
     for (target_index, target) in targets.iter().enumerate() {
+        let generator = if matches!(&target.kind, PackageTargetKind::GeneratedFile { .. }) {
+            Some(
+                explicit_outputs
+                    .as_ref()
+                    .and_then(|outputs| outputs.producer(target, canonical_repo, package))
+                    .ok_or_else(|| {
+                        QueryError::evaluation(format!(
+                            "external repository rule graph is deferred: {}//{}:{}",
+                            canonical_repo, package, target.name
+                        ))
+                    })?,
+            )
+        } else {
+            None
+        };
         let native_attributes = native_attributes.and_then(|attributes| {
             let target_index = u32::try_from(target_index).ok()?;
             attributes
@@ -1424,7 +1441,9 @@ fn external_package_graph_from_targets<'a>(
                 .ok()
                 .map(|index| &attributes[index].attributes)
         });
-        let target_effective_visibility = match &target.visibility {
+        let inherited_visibility =
+            generator.map_or(&target.visibility, |producer| &producer.visibility);
+        let target_effective_visibility = match inherited_visibility {
             VisibilitySource::Declared(visibility) => visibility.clone(),
             VisibilitySource::PackageDefault => default_visibility.clone(),
             VisibilitySource::AlwaysPublic => RuleVisibility::Public,
@@ -1439,7 +1458,7 @@ fn external_package_graph_from_targets<'a>(
             PackageTargetKind::PackageGroup { .. } => {
                 (RuleVisibility::Public, VisibilitySource::AlwaysPublic)
             }
-            PackageTargetKind::StarlarkRule(_) => {
+            PackageTargetKind::StarlarkRule(_) | PackageTargetKind::GeneratedFile { .. } => {
                 // External Starlark Loading resolves relative and apparent labels
                 // using its canonical package and repository mapping. Keep each
                 // direct predicate's exact repository, including explicit @@//.
@@ -1460,8 +1479,21 @@ fn external_package_graph_from_targets<'a>(
                 (effective_visibility, visibility_source)
             }
         };
-        let label =
-            QueryLabel::in_external_package(canonical_repo, apparent_repo, package, &target.name)?;
+        let label = match &target.kind {
+            PackageTargetKind::GeneratedFile { label, .. } => {
+                QueryLabel::from_canonical_for_external_owner(
+                    label.clone(),
+                    canonical_repo,
+                    apparent_repo,
+                )
+            }
+            _ => QueryLabel::in_external_package(
+                canonical_repo,
+                apparent_repo,
+                package,
+                &target.name,
+            )?,
+        };
         let rule_capability = target.rule_capability().cloned();
         let test_metadata = target.test_metadata();
         let (kind, edges, attributes) = match &target.kind {
@@ -1778,6 +1810,25 @@ fn external_package_graph_from_targets<'a>(
                     Arc::from([]),
                 )
             }
+            PackageTargetKind::GeneratedFile {
+                generating_rule, ..
+            } => {
+                let mut edges = vec![QueryEdge {
+                    kind: QueryEdgeKind::GeneratingRule,
+                    target: QueryLabel::in_external_package(
+                        canonical_repo,
+                        apparent_repo,
+                        package,
+                        generating_rule,
+                    )?,
+                }];
+                edges.extend(
+                    visibility_query_edges(&effective_visibility)
+                        .iter()
+                        .cloned(),
+                );
+                (QueryNodeKind::GeneratedFile, edges.into(), Arc::from([]))
+            }
             PackageTargetKind::StarlarkRule(implementation) => {
                 let mut attributes = project_attributes(
                     implementation,
@@ -2013,7 +2064,7 @@ fn validate_external_starlark_rule(
             return Err(fail("schema/value relationship is malformed"));
         }
         for (schema, value) in implementation.schema().iter().zip(implementation.values()) {
-            if !schema.dependency_reachable() {
+            if !schema.dependency_reachable() || value.explicit_output_labels(schema).is_some() {
                 continue;
             }
             let mut labels = Vec::new();

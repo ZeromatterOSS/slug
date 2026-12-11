@@ -146,6 +146,7 @@ use crate::keys::WorkspaceDirectoryValue;
 use crate::keys::WorkspaceFileKey;
 use crate::keys::WorkspaceFileValue;
 use crate::load_label::LoadLabel;
+use crate::package::ExplicitStarlarkQueryOutputs;
 use crate::package::FrozenModuleExtensionDefinition;
 use crate::package::HostGlobAttemptControl;
 use crate::package::HostGlobAttemptError;
@@ -6717,7 +6718,9 @@ fn loaded_external_starlark_rule_reason<'a>(
                 .iter()
                 .zip(implementation.values())
                 .find_map(|(schema, value)| {
-                    if !schema.dependency_reachable() {
+                    if !schema.dependency_reachable()
+                        || (query && value.explicit_output_labels(schema).is_some())
+                    {
                         return None;
                     }
                     let mut labels = Vec::new();
@@ -7455,7 +7458,17 @@ fn validate_loaded_repository_package(
             },
         ));
     }
+    let explicit_outputs = (key.projection == RepositoryPackageProjection::UnconfiguredQuery)
+        .then(|| ExplicitStarlarkQueryOutputs::new(&loaded.targets))
+        .flatten();
     if let Some((target, kind)) = loaded.targets.iter().find_map(|target| {
+        if explicit_outputs.as_ref().is_some_and(|outputs| {
+            outputs
+                .producer(target, inventory.route.canonical_repo(), &inventory.package)
+                .is_some()
+        }) {
+            return None;
+        }
         loaded_external_target_kind(target, &loaded.targets, key.projection)
             .map(|kind| (target.name.as_str(), kind))
     }) {

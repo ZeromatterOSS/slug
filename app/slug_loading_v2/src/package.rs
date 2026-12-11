@@ -392,6 +392,68 @@ impl PackageTarget {
     }
 }
 
+/// Borrowed proof of explicit Starlark output ownership for unconfigured Query.
+#[doc(hidden)]
+pub struct ExplicitStarlarkQueryOutputs<'a> {
+    producers: SmallMap<&'a CanonicalLabel, &'a PackageTarget>,
+}
+
+impl<'a> ExplicitStarlarkQueryOutputs<'a> {
+    pub fn new(targets: &'a [PackageTarget]) -> Option<Self> {
+        let output_count = targets
+            .iter()
+            .filter(|target| matches!(target.kind, PackageTargetKind::GeneratedFile { .. }))
+            .count();
+        let mut producers = SmallMap::new();
+        if output_count != 0 {
+            for producer in targets {
+                let PackageTargetKind::StarlarkRule(implementation) = &producer.kind else {
+                    continue;
+                };
+                if !implementation.predeclared_outputs.is_empty() {
+                    continue;
+                }
+                for (schema, value) in implementation.schema().iter().zip(implementation.values()) {
+                    for label in value.explicit_output_labels(schema).into_iter().flatten() {
+                        if producers.len() == output_count
+                            || producers.insert(label, producer).is_some()
+                        {
+                            return None;
+                        }
+                    }
+                }
+            }
+        }
+        Some(Self { producers })
+    }
+
+    pub fn producer(
+        &self,
+        target: &PackageTarget,
+        repository: &CanonicalRepoName,
+        package: &PackagePath,
+    ) -> Option<&'a PackageTarget> {
+        let PackageTargetKind::GeneratedFile {
+            label,
+            generating_rule,
+        } = &target.kind
+        else {
+            return None;
+        };
+        if !matches!(target.visibility, VisibilitySource::GeneratingRule)
+            || label.package().repo() != repository
+            || label.package().package() != package
+            || label.target().as_str() != target.name.as_str()
+        {
+            return None;
+        }
+        self.producers
+            .get(&label)
+            .copied()
+            .filter(|producer| producer.name.as_str() == generating_rule.as_str())
+    }
+}
+
 /// Immutable loading-time classification used by the deferred Stage 8
 /// `executables()` projection. The class is the exported `.bzl` binding for a
 /// Starlark rule, never a BUILD target name or implementation identity.

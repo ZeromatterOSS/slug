@@ -5430,27 +5430,93 @@ async fn external_rules_only_wildcard_preserves_kinds_order_dedup_and_provenance
 }
 
 #[tokio::test]
-async fn external_rules_only_wildcard_propagates_deferred_output_attribute() {
+async fn loaded_external_explicit_outputs_preserve_attributes_generator_edges_and_visibility() {
     let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker::default());
     let mut epoch = RootQueryEpochBuilder::external_starlark_package(323);
-    epoch.file("/workspace/dep/rule/defs.bzl",
-        "def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl, attrs = {\"outs\": attr.output_list()})\n", 323);
-    epoch.file("/workspace/dep/rule/BUILD.bazel",
-        "load(\":defs.bzl\", \"probe\")\nprobe(name = \"zeta\", outs = [\"generated.txt\"], visibility = [\"//visibility:public\"])\n", 323);
-    let mut transaction =
-        root_query_transaction(&dice, epoch.build(), Arc::new(RootAnchorTracker::default())).await;
+    epoch.file(
+        "/workspace/dep/rule/defs.bzl",
+        r#"def _impl(ctx):
+    fail("unconfigured Query evaluated the implementation")
+
+probe = rule(
+    implementation = _impl,
+    attrs = {"out": attr.output(mandatory = True), "outs": attr.output_list()},
+)
+"#,
+        323,
+    );
+    epoch.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        r#"load(":defs.bzl", "probe")
+probe(name = "zeta", out = "one.out", outs = ["two.out", "three.out"], visibility = ["//viewer:__pkg__"])
+"#,
+        323,
+    );
+    epoch.package_at(
+        "/workspace/dep",
+        "viewer",
+        "BUILD.bazel",
+        "filegroup(name = 'caller')\n",
+        323,
+    );
+    epoch.package("viewer", "filegroup(name = 'caller')\n", 323);
+    let mut transaction = root_query_transaction(&dice, epoch.build(), tracker.clone()).await;
+    for observed in [false, true] {
+        for (source, expected) in [
+            ("@dep//rule:all", &["@dep//rule:zeta"][..]),
+            ("labels(out, @dep//rule:zeta)", &["@dep//rule:one.out"]),
+            (
+                "labels(outs, @dep//rule:zeta)",
+                &["@dep//rule:three.out", "@dep//rule:two.out"],
+            ),
+            (
+                "deps(@dep//rule:one.out, 1)",
+                &["@dep//rule:one.out", "@dep//rule:zeta"],
+            ),
+            ("deps(@dep//rule:zeta)", &["@dep//rule:zeta"]),
+            (
+                "visible(@dep//viewer:caller, @dep//rule:one.out)",
+                &["@dep//rule:one.out"],
+            ),
+            ("visible(//viewer:caller, @dep//rule:one.out)", &[]),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            let stdout = result.as_ref().as_ref().unwrap().stdout();
+            let mut labels = stdout.lines().collect::<Vec<_>>();
+            labels.sort_unstable();
+            assert_eq!(labels, expected, "{source}, observed={observed}");
+        }
+    }
+
+    let mut implicit = RootQueryEpochBuilder::external_starlark_package(324);
+    implicit.file(
+        "/workspace/dep/rule/defs.bzl",
+        "def _impl(ctx):\n    fail('unconfigured Query evaluated the implementation')\nprobe = rule(implementation = _impl, outputs = {'implicit': '%{name}.gen'})\n",
+        324,
+    );
+    implicit.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        "load(':defs.bzl', 'probe')\nprobe(name = 'zeta')\n",
+        324,
+    );
+    let mut transaction = root_query_transaction(&dice, implicit.build(), tracker).await;
     for observed in [false, true] {
         let result = external_wildcard_result(
             &mut transaction,
-            "@dep//rule:all",
+            "@dep//rule:zeta.gen",
             observed,
             QueryOutputCompletion::Standard,
         )
         .await;
-        assert_eq!(
-            result.as_ref().as_ref().unwrap_err().to_string(),
-            "loaded external Starlark rule @@dep+//rule:zeta is deferred: attribute `outs` contains a reachable label"
-        );
+        let error = result.as_ref().as_ref().unwrap_err().to_string();
+        assert!(error.contains("of kind generated file"), "{error}");
     }
 }
 

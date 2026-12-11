@@ -1072,6 +1072,27 @@ pub struct AttributeQueryValue {
 }
 
 impl AttributeValue {
+    /// The labels produced by an explicit output attribute, excluding rule
+    /// defaults, ordinary dependency labels and predeclared outputs.
+    #[doc(hidden)]
+    pub fn explicit_output_labels(
+        &self,
+        schema: &AttributeSchema,
+    ) -> Option<&[CanonicalLabel]> {
+        if self.provenance != AttributeProvenance::Explicit
+            || self.declaration_name.as_str() != schema.declaration_name()
+        {
+            return None;
+        }
+        match (schema.kind(), self.value.as_ref()) {
+            (AttributeKind::Output, CoercedAttributeValue::Output(label)) => {
+                Some(std::slice::from_ref(label))
+            }
+            (AttributeKind::OutputList, CoercedAttributeValue::OutputList(labels)) => Some(labels),
+            _ => None,
+        }
+    }
+
     pub fn query_value(&self, schema: &AttributeSchema) -> AttributeQueryValue {
         debug_assert_eq!(self.declaration_name, schema.declaration_name());
         AttributeQueryValue {
