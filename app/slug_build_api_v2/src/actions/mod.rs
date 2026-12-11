@@ -51,6 +51,8 @@ pub use runfiles_support::RunfilesSymlinkMode;
 pub use solib_symlink::SolibSymlinkError;
 pub use solib_symlink::SolibSymlinkSpec;
 pub use spawn_command_line::ExpandedSpawnCommandLine;
+#[doc(hidden)]
+pub use spawn_command_line::ForcedMultilineParamCommitment;
 pub use spawn_command_line::SpawnCommandLineError;
 pub use spawn_command_line::VirtualParamFile;
 pub use spec::ActionInput;

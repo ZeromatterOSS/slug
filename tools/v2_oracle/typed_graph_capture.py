@@ -7,6 +7,7 @@ import re
 
 DIGEST_PREFIX = b'{"slug_graph_receipt":'
 COVERAGE_PREFIX = b'{"slug_graph_coverage":'
+RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
 MAX_RECEIPT_BYTES = 4 << 10
 MAX_SECTIONS = 8
 OMISSION = re.compile(r"[a-z][a-z0-9_]{0,47}_unprojected")
@@ -78,6 +79,46 @@ def decode_sections(stderr, verb):
             "sha256", "rows", "visits", "encoded_bytes",
         )}
     return receipts, coverage or {}
+
+
+def decode_rustc_parameter_projection(stderr):
+    record = None
+    for line in BytesIO(stderr):
+        if line.startswith(RUSTC_PARAMETER_PREFIX):
+            if record is not None or len(line) > MAX_RECEIPT_BYTES:
+                raise ValueError("duplicate or oversized Rustc parameter projection")
+            record = line
+    if record is None:
+        raise ValueError("missing Rustc parameter projection")
+    envelope = json.loads(record, object_pairs_hook=_unique_object)
+    if set(envelope) != {"slug_rustc_parameter_projection"}:
+        raise ValueError("invalid Rustc parameter projection envelope")
+    row = envelope["slug_rustc_parameter_projection"]
+    if (not isinstance(row, dict)
+            or set(row) != {"version", "primary", "path", "argument", "digest", "lines", "argv_sha256"}
+            or type(row["version"]) is not int or row["version"] != 1
+            or not isinstance(row["primary"], str)
+            or not re.fullmatch(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug", row["primary"])
+            or len(row["primary"]) > 1024 or row["primary"].split("/")[1] in (".", "..")
+            or row["path"] != f'{row["primary"]}-0.params'
+            or not isinstance(row["digest"], str)
+            or not re.fullmatch(r"[0-9a-f]{64}/[1-9][0-9]{0,6}", row["digest"])
+            or int(row["digest"].split("/")[1]) > 4 << 20
+            or type(row["argument"]) is not int or not 0 < row["argument"] < 65_536
+            or type(row["lines"]) is not int or not 0 < row["lines"] <= 65_536
+            or not isinstance(row["argv_sha256"], str) or not SHA256.fullmatch(row["argv_sha256"])):
+        raise ValueError("malformed Rustc parameter projection")
+    return row
+
+
+def rustc_parameter_matches(projection, witness):
+    return (
+        isinstance(projection, dict) and isinstance(witness, dict)
+        and witness.get("is_executable") is True
+        and all(key in projection and projection[key] == witness.get(key) for key in (
+            "primary", "path", "argument", "digest", "lines", "argv_sha256",
+        ))
+    )
 
 
 def match_required_sections(first, second, required_sections):
@@ -165,6 +206,69 @@ def decode_omission_samples(stderr, verb):
                 _validate_provider_omission(row)
             else:
                 _validate_action_omission(row)
+    return record
+
+
+_CRATE_SHAPE_KEY = "slug_graph_crate_info_shapes"
+_CRATE_SHAPE_PREFIX = b'{"slug_graph_crate_info_shapes":'
+_CRATE_SHAPE_MAX_BYTES = 2 << 10
+_CRATE_SHAPE_MAX_ROWS = 32_768
+_CRATE_SHAPE_FIELDS = {"aliases", "compile_data_targets", "deps", "extra_named_deps", "proc_macro_deps"}
+_CRATE_SHAPE_KINDS = {
+    "absent", "native_empty_dict", "original_empty_dict", "nonempty_dict",
+    "native_empty_depset", "original_empty_depset", "target_depset", "label_depset",
+    "struct_projection_depset", "other",
+}
+
+
+def decode_crate_info_shapes(stderr, expected_rows):
+    """Read the optional fixed census independently of graph qualification."""
+    marker = b"\n" + _CRATE_SHAPE_PREFIX
+    if stderr.startswith(_CRATE_SHAPE_PREFIX):
+        start = 0
+    else:
+        previous_line = stderr.find(marker)
+        if previous_line == -1:
+            return None
+        start = previous_line + 1
+    if stderr.find(marker, start) != -1:
+        raise ValueError("duplicate CrateInfo census")
+    end = stderr.find(b"\n", start, start + _CRATE_SHAPE_MAX_BYTES + 1)
+    if end == -1:
+        end = len(stderr)
+    if end - start > _CRATE_SHAPE_MAX_BYTES:
+        raise ValueError("oversized CrateInfo census")
+    try:
+        envelope = json.loads(stderr[start:end], object_pairs_hook=_unique_object)
+    except RecursionError as error:
+        raise ValueError("nested CrateInfo census") from error
+    if not isinstance(envelope, dict) or set(envelope) != {_CRATE_SHAPE_KEY}:
+        raise ValueError("invalid CrateInfo census envelope")
+    record = envelope[_CRATE_SHAPE_KEY]
+    carriers = ("original_carriers", "native_carriers")
+    if (not isinstance(record, dict) or set(record) != {"version", "verb", "fields", *carriers}
+            or type(record["version"]) is not int or record["version"] != 1
+            or record["verb"] != "cquery"):
+        raise ValueError("invalid CrateInfo census schema")
+    if (type(expected_rows) is not int or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
+            or any(type(record[key]) is not int or not 0 <= record[key] <= expected_rows
+                   for key in carriers)
+            or sum(record[key] for key in carriers) != expected_rows):
+        raise ValueError("invalid CrateInfo census carrier total")
+    fields = record["fields"]
+    if not isinstance(fields, dict) or set(fields) != _CRATE_SHAPE_FIELDS:
+        raise ValueError("invalid CrateInfo census fields")
+    for counts in fields.values():
+        if (not isinstance(counts, dict) or set(counts) != _CRATE_SHAPE_KINDS | {"original_roots"}
+                or any(type(count) is not int or not 0 <= count <= expected_rows
+                       for count in counts.values())
+                or sum(counts[key] for key in _CRATE_SHAPE_KINDS) != expected_rows):
+            raise ValueError("invalid CrateInfo census category total")
+        original_empty = counts["original_empty_dict"] + counts["original_empty_depset"]
+        native_empty = counts["native_empty_dict"] + counts["native_empty_depset"]
+        present = expected_rows - counts["absent"]
+        if not original_empty <= counts["original_roots"] <= present - native_empty:
+            raise ValueError("invalid CrateInfo census root provenance")
     return record
 
 

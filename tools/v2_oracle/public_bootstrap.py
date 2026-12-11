@@ -36,7 +36,9 @@ from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
-    compare_graph_evidence, decode_omission_samples, decode_sections,
+    compare_graph_evidence, decode_crate_info_shapes, decode_omission_samples,
+    decode_rustc_parameter_projection,
+    decode_sections, rustc_parameter_matches,
 )
 
 
@@ -486,6 +488,21 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False):
                         row["typed"] = {"sections": sections, "coverage": coverage}
                     except ValueError as error:
                         row["typed"] = {"error": str(error)[-300:]}
+                    else:
+                        if verb == "cquery":
+                            crate_rows = sections.get("selected_rules_rust_crate_fields", {}).get("rows")
+                            try:
+                                shapes = decode_crate_info_shapes(result.stderr, crate_rows)
+                            except ValueError:
+                                row["crate_info_shapes_error"] = True
+                            else:
+                                if shapes is not None:
+                                    row["crate_info_shapes"] = shapes
+                    if verb == "aquery":
+                        try:
+                            row["rustc_parameter_projection"] = decode_rustc_parameter_projection(result.stderr)
+                        except ValueError:
+                            row["rustc_parameter_projection_error"] = True
                     try:
                         omissions = decode_omission_samples(result.stderr, verb)
                     except ValueError:
@@ -732,6 +749,10 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
                 "action_components": component_receipt,
                 "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
             }
+            if typed and action_harness is not None:
+                rows[name]["rustc_parameter_aquery"] = rustc_parameter_matches(
+                    graphs["aquery"].get("rustc_parameter_projection"), parameter,
+                )
         if retained_probe:
             coverage = {}
             for verb in GRAPH_VERBS:
@@ -779,6 +800,10 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
             isinstance(first, dict) and isinstance(second, dict) and "path" in first
             and all(first[key] == second.get(key) for key in ("path", "argument", "is_executable"))
         )
+        if typed:
+            graph_matches["rustc_parameter_aquery"] = all(
+                rows[name]["rustc_parameter_aquery"] for name in ("stage1", "stage2")
+            )
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,

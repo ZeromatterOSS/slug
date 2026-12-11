@@ -18,6 +18,7 @@ use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::OutputGroupInfo;
 use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
@@ -570,6 +571,131 @@ fn write_crate_collection(
 const REQUIRED_CRATE_FIELDS: [&str; 7] =
     ["owner", "name", "type", "edition", "root", "output", "data"];
 
+// Remaining fields in the pinned rules_rust 0.73.0 declaration. In particular,
+// the constructors use depset(ctx.attr.compile_data) for compile_data_targets,
+// so that field can hold configured Targets despite the schema's Label wording.
+const PENDING_CRATE_FIELDS: [&str; 5] = [
+    "aliases",
+    "compile_data_targets",
+    "deps",
+    "extra_named_deps",
+    "proc_macro_deps",
+];
+
+#[derive(Debug, Default)]
+struct CrateFieldShapes {
+    absent: u32,
+    native_empty_dict: u32,
+    original_empty_dict: u32,
+    nonempty_dict: u32,
+    native_empty_depset: u32,
+    original_empty_depset: u32,
+    target_depset: u32,
+    label_depset: u32,
+    struct_projection_depset: u32,
+    other: u32,
+    original_roots: u32,
+}
+
+#[derive(Debug, Default)]
+struct CrateInfoShapes {
+    original_carriers: u32,
+    native_carriers: u32,
+    fields: [CrateFieldShapes; PENDING_CRATE_FIELDS.len()],
+}
+
+impl CrateInfoShapes {
+    // The caller has already emitted one counted CrateInfo row. This census
+    // borrows at most five roots, does not walk edges or inspect any leaf value,
+    // and does not credit fields or claim original/Depset identity equality.
+    fn record(&mut self, provider: &ProviderOccurrence) {
+        if provider.original_origin().is_some() {
+            self.original_carriers += 1;
+        } else {
+            self.native_carriers += 1;
+        }
+        for (name, counts) in PENDING_CRATE_FIELDS.into_iter().zip(&mut self.fields) {
+            let Some(field) = provider.field(name) else {
+                counts.absent += 1;
+                continue;
+            };
+            let original = field.original_origin().is_some();
+            counts.original_roots += u32::from(original);
+            match field.kind() {
+                AnalysisValueKind::Dictionary(entries) if entries.is_empty() => {
+                    if original {
+                        counts.original_empty_dict += 1;
+                    } else {
+                        counts.native_empty_dict += 1;
+                    }
+                }
+                AnalysisValueKind::Dictionary(_) => counts.nonempty_dict += 1,
+                AnalysisValueKind::Depset(root) if root.is_empty() => {
+                    if original {
+                        counts.original_empty_depset += 1;
+                    } else {
+                        counts.native_empty_depset += 1;
+                    }
+                }
+                AnalysisValueKind::Depset(root) => match root.element_type() {
+                    AnalysisValueType::ConfiguredTarget => counts.target_depset += 1,
+                    AnalysisValueType::Label => counts.label_depset += 1,
+                    // The projection type groups provider values and plain structs.
+                    AnalysisValueType::Struct => counts.struct_projection_depset += 1,
+                    _ => counts.other += 1,
+                },
+                _ => counts.other += 1,
+            }
+        }
+    }
+
+    fn write_stderr(&self, stderr: &mut String) {
+        if self.original_carriers == 0 && self.native_carriers == 0 {
+            return;
+        }
+        write!(
+            stderr,
+            concat!(
+                r#"{{"slug_graph_crate_info_shapes":{{"version":{},"verb":"cquery","#,
+                r#""original_carriers":{},"native_carriers":{},"fields":{{"#,
+            ),
+            GRAPH_RECEIPT_VERSION,
+            self.original_carriers,
+            self.native_carriers,
+        )
+        .unwrap();
+        for (index, (name, counts)) in PENDING_CRATE_FIELDS.into_iter().zip(&self.fields).enumerate() {
+            if index != 0 {
+                stderr.push(',');
+            }
+            write!(
+                stderr,
+                concat!(
+                    r#""{}":{{"absent":{},"native_empty_dict":{},"original_empty_dict":{},"#,
+                    r#""nonempty_dict":{},"native_empty_depset":{},"original_empty_depset":{},"#,
+                    r#""target_depset":{},"label_depset":{},"struct_projection_depset":{},"#,
+                    r#""other":{},"original_roots":{}}}"#,
+                ),
+                name,
+                counts.absent,
+                counts.native_empty_dict,
+                counts.original_empty_dict,
+                counts.nonempty_dict,
+                counts.native_empty_depset,
+                counts.original_empty_depset,
+                counts.target_depset,
+                counts.label_depset,
+                counts.struct_projection_depset,
+                counts.other,
+                counts.original_roots,
+            )
+            .unwrap();
+        }
+        // Five fixed rows. Each count is bounded by the CrateInfo receipt rows.
+        stderr.push_str("}}}\n");
+    }
+}
+
 /// The mask uses the emitted retained field order. A set bit denotes a field
 /// whose name was recorded but whose payload has not been admitted.
 fn write_crate_info_fields(
@@ -691,6 +817,7 @@ pub(super) struct CqueryGraphReceipt {
     native_default: native_default::NativeDefaultReceipt,
     pub(super) provider_payloads_unprojected: usize,
     provider_omissions: ProviderOmissions,
+    crate_info_shapes: CrateInfoShapes,
 }
 
 impl CqueryCommandEvaluation {
@@ -728,6 +855,7 @@ impl CqueryCommandEvaluation {
         )
         .unwrap();
         receipt.provider_omissions.write_stderr(&mut stderr);
+        receipt.crate_info_shapes.write_stderr(&mut stderr);
         Ok(stderr)
     }
 }
@@ -885,6 +1013,7 @@ pub(super) fn cquery_receipt(
     let mut artifact_depsets = ArtifactDepsets::new()?;
     let crate_info_identity = rust_crate_info_identity();
     let mut crate_collections = crate_collections()?;
+    let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
     let mut provider_omissions = ProviderOmissions::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
@@ -1001,6 +1130,7 @@ pub(super) fn cquery_receipt(
                     )
                 })
             })?;
+            crate_info_shapes.record(provider);
         }
         provider_payloads_unprojected = provider_payloads_unprojected
             .checked_add(unprojected)
@@ -1047,8 +1177,59 @@ pub(super) fn cquery_receipt(
         artifact_depsets,
         provider_payloads_unprojected: provider_payloads_unprojected - native_default.projected,
         provider_omissions,
+        crate_info_shapes,
         native_default,
     })
+}
+
+#[test]
+fn crate_info_shapes_distinguish_target_label_absent_and_empty_roots() {
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisTargetIdentity;
+    use slug_build_api_v2::ConfiguredTargetValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::ProviderCollection;
+
+    let label = CanonicalLabel::parse("@@//:data").unwrap();
+    let target = AnalysisValue::configured_target(ConfiguredTargetValue::new(
+        AnalysisTargetIdentity::null(label.clone()),
+        ProviderCollection::from_values(Vec::new(), false).unwrap(),
+    ));
+    let root = |leaf| {
+        AnalysisValue::depset(
+            AnalysisDepset::new(DepsetOrder::Default, vec![leaf], Vec::new()).unwrap(),
+        )
+    };
+    let first = ProviderOccurrence::new(
+        rust_crate_info_identity(),
+        [
+            ("compile_data_targets", root(target)),
+            ("aliases", AnalysisValue::dictionary([]).unwrap()),
+            (
+                "deps",
+                AnalysisValue::depset(AnalysisDepset::empty(DepsetOrder::Default)),
+            ),
+        ],
+    );
+    let second = ProviderOccurrence::new(
+        rust_crate_info_identity(),
+        [("compile_data_targets", root(AnalysisValue::label(label)))],
+    );
+    let mut shapes = CrateInfoShapes::default();
+    shapes.record(&first);
+    shapes.record(&second);
+    let mut stderr = String::new();
+    shapes.write_stderr(&mut stderr);
+    let json: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    let census = &json["slug_graph_crate_info_shapes"];
+    assert_eq!(census["native_carriers"], 2);
+    assert_eq!(census["fields"]["compile_data_targets"]["target_depset"], 1);
+    assert_eq!(census["fields"]["compile_data_targets"]["label_depset"], 1);
+    assert_eq!(census["fields"]["aliases"]["native_empty_dict"], 1);
+    assert_eq!(census["fields"]["deps"]["native_empty_depset"], 1);
+    assert_eq!(census["fields"]["deps"]["absent"], 1);
+    assert_eq!(census["fields"]["proc_macro_deps"]["absent"], 2);
+    assert!(!stderr.contains("@@//:data"));
 }
 
 #[test]

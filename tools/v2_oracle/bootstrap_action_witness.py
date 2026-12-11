@@ -130,6 +130,8 @@ def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary, 
                    for key in ("command", "input_root", "digest"))
             or not 0 < int(row["digest"].split("/")[1]) <= 4 << 20
             or type(row.get("argument")) is not int or row["argument"] < 0
+            or "argv_sha256" in row and (not isinstance(row["argv_sha256"], str)
+                                        or not re.fullmatch(r"[0-9a-f]{64}", row["argv_sha256"]))
             or type(row.get("lines")) is not int or not 0 < row["lines"] <= 65_536):
         raise RuntimeError("Rustc parameter witness could not bind the selected Action")
     return row

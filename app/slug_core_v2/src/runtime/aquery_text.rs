@@ -408,11 +408,20 @@ fn append_spawn(
             argv.iter().map(|argument| argument.as_str()),
         );
         if let Some(fields) = fields {
+            let label = owner.label();
+            let selected_rustc = spawn.mnemonic() == "Rustc"
+                && owner.configuration().kind() == ConfigurationKind::Target
+                && label.package().repo().is_root()
+                && label.package().package().as_str() == "app/slug_cli_v2"
+                && label.target().as_str() == "slug"
+                && primary.kind() == ActionOutputKind::File
+                && primary.root_relative_path() == "app/slug_cli_v2/slug";
             fields.spawn(
                 spawn,
                 &argv,
                 segment_ends.as_deref(),
                 configuration.min_param_file_size().ok(),
+                selected_rustc,
             );
         }
     }

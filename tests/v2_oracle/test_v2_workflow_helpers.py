@@ -62,6 +62,56 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, verb)
 
+    def test_crate_info_shape_census_is_bounded_and_separate_from_typed_receipts(self) -> None:
+        from tools.v2_oracle import public_bootstrap, typed_graph_capture as typed
+
+        def json_line(row):
+            return json.dumps(row, separators=(",", ":")).encode() + b"\n"
+
+        def census(row):
+            return json_line({"slug_graph_crate_info_shapes": row})
+
+        fields = {name: dict.fromkeys((*typed._CRATE_SHAPE_KINDS, "original_roots"), 0)
+                  for name in typed._CRATE_SHAPE_FIELDS}
+        for counts in fields.values():
+            counts["absent"] = 2
+        fields["aliases"].update(absent=0, native_empty_dict=1, original_empty_dict=1, original_roots=1)
+        shape = dict(version=1, verb="cquery", original_carriers=1, native_carriers=1, fields=fields)
+        evidence = json_line({"slug_graph_receipt": {
+            "version": 1, "verb": "cquery", "section": "selected_rules_rust_crate_fields",
+            "rows": 2, "visits": 2, "encoded_bytes": 32, "sha256": "0" * 64,
+        }})
+        valid = census(shape)
+        self.assertEqual(typed.decode_crate_info_shapes(b"noise\n" + evidence + valid, 2), shape)
+        self.assertIsNone(typed.decode_crate_info_shapes(evidence, 2))
+        self.assertEqual(typed.decode_sections(evidence + valid, "cquery"),
+                         typed.decode_sections(evidence, "cquery"))
+
+        def run(args, _limit):
+            stderr = evidence + valid if args[0] == "cquery" else b""
+            return subprocess.CompletedProcess(args, 0, b"root\n", stderr)
+
+        graphs = public_bootstrap.graph_capture(
+            run, [], [], stage="stage1", report=lambda *args, **kwargs: None, typed=True,
+        )
+        self.assertEqual(graphs["cquery"]["crate_info_shapes"], shape)
+        self.assertNotIn("crate_info_shapes", graphs["aquery"])
+
+        for invalid, rows in (
+            (valid + valid, 2),
+            (valid.rstrip() + b" " * (2 << 10), 2),
+            (valid.replace(b'"version":1', b'"version":1,"version":1'), 2),
+            (census(dict(shape, version=True)), 2),
+            (census(dict(shape, native_carriers=0)), 2),
+            (census(dict(shape, fields={**fields, "unknown": {}})), 2),
+            (census(dict(shape, fields=dict(fields, aliases=dict(fields["aliases"], absent=1)))), 2),
+            (census(dict(shape, fields=dict(fields, aliases=dict(fields["aliases"], original_roots=0)))), 2),
+            (valid, None),
+            (valid, 32_769),
+        ):
+            with self.subTest(rows=rows, prefix=invalid[:32]), self.assertRaises(ValueError):
+                typed.decode_crate_info_shapes(invalid, rows)
+
     def test_typed_receipt_requires_matching_complete_schema(self) -> None:
         from tools.v2_oracle import typed_graph_capture as typed
 
@@ -200,6 +250,21 @@ class PublicBootstrapTest(unittest.TestCase):
         run.assert_called_once()
         report.assert_not_called()
 
+    def test_daemon_retirement_preserves_the_disk_refusal(self) -> None:
+        from tools.v2_oracle import installed_daemon_witness as witness
+        from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded
+
+        with tempfile.TemporaryDirectory() as directory:
+            daemon = witness.InstalledDaemon(Path(directory) / "out", Path(sys.executable))
+            primary = DiskGrowthExceeded("scope floor crossed")
+            with mock.patch.object(daemon, "_shutdown", side_effect=FileNotFoundError("peer executable")):
+                with self.assertRaises(DiskGrowthExceeded) as result, daemon:
+                    raise primary
+                self.assertIs(result.exception, primary)
+                self.assertIn("daemon cleanup failed", primary.__notes__[0])
+                with self.assertRaises(FileNotFoundError):
+                    daemon.__exit__(None, None, None)
+
     def test_rustc_parameter_capture_requires_the_selected_action_and_output(self) -> None:
         from tools.v2_oracle import bootstrap_action_witness as witness
 
@@ -208,10 +273,13 @@ class PublicBootstrapTest(unittest.TestCase):
         row = {
             "action": action, "primary": primary, "digest": payload, "lines": 3,
             "command": f"{'b' * 64}/1024", "input_root": f"{'c' * 64}/331", "argument": 7,
-            "path": f"{primary}-0.params", "is_executable": True,
+            "path": f"{primary}-0.params", "is_executable": True, "argv_sha256": "e" * 64,
         }
 
-        def capture(argv, *, env, **_):
+        disk_guard = mock.sentinel.disk_guard
+
+        def capture(argv, *, env, disk_growth, **_):
+            self.assertIs(disk_growth, disk_guard)
             self.assertEqual(argv[2], witness.PARAMETER_SELECTOR)
             self.assertEqual(env["SLUG_V2_BOOTSTRAP_RUSTC_ACTION"], action)
             self.assertEqual(env["SLUG_V2_BOOTSTRAP_RUSTC_PRIMARY"], primary)
@@ -220,14 +288,37 @@ class PublicBootstrapTest(unittest.TestCase):
 
         args = (Path("harness"), Path("."), {}, "loopback", action, primary)
         with mock.patch.object(witness, "capture", side_effect=capture):
-            self.assertEqual(witness.capture_rustc_parameter(*args)["digest"], payload)
+            self.assertEqual(
+                witness.capture_rustc_parameter(*args, disk_growth=disk_guard)["digest"], payload,
+            )
             for key, changed in (("action", f"{'e' * 64}/128"),
-                                 ("path", f"{primary}-1.params"), ("is_executable", False)):
+                                 ("path", f"{primary}-1.params"), ("is_executable", False),
+                                 ("argv_sha256", "invalid")):
                 original = row[key]
                 row[key] = changed
                 with self.assertRaisesRegex(RuntimeError, "could not bind"):
-                    witness.capture_rustc_parameter(*args)
+                    witness.capture_rustc_parameter(*args, disk_growth=disk_guard)
                 row[key] = original
+
+    def test_rustc_parameter_projection_joins_exact_live_execution(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        primary = "bazel-out/opt/bin/app/slug_cli_v2/slug"
+        row = {
+            "version": 1, "primary": primary, "path": f"{primary}-0.params",
+            "argument": 7, "digest": f"{'a' * 64}/12", "lines": 3, "argv_sha256": "b" * 64,
+        }
+        terminal = json.dumps({"slug_rustc_parameter_projection": row},
+                              separators=(",", ":")).encode() + b"\n"
+        projection = typed.decode_rustc_parameter_projection(terminal)
+        witness = {**row, "is_executable": True}
+        self.assertTrue(typed.rustc_parameter_matches(projection, witness))
+        for field, replacement in (("argument", 8), ("digest", f"{'c' * 64}/12"),
+                                   ("argv_sha256", "d" * 64), ("is_executable", False)):
+            self.assertFalse(typed.rustc_parameter_matches(projection, {**witness, field: replacement}))
+        with self.assertRaises(ValueError):
+            typed.decode_rustc_parameter_projection(terminal * 2)
+        self.assertEqual(typed.decode_sections(terminal, "aquery"), ({}, {}))
 
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
@@ -391,6 +482,7 @@ class PublicBootstrapTest(unittest.TestCase):
                             "coverage": dict.fromkeys(typed.REQUIRED_COVERAGE[verb], 0),
                         }
                     rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
+                    rows["aquery"]["rustc_parameter_projection"] = parameter
                 if stage == "stage2" and mode in ("miss", "refusal"):
                     rows["cquery"] = {"exit": 2}
                 return rows
@@ -400,6 +492,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 "digest": "parameter", "lines": 3, "command": recorded_digest,
                 "input_root": recorded_digest, "path": f"{output['path']}-0.params",
                 "is_executable": True, "argument": 3,
+                "primary": output["path"], "argv_sha256": "a" * 64,
             }
             records = {"first": "checked", "second": "checked"}
             cache_records = mock.Mock(side_effect=[{}, records, records] if retained_probe
@@ -441,6 +534,7 @@ class PublicBootstrapTest(unittest.TestCase):
                     ("stage1", "warm_build"), ("stage1", "graphs"),
                 ])
                 self.assertEqual(report["stage"]["retained_hits"], 2)
+                self.assertTrue(report["stage"]["rustc_parameter_aquery"])
                 self.assertEqual(report["typed_graph_coverage"], {
                     "query": True, "cquery": True, "aquery": False,
                 })

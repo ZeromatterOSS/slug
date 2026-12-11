@@ -138,9 +138,9 @@ class InstalledDaemon:
         try:
             self._shutdown()
         except Exception as cleanup:
-            if error is not None:
-                raise RuntimeError(f"{error}; daemon cleanup failed: {cleanup}") from error
-            raise
+            if error is None:
+                raise
+            error.add_note(f"daemon cleanup failed: {cleanup}")
         finally:
             if self.pidfd is not None:
                 os.close(self.pidfd)

@@ -5,6 +5,7 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 
 use slug_analysis_v2::ConfiguredAction;
+use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
@@ -202,6 +203,14 @@ impl AqueryDeclarationReceipt {
             r#""other_action_fields_unprojected":{}}}}}"#,
         ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected, self.extra_cpp_input_sources_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
+        if let Some(parameter) = coverage.rustc_parameter {
+            // The producer admits only exec-relative ASCII path characters.
+            writeln!(output, concat!(
+                r#"{{"slug_rustc_parameter_projection":{{"version":1,"primary":"{}","path":"{}","#,
+                r#""argument":{},"digest":"{}","lines":{},"argv_sha256":"{}"}}}}"#,
+            ), parameter.primary, parameter.path, parameter.argument, parameter.digest,
+               parameter.lines, parameter.argv_sha256).unwrap();
+        }
         samples.append(
             &mut output,
             evaluation.analyses().flat_map(|node| node.actions()),
@@ -357,6 +366,8 @@ struct FieldCoverage {
     manifests: usize,
     callbacks: usize,
     other: usize,
+    rustc_parameter: Option<ForcedMultilineParamCommitment>,
+    rustc_seen: bool,
     samples: OmissionSamples,
 }
 
@@ -429,6 +440,7 @@ impl ActionFields {
         argv: &[String],
         segment_ends: Option<&[usize]>,
         min_param_file_size: Option<i32>,
+        selected_rustc: bool,
     ) {
         self.record(|writer, ordinal, coverage| {
             let missing = write_spawn_fields(
@@ -439,6 +451,14 @@ impl ActionFields {
                 segment_ends,
                 min_param_file_size,
             )?;
+            if selected_rustc {
+                coverage.rustc_parameter = if coverage.rustc_seen {
+                    None
+                } else {
+                    segment_ends.and_then(|ends| spec.observe_forced_multiline_param(argv, ends))
+                };
+                coverage.rustc_seen = true;
+            }
             let incomplete = [
                 (missing.args_segment_boundaries, "segment_offsets"),
                 (missing.conditional_threshold, "conditional_threshold"),

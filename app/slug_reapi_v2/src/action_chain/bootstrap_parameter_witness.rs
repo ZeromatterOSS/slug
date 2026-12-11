@@ -1,5 +1,6 @@
 //! Read the selected public Rustc virtual input from a live bootstrap store.
 
+use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_reapi_cache_v2::proto::Command;
 use slug_reapi_cache_v2::proto::Digest;
 use slug_reapi_cache_v2::proto::Directory;
@@ -124,6 +125,9 @@ async fn observe(
     let command = digest(action_body.command_digest.as_ref())?;
     let command_body = Command::decode(read(&client, &command, &mut metadata).await?.as_slice())?;
     let argument = bind_parameter(&command_body, primary, path)?;
+    let argv_sha256 = ForcedMultilineParamCommitment::argv_sha256(
+        command_body.arguments.iter().map(String::as_str),
+    );
     let root = digest(action_body.input_root_digest.as_ref())?;
     let mut payload = root.clone();
     let mut parts = path.split('/').peekable();
@@ -141,11 +145,15 @@ async fn observe(
     if lines > MAX_LINES {
         return Err("Rustc parameter file exceeds its line limit".into());
     }
-    Ok(serde_json::json!({
+    let mut receipt = serde_json::json!({
         "action": action.to_string(), "command": command.to_string(), "input_root": root.to_string(),
         "primary": primary, "argument": argument, "path": path, "is_executable": true,
         "digest": payload.to_string(), "lines": lines,
-    }))
+    });
+    if let Some(sha256) = argv_sha256 {
+        receipt["argv_sha256"] = serde_json::Value::String(sha256);
+    }
+    Ok(receipt)
 }
 
 #[test]
@@ -287,6 +295,40 @@ fn nativelink_bootstrap_rustc_parameter_witness_roundtrip() -> WitnessResult<()>
     let threshold = output.root().configuration().min_param_file_size()?;
     let expanded =
         spawn.expand_param_files_with_context(&UnsupportedTreeArgsDirectoryContext, threshold)?;
+    let mut ends = Vec::new();
+    let mut unspilled = spawn
+        .render_argv_with_context_and_segment_ends(&UnsupportedTreeArgsDirectoryContext, |end| {
+            ends.push(end)
+        })?;
+    let expected = spawn
+        .observe_forced_multiline_param(&unspilled, &ends)
+        .ok_or("missing forced multiline Aquery projection")?;
+    let [virtual_file] = expanded.param_files() else {
+        return Err("expected one actual virtual parameter File".into());
+    };
+    assert_eq!(expected.path, virtual_file.path());
+    assert_eq!(
+        expected.digest,
+        ReapiDigest::of_bytes(virtual_file.bytes()).to_string()
+    );
+    assert_eq!(
+        expected.argv_sha256,
+        ForcedMultilineParamCommitment::argv_sha256(expanded.argv().iter().map(String::as_str),)
+            .unwrap()
+    );
+    let mut moved = ends.clone();
+    moved[1] -= 1;
+    let moved = spawn
+        .observe_forced_multiline_param(&unspilled, &moved)
+        .unwrap();
+    assert_ne!(moved.argument, expected.argument);
+    assert_ne!(moved.argv_sha256, expected.argv_sha256);
+    unspilled[expected.argument] = "--cfg=two".to_owned();
+    let changed = spawn
+        .observe_forced_multiline_param(&unspilled, &ends)
+        .unwrap();
+    assert_eq!(changed.argv_sha256, expected.argv_sha256);
+    assert_ne!(changed.digest, expected.digest);
     let tree = ReapiInputTree::from_entries_and_directories([], [])?
         .with_spawn_param_files_executable(&expanded, true)?;
     let [parameter] = tree.entries() else {
@@ -345,6 +387,7 @@ fn nativelink_bootstrap_rustc_parameter_witness_roundtrip() -> WitnessResult<()>
             assert_eq!(receipt["is_executable"], true);
             assert_eq!(receipt["digest"], payload.digest().to_string());
             assert_eq!(receipt["lines"], 3);
+            assert_eq!(receipt["argv_sha256"], expected.argv_sha256);
 
             let wrong = "bazel-out/native-control-other/bin/app/slug_cli_v2/slug";
             let wrong_path = parameter_path(wrong)?;

@@ -11,14 +11,20 @@
 use std::error::Error;
 use std::fmt;
 
+use sha2::Digest;
+use sha2::Sha256;
+
 use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
 use super::args_expansion::checked_add;
 use super::args_expansion::strings_size;
 use super::registry::validate_output;
+use super::spec::ActionOutputKind;
 use super::spec::RetainedCommandLineSegment;
+use super::spec::RetainedParamFileFormat;
 use super::spec::SpawnSpec;
 use super::spec::apply_validated_format_sized;
+use super::spec::visit_plain_param_line;
 use crate::args_mapper::ArgsDirectoryContext;
 use crate::args_mapper::ArgsExpansionError;
 use crate::args_mapper::UnsupportedTreeArgsDirectoryContext;
@@ -100,7 +106,130 @@ impl fmt::Display for SpawnCommandLineError {
 
 impl Error for SpawnCommandLineError {}
 
+/// A compact observation of one strict forced multiline spill.
+#[doc(hidden)]
+pub struct ForcedMultilineParamCommitment {
+    pub primary: String,
+    pub path: String,
+    pub argument: usize,
+    pub digest: String,
+    pub lines: usize,
+    pub argv_sha256: String,
+}
+
+impl ForcedMultilineParamCommitment {
+    const MAX_BYTES: usize = 4 << 20;
+    const MAX_WORDS: usize = 65_536;
+
+    /// Commit to the ordered effective REAPI argv with unambiguous word framing.
+    pub fn argv_sha256<'a>(words: impl IntoIterator<Item = &'a str>) -> Option<String> {
+        let mut hash = Sha256::new();
+        hash.update(b"slug.bootstrap.effective-rustc-argv\0v1");
+        let mut bytes = 0;
+        for (index, word) in words.into_iter().enumerate() {
+            bytes = checked_add(bytes, checked_add(word.len(), 4).ok()?).ok()?;
+            if index >= Self::MAX_WORDS || bytes > Self::MAX_BYTES {
+                return None;
+            }
+            hash.update((word.len() as u32).to_be_bytes());
+            hash.update(word.as_bytes());
+        }
+        Some(format!("{:x}", hash.finalize()))
+    }
+}
+
 impl SpawnSpec {
+    /// Observe a forced multiline spill from the same render that supplied the
+    /// unspilled argv and its segment ends. This does not execute Args again.
+    #[doc(hidden)]
+    pub fn observe_forced_multiline_param(
+        &self,
+        argv: &[String],
+        ends: &[usize],
+    ) -> Option<ForcedMultilineParamCommitment> {
+        let segments = self.command_line().segments();
+        if ends.len() != segments.len() + 1
+            || ends.first() == Some(&0)
+            || ends.last() != Some(&argv.len())
+            || ends.windows(2).any(|pair| pair[0] > pair[1])
+        {
+            return None;
+        }
+        let mut spill = None;
+        for (index, segment) in segments.iter().enumerate() {
+            if let RetainedCommandLineSegment::ArgsSnapshot(snapshot) = segment
+                && let Some(policy) = snapshot.param_file()
+            {
+                if spill.is_some()
+                    || !policy.use_always()
+                    || policy.flag_format() != "@%s"
+                    || snapshot.recipe().write_format() != RetainedParamFileFormat::Multiline
+                {
+                    return None;
+                }
+                spill = Some((snapshot.recipe(), ends[index], ends[index + 1]));
+            }
+        }
+        let (recipe, argument, end) = spill?;
+        let primary = self.outputs().first()?;
+        if primary.kind() != ActionOutputKind::File
+            || primary.path().len() > 1024
+            || !primary
+                .path()
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"_./-".contains(&byte))
+            || validate_output(primary).is_err()
+        {
+            return None;
+        }
+        let path = virtual_param_path(primary.path(), 0);
+        if self
+            .outputs()
+            .iter()
+            .any(|output| paths_conflict(&path, output.path()))
+        {
+            return None;
+        }
+        let lines = &argv[argument..end];
+        if lines.is_empty() || lines.len() > ForcedMultilineParamCommitment::MAX_WORDS {
+            return None;
+        }
+        let (_, size) = recipe.measure_param_lines(lines).ok()?;
+        if size > ForcedMultilineParamCommitment::MAX_BYTES {
+            return None;
+        }
+        let mut hash = Sha256::new();
+        for line in lines {
+            if line.starts_with('@') || line.bytes().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) {
+                return None;
+            }
+            visit_plain_param_line(line, |chunk| hash.update(chunk.as_bytes()));
+        }
+        let flag = format!("@{path}");
+        if argv[..argument]
+            .iter()
+            .chain(&argv[end..])
+            .any(|word| word == &flag)
+        {
+            return None;
+        }
+        let argv_sha256 = ForcedMultilineParamCommitment::argv_sha256(
+            argv[..argument]
+                .iter()
+                .map(String::as_str)
+                .chain(std::iter::once(flag.as_str()))
+                .chain(argv[end..].iter().map(String::as_str)),
+        )?;
+        Some(ForcedMultilineParamCommitment {
+            primary: primary.path().to_owned(),
+            path,
+            argument,
+            digest: format!("{:x}/{size}", hash.finalize()),
+            lines: lines.len(),
+            argv_sha256,
+        })
+    }
+
     /// Expand forced parameter files using Bazel 9.2 CommandLines.expand ordering.
     /// Paths retain Slug-native output spelling. This does not admit execution.
     pub fn expand_forced_param_files(
@@ -202,7 +331,7 @@ impl SpawnSpec {
                     // The retained path and its argv spelling both belong to
                     // the complete expanded consumer output.
                     output_budget.charge(1, checked_add(path_size, flag_size)?)?;
-                    let path = format!("{}-{index}.params", primary.path());
+                    let path = virtual_param_path(primary.path(), index);
                     for output in self.outputs() {
                         if paths_conflict(&path, output.path()) {
                             return Err(SpawnCommandLineError::OutputConflict {
@@ -245,6 +374,10 @@ impl SpawnSpec {
             .collect();
         Ok(ExpandedSpawnCommandLine { argv, param_files })
     }
+}
+
+fn virtual_param_path(primary: &str, index: usize) -> String {
+    format!("{primary}-{index}.params")
 }
 
 fn paths_conflict(left: &str, right: &str) -> bool {

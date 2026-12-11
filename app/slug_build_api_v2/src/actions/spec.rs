@@ -807,7 +807,8 @@ impl RetainedArgsRecipe {
                 RetainedParamFileFormat::Shell => push_shell_escaped(&mut result, line),
                 RetainedParamFileFormat::Gcc => push_gcc_escaped(&mut result, line),
                 RetainedParamFileFormat::Multiline | RetainedParamFileFormat::FlagPerLine => {
-                    result.push_str(line)
+                    visit_plain_param_line(line, |chunk| result.push_str(chunk));
+                    continue;
                 }
             }
             result.push('\n');
@@ -1430,6 +1431,11 @@ fn render_analysis_integer(value: &crate::analysis_value::AnalysisInteger) -> St
     }
     result.extend(digits.iter().rev().map(|digit| char::from(b'0' + *digit)));
     result
+}
+
+pub(super) fn visit_plain_param_line(line: &str, mut visit: impl FnMut(&str)) {
+    visit(line);
+    visit("\n");
 }
 
 // Bazel 9.2 GccParamFileEscaper.java:37-60. Only these ASCII characters
