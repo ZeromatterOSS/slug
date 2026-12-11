@@ -83,9 +83,13 @@ impl DiceData {
         }
     }
 
+    /// Read optional data without constructing the diagnostic for a missing value.
+    pub fn get_optional<K: Send + Sync + 'static>(&self) -> Option<&K> {
+        self.0.get::<K>()
+    }
+
     pub fn get<K: Send + Sync + 'static>(&self) -> Result<&K, MissingData> {
-        self.0
-            .get::<K>()
+        self.get_optional::<K>()
             .ok_or_else(|| MissingData(std::any::type_name::<K>(), self.1.iter().join(", ")))
     }
 }

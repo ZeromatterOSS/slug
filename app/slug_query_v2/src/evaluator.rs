@@ -24,6 +24,8 @@ use dupe::Dupe;
 use slug_bzlmod_v2::RootModuleLoadingAnchorKey;
 use slug_bzlmod_v2::RootModuleLoadingAnchorObservationKey;
 use slug_loading_v2::LoadingPreparationOutcome;
+use slug_loading_v2::LoadingQueryPhase as Phase;
+use slug_loading_v2::LoadingQueryWork as Work;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
@@ -217,6 +219,8 @@ async fn compute_root_query_command(
     ctx: &mut DiceComputations<'_>,
     mode: RootQueryMode,
 ) -> ObservedRootQueryValue {
+    let query_work = Work::from_ctx(ctx);
+    let anchor_timer = Work::timer(query_work.as_ref(), Phase::Anchor);
     let observations = match mode {
         RootQueryMode::Legacy => match ctx
             .compute(&RootModuleLoadingAnchorKey::new(key.workspace.clone()))
@@ -244,6 +248,9 @@ async fn compute_root_query_command(
             .expect("observed root module loading anchor DICE invariant")
         {
             LoadingPreparationOutcome::Need(need) => {
+                if let Some(work) = &query_work {
+                    work.leading_need(Phase::Anchor);
+                }
                 return LoadingPreparationOutcome::Need(need);
             }
             LoadingPreparationOutcome::Complete(Err(error)) => {
@@ -261,13 +268,14 @@ async fn compute_root_query_command(
         },
     };
 
+    drop(anchor_timer);
     let expression = match parse_query_expression(&key.source) {
         Ok(expression) => expression,
         Err(error) => {
             return root_query_complete(Err(QueryError::syntax(error.to_string())), observations);
         }
     };
-    let environment = match mode {
+    let mut environment = match mode {
         RootQueryMode::Legacy => {
             LoadingQueryEnvironment::new_root(ctx, key.workspace.clone(), key.policy)
         }
@@ -278,6 +286,7 @@ async fn compute_root_query_command(
             observations,
         ),
     };
+    environment.query_work = query_work;
     let mut evaluator = QueryEvaluator::new(environment);
     let result =
         evaluate_parsed_query(&mut evaluator, &expression, key.order, key.completion).await;
@@ -365,6 +374,7 @@ async fn evaluate_parsed_query(
         evaluator.environment.start_loading_graph_receipt(expression);
     }
     let targets = evaluator.evaluate(&expression).await?;
+    let _output_timer = Work::timer(evaluator.environment.query_work.as_ref(), Phase::Output);
     if completion == QueryOutputCompletion::LabelKind {
         evaluator.environment.complete_label_kinds(&targets).await?;
     }

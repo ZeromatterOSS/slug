@@ -208,6 +208,13 @@ impl SourceServiceScope {
         }
     }
 
+    pub(in crate::runtime) fn reports_loading_query_work(&self) -> bool {
+        matches!(
+            self.command.as_ref().map(|command| command.clock),
+            Some(SourceCommandClock::Installed(InstalledCommandClock::BootstrapGraph))
+        )
+    }
+
     pub(in crate::runtime) fn reports_qualification_graph(&self) -> bool {
         match self.command.as_ref().map(|command| command.clock) {
             Some(SourceCommandClock::Installed(

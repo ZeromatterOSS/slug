@@ -1472,6 +1472,7 @@ struct QualificationGraphProgress {
     failed: u32,
     needs: [u32; QualificationNeed::Other as usize + 1],
     last_need: Option<QualificationNeed>,
+    loading_query_work: Option<Arc<slug_loading_v2::LoadingQueryWork>>,
     #[cfg(feature = "installed-cquery-diagnostic")]
     action_staging: Arc<action_chain_staging::QualificationActionStaging>,
     #[cfg(feature = "installed-cquery-diagnostic")]
@@ -10860,7 +10861,12 @@ impl<'a> NativeDemandAbortGuard<'a> {
             .command_scope
             .as_ref()
             .filter(|scope| scope.reports_qualification_graph())
-            .map(|_| QualificationGraphProgress::default());
+            .map(|scope| QualificationGraphProgress {
+                loading_query_work: scope
+                    .reports_loading_query_work()
+                    .then(|| Arc::new(slug_loading_v2::LoadingQueryWork::default())),
+                ..QualificationGraphProgress::default()
+            });
         #[cfg(not(all(
             target_os = "linux",
             target_arch = "x86_64",
@@ -10922,6 +10928,13 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 .as_ref()
                 .expect("native-demand attempt is live"),
         )?;
+        if let Some(work) = self
+            .qualification_graph
+            .as_ref()
+            .and_then(|graph| graph.loading_query_work.as_ref())
+        {
+            data.data.set(work.clone());
+        }
         #[cfg(feature = "installed-cquery-diagnostic")]
         if let Some(graph) = &self.qualification_graph {
             data.data.set(graph.action_staging.clone());
@@ -11128,6 +11141,11 @@ impl<'a> NativeDemandAbortGuard<'a> {
             } else {
                 " (source service refused: WorkDeadline)"
             };
+            let query_work = graph
+                .loading_query_work
+                .as_ref()
+                .map(|work| work.summary())
+                .unwrap_or_default();
             let message = format!(
                 "{original}{cause} after {stages} writer handoffs and {attempts} source attempts with \
                  {admitted}/{eligible} pure admissions, {pure_hits} pure reuses, \
@@ -11135,7 +11153,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
                  {reserve_refused} budget refusals, memo descriptor bytes used/peak={used}/{peak}, \
                  graph roots={} needs={need_rounds} complete={} failed={} phase={:?} last_need={:?} \
                  need_counts(path1/path_many/mixed_path/reserve/archive/workspace_op/snapshot/materialization/env_or_download/process/other)={:?}, \
-                 phase_ms(setup/root/drain/progress/claim/terminal)={:?}, replay_observations={}, \
+                 phase_ms(setup/root/drain/progress/claim/terminal)={:?}{query_work}, replay_observations={}, \
                  replay_count_ms(eval/frontier_merge/owner_finish/memo)={replay_work_by_phase:?}",
                 graph.roots,
                 graph.complete,

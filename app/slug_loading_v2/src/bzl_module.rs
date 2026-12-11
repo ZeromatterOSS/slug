@@ -6315,6 +6315,11 @@ async fn compute_root_package(
     capture_events: bool,
     event_batch: &mut package_events::PackageEvents,
 ) -> CancellableResult<RootPackageLoadDriverOutcome> {
+    use crate::query_qualification::LoadingQueryPhase as Phase;
+    use crate::query_qualification::LoadingQueryWork as Work;
+
+    let work = Work::from_ctx(ctx);
+    let source_timer = Work::timer(work.as_ref(), Phase::RootSource);
     let anchor = match mode {
         HostPackageLoadMode::Legacy => ctx
             .compute_cancellable(&RootModuleLoadingAnchorKey::new(key.workspace.dupe()))
@@ -6425,6 +6430,8 @@ async fn compute_root_package(
             ));
         }
     };
+    drop(source_timer);
+    let loads_timer = Work::timer(work.as_ref(), Phase::RootLoads);
     let mut loaded_modules = Vec::new();
     let mut build_origin = None;
     for load in loads.iter().map(String::as_str) {
@@ -6483,6 +6490,8 @@ async fn compute_root_package(
         };
         loaded_modules.push((load, module));
     }
+    drop(loads_timer);
+    let _eval_timer = Work::timer(work.as_ref(), Phase::RootEvaluation);
     let repository_mapping =
         match load_root_runfiles_repository_mapping(key, ctx, mode, &mut observations).await {
             Ok(mapping) => mapping,
@@ -7492,6 +7501,11 @@ impl RepositoryPackageInventoryKey {
         capture_events: bool,
         event_batch: &mut package_events::PackageEvents,
     ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+        use crate::query_qualification::LoadingQueryPhase as Phase;
+        use crate::query_qualification::LoadingQueryWork as Work;
+
+        let work = Work::from_ctx(ctx);
+        let source_timer = Work::timer(work.as_ref(), Phase::ExternalSource);
         let (source, observations) = match compute_repository_package_source(ctx, self, mode).await
         {
             ControlFlow::Continue(value) => value,
@@ -7501,6 +7515,8 @@ impl RepositoryPackageInventoryKey {
             Ok(prepared) => prepared,
             Err(outcome) => return Ok(outcome),
         };
+        drop(source_timer);
+        let loads_timer = Work::timer(work.as_ref(), Phase::ExternalLoads);
         let child_loads = std::mem::take(&mut prepared.child_loads);
         let (loaded_modules, observations) = match compute_repository_package_children(
             ctx,
@@ -7516,6 +7532,8 @@ impl RepositoryPackageInventoryKey {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(value) => return Ok(value),
         };
+        drop(loads_timer);
+        let _eval_timer = Work::timer(work.as_ref(), Phase::ExternalEvaluation);
         evaluate_repository_package(
             ctx,
             self,

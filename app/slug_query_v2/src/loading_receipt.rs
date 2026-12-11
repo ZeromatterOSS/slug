@@ -3,11 +3,16 @@
 //! This schema covers QueryNode.edges, including repeated Query edges. Native
 //! graph projection can coalesce raw attribute declarations before this point.
 
+use std::sync::Arc;
+
 use crate::QueryExpression;
 use crate::QueryLabel;
 use crate::QueryNode;
 use crate::QueryNodeKind;
 use crate::QueryOutput;
+use crate::graph::UnconfiguredPackageGraph;
+use crate::provenance::QueryCandidateArena;
+use crate::provenance::QueryCandidateId;
 use crate::receipt::GRAPH_RECEIPT_VERSION;
 use crate::receipt::GraphReceiptDigest;
 use crate::receipt::GraphReceiptError;
@@ -19,7 +24,21 @@ use crate::receipt::WrittenGraphValue;
 
 pub type LoadingGraphReceipt = Result<GraphReceiptDigest, GraphReceiptError>;
 
-pub(crate) struct LoadingGraphReceiptCapture(Result<Box<GraphReceiptWriter>, GraphReceiptError>);
+pub(crate) struct LoadingGraphReceiptCapture {
+    writer: Result<Box<GraphReceiptWriter>, GraphReceiptError>,
+    pending: Option<Vec<ReceiptRow>>,
+}
+
+struct ReceiptRow {
+    candidate: QueryCandidateId,
+    graph: Arc<UnconfiguredPackageGraph>,
+    slot: u32,
+}
+
+// Keep only temporary handles. Package graphs and their path observations
+// are already tracked by this attempt.
+const MAX_PENDING_ROWS: usize = 16_384;
+const _: () = assert!(MAX_PENDING_ROWS * std::mem::size_of::<ReceiptRow>() <= 256 << 10);
 
 const SECTION: &str = "loading_query_edges";
 const LIMITS: GraphReceiptLimits = GraphReceiptLimits::new(262_144, 2_000_000, 64 << 20, 8);
@@ -47,30 +66,94 @@ impl QueryOutput {
 
 impl LoadingGraphReceiptCapture {
     pub(crate) fn new(expression: &QueryExpression) -> Self {
-        if !admits_loading_graph_receipt(expression) {
-            return Self(Err(GraphReceiptError::Unsupported(
-                "loading_query_expression",
-            )));
-        }
-        Self(GraphReceiptWriter::new(GraphReceiptVerb::Query, SECTION, LIMITS).map(Box::new))
-    }
-
-    pub(crate) fn refuse(&mut self, reason: &'static str) {
-        if self.0.is_ok() {
-            self.0 = Err(GraphReceiptError::Unsupported(reason));
+        let writer = if admits_loading_graph_receipt(expression) {
+            GraphReceiptWriter::new(GraphReceiptVerb::Query, SECTION, LIMITS).map(Box::new)
+        } else {
+            Err(GraphReceiptError::Unsupported("loading_query_expression"))
+        };
+        Self {
+            writer,
+            pending: Some(Vec::new()),
         }
     }
 
-    pub(crate) fn record_node(&mut self, requested: &QueryLabel, node: &QueryNode) {
-        if let Ok(writer) = &mut self.0
-            && let Err(error) = record_node(writer, requested, node)
+    pub(crate) fn refuse(&mut self, candidates: &QueryCandidateArena, reason: &'static str) {
+        // A prior row may already imply a distinct first refusal.
+        self.flush(candidates);
+        if self.writer.is_ok() {
+            self.writer = Err(GraphReceiptError::Unsupported(reason));
+        }
+    }
+
+    pub(crate) fn record_row(
+        &mut self,
+        candidates: &QueryCandidateArena,
+        candidate: QueryCandidateId,
+        graph: Arc<UnconfiguredPackageGraph>,
+        slot: usize,
+    ) {
+        if self.writer.is_err() {
+            return;
+        }
+        if let Some(rows) = &mut self.pending
+            && let Ok(raw_slot) = u32::try_from(slot)
+            && rows.len() < MAX_PENDING_ROWS
+            && (rows.len() != rows.capacity()
+                || rows
+                    .try_reserve_exact(rows.len().max(4).min(MAX_PENDING_ROWS - rows.len()))
+                    .is_ok())
         {
-            self.0 = Err(error);
+            rows.push(ReceiptRow {
+                candidate,
+                graph,
+                slot: raw_slot,
+            });
+            return;
+        }
+        // Flush in original order and return to streaming at the first
+        // capacity or allocation boundary.
+        self.flush(candidates);
+        self.write_row(candidates, candidate, &graph, slot);
+    }
+
+    fn write_row(
+        &mut self,
+        candidates: &QueryCandidateArena,
+        candidate: QueryCandidateId,
+        graph: &UnconfiguredPackageGraph,
+        slot: usize,
+    ) {
+        let label = candidates
+            .get(candidate)
+            .evaluation_graph_label()
+            .expect("receipt row belongs to a real candidate");
+        let (_, node) = graph.nodes.get_index(slot).expect("retained resolved row");
+        if let Ok(writer) = &mut self.writer
+            && let Err(error) = record_node(writer, label, node)
+        {
+            self.writer = Err(error);
         }
     }
 
-    pub(crate) fn finish(self, graph_nodes: usize, labels: usize) -> LoadingGraphReceipt {
-        let digest = self.0?.finish()?;
+    fn flush(&mut self, candidates: &QueryCandidateArena) {
+        if let Some(rows) = self.pending.take() {
+            for row in rows {
+                self.write_row(candidates, row.candidate, &row.graph, row.slot as usize);
+                if self.writer.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn finish(
+        mut self,
+        candidates: &QueryCandidateArena,
+        graph_nodes: usize,
+        labels: usize,
+    ) -> LoadingGraphReceipt {
+        self.flush(candidates);
+        let digest = self.writer?.finish()?;
         if digest.rows == 0 || digest.rows != graph_nodes || digest.rows != labels {
             return Err(GraphReceiptError::Unsupported("loading_query_membership"));
         }
@@ -215,6 +298,96 @@ mod tests {
     }
 
     #[test]
+    fn deferred_receipt_matches_streaming_and_preserves_first_refusal() {
+        use starlark_map::small_map::SmallMap;
+
+        use crate::provenance::QueryCandidate;
+
+        let expression = QueryExpression::parse("deps(//app/slug_cli_v2:slug)").unwrap();
+        let label = CanonicalLabel::parse("@@dep//pkg:first").unwrap();
+        let alias = ApparentLabel::parse("@alias//pkg:first").unwrap();
+        let requested = QueryLabel::from_apparent_route(&alias, label.package().repo()).unwrap();
+        let first = QueryLabel::from_canonical(label);
+        let second =
+            QueryLabel::from_canonical(CanonicalLabel::parse("@@dep//pkg:second").unwrap());
+        let edge = QueryEdge {
+            kind: QueryEdgeKind::Ordinary,
+            target: second.clone(),
+        };
+        let node = |label, kind, edges| QueryNode {
+            label,
+            kind,
+            rule_capability: None,
+            test_metadata: None,
+            build_file: "BUILD".into(),
+            effective_visibility: RuleVisibility::Private,
+            visibility_source: VisibilitySource::PackageDefault,
+            package_group_contents: None,
+            edges,
+            attributes: Arc::from([]),
+        };
+        let package = |first_kind| {
+            Arc::new(UnconfiguredPackageGraph {
+                package: "pkg".into(),
+                nodes: SmallMap::from_iter([
+                    (
+                        first.clone(),
+                        node(
+                            first.clone(),
+                            first_kind,
+                            Arc::from([edge.clone(), edge.clone()]),
+                        ),
+                    ),
+                    (
+                        second.clone(),
+                        node(second.clone(), QueryNodeKind::SourceFile, Arc::from([])),
+                    ),
+                ]),
+            })
+        };
+        let mut candidates = QueryCandidateArena::new();
+        let first_id = candidates.intern(QueryCandidate::real(requested));
+        let second_id = candidates.intern(QueryCandidate::real(second.clone()));
+        let graph = package(QueryNodeKind::SourceFile);
+        let capture = |stream_after_first| {
+            let mut receipt = LoadingGraphReceiptCapture::new(&expression);
+            let baseline = receipt.writer.as_ref().unwrap().visit_usage();
+            receipt.record_row(&candidates, first_id, graph.clone(), 0);
+            assert_eq!(receipt.writer.as_ref().unwrap().visit_usage(), baseline);
+            if stream_after_first {
+                receipt.flush(&candidates);
+            }
+            receipt.record_row(&candidates, second_id, graph.clone(), 1);
+            receipt.finish(&candidates, 2, 2).unwrap()
+        };
+        let expected = {
+            let mut writer =
+                GraphReceiptWriter::new(GraphReceiptVerb::Query, SECTION, LIMITS).unwrap();
+            for (id, slot) in [(first_id, 0), (second_id, 1)] {
+                let requested = candidates.get(id).evaluation_graph_label().unwrap();
+                record_node(
+                    &mut writer,
+                    requested,
+                    graph.nodes.get_index(slot).unwrap().1,
+                )
+                .unwrap();
+            }
+            writer.finish().unwrap()
+        };
+        assert_eq!(capture(false), expected);
+        assert_eq!(capture(true), expected);
+
+        let invalid = package(QueryNodeKind::Rule("filegroup rule".into()));
+        let mut refusal = LoadingGraphReceiptCapture::new(&expression);
+        refusal.record_row(&candidates, first_id, invalid, 0);
+        refusal.refuse(&candidates, "synthetic_query_candidate");
+        assert_eq!(
+            refusal.finish(&candidates, 2, 2),
+            Err(GraphReceiptError::Unsupported("loading_query_rule_class")),
+        );
+    }
+
+    #[test]
     fn graph_receipt_keeps_edge_order_multiplicity_kind_and_routes() {
         let canonical = CanonicalLabel::parse("@@dep//pkg:target").unwrap();
         let alias = ApparentLabel::parse("@alias//pkg:target").unwrap();
@@ -288,14 +461,15 @@ mod tests {
 
     #[test]
     fn graph_receipt_refuses_partial_frontier() {
+        let candidates = QueryCandidateArena::new();
         let parsed = crate::parse_query_expression("deps(//app/slug_cli_v2:slug)").unwrap();
         assert!(matches!(
-            LoadingGraphReceiptCapture::new(&parsed).finish(1, 1),
+            LoadingGraphReceiptCapture::new(&parsed).finish(&candidates, 1, 1),
             Err(GraphReceiptError::Unsupported("loading_query_membership"))
         ));
         let parsed = crate::parse_query_expression("deps(//app/slug_cli_v2:slug, 1)").unwrap();
         assert!(matches!(
-            LoadingGraphReceiptCapture::new(&parsed).finish(1, 1),
+            LoadingGraphReceiptCapture::new(&parsed).finish(&candidates, 1, 1),
             Err(GraphReceiptError::Unsupported("loading_query_expression"))
         ));
     }

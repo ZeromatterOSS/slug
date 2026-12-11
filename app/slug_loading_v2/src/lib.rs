@@ -100,6 +100,7 @@ mod module_extension_repository_validation;
 pub mod observation_union_probe;
 pub mod package;
 mod path_need_lookahead;
+mod query_qualification;
 #[doc(hidden)]
 pub mod provider;
 mod py_internal;
@@ -414,6 +415,10 @@ pub use provider::alloc_frozen_template_variable_info;
 pub use provider::analysis_builtin_callable_api;
 pub use provider::template_variable_info;
 pub use provider::template_variable_info_ref;
+#[doc(hidden)]
+pub use query_qualification::LoadingQueryPhase;
+#[doc(hidden)]
+pub use query_qualification::LoadingQueryWork;
 pub use registration_expansion::CommandRegistrationExpansionKey;
 #[doc(hidden)]
 pub use registration_expansion::CommandRegistrationExpansionObservationKey;

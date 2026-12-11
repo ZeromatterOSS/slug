@@ -38,6 +38,8 @@ use slug_loading_v2::HostRootRepositoryLoadRouteKey;
 use slug_loading_v2::HostRootRepositoryLoadRouteObservationKey;
 use slug_loading_v2::LoadingPreparationNeeds;
 use slug_loading_v2::LoadingPreparationOutcome;
+use slug_loading_v2::LoadingQueryPhase as Phase;
+use slug_loading_v2::LoadingQueryWork as Work;
 use slug_loading_v2::OrderedPathNeedLookahead;
 use slug_loading_v2::RepositoryPackageLoadKey;
 use slug_loading_v2::RepositoryPackageLoadObservationKey;
@@ -157,6 +159,8 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     repository_memo: SmallMap<QueryRepositoryLookupKey, ExternalQueryRoute>,
     package_memo: SmallMap<QueryPackageLookupKey, Arc<UnconfiguredPackageGraph>>,
     policy: QueryPolicy,
+    pub(crate) query_work: Option<Arc<Work>>,
+    reported_query_need: bool,
     evaluation_graph: ResolvedGraph<QueryLabel>,
     loading_receipt: Option<LoadingGraphReceiptCapture>,
     node_kinds: SmallMap<QueryLabel, CompactString>,
@@ -181,6 +185,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             repository_memo: SmallMap::new(),
             package_memo: SmallMap::new(),
             policy,
+            query_work: None,
+            reported_query_need: false,
             evaluation_graph: ResolvedGraph::new(),
             loading_receipt: None,
             node_kinds: SmallMap::new(),
@@ -205,6 +211,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             repository_memo: SmallMap::new(),
             package_memo: SmallMap::new(),
             policy,
+            query_work: None,
+            reported_query_need: false,
             evaluation_graph: ResolvedGraph::new(),
             loading_receipt: None,
             node_kinds: SmallMap::new(),
@@ -240,6 +248,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     fn merge_observations(&mut self, incoming: &PathObservationEpoch) -> Result<(), QueryError> {
+        let _timer = Work::timer(self.query_work.as_ref(), Phase::Merge);
         self.observations
             .merge(incoming)
             .map_err(|error| self.observation_restart(error.into()))
@@ -248,6 +257,20 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     fn observation_restart(&mut self, error: ObservedPathFrontierError) -> QueryError {
         self.observation_outer.get_or_insert(error);
         QueryError::observation_restart()
+    }
+
+    fn timed_preparation_restart(
+        &mut self,
+        phase: Phase,
+        need: LoadingPreparationNeeds,
+    ) -> QueryError {
+        if !self.reported_query_need
+            && let Some(work) = &self.query_work
+        {
+            work.leading_need(phase);
+            self.reported_query_need = true;
+        }
+        self.preparation_restart(need)
     }
 
     fn preparation_restart(&mut self, need: LoadingPreparationNeeds) -> QueryError {
@@ -276,15 +299,20 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
                     LoadingPreparationOutcome::Complete(value) => value.as_ref().clone(),
                 },
-                QueryObservationMode::Observed => match self
-                    .ctx
-                    .compute(&RootUnconfiguredPackageGraphObservationKey::new(
-                        workspace, package,
-                    ))
-                    .await
-                    .expect("observed root query graph DICE invariant")
+                QueryObservationMode::Observed => match Work::measure(
+                    self.query_work.as_ref(),
+                    Phase::RootPackage,
+                    self.ctx
+                        .compute(&RootUnconfiguredPackageGraphObservationKey::new(
+                            workspace, package,
+                        )),
+                )
+                .await
+                .expect("observed root query graph DICE invariant")
                 {
-                    LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                    LoadingPreparationOutcome::Need(need) => {
+                        Err(self.timed_preparation_restart(Phase::RootPackage, need))
+                    }
                     LoadingPreparationOutcome::Complete(Err(error)) => {
                         Err(self.observation_restart(error))
                     }
@@ -329,19 +357,23 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     .cloned()
                     .map_err(|error| QueryError::evaluation(error.to_string())),
             },
-            QueryObservationMode::Observed => match self
-                .ctx
-                .compute(
+            QueryObservationMode::Observed => match Work::measure(
+                self.query_work.as_ref(),
+                Phase::Route,
+                self.ctx.compute(
                     &HostRootRepositoryLoadRouteObservationKey::new(
                         workspace,
                         apparent_repo.clone(),
                     )
                     .map_err(QueryError::evaluation)?,
-                )
-                .await
-                .expect("observed root repository route DICE invariant")
+                ),
+            )
+            .await
+            .expect("observed root repository route DICE invariant")
             {
-                LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                LoadingPreparationOutcome::Need(need) => {
+                    Err(self.timed_preparation_restart(Phase::Route, need))
+                }
                 LoadingPreparationOutcome::Complete(Err(error)) => {
                     Err(self.repository_frontier_error(error.selected_frontier()))
                 }
@@ -428,16 +460,21 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 }
             }
             QueryObservationMode::Observed => {
-                let route = self
-                    .ctx
-                    .compute(&HostCanonicalRepositoryLoadRouteObservationKey::new(
-                        workspace,
-                        repo.clone(),
-                    ))
-                    .await
-                    .expect("observed canonical repository route DICE invariant");
+                let route = Work::measure(
+                    self.query_work.as_ref(),
+                    Phase::Route,
+                    self.ctx
+                        .compute(&HostCanonicalRepositoryLoadRouteObservationKey::new(
+                            workspace,
+                            repo.clone(),
+                        )),
+                )
+                .await
+                .expect("observed canonical repository route DICE invariant");
                 match route {
-                    LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                    LoadingPreparationOutcome::Need(need) => {
+                        Err(self.timed_preparation_restart(Phase::Route, need))
+                    }
                     LoadingPreparationOutcome::Complete(Err(error)) => {
                         Err(self.repository_frontier_error(error.selected_frontier()))
                     }
@@ -492,16 +529,21 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
                 LoadingPreparationOutcome::Complete(value) => value.as_ref().clone(),
             },
-            QueryObservationMode::Observed => match self
-                .ctx
-                .compute(&ExternalUnconfiguredPackageGraphObservationKey::new(
-                    route,
-                    owner.package().clone(),
-                ))
-                .await
-                .expect("observed external query graph DICE invariant")
+            QueryObservationMode::Observed => match Work::measure(
+                self.query_work.as_ref(),
+                Phase::ExternalPackage,
+                self.ctx
+                    .compute(&ExternalUnconfiguredPackageGraphObservationKey::new(
+                        route,
+                        owner.package().clone(),
+                    )),
+            )
+            .await
+            .expect("observed external query graph DICE invariant")
             {
-                LoadingPreparationOutcome::Need(need) => Err(self.preparation_restart(need)),
+                LoadingPreparationOutcome::Need(need) => {
+                    Err(self.timed_preparation_restart(Phase::ExternalPackage, need))
+                }
                 LoadingPreparationOutcome::Complete(Err(error)) => {
                     Err(self.observation_restart(error))
                 }
@@ -514,6 +556,19 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     async fn lookup_single(&mut self, label: QueryLabel) -> Result<QueryNode, QueryError> {
+        let (graph, slot) = self.lookup_single_row(&label).await?;
+        Ok(graph
+            .nodes
+            .get_index(slot)
+            .expect("resolved package row")
+            .1
+            .clone())
+    }
+
+    async fn lookup_single_row(
+        &mut self,
+        label: &QueryLabel,
+    ) -> Result<(Arc<UnconfiguredPackageGraph>, usize), QueryError> {
         let owner = label.owner_identity()?;
         let graph = self
             .package_graph_for_owner(&owner)
@@ -537,7 +592,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     error
                 }
             })?;
-        let node = graph.nodes.get(&label).cloned().ok_or_else(|| {
+        let slot = graph.nodes.get_index_of(label).ok_or_else(|| {
             if label.is_root_repository() {
                 QueryError::target_missing(format!(
                     "no such target '{}': target '{}' not declared in package '{}'",
@@ -561,7 +616,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 ))
             }
         })?;
-        Ok(node)
+        Ok((graph, slot))
     }
 
     async fn package_load_provenance(
@@ -673,12 +728,16 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     async fn resolve_single(&mut self, label: QueryLabel) -> Result<QueryNode, QueryError> {
-        let node = self.lookup_single(label.clone()).await?;
+        let node = self.lookup_single(label.dupe()).await?;
+        self.record_resolved_node(&label, &node);
+        Ok(node)
+    }
+
+    fn record_resolved_node(&mut self, label: &QueryLabel, node: &QueryNode) {
         if matches!(node.kind, crate::QueryNodeKind::GeneratedFile) {
             self.generated_file_labels.insert(label.dupe());
         }
-        self.record_node(&node);
-        Ok(node)
+        self.record_node(node);
     }
 
     async fn visit_dependency_label(
@@ -701,12 +760,16 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         let candidate = self.candidates.get(target).clone();
         let Some(label) = candidate.evaluation_graph_label().cloned() else {
             if record && let Some(receipt) = &mut self.loading_receipt {
-                receipt.refuse("synthetic_query_candidate");
+                receipt.refuse(&self.candidates, "synthetic_query_candidate");
             }
             return Ok(Vec::new());
         };
-        let node = self.visit_dependency_label(label.dupe(), visit).await?;
-        if let Some(error) = deferred_edge_error(&node, None)? {
+        let (graph, slot) = self.lookup_single_row(&label).await?;
+        let (_, node) = graph.nodes.get_index(slot).expect("resolved package row");
+        if record {
+            self.record_resolved_node(&label, node);
+        }
+        if let Some(error) = deferred_edge_error(node, None)? {
             return Err(error);
         }
         let external_filegroup_owner = if matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "filegroup rule")
@@ -723,9 +786,9 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         };
         let alias = matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule");
         for edge in node.edges.iter() {
-            if is_external_alias_actual_edge(&node, edge) {
+            if is_external_alias_actual_edge(node, edge) {
                 let destination = self.lookup_single(edge.target.dupe()).await?;
-                validate_external_alias_actual(&node, &destination)?;
+                validate_external_alias_actual(node, &destination)?;
             } else if alias
                 && edge.kind == QueryEdgeKind::SelectorCondition
                 && node.label.crosses_external_package(&edge.target)
@@ -762,8 +825,14 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 );
             }
         }
-        if record && let Some(receipt) = &mut self.loading_receipt {
-            receipt.record_node(&label, &node);
+        if record {
+            if let Some(work) = &self.query_work {
+                work.successful_visit();
+            }
+            if let Some(receipt) = &mut self.loading_receipt {
+                let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
+                receipt.record_row(&self.candidates, target, graph, slot);
+            }
         }
         Ok(dependencies)
     }
@@ -1144,9 +1213,10 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         graph_nodes: usize,
         labels: usize,
     ) -> Option<Arc<LoadingGraphReceipt>> {
+        let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
         self.loading_receipt
             .take()
-            .map(|capture| Arc::new(capture.finish(graph_nodes, labels)))
+            .map(|capture| Arc::new(capture.finish(&self.candidates, graph_nodes, labels)))
     }
 
     pub(crate) fn selected_graph(
@@ -1571,6 +1641,8 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
             return error;
         }
 
+        // This span includes route/package/merge work done during probing.
+        let _timer = Work::timer(self.query_work.as_ref(), Phase::Probe);
         let first = self.take_preparation_needs().expect("leading path Need");
         let mut window = match OrderedPathNeedLookahead::start(self.ctx, first).await {
             Ok(window) => window,
