@@ -61,6 +61,10 @@ impl PackedTar {
         })
     }
 
+    pub(super) fn replay_slots(&self) -> super::ReplaySlots {
+        self.credit.replay_slots()
+    }
+
     pub(super) fn logical_backing(&self) -> u64 {
         self.decoded.next_multiple_of(BACKING_STEP)
     }

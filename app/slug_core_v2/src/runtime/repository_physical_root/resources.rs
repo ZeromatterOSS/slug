@@ -59,6 +59,42 @@ struct Usage {
     fd_sites: Option<Box<NativeFdSites>>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ReplaySlots {
+    pub(super) fds: usize,
+    pub(super) backing: u64,
+}
+
+impl ReplaySlots {
+    pub(super) fn missing(self, available: Self) -> Self {
+        Self {
+            fds: self.fds.saturating_sub(available.fds),
+            backing: self.backing.saturating_sub(available.backing),
+        }
+    }
+
+    pub(super) fn any(self) -> bool {
+        self.fds != 0 || self.backing != 0
+    }
+
+    pub(super) fn add(self, other: Self) -> Self {
+        Self {
+            fds: self.fds.saturating_add(other.fds),
+            backing: self.backing.saturating_add(other.backing),
+        }
+    }
+
+    pub(super) fn helps(self, needed: Self) -> bool {
+        // Every parked payload owns an FD. Prefer a backing refund while
+        // needed so one eviction can satisfy both shortages.
+        if needed.backing != 0 {
+            self.backing != 0
+        } else {
+            self.fds != 0 && needed.fds != 0
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::runtime) struct RepositoryRootResources {
     limits: RepositoryRootResourceLimits,
@@ -171,30 +207,31 @@ impl RepositoryRootResources {
         fds: usize,
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
-        // Replay payloads reserve descriptors and backing. Their table
-        // storage remains charged to the replay owner after eviction.
-        let replay_pressure = |result: &Result<ResourceCredit, PhysicalRootError>| match result {
+        let result = self.reserve_optional(bytes, fds, backing);
+        if matches!(
+            &result,
             Err(PhysicalRootError::ResourceLimit {
-                bank:
-                    bank @ (NativeResourceBank::NativeDescriptors | NativeResourceBank::BackingBytes),
+                bank: NativeResourceBank::NativeDescriptors | NativeResourceBank::BackingBytes,
                 ..
-            }) => Some(*bank),
-            _ => None,
-        };
-        let mut result = self.reserve_optional(bytes, fds, backing);
-        if replay_pressure(&result).is_some()
+            })
+        ) && fds <= self.limits.native_fds
+            && backing <= self.limits.backing_bytes
             && let Some(archive) = self.archive_replay()
+            && archive.reclaim_mandatory(ReplaySlots { fds, backing })
         {
-            if archive.evict_packed() {
-                result = self.reserve_optional(bytes, fds, backing);
-            }
-            if let Some(bank) = replay_pressure(&result)
-                && archive.evict(bank)
-            {
-                result = self.reserve_optional(bytes, fds, backing);
-            }
+            // Reclaim returns owned credits, not a reservation. A concurrent
+            // acquirer may win them; the ordinary bank check remains final.
+            return self.reserve_optional(bytes, fds, backing);
         }
         result
+    }
+
+    pub(super) fn replay_shortage(&self, requested: ReplaySlots) -> Option<ReplaySlots> {
+        let usage = self.usage.lock().ok()?;
+        Some(requested.missing(ReplaySlots {
+            fds: self.limits.native_fds - usage.fds,
+            backing: self.limits.backing_bytes - usage.backing,
+        }))
     }
 
     #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
@@ -418,6 +455,13 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(super) fn replay_slots(&self) -> ReplaySlots {
+        ReplaySlots {
+            fds: self.slots.fds,
+            backing: self.slots.backing,
+        }
+    }
+
     pub(in crate::runtime) fn split_retained_bytes(
         &mut self,
         bytes: usize,

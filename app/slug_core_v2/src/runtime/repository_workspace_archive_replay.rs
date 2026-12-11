@@ -17,6 +17,7 @@ use super::super::NativeResourceBank;
 use super::super::PhysicalRootError;
 use super::super::RepositoryRootResources;
 use super::super::arc_bytes;
+use super::super::resources::ReplaySlots;
 use super::super::resources::ResourceCredit;
 
 const BACKING_STEP: u64 = 64 * 1024;
@@ -44,7 +45,7 @@ struct Parked {
     next_recording: u64,
     witness: Option<ReplayWitness>,
     packed: Option<PackedEntry>,
-    packed_recording: Option<(u64, bool)>,
+    packed_recording: Option<u64>,
 }
 
 // One lifetime-bounded diagnostic lane, independent of replay admission.
@@ -144,14 +145,87 @@ impl ArchiveReplay {
         }
     }
 
-    pub(in crate::runtime::repository_physical_root) fn evict_packed(&self) -> bool {
+    /// Reclaim a bounded amount of refundable optional storage for required
+    /// backing/FD capacity. Keep the normal bank reservation as final authority.
+    pub(in crate::runtime::repository_physical_root) fn reclaim_mandatory(
+        &self,
+        requested: ReplaySlots,
+    ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
-        if let Some((_, publish)) = &mut state.packed_recording {
-            *publish = false;
+        // Replay ownership is locked while the bank snapshot is taken. Never
+        // hold the usage lock across a drop that refunds actual slots.
+        let Some(mut needed) = self.resources.replay_shortage(requested) else {
+            return false;
+        };
+        if !needed.any() {
+            return true;
         }
-        state.packed.take().is_some()
+        let packed = state
+            .packed
+            .as_mut()
+            .and_then(|entry| Arc::get_mut(&mut entry.tar))
+            .map(|tar| tar.replay_slots())
+            .unwrap_or_default();
+        let recording = state
+            .recording
+            .as_ref()
+            .map(|(_, _, tar)| tar.credit.replay_slots())
+            .unwrap_or_default();
+        let available = state
+            .entries
+            .iter_mut()
+            .filter_map(|(_, tar)| Arc::get_mut(tar))
+            .fold(packed.add(recording), |slots, tar| {
+                slots.add(tar.credit.replay_slots())
+            });
+        if needed.missing(available).any() {
+            return false;
+        }
+
+        // Keep the existing packed-first preference. The in-flight packed
+        // encoder is elsewhere and cancelling its publication refunds nothing.
+        if packed.helps(needed) {
+            drop(state.packed.take());
+            needed = needed.missing(packed);
+        }
+        while needed.any() {
+            let candidate = state
+                .entries
+                .iter_mut()
+                .filter_map(|(digest, tar)| {
+                    let tar = Arc::get_mut(tar)?;
+                    let slots = tar.credit.replay_slots();
+                    slots.helps(needed).then_some((*digest, tar.len, slots))
+                })
+                .min_by_key(|(digest, len, _)| (*len, *digest));
+            let Some((digest, _, slots)) = candidate else {
+                break;
+            };
+            let tar = state
+                .entries
+                .shift_remove(&digest)
+                .expect("selected parked entry");
+            state.logical_backing -= tar.logical_backing;
+            drop(tar);
+            if let Some(history) = state.history_mut(Some(digest)) {
+                count(&mut history.evicted);
+                history.last_eviction_bank = Some(pressure_bank(needed, slots));
+            }
+            needed = needed.missing(slots);
+        }
+        if needed.any() {
+            // The decoded writer's file and credit are owned here. Removing
+            // the exact slot closes the file before refunding its debit.
+            let (_, digest, tar) = state.recording.take().expect("preflighted recording");
+            drop(tar);
+            if let Some(history) = state.history_mut(digest) {
+                count(&mut history.recording_evicted);
+                history.last_eviction_bank = Some(pressure_bank(needed, recording));
+            }
+        }
+        true
     }
 
     pub(in crate::runtime::repository_physical_root) fn packed_source(
@@ -184,7 +258,7 @@ impl ArchiveReplay {
         }
         let index = state.next_recording.checked_add(1)?;
         state.next_recording = index;
-        state.packed_recording = Some((index, true));
+        state.packed_recording = Some(index);
         Some(PackedAttempt {
             owner: self,
             index,
@@ -193,6 +267,7 @@ impl ArchiveReplay {
         })
     }
 
+    #[cfg(test)]
     pub(in crate::runtime::repository_physical_root) fn evict(
         &self,
         bank: NativeResourceBank,
@@ -345,6 +420,14 @@ impl ArchiveReplay {
     }
 }
 
+fn pressure_bank(needed: ReplaySlots, refunded: ReplaySlots) -> NativeResourceBank {
+    if needed.fds != 0 && refunded.fds != 0 {
+        NativeResourceBank::NativeDescriptors
+    } else {
+        NativeResourceBank::BackingBytes
+    }
+}
+
 impl Drop for ArchiveReplay {
     fn drop(&mut self) {
         self.resources.retire_archive_replay(self);
@@ -375,7 +458,7 @@ impl PackedAttempt<'_> {
         let Ok(mut state) = self.owner.state.lock() else {
             return;
         };
-        if state.packed_recording == Some((self.index, true))
+        if state.packed_recording == Some(self.index)
             && state.entries.len() < self.owner.max_entries
             && state.logical_backing + tar.logical_backing() <= AGGREGATE_DECODED_LIMIT
         {
@@ -391,9 +474,7 @@ impl PackedAttempt<'_> {
 impl Drop for PackedAttempt<'_> {
     fn drop(&mut self) {
         if let Ok(mut state) = self.owner.state.lock()
-            && state
-                .packed_recording
-                .is_some_and(|(index, _)| index == self.index)
+            && state.packed_recording == Some(self.index)
         {
             state.packed_recording = None;
         }
@@ -703,6 +784,67 @@ mod tests {
     }
 
     #[test]
+    fn mandatory_archive_reclaim_preserves_large_replay_and_uses_recording_last() {
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(1024 * 1024, 3, 6 * BACKING_STEP).unwrap(),
+        )
+        .unwrap();
+        let owner = resources.enable_archive_replay(3).unwrap();
+        let (large, small, last) = ([1; 32], [2; 32], [3; 32]);
+        let mut writer = owner.record(Some((large, 30))).unwrap();
+        let body = vec![17; 3 * BACKING_STEP as usize];
+        writer.record(&body);
+        writer.publish(large);
+        let mut writer = owner.record(None).unwrap();
+        writer.record(b"small archive");
+        writer.publish(small);
+        let mut current = owner.record(None).unwrap();
+        current.record(b"last writer");
+
+        for (fds, backing) in [(4, 0), (1, 7 * BACKING_STEP)] {
+            assert!(matches!(
+                resources.reserve(0, fds, backing),
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::NativeDescriptors,
+                    ..
+                })
+            ));
+        }
+        assert_eq!(resources.snapshot().native_fds, 3);
+        assert!(owner.get(&large).is_some());
+        assert!(owner.get(&small).is_some());
+
+        // One real FD and one backing quantum suffice. The oldest and
+        // largest parked TAR and the current recording both stay live.
+        let required = resources.reserve(0, 1, 2 * BACKING_STEP).unwrap();
+        assert_eq!(resources.snapshot().native_fds, 3);
+        assert_eq!(resources.snapshot().backing_bytes, 6 * BACKING_STEP);
+        assert!(owner.get(&small).is_none());
+        assert!(owner.state.lock().unwrap().recording.is_some());
+        assert_eq!(owner.history(large).unwrap().evicted, 0);
+        let (pinned, _) = owner.get(&large).unwrap();
+        drop(required);
+
+        // The pinned large reader owns three quanta. A request within the
+        // bank limits can still be impossible without unlinking a reader.
+        assert!(resources.reserve(0, 0, 6 * BACKING_STEP).is_err());
+        assert_eq!(resources.snapshot().backing_bytes, 4 * BACKING_STEP);
+        assert!(owner.state.lock().unwrap().recording.is_some());
+        assert!(owner.get(&large).is_some());
+
+        let required = resources.reserve(0, 0, 3 * BACKING_STEP).unwrap();
+        assert_eq!(resources.snapshot().native_fds, 1);
+        assert_eq!(resources.snapshot().backing_bytes, 6 * BACKING_STEP);
+        current.publish(last);
+        assert!(owner.get(&last).is_none());
+        assert!(owner.get(&large).is_some());
+        assert_eq!(owner.history(large).unwrap().evicted, 0);
+        drop((pinned, required, owner));
+        assert_eq!(resources.snapshot().native_fds, 0);
+        assert_eq!(resources.snapshot().backing_bytes, 0);
+    }
+
+    #[test]
     fn recording_evicted_under_pressure_cannot_publish_or_retire_a_successor() {
         let resources = bank();
         let owner = resources.enable_archive_replay(2).unwrap();
@@ -841,7 +983,7 @@ mod tests {
     }
 
     #[test]
-    fn packed_source_cannot_publish_after_pressure_invalidates_attempt() {
+    fn mandatory_reclaim_waits_for_inflight_packed_storage_to_park() {
         let resources = bank();
         let owner = resources.enable_archive_replay(2).unwrap();
         let attempt = owner
@@ -856,15 +998,24 @@ mod tests {
             assert!(!std::thread::available_parallelism().is_ok_and(|cpus| cpus.get() > 1));
             return;
         };
-        assert!(!owner.evict_packed());
+        assert!(matches!(
+            resources.reserve(0, 0, BACKING_STEP),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::BackingBytes,
+                ..
+            })
+        ));
         assert!(
             owner
                 .record_source([5; 32], 2 * MIN_PACKED_SOURCE_BYTES)
                 .is_none()
         );
         attempt.publish(tar);
+        assert!(owner.packed_source(&[4; 32]).is_some());
+        let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
         assert!(owner.packed_source(&[4; 32]).is_none());
-        assert_eq!(resources.snapshot().backing_bytes, 0);
+        assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
         assert_eq!(resources.snapshot().native_fds, 0);
+        drop(required);
     }
 }
