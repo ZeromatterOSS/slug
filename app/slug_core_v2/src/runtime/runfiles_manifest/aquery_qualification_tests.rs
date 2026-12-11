@@ -199,25 +199,47 @@ fn installed_production_declaration_inventory() {
 fn installed_production_generated_edges() {
     const TARGET: &str = "//app/slug_cli_v2:slug";
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
-    let mut bazel_graph = None;
-    let accepted = fixture::prepared_aquery(TARGET, |bytes| {
-        let graph = bazel::collect_bazel_edges(bytes).unwrap();
-        assert!(
-            graph.has_owner(ROOT_OWNER),
-            "Bazel graph omits the production root"
-        );
-        bazel_graph = Some(graph);
-    });
+    let fixture = fixture::manifest();
+    let bootstrap = match fixture.get("production_edge_profile") {
+        None => false,
+        Some(profile) => {
+            assert_eq!(profile.as_str(), Some("installed_bootstrap"));
+            true
+        }
+    };
+    let bazel_graph = bazel::collect_bazel_edges(&fixture::bazel_graph(&fixture)).unwrap();
+    assert!(
+        bazel_graph.has_owner(ROOT_OWNER),
+        "Bazel graph omits the production root"
+    );
+    let accepted = if bootstrap {
+        fixture::prepared_bootstrap_aquery(&fixture)
+    } else {
+        fixture::prepared_aquery_from_manifest(&fixture, TARGET)
+    };
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
     let slug_graph = slug_edges::collect_slug_edges(evaluation).unwrap();
     assert!(
         slug_graph.has_owner(ROOT_OWNER),
         "Slug graph omits the production root"
     );
-    println!(
-        "\nSLUG_GENERATED_EDGE_REPORT {}",
-        edges::compare_generated_edges(&bazel_graph.unwrap(), &slug_graph).unwrap()
-    );
+    let mut report = edges::compare_generated_edges(&bazel_graph, &slug_graph).unwrap();
+    if bootstrap {
+        report["production_edge_profile"] = serde_json::Value::from("installed_bootstrap");
+    }
+    println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
+    if bootstrap {
+        assert_eq!(
+            report["edges_equal"].as_bool(),
+            Some(true),
+            "bootstrap generated artifact or workspace status membership differs"
+        );
+        assert_eq!(
+            report["source_exec_paths"]["edges_equal"].as_bool(),
+            Some(true),
+            "bootstrap declared source execution-path membership differs"
+        );
+    }
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

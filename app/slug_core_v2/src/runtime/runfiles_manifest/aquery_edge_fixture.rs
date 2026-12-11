@@ -87,9 +87,16 @@ pub(super) fn prepared_aquery(
     check_bazel_graph: impl FnOnce(&[u8]),
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
     let fixture = manifest();
-    let registry = string(&fixture, "registry").to_owned();
     check_bazel_graph(&bazel_graph(&fixture));
-    prepare(&fixture, target, vec![registry], false)
+    prepared_aquery_from_manifest(&fixture, target)
+}
+
+pub(super) fn prepared_aquery_from_manifest(
+    fixture: &Value,
+    target: &str,
+) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    let registry = string(fixture, "registry").to_owned();
+    prepare(fixture, target, vec![registry], false)
 }
 
 pub(super) fn prepared_bootstrap_aquery(
