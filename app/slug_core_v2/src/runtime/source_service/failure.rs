@@ -157,6 +157,15 @@ fn scope_failure(error: SourceServiceError) -> RegistryRefusalScopeFailure {
         SourceServiceError::BufferLimit => R::BufferLimit,
         SourceServiceError::DecoderLimit => R::DecoderLimit,
         SourceServiceError::Allocation => R::Allocation,
+        SourceServiceError::RetainedBytes {
+            used,
+            requested,
+            limit,
+        } => R::RetainedBytes {
+            used,
+            requested,
+            limit,
+        },
         SourceServiceError::UnsupportedSourceOwner => R::UnsupportedSourceOwner,
     }
 }

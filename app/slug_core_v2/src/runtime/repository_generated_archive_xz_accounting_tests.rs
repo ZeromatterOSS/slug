@@ -201,10 +201,7 @@ fn genuine_larger_xz_dictionary_and_source_allowance_refuse_distinct_limits() {
         (0, ALLOWANCE)
     );
     drop(unbound);
-    for (limit, expected) in [
-        (ALLOWANCE, SourceServiceError::Allocation),
-        (1024, SourceServiceError::DecoderLimit),
-    ] {
+    for limit in [ALLOWANCE, 1024] {
         let resources = bank();
         let baseline = resources.snapshot().retained_bytes;
         let held = HeldBody::new(&resources);
@@ -225,7 +222,15 @@ fn genuine_larger_xz_dictionary_and_source_allowance_refuse_distinct_limits() {
         .unwrap_err();
         assert_eq!(error.stage, ArchiveFailureStage::Materialization);
         // Typed sticky cause, never an inference from a formatted codec error.
-        assert_eq!(scope.check(), Err(expected));
+        if limit == ALLOWANCE {
+            assert!(matches!(
+                scope.check(),
+                Err(SourceServiceError::RetainedBytes { used, requested, limit })
+                    if used <= limit && requested > limit - used
+            ));
+        } else {
+            assert_eq!(scope.check(), Err(SourceServiceError::DecoderLimit));
+        }
         assert_eq!(decoded, 0);
         assert_eq!(
             std::fs::read(root.path().join("file")).unwrap(),

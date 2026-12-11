@@ -3,26 +3,38 @@
 pub(super) use slug_bzlmod_v2::REPOSITORY_EXECUTE_STREAM_BYTES as STREAM_LIMIT;
 
 use super::*;
-pub(super) const CAPTURE_BYTES: usize = 4 * STREAM_LIMIT + 512;
+pub(super) const QUIET_CAPTURE_BYTES: usize = 512;
+const CAPTURE_BYTES: usize = 4 * STREAM_LIMIT + QUIET_CAPTURE_BYTES;
 pub(super) struct Captures {
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
     pub(super) out_eof: bool,
     pub(super) err_eof: bool,
+    stream_limit: usize,
     credit: resources::ResourceCredit,
 }
 impl Captures {
-    pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
-        let credit = resources.reserve(CAPTURE_BYTES, 0, 0)?;
+    pub(super) fn new(
+        resources: &Arc<RepositoryRootResources>,
+        mode: RunMode,
+    ) -> Result<Self, PhysicalRootError> {
+        // Setup and finalization have no payload streams. Their scratch read
+        // uses the existing owner thread stack, and no stream Vec is allocated.
+        let (stream_limit, capture_bytes) = if mode.has_payload() {
+            (STREAM_LIMIT, CAPTURE_BYTES)
+        } else {
+            (0, QUIET_CAPTURE_BYTES)
+        };
+        let credit = resources.reserve(capture_bytes, 0, 0)?;
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         stdout
-            .try_reserve_exact(STREAM_LIMIT)
+            .try_reserve_exact(stream_limit)
             .map_err(|_| PhysicalRootError::Resource)?;
         stderr
-            .try_reserve_exact(STREAM_LIMIT)
+            .try_reserve_exact(stream_limit)
             .map_err(|_| PhysicalRootError::Resource)?;
-        if stdout.capacity() > STREAM_LIMIT || stderr.capacity() > STREAM_LIMIT {
+        if stdout.capacity() > stream_limit || stderr.capacity() > stream_limit {
             return Err(PhysicalRootError::Resource);
         }
         Ok(Self {
@@ -30,6 +42,7 @@ impl Captures {
             stderr,
             out_eof: false,
             err_eof: false,
+            stream_limit,
             credit,
         })
     }
@@ -58,8 +71,13 @@ impl Captures {
             return Ok(());
         }
         let mut scratch = [0u8; 8192];
+        let scratch = if self.stream_limit == 0 {
+            &mut scratch[..1]
+        } else {
+            &mut scratch[..]
+        };
         for _ in 0..16 {
-            let n = match read(&mut scratch) {
+            let n = match read(scratch) {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
@@ -69,7 +87,13 @@ impl Captures {
                 *eof = true;
                 return Ok(());
             }
-            if n > scratch.len() || n > STREAM_LIMIT - bytes.len() {
+            if self.stream_limit == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "repository setup emitted unexpected output",
+                ));
+            }
+            if n > scratch.len() || n > self.stream_limit - bytes.len() {
                 return Err(io::Error::new(
                     io::ErrorKind::FileTooLarge,
                     "repository process output limit",

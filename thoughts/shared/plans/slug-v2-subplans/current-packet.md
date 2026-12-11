@@ -77,22 +77,22 @@ lifetime. Typed declaration fingerprints pair the same producer across stages,
 while cold validation retains exact order and Stage 2 can attempt replay.
 
 The public release embeds the reviewed helper, worker, admission and worker pin.
-Bazel 9.2 verifies the release Rustc bindings. Raw refresh now uses one
-descriptor debit with exact rereads and deadline and coverage checks. Nine O3
-controls cover the bounded refresh, installed loading/configured extension
-replay, and real NativeLink cold Build → Cquery → full reset → warm Build
-(seven misses, seven hits). Whole-bootstrap graph and action parity remain open.
+Bazel 9.2 verifies the release Rustc bindings. Raw refresh charges once.
+Quiet helpers reserve 512 bytes and require real EOF. Source refusals retain
+the exact bank accounting. Nineteen O3 controls cover installed extension
+replay, three accepted or refused body generations, and real NativeLink cold
+Build → Cquery → full reset → warm Build (seven misses, seven hits).
 
-At `268ca2782`, pinned Bazel 9.2 Stage 0 builds the O3 release in 251.71 s and
-passes one-shot and managed startup. Stage 1 and Stage 2 each complete 2,589
-cold, verified REAPI actions with zero direct-local actions in 3,955.35 s and
-3,960.86 s. They publish identical five-row inventories and 14-entry manifests.
-Stage 2 launches the exact Stage 1 ELF, which both stages publish at 95,070,520
-bytes with SHA-256 `ea354ed6399e80ffeeb449edd8a11a3fa2c15ae15a4403cdfdcafdcb94f234e0`.
-Both root Rustc CAS reads verify the same 46,015 parameter bytes. Ordered
-action digests differ. Both sets of public graph commands fail at source refresh
-after authorized repository execution. The driver stops before retained replay
-and restores the checkout output, retiring its single scratch scope.
+At `1180cbc8c`, pinned Bazel 9.2 Stage 0 builds the O3 release in 260.34 s and
+passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI
+misses each, zero direct-local actions, in 3,955.27 s and 3,969.23 s. Stage 2
+launches the exact Stage 1 ELF. Both publish the same five-row inventory and
+14-entry manifest, with ELF `bdf958f62949cb60dfbcd1aa79cf94e6356cd7995ca7b82543c60e833a44d2d5/95019520`.
+Producer order and all Commands match. Verified input roots differ at 40
+producers, first at ordinal 767. The final Rustc parameter bytes match exactly.
+Both retained Queries reach authorized Execute 1 with 903 captured entries and
+then refuse a 4,194,816-byte finalizer capture. Cquery, Aquery and Stage 2 warm
+replay refuse at source admission before REAPI. The single scratch scope retires.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

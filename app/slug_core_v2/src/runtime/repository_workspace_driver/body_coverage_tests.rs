@@ -14,13 +14,15 @@ struct FixtureBytes {
     state: u64,
     position: usize,
     samples: [u8; 3],
+    change_middle: bool,
 }
 impl FixtureBytes {
-    fn new() -> Self {
+    fn new(change_middle: bool) -> Self {
         Self {
             state: 0x9e3779b97f4a7c15,
             position: 0,
             samples: [0; 3],
+            change_middle,
         }
     }
 }
@@ -32,6 +34,9 @@ impl std::io::Read for FixtureBytes {
             self.state ^= self.state >> 7;
             self.state ^= self.state << 17;
             *byte = (self.state >> 24) as u8;
+            if self.change_middle && self.position == BODY_BYTES / 2 {
+                *byte ^= 1;
+            }
             for (slot, position) in [0, BODY_BYTES / 2, BODY_BYTES - 1].into_iter().enumerate() {
                 if self.position == position {
                     self.samples[slot] = *byte;
@@ -42,7 +47,7 @@ impl std::io::Read for FixtureBytes {
         Ok(count)
     }
 }
-fn archive(path: &std::path::Path) -> ([u8; 32], [u8; 3]) {
+fn archive(path: &std::path::Path, change_middle: bool) -> ([u8; 32], [u8; 3]) {
     use std::io::Read;
     use std::io::Write;
     let output = std::fs::File::create(path).unwrap();
@@ -58,7 +63,7 @@ fn archive(path: &std::path::Path) -> ([u8; 32], [u8; 3]) {
     header.set_gid(0);
     header.set_mtime(0);
     header.set_cksum();
-    let mut payload = FixtureBytes::new();
+    let mut payload = FixtureBytes::new(change_middle);
     // Stream incompressible input; neither the raw nor compressed full file
     // needs a producer Vec outside the actual archive capture owner.
     tar.append_data(&mut header, "large", &mut payload).unwrap();
@@ -93,7 +98,7 @@ fn native_original_archive_above_half_bank_keeps_full_history_through_publicatio
     assert!(BODY_BYTES > BANK_BYTES / 2 && BODY_BYTES < BANK_BYTES);
     let input = tempfile::tempdir().unwrap();
     let path = input.path().join("observed.tar.gz");
-    let (digest, samples) = archive(&path);
+    let (digest, samples) = archive(&path, false);
     let url = url::Url::from_file_path(&path).unwrap();
     let source = format!(
         r#"
@@ -121,83 +126,137 @@ ext = module_extension(implementation=_extension)
     runtime
         .enable_general_repository_workspaces_for_test(resources.clone(), limits())
         .unwrap();
-    let accepted = runtime
-        .cquery_command_with_bzlmod_inputs(
+    let run = || {
+        runtime.cquery_command_with_bzlmod_inputs(
             "//:use",
             true,
             true,
-            policy,
+            policy.clone(),
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
             LockfileMode::Update,
             &[],
             CommandConfigurationOverlay::new(Arc::from([])),
         )
-        .unwrap_or_else(|error| {
+    };
+    let accept = || {
+        let accepted = run().unwrap_or_else(|error| {
             panic!(
                 "full archive command failed at {}: {error}; bank={:?}",
                 runtime.native_demand_sessions.workspace_stage(),
                 resources.snapshot()
             )
         });
-    assert!(accepted.terminal_for_test().as_ref().is_ok());
-    let state = runtime.native_demand_sessions.state.lock().unwrap();
-    assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));
-    let requests = state.accepted.selected.repository_requests();
-    let realizations = requests
-        .iter()
-        .filter_map(|request| match &request.kind {
-            RepositoryMaterializationKind::GeneralWorkspace(realization) => Some(realization),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(realizations.len(), 1);
-    let realization = realizations[0];
-    let records = realization.transcript().records();
-    assert_eq!(records.len(), 4);
-    assert!(
-        matches!(records[0].request().operation(), RepositoryWorkspaceOperation::Archive(effect) if effect.expected_sha256().is_none())
-    );
-    assert_eq!(
-        records[0].result(),
-        &RepositoryWorkspaceResult::Archive(digest)
-    );
-    assert!(
-        matches!(records[1].request().operation(), RepositoryWorkspaceOperation::Read(path) if path == "small")
-    );
-    let RepositoryWorkspaceNode::File(large) =
-        realization.final_state().entry("large").unwrap().node()
-    else {
-        panic!("complete final state must retain the large file")
+        assert!(accepted.terminal_for_test().as_ref().is_ok());
+        // The caller keeps no terminal or physical lease during the next command.
+        drop(accepted);
     };
-    assert_eq!(large.len(), BODY_BYTES);
-    assert!(
-        large.native_storage_bytes() >= BODY_BYTES,
-        "the physical-pressure premise must survive the encoded representation"
-    );
-    for (index, expected) in [0, BODY_BYTES / 2, BODY_BYTES - 1].into_iter().zip(samples) {
-        assert!(large.range_eq(index, &[expected]));
-    }
-    for record in records {
-        let RepositoryWorkspaceNode::File(historical) =
-            record.next().entry("large").unwrap().node()
+    let inspect_accepted = || {
+        let state = runtime.native_demand_sessions.state.lock().unwrap();
+        assert!(matches!(state.phase, NativeDemandLeasePhase::Idle));
+        let requests = state.accepted.selected.repository_requests();
+        let realizations = requests
+            .iter()
+            .filter_map(|request| match &request.kind {
+                RepositoryMaterializationKind::GeneralWorkspace(realization) => Some(realization),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(realizations.len(), 1);
+        let realization = realizations[0];
+        let records = realization.transcript().records();
+        assert_eq!(records.len(), 4);
+        assert!(
+            matches!(records[0].request().operation(), RepositoryWorkspaceOperation::Archive(effect) if effect.expected_sha256().is_none())
+        );
+        assert_eq!(
+            records[0].result(),
+            &RepositoryWorkspaceResult::Archive(digest)
+        );
+        assert!(
+            matches!(records[1].request().operation(), RepositoryWorkspaceOperation::Read(path) if path == "small")
+        );
+        let RepositoryWorkspaceNode::File(large) =
+            realization.final_state().entry("large").unwrap().node()
         else {
-            panic!("every historical state must retain its complete large body")
+            panic!("complete final state must retain the large file")
         };
-        assert!(large.ptr_eq(historical));
-    }
-    let RepositoryWorkspaceNode::File(out) = realization.final_state().entry("out").unwrap().node()
-    else {
-        panic!("actual Starlark output must be retained")
+        assert_eq!(large.len(), BODY_BYTES);
+        assert!(
+            large.native_storage_bytes() >= BODY_BYTES,
+            "the physical-pressure premise must survive the encoded representation"
+        );
+        for (index, expected) in [0, BODY_BYTES / 2, BODY_BYTES - 1].into_iter().zip(samples) {
+            assert!(large.range_eq(index, &[expected]));
+        }
+        for record in records {
+            let RepositoryWorkspaceNode::File(historical) =
+                record.next().entry("large").unwrap().node()
+            else {
+                panic!("every historical state must retain its complete large body")
+            };
+            assert!(large.ptr_eq(historical));
+        }
+        let RepositoryWorkspaceNode::File(out) =
+            realization.final_state().entry("out").unwrap().node()
+        else {
+            panic!("actual Starlark output must be retained")
+        };
+        assert!(
+            out.equals_slice(format!("{}|actual small body\n", hex::encode(digest)).as_bytes())
+        );
+
+        let reservation = realization.reservation();
+        (
+            (reservation.lease(), reservation.instance()),
+            large.downgrade(),
+        )
     };
-    assert!(out.equals_slice(format!("{}|actual small body\n", hex::encode(digest)).as_bytes()));
+
+    accept();
+    let (cold_generation, cold_body) = inspect_accepted();
+    assert!(resources.snapshot().retained_bytes >= BODY_BYTES);
+    accept();
+    let (warm_generation, warm_body) = inspect_accepted();
+    assert_ne!(cold_generation.0, warm_generation.0);
+    assert_ne!(cold_generation.1, warm_generation.1);
+    assert!(
+        cold_body
+            .upgrade()
+            .unwrap()
+            .ptr_eq(&warm_body.upgrade().unwrap()),
+        "a fresh generation must share the exact earlier paid body"
+    );
+    drop(cold_body);
+
+    // Replace the source archive in place using the same bounded stream and
+    // preserve the logical payload length and all but one payload byte.
+    let (changed_digest, changed_samples) = archive(&path, true);
+    assert_ne!(changed_digest, digest);
+    assert_eq!(changed_samples, [samples[0], samples[1] ^ 1, samples[2]]);
+    let error = match run() {
+        Ok(_) => {
+            panic!("same-length changed body was accepted with less than one body of headroom")
+        }
+        Err(error) => error,
+    };
+    assert_eq!(
+        runtime.native_demand_sessions.workspace_stage(),
+        "trusted_operation"
+    );
+    assert!(error.to_string().contains("RetainedBytes"), "{error}");
+    let (after_refusal, restored_body) = inspect_accepted();
+    assert_eq!(after_refusal, warm_generation);
+    assert!(
+        warm_body
+            .upgrade()
+            .unwrap()
+            .ptr_eq(&restored_body.upgrade().unwrap())
+    );
+    drop((warm_body, restored_body));
+
     let peak = resources.snapshot().peak_retained_bytes;
     assert!(peak >= BODY_BYTES && peak <= BANK_BYTES);
-    eprintln!(
-        "NativeBodyCoverageOriginal body={BODY_BYTES} bank={BANK_BYTES} peak={peak} records={}",
-        records.len()
-    );
-    drop(state);
-    drop(accepted);
+    eprintln!("NativeBodyCoverageOriginalFresh body={BODY_BYTES} bank={BANK_BYTES} peak={peak}");
     drop(runtime);
     assert_eq!(resources.snapshot().retained_bytes, baseline);
     assert_eq!(resources.snapshot().native_fds, 0);

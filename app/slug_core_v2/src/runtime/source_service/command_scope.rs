@@ -4,6 +4,8 @@
 use std::num::NonZeroUsize;
 
 use super::*;
+use crate::runtime::repository_physical_root::NativeResourceBank;
+use crate::runtime::repository_physical_root::PhysicalRootError;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
 
@@ -60,6 +62,24 @@ pub(super) struct CommandScope {
     retired_source_attempts: u64,
     // The scope payload and bank reference retire before their control credit.
     _control: ResourceCredit,
+}
+
+impl SourceServiceError {
+    pub(super) fn from_retained_reservation(error: PhysicalRootError) -> Self {
+        match error {
+            PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            } => Self::RetainedBytes {
+                used,
+                requested,
+                limit,
+            },
+            _ => Self::Allocation,
+        }
+    }
 }
 
 impl SourceServiceScope {
@@ -134,7 +154,7 @@ impl SourceServiceScope {
         // Keep the allowance armed before Scope Arc/watch construction begins.
         let control = resources
             .reserve(bytes, 0, 0)
-            .map_err(|_| SourceServiceError::Allocation)?;
+            .map_err(SourceServiceError::from_retained_reservation)?;
         let mut scope =
             Self::new_with_clock(workspace, work_deadline, cleanup_deadline, limits, clock)?;
         Arc::get_mut(&mut scope)
@@ -229,7 +249,7 @@ impl SourceServiceScope {
                 command
                     .resources
                     .reserve(bytes, 0, 0)
-                    .map_err(|_| SourceServiceError::Allocation)
+                    .map_err(SourceServiceError::from_retained_reservation)
             })
             .transpose()
     }

@@ -782,7 +782,7 @@ fn drive<L: ProcessLaunch>(
         .unwrap()
         .bind_attempt(&attempt_nonce)?;
     let owner = driver.launch.as_ref().unwrap();
-    let captures = capture::Captures::new(owner.resources())?;
+    let captures = capture::Captures::new(owner.resources(), owner.mode())?;
     driver.captures = Some(captures);
     #[cfg(all(test, feature = "native-probe-observer"))]
     let mirror_interval =

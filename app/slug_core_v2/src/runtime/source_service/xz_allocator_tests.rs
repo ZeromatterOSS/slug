@@ -48,7 +48,14 @@ fn allocator_admits_exact_layout_before_malloc_and_refuses_bank_plus_one() {
             assert!(pointer.is_null());
             assert_eq!(calls(&state), 0, "bank refusal precedes malloc");
             assert_eq!(live(&state), 0);
-            assert_eq!(state.failure(), Some(Failure::Allocation));
+            assert_eq!(
+                state.failure(),
+                Some(Failure::RetainedBytes {
+                    used: (1024 * 1024 - layout.size() + extra) as u64,
+                    requested: layout.size() as u64,
+                    limit: 1024 * 1024,
+                })
+            );
         }
         drop(hold);
         drop(state);

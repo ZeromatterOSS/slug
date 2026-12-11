@@ -92,6 +92,11 @@ pub enum RegistryRefusalScopeFailure {
     BufferLimit,
     DecoderLimit,
     Allocation,
+    RetainedBytes {
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
     UnsupportedSourceOwner,
     NetworkDisabled,
 }
@@ -213,6 +218,7 @@ impl RegistryRefusalScopeFailure {
             Self::UnsupportedSourceOwner => 11,
             Self::NetworkDisabled => 12,
             Self::DecoderLimit => 13,
+            Self::RetainedBytes { .. } => 14,
         }
     }
 }

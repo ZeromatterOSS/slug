@@ -211,16 +211,24 @@ fn command_buffer_and_decoder_credits_outlive_command_arc_and_constrain_next_fac
     let other = resources
         .reserve(BANK_BYTES - resources.snapshot().retained_bytes, 0, 0)
         .unwrap();
-    assert!(matches!(
-        fresh(&resources),
-        Err(SourceServiceError::Allocation)
-    ));
+    assert_eq!(
+        fresh(&resources).err(),
+        Some(SourceServiceError::RetainedBytes {
+            used: resources.snapshot().retained_bytes as u64,
+            requested: control as u64,
+            limit: BANK_BYTES as u64,
+        })
+    );
     drop(buffer);
     assert!(weak.upgrade().is_some());
-    assert!(matches!(
-        fresh(&resources),
-        Err(SourceServiceError::Allocation)
-    ));
+    assert_eq!(
+        fresh(&resources).err(),
+        Some(SourceServiceError::RetainedBytes {
+            used: resources.snapshot().retained_bytes as u64,
+            requested: control as u64,
+            limit: BANK_BYTES as u64,
+        })
+    );
     drop(decoder);
     assert!(weak.upgrade().is_none());
     drop(weak);
@@ -244,12 +252,22 @@ fn shared_bank_refusal_is_sticky_and_does_not_increment_scope_counters() {
             .reserve(BANK_BYTES - resources.snapshot().retained_bytes, 0, 0)
             .unwrap();
         let before = resources.snapshot().retained_bytes;
+        let requested = 1 + if decoder {
+            std::mem::size_of::<SourceDecoderReservation>()
+        } else {
+            std::mem::size_of::<SourceBufferReservation>()
+        };
+        let expected = SourceServiceError::RetainedBytes {
+            used: before as u64,
+            requested: requested as u64,
+            limit: BANK_BYTES as u64,
+        };
         let refused = if decoder {
             b.reserve_decoder(1).map(drop)
         } else {
             b.reserve_buffer(1).map(drop)
         };
-        assert_eq!(refused, Err(SourceServiceError::Allocation));
+        assert_eq!(refused, Err(expected));
         assert_eq!(resources.snapshot().retained_bytes, before);
         assert_eq!(b.snapshot().live_buffer_bytes, 0);
         assert_eq!(b.snapshot().peak_buffer_bytes, 0);
@@ -257,11 +275,8 @@ fn shared_bank_refusal_is_sticky_and_does_not_increment_scope_counters() {
         assert_eq!(b.snapshot().peak_decoder_bytes, 0);
         drop(full);
         drop(held);
-        assert_eq!(b.check(), Err(SourceServiceError::Allocation));
-        assert_eq!(
-            b.reserve_buffer(0).err(),
-            Some(SourceServiceError::Allocation)
-        );
+        assert_eq!(b.check(), Err(expected));
+        assert_eq!(b.reserve_buffer(0).err(), Some(expected));
         drop((a, b));
         assert_eq!(resources.snapshot().retained_bytes, baseline);
     }

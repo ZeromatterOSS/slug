@@ -6,6 +6,7 @@ use std::time::Instant;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::*;
+use crate::runtime::dice::source_service::SourceServiceError;
 use crate::runtime::dice::source_service::SourceServiceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
@@ -121,8 +122,14 @@ fn xz_scope_refusal_and_partial_init_or_decode_allocation_cleanup_are_exact() {
         .reserve(1024 * 1024 - before - control - 1, 0, 0)
         .unwrap();
     let held_bytes = resources.snapshot().retained_bytes;
+    // The Rust decoder owner fits. The first liblzma allocation has one byte
+    // available, and its exact requested layout belongs to the pinned codec.
     assert!(Reader::new(Cursor::new(encoded(b"payload")), Some(&scope)).is_err());
-    assert_eq!(scope.check(), Err(SourceServiceError::Allocation));
+    assert!(matches!(
+        scope.check(),
+        Err(SourceServiceError::RetainedBytes { used, requested, limit })
+            if used == (held_bytes + control) as u64 && limit == used + 1 && requested > 1
+    ));
     assert_eq!(scope.snapshot().live_decoder_bytes, 0);
     assert_eq!(resources.snapshot().retained_bytes, held_bytes);
     drop((held, scope));
@@ -133,7 +140,11 @@ fn xz_scope_refusal_and_partial_init_or_decode_allocation_cleanup_are_exact() {
     let scope = command(&resources);
     let mut reader = Reader::new(Cursor::new(encoded(b"payload")), Some(&scope)).unwrap();
     assert!(reader.read_to_end(&mut Vec::new()).is_err());
-    assert_eq!(scope.check(), Err(SourceServiceError::Allocation));
+    assert!(matches!(
+        scope.check(),
+        Err(SourceServiceError::RetainedBytes { used, requested, limit })
+            if limit == 1024 * 1024 && used <= limit && requested > limit - used
+    ));
     drop(reader);
     assert_eq!(scope.snapshot().live_decoder_bytes, 0);
     drop(scope);

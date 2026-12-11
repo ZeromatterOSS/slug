@@ -4,7 +4,6 @@ use std::io::{self};
 use std::sync::Arc;
 
 use super::SourceDecoderReservation;
-use super::SourceServiceError;
 use super::SourceServiceScope;
 use super::xz_allocator::AllocatorOwner;
 use super::xz_allocator::Failure;
@@ -164,11 +163,7 @@ impl<R: Read> Drop for SourceXzDecoder<R> {
 }
 
 fn publish(scope: Option<&SourceServiceScope>, failure: Failure) -> io::Error {
-    let error = match failure {
-        Failure::DecoderLimit => SourceServiceError::DecoderLimit,
-        Failure::Allocation => SourceServiceError::Allocation,
-    };
-    io::Error::other(scope.map_or(error, |s| s.poison(error)))
+    io::Error::other(scope.map_or(failure, |s| s.poison(failure)))
 }
 fn status_result(status: lzma_sys::lzma_ret) -> io::Result<()> {
     use xz2::stream::Error as E;

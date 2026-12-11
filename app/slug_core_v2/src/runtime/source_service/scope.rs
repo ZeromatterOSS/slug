@@ -189,12 +189,20 @@ pub(in crate::runtime) enum SourceServiceError {
     Cancelled,
     WorkDeadline,
     CleanupDeadline,
-    BootstrapActionPlanLimit { actions: usize, maximum: usize },
+    BootstrapActionPlanLimit {
+        actions: usize,
+        maximum: usize,
+    },
     Limit(SourceCounter),
     Overflow(SourceCounter),
     BufferLimit,
     DecoderLimit,
     Allocation,
+    RetainedBytes {
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
     UnsupportedSourceOwner,
 }
 impl std::fmt::Display for SourceServiceError {

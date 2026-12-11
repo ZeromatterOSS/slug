@@ -8,14 +8,11 @@ use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+use super::SourceServiceError;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::ResourceCredit;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Failure {
-    DecoderLimit,
-    Allocation,
-}
+pub(super) type Failure = SourceServiceError;
 
 struct Header {
     layout: Layout,
@@ -102,8 +99,8 @@ impl CallbackState {
             .transpose()
         {
             Ok(credit) => credit,
-            Err(_) => {
-                counts.failure = Some(Failure::Allocation);
+            Err(error) => {
+                counts.failure = Some(Failure::from_retained_reservation(error));
                 return std::ptr::null_mut();
             }
         };
@@ -216,7 +213,7 @@ impl AllocatorOwner {
             .as_ref()
             .map(|r| r.reserve(bytes, 0, 0))
             .transpose()
-            .map_err(|_| Failure::Allocation)?;
+            .map_err(Failure::from_retained_reservation)?;
         let layout = Layout::new::<Context>();
         // SAFETY: fixed nonzero layout; null refuses without constructing state.
         let pointer =

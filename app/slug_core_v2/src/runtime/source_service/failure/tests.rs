@@ -83,6 +83,18 @@ fn scope_projection_is_total_and_retains_exact_counter_and_message() {
             RegistryRefusalScopeFailure::Allocation,
         ),
         (
+            SourceServiceError::RetainedBytes {
+                used: 10,
+                requested: 3,
+                limit: 12,
+            },
+            RegistryRefusalScopeFailure::RetainedBytes {
+                used: 10,
+                requested: 3,
+                limit: 12,
+            },
+        ),
+        (
             SourceServiceError::UnsupportedSourceOwner,
             RegistryRefusalScopeFailure::UnsupportedSourceOwner,
         ),

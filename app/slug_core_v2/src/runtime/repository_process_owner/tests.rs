@@ -87,7 +87,7 @@ fn capture_exact_and_plus_one_caps_apply_independently_to_each_stream() {
     let bank = bank();
     let baseline = bank.snapshot().retained_bytes;
     {
-        let mut captures = capture::Captures::new(&bank).unwrap();
+        let mut captures = capture::Captures::new(&bank, RunMode::FirstExecute).unwrap();
         for stderr in [false, true] {
             for _ in 0..8 {
                 captures
@@ -116,7 +116,7 @@ fn capture_exact_and_plus_one_caps_apply_independently_to_each_stream() {
 #[test]
 fn capture_handles_eintr_eagain_eof_and_bounded_turn_fairness() {
     let bank = bank();
-    let mut captures = capture::Captures::new(&bank).unwrap();
+    let mut captures = capture::Captures::new(&bank, RunMode::FirstExecute).unwrap();
     let mut calls = 0;
     captures
         .drain_with(false, |bytes| {
@@ -157,11 +157,64 @@ fn capture_refuses_before_allocation_when_credit_is_insufficient() {
             .unwrap();
     let before = resources.snapshot().retained_bytes;
     assert!(matches!(
-        capture::Captures::new(&resources),
+        capture::Captures::new(&resources, RunMode::FirstExecute),
         Err(error) if error.is_resource()
     ));
     assert_eq!(resources.snapshot().retained_bytes, before);
 }
+#[test]
+fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
+    const BANK: usize = 1024;
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 1).unwrap())
+            .unwrap();
+    let initial = resources.snapshot().retained_bytes;
+    let held = resources
+        .reserve(BANK - initial - capture::QUIET_CAPTURE_BYTES, 0, 0)
+        .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    assert!(matches!(
+        capture::Captures::new(&resources, RunMode::FirstExecute),
+        Err(error) if error.is_resource()
+    ));
+    {
+        let mut captures = capture::Captures::new(&resources, RunMode::FinalizeProcess).unwrap();
+        assert_eq!(resources.snapshot().retained_bytes, BANK);
+        assert_eq!(
+            (captures.stdout.capacity(), captures.stderr.capacity()),
+            (0, 0)
+        );
+        captures
+            .drain_with(false, |_| Err(io::ErrorKind::WouldBlock.into()))
+            .unwrap();
+        assert!(!captures.out_eof);
+        // Only a real zero-length read closes the stream. Extra bytes refuse
+        // without retaining data or fabricating EOF for the process proof.
+        let error = captures
+            .drain_with(false, |scratch| {
+                assert_eq!(scratch.len(), 1);
+                scratch[0] = b'x';
+                Ok(1)
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        assert!(captures.stdout.is_empty() && !captures.out_eof);
+    }
+    for mode in [
+        RunMode::InitializeArchive,
+        RunMode::FinalizeProcess,
+        RunMode::SealArchiveOverlay,
+    ] {
+        let mut captures = capture::Captures::new(&resources, mode).unwrap();
+        captures.drain_with(false, |_| Ok(0)).unwrap();
+        captures.drain_with(true, |_| Ok(0)).unwrap();
+        assert!(captures.out_eof && captures.err_eof);
+    }
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+    drop(held);
+    assert_eq!(resources.snapshot().retained_bytes, initial);
+}
+
 #[test]
 fn only_actual_normal_wait_status_with_echild_can_complete() {
     for code in [0, 1, 42, 127, 128, 255] {
