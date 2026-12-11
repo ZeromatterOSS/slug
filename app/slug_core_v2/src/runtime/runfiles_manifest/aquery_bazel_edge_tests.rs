@@ -16,9 +16,11 @@ use super::edges::EdgeGraph;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::InputRef;
 #[cfg(feature = "installed-cquery-diagnostic")]
-use super::edges::MAX_EDGE_MEMBERSHIPS;
+use super::edges::MAX_ACTION_INPUT_MEMBERSHIPS;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::MAX_INPUT_WORK;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::MembershipStorage;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::SourcePaths;
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -507,7 +509,7 @@ fn unproduced_input(components: &[&str]) -> Result<Option<InputRef>, String> {
 #[derive(Clone, Copy)]
 enum UnproducedInput {
     Status(InputRef),
-    Source(usize),
+    Source(u32),
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -694,7 +696,7 @@ fn collect_bazel_projection(
             family,
             outputs: outputs.into_iter().map(|(path, _)| path).collect(),
             inputs: None,
-            source_inputs: Vec::new(),
+            source_inputs: Box::default(),
             source_symlink: None,
             repeated: 0,
         });
@@ -705,14 +707,14 @@ fn collect_bazel_projection(
     let mut unproduced = HashMap::new();
     let mut status_ids = [None; 2];
     let mut work_left = MAX_INPUT_WORK;
-    let mut projected_memberships_left = MAX_EDGE_MEMBERSHIPS;
+    let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
     for (ordinal, (raw, action)) in originals.into_iter().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
             &index.sets,
             &index.artifacts,
-            MAX_EDGE_MEMBERSHIPS,
+            MAX_ACTION_INPUT_MEMBERSHIPS,
             |work| debit(&mut work_left, work, "Bazel edge input work limit"),
         )?;
         let mut inputs = Vec::new();
@@ -720,12 +722,7 @@ fn collect_bazel_projection(
         let mut only_input_source = None;
         for &input in &raw_inputs {
             if let Some(&(action, output)) = producers.get(&input) {
-                debit(
-                    &mut projected_memberships_left,
-                    1,
-                    "Bazel edge membership limit",
-                )?;
-                inputs.push(InputRef::Produced { action, output });
+                inputs.push(InputRef::Produced { action, output }.pack()?);
                 continue;
             }
             let projected = match unproduced.get(&input) {
@@ -774,13 +771,8 @@ fn collect_bazel_projection(
                     projected
                 }
             };
-            debit(
-                &mut projected_memberships_left,
-                1,
-                "Bazel edge membership limit",
-            )?;
             match projected {
-                UnproducedInput::Status(role) => inputs.push(role),
+                UnproducedInput::Status(role) => inputs.push(role.pack()?),
                 UnproducedInput::Source(index) => {
                     source_visits += 1;
                     source_inputs.push(index);
@@ -804,9 +796,10 @@ fn collect_bazel_projection(
         if inputs.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err("distinct Bazel input artifacts have the same special input role".into());
         }
-        action.inputs = Some(inputs);
+        membership_storage.admit(inputs.len(), source_inputs.len())?;
+        action.inputs = Some(inputs.into_boxed_slice());
         source_inputs.sort_unstable();
-        action.source_inputs = source_inputs;
+        action.source_inputs = source_inputs.into_boxed_slice();
         if capture_cargo
             && action.owner == cargo_fields::OWNER
             && action.family == cargo_fields::FAMILY
@@ -972,7 +965,7 @@ fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() 
     assert_eq!(proof.path, "pkg/source");
     assert_eq!(proof.platform, "@@//:platform");
     assert_eq!(exact.source_paths, ["pkg/source"]);
-    assert_eq!(exact.actions[0].source_inputs, [0]);
+    assert_eq!(exact.actions[0].source_inputs.as_ref(), [0]);
     assert_eq!(exact.source_visits, 1);
     assert_eq!(
         exact.actions[1].inputs.as_deref(),
@@ -980,7 +973,9 @@ fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() 
             [InputRef::Produced {
                 action: 0,
                 output: 0
-            }]
+            }
+            .pack()
+            .unwrap()]
             .as_slice()
         )
     );
@@ -999,7 +994,7 @@ fn bazel_generated_edges_require_exact_repeated_declarations_and_raw_input_id() 
     let same_source_graph =
         collect_bazel_edges(&serde_json::to_vec(&same_source).unwrap()).unwrap();
     assert_eq!(same_source_graph.source_visits, 2);
-    assert_eq!(same_source_graph.actions[1].source_inputs, [0]);
+    assert_eq!(same_source_graph.actions[1].source_inputs.as_ref(), [0]);
     same_source["artifacts"]
         .as_array_mut()
         .unwrap()

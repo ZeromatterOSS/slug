@@ -21,8 +21,9 @@ use super::cargo_build_script_fields as cargo_fields;
 use super::edges::EdgeAction;
 use super::edges::EdgeGraph;
 use super::edges::InputRef;
-use super::edges::MAX_EDGE_MEMBERSHIPS;
+use super::edges::MAX_ACTION_INPUT_MEMBERSHIPS;
 use super::edges::MAX_INPUT_WORK;
+use super::edges::MembershipStorage;
 use super::edges::SourcePaths;
 use super::edges::SourceSymlink;
 use super::inventory::ConfigurationRole;
@@ -137,7 +138,7 @@ fn collect_slug_projection(
                     .map(|output| OutputPath::Bin(output.root_relative_path().to_owned()))
                     .collect(),
                 inputs: None,
-                source_inputs: Vec::new(),
+                source_inputs: Box::default(),
                 source_symlink: source_symlink(action, &mut text_bytes)?,
                 repeated: 0,
             });
@@ -145,13 +146,14 @@ fn collect_slug_projection(
     }
 
     let mut input_work = 0;
-    let mut memberships = 0;
+    let mut membership_storage = MembershipStorage::default();
     let mut sources = SlugSources::default();
     for (projected, action) in graph
         .actions
         .iter_mut()
         .zip(evaluation.analyses().flat_map(|node| node.actions()))
     {
+        let mut memberships = 0;
         let mut inputs = BTreeSet::new();
         let mut source_inputs = BTreeSet::new();
         let mut refusal = None;
@@ -174,8 +176,8 @@ fn collect_slug_projection(
                             charge(
                                 &mut memberships,
                                 1,
-                                MAX_EDGE_MEMBERSHIPS,
-                                "Slug edge graph exceeds its membership bound",
+                                MAX_ACTION_INPUT_MEMBERSHIPS,
+                                "Slug action input membership limit",
                             )?;
                             source_inputs.insert(source);
                         }
@@ -194,12 +196,13 @@ fn collect_slug_projection(
                         produced_input(&owners, &produced, owner, output)?
                     }
                 };
+                let input = input.pack()?;
                 if !inputs.contains(&input) {
                     charge(
                         &mut memberships,
                         1,
-                        MAX_EDGE_MEMBERSHIPS,
-                        "Slug edge graph exceeds its membership bound",
+                        MAX_ACTION_INPUT_MEMBERSHIPS,
+                        "Slug action input membership limit",
                     )?;
                     inputs.insert(input);
                 }
@@ -213,6 +216,9 @@ fn collect_slug_projection(
             return Err(format!("{} {}: {error}", projected.owner, projected.family));
         }
         if complete? {
+            membership_storage
+                .admit(inputs.len(), source_inputs.len())
+                .map_err(|error| format!("{} {}: {error}", projected.owner, projected.family))?;
             projected.inputs = Some(inputs.into_iter().collect());
             projected.source_inputs = source_inputs.into_iter().collect();
         }
@@ -378,7 +384,7 @@ fn capture_slug_fields(
 struct SlugSources {
     // The recipe's repository mapping is already applied to the label. Its
     // trace is not part of the resolved package and target's identity.
-    origins: HashMap<(PackageIdentifier, TargetName), usize>,
+    origins: HashMap<(PackageIdentifier, TargetName), u32>,
     paths: SourcePaths,
 }
 
@@ -388,7 +394,7 @@ impl SlugSources {
         label: &CanonicalLabel,
         artifact: &AnalysisArtifact,
         text_bytes: &mut usize,
-    ) -> Result<usize, &'static str> {
+    ) -> Result<u32, &'static str> {
         let origin = (label.package().clone(), label.target().clone());
         if let Some(&index) = self.origins.get(&origin) {
             return Ok(index);

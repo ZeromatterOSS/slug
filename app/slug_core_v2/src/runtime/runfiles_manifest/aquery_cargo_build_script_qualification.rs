@@ -121,6 +121,6 @@ fn selected_sources(graph: &edges::EdgeGraph, action: usize) -> BTreeSet<&str> {
     graph.actions[action]
         .source_inputs
         .iter()
-        .map(|&source| graph.source_paths[source].as_str())
+        .map(|&source| graph.source_paths[source as usize].as_str())
         .collect()
 }
