@@ -25,6 +25,11 @@ RELEASE_FLAGS = (
     f"--{CLI}:bootstrap_release=true",
     f"--{CLI}:bootstrap_admission=@platforms//{PACKAGE}:admission.tsv",
     f"--{CLI}:bootstrap_worker_pin=@platforms//{PACKAGE}:worker.digest",
+    # Rustix uses the compiler probe's exit status. Its metadata embeds worker paths.
+    # Keep the pinned rules_rust defaults and prune the probe before capturing OUT_DIR.
+    "--@rules_rust//cargo/settings:out_dir_volatile_file_basenames="
+    "config.log,config.log.old,config.status,Makefile,Makefile.config,config.cache,commit_hash,"
+    "rustix_test_can_compile",
 )
 WORKER_PIN = re.compile(rb"[0-9a-f]{64}/([1-9][0-9]{0,6})\n?")
 DISTDIR = re.compile(r"flat-distdir(?:-([1-9][0-9]*))?")

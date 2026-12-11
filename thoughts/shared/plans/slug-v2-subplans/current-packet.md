@@ -77,11 +77,11 @@ archives after store retirement. Typed Query, Cquery and Aquery receipts expose
 omissions and preserve order. Twenty-five O3 controls pass. Graph parity is open.
 
 The public release embeds the reviewed helper, worker, admission and worker pin.
-Bazel 9.2 verifies the release Rustc bindings. Raw refresh charges once.
-Quiet helpers reserve 512 bytes and require real EOF. Source refusals retain
-the exact bank accounting. Nineteen O3 controls cover installed extension
-replay, three accepted or refused body generations, and real NativeLink cold
-Build → Cquery → full reset → warm Build (seven misses, seven hits).
+Bazel O3 verifies three pruned Rustix trees and 319 executed Rustc param lines.
+Raw refresh charges once. Quiet helpers reserve 512 bytes and require real EOF.
+Source refusals retain bank accounting. Nineteen O3 checks cover installed
+extension replay, three body generations and a cleared-output NativeLink
+replay with seven cold misses and seven warm hits.
 
 At `1180cbc8c`, pinned Bazel 9.2 Stage 0 builds the O3 release in 260.34 s and
 passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI
