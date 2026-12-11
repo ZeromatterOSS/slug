@@ -262,7 +262,7 @@ pub(in crate::runtime) enum InstalledCommandClock {
     Cquery,
     BootstrapBuild,
     BootstrapGraph,
-    BootstrapActionGraph,
+    BootstrapConfiguredGraph,
     #[cfg(feature = "installed-cquery-diagnostic")]
     ProtectedBuildQualification,
 }
@@ -275,7 +275,7 @@ pub(in crate::runtime) enum InstalledCommandClock {
 impl InstalledCommandClock {
     pub(in crate::runtime) fn uses_terminal_clock(self) -> bool {
         match self {
-            Self::Cquery | Self::BootstrapGraph | Self::BootstrapActionGraph => false,
+            Self::Cquery | Self::BootstrapGraph | Self::BootstrapConfiguredGraph => false,
             Self::BootstrapBuild => true,
             #[cfg(feature = "installed-cquery-diagnostic")]
             Self::ProtectedBuildQualification => true,
@@ -324,7 +324,7 @@ impl SourceCommandClock {
                 target_pointer_width = "64"
             ))]
             Self::Installed(
-                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapActionGraph,
+                InstalledCommandClock::BootstrapBuild | InstalledCommandClock::BootstrapConfiguredGraph,
             ) => {
                 // Both observe the CLI and panic-abort helper configurations.
                 Duration::from_secs(2 * Self::BOOTSTRAP_CONFIGURATION_SECONDS)

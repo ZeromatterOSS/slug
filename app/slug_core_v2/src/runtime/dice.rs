@@ -84,6 +84,7 @@ use slug_analysis_v2::CommandConfigurationPreparationKey;
 use slug_analysis_v2::CommandConfigurationPreparationObservationKey;
 use slug_analysis_v2::CommandConfigurationPreparationOuterError;
 use slug_analysis_v2::ConfigurationKey;
+use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredActionPlatformConstraint;
 use slug_analysis_v2::ConfiguredActionView;
 use slug_analysis_v2::ConfiguredEdge;
@@ -2805,11 +2806,19 @@ impl NativeCommandRoot for CqueryCommandRoot {
                 ));
             }
         }
-        let mut environment =
-            CquerySetEnvironment::new(&self.literal_roots, &targets, analyses.into(), node_indices);
+        let mut environment = CquerySetEnvironment::new(
+            &self.literal_roots,
+            &targets,
+            analyses.into(),
+            node_indices,
+            self.include_tool,
+        );
         let terminal = evaluate_cquery_query(&mut environment, &self.expression)
             .await
-            .map(|targets| CqueryCommandEvaluation { targets })
+            .map(|targets| CqueryCommandEvaluation {
+                targets,
+                include_tool: self.include_tool,
+            })
             .map_err(CqueryCommandError::from_evaluator_error);
         Ok(slug_bzlmod_v2::SourcePreparationOutcome::Complete(
             wrap_terminal(Arc::new(terminal)),
@@ -2919,6 +2928,24 @@ fn cquery_label_mode_label(key: &ConfiguredNodeKey) -> Arc<str> {
     Arc::from(canonical.strip_prefix("@@").unwrap_or(&canonical))
 }
 
+fn cquery_edge_visible(
+    parent: &ConfiguredNodeKey,
+    edge: &ConfiguredEdge,
+    include_tool: bool,
+) -> bool {
+    if edge.implicit() {
+        return false;
+    }
+    // Bazel's --notool_deps compares configuration roles, including when the
+    // queried owner is exec-configured. A null configuration is non-tool even
+    // if an explicit cfg = "exec" attribute reached that source file.
+    let is_exec = |node: &ConfiguredNodeKey| {
+        node.configured_target()
+            .is_some_and(|key| key.configuration().kind() == ConfigurationKind::Exec)
+    };
+    include_tool || is_exec(parent) == is_exec(edge.target())
+}
+
 async fn compute_cquery_deps_closure(
     transaction: &mut dice::DiceTransaction,
     workspace: &NormalizedAbsolutePath,
@@ -2945,19 +2972,7 @@ async fn compute_cquery_deps_closure(
                 .get(node)
                 .expect("cquery frontier must refer to an activated node");
             for edge in nodes[index].edges() {
-                if edge.tool() {
-                    let request_mode = if include_tool {
-                        "requested"
-                    } else {
-                        "filtered"
-                    };
-                    return Ok(slug_bzlmod_v2::SourcePreparationOutcome::Complete(Err(
-                        CqueryCommandError::infrastructure(format!(
-                            "cquery deps() tool dependency traversal is unsupported ({request_mode})"
-                        )),
-                    )));
-                }
-                if edge.implicit() {
+                if !cquery_edge_visible(node, edge, include_tool) {
                     continue;
                 }
                 let target = edge.target().clone();
@@ -3431,6 +3446,7 @@ struct CqueryRootTarget {
 #[derive(Debug, Clone, Allocative)]
 pub struct CqueryCommandEvaluation {
     targets: TargetSet<CqueryResultTarget>,
+    include_tool: bool,
 }
 
 #[derive(Debug, Clone, Allocative)]
@@ -3465,6 +3481,7 @@ struct CquerySetEnvironment {
     targets: SmallMap<Arc<str>, TargetSet<CqueryResultTarget>>,
     nodes: Arc<[Arc<ConfiguredNodeResult>]>,
     node_indices: SmallMap<ConfiguredNodeKey, usize>,
+    include_tool: bool,
 }
 
 impl CquerySetEnvironment {
@@ -3473,6 +3490,7 @@ impl CquerySetEnvironment {
         roots: &[CqueryResultTarget],
         nodes: Arc<[Arc<ConfiguredNodeResult>]>,
         node_indices: SmallMap<ConfiguredNodeKey, usize>,
+        include_tool: bool,
     ) -> Self {
         let mut targets = SmallMap::new();
         for (literal, root) in literal_roots {
@@ -3482,6 +3500,7 @@ impl CquerySetEnvironment {
             targets,
             nodes,
             node_indices,
+            include_tool,
         }
     }
 
@@ -3647,12 +3666,7 @@ impl CqueryQueryEnvironment for CquerySetEnvironment {
                     ))
                 })?;
                 for edge in self.nodes[index].edges() {
-                    if edge.tool() {
-                        return Err(QueryError::evaluation(
-                            "cquery deps() tool dependency traversal is unsupported",
-                        ));
-                    }
-                    if edge.implicit() {
+                    if !cquery_edge_visible(&key, edge, self.include_tool) {
                         continue;
                     }
                     let child = edge.target().clone();
@@ -3718,12 +3732,9 @@ impl CqueryQueryEnvironment for CquerySetEnvironment {
                     continue;
                 }
                 for edge in parent.analysis.edges() {
-                    if edge.tool() {
-                        return Err(QueryError::evaluation(
-                            "cquery rdeps() tool dependency traversal is unsupported",
-                        ));
-                    }
-                    if !edge.implicit() && frontier.contains(edge.target()) {
+                    if cquery_edge_visible(&parent.key, edge, self.include_tool)
+                        && frontier.contains(edge.target())
+                    {
                         result.insert(parent.clone());
                         next.insert(parent.key.clone());
                         break;
@@ -4528,7 +4539,7 @@ impl CqueryCommandEvaluation {
             labels.push(label);
         }
         render_unfactored_dot(&labels, |node, cursor| {
-            cquery_graph_successor(&targets, &node_indices, node, cursor)
+            cquery_graph_successor(&targets, &node_indices, node, cursor, self.include_tool)
         })
     }
 
@@ -4541,7 +4552,12 @@ impl CqueryCommandEvaluation {
         &'a self,
         analysis: &'a ConfiguredNodeResult,
     ) -> impl Iterator<Item = (&'a ConfiguredEdge, usize)> + 'a {
-        cquery_graph_occurrences(analysis.edges(), move |key| self.targets.get_index_of(key))
+        cquery_graph_occurrences(
+            analysis.key(),
+            analysis.edges(),
+            self.include_tool,
+            move |key| self.targets.get_index_of(key),
+        )
     }
 
     pub(super) fn formatter_rows(&self) -> impl Iterator<Item = (&ConfiguredNodeResult, &str)> {
@@ -4583,12 +4599,14 @@ fn cquery_graph_label(target: &CqueryResultTarget) -> String {
 }
 
 fn cquery_graph_occurrences<'a, T: 'a>(
+    parent: &'a ConfiguredNodeKey,
     edges: &'a [ConfiguredEdge],
+    include_tool: bool,
     mut member_index: impl FnMut(&ConfiguredNodeKey) -> Option<T> + 'a,
 ) -> impl Iterator<Item = (&'a ConfiguredEdge, T)> + 'a {
     edges
         .iter()
-        .filter(|edge| !edge.implicit())
+        .filter(move |edge| cquery_edge_visible(parent, edge, include_tool))
         .filter_map(move |edge| Some((edge, member_index(edge.target())?)))
 }
 
@@ -4597,13 +4615,17 @@ fn cquery_graph_successor(
     node_indices: &SmallMap<ConfiguredNodeKey, u32>,
     node: u32,
     cursor: usize,
+    include_tool: bool,
 ) -> Option<u32> {
     let target = targets.get(node as usize)?;
     let mut previous = None;
     for _ in 0..=cursor {
-        let next = cquery_graph_occurrences(target.analysis.edges(), |key| {
-            node_indices.get(key).copied()
-        })
+        let next = cquery_graph_occurrences(
+            &target.key,
+            target.analysis.edges(),
+            include_tool,
+            |key| node_indices.get(key).copied(),
+        )
         .map(|(_, index)| index)
         .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
         .min()?;
@@ -8691,14 +8713,9 @@ impl WorkspaceRuntime {
                 "--slug_graph_receipt requires the installed bootstrap profile",
             ));
         }
-        if include_implicit
-            || !include_tool
-            || !QueryExpression::parse(expression).is_ok_and(|expression| {
-                expression.cquery_deps_spec().is_some_and(|deps| {
-                    deps.target() == "//app/slug_cli_v2:slug" && deps.depth().is_none()
-                })
-            })
-        {
+        if !QueryExpression::parse(expression).is_ok_and(|expression| {
+            guest_namespace::is_full_bootstrap_cquery(&expression, include_implicit, include_tool)
+        }) {
             return Err(CqueryCommandError::request(
                 "--slug_graph_receipt requires depthless deps(//app/slug_cli_v2:slug), --noimplicit_deps and tool dependencies",
             ));
@@ -13422,9 +13439,81 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             ConfiguredEdge::new(second, ConfiguredEdgeKind::GeneratedBy),
             ConfiguredEdge::new(first, ConfiguredEdgeKind::Source),
         ];
-        let visible = cquery_graph_occurrences(&edges, |key| selected.get_index_of(key))
-            .collect::<Vec<_>>();
+        let parent = node("@@//:parent");
+        let visible = cquery_graph_occurrences(&parent, &edges, true, |key| {
+            selected.get_index_of(key)
+        })
+        .collect::<Vec<_>>();
         assert_eq!(visible, [(&edges[0], 1), (&edges[3], 0), (&edges[4], 1)]);
+    }
+
+    #[test]
+    fn cquery_deps_traverses_explicit_tools_and_filters_by_configuration_role() {
+        let fixture = CqueryDepsFixture::new();
+        fs::write(
+            fixture.workspace.path().join("tool_nodes.bzl"),
+            r#"def _impl(ctx):
+    return [DefaultInfo()]
+node = rule(implementation = _impl, attrs = {
+    "dep": attr.label(),
+    "tools": attr.label_list(cfg = "exec", allow_files = True),
+})
+"#,
+        )
+        .unwrap();
+        fs::write(
+            fixture.workspace.path().join("BUILD.bazel"),
+            r#"load(":tool_nodes.bzl", "node")
+exports_files(["source.txt"])
+node(name = "root", dep = ":same", tools = [":same", ":source.txt"])
+node(name = "same", dep = ":leaf")
+node(name = "leaf")
+"#,
+        )
+        .unwrap();
+
+        let kind = |key: &ConfiguredNodeKey| {
+            key.configured_target()
+                .map(|target| target.configuration().kind())
+        };
+        for include_tool in [true, false] {
+            let accepted = fixture.run("deps(//:root)", false, include_tool).unwrap();
+            let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+            let mut rows = evaluation
+                .analyses()
+                .map(|node| (node.key().label().to_string(), kind(node.key())))
+                .collect::<Vec<_>>();
+            let mut expected = vec![
+                ("@@//:root".to_owned(), Some(ConfigurationKind::Target)),
+                ("@@//:same".to_owned(), Some(ConfigurationKind::Target)),
+                ("@@//:leaf".to_owned(), Some(ConfigurationKind::Target)),
+                ("@@//:source.txt".to_owned(), None),
+            ];
+            if include_tool {
+                expected.extend([
+                    ("@@//:same".to_owned(), Some(ConfigurationKind::Exec)),
+                    ("@@//:leaf".to_owned(), Some(ConfigurationKind::Exec)),
+                ]);
+            }
+            rows.sort_unstable();
+            expected.sort_unstable();
+            assert_eq!(rows, expected);
+
+            let root = evaluation.analyses().next().unwrap();
+            let visible_exec_attribute_kinds = evaluation
+                .graph_occurrences(root)
+                .filter(|(edge, _)| edge.tool())
+                .map(|(edge, _)| kind(edge.target()))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                visible_exec_attribute_kinds,
+                if include_tool {
+                    vec![Some(ConfigurationKind::Exec), None]
+                } else {
+                    vec![None]
+                }
+            );
+        }
     }
 
     #[test]

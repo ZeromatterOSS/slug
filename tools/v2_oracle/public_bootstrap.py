@@ -57,9 +57,9 @@ CONFIGURATION_MARKERS = ".slug-configurations"
 MAX_BUILD_LOG = 8 << 20
 MAX_GRAPH_LOG = 64 << 20
 GRAPH_VERBS = ("query", "cquery", "aquery")
-# The protected action graph can load both release configurations. Leave time
+# The protected configured graphs can load both release configurations. Leave time
 # for the command's bounded cleanup and the installed daemon receipt.
-GRAPH_TIMEOUT_BY_VERB = {"query": 1300, "cquery": 1300, "aquery": 2500}
+GRAPH_TIMEOUT_BY_VERB = {"query": 1300, "cquery": 2500, "aquery": 2500}
 
 
 def repository_environment(entries):

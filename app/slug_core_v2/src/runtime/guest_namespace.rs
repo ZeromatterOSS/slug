@@ -677,8 +677,41 @@ impl InstalledConfiguredReplayRoot for CqueryCommandRoot {
     }
 
     fn bootstrap_graph_clock(&self) -> Option<source_service::InstalledCommandClock> {
-        is_bootstrap_graph_expression(&self.expression)
-            .then_some(source_service::InstalledCommandClock::BootstrapGraph)
+        use source_service::InstalledCommandClock;
+        if is_full_bootstrap_cquery(&self.expression, self.include_implicit, self.include_tool) {
+            Some(InstalledCommandClock::BootstrapConfiguredGraph)
+        } else {
+            is_bootstrap_graph_expression(&self.expression)
+                .then_some(InstalledCommandClock::BootstrapGraph)
+        }
+    }
+}
+
+pub(super) fn is_full_bootstrap_cquery(
+    expression: &QueryExpression,
+    include_implicit: bool,
+    include_tool: bool,
+) -> bool {
+    !include_implicit
+        && include_tool
+        && expression.cquery_deps_spec().is_some_and(|deps| {
+            deps.target() == "//app/slug_cli_v2:slug" && deps.depth().is_none()
+        })
+}
+
+#[test]
+fn full_bootstrap_cquery_requires_depthless_self_deps_with_tools() {
+    let full = QueryExpression::parse("deps(//app/slug_cli_v2:slug)").unwrap();
+    assert!(is_full_bootstrap_cquery(&full, false, true));
+    assert!(!is_full_bootstrap_cquery(&full, true, true));
+    assert!(!is_full_bootstrap_cquery(&full, false, false));
+    for text in [
+        "//app/slug_cli_v2:slug",
+        "deps(//app/slug_cli_v2:slug, 1)",
+        "deps(@other//app/slug_cli_v2:slug)",
+    ] {
+        let parsed = QueryExpression::parse(text).unwrap();
+        assert!(!is_full_bootstrap_cquery(&parsed, false, true));
     }
 }
 
@@ -758,11 +791,11 @@ impl WorkspaceRuntime {
     ) -> Result<DrivenCommand<R::Terminal>, NativeDemandSessionError> {
         if matches!(
             clock,
-            source_service::InstalledCommandClock::BootstrapActionGraph
+            source_service::InstalledCommandClock::BootstrapConfiguredGraph
         ) && !(self.installed_bootstrap_build
             && matches!(
                 root.bootstrap_graph_clock(),
-                Some(source_service::InstalledCommandClock::BootstrapActionGraph)
+                Some(source_service::InstalledCommandClock::BootstrapConfiguredGraph)
             ))
         {
             return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);

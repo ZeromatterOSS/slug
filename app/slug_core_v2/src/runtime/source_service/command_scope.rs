@@ -199,7 +199,7 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn allows_action_source_lookahead(&self) -> bool {
         match self.command.as_ref().map(|command| command.clock) {
             Some(SourceCommandClock::Installed(
-                InstalledCommandClock::BootstrapGraph | InstalledCommandClock::BootstrapActionGraph,
+                InstalledCommandClock::BootstrapGraph | InstalledCommandClock::BootstrapConfiguredGraph,
             )) => false,
             Some(SourceCommandClock::Installed(profile)) => {
                 profile.uses_terminal_clock() || cfg!(feature = "installed-cquery-diagnostic")
@@ -213,7 +213,7 @@ impl SourceServiceScope {
             Some(SourceCommandClock::Installed(
                 InstalledCommandClock::Cquery
                 | InstalledCommandClock::BootstrapBuild
-                | InstalledCommandClock::BootstrapActionGraph,
+                | InstalledCommandClock::BootstrapConfiguredGraph,
             )) => true,
             Some(SourceCommandClock::Installed(_)) => cfg!(feature = "installed-cquery-diagnostic"),
             _ => false,
@@ -335,9 +335,9 @@ fn installed_bootstrap_graph_clock_survives_writer_handoff_without_resetting_wor
 }
 
 #[test]
-fn installed_bootstrap_action_graph_clock_survives_writer_handoff_without_resetting_work() {
+fn installed_bootstrap_configured_graph_clock_survives_writer_handoff_without_resetting_work() {
     assert_installed_clock_survives_writer_handoff(
-        InstalledCommandClock::BootstrapActionGraph,
+        InstalledCommandClock::BootstrapConfiguredGraph,
         2_400,
     );
 }
@@ -363,7 +363,7 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
     let diagnostic = cfg!(feature = "installed-cquery-diagnostic");
     let allows_lookahead = match profile {
         InstalledCommandClock::BootstrapBuild => true,
-        InstalledCommandClock::BootstrapGraph | InstalledCommandClock::BootstrapActionGraph => {
+        InstalledCommandClock::BootstrapGraph | InstalledCommandClock::BootstrapConfiguredGraph => {
             false
         }
         _ => diagnostic,
@@ -372,7 +372,7 @@ fn assert_installed_clock_survives_writer_handoff(profile: InstalledCommandClock
         profile,
         InstalledCommandClock::Cquery
             | InstalledCommandClock::BootstrapBuild
-            | InstalledCommandClock::BootstrapActionGraph
+            | InstalledCommandClock::BootstrapConfiguredGraph
     ) || diagnostic;
     assert_eq!(scope.allows_action_source_lookahead(), allows_lookahead);
     assert_eq!(scope.reports_qualification_graph(), reports_graph);
@@ -488,7 +488,7 @@ async fn terminal_source_permit_is_lexical_and_shares_the_preparation_bank() {
     for profile in [
         InstalledCommandClock::Cquery,
         InstalledCommandClock::BootstrapGraph,
-        InstalledCommandClock::BootstrapActionGraph,
+        InstalledCommandClock::BootstrapConfiguredGraph,
     ] {
         let scope = scope_for(SourceCommandClock::Installed(profile));
         assert!(matches!(

@@ -106,7 +106,7 @@ impl guest_namespace::InstalledConfiguredReplayRoot for AqueryManifestRoot {
     fn bootstrap_graph_clock(&self) -> Option<source_service::InstalledCommandClock> {
         matches!(self.build.0.targets.as_ref(), [target]
             if guest_namespace::is_bootstrap_graph_target(target))
-        .then_some(source_service::InstalledCommandClock::BootstrapActionGraph)
+        .then_some(source_service::InstalledCommandClock::BootstrapConfiguredGraph)
     }
 }
 
@@ -144,7 +144,7 @@ fn bootstrap_action_graph_clock_requires_one_exact_main_target() {
         assert_eq!(
             matches!(
                 guest_namespace::InstalledConfiguredReplayRoot::bootstrap_graph_clock(&root),
-                Some(source_service::InstalledCommandClock::BootstrapActionGraph)
+                Some(source_service::InstalledCommandClock::BootstrapConfiguredGraph)
             ),
             expected
         );
