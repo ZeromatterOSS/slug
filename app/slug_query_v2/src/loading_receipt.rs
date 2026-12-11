@@ -218,9 +218,9 @@ mod tests {
     fn graph_receipt_keeps_edge_order_multiplicity_kind_and_routes() {
         let canonical = CanonicalLabel::parse("@@dep//pkg:target").unwrap();
         let alias = ApparentLabel::parse("@alias//pkg:target").unwrap();
-        let unrouted = QueryLabel::from_canonical(canonical.clone());
+        let canonical_route = QueryLabel::from_canonical(canonical.clone());
         let routed = QueryLabel::from_apparent_route(&alias, canonical.package().repo()).unwrap();
-        assert_eq!(unrouted, routed);
+        assert_eq!(canonical_route, routed);
 
         let label = QueryLabel::parse_root("//:file").unwrap();
         let mut node = QueryNode {
@@ -244,11 +244,11 @@ mod tests {
         };
         let ordinary = QueryEdge {
             kind: QueryEdgeKind::Ordinary,
-            target: unrouted.clone(),
+            target: canonical_route.clone(),
         };
         let implicit = QueryEdge {
             kind: QueryEdgeKind::Implicit,
-            target: unrouted,
+            target: canonical_route,
         };
         let apparent = QueryEdge {
             kind: QueryEdgeKind::Ordinary,

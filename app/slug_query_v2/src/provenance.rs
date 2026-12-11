@@ -523,15 +523,13 @@ mod tests {
         assert_eq!(first.apparent_repo().unwrap().as_str(), "dep");
         assert_eq!(first.canonical_repo().unwrap().as_str(), "dep+");
         assert_eq!(first.package().as_str(), "pkg");
-        assert!(
-            QueryLabel::from_canonical(
-                slug_identity_v2::CanonicalLabel::parse("@@dep+//pkg:target").unwrap()
-            )
-            .owner_identity()
-            .unwrap_err()
-            .to_string()
-            .contains("lost its apparent repository route")
-        );
+        let canonical_owner = QueryLabel::from_canonical(
+            slug_identity_v2::CanonicalLabel::parse("@@dep+//pkg:target").unwrap(),
+        )
+        .owner_identity()
+        .unwrap();
+        assert_eq!(canonical_owner, first);
+        assert!(canonical_owner.apparent_repo().is_none());
         assert!(
             QueryPackageIdentity::external(
                 CanonicalRepoName::root(),

@@ -7057,7 +7057,23 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
         "/workspace/peer",
         "api",
         "BUILD.bazel",
-        "filegroup(name = \"leaf\")\n",
+        concat!(
+            "filegroup(name = \"leaf\")\n",
+            "constraint_setting(name = \"abi\")\n",
+            "constraint_value(name = \"constraint\", constraint_setting = \":abi\")\n",
+        ),
+        variant,
+    );
+    builder.package_at(
+        "/workspace/dep",
+        "native",
+        "BUILD.bazel",
+        "config_setting(name = 'direct', constraint_values = ['@@peer+//api:constraint'])\n",
+        variant,
+    );
+    builder.package(
+        "native",
+        "constraint_setting(name = 'host')\nconstraint_value(name = 'platform', constraint_setting = ':host')\n",
         variant,
     );
     for name in ["pkg", "pkg/child"] {
@@ -7079,6 +7095,7 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
             "probe(name = 'peer_exact', visibility = ['@local_peer//pkg:__pkg__'])\n",
             "probe(name = 'peer_subtree', visibility = ['@local_peer//pkg:__subpackages__'])\n",
             "probe(name = 'root_grant', visibility = ['@@//pkg:__pkg__'])\n",
+            "config_setting(name = 'peer_condition', constraint_values = ['@local_peer//api:constraint', '@@//native:platform'])\n",
             "filegroup(name = \"source_group\", srcs = [\":exported.bzl\"], visibility = [\"//pkg:__subpackages__\"])\n",
             "exports_files([\"exported.bzl\"], visibility = [\"//pkg:__pkg__\"])\n",
         ),
@@ -7109,6 +7126,8 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
             "probe(name = 'peer_exact', ref = '@dep//rule:peer_exact')\n",
             "probe(name = 'peer_subtree', ref = '@dep//rule:peer_subtree')\n",
             "probe(name = 'root_grant', ref = '@dep//rule:root_grant')\n",
+            "probe(name = 'peer_condition', ref = '@dep//rule:peer_condition')\n",
+            "config_setting(name = 'root_condition', constraint_values = ['@root_peer//api:constraint'])\n",
             "probe(name = \"listed\", deps = [\"@dep//rule:parent\", \"@dep//rule:restricted\", \"@dep//rule:subtree\", \"@dep//rule:source_group\", \"@dep//rule:exported.bzl\"])\n",
         ),
         variant,
@@ -7131,6 +7150,28 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
                     "@@dep+//rule:restricted",
                     "@@peer+//api:leaf",
                 ][..],
+            ),
+            (
+                "deps(labels(ref, //main:peer_condition))",
+                &[
+                    "//native:host",
+                    "//native:platform",
+                    "@@dep+//rule:peer_condition",
+                    "@@peer+//api:abi",
+                    "@@peer+//api:constraint",
+                ],
+            ),
+            (
+                "labels(constraint_values, labels(ref, //main:peer_condition))",
+                &["//native:platform", "@@peer+//api:constraint"],
+            ),
+            (
+                "deps(//main:root_condition)",
+                &["//main:root_condition", "@@peer+//api:abi", "@@peer+//api:constraint"],
+            ),
+            (
+                "deps(@dep//native:direct)",
+                &["@@peer+//api:abi", "@@peer+//api:constraint", "@dep//native:direct"],
             ),
             (
                 "labels(deps, labels(ref, //main:restricted))",

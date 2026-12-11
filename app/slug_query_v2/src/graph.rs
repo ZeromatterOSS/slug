@@ -118,28 +118,21 @@ impl QueryLabel {
         }
         let canonical = format!("@@{value}");
         CanonicalLabel::parse(&canonical)
-            .map(|label| Self {
-                canonical: Arc::new(label),
-                repository: QueryRepository::Unrouted,
-            })
+            .map(Self::from_canonical)
             .map_err(QueryError::evaluation)
     }
 
     pub fn from_canonical(label: CanonicalLabel) -> Self {
-        Self {
-            canonical: Arc::new(label),
-            repository: QueryRepository::Unrouted,
-        }
+        Self::from_canonical_storage(Arc::new(label))
     }
 
-    fn from_canonical_dependency(label: CanonicalLabel) -> Self {
-        if label.package().repo().is_root() {
-            return Self::from_canonical(label);
-        }
-        Self {
-            canonical: Arc::new(label),
-            repository: QueryRepository::Canonical,
-        }
+    fn from_canonical_storage(canonical: Arc<CanonicalLabel>) -> Self {
+        let repository = if canonical.package().repo().is_root() {
+            QueryRepository::Unrouted
+        } else {
+            QueryRepository::Canonical
+        };
+        Self { canonical, repository }
     }
 
     fn from_canonical_for_external_owner(
@@ -147,18 +140,17 @@ impl QueryLabel {
         canonical_repo: &CanonicalRepoName,
         apparent_repo: Option<&ApparentRepoName>,
     ) -> Self {
-        let label = label.into();
-        let repository = if label.package().repo() == canonical_repo {
-            apparent_repo.map_or(QueryRepository::Canonical, |apparent| {
-                QueryRepository::Apparent(Arc::new(apparent.clone()))
-            })
-        } else {
-            QueryRepository::Unrouted
-        };
-        Self {
-            canonical: label,
-            repository,
+        let mut label = Self::from_canonical_storage(label.into());
+        let repository = label.canonical.package().repo();
+        // Only another label in the same external repository may inherit an
+        // apparent spelling. A foreign destination keeps its canonical route.
+        if let Some(apparent) = apparent_repo
+            && !repository.is_root()
+            && repository == canonical_repo
+        {
+            label.repository = QueryRepository::Apparent(Arc::new(apparent.clone()));
         }
+        label
     }
 
     pub(crate) fn from_apparent_route(
@@ -208,15 +200,15 @@ impl QueryLabel {
             (false, QueryRepository::Canonical) => {
                 QueryPackageIdentity::external(canonical_repo.clone(), None, package.clone())
             }
-            (true, _) => Err(QueryError::evaluation(
-                "root query label unexpectedly retained an apparent repository route",
-            )),
-            (false, QueryRepository::Unrouted) => Err(QueryError::evaluation(
-                "external query label lost its apparent repository route",
-            )),
-            (false, QueryRepository::Apparent(_)) => Err(QueryError::evaluation(
-                "external query label retained the root apparent repository route",
-            )),
+            (true, _) => Err(QueryError::evaluation(format!(
+                "root query label unexpectedly retained an external repository route: {self}",
+            ))),
+            (false, QueryRepository::Unrouted) => Err(QueryError::evaluation(format!(
+                "external query label lost its repository route: {self}",
+            ))),
+            (false, QueryRepository::Apparent(_)) => Err(QueryError::evaluation(format!(
+                "external query label retained the root apparent repository route: {self}",
+            ))),
         }
     }
 
@@ -1047,7 +1039,7 @@ fn package_graph_from_loaded(
                 let labels = srcs
                     .iter()
                     .cloned()
-                    .map(QueryLabel::from_canonical_dependency)
+                    .map(QueryLabel::from_canonical)
                     .collect::<Vec<_>>();
                 let mut seen = SmallSet::new();
                 let ordinary = labels
@@ -1620,7 +1612,7 @@ fn external_package_graph_from_targets<'a>(
                             if matches!(&actual_value, CoercedAttributeValue::Label(_))
                                 && actual.package().repo() != canonical_repo
                             {
-                                Ok(QueryLabel::from_canonical_dependency(actual.clone()))
+                                Ok(QueryLabel::from_canonical(actual.clone()))
                             } else {
                                 external_alias_actual_label(
                                     canonical_repo,
@@ -1678,22 +1670,11 @@ fn external_package_graph_from_targets<'a>(
                 let edges = declaration
                     .semantic_references()
                     .into_iter()
+                    // The repository package recorder has already resolved
+                    // native config_setting label attributes in their owner.
                     .map(|label| {
-                        let label = if label.package().repo().is_root() {
-                            label
-                                .rebind_provisional_root_repository(canonical_repo)
-                                .map_err(QueryError::evaluation)?
-                        } else {
-                            label
-                        };
-                        Ok(QueryLabel::from_canonical_for_external_owner(
-                            label,
-                            canonical_repo,
-                            apparent_repo,
-                        ))
+                        resolved_dependency_label(label, Some((canonical_repo, apparent_repo)))
                     })
-                    .collect::<Result<Vec<_>, QueryError>>()?
-                    .into_iter()
                     .filter(|label| seen.insert(label.dupe()))
                     .map(|target| QueryEdge {
                         kind: QueryEdgeKind::Ordinary,
@@ -2472,7 +2453,7 @@ fn project_literal_hidden_attributes(
                 Some((canonical_repo, apparent_repo)) => {
                     external_starlark_label(label, canonical_repo, apparent_repo)
                 }
-                None => Ok(QueryLabel::from_canonical_dependency(label)),
+                None => Ok(QueryLabel::from_canonical(label)),
             })
             .collect::<Result<Vec<_>, _>>()?;
         projected.push(QueryAttribute {
@@ -2581,13 +2562,9 @@ fn resolved_dependency_label(
     label: CanonicalLabel,
     owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
 ) -> QueryLabel {
-    // Loading resolved this label. Only a dependency in the consuming
-    // repository can borrow that repository's apparent route.
     match owner {
-        Some((repo, apparent)) if label.package().repo() == repo => {
-            QueryLabel::from_canonical_for_external_owner(label, repo, apparent)
-        }
-        _ => QueryLabel::from_canonical_dependency(label),
+        Some((repo, apparent)) => QueryLabel::from_canonical_for_external_owner(label, repo, apparent),
+        None => QueryLabel::from_canonical(label),
     }
 }
 
@@ -2626,10 +2603,7 @@ fn filegroup_selector_condition_edges(
                         "root filegroup foreign repository selector condition is deferred: {condition}"
                     )));
                 }
-                QueryLabel {
-                    canonical: condition.clone(),
-                    repository: QueryRepository::Unrouted,
-                }
+                QueryLabel::from_canonical_storage(condition.clone())
             }
         };
         if seen.insert(target.dupe()) {
@@ -2653,15 +2627,19 @@ fn project_native_attributes(
         .map(|(schema, attribute)| {
             let value = match external_route {
                 Some((canonical_repo, _))
-                    if attributes.class != slug_loading_v2::attrs::NativeRuleClass::LabelFlag =>
+                    if !matches!(
+                        attributes.class,
+                        slug_loading_v2::attrs::NativeRuleClass::LabelFlag
+                            | slug_loading_v2::attrs::NativeRuleClass::ConfigSetting
+                    ) =>
                 {
                     attribute
                         .value
                         .rebind_provisional_root_labels(canonical_repo)
                         .map_err(QueryError::evaluation)?
                 }
-                // Native label_flag defaults are canonical at declaration time,
-                // including an explicit main-repository label in an external rule.
+                // These native labels are canonical at declaration time,
+                // including explicit main-repository labels in external rules.
                 _ => attribute.value.clone(),
             };
             let routed_alias_attribute = external_alias_attributes
@@ -2847,6 +2825,7 @@ mod graph_tests {
     use super::QueryError;
     use super::QueryLabel;
     use super::QueryNodeKind;
+    use super::QueryRepository;
     use super::UnconfiguredPackageGraph;
     use super::external_package_graph_from_targets;
     use super::validate_external_alias_actual;
@@ -2875,6 +2854,18 @@ mod graph_tests {
         assert_eq!(error.to_string(), message);
         assert_eq!(error.error_kind(), "unsupported_feature");
         assert!(!error.needs_evaluation_context());
+    }
+
+    #[test]
+    fn invalid_external_query_route_names_the_retained_destination() {
+        let label = QueryLabel {
+            canonical: Arc::new(CanonicalLabel::parse("@@dep+//p:leaf").unwrap()),
+            repository: QueryRepository::Unrouted,
+        };
+        assert_eq!(
+            label.owner_identity().unwrap_err().to_string(),
+            "external query label lost its repository route: @@dep+//p:leaf",
+        );
     }
 
     #[test]
