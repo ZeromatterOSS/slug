@@ -52,9 +52,8 @@ impl PreparedAqueryText<'_> {
         let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
         let stdout = self.render_with_fields(fields.as_mut())?;
         let stderr = receipt
-            .and_then(|receipt| {
-                receipt.terminal_json(fields.expect("admitted declaration receipt"), evaluation)
-            })
+            .map_err(BuildCommandError::infrastructure)?
+            .terminal_json(fields.expect("admitted declaration receipt"), evaluation)
             .map_err(BuildCommandError::infrastructure)?;
         Ok((stdout, stderr))
     }

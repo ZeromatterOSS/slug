@@ -241,9 +241,12 @@ enum Omission {
     Other,
     FieldRefusal,
     AuthoredRefusal,
+    CppOriginal,
+    CppNative,
+    CppFilesToRun,
 }
 
-const SAMPLE_CATEGORIES: [&str; 8] = [
+const SAMPLE_CATEGORIES: [&str; 11] = [
     "spawn_recipe_details_unprojected",
     "inherited_environment_values_unprojected",
     "spawn_resources_unprojected",
@@ -252,13 +255,45 @@ const SAMPLE_CATEGORIES: [&str; 8] = [
     "other_action_fields_unprojected",
     "field_receipt_refusal",
     "authored_args_refusal",
+    "other_action_fields_unprojected",
+    "other_action_fields_unprojected",
+    "other_action_fields_unprojected",
 ];
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OmissionReason {
+    Fixed(&'static str),
+    Cpp(cpp_values::CppOmissionSite),
+}
+
+impl std::fmt::Display for OmissionReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fixed(reason) => f.write_str(reason),
+            Self::Cpp(site) => std::fmt::Display::fmt(site, f),
+        }
+    }
+}
+
 #[derive(Default)]
-struct OmissionSamples([Option<(Option<u32>, &'static str)>; SAMPLE_CATEGORIES.len()]);
+struct OmissionSamples([Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()]);
 
 impl OmissionSamples {
     fn note(&mut self, category: Omission, ordinal: Option<u32>, reason: &'static str) {
+        self.note_reason(category, ordinal, OmissionReason::Fixed(reason));
+    }
+
+    fn note_cpp(&mut self, ordinal: u32, site: cpp_values::CppOmissionSite) {
+        use cpp_values::CppOmissionSite;
+        let category = match site {
+            CppOmissionSite::Original(_) => Omission::CppOriginal,
+            CppOmissionSite::Native(_) => Omission::CppNative,
+            CppOmissionSite::FilesToRun { .. } => Omission::CppFilesToRun,
+        };
+        self.note_reason(category, Some(ordinal), OmissionReason::Cpp(site));
+    }
+
+    fn note_reason(&mut self, category: Omission, ordinal: Option<u32>, reason: OmissionReason) {
         let slot = &mut self.0[category as usize];
         if slot.is_none_or(|(previous, _)| ordinal < previous) {
             *slot = Some((ordinal, reason));
@@ -276,7 +311,9 @@ impl OmissionSamples {
         if samples.is_empty() {
             return;
         }
-        samples.sort_unstable();
+        // The whole-field refusal suppresses all other samples, so at most
+        // ten rows reach the wire. Stable sorting preserves C++ site order.
+        samples.sort_by_key(|(ordinal, category, _)| (*ordinal, *category));
         let mut actions = actions.enumerate().peekable();
         let start = output.len();
         write!(
@@ -514,6 +551,7 @@ impl ActionFields {
                 .context()
                 .platform_fact()
                 .expect("checked effective platform");
+            let cpp_values = cpp_values.as_mut().expect("admitted C++ values");
             writer.record(9, |row| {
                 row.field(1, |value| value.u32(ordinal))?;
                 row.field(2, |value| value.text(&data.action_name))?;
@@ -550,7 +588,7 @@ impl ActionFields {
                 row.field(10, |value| value.boolean(data.use_pic))?;
                 row.field(11, |value| value.boolean(data.needs_include_validation))?;
                 row.field(12, |value| {
-                    cpp_values.as_mut().expect("admitted C++ values").write(
+                    cpp_values.write(
                         value,
                         &data.variables,
                         &data.compilation_context,
@@ -564,8 +602,10 @@ impl ActionFields {
                     )
                 })
             })?;
-            // Sealed originals, unsupported native kinds, FilesToRun
-            // launch data and include discovery remain outside this receipt.
+            for site in cpp_values.take_omission_sites() {
+                coverage.samples.note_cpp(ordinal, site);
+            }
+            // Site diagnostics do not establish complete retained recipe coverage.
             coverage.other += 1;
             coverage.samples.note(
                 Omission::Other,
@@ -670,9 +710,26 @@ impl ActionFields {
     }
 }
 
+fn member_refusal(
+    writer: &GraphReceiptWriter,
+    phase: &'static str,
+    action: usize,
+    members: usize,
+    cause: GraphReceiptError,
+) -> anyhow::Error {
+    let (rows, rows_limit) = writer.row_usage();
+    let (visits, visits_limit) = writer.visit_usage();
+    let (bytes, bytes_limit) = writer.encoded_byte_usage();
+    anyhow::Error::new(cause).context(format!(
+        "aquery receipt aquery_declarations: {cause} ({phase} action {action}, members \
+         {members}/{MAX_MEMBERS}, writer rows {rows}/{rows_limit}, visits {visits}/{visits_limit}, \
+         bytes {bytes}/{bytes_limit})",
+    ))
+}
+
 pub(super) fn declarations(
     evaluation: &BuildCommandEvaluation,
-) -> Result<AqueryDeclarationReceipt, GraphReceiptError> {
+) -> anyhow::Result<AqueryDeclarationReceipt> {
     let actions = || evaluation.analyses().flat_map(|node| node.actions());
     let mut producers = Producers::new();
     let mut action_count = 0;
@@ -680,7 +737,7 @@ pub(super) fn declarations(
     let mut output_count = 0;
     for (ordinal, action) in actions().enumerate() {
         if ordinal == MAX_ACTIONS || action.outputs().len() > MAX_OUTPUTS - output_count {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows).into());
         }
         output_count += action.outputs().len();
         let owner = action.context().owner().artifact_owner();
@@ -700,9 +757,7 @@ pub(super) fn declarations(
         cpp_count += usize::from(action.cpp_compile_spec().is_some());
     }
     if action_count == 0 {
-        return Err(GraphReceiptError::Unsupported(
-            "no configured action declarations",
-        ));
+        return Err(GraphReceiptError::Unsupported("no configured action declarations").into());
     }
     CppFragments::storage_bytes_for_capacity(cpp_count)
         .filter(|&bytes| bytes <= 1 << 20)
@@ -795,7 +850,10 @@ pub(super) fn declarations(
                 return;
             }
             if members == MAX_MEMBERS {
-                failure = Some(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+                failure = Some((
+                    "member limit",
+                    GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+                ));
                 return;
             }
             let result = writer.record(5, |row| {
@@ -812,11 +870,11 @@ pub(super) fn declarations(
                     members += 1;
                     slot += u32::from(input.artifact.is_some());
                 }
-                Err(error) => failure = Some(error),
+                Err(cause) => failure = Some(("member row", cause)),
             }
         });
-        if let Some(error) = failure {
-            return Err(error);
+        if let Some((phase, cause)) = failure {
+            return Err(member_refusal(&writer, phase, ordinal, members, cause));
         }
         roles.map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
     }
@@ -1328,6 +1386,38 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
 }
 
 #[test]
+fn aquery_declaration_limit_diagnostics_distinguish_member_and_writer_caps() {
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        "aquery_declarations",
+        GraphReceiptLimits::new(2, 4, 512, 2),
+    )
+    .unwrap();
+    let mut record = || writer.record(5, |row| row.field(1, |value| value.bytes(&[0; 22])));
+    record().unwrap();
+    let cause = record().unwrap_err();
+    assert_eq!(cause, GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+    let wire = member_refusal(&writer, "member row", 4, 1, cause);
+    assert_eq!(wire.downcast_ref::<GraphReceiptError>(), Some(&cause));
+    assert!(wire.to_string().ends_with(
+        "member row action 4, members 1/262144, writer rows 1/2, visits 4/4, bytes 83/512)"
+    ));
+
+    let members = member_refusal(
+        &writer,
+        "member limit",
+        5,
+        MAX_MEMBERS,
+        GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+    );
+    assert!(
+        members
+            .to_string()
+            .contains("member limit action 5, members 262144/262144")
+    );
+}
+
+#[test]
 fn compact_aquery_member_distinguishes_fields_at_three_visits() {
     let first = CanonicalLabel::parse("@@//ab:c").unwrap();
     let second = CanonicalLabel::parse("@@//a:bc").unwrap();
@@ -1413,12 +1503,12 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     samples.note(Omission::SpawnRecipe, Some(23), "retained_args_depset");
     assert_eq!(
         samples.0[Omission::SpawnRecipe as usize],
-        Some((Some(17), "segment_offsets"))
+        Some((Some(17), OmissionReason::Fixed("segment_offsets")))
     );
     samples.note(Omission::SpawnRecipe, Some(13), "map_each_sequence");
     assert_eq!(
         samples.0[Omission::SpawnRecipe as usize],
-        Some((Some(13), "map_each_sequence"))
+        Some((Some(13), OmissionReason::Fixed("map_each_sequence")))
     );
 
     let mut samples = OmissionSamples::default();

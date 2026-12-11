@@ -215,6 +215,14 @@ impl GraphReceiptWriter {
         (self.visits, self.limits.visits)
     }
 
+    pub fn row_usage(&self) -> (usize, usize) {
+        (self.rows, self.limits.rows)
+    }
+
+    pub fn encoded_byte_usage(&self) -> (usize, usize) {
+        (self.encoded_bytes, self.limits.encoded_bytes)
+    }
+
     pub fn finish(mut self) -> Result<GraphReceiptDigest, GraphReceiptError> {
         let rows = count_bytes(self.rows);
         self.write(&[&[Wire::EndSection as u8], &rows])?;

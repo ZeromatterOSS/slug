@@ -21,6 +21,7 @@ use slug_build_api_v2::cc_variables::CcToolchainVariables;
 use slug_build_api_v2::cc_variables::CcVariableCacheEntry;
 use slug_build_api_v2::cc_variables::CcVariablesKind;
 use slug_build_api_v2::cc_variables::CcVariablesOccurrence;
+use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptError;
@@ -66,10 +67,37 @@ enum Node {
     Original(PublishedValueRef),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum CppOmissionSite {
+    Original(&'static str),
+    Native(&'static str),
+    FilesToRun {
+        role: &'static str,
+        launch: &'static str,
+    },
+}
+
+impl std::fmt::Display for CppOmissionSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Original(kind) => {
+                write!(f, "cpp_original_{}", kind.to_ascii_lowercase())
+            }
+            Self::Native(kind) => write!(f, "cpp_native_{}", kind.to_ascii_lowercase()),
+            Self::FilesToRun { role, launch } => write!(f, "cpp_files_to_run_{role}_{launch}"),
+        }
+    }
+}
+
+const INPUT_ROLES: [&str; 5] = ["mandatory", "cache_key", "declared", "builtin", "prunable"];
+
 pub(super) struct CppValues {
     nodes: SmallMap<Key, Node>,
     depset_occurrences: SmallMap<AnalysisDepsetOccurrence, ()>,
     written: usize,
+    original: Option<CppOmissionSite>,
+    native: Option<CppOmissionSite>,
+    files_to_run: Option<CppOmissionSite>,
 }
 
 impl CppValues {
@@ -83,7 +111,20 @@ impl CppValues {
             nodes: SmallMap::with_capacity(MAX_NODES),
             depset_occurrences: SmallMap::with_capacity(MAX_NODES),
             written: 0,
+            original: None,
+            native: None,
+            files_to_run: None,
         })
+    }
+
+    pub(super) fn take_omission_sites(&mut self) -> impl Iterator<Item = CppOmissionSite> {
+        [
+            self.original.take(),
+            self.native.take(),
+            self.files_to_run.take(),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     pub(super) fn write(
@@ -98,8 +139,8 @@ impl CppValues {
             row.field(2, |value| self.value(value, context))?;
             row.field(3, |value| {
                 value.sequence(input_roles.len(), |roles| {
-                    for inputs in input_roles {
-                        roles.item(|value| self.input_sources(value, inputs))?;
+                    for (role, inputs) in INPUT_ROLES.into_iter().zip(input_roles) {
+                        roles.item(|value| self.input_sources(value, role, inputs))?;
                     }
                     Ok(())
                 })
@@ -122,7 +163,12 @@ impl CppValues {
         })
     }
 
-    fn input_sources(&mut self, value: GraphReceiptValue<'_>, inputs: &ArtifactInputs) -> Written {
+    fn input_sources(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        role: &'static str,
+        inputs: &ArtifactInputs,
+    ) -> Written {
         value.sequence(inputs.sources().len(), |sources| {
             for input in inputs.sources() {
                 sources.item(|value| match input {
@@ -136,10 +182,22 @@ impl CppValues {
                     }),
                     // Preserve the file DAG even for synthetic provider
                     // roles. Launch/support semantics remain unprojected.
-                    ArtifactInputSource::FilesToRun(provider) => value.record(3, |row| {
-                        row.field(1, |value| self.depset_ref(value, provider.files().clone()))?;
-                        row.field(2, |value| value.boolean(provider.support.is_some()))
-                    }),
+                    ArtifactInputSource::FilesToRun(provider) => {
+                        let support = provider.support.is_some();
+                        self.files_to_run.get_or_insert_with(|| {
+                            let launch = match (provider.executable().is_some(), support) {
+                                (true, true) => "both",
+                                (true, false) => "executable",
+                                (false, true) => "support",
+                                (false, false) => "neither",
+                            };
+                            CppOmissionSite::FilesToRun { role, launch }
+                        });
+                        value.record(3, |row| {
+                            row.field(1, |value| self.depset_ref(value, provider.files().clone()))?;
+                            row.field(2, |value| value.boolean(support))
+                        })
+                    }
                 })?;
             }
             Ok(())
@@ -261,9 +319,15 @@ impl CppValues {
             Kind::CcHeaderInfo(header) => self.header_ref(value, header),
             Kind::Depset(depset) => self.depset_ref(value, depset.clone()),
             // Typed omission marker for values without a registered codec here.
-            _ => value.record(7, |row| {
-                row.field(1, |value| value.text(retained.value_type().as_str()))
-            }),
+            kind => {
+                let value_type = retained.value_type().as_str();
+                let site = match kind {
+                    Kind::Provider(_) => "provider",
+                    _ => value_type,
+                };
+                self.native.get_or_insert(CppOmissionSite::Native(site));
+                value.record(7, |row| row.field(1, |value| value.text(value_type)))
+            }
         }
     }
 
@@ -273,11 +337,17 @@ impl CppValues {
             Node::Container(container) => self.container(value, container),
             Node::Depset(depset) => self.depset(value, depset),
             Node::Header(header) => self.header(value, header),
-            // Keep exact original aliases but explicitly omit their sealed
-            // payloads rather than infer equality from projected children.
-            Node::Original(origin) => value.record(8, |row| {
-                row.field(1, |value| value.text(origin.value_type().as_str()))
-            }),
+            // Keep original descriptor references but omit their sealed payloads.
+            Node::Original(origin) => {
+                let value_type = origin.value_type().as_str();
+                let site = match origin.node() {
+                    PublishedNode::Provider(_) => "provider",
+                    PublishedNode::SourceArtifact(_) => "source_artifact",
+                    _ => value_type,
+                };
+                self.original.get_or_insert(CppOmissionSite::Original(site));
+                value.record(8, |row| row.field(1, |value| value.text(value_type)))
+            }
         }
     }
 
@@ -478,6 +548,108 @@ impl CppValues {
             })
         })
     }
+}
+
+#[test]
+fn cpp_value_omissions_record_first_sites_during_existing_definition_walk() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisArtifactRoot;
+    use slug_build_api_v2::FilesToRunProvider;
+    use slug_build_api_v2::cc_variables::CcVariablesModel;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    #[derive(Debug)]
+    struct Originals;
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            1
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    let node = builder.reserve().unwrap();
+    let empty = builder.append_edges(&[]).unwrap();
+    builder.set_node(node, PublishedNode::List(empty)).unwrap();
+    builder
+        .set_original_slot(node, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let arena = builder.seal(Arc::new(Originals)).unwrap();
+    let original = AnalysisValue::with_original_origin(
+        AnalysisValue::list(Vec::new()),
+        arena.value(node).unwrap(),
+    )
+    .unwrap();
+    let executable = CanonicalLabel::parse("@@//:compiler").unwrap();
+    let context = AnalysisValue::tuple(vec![
+        original,
+        AnalysisValue::artifact_root(AnalysisArtifactRoot::Source(
+            executable.package().repo().clone(),
+        )),
+    ]);
+    let vars = CcToolchainVariables::new(CcVariablesModel {
+        kind: CcVariablesKind::Map,
+        occurrence: CcVariablesOccurrence::new(),
+        parent: None,
+        locals: Box::new([]),
+        cache: Box::new([]),
+    });
+    let empty = ArtifactInputs::new(Vec::new());
+    let input = ArtifactInputs::new(vec![ArtifactInputSource::FilesToRun(
+        FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(executable)),
+    )]);
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        "cpp_omission_sites_test",
+        GraphReceiptLimits::new(2, 1024, 8192, 16),
+    )
+    .unwrap();
+    let mut values = CppValues::new().unwrap();
+    let files_to_run = CppOmissionSite::FilesToRun {
+        role: "cache_key",
+        launch: "executable",
+    };
+    for (ordinal, expected) in [
+        (
+            1,
+            &[
+                CppOmissionSite::Original("list"),
+                CppOmissionSite::Native("root"),
+                files_to_run,
+            ][..],
+        ),
+        (2, &[files_to_run][..]),
+    ] {
+        writer
+            .record(ordinal, |row| {
+                row.field(1, |value| {
+                    values.write(
+                        value,
+                        &vars,
+                        &context,
+                        [&empty, &input, &empty, &empty, &empty],
+                    )
+                })
+            })
+            .unwrap();
+        assert_eq!(values.take_omission_sites().collect::<Vec<_>>(), expected);
+    }
+    assert_eq!(writer.finish().unwrap().rows, 2);
 }
 
 #[test]
