@@ -34,7 +34,7 @@ from .bootstrap_action_witness import (
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
-from .rust_build_compare import NATIVELINK_SHA256, _cache_records
+from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
     compare_graph_evidence, decode_omission_samples, decode_sections,
@@ -48,6 +48,8 @@ OUTPUT = re.compile(r"bazel-out/[A-Za-z0-9_.-]+/bin/app/slug_cli_v2/slug")
 OUTPUT_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
 OUTPUT_CONFIG = re.compile(r"[A-Za-z0-9_.-]+")
 PRODUCER_SHA256 = re.compile(r"[0-9a-f]{64}")
+NATIVELINK_DIGEST_FILE = re.compile(r"([0-9a-f]{64})-([1-9][0-9]{0,18})-(0|[1-9][0-9]{0,19})")
+MAX_ACTION_CACHE_BYTES = 1_000_000_000  # The isolated AC store's configured byte allowance.
 MAX_PUBLISHED_OUTPUTS = 4096
 MAX_PUBLISHED_PATH_BYTES = 512 << 10
 CONFIGURATION_MARKERS = ".slug-configurations"
@@ -269,6 +271,82 @@ def _build_digests(actions, output):
     }
 
 
+def _cache_records(root: Path, actions: list[str]) -> dict[str, tuple[int, str]]:
+    # The verified NativeLink v1.7.1 worker stores each encoded ActionResult
+    # under the Action digest. FilesystemStore V2 encodes that digest and a
+    # separate write generation in d2/<hash>-<Action size>-<generation>.
+    # https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-worker/src/running_actions_manager.rs#L2751-L2784
+    # https://github.com/TraceMachina/nativelink/blob/v1.7.1/nativelink-store/src/filesystem_store.rs#L766-L791
+    if len(actions) > MAX_ACTIONS:
+        raise RuntimeError("invalid action cache membership request")
+    expected = set(actions)
+    if len(expected) != len(actions):
+        raise RuntimeError("invalid action cache membership request")
+
+    def stamp(info):
+        return (*identity(info), info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+    records = {}
+    remaining_bytes = MAX_ACTION_CACHE_BYTES
+    with ExitStack() as cleanup:
+        def directory(path, parent=None):
+            fd = os.open(path, DIRECTORY_FLAGS, dir_fd=parent)
+            cleanup.callback(os.close, fd)
+            return fd
+
+        content = directory("content", directory("ac", directory(root)))
+        before = stamp(os.fstat(content))
+        with os.scandir(content) as entries:
+            folders = set()
+            for entry in entries:
+                if entry.name not in {"d2", "s2"} or not entry.is_dir(follow_symlinks=False):
+                    raise RuntimeError("unexpected NativeLink action cache layout")
+                folders.add(entry.name)
+        if folders != {"d2", "s2"}:
+            raise RuntimeError("missing NativeLink action cache layout")
+        digests, strings = directory("d2", content), directory("s2", content)
+        digests_before = stamp(os.fstat(digests))
+        strings_before = stamp(os.fstat(strings))
+        with os.scandir(strings) as entries:
+            if next(entries, None) is not None:
+                raise RuntimeError("unexpected NativeLink string-keyed action cache record")
+        with os.scandir(digests) as entries:
+            for entry in entries:
+                match = NATIVELINK_DIGEST_FILE.fullmatch(entry.name)
+                if match is None:
+                    raise RuntimeError("invalid NativeLink action cache record name")
+                digest_hash, action_size, generation = match.groups()
+                generation = int(generation)
+                if int(action_size) >= 1 << 63 or generation >= 1 << 64:
+                    raise RuntimeError("invalid NativeLink action cache record key")
+                digest = f"{digest_hash}/{action_size}"
+                if digest not in expected or digest in records:
+                    raise RuntimeError("NativeLink action cache has an unreported or duplicate Action key")
+                fd = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=digests)
+                with os.fdopen(fd, "rb", buffering=0) as stream:
+                    info = os.fstat(fd)
+                    if not stat.S_ISREG(info.st_mode) or not 0 <= info.st_size <= remaining_bytes:
+                        raise RuntimeError("invalid NativeLink action cache body or byte budget")
+                    remaining_bytes -= info.st_size
+                    left = info.st_size
+                    body = hashlib.sha256()
+                    while left:
+                        block = stream.read(min(left, 64 << 10))
+                        if not block:
+                            raise RuntimeError("NativeLink action cache body shrank")
+                        body.update(block)
+                        left -= len(block)
+                    if stream.read(1) or stamp(os.fstat(fd)) != stamp(info):
+                        raise RuntimeError("NativeLink action cache body changed during read")
+                records[digest] = generation, body.hexdigest()
+        if (stamp(os.fstat(content)) != before or stamp(os.fstat(digests)) != digests_before
+                or stamp(os.fstat(strings)) != strings_before):
+            raise RuntimeError("NativeLink action cache changed during read")
+    if records.keys() != expected:
+        raise RuntimeError("NativeLink action cache lacks reported Action keys")
+    return records
+
+
 def _action_difference(first, second):
     first_counts, second_counts = Counter(first), Counter(second)
     first_difference = None
@@ -474,8 +552,7 @@ def run_stages(custody, options):
                 cas_retention_bytes=options.cas_retention_bytes, active_input_leases=True,
             )
             cleanup.callback(stop_nativelink, backend)
-            if _cache_records(backend.root):
-                raise RuntimeError("cold stage found preexisting action-cache records")
+            _cache_records(backend.root, [])
             base = scratch / f"s{number}"
             daemon = cleanup.enter_context(InstalledDaemon(base, binary))
             if daemon.binary != launch_identity:
@@ -504,9 +581,7 @@ def run_stages(custody, options):
             )
             generation = daemon.sample()
             (published, image), output = publication(active, receipt, inventory)
-            cache = _cache_records(backend.root)
-            if len(cache) != len(actions):
-                raise RuntimeError("each cold Build action must have one retained action-cache record")
+            cache = _cache_records(backend.root, actions)
             cold_digests = _build_digests(actions, output)
             cold_digests["producer_order_sha256"] = _json_digest(producers)
             cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
@@ -606,7 +681,7 @@ def run_stages(custody, options):
                         report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
                                actions=_action_difference(actions, hit_actions))
                         raise RuntimeError("retained Stage 2 replay changed action identity or output")
-                    warm_cache = _cache_records(backend.root)
+                    warm_cache = _cache_records(backend.root, hit_actions)
                     if warm_cache != cache:
                         report("public_bootstrap_warm_cache_mismatch",
                                cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))

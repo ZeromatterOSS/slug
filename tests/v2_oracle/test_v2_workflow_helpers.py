@@ -354,6 +354,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 "is_executable": True, "argument": 3,
             }
             records = {"first": "checked", "second": "checked"}
+            cache_records = mock.Mock(side_effect=[{}, records, {}, records, records])
             reset = mock.Mock(side_effect=RuntimeError("output custody changed")
                               if mode == "unsafe_reset" else None)
             with mock.patch.multiple(
@@ -363,7 +364,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 _stage_with_native_store=stage,
                 start_nativelink=mock.Mock(return_value=SimpleNamespace(root=root, endpoint="local")),
                 stop_nativelink=mock.Mock(),
-                _cache_records=mock.Mock(side_effect=[{}, records, {}, records, records]),
+                _cache_records=cache_records,
                 InstalledDaemon=mock.Mock(return_value=nullcontext(
                     SimpleNamespace(binary=image, sample=lambda: 1)
                 )),
@@ -408,6 +409,55 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 self.assertEqual(sequence, expected)
             reset.assert_called_once()
+            expected_cache = [[], cold, [], second]
+            if mode == "hit":
+                expected_cache.append(second)
+            self.assertEqual([call.args[1] for call in cache_records.call_args_list], expected_cache)
+
+    def test_bootstrap_action_cache_requires_exact_hash_and_size(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        with tempfile.TemporaryDirectory() as fixture:
+            root = Path(fixture)
+            digests = root / "ac/content/d2"
+            digests.mkdir(parents=True)
+            strings = digests.with_name("s2")
+            strings.mkdir()
+            h, i = "a" * 64, "b" * 64
+            actions = [f"{h}/144", f"{i}/188"]
+            first = digests / f"{h}-144-136"
+            second = digests / f"{i}-188-2"
+            self.assertEqual(public_bootstrap._cache_records(root, []), {})
+            first.write_bytes(b"different-sized ActionResult")
+            second.write_bytes(b"second result")
+            observed = public_bootstrap._cache_records(root, list(reversed(actions)))
+            self.assertEqual(list(sorted(observed)), actions)
+            self.assertEqual(observed[actions[0]][0], 136)
+            self.assertEqual(observed[actions[1]][0], 2)
+
+            wrong_size = digests / f"{h}-145-136"
+            first.rename(wrong_size)
+            with self.assertRaisesRegex(RuntimeError, "unreported"):
+                public_bootstrap._cache_records(root, actions)
+            wrong_size.rename(first)
+            with self.assertRaisesRegex(RuntimeError, "lacks reported"):
+                public_bootstrap._cache_records(root, actions + [f"{'c' * 64}/111"])
+
+            duplicate = digests / f"{h}-144-137"
+            duplicate.write_bytes(b"different generation")
+            with self.assertRaisesRegex(RuntimeError, "duplicate"):
+                public_bootstrap._cache_records(root, actions)
+            duplicate.unlink()
+            first.rename(duplicate)
+            self.assertNotEqual(public_bootstrap._cache_records(root, actions), observed)
+            duplicate.rename(first)
+            with mock.patch.object(public_bootstrap, "MAX_ACTION_CACHE_BYTES", 1):
+                with self.assertRaisesRegex(RuntimeError, "byte budget"):
+                    public_bootstrap._cache_records(root, actions)
+
+            (strings / "foreign-1").write_bytes(b"string-keyed entry")
+            with self.assertRaisesRegex(RuntimeError, "string-keyed"):
+                public_bootstrap._cache_records(root, actions)
 
     def test_warm_bootstrap_reset_preserves_claims_and_never_follows_links(self) -> None:
         from tools.v2_oracle.public_bootstrap import _clear_stage_publication, identity
