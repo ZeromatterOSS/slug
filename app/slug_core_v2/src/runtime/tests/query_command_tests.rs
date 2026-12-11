@@ -577,7 +577,7 @@ repos = module_extension(implementation = _repos)
         assert!(accepted_output_text(&recreated_source).is_empty());
         fs::remove_file(workspace.path().join("dep/missing_input.txt")).unwrap();
 
-        for (build, expected) in [
+        for (build, expression, expected) in [
             (
                 "filegroup(name = \"member\")\ntest_suite(name = \"other\", tests = [\":member\"])\n",
                 "external repository test_suite non-suite member is deferred",
@@ -622,20 +622,26 @@ repos = module_extension(implementation = _repos)
                 "config_setting(name = \"BUILD.bazel\", values = {\"cpu\": \"k8\"})\n",
                 "collides with active BUILD file",
             ),
+        ]
+        .into_iter()
+        .map(|(build, expected)| (build, "@dep//:files", expected))
+        .chain([
             (
                 "filegroup(name = \"files\")\nalias(name = \"first\", actual = \":second\")\nalias(name = \"second\", actual = \":files\")\n",
+                "deps(@dep//:first)",
                 "external repository alias chains are deferred",
             ),
             (
                 "alias(name = \"to_build\", actual = \":BUILD.bazel\")\n",
+                "labels(actual, @dep//:to_build)",
                 "external repository alias actual destination is deferred",
             ),
-        ] {
+        ]) {
             fs::write(workspace.path().join("dep/BUILD.bazel"), build).unwrap();
             let stopped = test_runtime(workspace.path()).unwrap();
             let error = stopped
                 .query_command_with_policy_and_bzlmod_inputs_and_output_completion(
-                    "@dep//:files",
+                    expression,
                     QueryOrder::Auto,
                     QueryPolicy::default(),
                     BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),

@@ -250,10 +250,14 @@ impl QueryLabel {
         Self::in_owner_package(owner, label.target().as_str())
     }
 
+    pub(crate) fn shares_external_repository(&self, other: &Self) -> bool {
+        let repository = self.canonical.package().repo();
+        !repository.is_root() && repository == other.canonical.package().repo()
+    }
+
     pub(crate) fn crosses_external_package(&self, other: &Self) -> bool {
-        let owner = self.canonical.package();
-        let destination = other.canonical.package();
-        !owner.repo().is_root() && owner.repo() == destination.repo() && owner != destination
+        self.shares_external_repository(other)
+            && self.canonical.package() != other.canonical.package()
     }
 
     pub fn package(&self) -> &str {
@@ -1981,25 +1985,6 @@ fn external_package_graph_from_targets<'a>(
         );
     }
 
-    for node in nodes.values() {
-        if !matches!(&node.kind, QueryNodeKind::Rule(rule) if rule == "alias rule") {
-            continue;
-        }
-        for actual in node
-            .edges
-            .iter()
-            .filter(|edge| edge.kind == QueryEdgeKind::Ordinary)
-            .map(|edge| &edge.target)
-        {
-            if actual.canonical.package() == node.label.canonical.package() {
-                let destination = nodes
-                    .get(actual)
-                    .expect("same-package external alias actual is projected");
-                validate_external_alias_actual(node, destination)?;
-            }
-        }
-    }
-
     Ok(UnconfiguredPackageGraph {
         package: CompactString::new(package.as_str()),
         nodes,
@@ -2870,7 +2855,9 @@ mod graph_tests {
     use super::QueryError;
     use super::QueryLabel;
     use super::QueryNodeKind;
+    use super::UnconfiguredPackageGraph;
     use super::external_package_graph_from_targets;
+    use super::validate_external_alias_actual;
 
     const GENRULE_QUERY_ERROR: &str = "native genrule query projection is unsupported";
 
@@ -4437,7 +4424,7 @@ subject = rule(
     }
 
     #[test]
-    fn external_alias_projection_rejects_chains_and_build_destinations() {
+    fn external_alias_actual_validation_rejects_chains_and_build_destinations() {
         let canonical_repo = CanonicalRepoName::new("dep+").unwrap();
         let apparent_repo = ApparentRepoName::new("dep").unwrap();
         let package = PackagePath::parse("").unwrap();
@@ -4454,6 +4441,16 @@ subject = rule(
             )
         };
 
+        let label = |target| {
+            QueryLabel::in_external_package(&canonical_repo, &apparent_repo, &package, target)
+                .unwrap()
+        };
+        let validate = |graph: &UnconfiguredPackageGraph, alias, actual| {
+            validate_external_alias_actual(
+                graph.nodes.get(&label(alias)).unwrap(),
+                graph.nodes.get(&label(actual)).unwrap(),
+            )
+        };
         let chain = project(vec![
             PackageTarget {
                 name: "first".to_owned(),
@@ -4472,7 +4469,8 @@ subject = rule(
                 visibility: VisibilitySource::PackageDefault,
             },
         ])
-        .unwrap_err();
+        .unwrap();
+        let chain = validate(&chain, "first", "second").unwrap_err();
         assert!(
             chain
                 .to_string()
@@ -4496,7 +4494,9 @@ subject = rule(
             },
             visibility: VisibilitySource::PackageDefault,
         }])
-        .unwrap_err();
+        .unwrap();
+        let build_destination =
+            validate(&build_destination, "to_build", "BUILD.bazel").unwrap_err();
         assert!(
             build_destination
                 .to_string()

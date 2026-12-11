@@ -733,6 +733,13 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 .iter()
                 .filter(|edge| selected.contains(&edge.target))
             {
+                if is_external_alias_actual_edge(node, edge) {
+                    let destination = graph
+                        .nodes
+                        .get(&edge.target)
+                        .expect("selected pattern edge has a declared destination");
+                    validate_external_alias_actual(node, destination)?;
+                }
                 self.evaluation_graph
                     .record_edge(node.label.clone(), edge.target.clone());
             }
@@ -1173,6 +1180,12 @@ fn deferred_external_filegroup_source_error(
     Ok(None)
 }
 
+fn is_external_alias_actual_edge(node: &QueryNode, edge: &crate::QueryEdge) -> bool {
+    edge.kind == QueryEdgeKind::Ordinary
+        && node.label.shares_external_repository(&edge.target)
+        && matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule")
+}
+
 fn deferred_edge_error(
     node: &QueryNode,
     attribute: Option<&str>,
@@ -1383,16 +1396,16 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
         let mut dependencies = Vec::with_capacity(node.edges.len());
         let alias = matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule");
         for edge in node.edges.iter() {
-            if alias
-                && matches!(edge.kind, QueryEdgeKind::Ordinary | QueryEdgeKind::SelectorCondition)
+            if is_external_alias_actual_edge(&node, edge) {
+                let destination = self.lookup_single(edge.target.dupe()).await?;
+                validate_external_alias_actual(&node, &destination)?;
+            } else if alias
+                && edge.kind == QueryEdgeKind::SelectorCondition
                 && node.label.crosses_external_package(&edge.target)
             {
-                let destination = self.lookup_single(edge.target.dupe()).await?;
-                // Loading follows selector keys like other labels. Configured
-                // analysis establishes whether a key can match a configuration.
-                if edge.kind == QueryEdgeKind::Ordinary {
-                    validate_external_alias_actual(&node, &destination)?;
-                }
+                // Loading follows selector keys and leaves condition-kind
+                // enforcement to configured analysis.
+                self.lookup_single(edge.target.dupe()).await?;
             }
             if matches!(
                 edge.kind,
@@ -1458,6 +1471,15 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
             for node in graph.nodes.values() {
                 self.record_node(node);
                 for edge in node.edges.iter() {
+                    if is_external_alias_actual_edge(node, edge)
+                        && let Some(destination) = graph.nodes.get(&edge.target)
+                        && let Err(error) = validate_external_alias_actual(node, destination)
+                    {
+                        if package_targets.contains(&edge.target) {
+                            return Err(error);
+                        }
+                        continue;
+                    }
                     self.evaluation_graph
                         .record_edge(node.label.clone(), edge.target.clone());
                 }
@@ -1606,7 +1628,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                         format!("in '{}' of rule {}: {error}", attribute.name, node.label);
                     error.with_message(message)
                 })?;
-                if alias_actual && node.label.crosses_external_package(&label) {
+                if alias_actual && node.label.shares_external_repository(&label) {
                     validate_external_alias_actual(&node, &destination)?;
                 }
                 labels.insert(label);

@@ -5521,6 +5521,79 @@ probe(name = "zeta", out = "one.out", outs = ["two.out", "three.out"], visibilit
 }
 
 #[tokio::test]
+async fn external_alias_actual_validation_is_local_to_consumed_edges() {
+    let dice = root_query_dice();
+    let mut epoch = RootQueryEpochBuilder::external_starlark_package(337);
+    epoch.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        r#"load(":defs.bzl", "probe")
+probe(name = "live")
+config_setting(name = "macos", values = {"cpu": "darwin"})
+alias(name = "osx", actual = ":macos")
+alias(name = "chain", actual = ":valid")
+alias(name = "valid", actual = ":missing.txt")
+alias(name = "to_build", actual = ":BUILD.bazel")
+"#,
+        337,
+    );
+    let mut transaction =
+        root_query_transaction(&dice, epoch.build(), Arc::new(RootAnchorTracker::default())).await;
+    for observed in [false, true] {
+        for (source, expected) in [
+            ("deps(@dep//rule:live)", "@dep//rule:live\n"),
+            ("same_pkg_direct_rdeps(@dep//rule:live)", ""),
+            ("@dep//rule:osx", "@dep//rule:osx\n"),
+            (
+                "labels(actual, @dep//rule:valid)",
+                "@dep//rule:missing.txt\n",
+            ),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            assert_eq!(
+                result.as_ref().as_ref().unwrap().stdout(),
+                expected,
+                "{source}"
+            );
+        }
+        for (source, expected) in [
+            (
+                "deps(@dep//rule:chain)",
+                "external repository alias chains are deferred",
+            ),
+            (
+                "labels(actual, @dep//rule:to_build)",
+                "external repository alias actual destination is deferred",
+            ),
+            (
+                "deps(@dep//rule:osx)",
+                "external repository alias actual destination is deferred",
+            ),
+            (
+                "same_pkg_direct_rdeps(@dep//rule:macos)",
+                "external repository alias actual destination is deferred",
+            ),
+            ("@dep//rule:all", "external repository alias "),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            let error = result.as_ref().as_ref().unwrap_err().to_string();
+            assert!(error.contains(expected), "{source}: {error}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn external_rules_only_wildcard_refuses_named_all_rule_and_file_and_other_patterns() {
     for (variant, build) in [
         (321, "filegroup(name = \"all\")\n"),
