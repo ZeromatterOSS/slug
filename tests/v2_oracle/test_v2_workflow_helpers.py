@@ -393,6 +393,11 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode)
 
+    def test_requested_directory_witness_can_fail_an_otherwise_matching_pair(self) -> None:
+        for witness in ("absent", "bounded", "capture_error", "comparison_error"):
+            with self.subTest(witness=witness):
+                self._check_bootstrap_warm_retry("hit", directory_witness=witness)
+
     def test_equal_rustc_parameter_bytes_do_not_hide_a_moved_argument(self) -> None:
         self._check_bootstrap_warm_retry("hit", parameter_placement_identical=False)
 
@@ -403,7 +408,7 @@ class PublicBootstrapTest(unittest.TestCase):
 
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
-        retained_probe=False, warm_republish_only=False,
+        retained_probe=False, warm_republish_only=False, directory_witness=None,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -442,6 +447,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 stage0_digest="stage-zero", nativelink=executable, cas_retention_bytes=1,
                 disk_growth_bytes=1 << 30, timeout=1, report=record,
                 action_witness_harness=executable,
+                typed_graphs=directory_witness is not None,
+                action_directory_witness=directory_witness not in (None, "absent"),
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
@@ -478,7 +485,7 @@ class PublicBootstrapTest(unittest.TestCase):
             def read_graphs(_run, _repositories, _configured, *, stage, **_details):
                 sequence.append((stage, "graphs"))
                 rows = {verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")}
-                if retained_probe:
+                if retained_probe or options.typed_graphs:
                     from tools.v2_oracle import typed_graph_capture as typed
 
                     self.assertTrue(_details["typed"])
@@ -487,7 +494,8 @@ class PublicBootstrapTest(unittest.TestCase):
                             "sections": dict.fromkeys(typed.REQUIRED_SECTIONS[verb], {"rows": 1}),
                             "coverage": dict.fromkeys(typed.REQUIRED_COVERAGE[verb], 0),
                         }
-                    rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
+                    if retained_probe:
+                        rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
                     rows["aquery"]["rustc_parameter_projection"] = parameter
                 if stage == "stage2" and mode in ("miss", "refusal"):
                     rows["cquery"] = {"exit": 2}
@@ -505,6 +513,17 @@ class PublicBootstrapTest(unittest.TestCase):
                                       else [{}, records, {}, records, records])
             reset = mock.Mock(side_effect=RuntimeError("output custody changed")
                               if mode == "unsafe_reset" else None)
+            directory_capture = mock.Mock(return_value={
+                "sha256": "a" * 64, "selected_missing": 1, "other_walk_timed_out": True,
+            })
+            if directory_witness == "capture_error":
+                directory_capture.side_effect = RuntimeError("capture unavailable")
+            directory_compare = mock.Mock(return_value={"selected_rustc": {
+                "first_root": recorded_digest, "second_root": recorded_digest,
+                "rows": [], "truncated": False,
+            }})
+            if directory_witness == "comparison_error":
+                directory_compare.return_value["selected_rustc"] = {"error": "compare unavailable"}
             with mock.patch.multiple(
                 public_bootstrap,
                 profile_flags=mock.Mock(return_value=([], "profile", "worker")),
@@ -518,6 +537,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 )),
                 capture=capture,
                 capture_components=mock.Mock(return_value=bytes(2 * ROW_BYTES)),
+                capture_directory_witness=directory_capture,
+                compare_directory_archives=directory_compare,
                 capture_rustc_parameter=mock.Mock(side_effect=[
                     parameter, dict(parameter, argument=3 if parameter_placement_identical else 4),
                 ]),
@@ -575,7 +596,19 @@ class PublicBootstrapTest(unittest.TestCase):
             if mode in ("hit", "miss", "refusal"):
                 self.assertEqual(sequence, [*expected, ("stage2", "warm_build"), ("stage2", "graphs")])
                 self.assertEqual(report["cold_matches"]["action_order"], cold_identical)
-                self.assertFalse(report["receipt_checks_passed"])
+                self.assertEqual(report["receipt_checks_passed"],
+                                 directory_witness in ("absent", "bounded"))
+                if directory_witness in (None, "absent"):
+                    self.assertNotIn("action_directory_witness_completed", report)
+                    directory_capture.assert_not_called()
+                    directory_compare.assert_not_called()
+                else:
+                    self.assertTrue(all(report["typed_graph_matches"].values()))
+                    self.assertEqual(report["action_directory_witness_completed"],
+                                     directory_witness == "bounded")
+                    self.assertEqual(directory_capture.call_count, 2)
+                    self.assertEqual(directory_compare.call_count,
+                                     0 if directory_witness == "capture_error" else 1)
                 stage2 = report["stages"]["stage2"]
                 self.assertEqual(stage2["retained_hits"], 2 if mode == "hit" else 0)
                 self.assertEqual(stage2["warm"]["passed"], mode == "hit")

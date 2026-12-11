@@ -795,6 +795,7 @@ def run_stages(
             first_cold_digests = cold_digests
             first_components = components
     directory_comparison = None
+    directory_witness_completed = False
     if directory_witness:
         try:
             if len(archives) != 2:
@@ -807,6 +808,15 @@ def run_stages(
             raise
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             directory_comparison = {"error": str(error)[-600:]}
+        else:
+            # A bounded frontier is diagnostic data. A missing or failed
+            # capture or comparison cannot satisfy the requested witness.
+            directory_witness_completed = (
+                "selected_rustc" in directory_comparison
+                and all(isinstance(row, dict) and "error" not in row
+                        and isinstance(row.get("rows"), list)
+                        for row in directory_comparison.values())
+            )
         report("public_bootstrap_directory_comparison", receipt=directory_comparison)
     if action_harness is not None:
         first, second = (rows[name]["rustc_parameter"] for name in ("stage1", "stage2"))
@@ -827,10 +837,14 @@ def run_stages(
         "cold_matches": cold_matches, "graph_matches": graph_matches,
         "typed_graph_matches": typed_matches,
         "action_component_comparison": action_component_comparison,
-        **({"action_directory_comparison": directory_comparison} if directory_witness else {}),
+        **({
+            "action_directory_comparison": directory_comparison,
+            "action_directory_witness_completed": directory_witness_completed,
+        } if directory_witness else {}),
         "receipt_checks_passed": (
             all(cold_matches.values()) and all(graph_matches.values()) and action_components_verified
             and rows["stage2"]["warm"]["passed"]
+            and (not directory_witness or directory_witness_completed)
             and (not typed or all(typed_matches.get(verb) is True for verb in GRAPH_VERBS))
         ),
     }
@@ -858,7 +872,7 @@ def main() -> int:
     parser.add_argument("--cas-retention-bytes", type=int, default=3 << 30)
     parser.add_argument("--disk-growth-bytes", type=int, default=8 << 30)
     parser.add_argument("--action-directory-witness", action="store_true",
-                        help="capture bounded Directory metadata inside the bootstrap scratch")
+                        help="require the bounded Directory witness from both cold builds")
     options = parser.parse_args()
     if min(options.timeout, options.cas_retention_bytes, options.disk_growth_bytes) <= 0:
         parser.error("all resource limits must be positive")
