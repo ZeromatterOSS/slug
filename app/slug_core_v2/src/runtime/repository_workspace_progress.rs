@@ -356,33 +356,43 @@ impl RepositoryWorkspaceProgress {
             ),
             None => None,
         };
+        let transcript = &self.transcript.transcript;
         let snapshot = snapshot::capture_with_candidates(
             &self.builder,
-            self.transcript().current(),
+            transcript.current(),
             sources,
             &mut input.incoming.candidates,
             scope,
             active,
             write_proof.as_ref(),
             accepted.as_deref_mut(),
-        )?;
+        )
+        .map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCapture)
+        })?;
         drop(writes);
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(capture);
         #[cfg(all(test, feature = "native-probe-observer"))]
         let record = span(Phase::Record, 0);
-        let mut next = snapshot
+        let next = snapshot
             .with_body_candidates(input.incoming.candidates)
-            .complete_active(
-                self.transcript(),
+            .complete_with_previous_credit(
+                transcript,
                 input.incoming.request,
                 input.result,
                 self.transcript.dependencies.clone(),
                 active,
+                Some(&mut self.transcript.credit),
+                |completed| {
+                    if let Some(accepted) = accepted {
+                        accepted.reuse_archive_content_identity(completed, scope, active)?;
+                    }
+                    Ok(())
+                },
             )?;
-        if let Some(accepted) = accepted {
-            accepted.reuse_archive_content_identity(&mut next.transcript, scope, active)?;
-        }
+        // `next` now covers every shared immutable allocation. The prior
+        // table and control remain separately covered until this assignment.
         self.transcript = next;
         self.link_sources = None;
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -493,11 +503,13 @@ impl RepositoryWorkspaceProgress {
         }
         // Admit after the existing scope/origin/declared-source checks, but
         // before replay can compare independent operation/Read-result bodies.
-        let _semantic_working = self.builder.resources.reserve(
-            2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-            0,
-            0,
-        )?;
+        let _semantic_working = self
+            .builder
+            .resources
+            .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
+            })?;
         if self
             .transcript()
             .replay(&incoming.request)
@@ -518,7 +530,13 @@ impl RepositoryWorkspaceProgress {
         let operation = span(Stage::FilesystemOperation);
         let mut captured_read = None;
         let result = {
-            let _scratch = self.builder.resources.reserve(IO_SCRATCH, 3, 0)?;
+            let _scratch = self
+                .builder
+                .resources
+                .reserve(IO_SCRATCH, 3, 0)
+                .map_err(|error| {
+                    error.at_workspace_allocation(scope, WorkspaceAllocationPhase::OperationIo)
+                })?;
             self.builder.check_writable_backing()?;
             if writes_filesystem(incoming.request.operation()) {
                 self.builder

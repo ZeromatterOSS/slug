@@ -1090,7 +1090,7 @@ fn report_physical_observation_refusal(
         E::UnsupportedOperation => ("unsupported_operation", None),
         E::Mutation(_) => ("mutation", None),
         E::Protocol(_) => ("protocol", None),
-        E::Resource | E::ResourceLimit { .. } => ("resource", None),
+        E::Resource | E::ResourceLimit { .. } | E::ResourceLimitAt { .. } => ("resource", None),
         E::SourceService(_) => ("source_service", None),
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         E::XzArchiveRetained(_) => ("source_service", None),

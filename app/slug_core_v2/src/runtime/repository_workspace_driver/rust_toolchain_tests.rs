@@ -542,6 +542,13 @@ fn native_error(error: &NativeDemandSessionError) -> Value {
                     used,
                     requested,
                     limit,
+                }
+                | P::ResourceLimitAt {
+                    bank,
+                    used,
+                    requested,
+                    limit,
+                    ..
                 } => json!({
                     "kind":"resource_limit", "bank":format!("{bank:?}"), "used":used,
                     "requested":requested, "limit":limit,

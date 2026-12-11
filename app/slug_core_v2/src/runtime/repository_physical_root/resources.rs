@@ -583,6 +583,10 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(super) fn uses_retained_bank(&self, resources: &RepositoryRootResources) -> bool {
+        self.bytes.same_budget(&resources.bytes)
+    }
+
     pub(super) fn replay_slots(&self) -> ReplaySlots {
         ReplaySlots {
             fds: self.slots.fds,

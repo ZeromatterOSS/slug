@@ -179,6 +179,31 @@ impl RepositoryWorkspaceTranscript {
         Ok(())
     }
 
+    /// The successor produced by `complete` shares this history's immutable
+    /// reservation, initial state and record allocations. The old handle
+    /// table remains separately live through replacement.
+    #[doc(hidden)]
+    pub fn shared_completion_history_bytes(&self) -> Result<usize, RepositoryWorkspaceError> {
+        let old_table = array_bytes::<Arc<RepositoryWorkspaceRecord>>(self.records.len())?;
+        self.retention
+            .metadata_bytes
+            .checked_sub(old_table)
+            .ok_or(RepositoryWorkspaceError::RetentionLimit)
+    }
+
+    /// This is allocation identity, not just equal replay contents.
+    #[doc(hidden)]
+    pub fn shares_completed_history(&self, next: &Self) -> bool {
+        self.records.len().checked_add(1) == Some(next.records.len())
+            && Arc::ptr_eq(&self.reservation, &next.reservation)
+            && Arc::ptr_eq(&self.initial, &next.initial)
+            && self
+                .records
+                .iter()
+                .zip(next.records.iter())
+                .all(|(prior, next)| Arc::ptr_eq(prior, next))
+    }
+
     #[doc(hidden)]
     pub fn completion_body_covered_storage_partition(
         &self,

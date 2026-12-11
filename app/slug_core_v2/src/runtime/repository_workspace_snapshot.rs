@@ -158,6 +158,30 @@ impl CapturedWorkspaceSnapshot<'_> {
         dependencies: Option<Arc<NativeReadViewDependencies>>,
         active: &dyn Fn() -> bool,
     ) -> Result<CreditedWorkspaceTranscript, PhysicalRootError> {
+        self.complete_with_previous_credit(
+            transcript,
+            request,
+            result,
+            dependencies,
+            active,
+            None,
+            |_| Ok(()),
+        )
+    }
+
+    /// `previous_credit` belongs to this exact transcript's native progress.
+    /// Leave it fully owned by the caller until the successor and its last
+    /// validation are complete. A caller must immediately replace that progress.
+    pub(super) fn complete_with_previous_credit(
+        self,
+        transcript: &RepositoryWorkspaceTranscript,
+        request: RepositoryWorkspaceRequest,
+        result: RepositoryWorkspaceResult,
+        dependencies: Option<Arc<NativeReadViewDependencies>>,
+        active: &dyn Fn() -> bool,
+        previous_credit: Option<&mut resources::ResourceCredit>,
+        validate: impl FnOnce(&mut RepositoryWorkspaceTranscript) -> Result<(), PhysicalRootError>,
+    ) -> Result<CreditedWorkspaceTranscript, PhysicalRootError> {
         // Raw incoming/entry owners retire before candidate credits on EVERY
         // early return. Consumed producer arguments retire before this guard.
         struct Input<'a> {
@@ -193,11 +217,17 @@ impl CapturedWorkspaceSnapshot<'_> {
         }
         // Preserve the existing body-free reservation refusal before admission,
         // then pay independent predecessor/pool collision decoding through completion.
-        input.body_working = Some(snapshot.resources.reserve(
-            2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-            0,
-            0,
-        )?);
+        input.body_working = Some(
+            snapshot
+                .resources
+                .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
+                .map_err(|error| {
+                    error.at_workspace_allocation(
+                        &snapshot.scope,
+                        WorkspaceAllocationPhase::CompletionWorking,
+                    )
+                })?,
+        );
         if transcript.current().as_ref() != snapshot.prior
             || request.predecessor().as_ref() != snapshot.prior
         {
@@ -236,14 +266,41 @@ impl CapturedWorkspaceSnapshot<'_> {
             }
             None => storage.total_bytes().map_err(PhysicalRootError::Protocol)?,
         };
-        let permanent = snapshot.resources.reserve(
-            add(forecast, std::mem::size_of::<CreditedWorkspaceTranscript>())?,
-            0,
-            0,
+        let reused = if let Some(previous) = previous_credit.as_ref() {
+            if !std::ptr::eq(transcript.current().as_ref(), snapshot.prior)
+                || !previous.uses_retained_bank(&snapshot.resources)
+            {
+                return Err(PhysicalRootError::Reservation);
+            }
+            let shared = transcript
+                .shared_completion_history_bytes()
+                .map_err(PhysicalRootError::Protocol)?;
+            let old_history = add(
+                transcript.retention().metadata_bytes(),
+                std::mem::size_of::<CreditedWorkspaceTranscript>(),
+            )?;
+            if previous.bytes.charged_bytes() < old_history {
+                return Err(PhysicalRootError::Resource);
+            }
+            shared
+        } else {
+            0
+        };
+        let incremental = forecast
+            .checked_sub(reused)
+            .ok_or(PhysicalRootError::Resource)?;
+        let new_storage = add(
+            incremental,
+            std::mem::size_of::<CreditedWorkspaceTranscript>(),
         )?;
-        let completion_scratch = snapshot.resources.reserve(scratch, 0, 0)?;
+        let mut permanent = snapshot.resources.reserve(new_storage, 0, 0).map_err(|error| {
+            error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::SnapshotRetained)
+        })?;
+        let completion_scratch = snapshot.resources.reserve(scratch, 0, 0).map_err(|error| {
+            error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::CompletionScratch)
+        })?;
         let entries = std::mem::take(&mut input.snapshot.entries);
-        let completed = transcript
+        let mut completed = transcript
             .complete(
                 input.request.take().unwrap(),
                 input.result.take().unwrap(),
@@ -252,6 +309,9 @@ impl CapturedWorkspaceSnapshot<'_> {
             )
             .map_err(PhysicalRootError::Protocol)?;
         drop(completion_scratch);
+        if previous_credit.is_some() && !transcript.shares_completed_history(&completed) {
+            return Err(PhysicalRootError::Reservation);
+        }
         if let Some(ledger) = &body_ledger {
             // Completed transcript is a local declared AFTER the still-armed
             // input guard, so refusal drops all canonical raw owners first.
@@ -260,6 +320,19 @@ impl CapturedWorkspaceSnapshot<'_> {
                 |visit| completed.try_visit_body_allocations(&mut |body| visit(body)),
                 active,
             )?;
+        }
+        validate(&mut completed)?;
+        if let Some(previous) = previous_credit {
+            let shared = previous.split_retained_bytes(reused)?;
+            if let Err((_, shared)) = permanent.bytes.try_absorb(shared) {
+                // Both reservations from the split still fit their original
+                // donor. Preserve the caller's complete ownership on refusal.
+                previous
+                    .bytes
+                    .try_absorb(shared)
+                    .expect("restore exact history split");
+                return Err(PhysicalRootError::Resource);
+            }
         }
         Ok(CreditedWorkspaceTranscript {
             transcript: completed,

@@ -203,6 +203,25 @@ pub(in crate::runtime) enum NativeResourceBank {
     WorkspaceRootSlots,
 }
 
+/// Fixed diagnostic sites in the trusted native workspace operation. The
+/// original resource bank and numbers remain available without a log buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::runtime) enum WorkspaceAllocationPhase {
+    SelectedSources,
+    SourceLinks,
+    RequestBodies,
+    IncomingRequest,
+    ExpectedRequest,
+    RequestComparison,
+    SemanticWorking,
+    OperationIo,
+    SnapshotCapture,
+    CompletionWorking,
+    SnapshotRetained,
+    CompletionScratch,
+    WorkspacePublication,
+}
+
 #[derive(Debug)]
 pub(in crate::runtime) enum PhysicalRootError {
     Io(io::Error),
@@ -216,6 +235,13 @@ pub(in crate::runtime) enum PhysicalRootError {
     Protocol(slug_bzlmod_v2::RepositoryWorkspaceError),
     Resource,
     ResourceLimit {
+        bank: NativeResourceBank,
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
+    ResourceLimitAt {
+        phase: WorkspaceAllocationPhase,
         bank: NativeResourceBank,
         used: u64,
         requested: u64,
@@ -265,8 +291,31 @@ impl PhysicalRootError {
             self,
             Self::Resource
                 | Self::ResourceLimit { .. }
+                | Self::ResourceLimitAt { .. }
                 | Self::Protocol(slug_bzlmod_v2::RepositoryWorkspaceError::RetentionLimit)
         )
+    }
+
+    pub(in crate::runtime) fn at_workspace_allocation(
+        self,
+        scope: &SourceServiceScope,
+        phase: WorkspaceAllocationPhase,
+    ) -> Self {
+        match self {
+            Self::ResourceLimit {
+                bank,
+                used,
+                requested,
+                limit,
+            } if scope.installed_cquery_progress().is_some() => Self::ResourceLimitAt {
+                phase,
+                bank,
+                used,
+                requested,
+                limit,
+            },
+            other => other,
+        }
     }
 
     fn retained_budget_error(error: slug_workspace_v2::ImageDescriptorBudgetRefusal) -> Self {

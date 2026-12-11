@@ -25,6 +25,44 @@ pub(super) fn resources() -> Arc<RepositoryRootResources> {
 }
 
 #[test]
+fn installed_workspace_allocation_preserves_the_first_site_and_exact_limit() {
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+    use crate::runtime::dice::source_service::SourceWorkBudget;
+
+    let bank = resources();
+    let installed = SourceServiceScope::new_installed_command(
+        NormalizedAbsolutePath::new("/trusted-workspace-allocation").unwrap(),
+        SourceServiceLimits::default(),
+        SourceWorkBudget::staged_cquery_qualification(),
+        bank.clone(),
+        InstalledCommandClock::BootstrapConfiguredGraph,
+    )
+    .unwrap();
+    let used = bank.snapshot().retained_bytes as u64;
+    let limit = 8 * 1024 * 1024;
+    let requested = limit - used + 1;
+    let refusal = || bank.reserve(requested as usize, 0, 0).unwrap_err();
+    let unlabelled =
+        refusal().at_workspace_allocation(&scope(), WorkspaceAllocationPhase::CompletionScratch);
+    assert!(
+        matches!(unlabelled, PhysicalRootError::ResourceLimit { bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit } if (actual_used, actual_request, actual_limit) == (used, requested, limit))
+    );
+    let labelled = refusal()
+        .at_workspace_allocation(&installed, WorkspaceAllocationPhase::CompletionScratch)
+        .at_workspace_allocation(&installed, WorkspaceAllocationPhase::SnapshotCapture);
+    assert!(labelled.is_resource());
+    assert!(
+        matches!(labelled, PhysicalRootError::ResourceLimitAt { phase: WorkspaceAllocationPhase::CompletionScratch, bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit } if (actual_used, actual_request, actual_limit) == (used, requested, limit))
+    );
+    assert!(matches!(
+        PhysicalRootError::SourceService(SourceServiceError::WorkDeadline)
+            .at_workspace_allocation(&installed, WorkspaceAllocationPhase::SemanticWorking),
+        PhysicalRootError::SourceService(SourceServiceError::WorkDeadline)
+    ));
+    assert_eq!(bank.snapshot().retained_bytes as u64, used);
+}
+
+#[test]
 fn resource_policy_and_bank_control_require_positive_exact_credits() {
     for (bytes, fds, backing) in [
         (0, 1, 1),

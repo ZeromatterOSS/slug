@@ -11,6 +11,7 @@ use crate::runtime::repository_physical_root::PhysicalRootError;
 use crate::runtime::repository_physical_root::RepositoryPhysicalRoot;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+use crate::runtime::repository_physical_root::WorkspaceAllocationPhase;
 
 pub(in crate::runtime) struct SelectedProcessSources {
     entries: Vec<RepositoryMaterializationEpochEntry>,
@@ -483,15 +484,22 @@ impl RepositoryMaterializer {
         .map_err(|_| PhysicalRootError::Reservation)?;
         // Filesystem links use exact, guarded Source data from this request.
         // Execute still selects its separate current-writer mount handles.
-        let mut snapshot =
-            self.selected_process_sources(token, selected, results, &[], scope, active)?;
-        let sources = current.links_for_workspace(
-            request.reservation(),
-            declared_sources,
-            &snapshot.resources,
-            scope,
-            active,
-        )?;
+        let mut snapshot = self
+            .selected_process_sources(token, selected, results, &[], scope, active)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SelectedSources)
+            })?;
+        let sources = current
+            .links_for_workspace(
+                request.reservation(),
+                declared_sources,
+                &snapshot.resources,
+                scope,
+                active,
+            )
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SourceLinks)
+            })?;
         snapshot.current_sources = Some(current);
         snapshot.recheck(self)?;
         let active = || active() && self.session_is_active(token);

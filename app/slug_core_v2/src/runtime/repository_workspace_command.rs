@@ -1586,7 +1586,11 @@ impl RepositoryWorkspaceCommand {
             -> Result<Option<AcceptedFinalBodySource>, PhysicalRootError>,
     ) -> Result<Self, PhysicalRootError> {
         self.check_scope(scope, active)?;
-        let mut bodies = self.request_body_candidates(&request, scope, active)?;
+        let mut bodies = self
+            .request_body_candidates(&request, scope, active)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestBodies)
+            })?;
         let partition = request
             .body_covered_storage_partition()
             .map_err(PhysicalRootError::Protocol)?;
@@ -1599,21 +1603,39 @@ impl RepositoryWorkspaceCommand {
         };
         // Guards precede native canonicalization and the comparison memo's
         // foreign Arc clones. Raw semantic owners retire before these guards.
-        let _incoming_credit = self.resources.reserve(
-            add(bytes, std::mem::size_of::<RepositoryWorkspaceRequest>())?,
-            0,
-            0,
-        )?;
-        let incoming = sources.canonicalize_request(request, scope, active)?;
-        incoming.try_visit_body_allocations(&mut |body| bodies.retain(body, active).map(|_| ()))?;
-        let _expected_credit = self.resources.reserve(
-            add(
-                partition.owned_bytes(),
-                std::mem::size_of::<RepositoryWorkspaceRequest>(),
-            )?,
-            0,
-            0,
-        )?;
+        let _incoming_credit = self
+            .resources
+            .reserve(
+                add(bytes, std::mem::size_of::<RepositoryWorkspaceRequest>())?,
+                0,
+                0,
+            )
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::IncomingRequest)
+            })?;
+        let incoming = sources
+            .canonicalize_request(request, scope, active)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::IncomingRequest)
+            })?;
+        incoming
+            .try_visit_body_allocations(&mut |body| bodies.retain(body, active).map(|_| ()))
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestBodies)
+            })?;
+        let _expected_credit = self
+            .resources
+            .reserve(
+                add(
+                    partition.owned_bytes(),
+                    std::mem::size_of::<RepositoryWorkspaceRequest>(),
+                )?,
+                0,
+                0,
+            )
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::ExpectedRequest)
+            })?;
         let expected = self
             .epoch()
             .request_at(
@@ -1622,8 +1644,16 @@ impl RepositoryWorkspaceCommand {
                 incoming.operation().clone(),
             )
             .map_err(PhysicalRootError::Protocol)?;
-        let mut comparison = ViewComparison::new(&self.resources, scope, active)?;
-        if !incoming.try_eq_with_states(&expected, &mut |a, b| comparison.state_ref_equal(a, b))? {
+        let mut comparison =
+            ViewComparison::new(&self.resources, scope, active).map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
+            })?;
+        if !incoming
+            .try_eq_with_states(&expected, &mut |a, b| comparison.state_ref_equal(a, b))
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
+            })?
+        {
             return Err(PhysicalRootError::Protocol(
                 slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
             ));
@@ -1652,7 +1682,9 @@ impl RepositoryWorkspaceCommand {
             .source_dependencies
             .merge(sources.dependencies().owners(), &self.resources)?;
         let mut progress = self.roots[slot].progress.take().unwrap();
-        progress.admit_link_sources(sources)?;
+        progress.admit_link_sources(sources).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SourceLinks)
+        })?;
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         if writes_filesystem(request.operation())
             && let Some(growth) = progress.builder.archive_growth_for(request.operation())?
@@ -1773,7 +1805,9 @@ impl RepositoryWorkspaceCommand {
             );
         }
         self.roots[slot].progress = Some(progress);
-        self.publish(slot, scope, active)?;
+        self.publish(slot, scope, active).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::WorkspacePublication)
+        })?;
         Ok(self)
     }
     /// No externally supplied epoch can mint this capability. Moving the whole

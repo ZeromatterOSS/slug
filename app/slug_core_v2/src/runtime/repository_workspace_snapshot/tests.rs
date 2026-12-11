@@ -111,6 +111,85 @@ fn prepare(root: &Path) {
 }
 
 #[test]
+fn completed_snapshot_transfers_shared_history_only_after_validation() {
+    let selected = reservation(Path::new("/absent/history-root"), 200);
+    let mut entries = vec![root_entry()];
+    for index in 0..256 {
+        entries.push(file_entry(&format!("file-{index:03}"), b"old"));
+    }
+    let transcript = prior(selected, entries);
+    let scope = scope();
+    let bank = resources();
+    let header = std::mem::size_of::<CreditedWorkspaceTranscript>();
+    let mut previous = bank
+        .reserve(transcript.retained_storage_bytes().unwrap() + header, 0, 0)
+        .unwrap();
+    let original = previous.bytes.charged_bytes();
+    let reused = transcript.shared_completion_history_bytes().unwrap();
+    let request = transcript
+        .request(RepositoryWorkspaceOperation::Exists("file-000".into()))
+        .unwrap();
+    let result = RepositoryWorkspaceResult::Exists(true);
+    let entries = transcript.current().entries();
+    let (storage, scratch) = transcript
+        .completion_storage_parts(&request, &result, RepositoryWorkspaceMode::Archive, entries)
+        .unwrap();
+    let successor = storage.total_bytes().unwrap() + header;
+    let capture = || {
+        let credit = bank.reserve(1024 * 1024, 0, 0).unwrap();
+        CapturedWorkspaceSnapshot {
+            entries: entries.to_vec(),
+            mode: RepositoryWorkspaceMode::Archive,
+            prior: transcript.current(),
+            resources: bank.clone(),
+            scope: scope.clone(),
+            body_candidates: None,
+            credit,
+        }
+    };
+    let provisional = capture();
+    let room = successor - reused + scratch + 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let limit = 256 * 1024 * 1024;
+    let _fill = bank
+        .reserve(limit - bank.snapshot().retained_bytes - room, 0, 0)
+        .unwrap();
+    let failure = provisional.complete_with_previous_credit(
+        &transcript,
+        request.clone(),
+        result.clone(),
+        None,
+        &|| true,
+        Some(&mut previous),
+        |_| Err(PhysicalRootError::Reservation),
+    );
+    assert!(matches!(failure, Err(PhysicalRootError::Reservation)));
+    assert_eq!(previous.bytes.charged_bytes(), original);
+
+    let full_charge = capture().complete(&transcript, request.clone(), result.clone());
+    assert!(matches!(
+        full_charge,
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            ..
+        })
+    ));
+    let next = capture()
+        .complete_with_previous_credit(
+            &transcript,
+            request,
+            result,
+            None,
+            &|| true,
+            Some(&mut previous),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert!(transcript.shares_completed_history(next.transcript()));
+    assert_eq!(next.credit.bytes.charged_bytes(), successor);
+    assert_eq!(previous.bytes.charged_bytes(), original - reused);
+}
+
+#[test]
 fn snapshot_samples_actual_changes_deletions_modes_links_and_reuses_only_observed_equal_body() {
     let fixture = tempfile::tempdir().unwrap();
     prepare(fixture.path());
