@@ -380,6 +380,11 @@ class PublicBootstrapTest(unittest.TestCase):
     def test_retained_probe_uses_one_cold_stage_and_requires_typed_graphs(self) -> None:
         self._check_bootstrap_warm_retry("hit", retained_probe=True)
 
+    def test_warm_republish_only_requires_all_hits_without_graphs(self) -> None:
+        for mode in ("hit", "miss", "refusal"):
+            with self.subTest(mode=mode):
+                self._check_bootstrap_warm_retry(mode, warm_republish_only=True)
+
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", cold_identical=False)
 
@@ -398,7 +403,7 @@ class PublicBootstrapTest(unittest.TestCase):
 
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
-        retained_probe=False,
+        retained_probe=False, warm_republish_only=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -457,7 +462,8 @@ class PublicBootstrapTest(unittest.TestCase):
                     b'"runtime_mode":"daemon"}\n'
                 ))
             cold_response = subprocess.CompletedProcess([], 0, b"", b"")
-            cold_responses = [cold_response] if retained_probe else [cold_response, cold_response]
+            single_stage = retained_probe or warm_republish_only
+            cold_responses = [cold_response] if single_stage else [cold_response, cold_response]
             capture = mock.Mock(side_effect=[
                 *cold_responses,
                 subprocess.TimeoutExpired(["build"], 1) if mode == "timeout" else replay,
@@ -495,7 +501,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 "primary": output["path"], "argv_sha256": "a" * 64,
             }
             records = {"first": "checked", "second": "checked"}
-            cache_records = mock.Mock(side_effect=[{}, records, records] if retained_probe
+            cache_records = mock.Mock(side_effect=[{}, records, records] if single_stage
                                       else [{}, records, {}, records, records])
             reset = mock.Mock(side_effect=RuntimeError("output custody changed")
                               if mode == "unsafe_reset" else None)
@@ -527,7 +533,25 @@ class PublicBootstrapTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "completed daemon|output custody"):
                         public_bootstrap.run_stages(custody, options)
                 else:
-                    report = public_bootstrap.run_stages(custody, options, retained_probe=retained_probe)
+                    report = public_bootstrap.run_stages(
+                        custody, options, retained_probe=retained_probe,
+                        warm_republish_only=warm_republish_only,
+                    )
+            if warm_republish_only:
+                self.assertEqual(sequence, [
+                    ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
+                    ("stage1", "warm_build"),
+                ])
+                hit = mode == "hit"
+                self.assertEqual(report["warm_republish_passed"], hit)
+                self.assertEqual(report["stage"]["retained_hits"], 2 if hit else 0)
+                self.assertNotIn("graphs", report["stage"])
+                self.assertNotIn("typed_graph_coverage", report)
+                self.assertNotIn("receipt_checks_passed", report)
+                self.assertEqual([call.args[1] for call in cache_records.call_args_list],
+                                 [[], cold, cold] if hit else [[], cold])
+                reset.assert_called_once()
+                return
             if retained_probe:
                 self.assertEqual(sequence, [
                     ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),

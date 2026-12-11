@@ -531,15 +531,22 @@ def _stage_with_native_store(custody, name):
             storage.cleanup()
 
 
-def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, retained_probe=False):
-    """Run the fixed point or exercise retained replay after one real cold build."""
+def run_stages(
+    custody, options, *, disk_growth: DiskGrowthGuard | None = None,
+    retained_probe=False, warm_republish_only=False,
+):
+    """Run the fixed point or a one-stage retained replay probe."""
+    typed = retained_probe or getattr(options, "typed_graphs", False)
+    directory_witness = getattr(options, "action_directory_witness", False)
+    if warm_republish_only and (typed or directory_witness):
+        raise ValueError("warm republish-only mode cannot request graph or Directory comparison")
+    single_stage = retained_probe or warm_republish_only
     repositories, profile_digest, worker = profile_flags(options.profile)
     repo_env = repository_environment(options.repo_env)
     configured = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
                   "--@rules_rust//rust/toolchain/channel=nightly", *repo_env]
     report = getattr(options, "report", _report_checkpoint)
     action_harness = getattr(options, "action_witness_harness", None)
-    directory_witness = getattr(options, "action_directory_witness", False)
     if directory_witness and action_harness is None:
         raise ValueError("Directory witness requires the compiled Action witness harness")
     archives = {}
@@ -560,13 +567,12 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
     rows = {}
     graph_matches = {}
     typed_matches = {}
-    typed = retained_probe or getattr(options, "typed_graphs", False)
     cold_matches = {}
     action_component_comparison = None
     action_components_verified = action_harness is None
     binary, expected = stage0, options.stage0_digest
 
-    for number in (1, 2) if not retained_probe else (1,):
+    for number in (1,) if single_stage else (1, 2):
         name = f"stage{number}"
         launch_identity, launch_mode = verified_elf(binary, expected)
         with _stage_with_native_store(custody, name) as (active, backend_root), ExitStack() as cleanup:
@@ -689,7 +695,7 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
                        stage1=first_cold_digests, stage2=cold_digests, matches=cold_matches,
                        action_components_verified=action_components_verified if action_harness else None,
                        **({} if cold_equal else {"actions": _action_difference(first_actions, actions)}))
-            if number == 2 or retained_probe:
+            if number == 2 or single_stage:
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 _clear_stage_publication(active, stage_identity[name], scratch)
                 completed, warm_seconds = run_build()
@@ -721,6 +727,20 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
                 report("public_bootstrap_warm_build_passed" if warm["passed"]
                        else "public_bootstrap_warm_build_failed", stage=name, **warm)
+            stage = {
+                "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
+                "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
+                "cold_actions": len(actions), "output": output,
+                "rustc_parameter": parameter,
+                "action_components": component_receipt,
+                "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
+            }
+            if warm_republish_only:
+                disk_growth.check()
+                return {
+                    "profile_sha256": profile_digest, "worker_pin": worker, "stage": stage,
+                    "warm_republish_passed": warm["passed"],
+                }
             graphs = graph_capture(
                 run, repositories, configured, stage=name, report=report, typed=typed,
             )
@@ -745,14 +765,8 @@ def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, 
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
             disk_growth.check()
-            rows[name] = {
-                "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
-                "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
-                "cold_actions": len(actions), "output": output, "graphs": graphs,
-                "rustc_parameter": parameter,
-                "action_components": component_receipt,
-                "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
-            }
+            stage["graphs"] = graphs
+            rows[name] = stage
             if typed and action_harness is not None:
                 rows[name]["rustc_parameter_aquery"] = rustc_parameter_matches(
                     graphs["aquery"].get("rustc_parameter_projection"), parameter,
@@ -828,8 +842,11 @@ def main() -> int:
     parser.add_argument("--stage0-digest", required=True, help="reviewed SHA-256/size")
     parser.add_argument("--profile", type=Path, required=True, help="approved Stage 0 profile receipt")
     parser.add_argument("--nativelink", type=Path, required=True)
-    parser.add_argument("--retained-probe", action="store_true",
-                        help="verify one cold build followed by retained replay and typed graph coverage")
+    probe = parser.add_mutually_exclusive_group()
+    probe.add_argument("--retained-probe", action="store_true",
+                       help="verify one cold build followed by retained replay and typed graph coverage")
+    probe.add_argument("--warm-republish-only", action="store_true",
+                       help="verify one cold build and retained republish after clearing local outputs")
     parser.add_argument("--typed-graphs", action="store_true",
                         help="require complete matching typed evidence from each public graph command")
     parser.add_argument("--action-witness-harness", type=Path,
@@ -847,10 +864,15 @@ def main() -> int:
         parser.error("all resource limits must be positive")
     try:
         with checkout_output_scratch(REPO_ROOT, options.scratch_parent, options.disk_growth_bytes) as custody:
-            result = run_stages(custody, options, retained_probe=options.retained_probe)
+            result = run_stages(
+                custody, options, retained_probe=options.retained_probe,
+                warm_republish_only=options.warm_republish_only,
+            )
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Public bootstrap failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
+    if options.warm_republish_only:
+        return 0 if result["warm_republish_passed"] else 2
     passed = "retained_probe_passed" if options.retained_probe else "receipt_checks_passed"
     return 0 if result[passed] else 2
 
