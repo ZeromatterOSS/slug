@@ -227,13 +227,19 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
         std::fs::Permissions::from_mode(0o555),
     )
     .unwrap();
-    std::os::unix::fs::symlink("dir/body", source.path().join("link")).unwrap();
+    std::os::unix::fs::symlink(long_path, source.path().join("link")).unwrap();
     let resources = bank();
     let scope = scope(reservation.workspace(), &resources);
     let source_fd = File::open(source.path()).unwrap();
     let target_fd = File::open(target.path()).unwrap();
     let source_io = RootIo::new(&source_fd, limits(&reservation).unwrap()).unwrap();
     let target_io = RootIo::new(&target_fd, limits(&reservation).unwrap()).unwrap();
+    // Match the retained headroom measured before the warm Source helper.
+    let baseline = resources.snapshot().retained_bytes;
+    let held = resources
+        .reserve(512 * 1024 * 1024 - baseline - 5_921_089, 0, 0)
+        .unwrap();
+    let before_capture = resources.snapshot().retained_bytes;
     let first = tree::capture(
         &source_io,
         &reservation,
@@ -249,6 +255,32 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
         tree::capture(&target_io, &reservation, None, &resources, &scope, &|| true).unwrap();
     assert!(first.same_host_capture(&second));
     assert_eq!(first.entries(), output.entries());
+    let spill_capacity = |text: &str| {
+        let name = CompactString::new(text);
+        if name.is_heap_allocated() {
+            name.capacity()
+        } else {
+            0
+        }
+    };
+    let captured_bytes = first
+        .entries()
+        .iter()
+        .map(|entry| {
+            let link_capacity = match entry.node() {
+                Node::Link(target) => spill_capacity(target),
+                _ => 0,
+            };
+            std::mem::size_of::<Entry>()
+                + std::mem::size_of::<RootedFrame>()
+                + spill_capacity(entry.path())
+                + link_capacity
+        })
+        .sum::<usize>();
+    assert_eq!(
+        resources.snapshot().retained_bytes - before_capture,
+        3 * captured_bytes
+    );
     assert_eq!(
         first
             .entries()
@@ -281,7 +313,7 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
     assert_eq!(resources.snapshot().retained_bytes, before_frames);
     assert_eq!(
         std::fs::read_link(target.path().join("link")).unwrap(),
-        Path::new("dir/body")
+        Path::new(long_path)
     );
     assert!(matches!(
         output
@@ -312,6 +344,18 @@ fn digest_tree_copy_preserves_modes_links_and_rejects_same_bytes_inode_replaceme
         tree::capture(&source_io, &reservation, None, &resources, &scope, &|| true).unwrap();
     assert_eq!(first.entries(), replaced.entries());
     assert!(!first.same_host_capture(&replaced));
+    let state = replaced
+        .into_state(reservation.clone(), &resources)
+        .unwrap();
+    let equal_reservation = Arc::new(reservation.as_ref().clone());
+    assert_eq!(reservation, equal_reservation);
+    assert!(state.matches(&reservation, &resources));
+    assert!(!state.matches(&equal_reservation, &resources));
+    assert!(!state.matches(&reservation, &bank()));
+    drop((first, second, output, state));
+    assert_eq!(resources.snapshot().retained_bytes, before_capture);
+    drop(held);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 
 #[test]

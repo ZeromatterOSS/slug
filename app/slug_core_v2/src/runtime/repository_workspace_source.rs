@@ -89,15 +89,14 @@ impl RepositoryWorkspaceCommand {
             let captured = input.populate(&builder, scope, active)?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             let state_span = span(Stage::SourceState);
-            let (state, state_credit) =
-                captured.into_state(reservation.clone(), &self.resources)?;
+            let state = captured.into_state(reservation.clone(), &self.resources)?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(state_span) = state_span {
                 state_span.finish();
             }
             #[cfg(all(test, feature = "native-probe-observer"))]
             let finalize = span(Stage::SourceFinalize);
-            let launch = SourceFinalize::new(builder, state, state_credit, observer)?;
+            let launch = SourceFinalize::new(builder, state, observer)?;
             let finalized = process_owner::run(launch, self.launcher().platform()?, active).await?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             if let Some(finalize) = finalize {

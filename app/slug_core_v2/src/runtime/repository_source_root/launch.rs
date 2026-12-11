@@ -1,11 +1,11 @@
 //! Closed no-payload native source setup/finalization. No General operation or
 //! semantic process result is synthesized for immutable sources.
 use slug_bzlmod_v2::RepositorySourceSnapshotReservation as Reservation;
-use slug_bzlmod_v2::RepositorySourceSnapshotState as State;
 
 use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::process_owner::{self};
+use super::super::source::CapturedSourceState;
 use super::super::source::SealedSourceSnapshot;
 use super::super::source::SourceRootBuilder;
 use super::readonly_quota::WritableFinalizeParent;
@@ -196,8 +196,7 @@ pub(in crate::runtime::repository_physical_root) struct FinalizedSource {
 }
 pub(in crate::runtime::repository_physical_root) struct SourceFinalize {
     builder: SourceRootBuilder,
-    state: State,
-    state_credit: ResourceCredit,
+    state: CapturedSourceState,
     incoming: Option<SourceMountSeed>,
     writable_archive_parent: WritableFinalizeParent,
     pending: Option<readonly::ReadOnlyMountClone>,
@@ -209,12 +208,11 @@ pub(in crate::runtime::repository_physical_root) struct SourceFinalize {
 impl SourceFinalize {
     pub(in crate::runtime::repository_physical_root) fn new(
         mut builder: SourceRootBuilder,
-        state: State,
-        state_credit: ResourceCredit,
+        state: CapturedSourceState,
         observer: super::super::progress::command::RepositoryWorkspaceRetirementObserver,
     ) -> Result<Self, PhysicalRootError> {
         builder.check(&builder.scope, &|| true)?;
-        if state.reservation() != &builder.reservation {
+        if !state.matches(&builder.reservation, &builder.resources) {
             return Err(PhysicalRootError::Reservation);
         }
         let credit = builder.resources.reserve(
@@ -231,7 +229,6 @@ impl SourceFinalize {
         Ok(Self {
             builder,
             state,
-            state_credit,
             incoming: Some(incoming),
             writable_archive_parent,
             pending: None,

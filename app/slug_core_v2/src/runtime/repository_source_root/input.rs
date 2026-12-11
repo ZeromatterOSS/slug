@@ -524,6 +524,7 @@ impl SourceRootInput {
                 if !first.same_host_capture(&second) {
                     return Err(PhysicalRootError::Snapshot);
                 }
+                drop(second);
                 input.validate_name()?;
                 let output = builder.capture(scope, active)?;
                 if first.entries() != output.entries() {

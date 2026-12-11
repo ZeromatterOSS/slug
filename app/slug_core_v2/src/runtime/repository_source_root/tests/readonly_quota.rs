@@ -332,8 +332,7 @@ impl ProcessLaunch for CheckedFinalize {
 
 struct Fixture {
     builder: Option<SourceRootBuilder>,
-    state: Option<State>,
-    state_credit: Option<ResourceCredit>,
+    state: Option<CapturedSourceState>,
     command: RepositoryWorkspaceCommand,
     ticket: ReservedSourceSnapshot,
     actor: RepositoryMaterializer,
@@ -405,13 +404,12 @@ impl Fixture {
             ))
             .unwrap();
         let captured = input.populate(&builder, &scope, &|| true).unwrap();
-        let (state, state_credit) = captured
+        let state = captured
             .into_state(ticket.reservation().clone(), &resources)
             .unwrap();
         Self {
             builder: Some(builder),
             state: Some(state),
-            state_credit: Some(state_credit),
             command,
             ticket,
             actor,
@@ -442,7 +440,6 @@ impl Fixture {
             inner: SourceFinalize::new(
                 builder,
                 self.state.take().unwrap(),
-                self.state_credit.take().unwrap(),
                 self.command.retirement_observer(),
             )
             .unwrap(),
@@ -464,7 +461,6 @@ impl Fixture {
         let Self {
             builder,
             state,
-            state_credit,
             command,
             ticket,
             actor,
@@ -476,7 +472,6 @@ impl Fixture {
         } = self;
         drop(builder);
         drop(state);
-        drop(state_credit);
         let observer = command.retirement_observer();
         drop(command);
         assert!(
@@ -569,7 +564,6 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
     let Fixture {
         builder,
         state,
-        state_credit,
         command,
         ticket,
         actor,
@@ -581,7 +575,6 @@ fn native_small_source_contraction_keeps_original_identity_old_debit_until_reap_
     } = fixture;
     drop(builder);
     drop(state);
-    drop(state_credit);
     let observer = command.retirement_observer();
     drop(command);
     assert!(observer.wait_until(Instant::now() + Duration::from_secs(1)));

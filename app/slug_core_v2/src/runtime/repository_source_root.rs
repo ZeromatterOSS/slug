@@ -23,6 +23,7 @@ mod tree;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 pub(in crate::runtime) use input::SourceRootInput;
 pub(in crate::runtime) use reader::RepositorySourceReader;
+pub(in crate::runtime::repository_physical_root) use tree::CapturedSourceState;
 
 pub(in crate::runtime) struct RepositorySourceRoot {
     pub(super) file: File,
@@ -34,6 +35,7 @@ pub(in crate::runtime) struct RepositorySourceRoot {
     pub(super) origin_scope: Arc<SourceServiceScope>,
     anchor: MaterializationPathAnchor,
     verification_frames: Option<tree::RegularFileFrames>,
+    _state_credit: ResourceCredit,
     _credit: ResourceCredit,
 }
 impl std::fmt::Debug for RepositorySourceRoot {
@@ -425,25 +427,24 @@ impl SourceRootBuilder {
     }
     pub(super) fn seal(
         self,
-        expected: State,
+        paid_state: CapturedSourceState,
         host_observations: PathObservationEpoch,
         scope: &Arc<SourceServiceScope>,
         active: &(dyn Fn() -> bool + Sync),
     ) -> Result<SealedSourceSnapshot, PhysicalRootError> {
         self.check(scope, active)?;
-        if self.reservation != *expected.reservation() || self.seed.is_some() {
+        if !paid_state.matches(&self.reservation, &self.resources) || self.seed.is_some() {
             return Err(PhysicalRootError::Reservation);
         }
         let actual = self.capture(scope, active)?;
-        if actual.entries() != expected.entries() {
+        if actual.entries() != paid_state.entries() {
             return Err(PhysicalRootError::Snapshot);
         }
-        let retained = expected
-            .retained_storage_bytes()
-            .map_err(PhysicalRootError::Protocol)?;
-        let credit =
-            self.resources
-                .reserve(add(arc_bytes::<RepositorySourceRoot>()?, retained)?, 1, 0)?;
+        // The verified immutable State moves into the root intact with its
+        // existing credit. The new root allocation and FD have their own debit.
+        let credit = self
+            .resources
+            .reserve(arc_bytes::<RepositorySourceRoot>()?, 1, 0)?;
         let receipt = self.resources.reserve(
             add(
                 std::mem::size_of::<SealedSourceSnapshot>(),
@@ -463,9 +464,10 @@ impl SourceRootBuilder {
             mount_lease::readonly::check_readonly(&self.file).ok()?;
             actual.retain_regular_frames(&self.resources)
         });
+        let (state, state_credit) = paid_state.into_parts();
         let root = Arc::new(RepositorySourceRoot {
             file: self.file,
-            state: expected,
+            state,
             identity: self.identity,
             frozen_archive_quota: self.frozen_archive_quota,
             resources: self.resources,
@@ -473,6 +475,7 @@ impl SourceRootBuilder {
             origin_scope: self.scope,
             anchor,
             verification_frames,
+            _state_credit: state_credit,
             _credit: credit,
         });
         Ok(SealedSourceSnapshot {

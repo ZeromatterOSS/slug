@@ -21,9 +21,49 @@ pub(in crate::runtime::repository_physical_root) struct CapturedTree {
     _credit: ResourceCredit,
 }
 
+/// The immutable snapshot and the byte credit admitted for its exact allocation.
+pub(in crate::runtime::repository_physical_root) struct CapturedSourceState {
+    state: State,
+    resources: Arc<RepositoryRootResources>,
+    credit: ResourceCredit,
+}
+
+impl CapturedSourceState {
+    pub(in crate::runtime::repository_physical_root) fn matches(
+        &self,
+        reservation: &Arc<Reservation>,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> bool {
+        Arc::ptr_eq(self.state.reservation(), reservation)
+            && Arc::ptr_eq(&self.resources, resources)
+    }
+
+    pub(super) fn entries(&self) -> &[Entry] {
+        self.state.entries()
+    }
+
+    pub(super) fn into_parts(self) -> (State, ResourceCredit) {
+        (self.state, self.credit)
+    }
+}
+
 struct WalkEntry {
     entry: Entry,
     frame: RootedFrame,
+}
+
+const WALK_ROW_BYTES: usize = REPOSITORY_SOURCE_SNAPSHOT_ENTRIES * std::mem::size_of::<WalkEntry>();
+// CompactString 0.8 stores these short capacities inline in the heap descriptor.
+// A spill has a 32-byte minimum on 64-bit, covered by two words per owned string.
+const TEXT_STORAGE_BYTES: usize = REPOSITORY_SOURCE_SNAPSHOT_NAMES
+    + 2 * REPOSITORY_SOURCE_SNAPSHOT_ENTRIES * (2 * std::mem::size_of::<usize>());
+
+fn spilled_name_bytes(value: &CompactString) -> usize {
+    if value.is_heap_allocated() {
+        value.capacity()
+    } else {
+        0
+    }
 }
 
 pub(super) struct RegularFileFrames {
@@ -85,12 +125,16 @@ impl CapturedTree {
         self,
         reservation: Arc<Reservation>,
         resources: &Arc<RepositoryRootResources>,
-    ) -> Result<(State, ResourceCredit), PhysicalRootError> {
+    ) -> Result<CapturedSourceState, PhysicalRootError> {
         let bytes = State::retained_storage_bytes_for(&reservation, &self.entries)
             .map_err(PhysicalRootError::Protocol)?;
         let credit = resources.reserve(bytes, 0, 0)?;
         let state = State::new(reservation, self.entries).map_err(PhysicalRootError::Protocol)?;
-        Ok((state, credit))
+        Ok(CapturedSourceState {
+            state,
+            resources: resources.clone(),
+            credit,
+        })
     }
 }
 
@@ -156,7 +200,7 @@ fn capture_tree(
         CaptureAccess::Native(active) => (None, active, Some(active)),
     };
     check(scope, active)?;
-    let credit = resources.reserve(8 * 1024 * 1024, 0, 0)?;
+    let mut credit = resources.reserve(WALK_ROW_BYTES + TEXT_STORAGE_BYTES, 0, 0)?;
     // The native scan can hold one parent alongside a rooted read (up to
     // three temporary FDs). Ordinary copying uses one output FD instead.
     // Lookahead workers reserve their own descriptors.
@@ -185,6 +229,7 @@ fn capture_tree(
     let mut digest_parent: Option<(usize, DigestParent<'_, '_>)> = None;
     let mut total = 0u64;
     let mut names = 0usize;
+    let mut spilled_names = 0usize;
     let mut index = 0;
     while index < walk.len() {
         check(scope, active)?;
@@ -219,6 +264,10 @@ fn capture_tree(
                         joined.push('/');
                     }
                     joined.push_str(name);
+                    spilled_names = spilled_names
+                        .checked_add(spilled_name_bytes(&joined))
+                        .filter(|n| *n <= TEXT_STORAGE_BYTES)
+                        .ok_or_else(|| io::Error::other("source name storage limit"))?;
                     let node = match stat.st_mode & libc::S_IFMT {
                         libc::S_IFDIR => Node::Directory,
                         libc::S_IFREG
@@ -323,7 +372,13 @@ fn capture_tree(
                 if !framed.matches(&source.lstat(path)?) {
                     return Err(PhysicalRootError::Snapshot);
                 }
-                entry.replace_node(Node::Link(CompactString::new(target)));
+                let target =
+                    CompactString::try_new(target).map_err(|_| PhysicalRootError::Resource)?;
+                spilled_names = add(spilled_names, spilled_name_bytes(&target))?;
+                if spilled_names > TEXT_STORAGE_BYTES {
+                    return Err(PhysicalRootError::Resource);
+                }
+                entry.replace_node(Node::Link(target));
             }
         }
         index += 1;
@@ -339,6 +394,11 @@ fn capture_tree(
     // Preserve canonical path/frame association for the Local Host rewalk and
     // the native sealed owner. Frames never enter the semantic Source state.
     walk.sort_unstable_by(|a, b| a.entry.path().cmp(b.entry.path()));
+    // The original walk Vec remains allocated as its entries move to the
+    // output. Prepay both output arrays while the walk is still fully covered.
+    let output_rows =
+        walk.len() * (std::mem::size_of::<Entry>() + std::mem::size_of::<RootedFrame>());
+    credit.grow_bytes(output_rows)?;
     let mut entries = walk_storage(walk.len())?;
     let mut frames = walk_storage(walk.len())?;
     for WalkEntry { entry, frame } in walk {
@@ -348,6 +408,9 @@ fn capture_tree(
     State::retained_storage_bytes_for(reservation, &entries)
         .map_err(PhysicalRootError::Protocol)?;
     check(scope, active)?;
+    // The IntoIter and walk storage have dropped. The existing heap strings
+    // moved with their rows, so only the observed capacities stay charged.
+    credit.shrink_retained_to(add(output_rows, spilled_names)?)?;
     Ok(CapturedTree {
         entries,
         frames,
