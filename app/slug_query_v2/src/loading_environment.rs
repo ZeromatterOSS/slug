@@ -46,6 +46,7 @@ use slug_loading_v2::keys::PackageLoadKey;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathNodeKind;
+use slug_workspace_v2::PathObservationAccumulator;
 use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathOutcome;
@@ -101,7 +102,7 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     root_workspace: Option<NormalizedAbsolutePath>,
     preparation_needs: Option<LoadingPreparationNeeds>,
     observation_outer: Option<ObservedPathFrontierError>,
-    observations: PathObservationEpoch,
+    observations: PathObservationAccumulator,
     observation_mode: QueryObservationMode,
     policy: QueryPolicy,
     evaluation_graph: ResolvedGraph<QueryLabel>,
@@ -123,7 +124,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             root_workspace: None,
             preparation_needs: None,
             observation_outer: None,
-            observations: PathObservationEpoch::empty(),
+            observations: PathObservationAccumulator::default(),
             observation_mode: QueryObservationMode::Legacy,
             policy,
             evaluation_graph: ResolvedGraph::new(),
@@ -145,7 +146,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             root_workspace: Some(workspace),
             preparation_needs: None,
             observation_outer: None,
-            observations: PathObservationEpoch::empty(),
+            observations: PathObservationAccumulator::default(),
             observation_mode: QueryObservationMode::Legacy,
             policy,
             evaluation_graph: ResolvedGraph::new(),
@@ -164,7 +165,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     ) -> Self {
         let mut environment = Self::new_root(ctx, workspace, policy);
         environment.observation_mode = QueryObservationMode::Observed;
-        environment.observations = observations;
+        environment.observations = observations.into();
         environment
     }
 
@@ -177,19 +178,13 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     pub(crate) fn take_observations(&mut self) -> PathObservationEpoch {
-        std::mem::replace(&mut self.observations, PathObservationEpoch::empty())
+        std::mem::take(&mut self.observations).finish()
     }
 
     fn merge_observations(&mut self, incoming: &PathObservationEpoch) -> Result<(), QueryError> {
-        self.observations = PathObservationEpoch::from_shared(
-            self.observations
-                .observations()
-                .iter()
-                .chain(incoming.observations())
-                .map(|(demand, result)| (demand.dupe(), result.dupe())),
-        )
-        .map_err(|error| self.observation_restart(error.into()))?;
-        Ok(())
+        self.observations
+            .merge(incoming)
+            .map_err(|error| self.observation_restart(error.into()))
     }
 
     fn observation_restart(&mut self, error: ObservedPathFrontierError) -> QueryError {
@@ -1871,6 +1866,87 @@ mod tests {
     use slug_workspace_v2::WorkspaceRawSnapshotKey;
 
     use super::*;
+
+    #[tokio::test]
+    async fn loading_query_accumulates_exact_observations_and_rejects_conflicts_in_order() {
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let mut transaction = dice.updater().commit().await;
+        let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+        let demand = |path| {
+            Demand::new(
+                PathObservationNamespace::Host,
+                NormalizedAbsolutePath::new(path).unwrap(),
+                Operation::FileBytes,
+            )
+        };
+        let result = |body: &[u8]| {
+            Arc::new(Observation::FileBytes(OperationResult::Present(Arc::from(
+                body,
+            ))))
+        };
+        let z = demand("/workspace/z");
+        let b = demand("/workspace/b");
+        let a = demand("/workspace/a");
+        let first_z = result(b"first");
+        let base = Epoch::from_shared([(z.dupe(), first_z.clone())]).unwrap();
+        let equal_again = Epoch::from_shared([(z.dupe(), result(b"first"))]).unwrap();
+        let distinct_b = result(b"second");
+        let growth =
+            Epoch::from_shared([(z.dupe(), result(b"first")), (b.dupe(), distinct_b.clone())])
+                .unwrap();
+        let old_union = |left: &Epoch, right: &Epoch| {
+            Epoch::from_shared(
+                left.observations()
+                    .iter()
+                    .chain(right.observations())
+                    .map(|(demand, result)| (demand.dupe(), result.dupe())),
+            )
+        };
+
+        let mut environment = LoadingQueryEnvironment::new_root_observed(
+            &mut transaction,
+            workspace,
+            QueryPolicy::default(),
+            base.dupe(),
+        );
+        for _ in 0..3 {
+            environment.merge_observations(&equal_again).unwrap();
+        }
+        assert!(environment.take_observations().shares_observations(&base));
+        assert!(environment.take_observations().observations().is_empty());
+
+        environment.merge_observations(&base).unwrap();
+        environment.merge_observations(&growth).unwrap();
+        environment.merge_observations(&equal_again).unwrap();
+        let expected = old_union(&base, &growth).unwrap();
+        let competing = Epoch::from_shared([
+            (z.dupe(), result(b"changed")),
+            (a.dupe(), result(b"new")),
+            (b.dupe(), result(b"changed")),
+        ])
+        .unwrap();
+        let conflict = old_union(&expected, &competing).unwrap_err();
+        assert_eq!(
+            conflict,
+            slug_workspace_v2::PathObservationEpochError::ConflictingDemand(b.dupe()),
+        );
+        assert!(
+            environment
+                .merge_observations(&competing)
+                .unwrap_err()
+                .is_observation_restart()
+        );
+        assert_eq!(
+            environment.take_observation_outer(),
+            Some(ObservedPathFrontierError::from(conflict)),
+        );
+
+        let actual = environment.take_observations();
+        assert_eq!(actual, expected);
+        assert!(Arc::ptr_eq(actual.get(&z).unwrap(), &first_z));
+        assert!(Arc::ptr_eq(actual.get(&b).unwrap(), &distinct_b));
+        assert!(actual.get(&a).is_none());
+    }
 
     struct AttrScratch(PathBuf);
 

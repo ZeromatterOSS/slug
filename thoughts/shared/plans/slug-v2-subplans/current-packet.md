@@ -90,9 +90,9 @@ At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
 Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
 needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
-At `37db45534`, Aquery exits 0, seals 401,261 declarations, and emits the
-319-line Rustc parameter projection. Action fields refuse visits at ordinal
-3,175. Cquery physical observation admission is 3,322,291 bytes short.
+`37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
+`84df89541` reaches Query's deadline and 1,133 CrateInfo carriers in Cquery.
+A 2 GiB immutable root opening evicts packed Clippy before Aquery replay.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
