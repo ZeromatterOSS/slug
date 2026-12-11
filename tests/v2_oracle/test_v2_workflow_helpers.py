@@ -852,6 +852,59 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(actions, [action])
         self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
         self.assertEqual(producers, ["b" * 64])
+
+        # Use the same public Stage 1 acceptance path for each corrupt lane.
+        # A nonempty Action Cache appears only after the mocked Build returns.
+        for fault in ("direct_local", "cold_hits", "foreign_action"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                digests = root / "ac/content/d2"
+                digests.mkdir(parents=True)
+                digests.with_name("s2").mkdir()
+                image = (7, 9)
+                binary = Path(sys.executable)
+                daemon = SimpleNamespace(binary=image, sample=lambda: 1)
+                custody = SimpleNamespace(scratch=root, checkout=root)
+                options = SimpleNamespace(
+                    profile=root, repo_env=["PATH=/usr/bin"], stage0=binary,
+                    stage0_digest="actor", nativelink=binary, cas_retention_bytes=1,
+                    disk_growth_bytes=1 << 30, timeout=1, report=mock.Mock(),
+                )
+                cold = dict(row, direct_local_actions=int(fault == "direct_local"))
+                cold["bootstrap_receipt"] = dict(row["bootstrap_receipt"])
+                if fault != "cold_hits":
+                    cold.update(ac_hits=0, ac_misses=1)
+                    cold["bootstrap_receipt"]["cache_hits_by_action"] = [False]
+
+                def build(*_args, **_kwargs):
+                    key = "b" * 64 if fault == "foreign_action" else "a" * 64
+                    (digests / f"{key}-1-0").write_bytes(b"worker record")
+                    wire = json.dumps(cold, separators=(",", ":")).encode()
+                    return subprocess.CompletedProcess([], 0, b"", wire)
+
+                with mock.patch.multiple(
+                    public_bootstrap,
+                    profile_flags=mock.Mock(return_value=([], "profile", "worker")),
+                    verified_elf=mock.Mock(return_value=(image, 0o555)),
+                    _stage_with_native_store=mock.Mock(return_value=nullcontext((root, root))),
+                    start_nativelink=mock.Mock(return_value=SimpleNamespace(root=root, endpoint="local")),
+                    stop_nativelink=mock.Mock(),
+                    InstalledDaemon=mock.Mock(return_value=nullcontext(daemon)),
+                    capture=mock.Mock(side_effect=build),
+                    publication=mock.Mock(return_value=((root / "unused", image), {})),
+                    graph_capture=mock.Mock(),
+                    _cache_records=mock.Mock(wraps=public_bootstrap._cache_records),
+                ):
+                    expected = "unreported" if fault == "foreign_action" else "cache disposition"
+                    with self.assertRaisesRegex(RuntimeError, expected):
+                        public_bootstrap.run_stages(custody, options)
+                    checks = [call.args[1] for call in public_bootstrap._cache_records.call_args_list]
+                    self.assertEqual(checks, [[], [action]] if fault == "foreign_action" else [[]])
+                    self.assertEqual(public_bootstrap.publication.call_count, int(fault == "foreign_action"))
+                    public_bootstrap.graph_capture.assert_not_called()
+                    public_bootstrap.capture.assert_called_once()
+                    public_bootstrap.stop_nativelink.assert_called_once()
+
         row["bootstrap_receipt"]["producer_sha256"] = [None]
         with self.assertRaisesRegex(RuntimeError, "producer fingerprints"):
             public_bootstrap.build_receipt(receipt(), warm=True)
