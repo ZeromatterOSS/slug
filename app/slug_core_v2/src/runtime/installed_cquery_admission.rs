@@ -146,7 +146,7 @@ impl InstalledCqueryAdmission {
     pub(super) fn tool_policy(
         &self,
         observed: &ObservedSelectedExtensionScratchPrefix,
-    ) -> Result<SelectedToolSourcesPolicy, NativeDemandSessionError> {
+    ) -> Result<(SelectedToolSourcesPolicy, bool), NativeDemandSessionError> {
         let refused = || NativeDemandSessionError::SelectedExtensionProcessRefused;
         let site = observed.execute_site().ok_or_else(refused)?;
         let prefix = observed.prefix();
@@ -203,8 +203,44 @@ impl InstalledCqueryAdmission {
                 return Err(refused());
             }
         }
-        Ok(admission.tools)
+        Ok((
+            admission.tools,
+            self.has_immediate_successor(owner, prefix.process_index()),
+        ))
     }
+
+    fn has_immediate_successor(&self, owner: &CanonicalRepoName, ordinal: usize) -> bool {
+        ordinal.checked_add(1).is_some_and(|next| {
+            self.executions
+                .iter()
+                .any(|record| &record.site.owner == owner && record.site.ordinal == next)
+        })
+    }
+}
+
+#[test]
+fn tool_image_reuse_requires_the_next_admitted_execute_of_the_same_owner() {
+    let admission = InstalledCqueryAdmission::parse(
+        concat!(
+            "slug-cquery-admission-v1\n",
+            "execute\t@@rules_rust++crate\t@@rules_rust+//:ext.bzl\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\t0\t1\t1\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\tgenerate\t2\t-\t-\n",
+            "execute\t@@other+ext\t@@other+//:ext.bzl\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\t0\t1\t2\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\tgenerate\t2\t-\t-\n",
+            "execute\t@@rules_rust++crate\t@@rules_rust+//:ext.bzl\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\t0\t1\t3\t",
+            "0000000000000000000000000000000000000000000000000000000000000000\tgenerate\t2\t-\t-\n",
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let owner = CanonicalRepoName::parse("@@rules_rust++crate").unwrap();
+    assert!(admission.has_immediate_successor(&owner, 0));
+    assert!(!admission.has_immediate_successor(&owner, 1));
+    assert!(admission.has_immediate_successor(&owner, 2));
+    assert!(!admission.has_immediate_successor(&owner, 3));
 }
 
 impl ExecuteAdmission {

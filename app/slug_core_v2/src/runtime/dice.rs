@@ -7596,11 +7596,16 @@ impl WorkspaceRuntime {
     fn drive_guarded_command_attempts<'a, R: NativeCommandRoot>(
         &'a self,
         root: R,
-        mut guard: NativeDemandAbortGuard<'a>,
+        guard: NativeDemandAbortGuard<'a>,
         selected_scope: Option<&Arc<source_service::SourceServiceScope>>,
         mut first_preparation: Option<&mut guest_namespace::SelectedExtensionPreparation>,
         callback_output: Option<&NativeCallbackOutput<'_>>,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
+        // A selected revision can commit before publication fails or unwinds.
+        // Declare its path credit first so the local guard restores before refund.
+        #[cfg(target_os = "linux")]
+        let mut publishing_path_credit = None;
+        let mut guard = guard;
         if root.requires_workspace_status_inputs() {
             let raw = match self.process_host.workspace_status_inputs() {
                 Ok(raw) => raw,
@@ -7648,10 +7653,6 @@ impl WorkspaceRuntime {
                 return guard.abort(error);
             }
             let attempt_root = root.clone();
-            // A selected revision can commit before a later publication error.
-            // Keep its aliased path inputs paid through the outer rollback drain.
-            #[cfg(target_os = "linux")]
-            let mut _publishing_path_credit = None;
             // Fixed Diagnostic acquisition owns its own scoped waits. Use the
             // command clock for fresh and shared native scopes across retries.
             let command = guard.command();
@@ -7895,7 +7896,7 @@ impl WorkspaceRuntime {
                         };
                         #[cfg(target_os = "linux")]
                         {
-                            _publishing_path_credit =
+                            publishing_path_credit =
                                 prepared.snapshot._command_paths_credit.clone();
                         }
                         if let Some(observations) = attempt_root.observations(&terminal) {
@@ -8300,6 +8301,10 @@ impl WorkspaceRuntime {
                     if revision_retries >= MAX_NATIVE_REVISION_RETRIES {
                         return guard.abort(NativeDemandSessionError::RevisionInternalNonProgress);
                     }
+                    // Both revision retries discarded the selected updater.
+                    // Its transaction and cancelled work have now drained.
+                    #[cfg(target_os = "linux")]
+                    drop(publishing_path_credit.take());
                 }
                 CommandAttemptResult::Terminal(terminal, prepared, terminal_root_count) => {
                     begin_probe_phase!(acceptance_phase, self, FinalAcceptance);

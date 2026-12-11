@@ -417,14 +417,29 @@ impl<'a> ActiveSelectedExtension<'a> {
     }
 
     #[cfg(all(
+        test,
         target_os = "linux",
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
     pub(super) fn resume_ordinary<R: NativeCommandRoot>(
+        self,
+        root: R,
+        replay: &SelectedProcessReplay,
+    ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
+        self.resume_ordinary_with_tool_image_reuse(root, replay, true)
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    fn resume_ordinary_with_tool_image_reuse<R: NativeCommandRoot>(
         mut self,
         root: R,
         replay: &SelectedProcessReplay,
+        retain_tool_images: bool,
     ) -> Result<NativeCommandOutcome<'a, R::Terminal>, NativeDemandSessionError> {
         let records = self.verify_replay(replay)?;
         let command = self.guard.command();
@@ -445,7 +460,9 @@ impl<'a> ActiveSelectedExtension<'a> {
             .refresh_ordinary_extension_inputs(replay.command_scope().work_deadline())
             .map_err(selected_scratch_source::repository_execute_refresh_context)?;
 
-        let previous_images = if self.view.is_valid() {
+        // These leases are only candidates for a fresh authenticated successor.
+        // After the final admitted Execute they can retire before graph evaluation.
+        let previous_images = if retain_tool_images && self.view.is_valid() {
             self.view.0.get().sources.tools().captured_images()
         } else {
             [None, None, None]
@@ -770,7 +787,7 @@ impl WorkspaceRuntime {
             let mut previous = claim
                 .predecessor()
                 .map_err(|error| step_error("checking the predecessor of", error))?;
-            let tool_policy = admission.tool_policy(&claim.observed)?;
+            let (tool_policy, retain_tool_images) = admission.tool_policy(&claim.observed)?;
             let mut active = claim
                 .prepare(tool_policy)
                 .map_err(|error| step_error("preparing", error))?;
@@ -788,15 +805,17 @@ impl WorkspaceRuntime {
                 result.entries().len(),
             );
             drop(observation);
-            outcome = active.resume_ordinary(root.clone(), &replay).map_err(|error| {
-                let (code, stdout, stderr, entries) = completion;
-                step_error(
-                    &format!(
-                        "resuming after authorized result (exit {code}, {stdout}/{stderr} stdout/stderr bytes, {entries} captured entries) from"
-                    ),
-                    error,
-                )
-            })?;
+            outcome = active
+                .resume_ordinary_with_tool_image_reuse(root.clone(), &replay, retain_tool_images)
+                .map_err(|error| {
+                    let (code, stdout, stderr, entries) = completion;
+                    step_error(
+                        &format!(
+                            "resuming after authorized result (exit {code}, {stdout}/{stderr} stdout/stderr bytes, {entries} captured entries) from"
+                        ),
+                        error,
+                    )
+                })?;
         }
     }
 
