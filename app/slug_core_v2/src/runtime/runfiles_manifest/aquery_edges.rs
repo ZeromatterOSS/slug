@@ -116,6 +116,7 @@ pub(super) struct EdgeAction {
     pub(super) family: String,
     // Slots are sorted by exact bin-relative or tagged non-bin names.
     pub(super) outputs: Vec<OutputPath>,
+    pub(super) solib_portable_output: Option<Box<str>>,
     // None records a consumer for which the typed input projection is unavailable.
     // Boxed slices have no spare capacity in the retained membership bank.
     pub(super) inputs: Option<Box<[PackedInputRef]>>,
@@ -160,10 +161,59 @@ impl SourcePaths {
     }
 }
 
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum OutputPairingKey<'a> {
+    Exact(&'a [OutputPath]),
+    PortableSolib(&'a str),
+}
+
 impl EdgeAction {
-    fn key(&self) -> (&str, ConfigurationRole, &str, &[OutputPath]) {
-        (&self.owner, self.role, &self.family, &self.outputs)
+    fn key(&self) -> (&str, ConfigurationRole, &str, OutputPairingKey<'_>) {
+        let outputs = self.solib_portable_output.as_deref().map_or(
+            OutputPairingKey::Exact(&self.outputs),
+            OutputPairingKey::PortableSolib,
+        );
+        (&self.owner, self.role, &self.family, outputs)
     }
+}
+
+/// Verify the unshortened, non-preserved and non-consumer-prefixed naming
+/// class. Bazel 9.2 adds its requesting configuration's ST suffix to the
+/// native SONAME; the immutable producer input and literal path stay intact.
+pub(super) fn portable_solib_output(
+    input: &str,
+    output: &str,
+    bazel_mnemonic: Option<&str>,
+) -> Option<Box<str>> {
+    if input.len() > 252 || !input.is_ascii() || input.starts_with("_solib_") {
+        return None;
+    }
+    let (directory, filename) = output.split_once('/')?;
+    if directory.strip_prefix("_solib_")?.is_empty() || filename.len() > 255 || !filename.is_ascii()
+    {
+        return None;
+    }
+    let native = slug_build_api_v2::SolibSymlinkSpec::slug_native_soname(input);
+    let name = if let Some(transition) =
+        bazel_mnemonic.and_then(|mnemonic| mnemonic.find("ST-").map(|index| &mnemonic[index..]))
+    {
+        let hash = transition.strip_prefix("ST-")?;
+        if hash.len() != 12
+            || !hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return None;
+        }
+        let literal = filename
+            .strip_prefix("lib")?
+            .strip_prefix(transition)?
+            .strip_prefix('_')?;
+        literal == native.strip_prefix("lib")?
+    } else {
+        filename == native
+    };
+    name.then(|| format!("{directory}/{native}").into_boxed_str())
 }
 
 impl EdgeGraph {
@@ -205,6 +255,19 @@ impl EdgeGraph {
                     return Err("declared edge output name outside its bound".into());
                 }
                 bytes += path.len();
+            }
+            if let Some(portable) = &action.solib_portable_output {
+                if action.family != "SolibSymlink"
+                    || action.config_id == 0
+                    || !matches!(action.outputs.as_slice(), [OutputPath::Bin(_)])
+                    || !action.source_inputs.is_empty()
+                    || action.repeated != 0
+                    || portable.len() > MAX_PATH_BYTES
+                    || !matches!(action.inputs.as_deref(), Some([input]) if matches!(input.unpack(), InputRef::Produced { .. }))
+                {
+                    return Err("invalid portable Solib declaration".into());
+                }
+                bytes += portable.len();
             }
             if let Some(source) = &action.source_symlink {
                 if source.path.len() > MAX_PATH_BYTES || source.platform.len() > MAX_PATH_BYTES {
@@ -258,17 +321,6 @@ impl EdgeGraph {
         });
         order
     }
-
-    fn declaration_order(&self) -> Result<Vec<usize>, String> {
-        let order = self.sorted_declaration_indices();
-        if order
-            .windows(2)
-            .any(|pair| self.actions[pair[0]].key() == self.actions[pair[1]].key())
-        {
-            return Err("ambiguous configured action declarations".into());
-        }
-        Ok(order)
-    }
 }
 
 fn output_text(output: &OutputPath) -> &str {
@@ -290,6 +342,60 @@ impl Pairing {
     }
 }
 
+// One side-local action index per exact shared declaration class. Local
+// config IDs group rows only. They never order or disambiguate matches.
+struct ConfigurationDeclarations {
+    role: ConfigurationRole,
+    members: Vec<(u16, usize)>,
+}
+
+impl ConfigurationDeclarations {
+    fn add(
+        groups: &mut BTreeMap<usize, Self>,
+        action: &EdgeAction,
+        class: u16,
+        index: usize,
+    ) -> Result<(), String> {
+        let group = groups.entry(action.config_id).or_insert_with(|| Self {
+            role: action.role,
+            members: Vec::new(),
+        });
+        if group.role != action.role {
+            return Err("declared configuration ID has inconsistent roles".into());
+        }
+        if group
+            .members
+            .last()
+            .is_some_and(|(previous, _)| *previous == class)
+        {
+            return Err("ambiguous configured action declarations within one configuration".into());
+        }
+        group.members.push((class, index));
+        Ok(())
+    }
+
+    fn cmp_incidence(&self, other: &Self) -> Ordering {
+        self.role.cmp(&other.role).then_with(|| {
+            self.members
+                .iter()
+                .map(|(class, _)| class)
+                .cmp(other.members.iter().map(|(class, _)| class))
+        })
+    }
+
+    fn unique_incidence(groups: BTreeMap<usize, Self>) -> Result<Vec<Self>, String> {
+        let mut groups = groups.into_values().collect::<Vec<_>>();
+        groups.sort_unstable_by(Self::cmp_incidence);
+        if groups
+            .windows(2)
+            .any(|pair| pair[0].cmp_incidence(&pair[1]).is_eq())
+        {
+            return Err("ambiguous configuration declaration incidence".into());
+        }
+        Ok(groups)
+    }
+}
+
 fn pair_actions(bazel: &EdgeGraph, slug: &EdgeGraph) -> Result<(Vec<usize>, usize, usize), String> {
     bazel.validate()?;
     slug.validate()?;
@@ -300,18 +406,25 @@ fn pair_actions(bazel: &EdgeGraph, slug: &EdgeGraph) -> Result<(Vec<usize>, usiz
             slug.actions.len()
         ));
     }
-    let mut counterparts = vec![0; bazel.actions.len()];
-    let mut configurations = Pairing::default();
-    let mut owners = Pairing::default();
-    let mut source_symlinks = 0;
-    for (left_index, right_index) in bazel
-        .declaration_order()?
+
+    // The exact sorted multisets give both sides the same declaration class
+    // ordinals. The per-configuration comparison needs only compact indices
+    // and does not copy any declaration strings, outputs, or edge membership.
+    const _: () = assert!(MAX_ACTIONS <= u16::MAX as usize);
+    let mut prior = None;
+    let mut class = 0;
+    let mut bazel_groups = BTreeMap::new();
+    let mut slug_groups = BTreeMap::new();
+    for (ordinal, (left_index, right_index)) in bazel
+        .sorted_declaration_indices()
         .into_iter()
-        .zip(slug.declaration_order()?)
+        .zip(slug.sorted_declaration_indices())
+        .enumerate()
     {
         let left = &bazel.actions[left_index];
         let right = &slug.actions[right_index];
-        if left.key() != right.key() {
+        let key = left.key();
+        if key != right.key() {
             return Err(format!(
                 "declared edge action differs: Bazel {} {}, Slug {} {}",
                 clipped(&left.owner),
@@ -320,35 +433,56 @@ fn pair_actions(bazel: &EdgeGraph, slug: &EdgeGraph) -> Result<(Vec<usize>, usiz
                 right.family,
             ));
         }
-        if !configurations.bind(left.config_id, right.config_id)
-            || !owners.bind(left.owner_id, right.owner_id)
-        {
-            return Err(format!(
-                "non-bijective configuration or owner at {}",
-                clipped(&left.owner)
-            ));
+        if prior != Some(key) {
+            class = ordinal as u16;
+            prior = Some(key);
         }
-        if right.repeated != 0 {
-            return Err("unproven shared Slug declaration".into());
-        }
-        if left.repeated != 0 {
-            if left.family != "Symlink"
-                || left.outputs.len() != 1
-                || left.source_symlink.is_none()
-                || left.source_symlink != right.source_symlink
-                || left.inputs.as_deref() != Some(&[])
-                || right.inputs.as_deref() != Some(&[])
-            {
-                return Err(format!(
-                    "shared source symlink differs at {}",
-                    clipped(&left.owner)
-                ));
-            }
-            source_symlinks += left.repeated;
-        }
-        counterparts[left_index] = right_index;
+        ConfigurationDeclarations::add(&mut bazel_groups, left, class, left_index)?;
+        ConfigurationDeclarations::add(&mut slug_groups, right, class, right_index)?;
     }
-    Ok((counterparts, configurations.forward.len(), source_symlinks))
+
+    let bazel_groups = ConfigurationDeclarations::unique_incidence(bazel_groups)?;
+    let slug_groups = ConfigurationDeclarations::unique_incidence(slug_groups)?;
+    let config_count = bazel_groups.len();
+    if config_count != slug_groups.len() {
+        return Err("non-bijective configuration declaration incidence".into());
+    }
+    let mut counterparts = vec![0; bazel.actions.len()];
+    let mut owners = Pairing::default();
+    let mut source_symlinks = 0;
+    for (left, right) in bazel_groups.into_iter().zip(slug_groups) {
+        if !left.cmp_incidence(&right).is_eq() {
+            return Err("non-bijective configuration declaration incidence".into());
+        }
+        for ((_, left_index), (_, right_index)) in left.members.into_iter().zip(right.members) {
+            let left = &bazel.actions[left_index];
+            let right = &slug.actions[right_index];
+            if !owners.bind(left.owner_id, right.owner_id) {
+                return Err(format!("non-bijective owner at {}", clipped(&left.owner)));
+            }
+            if right.repeated != 0 {
+                return Err("unproven shared Slug declaration".into());
+            }
+            if left.repeated != 0 {
+                if left.family != "Symlink"
+                    || left.outputs.len() != 1
+                    || left.source_symlink.is_none()
+                    || left.source_symlink != right.source_symlink
+                    || left.inputs.as_deref() != Some(&[])
+                    || right.inputs.as_deref() != Some(&[])
+                {
+                    return Err(format!(
+                        "shared source symlink differs at {}",
+                        clipped(&left.owner)
+                    ));
+                }
+                source_symlinks += left.repeated;
+            }
+            counterparts[left_index] = right_index;
+        }
+    }
+
+    Ok((counterparts, config_count, source_symlinks))
 }
 
 fn clipped(text: &str) -> &str {
@@ -646,8 +780,21 @@ pub(super) fn compare_generated_edges_and_pair(
     let mut bazel_memberships = 0;
     let mut slug_memberships = 0;
     let mut translated = Vec::new();
+    let mut portable_solib_names_differ = 0;
+    let mut first_portable_solib_difference = None;
     for (left, &index) in bazel.actions.iter().zip(&counterparts) {
         let right = &slug.actions[index];
+        if left.solib_portable_output.is_some() && left.outputs != right.outputs {
+            portable_solib_names_differ += 1;
+            if first_portable_solib_difference.is_none() {
+                first_portable_solib_difference = Some(json!({
+                    "owner": clipped(&left.owner),
+                    "role": left.role.name(),
+                    "bazel": clipped(output_text(&left.outputs[0])),
+                    "slug": clipped(output_text(&right.outputs[0])),
+                }));
+            }
+        }
         let (Some(left_inputs), Some(right_inputs)) = (&left.inputs, &right.inputs) else {
             families.entry(&left.family).or_default().unsupported += 1;
             continue;
@@ -701,6 +848,8 @@ pub(super) fn compare_generated_edges_and_pair(
         "paired_actions": bazel.actions.len(),
         "paired_configurations": configurations,
         "shared_bazel_symlink_occurrences": shared_bazel_symlinks,
+        "portable_solib_names_differ": portable_solib_names_differ,
+        "first_portable_solib_difference": first_portable_solib_difference,
         "comparable_consumers": comparable_consumers,
         "differing_consumers": differing_consumers,
         "unsupported_consumers": unsupported_consumers,
@@ -726,6 +875,7 @@ mod tests {
             role: ConfigurationRole::Target,
             family: "Rustc".to_owned(),
             outputs: vec![OutputPath::Bin("pkg/library.rlib".to_owned())],
+            solib_portable_output: None,
             inputs: Some(Box::default()),
             source_inputs: Box::default(),
             source_symlink: None,
@@ -738,6 +888,57 @@ mod tests {
             .into_iter()
             .map(|input| input.pack().unwrap())
             .collect()
+    }
+
+    #[test]
+    fn portable_solib_pair_requires_both_names_and_the_exact_producer() {
+        let input = "external/example+/pkg/libexample.so";
+        let bazel_path = "_solib_k8/libST-16a2a7ce0b74_external_Sexample+_Spkg_Slibexample.so";
+        let slug_path = "_solib_k8/libexternal_Sexample+_Spkg_Slibexample.so";
+        let mnemonic = "k8-opt-ST-16a2a7ce0b74";
+        let bazel_name = portable_solib_output(input, bazel_path, Some(mnemonic)).unwrap();
+        let slug_name = portable_solib_output(input, slug_path, None).unwrap();
+        assert_eq!(bazel_name, slug_name);
+        assert!(portable_solib_output(input, bazel_path, Some("k8-opt-ST-aaaaaaaaaaaa")).is_none());
+        assert!(portable_solib_output(input, bazel_path, None).is_none());
+        assert!(portable_solib_output(input, slug_path, Some(mnemonic)).is_none());
+        assert!(portable_solib_output("pkg/other.so", bazel_path, Some(mnemonic)).is_none());
+
+        let graph = |literal: &str, portable: Box<str>| {
+            let mut solib = action("solib", 3, 1);
+            solib.family = "SolibSymlink".to_owned();
+            solib.outputs = vec![OutputPath::Bin(literal.to_owned())];
+            solib.solib_portable_output = Some(portable);
+            solib.inputs = Some(packed([InputRef::Produced {
+                action: 0,
+                output: 0,
+            }]));
+            EdgeGraph {
+                actions: vec![action("library", 1, 1), action("other", 2, 1), solib],
+                source_paths: Vec::new(),
+                source_visits: 0,
+            }
+        };
+        let bazel = graph(bazel_path, bazel_name);
+        let mut slug = graph(slug_path, slug_name);
+        let report = compare_generated_edges(&bazel, &slug).unwrap();
+        assert_eq!(report["edges_equal"], true);
+        assert_eq!(report["portable_solib_names_differ"], 1);
+        assert_eq!(
+            report["first_portable_solib_difference"]["bazel"],
+            bazel_path
+        );
+        assert_eq!(report["first_portable_solib_difference"]["slug"], slug_path);
+        slug.actions[2].inputs = Some(packed([InputRef::Produced {
+            action: 1,
+            output: 0,
+        }]));
+        assert_eq!(
+            compare_generated_edges(&bazel, &slug).unwrap()["edges_equal"],
+            false
+        );
+        slug.actions[2].solib_portable_output = None;
+        assert!(compare_generated_edges(&bazel, &slug).is_err());
     }
 
     #[test]
@@ -822,6 +1023,55 @@ mod tests {
             compare_generated_edges(&bazel, &slug)
                 .unwrap_err()
                 .contains("non-bijective")
+        );
+    }
+
+    #[test]
+    fn repeated_declarations_pair_by_complete_configuration_incidence() {
+        let input = |action| packed([InputRef::Produced { action, output: 0 }]);
+        let graph = |actions| EdgeGraph {
+            actions,
+            source_paths: Vec::new(),
+            source_visits: 0,
+        };
+        let mut bazel = graph(vec![
+            action("shared", 7, 11),
+            action("shared", 8, 12),
+            action("first", 9, 11),
+            action("second", 10, 12),
+        ]);
+        let mut slug = graph(vec![
+            action("shared", 12, 81),
+            action("second", 13, 81),
+            action("first", 14, 24),
+            action("shared", 15, 24),
+        ]);
+        bazel.actions[2].inputs = Some(input(0));
+        slug.actions[2].inputs = Some(input(3));
+
+        let (report, counterpart) = compare_generated_edges_and_pair(&bazel, &slug).unwrap();
+        assert_eq!(counterpart, [3, 0, 2, 1]);
+        assert_eq!(report["paired_configurations"], 2);
+        assert_eq!(report["edges_equal"], true);
+
+        // Same declaration text and role. The other configuration's producer
+        // must remain distinguishable after comparison pairs the declarations.
+        slug.actions[2].inputs = Some(input(0));
+        let report = compare_generated_edges(&bazel, &slug).unwrap();
+        assert_eq!(report["differing_consumers"], 1);
+
+        slug.actions[0].config_id = 24;
+        assert_eq!(
+            compare_generated_edges(&bazel, &slug).unwrap_err(),
+            "ambiguous configured action declarations within one configuration"
+        );
+
+        let indistinguishable_bazel = graph(vec![action("shared", 7, 11), action("shared", 8, 12)]);
+        let indistinguishable_slug =
+            graph(vec![action("shared", 12, 81), action("shared", 15, 24)]);
+        assert_eq!(
+            compare_generated_edges(&indistinguishable_bazel, &indistinguishable_slug).unwrap_err(),
+            "ambiguous configuration declaration incidence"
         );
     }
 

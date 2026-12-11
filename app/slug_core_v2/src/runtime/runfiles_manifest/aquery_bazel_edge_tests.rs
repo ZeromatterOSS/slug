@@ -695,6 +695,7 @@ fn collect_bazel_projection(
             role,
             family,
             outputs: outputs.into_iter().map(|(path, _)| path).collect(),
+            solib_portable_output: None,
             inputs: None,
             source_inputs: Box::default(),
             source_symlink: None,
@@ -720,6 +721,18 @@ fn collect_bazel_projection(
         let mut inputs = Vec::new();
         let mut source_inputs = Vec::new();
         let mut only_input_source = None;
+        if action.family == "SolibSymlink"
+            && action.config_id != 0
+            && raw_inputs.len() == 1
+            && let Some(&input) = raw_inputs.iter().next()
+            && producers.contains_key(&input)
+        {
+            let portable = bazel_portable_solib_output(raw, &index, input, &mut work_left)?;
+            if let Some(path) = &portable {
+                debit(&mut bytes_left, path.len(), "Bazel edge name storage limit")?;
+            }
+            action.solib_portable_output = portable;
+        }
         for &input in &raw_inputs {
             if let Some(&(action, output)) = producers.get(&input) {
                 inputs.push(InputRef::Produced { action, output }.pack()?);
@@ -819,6 +832,59 @@ fn collect_bazel_projection(
             source_visits,
         },
         capture,
+    ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn bazel_portable_solib_output(
+    raw: &Value,
+    index: &BazelGraph<'_>,
+    input: u32,
+    work_left: &mut usize,
+) -> Result<Option<Box<str>>, String> {
+    let [output] = rows(raw, "outputIds")? else {
+        return Ok(None);
+    };
+    let output = id(output)?;
+    if optional_id(raw, "primaryOutputId")? != Some(output) {
+        return Ok(None);
+    }
+    let Some(configuration) = optional_id(raw, "configurationId")? else {
+        return Ok(None);
+    };
+    let configuration = lookup(&index.configs, configuration, "configuration")?;
+    let Some(mnemonic) = configuration.get("mnemonic").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut path = |artifact_id| {
+        let artifact = lookup(&index.artifacts, artifact_id, "artifact")?;
+        if flag(artifact, "isTreeArtifact")? {
+            return Ok(None);
+        }
+        metered_artifact_components(
+            &index.fragments,
+            id(&artifact["pathFragmentId"])?,
+            inventory::MAX_PATH_BYTES,
+            || debit(work_left, 1, "Bazel edge input work limit"),
+        )
+        .map(Some)
+    };
+    let (Some(output), Some(input)) = (path(output)?, path(input)?) else {
+        return Ok(None);
+    };
+    let ["bazel-out", owner_mnemonic, "bin", directory, filename] = output.as_slice() else {
+        return Ok(None);
+    };
+    let ["bazel-out", _, "bin", input @ ..] = input.as_slice() else {
+        return Ok(None);
+    };
+    if *owner_mnemonic != mnemonic || input.is_empty() {
+        return Ok(None);
+    }
+    Ok(super::edges::portable_solib_output(
+        &input.join("/"),
+        &format!("{directory}/{filename}"),
+        Some(mnemonic),
     ))
 }
 

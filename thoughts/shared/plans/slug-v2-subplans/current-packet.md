@@ -88,11 +88,11 @@ each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions.
 Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
-The helper reserves 1,835,008 metadata bytes. Source transfers its paid state.
-Bazel counts 385,895 memberships. Four-byte rows fit 2 MiB.
-At `4bf0498ce`, both edge projections contain 4,027 actions with two differing
-Solib declarations. Cquery hits 100,000 CrateInfo visits. Query reaches a cross-package
-selector. A runtime delta evicts rustc replay with 247,988,224 bytes needed.
+The helper reserves 1,835,008 metadata bytes and transfers paid Source state.
+Four-byte rows fit 385,895 Bazel memberships in 2 MiB. The 4,027-action release
+projections differ on two Solib paths. Pairing checks exact configuration
+membership and retains literal paths. Eighteen O3 checks cover pairing, aliases,
+CrateInfo, and runtime backing pressure. Whole-release graphs and warm Build are open.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

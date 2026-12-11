@@ -137,6 +137,7 @@ fn collect_slug_projection(
                     .into_iter()
                     .map(|output| OutputPath::Bin(output.root_relative_path().to_owned()))
                     .collect(),
+                solib_portable_output: None,
                 inputs: None,
                 source_inputs: Box::default(),
                 source_symlink: source_symlink(action, &mut text_bytes)?,
@@ -221,6 +222,11 @@ fn collect_slug_projection(
                 .map_err(|error| format!("{} {}: {error}", projected.owner, projected.family))?;
             projected.inputs = Some(inputs.into_iter().collect());
             projected.source_inputs = source_inputs.into_iter().collect();
+            let portable = slug_portable_solib_output(action);
+            if let Some(path) = &portable {
+                charge_name(&mut text_bytes, path)?;
+            }
+            projected.solib_portable_output = portable;
         }
     }
     graph.source_paths = sources.paths.into_paths();
@@ -458,6 +464,27 @@ fn visit_action_inputs(
         return Ok(false);
     }
     Ok(true)
+}
+
+fn slug_portable_solib_output(action: &ConfiguredAction) -> Option<Box<str>> {
+    let spec = action.solib_symlink_spec()?;
+    let AnalysisArtifact::Derived { output: input, .. } = spec.input() else {
+        return None;
+    };
+    let [output] = action.outputs() else {
+        return None;
+    };
+    if output != spec.output()
+        || output.kind() != ActionOutputKind::File
+        || input.kind() != ActionOutputKind::File
+    {
+        return None;
+    }
+    super::edges::portable_solib_output(
+        input.root_relative_path(),
+        output.root_relative_path(),
+        None,
+    )
 }
 
 fn source_symlink(
