@@ -628,6 +628,48 @@ impl ResourceCredit {
         Ok(descriptors)
     }
 
+    /// Assign one captured file its prepaid descriptor and backing. Keep the
+    /// backing separate so an unconfirmed unlink can retain only that credit.
+    pub(super) fn take_capture_credits(
+        &mut self,
+        retained: usize,
+        backing: u64,
+    ) -> Result<(Self, Self), PhysicalRootError> {
+        if self.slots.selected_scratch {
+            return Err(PhysicalRootError::Resource);
+        }
+        let remaining_fds = self
+            .slots
+            .fds
+            .checked_sub(1)
+            .ok_or(PhysicalRootError::Resource)?;
+        let remaining_backing = self
+            .slots
+            .backing
+            .checked_sub(backing)
+            .ok_or(PhysicalRootError::Resource)?;
+        let mut control = self.slots.resources.reserve(retained, 0, 0)?;
+        let storage = Self {
+            bytes: self.split_retained_bytes(0)?,
+            slots: SlotCredit {
+                resources: self.slots.resources.clone(),
+                fds: 0,
+                backing,
+                selected_scratch: false,
+                #[cfg(all(test, feature = "native-probe-observer"))]
+                fd_site: None,
+            },
+        };
+        control.slots.fds = 1;
+        #[cfg(all(test, feature = "native-probe-observer"))]
+        {
+            control.slots.fd_site = self.slots.fd_site;
+        }
+        self.slots.fds = remaining_fds;
+        self.slots.backing = remaining_backing;
+        Ok((control, storage))
+    }
+
     /// Return surplus slots after the transient descriptors have closed.
     pub(super) fn retain_descriptor_slots(
         &mut self,

@@ -15,6 +15,10 @@ use crate::runtime::ArchiveDistdirPolicy;
 use crate::runtime::repository_archive::SelectedBcrArchive;
 use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
 
+const OVERLAY_CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
+const PATCH_CAPTURE_LIMIT: u64 = 8 * 1024 * 1024;
+const MODULE_CAPTURE_LIMIT: u64 = 1024 * 1024;
+
 pub(in crate::runtime) struct SourceRootInput {
     request: Arc<Request>,
     input: Input,
@@ -106,7 +110,7 @@ impl Capture {
     fn acquire(
         expected: [u8; 32],
         limit: u64,
-        resources: &Arc<RepositoryRootResources>,
+        admission: &mut ResourceCredit,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
         producer: impl FnOnce() -> Result<
@@ -115,8 +119,8 @@ impl Capture {
         >,
     ) -> Result<Self, PhysicalRootError> {
         check(scope, active)?;
-        let credit = resources.reserve(std::mem::size_of::<Self>() + 64 * 1024 + 8192, 1, 0)?;
-        let storage = resources.reserve(0, 0, limit)?;
+        let (credit, storage) = admission
+            .take_capture_credits(std::mem::size_of::<Self>() + 64 * 1024 + 8192, limit)?;
         let file = producer().map_err(PhysicalRootError::Mutation)?;
         // File is armed before metadata/SHA checks; every failure closes first.
         let mut owner = Self {
@@ -337,15 +341,15 @@ impl SourceRootInput {
                     .and_then(|n| n.checked_add(2))
                     .ok_or(PhysicalRootError::Resource)?;
                 let storage = (plan.overlays.len() as u64)
-                    .checked_mul(64 * 1024 * 1024)
+                    .checked_mul(OVERLAY_CAPTURE_LIMIT)
                     .and_then(|n| {
-                        n.checked_add((plan.patches.len() as u64).checked_mul(8 * 1024 * 1024)?)
+                        n.checked_add((plan.patches.len() as u64).checked_mul(PATCH_CAPTURE_LIMIT)?)
                     })
-                    .and_then(|n| n.checked_add(129 * 1024 * 1024))
+                    .and_then(|n| n.checked_add(CAPTURE_LIMIT + MODULE_CAPTURE_LIMIT))
                     .ok_or(PhysicalRootError::Resource)?;
-                // Forecast the WHOLE capture set before the first acquisition;
-                // individual owners take over their paid storage/FD lifetime.
-                let _admission = resources.reserve(
+                // Prepay the complete capture set before acquisition. Each
+                // capture takes ownership of its descriptor and backing debit.
+                let mut admission = resources.reserve(
                     count
                         .checked_sub(1)
                         .and_then(|n| n.checked_mul(std::mem::size_of::<Capture>() + 64))
@@ -354,12 +358,10 @@ impl SourceRootInput {
                     count,
                     storage,
                 )?;
-                let archive_control = resources.reserve(
+                let (archive_control, archive_storage) = admission.take_capture_credits(
                     std::mem::size_of::<CompressedCapture>() + 64 * 1024 + 8192,
-                    1,
-                    0,
+                    CAPTURE_LIMIT,
                 )?;
-                let archive_storage = resources.reserve(0, 0, CAPTURE_LIMIT)?;
                 let archive = SealedCompressedInput::acquire(
                     &plan.urls,
                     Some(plan.integrity),
@@ -383,8 +385,8 @@ impl SourceRootInput {
                 for overlay in &plan.overlays {
                     overlays.push(Capture::acquire(
                         overlay.integrity,
-                        64 * 1024 * 1024,
-                        resources,
+                        OVERLAY_CAPTURE_LIMIT,
+                        &mut admission,
                         scope,
                         active,
                         || {
@@ -400,8 +402,8 @@ impl SourceRootInput {
                 for patch in &plan.patches {
                     patches.push(Capture::acquire(
                         patch.integrity,
-                        8 * 1024 * 1024,
-                        resources,
+                        PATCH_CAPTURE_LIMIT,
+                        &mut admission,
                         scope,
                         active,
                         || {
@@ -416,8 +418,8 @@ impl SourceRootInput {
                 }
                 let module = Capture::acquire(
                     plan.module_integrity,
-                    1024 * 1024,
-                    resources,
+                    MODULE_CAPTURE_LIMIT,
+                    &mut admission,
                     scope,
                     active,
                     || {

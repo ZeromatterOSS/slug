@@ -36,6 +36,20 @@ fn live(resources: &RepositoryRootResources) -> (usize, usize, u64) {
         snapshot.backing_bytes,
     )
 }
+fn capture_file(
+    directory: &Path,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile, crate::runtime::repository_io::ArchiveMaterializationError> {
+    use crate::runtime::repository_io::ArchiveMaterializationError;
+    let capture_error = |error: std::io::Error| {
+        ArchiveMaterializationError::materialization(error.to_string())
+    };
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(capture_error)?;
+    file.write_all(bytes).map_err(capture_error)?;
+    file.flush().map_err(capture_error)?;
+    Ok(file)
+}
+
 struct Fixture {
     descriptor: File,
     directory: tempfile::TempDir,
@@ -53,31 +67,15 @@ impl Fixture {
         RootIo::new(&self.descriptor, self.limits).unwrap()
     }
     fn capture(&self, bytes: &[u8]) -> Capture {
+        let limit = (bytes.len() as u64).max(1);
+        let mut admission = self.resources.reserve(0, 1, limit).unwrap();
         Capture::acquire(
             Sha256::digest(bytes).into(),
-            (bytes.len() as u64).max(1),
-            &self.resources,
+            limit,
+            &mut admission,
             &self.scope,
             &|| true,
-            || {
-                let mut file =
-                    tempfile::NamedTempFile::new_in(self.directory.path()).map_err(|e| {
-                        crate::runtime::repository_io::ArchiveMaterializationError::materialization(
-                            e.to_string(),
-                        )
-                    })?;
-                file.write_all(bytes).map_err(|e| {
-                    crate::runtime::repository_io::ArchiveMaterializationError::materialization(
-                        e.to_string(),
-                    )
-                })?;
-                file.flush().map_err(|e| {
-                    crate::runtime::repository_io::ArchiveMaterializationError::materialization(
-                        e.to_string(),
-                    )
-                })?;
-                Ok(file)
-            },
+            || capture_file(self.directory.path(), bytes),
         )
         .unwrap()
     }
@@ -135,6 +133,15 @@ fn with_fixture(
         RepositoryRootResourceLimits::new(512 * 1024 * 1024, 512, 8 * 1024 * 1024 * 1024).unwrap(),
     )
     .unwrap();
+    with_fixture_bank(resources, limits, source_limits, run);
+}
+
+fn with_fixture_bank(
+    resources: Arc<RepositoryRootResources>,
+    limits: RootIoLimits,
+    source_limits: SourceServiceLimits,
+    run: impl FnOnce(&Fixture),
+) {
     let baseline = live(&resources);
     {
         let deadline = Instant::now() + Duration::from_secs(26);
@@ -465,4 +472,124 @@ fn placement_cancellation_and_write_limit_refuse_before_existing_target_commit()
             assert_eq!(fixture.bytes("MODULE.bazel"), b"old");
         },
     );
+}
+
+#[test]
+fn captures_fit_exact_prepaid_descriptor_and_backing_limits() {
+    let limits = RepositoryRootResourceLimits::new(1 << 20, 2 + 1, 11).unwrap();
+    let resources = RepositoryRootResources::new(limits).unwrap();
+    with_fixture_bank(resources, bounds(), SourceServiceLimits::default(), |fixture| {
+        let resources = &fixture.resources;
+        let baseline = live(resources);
+        let mut admission = resources.reserve(128, 2, 11).unwrap();
+        let paid = live(resources);
+        let bytes = b"abc";
+        assert!(matches!(
+            Capture::acquire(
+                Sha256::digest(bytes).into(),
+                12,
+                &mut admission,
+                &fixture.scope,
+                &|| true,
+                || panic!("an underpaid capture must not open a file"),
+            ),
+            Err(PhysicalRootError::Resource)
+        ));
+        assert_eq!(live(resources), paid);
+        let first = Capture::acquire(
+            Sha256::digest(bytes).into(),
+            4,
+            &mut admission,
+            &fixture.scope,
+            &|| true,
+            || {
+                assert_eq!(resources.snapshot().native_fds, baseline.1 + 2);
+                assert_eq!(resources.snapshot().backing_bytes, 11);
+                capture_file(fixture.directory.path(), bytes)
+            },
+        )
+        .unwrap();
+        let second = Capture::acquire(
+            Sha256::digest(bytes).into(),
+            7,
+            &mut admission,
+            &fixture.scope,
+            &|| true,
+            || capture_file(fixture.directory.path(), bytes),
+        )
+        .unwrap();
+        let first_path = first.file.as_ref().unwrap().path().to_owned();
+        assert_eq!(live(resources).1, baseline.1 + 2);
+        assert_eq!(live(resources).2, 11);
+        drop(admission);
+        assert!(first_path.exists());
+        assert_eq!(live(resources).1, baseline.1 + 2);
+        assert_eq!(live(resources).2, 11);
+        drop(first);
+        assert!(!first_path.exists());
+        assert_eq!(live(resources).1, baseline.1 + 1);
+        assert_eq!(live(resources).2, 7);
+        drop(second);
+        assert_eq!(live(resources), baseline);
+    });
+}
+
+#[test]
+fn refused_capture_retires_its_slots_and_unlinks_before_return() {
+    let limits = RepositoryRootResourceLimits::new(1 << 20, 4 + 1, 29).unwrap();
+    let resources = RepositoryRootResources::new(limits).unwrap();
+    with_fixture_bank(resources, bounds(), SourceServiceLimits::default(), |fixture| {
+        let resources = &fixture.resources;
+        let baseline = live(resources);
+        let mut admission = resources.reserve(128, 4, 29).unwrap();
+        let bytes = b"abc";
+        let accepted = Capture::acquire(
+            Sha256::digest(bytes).into(),
+            4,
+            &mut admission,
+            &fixture.scope,
+            &|| true,
+            || capture_file(fixture.directory.path(), bytes),
+        )
+        .unwrap();
+        let accepted_path = accepted.file.as_ref().unwrap().path().to_owned();
+        let retained = live(resources).0;
+        let failed_producer = Capture::acquire(
+            Sha256::digest(bytes).into(),
+            5,
+            &mut admission,
+            &fixture.scope,
+            &|| true,
+            || {
+                Err(crate::runtime::repository_io::ArchiveMaterializationError::materialization(
+                    "capture producer test refusal",
+                ))
+            },
+        );
+        assert!(matches!(failed_producer, Err(PhysicalRootError::Mutation(_))));
+        assert_eq!(live(resources), (retained, baseline.1 + 3, 24));
+
+        let mut refused_path = None;
+        let refused = Capture::acquire(
+            [0; 32],
+            7,
+            &mut admission,
+            &fixture.scope,
+            &|| true,
+            || {
+                let wrong = capture_file(fixture.directory.path(), bytes)?;
+                refused_path = Some(wrong.path().to_owned());
+                Ok(wrong)
+            },
+        );
+        assert!(matches!(refused, Err(PhysicalRootError::Snapshot)));
+        assert!(!refused_path.unwrap().exists());
+        assert!(accepted_path.exists());
+        assert_eq!(live(resources), (retained, baseline.1 + 2, 17));
+        drop(admission);
+        assert_eq!(live(resources).1, baseline.1 + 1);
+        assert_eq!(live(resources).2, 4);
+        drop(accepted);
+        assert_eq!(live(resources), baseline);
+    });
 }
