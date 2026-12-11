@@ -2257,15 +2257,21 @@ impl HostRepositoryPathKey {
         }
     }
 
-    fn for_file_read(route: RootRepositoryRoute, repo_relative_path: PathBuf) -> Self {
+    fn for_file_read(route: HostRepositorySourceRoute, repo_relative_path: PathBuf) -> Self {
         Self {
-            route: HostRepositorySourceRoute::root(route),
+            route,
             target: HostRepositoryPathTarget::FileRead(repo_relative_path),
         }
     }
 }
 
 impl HostRepositoryPathObservationKey {
+    /// The caller owns the content read if this decisive candidate resolves
+    /// to a regular file inside its admitted materialization generation.
+    pub(crate) fn for_file_read(route: HostRepositorySourceRoute, relative: PathBuf) -> Self {
+        Self(HostRepositoryPathKey::for_file_read(route, relative))
+    }
+
     pub fn for_repository_root(route: HostRepositorySourceRoute) -> Self {
         Self(HostRepositoryPathKey::for_repository_root(route))
     }
@@ -7225,7 +7231,7 @@ async fn drive_host_repository_source(
         HostRepositoryObservationMode::Legacy => {
             match ctx
                 .compute(&HostRepositoryPathKey::for_file_read(
-                    key.route.clone(),
+                    HostRepositorySourceRoute::root(key.route.clone()),
                     key.repo_relative_path.clone(),
                 ))
                 .await
@@ -7252,10 +7258,10 @@ async fn drive_host_repository_source(
         }
         HostRepositoryObservationMode::Observed => {
             match ctx
-                .compute(&HostRepositoryPathObservationKey(HostRepositoryPathKey::for_file_read(
-                    key.route.clone(),
+                .compute(&HostRepositoryPathObservationKey::for_file_read(
+                    HostRepositorySourceRoute::root(key.route.clone()),
                     key.repo_relative_path.clone(),
-                )))
+                ))
                 .await
             {
                 Ok(SourcePreparationOutcome::Need(need)) => {
@@ -11975,7 +11981,11 @@ mod tests {
         let dependencies = tracker.source_dependencies.lock().unwrap().clone();
         assert_eq!(
             dependencies,
-            [HostRepositoryPathKey::for_file_read(local_route(), relative).to_string()]
+            [HostRepositoryPathKey::for_file_read(
+                HostRepositorySourceRoute::root(local_route()),
+                relative
+            )
+            .to_string()]
         );
         assert!(dependencies.iter().all(|dependency| {
             !dependency.starts_with("repository-materialization:")

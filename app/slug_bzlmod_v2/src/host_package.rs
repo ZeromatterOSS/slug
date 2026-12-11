@@ -556,6 +556,7 @@ impl std::error::Error for ExternalRepositoryPackageLookupError {}
 pub(crate) struct ExternalRepositoryPackageLookupKey {
     route: HostRepositorySourceRoute,
     package: PackageIdentifier,
+    source_continuation: bool,
 }
 
 impl ExternalRepositoryPackageLookupKey {
@@ -574,7 +575,11 @@ impl ExternalRepositoryPackageLookupKey {
         route: HostRepositorySourceRoute,
         package: PackageIdentifier,
     ) -> Option<Self> {
-        (package.repo() == route.canonical_repo()).then_some(Self { route, package })
+        (package.repo() == route.canonical_repo()).then_some(Self {
+            route,
+            package,
+            source_continuation: false,
+        })
     }
 }
 
@@ -582,6 +587,7 @@ impl Hash for ExternalRepositoryPackageLookupKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.route.hash(state);
         self.package.hash(state);
+        self.source_continuation.hash(state);
     }
 }
 
@@ -595,6 +601,11 @@ impl fmt::Display for ExternalRepositoryPackageLookupKey {
 pub(crate) struct ExternalRepositoryPackageLookupObservationKey(ExternalRepositoryPackageLookupKey);
 
 impl ExternalRepositoryPackageLookupObservationKey {
+    pub(crate) fn for_source_read(mut key: ExternalRepositoryPackageLookupKey) -> Self {
+        key.source_continuation = true;
+        Self(key)
+    }
+
     pub(crate) fn new(route: RootRepositoryRoute, package: PackageIdentifier) -> Option<Self> {
         ExternalRepositoryPackageLookupKey::new(route, package).map(Self)
     }
@@ -771,27 +782,33 @@ async fn drive_external_repository_package_marker_lookup(
                 }
                 SourcePreparationOutcome::Complete(result) => result,
             },
-            ExternalRepositoryPackageLookupMode::Observed => match ctx
-                .compute_cancellable(&HostRepositoryPathObservationKey::from_source_route(
-                    key.route.clone(),
-                    marker,
-                ))
-                .await?
-            {
-                SourcePreparationOutcome::Need(need) => {
-                    return Ok(SourcePreparationOutcome::Need(need));
+            ExternalRepositoryPackageLookupMode::Observed => {
+                // Follow only the currently decisive candidate after package
+                // policy and ignore. Boundary-only callers need metadata.
+                let path = if key.source_continuation {
+                    HostRepositoryPathObservationKey::for_file_read(key.route.clone(), marker)
+                } else {
+                    HostRepositoryPathObservationKey::from_source_route(key.route.clone(), marker)
+                };
+                match ctx.compute_cancellable(&path).await? {
+                    SourcePreparationOutcome::Need(need) => {
+                        return Ok(SourcePreparationOutcome::Need(need));
+                    }
+                    SourcePreparationOutcome::Complete(Err(error)) => {
+                        return Ok(SourcePreparationOutcome::Complete(Err(error)));
+                    }
+                    SourcePreparationOutcome::Complete(Ok(value)) => {
+                        observations = match union_observations(&observations, &value.observations)
+                        {
+                            Ok(observations) => observations,
+                            Err(error) => {
+                                return Ok(SourcePreparationOutcome::Complete(Err(error)));
+                            }
+                        };
+                        value.result.as_ref().clone()
+                    }
                 }
-                SourcePreparationOutcome::Complete(Err(error)) => {
-                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
-                }
-                SourcePreparationOutcome::Complete(Ok(value)) => {
-                    observations = match union_observations(&observations, &value.observations) {
-                        Ok(observations) => observations,
-                        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
-                    };
-                    value.result.as_ref().clone()
-                }
-            },
+            }
         };
         let path = match path {
             Ok(path) => path,
@@ -1364,7 +1381,9 @@ async fn drive_repository_package_source(
         },
         RepositoryPackageSourceMode::Observed => {
             let outcome = ctx
-                .compute_cancellable(&ExternalRepositoryPackageLookupObservationKey(lookup_key))
+                .compute_cancellable(
+                    &ExternalRepositoryPackageLookupObservationKey::for_source_read(lookup_key),
+                )
                 .await?;
             match repository_package_source_observed_child(outcome) {
                 ControlFlow::Break(outcome) => return Ok(outcome),

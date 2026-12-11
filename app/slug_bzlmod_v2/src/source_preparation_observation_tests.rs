@@ -10847,7 +10847,10 @@ async fn generic_workspace_path_and_source_read_keep_anchor_without_ancestor_dem
 
 #[tokio::test]
 async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
+    use crate::host_package::ExternalRepositoryPackageLookup;
+    use crate::host_package::ExternalRepositoryPackageLookupKey;
     use crate::host_package::ExternalRepositoryPackageLookupObservationKey;
+    use crate::host_package::HostBuildFileName;
     use crate::repo_file::HostRouteRepoFileKey;
     use crate::repo_file::HostRouteRepoFileObservationKey;
     use crate::repository_ignore::HostRouteRepositoryIgnoreKey;
@@ -10960,7 +10963,7 @@ async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
     // Each actual shared producer starts with no supplied filesystem facts.
     // Supply only its exact Needs; any ambient /tmp ancestor escapes this table.
     macro_rules! bounded {
-        ($key:expr) => {{
+        ($key:expr $(, $path_check:expr)?) => {{
             let key = $key;
             let mut epoch = PathObservationEpoch::empty();
             let mut completed = None;
@@ -10988,10 +10991,11 @@ async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
                 let mut tx = updater.commit().await;
                 match tx.compute(&key).await.unwrap() {
                     SourcePreparationOutcome::Need(needs) => {
-                        let demands = needs
+                        let paths = needs
                             .path_observations()
-                            .expect("only rooted filesystem observations missing")
-                            .demands();
+                            .expect("only rooted filesystem observations missing");
+                        $( ($path_check)(paths); )?
+                        let demands = paths.demands();
                         assert!(!demands.is_empty());
                         let mut next = epoch
                             .observations()
@@ -11088,16 +11092,103 @@ async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
     bounded!(HostRouteRepositoryIgnoreObservationKey(
         HostRouteRepositoryIgnoreKey::new(route.clone())
     ));
-    bounded!(
-        ExternalRepositoryPackageLookupObservationKey::new(
-            route.clone(),
-            slug_identity_v2::PackageIdentifier::new(
-                route.canonical_repo().clone(),
-                PackagePath::root()
-            )
-        )
-        .unwrap()
+    let package = slug_identity_v2::PackageIdentifier::new(
+        route.canonical_repo().clone(),
+        PackagePath::root(),
     );
+    let marker = |name| {
+        PathObservationDemand::new(
+            namespace,
+            NormalizedAbsolutePath::new(root.as_path().join(name)).unwrap(),
+            PathObservationOperation::Lstat,
+        )
+    };
+    let build = marker("BUILD.bazel");
+    let fallback = marker("BUILD");
+    let mut boundary_markers = 0;
+    bounded!(
+        ExternalRepositoryPackageLookupObservationKey::new(route.clone(), package.clone()).unwrap(),
+        |paths: &slug_workspace_v2::NeedPathObservations| {
+            if paths.demands().contains(&build) {
+                assert!(paths.file_read().is_none());
+                boundary_markers += 1;
+            }
+        }
+    );
+    assert_eq!(boundary_markers, 1);
+    let source_key = ExternalRepositoryPackageLookupObservationKey::for_source_read(
+        ExternalRepositoryPackageLookupKey::new(route.clone(), package).unwrap(),
+    );
+    let mut source_markers = 0;
+    let source = bounded!(
+        source_key.clone(),
+        |paths: &slug_workspace_v2::NeedPathObservations| {
+            assert!(
+                paths
+                    .demands()
+                    .iter()
+                    .all(|demand| demand.path() != fallback.path())
+            );
+            if paths.demands().contains(&build) {
+                let continuation = paths
+                    .file_read()
+                    .expect("decisive BUILD source continuation");
+                assert_eq!(continuation.first_missing(), &build);
+                assert_eq!(continuation.logical_path(), build.path());
+                assert_eq!(continuation.anchor().unwrap().root(), &root);
+                assert_eq!(continuation.namespace(), namespace);
+                source_markers += 1;
+            }
+        }
+    );
+    assert_eq!(source_markers, 1);
+    assert_eq!(
+        source.result().as_ref(),
+        &Ok(ExternalRepositoryPackageLookup::Package(
+            HostBuildFileName::BuildDotBazel,
+        ))
+    );
+    let build_source = bounded!(HostRepositorySourceFileObservationKey::new(
+        route.clone(),
+        PathBuf::from("BUILD.bazel"),
+    ));
+    assert!(matches!(
+        build_source.result().as_ref(),
+        Ok(HostRepositorySourceFileValue::Present { bytes, .. })
+            if bytes.as_ref() == b"exports_files(['data','link'])\n"
+    ));
+
+    for rejected in [marker("REPO.bazel"), marker(".bazelignore")] {
+        let observations = PathObservationEpoch::new(available.observations().iter().filter_map(
+            |(demand, result)| {
+                if demand.path() == build.path() {
+                    return None;
+                }
+                let result = if demand == &rejected {
+                    PathObservationResult::Lstat(PathOperationResult::Error(
+                        PathObservationError::Io {
+                            kind: slug_workspace_v2::PathIoErrorKind::PermissionDenied,
+                            raw_os_error: Some(13),
+                        },
+                    ))
+                } else {
+                    result.as_ref().clone()
+                };
+                Some((demand.clone(), result))
+            },
+        ))
+        .unwrap();
+        // The package policy remains installed by the fixtures above.
+        let mut tx =
+            observed_source_transaction(&dice, materialization.clone(), observations, None).await;
+        let SourcePreparationOutcome::Complete(Ok(value)) = tx.compute(&source_key).await.unwrap()
+        else {
+            panic!("higher-priority repository error must precede any BUILD Need");
+        };
+        assert!(value.result().is_err());
+        assert!(value.observations().get(&rejected).is_some());
+        assert!(value.observations().get(&build).is_none());
+    }
 }
 
 #[tokio::test]
