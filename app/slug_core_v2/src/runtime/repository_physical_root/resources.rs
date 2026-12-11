@@ -7,6 +7,7 @@ use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
+use crate::runtime::repository_process_wire::RunMode;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::native_fd_census::NativeFdSites;
 
@@ -21,6 +22,7 @@ pub(super) enum SelectedLayerRole {
 pub(super) enum ReplayReserveSite {
     Caller(&'static std::panic::Location<'static>),
     SelectedLayer(SelectedLayerRole),
+    ProcessTemporary(RunMode),
 }
 
 impl std::fmt::Display for ReplayReserveSite {
@@ -37,6 +39,7 @@ impl std::fmt::Display for ReplayReserveSite {
                 SelectedLayerRole::RuntimeDelta => "selected_runtime_delta",
                 SelectedLayerRole::ProjectedArchiveLower => "projected_archive_lower",
             }),
+            Self::ProcessTemporary(mode) => write!(f, "process_{mode:?}"),
         }
     }
 }
@@ -255,6 +258,21 @@ impl RepositoryRootResources {
         role: SelectedLayerRole,
     ) -> Result<ResourceCredit, PhysicalRootError> {
         self.reserve_with_site(bytes, fds, backing, ReplayReserveSite::SelectedLayer(role))
+    }
+
+    #[track_caller]
+    pub(super) fn reserve_process_temporary(
+        self: &Arc<Self>,
+        bytes: usize,
+        fds: usize,
+        mode: RunMode,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
+        self.reserve_with_site(
+            bytes,
+            fds,
+            mode.temporary_backing(),
+            ReplayReserveSite::ProcessTemporary(mode),
+        )
     }
 
     #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]

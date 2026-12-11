@@ -764,6 +764,7 @@ fn arguments(
         }
         add(&target)?;
     }
+    let tmp_bytes = plan.mode.temporary_tmpfs_quota().0.to_string();
     for arg in [
         "--proc",
         "/proc",
@@ -784,7 +785,7 @@ fn arguments(
         "/dev/urandom",
         "/dev/urandom",
         "--size",
-        "16777216",
+        tmp_bytes.as_str(),
         "--tmpfs",
         "/tmp",
         "--size",

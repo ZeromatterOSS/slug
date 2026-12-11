@@ -21,6 +21,7 @@ pub(super) const SELECTED_RUNTIME_QUOTA: (u64, u64) = (2 * 1024 * 1024 * 1024, 6
 pub(super) const ARCHIVE_READ_GROUP_ROOT: &str = "/__slug_archive_read_group";
 pub(super) const MAX_ARCHIVE_READ_GROUP_MEMBERS: usize = 32;
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
+pub(super) const MOUNTINFO_ROWS: usize = 2048;
 pub(super) const MAX_ITEMS: usize = 8192;
 pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
@@ -97,6 +98,26 @@ impl RunMode {
                 | Self::FirstExecuteLayered
                 | Self::ContinueExecuteLayered
         ) || self.selected_execution()
+    }
+    pub(super) fn temporary_tmpfs_quota(self) -> (u64, u64) {
+        if self.has_payload() && !self.selected_execution() {
+            (16 * 1024 * 1024, 4096)
+        } else {
+            // Closed helpers only use /tmp as mount scaffolding. Selected
+            // execution detaches this setup mount in switch_root before launch.
+            (1024 * 1024, 512)
+        }
+    }
+    pub(super) fn temporary_backing(self) -> u64 {
+        const PAGE_BYTES: u64 = 4096;
+        let plan = (self.encoded_plan_limit() as u64).next_multiple_of(PAGE_BYTES);
+        // Sealed plan memfd, new root and repository scaffold, private /tmp,
+        // /dev and at most one single-page proc mask per mountinfo row.
+        // Attached repository data and selected scratch have their own reservations.
+        plan + 2 * 1024 * 1024
+            + self.temporary_tmpfs_quota().0
+            + PAGE_BYTES
+            + MOUNTINFO_ROWS as u64 * PAGE_BYTES
     }
     pub(super) fn metadata_plan(self) -> bool {
         !self.has_payload() && !self.selected_workspace() && self != Self::PackArchiveReadGroup

@@ -179,13 +179,6 @@ const CONTROL_FDS: usize = 48 + 2;
 pub(super) fn control_descriptors_for_test() -> usize {
     CONTROL_FDS
 }
-// Virtual allowances for plan/newroot/scaffold/tmp, minimal dev mount and
-// the bounded2048-entry Host-proc masking inventory. Not a kernel-RAM claim.
-const TEMP_BACKING: u64 = (2 + 1 + 1 + 16) * 1024 * 1024 + 4096 + 2048 * 4096;
-#[cfg(test)]
-pub(super) fn temporary_backing_for_test() -> u64 {
-    TEMP_BACKING
-}
 const TOTAL_TIME: Duration = Duration::from_secs(30);
 const CLEANUP_TIME: Duration = Duration::from_secs(3);
 
@@ -375,6 +368,7 @@ fn source_work_millis(
 
 fn plan<L: ProcessLaunch>(
     launch: &L,
+    mode: RunMode,
     mirrors: Vec<wire::MirrorEntry>,
     nonce: [u8; 16],
 ) -> Result<RunPlan, PhysicalRootError> {
@@ -385,16 +379,13 @@ fn plan<L: ProcessLaunch>(
             RepositoryWorkspaceOperation::Execute(e) => Some(Payload::General(e)),
             _ => return Err(PhysicalRootError::Mode),
         },
-        (None, Some(selected)) if launch.mode().selected_execution() => {
-            Some(Payload::Selected(selected))
-        }
+        (None, Some(selected)) if mode.selected_execution() => Some(Payload::Selected(selected)),
         (None, None) => None,
         _ => return Err(PhysicalRootError::Mode),
     };
-    if launch.mode().has_payload() != execute.is_some() {
+    if mode.has_payload() != execute.is_some() {
         return Err(PhysicalRootError::Mode);
     }
-    let mode = launch.mode();
     if mode.metadata_plan()
         && !(launch.views().is_empty()
             && launch.selected_overlays().is_empty()
@@ -448,7 +439,7 @@ fn plan<L: ProcessLaunch>(
         forecast.item(view.display.as_bytes().len())?;
         forecast.raw(32)?;
     }
-    if launch.mode().selected_workspace() {
+    if mode.selected_workspace() {
         forecast.raw(8)?;
         for path in launch
             .selected_overlays()
@@ -506,7 +497,7 @@ fn plan<L: ProcessLaunch>(
         });
     }
     let plan = RunPlan {
-        mode: launch.mode(),
+        mode,
         display: cstring(display)?,
         workspace: cstring(workspace)?,
         cwd: cstring(cwd)?,
@@ -553,6 +544,7 @@ impl Drop for Cancel {
 }
 
 struct ProcessWorker<L: ProcessLaunch> {
+    mode: RunMode,
     platform: ProcessPlatform,
     stop: Arc<AtomicBool>,
     credit: resources::ResourceCredit,
@@ -573,6 +565,7 @@ impl<L: ProcessLaunch> ProcessWorker<L> {
         let cleanup_deadline = launch.scope().cleanup_deadline();
         let result = drive(
             launch,
+            self.mode,
             self.platform,
             self.stop,
             self.credit,
@@ -632,10 +625,11 @@ pub(super) async fn run<L: ProcessLaunch>(
     };
     // A later admission failure drops the launch before the job, too.
     let admitted = (launch, job);
-    let credit = admitted.0.resources().reserve(
-        control_bytes(admitted.0.mode()),
+    let mode = admitted.0.mode();
+    let credit = admitted.0.resources().reserve_process_temporary(
+        control_bytes(mode),
         CONTROL_FDS,
-        TEMP_BACKING,
+        mode,
     )?;
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Cancel(stop.clone());
@@ -643,6 +637,7 @@ pub(super) async fn run<L: ProcessLaunch>(
     let scope = admitted.0.scope().clone();
     let deadline = Instant::now() + TOTAL_TIME;
     let worker = ProcessWorker {
+        mode,
         platform,
         stop,
         credit,
@@ -762,13 +757,14 @@ fn eof(fd: BorrowedFd<'_>) -> io::Result<bool> {
 }
 fn drive<L: ProcessLaunch>(
     launch: L,
+    mode: RunMode,
     platform: ProcessPlatform,
     stop: Arc<AtomicBool>,
     credit: resources::ResourceCredit,
     #[cfg(all(test, feature = "native-probe-observer"))] probe: Option<&Observer>,
 ) -> Result<L::Output, PhysicalRootError> {
     #[cfg(all(test, feature = "native-probe-observer"))]
-    let closed_stream_stage = match launch.mode() {
+    let closed_stream_stage = match mode {
         RunMode::InitializeArchive => Some(Stage::BootstrapClosedStreamPoll),
         mode if mode.has_payload() => Some(Stage::ExecuteClosedStreamPoll),
         _ => None,
@@ -791,18 +787,20 @@ fn drive<L: ProcessLaunch>(
         .unwrap()
         .bind_attempt(&attempt_nonce)?;
     let owner = driver.launch.as_ref().unwrap();
-    let captures = capture::Captures::new(owner.resources(), owner.mode())?;
+    if owner.mode() != mode {
+        return Err(PhysicalRootError::Mode);
+    }
+    let captures = capture::Captures::new(owner.resources(), mode)?;
     driver.captures = Some(captures);
     #[cfg(all(test, feature = "native-probe-observer"))]
     let mirror_interval =
         probe.and_then(|probe| probe.workspace_progress_interval(Stage::HostMirror));
-    let (mirror, rows) =
-        spawn::HostMirror::collect(owner.resources(), &stop, owner.scope(), owner.mode())?;
+    let (mirror, rows) = spawn::HostMirror::collect(owner.resources(), &stop, owner.scope(), mode)?;
     #[cfg(all(test, feature = "native-probe-observer"))]
     if let Some(interval) = mirror_interval {
         interval.finish();
     }
-    driver.plan = Some(plan(owner, rows, attempt_nonce)?);
+    driver.plan = Some(plan(owner, mode, rows, attempt_nonce)?);
     if stop.load(Ordering::Acquire) {
         return Err(PhysicalRootError::Inactive);
     }

@@ -757,6 +757,7 @@ fn native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_
         ..
     } = fixture(false);
     drop(sealed); // The transferred view is now A's sole native data owner.
+    let mode = probe.mode();
     let stage = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     runtime.block_on(async {
         let active=||true;
@@ -769,7 +770,10 @@ fn native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_
                 }
             }
         }).await.unwrap();
-        assert_eq!(bank.snapshot().backing_bytes,FrozenArchiveQuota::MINIMUM.bytes()+PROCESS_BYTES+process_owner::temporary_backing_for_test());
+        assert_eq!(
+            bank.snapshot().backing_bytes,
+            FrozenArchiveQuota::MINIMUM.bytes() + PROCESS_BYTES + mode.temporary_backing(),
+        );
         assert!(bank.snapshot().native_fds>0);
         drop(future);
         tokio::time::timeout(Duration::from_secs(6),async {

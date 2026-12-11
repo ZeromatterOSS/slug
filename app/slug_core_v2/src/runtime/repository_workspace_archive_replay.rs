@@ -1093,6 +1093,62 @@ mod tests {
     }
 
     #[test]
+    fn process_backing_preserves_replay_for_metadata_and_selected_setup() {
+        use crate::runtime::repository_process_wire::RunMode;
+
+        let payload = RunMode::FirstExecute;
+        let prior_payload_backing = 28 * 1024 * 1024 + 4096;
+        for mode in [
+            payload,
+            RunMode::ContinueExecute,
+            RunMode::FirstExecuteLayered,
+            RunMode::ContinueExecuteLayered,
+        ] {
+            assert_eq!(mode.temporary_tmpfs_quota(), (16 * 1024 * 1024, 4096));
+            assert_eq!(mode.temporary_backing(), prior_payload_backing);
+        }
+
+        let limit = prior_payload_backing + BACKING_STEP;
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(1 << 20, 4, limit).unwrap(),
+        )
+        .unwrap();
+        let owner = resources.enable_archive_replay(1).unwrap();
+        let digest = [1; 32];
+        let mut writer = owner.record(1, Some(digest)).unwrap();
+        writer.record(b"one replay backing quantum");
+        writer.publish(digest);
+        let other = resources.reserve(0, 0, BACKING_STEP).unwrap();
+        for mode in [
+            RunMode::FinalizeSourceArchive,
+            RunMode::ExecuteSelectedWorkspace,
+            RunMode::ExecuteSelectedWorkspaceWithBase,
+            RunMode::ExecuteSelectedLayeredWorkspace,
+        ] {
+            assert_eq!(mode.temporary_tmpfs_quota(), (1024 * 1024, 512));
+            let setup = resources.reserve_process_temporary(0, 0, mode).unwrap();
+            assert_eq!(
+                resources.snapshot().backing_bytes,
+                mode.temporary_backing() + 2 * BACKING_STEP,
+            );
+            assert!(owner.get(&digest).is_some());
+            assert!(owner.history(digest).unwrap().reclaim.is_none());
+            drop(setup);
+        }
+
+        let worker = resources.reserve_process_temporary(0, 0, payload).unwrap();
+        assert!(owner.get(&digest).is_none());
+        let reclaim = owner.history(digest).unwrap().reclaim.unwrap();
+        assert!(matches!(reclaim.site, ReplayReserveSite::ProcessTemporary(mode) if mode == payload));
+        assert_eq!(reclaim.left, BACKING_STEP);
+        assert_eq!(reclaim.victim_refund, BACKING_STEP);
+        assert_eq!(reclaim.eligible, 1);
+        assert_eq!(resources.snapshot().backing_bytes, limit);
+        drop((other, worker));
+        assert_eq!(resources.snapshot().backing_bytes, 0);
+    }
+
+    #[test]
     fn watched_reclaim_reports_remaining_shortage_and_earlier_refund() {
         let resources = RepositoryRootResources::new(
             RepositoryRootResourceLimits::new(1 << 20, 4, 7 * BACKING_STEP).unwrap(),

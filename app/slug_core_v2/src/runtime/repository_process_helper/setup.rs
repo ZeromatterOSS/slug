@@ -4,8 +4,6 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use super::*;
 const MOUNTINFO_BYTES: usize = 256 * 1024;
-const MOUNTINFO_ROWS: usize = 2048;
-const TMP_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(super) fn single_thread() -> Result<()> {
     let mut count = 0usize;
@@ -146,10 +144,12 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     })?;
     // bwrap's --size controls blocks only. These three are fresh private
     // setup tmpfs mounts; establish explicit inode quotas before attestation.
+    let (tmp_bytes, tmp_inodes) = plan.mode.temporary_tmpfs_quota();
+    let tmp_options = cpath(format!("size={tmp_bytes},nr_inodes={tmp_inodes}").as_bytes())?;
     for (path, options) in [
         (c"/", c"size=1048576,nr_inodes=512"),
         (c"/__slug_repositories__", c"size=1048576,nr_inodes=512"),
-        (c"/tmp", c"size=16777216,nr_inodes=4096"),
+        (c"/tmp", tmp_options.as_c_str()),
     ] {
         if fs(path)?.f_type != libc::TMPFS_MAGIC {
             return Err(invalid(3));
@@ -166,7 +166,7 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     }
     tmpfs(c"/", 1024 * 1024, 512)?;
     tmpfs(c"/__slug_repositories__", 1024 * 1024, 512)?;
-    tmpfs(c"/tmp", TMP_BYTES, 4096)?;
+    tmpfs(c"/tmp", tmp_bytes, tmp_inodes)?;
     for row in &plan.mirrors {
         let path = top(&row.name)?;
         let actual = lstat(&path)?;
@@ -300,7 +300,7 @@ fn proc_mounts() -> Result<Vec<ProcMount>> {
     let mut text = 0usize;
     for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
         rows += 1;
-        if rows > MOUNTINFO_ROWS {
+        if rows > wire::MOUNTINFO_ROWS {
             return Err(invalid(3));
         }
         let mut fields = line.split(|b| *b == b' ');

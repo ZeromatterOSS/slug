@@ -218,12 +218,15 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
 #[test]
 fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance() {
     const BYTES: usize = 16 * 1024 * 1024;
+    let source_mode = RunMode::InitializeArchive;
+    let payload_mode = RunMode::FirstExecute;
     let bank = RepositoryRootResources::new(
-        RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, TEMP_BACKING).unwrap(),
+        RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, payload_mode.temporary_backing())
+            .unwrap(),
     )
     .unwrap();
     let initial = bank.snapshot().retained_bytes;
-    let source = control_bytes(RunMode::InitializeArchive);
+    let source = control_bytes(source_mode);
     let payload = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
     assert_eq!(control_bytes(RunMode::FinalizeSourceArchive), source);
     for mode in [
@@ -236,20 +239,20 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
     assert!(payload > source);
     let held = bank.reserve(BYTES - initial - source, 0, 0).unwrap();
     assert!(matches!(
-        bank.reserve(payload, CONTROL_FDS, TEMP_BACKING),
+        bank.reserve_process_temporary(payload, CONTROL_FDS, payload_mode),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes,
             ..
         })
     ));
-    let admitted = bank.reserve(source, CONTROL_FDS, TEMP_BACKING).unwrap();
+    let admitted = bank.reserve_process_temporary(source, CONTROL_FDS, source_mode).unwrap();
     assert_eq!(bank.snapshot().retained_bytes, BYTES);
     assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
-    assert_eq!(bank.snapshot().backing_bytes, TEMP_BACKING);
+    assert_eq!(bank.snapshot().backing_bytes, source_mode.temporary_backing());
     drop(admitted);
     let one = bank.reserve(1, 0, 0).unwrap();
     assert!(matches!(
-        bank.reserve(source, CONTROL_FDS, TEMP_BACKING),
+        bank.reserve_process_temporary(source, CONTROL_FDS, source_mode),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes,
             ..

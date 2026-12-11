@@ -92,7 +92,7 @@ needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 Two Solib recipes retain literal paths. Packed XZ survives three hits before a
 helper needs 15,036,416 backing bytes. Cquery hits 1,150,000 retained-edge visits.
-Compact retained edges and the native toolchain-type alias pass O3 controls.
+Compact edges, toolchain aliases, and per-mode helper backing pass O3 controls.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

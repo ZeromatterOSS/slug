@@ -279,7 +279,7 @@ impl ProcessLaunch for CheckedFinalize {
         // physical success nor a received successor may refund the old debit.
         assert_eq!(
             self.resources().snapshot().backing_bytes,
-            ARCHIVE_BYTES + process_owner::temporary_backing_for_test()
+            ARCHIVE_BYTES + self.mode().temporary_backing()
         );
         let after = facts(self.original_fd);
         assert_eq!((after.bytes, after.inodes), self.expected.quota());
