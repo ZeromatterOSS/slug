@@ -76,12 +76,12 @@ The CAS witness pairs exact Action components and compares bounded Directory
 archives after store retirement. Typed Query, Cquery and Aquery receipts expose
 omissions and preserve order. Twenty-five O3 controls pass. Graph parity is open.
 
-The public release embeds the reviewed helper, worker, admission and worker pin.
-Bazel O3 verifies three pruned Rustix trees and 319 executed Rustc param lines.
-Raw refresh charges once. Quiet helpers reserve 512 bytes and require real EOF.
-Source refusals retain bank accounting. Nineteen O3 checks cover installed
-extension replay, three body generations and a cleared-output NativeLink
-replay with seven cold misses and seven warm hits.
+The O3 release embeds the reviewed helper, worker, admission and worker pin.
+Bazel verifies three pruned Rustix trees and 319 executed Rustc parameter lines.
+Two independent O3 Rustix replays match all 195 ordered REAPI Action digests,
+the consumed tree and library. Both exclude the probe and match Bazel's cfg
+flags and empty environment. The single scratch retires. Quiet finalization
+reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 
 At `1180cbc8c`, pinned Bazel 9.2 Stage 0 builds the O3 release in 260.34 s and
 passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI

@@ -27,6 +27,80 @@ pub(in crate::runtime) mod symlink;
 
 type Coordinate = (usize, usize);
 
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+const BOOTSTRAP_ACTION_LIMIT: usize = 4_096;
+
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
+pub(super) enum BootstrapProducerSelection {
+    Fingerprint([u8; 32]),
+    ExecRustc {
+        owner: CanonicalLabel,
+        ordinal: usize,
+        output: Arc<str>,
+    },
+}
+
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl BootstrapProducerSelection {
+    pub(super) fn resolve(
+        &self,
+        actions: &[PlannedAction],
+    ) -> Result<(ConfiguredTargetKey, usize, [u8; 32]), Arc<str>> {
+        let expected = match self {
+            Self::Fingerprint(expected) => *expected,
+            Self::ExecRustc {
+                owner,
+                ordinal,
+                output,
+            } => {
+                if !(1..=BOOTSTRAP_ACTION_LIMIT).contains(&actions.len()) {
+                    return Err("bootstrap producer plan is outside the action bound".into());
+                }
+                let mut candidates = actions.iter().filter(|step| {
+                    let action = step.action();
+                    let configured = action.context().owner();
+                    step.ordinal == *ordinal
+                        && configured.label().bazel_natural_cmp(owner).is_eq()
+                        && configured.configuration().kind()
+                            == slug_analysis_v2::ConfigurationKind::Exec
+                        && action.spawn_spec().is_some()
+                        && action.mnemonic() == "Rustc"
+                        && action.outputs().iter().any(|candidate| {
+                            candidate.kind() == ActionOutputKind::File
+                                && candidate.metadata() == ActionOutputMetadata::Ordinary
+                                && candidate.root_relative_path() == output.as_ref()
+                        })
+                });
+                let step = candidates
+                    .next()
+                    .ok_or("bootstrap exec Rustc declaration is absent")?;
+                if candidates.next().is_some() {
+                    return Err("bootstrap exec Rustc declaration is ambiguous".into());
+                }
+                step.bootstrap_producer_sha256()?
+            }
+        };
+        let (owner, ordinal) = PlannedAction::find_bootstrap_producer(actions, expected)?;
+        Ok((owner, ordinal, expected))
+    }
+}
+
 /// A declared input and, for generated inputs, its producer in `actions()`.
 /// Artifact leaves are projection-owned; their retained depset graphs are not copied.
 #[derive(Debug, Eq, PartialEq, Allocative)]
@@ -74,7 +148,7 @@ impl PlannedAction {
         actions: &[Self],
         expected: [u8; 32],
     ) -> Result<(ConfiguredTargetKey, usize), Arc<str>> {
-        if !(1..=4_096).contains(&actions.len()) {
+        if !(1..=BOOTSTRAP_ACTION_LIMIT).contains(&actions.len()) {
             return Err("bootstrap producer plan is outside the action bound".into());
         }
         let mut selected = None;

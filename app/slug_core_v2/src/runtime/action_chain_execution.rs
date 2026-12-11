@@ -5,6 +5,13 @@ use std::num::NonZeroI32;
 use super::action_chain_staging::ActionChainStagingKey;
 use super::repository_workspace_driver::TerminalBuildPhase;
 use super::*;
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+use crate::runtime::action_prerequisites::BootstrapProducerSelection;
 use crate::runtime::PlannedActionOutputStaging;
 use crate::runtime::PublishedActionOutputs;
 use crate::runtime::PublishedPlannedActionOutputs;
@@ -813,6 +820,86 @@ impl WorkspaceRuntime {
         archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
         transport: &T,
     ) -> Result<AcceptedCommand<ActionChainResult<T::Output>>, BuildCommandError> {
+        self.qualify_bootstrap_producer(
+            BootstrapProducerSelection::Fingerprint(expected),
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+            transport,
+        )
+    }
+
+    /// Resolve a fresh qualified producer identity from its exact exec Rustc declaration.
+    #[doc(hidden)]
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn qualify_installed_bootstrap_exec_rustc<T: ActionChainTransport>(
+        &self,
+        owner: &str,
+        owner_ordinal: usize,
+        output: &str,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        transport: &T,
+    ) -> Result<AcceptedCommand<ActionChainResult<T::Output>>, BuildCommandError> {
+        let invalid = || BuildCommandError::infrastructure("invalid canonical bootstrap Rustc declaration");
+        if !(1..=4_096).contains(&owner.len()) || !(1..=4_096).contains(&output.len()) {
+            return Err(invalid());
+        }
+        let canonical = CanonicalLabel::parse(owner).map_err(|_| invalid())?;
+        if canonical.to_string() != owner {
+            return Err(invalid());
+        }
+        self.qualify_bootstrap_producer(
+            BootstrapProducerSelection::ExecRustc {
+                owner: canonical,
+                ordinal: owner_ordinal,
+                output: Arc::from(output),
+            },
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+            transport,
+        )
+    }
+
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn qualify_bootstrap_producer<T: ActionChainTransport>(
+        &self,
+        selector: BootstrapProducerSelection,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        transport: &T,
+    ) -> Result<AcceptedCommand<ActionChainResult<T::Output>>, BuildCommandError> {
         if !self.installed_bootstrap_build || self.installed_cquery_admission.is_none() {
             return Err(BuildCommandError::infrastructure(
                 "installed producer qualification requires protected bootstrap admission",
@@ -835,7 +922,7 @@ impl WorkspaceRuntime {
         request.archive_distdirs = archive_distdirs;
         self.drive_action_chain(
             request,
-            ActionChainStagingKey::bootstrap_producer(build, expected),
+            ActionChainStagingKey::bootstrap_producer(build, selector),
             transport,
             NoPublication,
             ActionChainDriver::Installed(source_service::InstalledCommandClock::BootstrapBuild),

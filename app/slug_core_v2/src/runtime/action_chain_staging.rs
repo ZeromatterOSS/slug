@@ -29,6 +29,13 @@ use crate::runtime::ObservedSourceArtifactInput;
 use crate::runtime::PlannedAction;
 use crate::runtime::RequestedActionPrerequisitePlan;
 use crate::runtime::SourceArtifactInput;
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+use crate::runtime::action_prerequisites::BootstrapProducerSelection;
 
 #[path = "action_chain_staging/runfiles.rs"]
 mod runfiles;
@@ -135,7 +142,7 @@ enum ActionSelection {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    BootstrapProducer([u8; 32]),
+    BootstrapProducer(BootstrapProducerSelection),
     Requested,
 }
 
@@ -368,17 +375,20 @@ impl ActionSelection {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::BootstrapProducer(expected) => {
-                let (owner, ordinal) = {
+            Self::BootstrapProducer(selector) => {
+                let (owner, ordinal, expected) = {
                     let requested = build.requested_action_prerequisites()?;
-                    PlannedAction::find_bootstrap_producer(requested.actions(), *expected)?
+                    selector.resolve(requested.actions())?
                 };
                 let selected = build.action_prerequisites(&owner, ordinal)?;
                 let step = selected
                     .actions()
                     .last()
                     .ok_or("bootstrap producer plan is empty")?;
-                if step.bootstrap_producer_sha256()? != *expected {
+                if step.action().context().owner() != &owner
+                    || step.bootstrap_owner_ordinal() != ordinal
+                    || step.bootstrap_producer_sha256()? != expected
+                {
                     return Err(
                         "selected execution representative changed the bootstrap producer".into(),
                     );
@@ -479,10 +489,13 @@ impl ActionChainStagingKey {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(super) fn bootstrap_producer(build: BuildCommandRootKey, expected: [u8; 32]) -> Self {
+    pub(super) fn bootstrap_producer(
+        build: BuildCommandRootKey,
+        selector: BootstrapProducerSelection,
+    ) -> Self {
         Self {
             build,
-            selection: ActionSelection::BootstrapProducer(expected),
+            selection: ActionSelection::BootstrapProducer(selector),
         }
     }
 

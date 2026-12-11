@@ -394,6 +394,21 @@ fn verify_slug_result(result: &InstalledBuildResult, remote_count: usize) {
 #[test]
 #[ignore = "requires the protected installed bootstrap profile and fresh verifying NativeLink"]
 fn installed_bootstrap_replays_selected_producer() {
+    replay_selected_producer(false);
+}
+
+#[test]
+#[ignore = "requires the protected bootstrap volatile-basename profile and fresh verifying NativeLink"]
+fn installed_bootstrap_excludes_rustix_volatile_probe() {
+    replay_selected_producer(true);
+}
+
+const RUSTIX_OWNER: &str = "@@rules_rust++crate+slug_crates__rustix-1.1.4//:rustix";
+const RUSTIX_BUILD_SCRIPT: &str = "@@rules_rust++crate+slug_crates__rustix-1.1.4//:_bs";
+const RUSTIX_PRIMARY: &str =
+    "external/rules_rust++crate+slug_crates__rustix-1.1.4/librustix-2329616618.rlib";
+
+fn replay_selected_producer(exclude_probe: bool) {
     use serde_json::json;
     use slug_core_v2::runtime::WorkspaceRuntime;
 
@@ -403,14 +418,15 @@ fn installed_bootstrap_replays_selected_producer() {
     const MAX_INPUT_PATH_BYTES: usize = 128 << 10;
     const MAX_RECEIPT_BYTES: usize = 512 << 10;
 
-    let expected = std::env::var("SLUG_BOOTSTRAP_PRODUCER_SHA256")
-        .expect("set the exact bootstrap producer SHA-256");
-    assert!(
-        ReapiDigest::new(&expected, 0).is_ok(),
-        "invalid producer SHA-256"
-    );
-    let expected_digest =
-        std::array::from_fn(|i| u8::from_str_radix(&expected[2 * i..2 * i + 2], 16).unwrap());
+    let expected_digest = (!exclude_probe).then(|| {
+        let expected = std::env::var("SLUG_BOOTSTRAP_PRODUCER_SHA256")
+            .expect("set the exact bootstrap producer SHA-256");
+        assert!(
+            ReapiDigest::new(&expected, 0).is_ok(),
+            "invalid producer SHA-256"
+        );
+        std::array::from_fn(|i| u8::from_str_radix(&expected[2 * i..2 * i + 2], 16).unwrap())
+    });
     let requested_tree_leaf = std::env::var("SLUG_BOOTSTRAP_SELECTED_TREE_LEAF").ok();
     if let Some(name) = &requested_tree_leaf {
         assert!(!name.is_empty() && name.len() <= 256);
@@ -471,9 +487,9 @@ fn installed_bootstrap_replays_selected_producer() {
         include_bytes!(env!("SLUG_CQUERY_ADMISSION_FILE")),
     )
     .unwrap();
-    let accepted = runtime
-        .qualify_installed_bootstrap_producer(
-            expected_digest,
+    let accepted = match expected_digest {
+        Some(expected) => runtime.qualify_installed_bootstrap_producer(
+            expected,
             request.bzlmod_policy,
             environment_policy,
             request.lockfile_mode,
@@ -482,8 +498,22 @@ fn installed_bootstrap_replays_selected_producer() {
             request.configuration_overlay,
             archives,
             &transport,
-        )
-        .unwrap_or_else(|error| panic!("selected bootstrap producer replay failed: {error}"));
+        ),
+        None => runtime.qualify_installed_bootstrap_exec_rustc(
+            RUSTIX_OWNER,
+            0,
+            RUSTIX_PRIMARY,
+            request.bzlmod_policy,
+            environment_policy,
+            request.lockfile_mode,
+            &request.registry_urls,
+            repository_environment,
+            request.configuration_overlay,
+            archives,
+            &transport,
+        ),
+    }
+    .unwrap_or_else(|error| panic!("selected bootstrap producer replay failed: {error}"));
     let (_, code, receipt, _) = accepted
         .project(|result| {
             assert!(result.published_outputs().is_none());
@@ -495,7 +525,10 @@ fn installed_bootstrap_replays_selected_producer() {
             assert_eq!(outcomes.len(), steps.len());
             let selected_ordinal = steps.len() - 1;
             let step = &steps[selected_ordinal];
-            assert_eq!(step.bootstrap_producer_sha256().unwrap(), expected_digest);
+            let selected_digest = step.bootstrap_producer_sha256().unwrap();
+            if let Some(expected) = expected_digest {
+                assert_eq!(selected_digest, expected);
+            }
             assert!(std::ptr::eq(
                 result.output().selected().unwrap(),
                 &outcomes[selected_ordinal]
@@ -588,15 +621,26 @@ fn installed_bootstrap_replays_selected_producer() {
                     json!({"path": path, "producer": input.producer(), "producer_output_leaf": producer_output_leaf})
                 })
                 .collect::<Vec<_>>();
-            let receipt = json!({
-                "producer_sha256": expected, "selected_ordinal": selected_ordinal,
+            let rustix_probe = exclude_probe.then(|| {
+                assert_eq!(label, RUSTIX_OWNER);
+                assert_eq!(step.bootstrap_owner_ordinal(), 0);
+                assert_eq!(format!("{:?}", owner.configuration().kind()), "Exec");
+                assert_eq!(action.outputs().iter().filter(|output|
+                    output.root_relative_path() == RUSTIX_PRIMARY).count(), 1);
+                rustix_probe_exclusion(step, steps, outcomes)
+            });
+            let mut receipt = json!({
+                "producer_sha256": producer_hex(selected_digest), "selected_ordinal": selected_ordinal,
                 "action_digests": action_digests, "producer_digests": producer_digests,
                 "owner": label, "owner_ordinal": step.bootstrap_owner_ordinal(),
                 "configuration_kind": format!("{:?}", owner.configuration().kind()),
                 "mnemonic": action.mnemonic(), "outputs": outputs, "inputs": inputs,
                 "ac_misses": steps.len(), "direct_local_actions": 0,
-            })
-            .to_string();
+            });
+            if let Some(probe) = rustix_probe {
+                receipt["rustix_probe_exclusion"] = probe;
+            }
+            let receipt = receipt.to_string();
             assert!(receipt.len() <= MAX_RECEIPT_BYTES);
             TerminalOutput::new(0, receipt, String::new())
         })
@@ -613,4 +657,161 @@ fn producer_hex(digest: [u8; 32]) -> String {
         write!(output, "{byte:02x}").unwrap();
     }
     output
+}
+
+fn rustix_probe_exclusion(
+    selected: &slug_core_v2::runtime::PlannedAction,
+    steps: &[slug_core_v2::runtime::PlannedAction],
+    outcomes: &[slug_reapi_v2::ActionChainStepResult],
+) -> serde_json::Value {
+    use serde_json::json;
+
+    const VOLATILE: &str = "config.log:config.log.old:config.status:Makefile:Makefile.config:config.cache:commit_hash:rustix_test_can_compile";
+    let selected_output = selected
+        .action()
+        .outputs()
+        .iter()
+        .find(|output| output.root_relative_path() == RUSTIX_PRIMARY)
+        .expect("missing selected Rustix output");
+    let parent = selected_output.path().rsplit_once('/').unwrap().0;
+    let tree_path = format!("{parent}/_bs.out_dir");
+    let selected_input_producer = |path: &str| {
+        let mut inputs = selected
+            .inputs()
+            .iter()
+            .filter(|input| input.artifact().path() == path);
+        let index = inputs
+            .next()
+            .expect("missing exact Rustix declared input")
+            .producer()
+            .expect("expected a generated Rustix input");
+        assert!(inputs.next().is_none(), "ambiguous Rustix input");
+        assert!(
+            index < steps.len() - 1,
+            "Rustix input must precede its consumer"
+        );
+        index
+    };
+    let producer = selected_input_producer(&tree_path);
+    let upstream = &steps[producer];
+    let script = upstream.action();
+    assert_eq!(
+        script.context().owner().label().to_string(),
+        RUSTIX_BUILD_SCRIPT
+    );
+    assert_eq!(script.mnemonic(), "CargoBuildScriptRun");
+    assert_eq!(
+        script
+            .outputs()
+            .iter()
+            .filter(|output| output.path() == tree_path)
+            .count(),
+        1
+    );
+    let worker = outcomes[producer]
+        .remote()
+        .expect("Rustix build script lacks a worker receipt");
+    let mut trees = worker
+        .result
+        .output_directories()
+        .iter()
+        .filter(|tree| tree.path() == tree_path);
+    let tree = trees
+        .next()
+        .expect("verified producer omitted the exact Rustix OUT_DIR tree");
+    assert!(
+        trees.next().is_none(),
+        "ambiguous verified Rustix OUT_DIR tree"
+    );
+    assert!(
+        !has_rustix_probe(tree.files()),
+        "volatile Rustix compiler probe survived in the verified output tree"
+    );
+
+    let spawn = script
+        .spawn_spec()
+        .expect("Rustix build script has no typed Spawn");
+    let fixed = |key| {
+        spawn
+            .environment()
+            .declared_fixed()
+            .find(|(name, _)| *name == key)
+            .expect("missing exact Rustix build-script environment slot")
+            .1
+    };
+    assert_eq!(fixed("RULES_RUST_OUT_DIR_VOLATILE_BASENAMES"), VOLATILE);
+    let sysroot = fixed("CARGO_ENCODED_RUSTFLAGS")
+        .strip_prefix("--sysroot=${pwd}/")
+        .and_then(|value| value.strip_suffix(r"\x1f--cap-lints=allow"))
+        .filter(|root| {
+            !root.contains(['\\', '\0'])
+                && !root.split('/').any(|part| matches!(part, "" | "." | ".."))
+        })
+        .expect("Rustix must preserve its exact sysroot and cap-lints flags");
+    let tool_producer = |key, leaf| {
+        let path = fixed(key);
+        assert_eq!(path, format!("{sysroot}/bin/{leaf}"));
+        let mut inputs = upstream
+            .inputs()
+            .iter()
+            .filter(|input| input.artifact().path() == path);
+        let index = inputs
+            .next()
+            .expect("missing exact Rustix build-script tool")
+            .producer()
+            .expect("Rustix sysroot tool must have a configured producer");
+        assert!(inputs.next().is_none(), "ambiguous Rustix sysroot tool");
+        assert!(index < producer);
+        index
+    };
+    let rustc = tool_producer("RUSTC", "rustc");
+    let rustdoc = tool_producer("RUSTDOC", "rustdoc");
+    assert_eq!(
+        steps[rustc].action().context().owner(),
+        steps[rustdoc].action().context().owner()
+    );
+
+    // The flags carry the cfg result. The env file is a different generated
+    // input. Expose their distinct verified result rows for matched replays.
+    let side_output = |suffix: &str| {
+        let path = format!("{parent}/_bs.{suffix}");
+        assert_eq!(selected_input_producer(&path), producer);
+        let mut files = worker
+            .result
+            .output_files()
+            .iter()
+            .filter(|file| file.path() == path);
+        let file = files
+            .next()
+            .expect("worker omitted the Rustix build-script side output");
+        assert!(files.next().is_none());
+        json!({"path": file.path(), "digest": file.digest().to_string(), "executable": file.is_executable()})
+    };
+    json!({
+        "declared_tree": tree_path, "producer_ordinal": producer,
+        "producer_sha256": producer_hex(upstream.bootstrap_producer_sha256().unwrap()),
+        "action_digest": worker.action_digest.to_string(),
+        "tree_digest": tree.tree_digest().to_string(), "root_digest": tree.root_digest().to_string(),
+        "regular_files": tree.files().len(), "probe_present": false,
+        "cfg_flags": side_output("flags"), "rustc_environment": side_output("env"),
+        "rustc_producer": rustc, "rustdoc_producer": rustdoc,
+    })
+}
+
+fn has_rustix_probe(files: &[slug_reapi_v2::GeneratedOutput]) -> bool {
+    files
+        .iter()
+        .any(|file| file.path().rsplit('/').next() == Some("rustix_test_can_compile"))
+}
+
+#[test]
+fn rustix_volatile_probe_check_uses_complete_regular_file_basenames() {
+    use slug_reapi_v2::GeneratedOutput;
+    let file = |path| GeneratedOutput::new(path, ReapiDigest::of_bytes(b"same"), false);
+    assert!(!has_rustix_probe(&[]));
+    assert!(!has_rustix_probe(&[file(
+        "nested/rustix_test_can_compile.conf"
+    )]));
+    assert!(has_rustix_probe(&[file("nested/rustix_test_can_compile")]));
+    assert!(has_rustix_probe(&[file("rustix_test_can_compile")]));
 }

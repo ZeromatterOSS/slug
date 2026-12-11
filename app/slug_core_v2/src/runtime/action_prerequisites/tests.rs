@@ -212,6 +212,14 @@ fn artifact(owner: &ConfiguredTargetKey, path: &str, kind: ActionOutputKind) -> 
     }
 }
 fn spawn(inputs: Vec<AnalysisArtifact>, outputs: Vec<ActionOutput>) -> ActionSpec {
+    spawn_with_mnemonic(inputs, outputs, "Spawn")
+}
+
+fn spawn_with_mnemonic(
+    inputs: Vec<AnalysisArtifact>,
+    outputs: Vec<ActionOutput>,
+    mnemonic: &str,
+) -> ActionSpec {
     ActionSpec::spawn(SpawnSpec::new(
         RetainedSpawnInvocation::Executable(SpawnExecutable::Artifact(AnalysisArtifact::Source(
             CanonicalLabel::parse("@@//:tool").unwrap(),
@@ -228,7 +236,7 @@ fn spawn(inputs: Vec<AnalysisArtifact>, outputs: Vec<ActionOutput>) -> ActionSpe
         None,
         Default::default(),
         Default::default(),
-        "Spawn",
+        mnemonic,
         None::<String>,
     ))
 }
@@ -272,6 +280,62 @@ fn output(path: &str) -> ActionOutput {
         path,
         ActionOutputKind::File,
     )
+}
+
+#[cfg(all(
+    feature = "installed-cquery-diagnostic",
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn bootstrap_exec_rustc_selector_refuses_wrong_coordinates_and_ambiguity() {
+    let path = "pkg/library.rlib";
+    let owner = key("library", true);
+    let actions = |owner: &ConfiguredTargetKey, path: &str, mnemonic: &str, ordinal| {
+        let AnalysisArtifact::Derived { output, .. } =
+            artifact(owner, path, ActionOutputKind::File)
+        else {
+            unreachable!();
+        };
+        let mut specs = Vec::new();
+        if ordinal != 0 {
+            specs.push(write_for(owner, "other"));
+        }
+        specs.push(spawn_with_mnemonic(Vec::new(), vec![output], mnemonic));
+        let closure = ValidatedActionClosure::new(Arc::from([node(owner.clone(), specs)])).unwrap();
+        ActionPrerequisitePlan::new(&closure, owner, ordinal)
+            .unwrap()
+            .actions
+    };
+    let selector = BootstrapProducerSelection::ExecRustc {
+        owner: owner.label().clone(),
+        ordinal: 0,
+        output: Arc::from(path),
+    };
+    let wrong_owner = key("other", true);
+    let target = key("library", false);
+    let mut expected = actions(&owner, path, "Rustc", 0);
+    let digest = expected[0].bootstrap_producer_sha256().unwrap();
+    for alternatives in [
+        actions(&wrong_owner, path, "Rustc", 0),
+        actions(&target, path, "Rustc", 0),
+        actions(&owner, "other.rlib", "Rustc", 0),
+        actions(&owner, path, "Other", 0),
+        actions(&owner, path, "Rustc", 1),
+    ] {
+        assert!(selector.resolve(&alternatives).is_err());
+        expected.extend(alternatives);
+    }
+    assert_eq!(
+        selector.resolve(&expected).unwrap(),
+        (owner.clone(), 0, digest)
+    );
+    expected.extend(actions(&owner, path, "Rustc", 0));
+    assert_eq!(
+        selector.resolve(&expected).unwrap_err().as_ref(),
+        "bootstrap exec Rustc declaration is ambiguous",
+    );
 }
 
 #[test]
