@@ -1064,6 +1064,8 @@ fn report_physical_observation_refusal(
         E::Protocol(_) => ("protocol", None),
         E::Resource | E::ResourceLimit { .. } => ("resource", None),
         E::SourceService(_) => ("source_service", None),
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        E::XzArchiveRetained(_) => ("source_service", None),
         E::Inactive => ("inactive", None),
         E::Observation(error) => match error {
             O::UnauthorizedDemand(_) => ("observation_unauthorized", None),
@@ -1078,6 +1080,8 @@ fn report_physical_observation_refusal(
     };
     let source_service = match error {
         E::SourceService(error) | E::Observation(O::SourceService(error)) => Some(*error),
+        #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+        E::XzArchiveRetained(origin) => Some(origin.error),
         _ => None,
     };
     eprintln!(

@@ -520,6 +520,9 @@ fn native_error(error: &NativeDemandSessionError) -> Value {
         NativeDemandSessionError::RepositoryWorkspace(e) => {
             let detail = match e {
                 P::SourceService(e) => json!({"kind":"source_service","code":format!("{e:?}")}),
+                P::XzArchiveRetained(origin) => {
+                    json!({"kind":"source_service","code":format!("{:?}", origin.error)})
+                }
                 P::Protocol(e) => json!({"kind":"protocol","code":format!("{e:?}")}),
                 P::Io(e) => {
                     json!({"kind":"io","io_kind":format!("{:?}",e.kind()),"errno":e.raw_os_error()})

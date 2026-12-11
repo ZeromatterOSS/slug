@@ -600,7 +600,31 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                 recording.then_some(&mut record as &mut dyn FnMut(&[u8])),
             )
         };
-        result.map_err(|error| PhysicalRootError::Mutation(error).with_source_cause(scope))?;
+        result.map_err(|error| {
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            let xz_library_retained = error.xz_library_retained;
+            let error = PhysicalRootError::Mutation(error).with_source_cause(scope);
+            // The decoder reports only its own first-error claim. Preserve
+            // the final selected cause if the operation returns another error.
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            if let PhysicalRootError::SourceService(cause) = &error
+                && xz_library_retained == Some(*cause)
+                && scope.installed_cquery_progress().is_some()
+            {
+                let replay = match (replay.is_some(), writer.is_some()) {
+                    (false, _) => "unavailable",
+                    (true, false) => "miss",
+                    (true, true) => "miss_recording",
+                };
+                return PhysicalRootError::XzArchiveRetained(XzArchiveRetainedError {
+                    error: *cause,
+                    archive_sha256: self.capture.digest(),
+                    ordinal: self.request.index(),
+                    replay,
+                });
+            }
+            error
+        })?;
         self.check_scope(scope, active)?;
         if let ArchiveInput::Compressed(capture) = &self.capture {
             capture.verified_file(scope, active)?;

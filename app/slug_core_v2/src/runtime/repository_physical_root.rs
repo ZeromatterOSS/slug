@@ -184,9 +184,34 @@ pub(in crate::runtime) enum PhysicalRootError {
         limit: u64,
     },
     SourceService(SourceServiceError),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    XzArchiveRetained(XzArchiveRetainedError),
     Inactive,
     Observation(RootedObservationError),
 }
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) struct XzArchiveRetainedError {
+    pub(in crate::runtime) error: SourceServiceError,
+    archive_sha256: [u8; 32],
+    ordinal: usize,
+    replay: &'static str,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl std::fmt::Debug for XzArchiveRetainedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "xz_library {:?} sha256=", self.error)?;
+        for byte in self.archive_sha256 {
+            write!(f, "{byte:02x}")?;
+        }
+        write!(
+            f,
+            " archive_ordinal={} replay={}",
+            self.ordinal, self.replay
+        )
+    }
+}
+
 impl PhysicalRootError {
     pub(super) fn is_resource(&self) -> bool {
         matches!(

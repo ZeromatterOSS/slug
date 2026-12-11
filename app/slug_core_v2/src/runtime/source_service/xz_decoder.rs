@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::SourceDecoderReservation;
 use super::SourceServiceScope;
+use super::SourceTimeoutOrigin;
 use super::xz_allocator::AllocatorOwner;
 use super::xz_allocator::Failure;
 #[cfg(all(test, feature = "native-probe-observer"))]
@@ -21,13 +22,23 @@ pub(in crate::runtime) struct SourceXzDecoder<R: Read> {
     end: usize,
     eof: bool,
     finished: bool,
+    claimed_library_retained: bool,
     // Full logical allowance retires only after lzma_end and allocator state.
     _allowance: Option<SourceDecoderReservation>,
 }
 impl<R: Read> SourceXzDecoder<R> {
+    #[cfg(test)]
     pub(in crate::runtime) fn new(
         reader: R,
         scope: Option<&Arc<SourceServiceScope>>,
+    ) -> io::Result<Self> {
+        Self::new_observed(reader, scope, &mut None)
+    }
+
+    pub(in crate::runtime) fn new_observed(
+        reader: R,
+        scope: Option<&Arc<SourceServiceScope>>,
+        initialization_refusal: &mut Option<super::SourceServiceError>,
     ) -> io::Result<Self> {
         let allowance = scope
             .map(|s| s.reserve_xz_decoder_allowance(XZ_DECODER_MEMORY_LIMIT as usize))
@@ -53,6 +64,7 @@ impl<R: Read> SourceXzDecoder<R> {
             end: 0,
             eof: false,
             finished: false,
+            claimed_library_retained: false,
             _allowance: allowance,
         };
         decoder.check()?;
@@ -69,12 +81,32 @@ impl<R: Read> SourceXzDecoder<R> {
         };
         #[cfg(all(test, feature = "native-probe-observer"))]
         xz_calls::record(sample, xz_calls::Call::Initialize, None);
-        decoder.check()?;
+        if let Err(error) = decoder.check() {
+            *initialization_refusal = decoder.library_retained_refusal();
+            return Err(error);
+        }
         status_result(status)?;
         Ok(decoder)
     }
-    fn check(&self) -> io::Result<()> {
+
+    pub(in crate::runtime) fn library_retained_refusal(&self) -> Option<super::SourceServiceError> {
+        if self.claimed_library_retained {
+            self.allocator.failure()
+        } else {
+            None
+        }
+    }
+
+    fn check(&mut self) -> io::Result<()> {
         if let Some(failure) = self.allocator.failure() {
+            if let Some(scope) = &self.scope
+                && matches!(failure, Failure::RetainedBytes { .. })
+            {
+                let (first, claimed) =
+                    scope.poison_with_claim(failure, SourceTimeoutOrigin::unattributed(), false);
+                self.claimed_library_retained |= claimed;
+                return Err(io::Error::other(first));
+            }
             return Err(publish(self.scope.as_deref(), failure));
         }
         if let Some(scope) = &self.scope {

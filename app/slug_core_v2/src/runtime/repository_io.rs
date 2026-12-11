@@ -3230,6 +3230,12 @@ pub(super) enum ArchiveFailureStage {
 pub(super) struct ArchiveMaterializationError {
     pub(super) stage: ArchiveFailureStage,
     pub(super) message: String,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) xz_library_retained: Option<SourceServiceError>,
 }
 
 impl ArchiveMaterializationError {
@@ -3237,6 +3243,12 @@ impl ArchiveMaterializationError {
         Self {
             stage,
             message: message.into(),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            xz_library_retained: None,
         }
     }
 

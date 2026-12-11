@@ -943,15 +943,26 @@ impl SourceServiceScope {
         origin: SourceTimeoutOrigin,
         current_wait: bool,
     ) -> SourceServiceError {
-        let first = {
+        self.poison_with_claim(error, origin, current_wait).0
+    }
+
+    fn poison_with_claim(
+        &self,
+        error: SourceServiceError,
+        origin: SourceTimeoutOrigin,
+        current_wait: bool,
+    ) -> (SourceServiceError, bool) {
+        let claim = {
             let mut state = self.state();
             if current_wait
                 && self.terminal_admitted.load(Ordering::Acquire)
                 && self.with_terminal_permit(|_| ()).is_none()
             {
-                return state.first.unwrap_or(SourceServiceError::AcquisitionClosed);
+                return (
+                    state.first.unwrap_or(SourceServiceError::AcquisitionClosed),
+                    false,
+                );
             }
-            #[cfg(all(test, target_os = "linux"))]
             let created = state.first.is_none();
             let first = Self::poison_locked(&mut state, error, origin);
             #[cfg(all(test, target_os = "linux"))]
@@ -962,10 +973,10 @@ impl SourceServiceScope {
                 );
                 state.buffer.created(origin);
             }
-            first
+            (first, created)
         };
         self.cancelled.send_replace(true);
-        first
+        claim
     }
     pub(in crate::runtime) fn poison_buffer_limit_at(
         &self,

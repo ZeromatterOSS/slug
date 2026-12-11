@@ -1377,7 +1377,9 @@ mod native {
         operation: Option<OperationContext>,
         error: PhysicalRootError,
     ) -> NativeDemandSessionError {
-        if error.is_resource() && scope.installed_cquery_progress().is_some() {
+        if (error.is_resource() || matches!(&error, PhysicalRootError::XzArchiveRetained(_)))
+            && scope.installed_cquery_progress().is_some()
+        {
             NativeDemandSessionError::RepositoryWorkspaceAt {
                 error,
                 stage,

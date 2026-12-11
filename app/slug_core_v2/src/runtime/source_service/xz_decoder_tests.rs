@@ -109,6 +109,41 @@ fn xz_rejects_invalid_late_corruption_truncation_and_trailing_junk_without_sourc
 }
 
 #[test]
+fn xz_library_origin_requires_winning_the_identical_first_error() {
+    for earlier_writer in [false, true] {
+        let resources = bank();
+        let scope = command(&resources);
+        let mut decoder =
+            SourceXzDecoder::new(Cursor::new(encoded(b"payload")), Some(&scope)).unwrap();
+        // SAFETY: the live decoder owns this stable callback state. The
+        // request exceeds the test bank and must return null before malloc.
+        let allocator = unsafe { &*decoder.allocator.allocator() };
+        let allocate = allocator.alloc.unwrap();
+        assert!(allocate(allocator.opaque, 1, 1024 * 1024).is_null());
+        let refusal = decoder.allocator.failure().unwrap();
+        assert!(matches!(refusal, Failure::RetainedBytes { .. }));
+        assert_eq!(scope.first_error(), None);
+        if earlier_writer {
+            assert_eq!(scope.poison(refusal), refusal);
+        }
+        for _ in 0..2 {
+            let error = decoder.check().unwrap_err();
+            assert_eq!(
+                error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<SourceServiceError>()),
+                Some(&refusal)
+            );
+            assert_eq!(scope.first_error(), Some(refusal));
+            assert_eq!(
+                decoder.library_retained_refusal(),
+                (!earlier_writer).then_some(refusal)
+            );
+        }
+    }
+}
+
+#[test]
 fn xz_scope_refusal_and_partial_init_or_decode_allocation_cleanup_are_exact() {
     let resources = bank();
     let baseline = resources.snapshot().retained_bytes;

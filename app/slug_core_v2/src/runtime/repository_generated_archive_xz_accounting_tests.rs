@@ -223,12 +223,14 @@ fn genuine_larger_xz_dictionary_and_source_allowance_refuse_distinct_limits() {
         assert_eq!(error.stage, ArchiveFailureStage::Materialization);
         // Typed sticky cause, never an inference from a formatted codec error.
         if limit == ALLOWANCE {
+            assert_eq!(error.xz_library_retained, scope.first_error());
             assert!(matches!(
                 scope.check(),
                 Err(SourceServiceError::RetainedBytes { used, requested, limit })
                     if used <= limit && requested > limit - used
             ));
         } else {
+            assert_eq!(error.xz_library_retained, None);
             assert_eq!(scope.check(), Err(SourceServiceError::DecoderLimit));
         }
         assert_eq!(decoded, 0);

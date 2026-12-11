@@ -254,9 +254,17 @@ fn extract_with_destination_and_limits(
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            let decoder = SourceXzDecoder::new(capture, scope).map_err(|error| {
-                materialization(format!("initializing bounded xz decoder: {error}"))
-            })?;
+            let mut decoder = {
+                let mut initialization_refusal = None;
+                SourceXzDecoder::new_observed(capture, scope, &mut initialization_refusal).map_err(
+                    |error| {
+                        let mut failure =
+                            materialization(format!("initializing bounded xz decoder: {error}"));
+                        failure.xz_library_retained = initialization_refusal;
+                        failure
+                    },
+                )?
+            };
             #[cfg(not(all(
                 target_os = "linux",
                 target_arch = "x86_64",
@@ -271,8 +279,19 @@ fn extract_with_destination_and_limits(
                     })?;
                 (credit, XzDecoder::new_stream(capture, stream))
             };
-            extract_tar(
+            let result = extract_tar(
                 RecordedReader {
+                    #[cfg(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    ))]
+                    decoder: &mut decoder,
+                    #[cfg(not(all(
+                        target_os = "linux",
+                        target_arch = "x86_64",
+                        target_pointer_width = "64"
+                    )))]
                     decoder,
                     record: record_decoded,
                 },
@@ -282,7 +301,17 @@ fn extract_with_destination_and_limits(
                 aggregate_decoded,
                 limits,
                 scope,
-            )
+            );
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            let result = result.map_err(|mut failure| {
+                failure.xz_library_retained = decoder.library_retained_refusal();
+                failure
+            });
+            result
         }
         GeneratedRepositoryArchiveFormat::TarGz => {
             let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
