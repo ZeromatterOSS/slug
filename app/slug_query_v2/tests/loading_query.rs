@@ -5112,6 +5112,64 @@ async fn external_default_rule_toolchain_is_an_implicit_edge_not_an_attribute_or
     assert!(error.contains("no such target"), "{error}");
 }
 
+#[tokio::test]
+async fn observed_root_receipt_resolves_the_defining_repositories_toolchain_type() {
+    let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker::default());
+    let key = RootQueryCommandObservationKey::new(
+        root_query_workspace(),
+        "deps(//app/slug_cli_v2:slug)",
+        QueryOrder::Auto,
+        QueryPolicy::default(),
+        QueryOutputCompletion::BootstrapDepsReceipt,
+    )
+    .unwrap();
+    let foreign_build =
+        RootQueryEpochBuilder::demand("/workspace/dep/BUILD.bazel", PathObservationOperation::FileBytes);
+    for (variant, present) in [(210, true), (211, false), (212, true)] {
+        let build = if present {
+            "toolchain_type(name = 'toolchain_type')\n"
+        } else {
+            "filegroup(name = 'other')\n"
+        };
+        let mut epoch = RootQueryEpochBuilder::external_visibility_package(variant, "tc_alias", build);
+        epoch.file(
+            "/workspace/dep/defs.bzl",
+            "probe = rule(implementation = lambda ctx: [], toolchains = [':toolchain_type'])\n",
+            variant,
+        );
+        epoch.directory("/workspace/app", variant);
+        epoch.package(
+            "app/slug_cli_v2",
+            "load('@tc_alias//:defs.bzl', 'probe')\nprobe(name = 'slug')\ntoolchain_type(name = 'toolchain_type')\n",
+            variant,
+        );
+        let mut transaction = root_query_transaction(&dice, epoch.build(), tracker.clone()).await;
+        let QueryPreparationOutcome::Complete(observed) = transaction.compute(&key).await.unwrap()
+        else {
+            panic!("foreign toolchain unexpectedly requested preparation");
+        };
+        let observed = observed.unwrap();
+        assert!(observed.observations().get(&foreign_build).is_some());
+        let result = observed.result().as_ref();
+        if present {
+            let output = result.as_ref().unwrap();
+            assert_eq!(
+                output.labels.as_ref(),
+                ["//app/slug_cli_v2:slug", "@@dep+//:toolchain_type"]
+            );
+            assert!(
+                output
+                    .loading_graph_receipt()
+                    .is_some_and(|receipt| receipt.as_ref().is_ok())
+            );
+        } else {
+            let error = result.as_ref().unwrap_err().to_string();
+            assert!(error.contains("no such target") && error.contains("@@dep+//:toolchain_type"));
+        }
+    }
+}
+
 async fn external_wildcard_result(
     transaction: &mut DiceTransaction,
     source: &str,

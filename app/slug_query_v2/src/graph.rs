@@ -130,7 +130,7 @@ impl QueryLabel {
         }
     }
 
-    fn from_external_actual(label: CanonicalLabel) -> Self {
+    fn from_canonical_dependency(label: CanonicalLabel) -> Self {
         if label.package().repo().is_root() {
             return Self::from_canonical(label);
         }
@@ -1044,7 +1044,7 @@ fn package_graph_from_loaded(
                 let labels = srcs
                     .iter()
                     .cloned()
-                    .map(QueryLabel::from_external_actual)
+                    .map(QueryLabel::from_canonical_dependency)
                     .collect::<Vec<_>>();
                 let mut seen = SmallSet::new();
                 let ordinary = labels
@@ -1233,8 +1233,7 @@ fn package_graph_from_loaded(
                     implementation
                         .required_toolchains()
                         .iter()
-                        .map(|requirement| root_rule_toolchain_edge(requirement.label()))
-                        .collect::<Result<Vec<_>, _>>()?,
+                        .map(|requirement| rule_toolchain_edge(requirement.label(), None)),
                 );
                 attributes.extend(hidden);
                 (
@@ -1565,7 +1564,7 @@ fn external_package_graph_from_targets<'a>(
                             if matches!(&actual_value, CoercedAttributeValue::Label(_))
                                 && actual.package().repo() != canonical_repo
                             {
-                                Ok(QueryLabel::from_external_actual(actual.clone()))
+                                Ok(QueryLabel::from_canonical_dependency(actual.clone()))
                             } else {
                                 external_alias_actual_label(
                                     canonical_repo,
@@ -1784,13 +1783,11 @@ fn external_package_graph_from_targets<'a>(
                         .required_toolchains()
                         .iter()
                         .map(|requirement| {
-                            external_rule_toolchain_edge(
+                            rule_toolchain_edge(
                                 requirement.label(),
-                                canonical_repo,
-                                apparent_repo,
+                                Some((canonical_repo, apparent_repo)),
                             )
-                        })
-                        .collect::<Result<Vec<_>, _>>()?,
+                        }),
                 );
                 attributes.extend(hidden);
                 (
@@ -2498,32 +2495,22 @@ fn external_starlark_label(
     ))
 }
 
-fn root_rule_toolchain_edge(label: &CanonicalLabel) -> Result<QueryEdge, QueryError> {
-    if !label.package().repo().is_root() {
-        return Err(QueryError::unsupported_feature(format!(
-            "root rule-class toolchain foreign repository route is deferred: {label}"
-        )));
-    }
-    Ok(QueryEdge {
-        kind: QueryEdgeKind::RuleToolchain,
-        target: QueryLabel::from_canonical(label.clone()),
-    })
-}
-
-fn external_rule_toolchain_edge(
+fn rule_toolchain_edge(
     label: &CanonicalLabel,
-    canonical_repo: &CanonicalRepoName,
-    apparent_repo: Option<&ApparentRepoName>,
-) -> Result<QueryEdge, QueryError> {
-    if label.package().repo() != canonical_repo {
-        return Err(QueryError::unsupported_feature(format!(
-            "external rule-class toolchain foreign repository route is deferred: {label}"
-        )));
-    }
-    Ok(QueryEdge {
+    owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
+) -> QueryEdge {
+    // Loading resolved this label in the defining .bzl module. Only a
+    // requirement in the consuming repository can borrow its apparent route.
+    let target = match owner {
+        Some((repo, apparent)) if label.package().repo() == repo => {
+            QueryLabel::from_canonical_for_external_owner(label.clone(), repo, apparent)
+        }
+        _ => QueryLabel::from_canonical_dependency(label.clone()),
+    };
+    QueryEdge {
         kind: QueryEdgeKind::RuleToolchain,
-        target: external_starlark_label(label.clone(), canonical_repo, apparent_repo)?,
-    })
+        target,
+    }
 }
 
 fn filegroup_selector_condition_edges(
@@ -3134,35 +3121,24 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
     }
 
     #[test]
-    fn rule_class_toolchain_route_helpers_preserve_owner_and_reject_foreign_repos() {
+    fn rule_class_toolchain_routes_preserve_the_resolved_repository() {
         let root = CanonicalLabel::parse("@@//pkg:toolchain_type").unwrap();
-        let root_edge = super::root_rule_toolchain_edge(&root).unwrap();
-        assert_eq!(root_edge.kind, QueryEdgeKind::RuleToolchain);
-        assert_eq!(root_edge.target.output_label(), "//pkg:toolchain_type");
-
-        let canonical_repo = CanonicalRepoName::new("dep+").unwrap();
-        let apparent_repo = ApparentRepoName::new("dep").unwrap();
         let same_owner = CanonicalLabel::parse("@@dep+//pkg:toolchain_type").unwrap();
-        let external =
-            super::external_rule_toolchain_edge(&same_owner, &canonical_repo, Some(&apparent_repo))
-                .unwrap();
-        assert_eq!(external.kind, QueryEdgeKind::RuleToolchain);
-        assert_eq!(external.target.output_label(), "@dep//pkg:toolchain_type");
-
         let foreign = CanonicalLabel::parse("@@foreign+//pkg:toolchain_type").unwrap();
-        for error in [
-            super::root_rule_toolchain_edge(&foreign).unwrap_err(),
-            super::external_rule_toolchain_edge(&foreign, &canonical_repo, Some(&apparent_repo))
-                .unwrap_err(),
-            super::external_rule_toolchain_edge(&root, &canonical_repo, Some(&apparent_repo))
-                .unwrap_err(),
+        let repo = CanonicalRepoName::new("dep+").unwrap();
+        let apparent = ApparentRepoName::new("dep").unwrap();
+        let owner = Some((&repo, Some(&apparent)));
+        for (label, owner, expected) in [
+            (&root, None, "//pkg:toolchain_type"),
+            (&root, owner, "//pkg:toolchain_type"),
+            (&same_owner, owner, "@dep//pkg:toolchain_type"),
+            (&foreign, None, "@@foreign+//pkg:toolchain_type"),
+            (&foreign, owner, "@@foreign+//pkg:toolchain_type"),
         ] {
-            assert_eq!(error.error_kind(), "unsupported_feature");
-            assert!(
-                error
-                    .to_string()
-                    .contains("foreign repository route is deferred")
-            );
+            let edge = super::rule_toolchain_edge(label, owner);
+            assert_eq!(edge.kind, QueryEdgeKind::RuleToolchain);
+            assert_eq!(edge.target.output_label(), expected);
+            assert!(edge.target.owner_identity().is_ok());
         }
     }
 
