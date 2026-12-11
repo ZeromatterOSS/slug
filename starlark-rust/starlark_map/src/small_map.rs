@@ -652,6 +652,35 @@ impl<K, V> SmallMap<K, V> {
         }
     }
 
+    /// Preserve a pre-reserved allocation across one unique append. Tombstones
+    /// can exhaust index growth credit despite spare entry capacity.
+    #[doc(hidden)]
+    pub fn prepare_reserved_append<E>(
+        &mut self,
+        charge_rebuild: impl FnOnce(usize) -> Result<(), E>,
+    ) -> Result<(), BoundedMapError<E>> {
+        if self.len() == self.entries.capacity() {
+            return Err(BoundedMapError::SizeOverflow);
+        }
+        let Some(index) = &self.index else {
+            return if self.len() < NO_INDEX_THRESHOLD {
+                Ok(())
+            } else {
+                Err(BoundedMapError::SizeOverflow)
+            };
+        };
+        if index.has_spare_capacity() {
+            return Ok(());
+        }
+        let work = index
+            .rebuild_work_for_append()
+            .ok_or(BoundedMapError::SizeOverflow)?;
+        charge_rebuild(work).map_err(BoundedMapError::Operation)?;
+        self.rebuild_index();
+        debug_assert!(self.index.as_ref().unwrap().has_spare_capacity());
+        Ok(())
+    }
+
     /// Current map capacity.
     #[inline]
     pub fn capacity(&self) -> usize {

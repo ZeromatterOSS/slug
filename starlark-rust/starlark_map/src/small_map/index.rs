@@ -160,6 +160,16 @@ impl Index {
         self.table.clear();
     }
 
+    pub(super) fn rebuild_work_for_append(&self) -> Option<usize> {
+        if self.table.len() >= self.full_capacity_high_water {
+            return None;
+        }
+        // Charge the cleared controls and each reinserted stored hash.
+        self.max_bucket_count()?
+            .checked_add(16)?
+            .checked_add(self.table.len())
+    }
+
     pub(super) fn has_spare_capacity(&self) -> bool {
         self.table.len() < self.table.capacity()
     }

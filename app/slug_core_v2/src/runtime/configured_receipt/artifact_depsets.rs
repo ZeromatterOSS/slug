@@ -7,11 +7,13 @@ use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetOrder;
+use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::CqueryReceiptFailure;
@@ -19,30 +21,74 @@ use super::CqueryReceiptSection;
 use super::ReceiptConfigurations;
 use super::ReceiptResult;
 use super::Written;
+use super::label_components;
+use super::packed_crate_text_lengths;
 use super::write_artifact;
 
 pub(super) const SECTION: &str = "provider_artifact_depsets";
-const MAX_NODES: usize = 16_384;
 const MAX_HEIGHT: usize = 128;
 const MAX_SCRATCH: usize = 2 << 20;
 const MAX_WORK: usize = 262_144;
 pub(super) const MAX_ENCODED_VISITS: usize = 220_000;
 pub(super) const MAX_ENCODED_BYTES: usize = 6 << 20;
-const LIMITS: GraphReceiptLimits =
-    GraphReceiptLimits::new(MAX_NODES, MAX_ENCODED_VISITS, MAX_ENCODED_BYTES, 12);
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Definition {
+    Structural,
+    Empty,
+    SingletonSource,
+}
 
 #[derive(Clone, Copy)]
 struct Proof {
     occurrence: u32,
-    height: Option<usize>,
+    // Zero means this node is being scanned; successful heights are 1..=128.
+    height: u8,
     native_leaves: bool,
+    definition: Definition,
+}
+
+const _: () = assert!(MAX_HEIGHT <= u8::MAX as usize && std::mem::size_of::<Proof>() == 8);
+
+type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
+type Occurrences = SmallMap<AnalysisDepsetOccurrence, ()>;
+
+fn registry_storage(nodes: usize) -> Option<usize> {
+    Nodes::storage_bytes_for_capacity(nodes)?
+        .checked_add(Occurrences::storage_bytes_for_capacity(nodes)?)
+}
+
+fn registry_capacity() -> usize {
+    let mut accepted = 0;
+    // At least one registration and one definition visit per admitted node.
+    let mut refused = MAX_WORK / 2 + 1;
+    while accepted + 1 < refused {
+        let probe = accepted + (refused - accepted) / 2;
+        if registry_storage(probe).is_some_and(|bytes| bytes <= MAX_SCRATCH) {
+            accepted = probe;
+        } else {
+            refused = probe;
+        }
+    }
+    accepted
+}
+
+fn prepare_append<K, V>(
+    map: &mut SmallMap<K, V>,
+    work: &mut usize,
+) -> Result<(), GraphReceiptError> {
+    map.prepare_reserved_append(|amount| debit(work, amount))
+        .map_err(|error| match error {
+            BoundedMapError::Operation(cause) => cause,
+            _ => GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+        })
 }
 
 /// One instance per receipt. The owned keys keep stores and occurrences live.
 /// Only local first-encounter ordinals are emitted.
 pub(super) struct ArtifactDepsets {
-    nodes: SmallMap<AnalysisDepsetNodeIdentity, Proof>,
-    occurrences: SmallMap<AnalysisDepsetOccurrence, ()>,
+    nodes: Nodes,
+    occurrences: Occurrences,
     max_nodes: usize,
     work: usize,
     refusal: Option<GraphReceiptError>,
@@ -57,21 +103,16 @@ fn debit(work: &mut usize, amount: usize) -> Result<(), GraphReceiptError> {
 
 impl ArtifactDepsets {
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
-        Self::with_limit(MAX_NODES)
+        Self::with_limit(registry_capacity())
     }
 
     fn with_limit(max_nodes: usize) -> Result<Self, GraphReceiptError> {
-        if max_nodes > MAX_NODES {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
-        }
-        SmallMap::<AnalysisDepsetNodeIdentity, Proof>::storage_bytes_for_capacity(max_nodes)
-            .zip(SmallMap::<AnalysisDepsetOccurrence, ()>::storage_bytes_for_capacity(max_nodes))
-            .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
+        registry_storage(max_nodes)
             .filter(|&bytes| bytes <= MAX_SCRATCH)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
-            nodes: SmallMap::with_capacity(max_nodes),
-            occurrences: SmallMap::with_capacity(max_nodes),
+            nodes: Nodes::with_capacity(max_nodes),
+            occurrences: Occurrences::with_capacity(max_nodes),
             max_nodes,
             work: MAX_WORK,
             refusal: None,
@@ -93,13 +134,19 @@ impl ArtifactDepsets {
         &self,
         failure: CqueryReceiptFailure,
     ) -> CqueryReceiptFailure {
-        if self.refusal == Some(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
-            && self.refusal == Some(failure.cause)
-        {
-            CqueryReceiptFailure::section(SECTION, failure.cause)
-                .with_visits("registration work", (MAX_WORK - self.work, MAX_WORK))
-        } else {
-            failure
+        if self.refusal != Some(failure.cause) {
+            return failure;
+        }
+        match failure.cause {
+            GraphReceiptError::Limit(GraphReceiptLimit::Visits) => {
+                CqueryReceiptFailure::section(SECTION, failure.cause)
+                    .with_visits("registration work", (MAX_WORK - self.work, MAX_WORK))
+            }
+            GraphReceiptError::Limit(GraphReceiptLimit::Rows) => {
+                CqueryReceiptFailure::section(SECTION, failure.cause)
+                    .with_registration_rows(self.nodes.len(), self.max_nodes)
+            }
+            _ => failure,
         }
     }
 
@@ -148,9 +195,10 @@ impl ArtifactDepsets {
         }
         let key = depset.node_identity();
         if let Some((id, _, proof)) = self.nodes.get_full(&key) {
-            let height = proof
-                .height
-                .ok_or(GraphReceiptError::Unsupported("provider depset cycle"))?;
+            let height = usize::from(proof.height);
+            if height == 0 {
+                return Err(GraphReceiptError::Unsupported("provider depset cycle"));
+            }
             if depth - 1 + height > MAX_HEIGHT {
                 return Err(GraphReceiptError::Limit(GraphReceiptLimit::Depth));
             }
@@ -165,22 +213,31 @@ impl ArtifactDepsets {
             Some(id) => id,
             None => {
                 let id = self.occurrences.len();
+                prepare_append(&mut self.occurrences, &mut self.work)?;
                 self.occurrences.insert(occurrence, ());
                 id
             }
         };
+        prepare_append(&mut self.nodes, &mut self.work)?;
         self.nodes.insert(
             key.clone(),
             Proof {
                 occurrence: occurrence_id as u32,
-                height: None,
+                height: 0,
                 native_leaves: false,
+                definition: Definition::Structural,
             },
         );
         let successors = depset.successors();
         debit(&mut self.work, successors.len())?;
         let mut height = 1;
         let mut native_leaves = true;
+        let singleton = successors.len() == 1;
+        let mut definition = if successors.len() == 0 && depset.is_empty() {
+            Definition::Empty
+        } else {
+            Definition::Structural
+        };
         for successor in successors {
             match successor {
                 AnalysisDepsetSuccessor::Direct(leaf) => {
@@ -191,6 +248,15 @@ impl ArtifactDepsets {
                                 AnalysisArtifact::Source(_) | AnalysisArtifact::Derived { .. }
                             )
                         );
+                    if singleton
+                        && native_leaves
+                        && matches!(
+                            leaf.kind(),
+                            AnalysisValueKind::Artifact(AnalysisArtifact::Source(_))
+                        )
+                    {
+                        definition = Definition::SingletonSource;
+                    }
                 }
                 AnalysisDepsetSuccessor::Transitive(child) => {
                     let (child_id, child_height) = self.visit(&child, depth + 1)?;
@@ -204,8 +270,9 @@ impl ArtifactDepsets {
             }
         }
         let proof = self.nodes.get_mut(&key).expect("registered depset");
-        proof.height = Some(height);
+        proof.height = u8::try_from(height).expect("bounded depset height");
         proof.native_leaves = native_leaves;
+        proof.definition = definition;
         Ok((id as u32, height))
     }
 
@@ -218,7 +285,10 @@ impl ArtifactDepsets {
         if let Some(cause) = self.refusal {
             return Err(self.registration_failure(CqueryReceiptFailure::section(SECTION, cause)));
         }
-        let mut writer = CqueryReceiptSection::new(SECTION, LIMITS)?;
+        let mut writer = CqueryReceiptSection::new(
+            SECTION,
+            GraphReceiptLimits::new(self.max_nodes, MAX_ENCODED_VISITS, MAX_ENCODED_BYTES, 12),
+        )?;
         for (index, (key, proof)) in self.nodes.iter().enumerate() {
             let depset = key.depset();
             let successors = depset.successors();
@@ -226,17 +296,36 @@ impl ArtifactDepsets {
                 CqueryReceiptFailure::section(SECTION, cause)
                     .with_visits("definition work", (MAX_WORK - self.work, MAX_WORK))
             })?;
+            let coordinates = [index as u32, proof.occurrence].map(u32::to_be_bytes);
+            let order = [order_tag(depset.order())];
+            match proof.definition {
+                Definition::Empty => {
+                    writer.record(2, |row| {
+                        row.field(1, |value| {
+                            value.bytes_parts([coordinates.as_flattened(), &order])
+                        })
+                    })?;
+                    continue;
+                }
+                Definition::SingletonSource => {
+                    let leaf = depset.singleton_value().expect("proved direct singleton");
+                    let AnalysisValueKind::Artifact(AnalysisArtifact::Source(label)) = leaf.kind()
+                    else {
+                        unreachable!("proved native source File");
+                    };
+                    writer.record(3, |row| {
+                        row.field(1, |value| {
+                            write_source_definition(value, &coordinates, &order, label)
+                        })
+                    })?;
+                    continue;
+                }
+                Definition::Structural => {}
+            }
             writer.record(1, |row| {
                 row.field(1, |value| value.u32(index as u32))?;
                 row.field(2, |value| value.u32(proof.occurrence))?;
-                row.field(3, |value| {
-                    value.u32(match depset.order() {
-                        DepsetOrder::Default => 1,
-                        DepsetOrder::Postorder => 2,
-                        DepsetOrder::Preorder => 3,
-                        DepsetOrder::Topological => 4,
-                    })
-                })?;
+                row.field(3, |value| value.u32(u32::from(order[0])))?;
                 row.field(4, |value| value.boolean(depset.is_empty()))?;
                 row.field(5, |value| {
                     value.sequence(successors.len(), |items| {
@@ -279,6 +368,37 @@ impl ArtifactDepsets {
     ) -> Written {
         value.u32(self.register(root)?)
     }
+}
+
+fn order_tag(order: DepsetOrder) -> u8 {
+    match order {
+        DepsetOrder::Default => 1,
+        DepsetOrder::Postorder => 2,
+        DepsetOrder::Preorder => 3,
+        DepsetOrder::Topological => 4,
+    }
+}
+
+fn write_source_definition(
+    value: GraphReceiptValue<'_>,
+    coordinates: &[[u8; 4]; 2],
+    order: &[u8; 1],
+    label: &CanonicalLabel,
+) -> Written {
+    let ([repository, package, target], mapping) = label_components(label);
+    let lengths =
+        packed_crate_text_lengths([Some(repository), Some(package), Some(target), mapping])?;
+    // Tag 3 implies Artifact with one direct Source successor. Label framing
+    // retains every canonical component and the optional repository mapping.
+    value.bytes_parts([
+        coordinates.as_flattened(),
+        order,
+        lengths.as_flattened(),
+        repository.as_bytes(),
+        package.as_bytes(),
+        target.as_bytes(),
+        mapping.unwrap_or("").as_bytes(),
+    ])
 }
 
 #[test]
@@ -378,4 +498,104 @@ fn artifact_depset_receipt_distinguishes_node_occurrence_and_leaf_order() {
         ))
     );
     assert_ne!(split, digest(pair(normal, child(occurrence, true))));
+}
+
+#[test]
+fn registry_capacity_is_backed_and_attributes_the_first_missing_row() {
+    let capacity = registry_capacity();
+    assert!(capacity > 16_384);
+    assert!(registry_storage(capacity).unwrap() <= MAX_SCRATCH);
+    assert!(registry_storage(capacity + 1).unwrap() > MAX_SCRATCH);
+    assert!(matches!(
+        ArtifactDepsets::with_limit(capacity + 1),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)),
+    ));
+
+    let mut registry = ArtifactDepsets::with_limit(2).unwrap();
+    let empty = AnalysisDepset::empty(DepsetOrder::Default);
+    assert_eq!(registry.register(&empty).unwrap(), 0);
+    assert_eq!(registry.register(&empty.clone()).unwrap(), 0);
+    assert_eq!(
+        registry
+            .register(&AnalysisDepset::empty(DepsetOrder::Postorder))
+            .unwrap(),
+        1
+    );
+    let error = registry
+        .register(&AnalysisDepset::empty(DepsetOrder::Preorder))
+        .unwrap_err();
+    let failure = registry.registration_failure(CqueryReceiptFailure::section("prior", error));
+    assert_eq!(failure.section, SECTION);
+    assert_eq!(
+        failure.cause,
+        GraphReceiptError::Limit(GraphReceiptLimit::Rows)
+    );
+    assert_eq!(failure.registration_rows, Some((2, 2)));
+}
+
+#[test]
+fn packed_artifact_depsets_preserve_mapping_order_and_distinct_occurrences() {
+    use slug_build_api_v2::AnalysisDepsetInput::Direct;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let source = |mapping, order, occurrence| {
+        let mapping = RepositoryMapping::new(RepositoryMappingId::new(mapping).unwrap());
+        let label = ApparentLabel::parse("//pkg:source")
+            .unwrap()
+            .resolve(&mapping);
+        AnalysisDepset::from_canonical_successors(
+            occurrence,
+            order,
+            1,
+            vec![Direct(AnalysisValue::artifact(AnalysisArtifact::Source(
+                label,
+            )))],
+        )
+        .unwrap()
+    };
+    let empty = AnalysisDepset::empty(DepsetOrder::Default);
+    let register = |first: &AnalysisDepset, second: &AnalysisDepset| {
+        let mut graph = ArtifactDepsets::with_limit(3).unwrap();
+        assert_eq!(graph.register(&empty).unwrap(), 0);
+        let order = [
+            graph.register(first).unwrap(),
+            graph.register(second).unwrap(),
+        ];
+        let digest = graph.finish(&mut ReceiptConfigurations::default()).unwrap();
+        assert_eq!(digest.visits, digest.rows * 3);
+        (order, digest)
+    };
+    let occurrence = AnalysisDepsetOccurrence::new();
+    let first = source("root-map", DepsetOrder::Default, occurrence.clone());
+    let same_body = source("root-map", DepsetOrder::Default, occurrence.clone());
+    let new_occurrence = source(
+        "root-map",
+        DepsetOrder::Default,
+        AnalysisDepsetOccurrence::new(),
+    );
+    assert_eq!(register(&first, &first.clone()).0, [1, 1]);
+    let split = register(&first, &same_body);
+    assert_eq!(split.0, [1, 2]);
+    assert_ne!(register(&first, &new_occurrence).1.sha256, split.1.sha256);
+    assert_ne!(
+        register(
+            &first,
+            &source("other-map", DepsetOrder::Default, occurrence.clone())
+        )
+        .1
+        .sha256,
+        split.1.sha256,
+    );
+    assert_ne!(
+        register(
+            &first,
+            &source("root-map", DepsetOrder::Postorder, occurrence)
+        )
+        .1
+        .sha256,
+        split.1.sha256,
+    );
 }

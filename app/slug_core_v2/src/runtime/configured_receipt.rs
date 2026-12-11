@@ -78,15 +78,26 @@ pub(super) struct CqueryReceiptFailure {
     section: &'static str,
     cause: GraphReceiptError,
     visits: Option<(&'static str, usize, usize)>,
+    registration_rows: Option<(usize, usize)>,
 }
 
 impl CqueryReceiptFailure {
     fn section(section: &'static str, cause: GraphReceiptError) -> Self {
-        Self { section, cause, visits: None }
+        Self {
+            section,
+            cause,
+            visits: None,
+            registration_rows: None,
+        }
     }
 
     fn with_visits(mut self, meter: &'static str, (used, limit): (usize, usize)) -> Self {
         self.visits = Some((meter, used, limit));
+        self
+    }
+
+    fn with_registration_rows(mut self, used: usize, limit: usize) -> Self {
+        self.registration_rows = Some((used, limit));
         self
     }
 }
@@ -96,6 +107,9 @@ impl std::fmt::Display for CqueryReceiptFailure {
         write!(f, "cquery receipt {}: {}", self.section, self.cause)?;
         if let Some((meter, used, limit)) = self.visits {
             write!(f, " ({meter} visits {used}/{limit})")?;
+        }
+        if let Some((used, limit)) = self.registration_rows {
+            write!(f, " (registration rows {used}/{limit})")?;
         }
         Ok(())
     }

@@ -4,6 +4,7 @@ use std::mem;
 use hashbrown::raw::RawTable;
 
 use super::Index;
+use crate::Hashed;
 use crate::StarlarkHashValue;
 use crate::small_map::BoundedMapError;
 use crate::small_map::SmallMap;
@@ -202,4 +203,51 @@ fn storage_certificate_uses_vec2_layout_and_checked_index_arithmetic() {
     let mut index = Index::with_capacity(0);
     index.full_capacity_high_water = usize::MAX;
     assert_eq!(index.retained_storage_bytes_upper_bound(), None);
+}
+
+#[test]
+fn reserved_append_recovers_a_deleted_slot_without_growing_either_backing() {
+    // 112 entries fill the pinned index's 128-bucket growth allowance.
+    let mut map = SmallMap::<u32, ()>::with_capacity(112);
+    let mut hashes = [None; 112];
+    for raw in 0..65_536 {
+        let hash = StarlarkHashValue::new_unchecked(raw);
+        let bucket = (hash.promote() & 127) as usize;
+        if bucket < hashes.len() {
+            hashes[bucket] = Some(hash);
+        }
+        if hashes.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    let hashes = hashes.map(|hash| hash.expect("select one hash per bucket"));
+    for bucket in (0..112).filter(|&bucket| bucket != 56).chain([56]) {
+        map.insert_hashed_unique_unchecked(
+            Hashed::new_unchecked(hashes[bucket], bucket as u32),
+            (),
+        );
+    }
+    let bytes = map.retained_storage_bytes_upper_bound();
+    assert_eq!(map.pop(), Some((56, ())));
+    // The rolled-back last row was physically in the middle of a full run.
+    assert!(!map.index.as_ref().unwrap().has_spare_capacity());
+    let mut required = 0;
+    assert_eq!(
+        map.prepare_reserved_append(|work| {
+            required = work;
+            Err("work")
+        }),
+        Err(BoundedMapError::Operation("work")),
+    );
+    assert!(required > 111);
+    assert!(!map.index.as_ref().unwrap().has_spare_capacity());
+    map.prepare_reserved_append(|work| {
+        assert_eq!(work, required);
+        Ok::<_, ()>(())
+    })
+    .unwrap();
+    map.insert_hashed_unique_unchecked(Hashed::new_unchecked(hashes[56], 56), ());
+    assert_eq!(map.retained_storage_bytes_upper_bound(), bytes);
+    assert_eq!(map.last(), Some((&56, &())));
+    map.assert_invariants();
 }
