@@ -200,13 +200,7 @@ fn installed_production_generated_edges() {
     const TARGET: &str = "//app/slug_cli_v2:slug";
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
     let fixture = fixture::manifest();
-    let bootstrap = match fixture.get("production_edge_profile") {
-        None => false,
-        Some(profile) => {
-            assert_eq!(profile.as_str(), Some("installed_bootstrap"));
-            true
-        }
-    };
+    let bootstrap = fixture::is_installed_bootstrap(&fixture);
     let bazel_graph = bazel::collect_bazel_edges(&fixture::bazel_graph(&fixture)).unwrap();
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),

@@ -74,12 +74,51 @@ pub(super) fn manifest() -> Value {
     serde_json::from_slice(&manifest).expect("invalid qualification manifest JSON")
 }
 
+pub(super) fn is_installed_bootstrap(fixture: &Value) -> bool {
+    fixture
+        .get("production_edge_profile")
+        .is_some_and(|profile| {
+            assert_eq!(profile.as_str(), Some("installed_bootstrap"));
+            true
+        })
+}
+
 pub(super) fn bazel_graph(fixture: &Value) -> Vec<u8> {
+    if is_installed_bootstrap(fixture) {
+        return read_pinned(
+            fixture,
+            "bazel_graph",
+            "bazel_graph_sha256",
+            BAZEL_GRAPH_BYTES,
+        );
+    }
     read_bounded(
         Path::new(string(fixture, "bazel_graph")),
         "bazel_graph",
         BAZEL_GRAPH_BYTES,
     )
+}
+
+#[test]
+#[should_panic(expected = "bazel_graph SHA-256 differs from the fixture")]
+fn installed_bootstrap_bazel_graph_refuses_changed_bytes() {
+    let graph = tempfile::NamedTempFile::new().unwrap();
+    let original = b"graph A";
+    std::fs::write(graph.path(), original).unwrap();
+    let legacy = serde_json::json!({ "bazel_graph": graph.path() });
+    assert_eq!(bazel_graph(&legacy).as_slice(), original);
+    let mut fixture = legacy;
+    fixture["production_edge_profile"] = serde_json::json!("installed_bootstrap");
+    fixture["bazel_graph_sha256"] = serde_json::json!(hex::encode(Sha256::digest(original)));
+    assert_eq!(bazel_graph(&fixture).as_slice(), original);
+    std::fs::write(graph.path(), b"graph B").unwrap();
+    drop(bazel_graph(&fixture));
+}
+
+#[test]
+#[should_panic(expected = "bazel_graph_sha256 must be a string")]
+fn installed_bootstrap_bazel_graph_requires_captured_sha256() {
+    drop(bazel_graph(&serde_json::json!({ "production_edge_profile": "installed_bootstrap" })));
 }
 
 pub(super) fn prepared_aquery(
