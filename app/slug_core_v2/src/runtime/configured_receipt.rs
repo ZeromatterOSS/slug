@@ -2,8 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Arc;
 
+use compact_str::CompactString;
 use sha2::Digest;
 use sha2::Sha256;
 use slug_analysis_v2::ConfiguredAttributeDependency;
@@ -529,18 +532,82 @@ fn rust_crate_info_identity() -> ProviderIdentity {
     )
 }
 
+// Packed text fields are framed by their canonical ordered u32 lengths.
+// u32::MAX means absent, distinct from an empty value.
+fn packed_crate_text_lengths<const N: usize>(
+    parts: [Option<&str>; N],
+) -> Result<[[u8; 4]; N], GraphReceiptError> {
+    let mut lengths = [[0; 4]; N];
+    for (slot, text) in lengths.iter_mut().zip(parts) {
+        let len = match text {
+            Some(text) => u32::try_from(text.len())
+                .ok()
+                .filter(|&len| len != u32::MAX)
+                .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
+            None => u32::MAX,
+        };
+        *slot = len.to_be_bytes();
+    }
+    Ok(lengths)
+}
+
+fn write_crate_label(value: GraphReceiptValue<'_>, label: &CanonicalLabel) -> Written {
+    let ([repo, package, target], mapping) = label_components(label);
+    let lengths = packed_crate_text_lengths([Some(repo), Some(package), Some(target), mapping])?;
+    value.bytes_parts([
+        lengths.as_flattened(),
+        repo.as_bytes(),
+        package.as_bytes(),
+        target.as_bytes(),
+        mapping.unwrap_or("").as_bytes(),
+    ])
+}
+
 fn write_crate_file(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
-    if matches!(artifact, AnalysisArtifact::Derived { output, .. } if output.kind() != ActionOutputKind::File)
-    {
-        return Err(GraphReceiptError::Unsupported(
-            "CrateInfo requires a regular File",
-        ));
+    match artifact {
+        AnalysisArtifact::Source(label) => {
+            value.record(1, |row| row.field(1, |value| write_crate_label(value, label)))
+        }
+        AnalysisArtifact::Derived { owner, output } => {
+            if output.kind() != ActionOutputKind::File {
+                return Err(GraphReceiptError::Unsupported(
+                    "CrateInfo requires a regular File",
+                ));
+            }
+            let owner_id = configurations.register(owner.configuration_backing())?;
+            let root = output.root();
+            let root_id =
+                configurations.register(root.configuration().canonical_bytes_backing())?;
+            let [root_path, relative] = [root.path(), output.root_relative_path()];
+            let lengths = packed_crate_text_lengths([Some(root_path), Some(relative)])?;
+            // Derived regular File: owner label, two config ordinals, metadata
+            // flag, both exact paths, and the optional execution platform.
+            value.record(2, |row| {
+                row.field(1, |value| write_crate_label(value, owner.label()))?;
+                row.field(2, |value| {
+                    value.bytes_parts([
+                        &owner_id.to_be_bytes(),
+                        &root_id.to_be_bytes(),
+                        &[u8::from(output.metadata() == ActionOutputMetadata::Constant)],
+                        lengths.as_flattened(),
+                        root_path.as_bytes(),
+                        relative.as_bytes(),
+                    ])
+                })?;
+                row.field(3, |value| match owner.toolchain_execution_platform() {
+                    Some(platform) => value.present(|value| write_crate_label(value, platform)),
+                    None => value.absent(),
+                })
+            })
+        }
+        AnalysisArtifact::WorkspaceStatus(_) => Err(GraphReceiptError::Unsupported(
+            "workspace status artifact receipt",
+        )),
     }
-    write_artifact(value, artifact, configurations)
 }
 
 fn write_artifact(
@@ -589,14 +656,86 @@ enum CrateCollection {
     Native(AnalysisProjectionIdentity),
 }
 
-type CrateCollections = SmallMap<CrateCollection, ()>;
+// One ordinal per alias and one admitted body bit per field codec.
+type CrateCollections = SmallMap<CrateCollection, u8>;
 const MAX_CRATE_COLLECTIONS: usize = 8_192;
+const MAX_CRATE_SCHEMAS: usize = 256;
+const MAX_MEMO_SCHEMA_NAME_BYTES: usize = 4_096;
 
-fn crate_collections() -> Result<CrateCollections, GraphReceiptError> {
+#[derive(Clone, Copy)]
+struct CrateFieldSchema<'a> {
+    fields: &'a SmallMap<CompactString, AnalysisValue>,
+    remaining: u64,
+}
+
+impl PartialEq for CrateFieldSchema<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.remaining == other.remaining && self.fields.keys().eq(other.fields.keys())
+    }
+}
+
+impl Eq for CrateFieldSchema<'_> {}
+
+impl Hash for CrateFieldSchema<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.remaining.hash(state);
+        self.fields.len().hash(state);
+        for name in self.fields.keys() {
+            name.hash(state);
+        }
+    }
+}
+
+type CrateSchemas<'a> = SmallMap<CrateFieldSchema<'a>, ()>;
+
+fn crate_receipt_memos<'a>() -> Result<(CrateCollections, CrateSchemas<'a>), GraphReceiptError> {
     CrateCollections::storage_bytes_for_capacity(MAX_CRATE_COLLECTIONS)
+        .zip(CrateSchemas::storage_bytes_for_capacity(MAX_CRATE_SCHEMAS))
+        .and_then(|(collections, schemas)| collections.checked_add(schemas))
         .filter(|&bytes| bytes <= 1 << 20)
         .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
-    Ok(CrateCollections::with_capacity(MAX_CRATE_COLLECTIONS))
+    Ok((
+        CrateCollections::with_capacity(MAX_CRATE_COLLECTIONS),
+        CrateSchemas::with_capacity(MAX_CRATE_SCHEMAS),
+    ))
+}
+
+fn write_crate_field_schema<'a>(
+    value: GraphReceiptValue<'_>,
+    schema: CrateFieldSchema<'a>,
+    schemas: &mut CrateSchemas<'a>,
+) -> Written {
+    let key_fits = schema
+        .fields
+        .keys()
+        .try_fold(0usize, |bytes, name| {
+            bytes
+                .checked_add(name.len())
+                .filter(|&bytes| bytes <= MAX_MEMO_SCHEMA_NAME_BYTES)
+        })
+        .is_some();
+    if key_fits && let Some(id) = schemas.get_index_of(&schema) {
+        return value.u32(id as u32);
+    }
+    let admit = key_fits && schemas.len() < MAX_CRATE_SCHEMAS;
+    let written = value.record(if admit { 1 } else { 2 }, |row| {
+        if admit {
+            row.field(1, |value| value.u32(schemas.len() as u32))?;
+        }
+        row.field(2, |value| value.u64(schema.remaining))?;
+        row.field(3, |value| {
+            value.sequence(schema.fields.len(), |items| {
+                for name in schema.fields.keys() {
+                    items.item(|value| value.text(name))?;
+                }
+                Ok(())
+            })
+        })
+    })?;
+    if admit {
+        schemas.insert(schema, ());
+    }
+    Ok(written)
 }
 
 fn write_crate_collection(
@@ -614,19 +753,27 @@ fn write_crate_collection(
                 .ok_or(GraphReceiptError::Unsupported("CrateInfo collection type"))?,
         ),
     };
-    let id = if let Some(id) = collections.get_index_of(&key) {
-        id
-    } else {
-        let id = collections.len();
-        if id == MAX_CRATE_COLLECTIONS {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
-        }
-        collections.insert(key, ());
-        id
+    let codec = match (name, field.kind()) {
+        ("cfgs", AnalysisValueKind::List(_)) => 1,
+        ("rustc_env_files", AnalysisValueKind::List(_)) => 2,
+        ("rustc_env", AnalysisValueKind::Dictionary(_)) => 4,
+        _ => return Err(GraphReceiptError::Unsupported("CrateInfo collection type")),
     };
-    value.record(1, |row| {
+    let previous = collections.get_index_of(&key);
+    let id = previous.unwrap_or_else(|| collections.len());
+    if id == MAX_CRATE_COLLECTIONS {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+    }
+    if previous
+        .and_then(|index| collections.get_index(index))
+        .is_some_and(|(_, admitted)| admitted & codec != 0)
+    {
+        return value.u32(id as u32);
+    }
+    let written = value.record(1, |row| {
         row.field(1, |value| value.u32(id as u32))?;
-        row.field(2, |value| match (name, field.kind()) {
+        row.field(2, |value| value.boolean(matches!(key, CrateCollection::Original(_))))?;
+        row.field(3, |value| match (name, field.kind()) {
             ("cfgs" | "rustc_env_files", AnalysisValueKind::List(values)) => {
                 value.sequence(values.len(), |items| {
                     for member in values {
@@ -651,11 +798,13 @@ fn write_crate_collection(
                         else {
                             return Err(GraphReceiptError::Unsupported("CrateInfo env entry type"));
                         };
+                        let lengths = packed_crate_text_lengths([Some(key), Some(bound)])?;
                         items.item(|value| {
-                            value.record(1, |entry| {
-                                entry.field(1, |value| value.text(key))?;
-                                entry.field(2, |value| value.text(bound))
-                            })
+                            value.bytes_parts([
+                                lengths.as_flattened(),
+                                key.as_bytes(),
+                                bound.as_bytes(),
+                            ])
                         })?;
                     }
                     Ok(())
@@ -663,7 +812,13 @@ fn write_crate_collection(
             }
             _ => Err(GraphReceiptError::Unsupported("CrateInfo collection type")),
         })
-    })
+    })?;
+    if let Some(admitted) = collections.get_mut(&key) {
+        *admitted |= codec;
+    } else {
+        collections.insert(key, codec);
+    }
+    Ok(written)
 }
 
 const REQUIRED_CRATE_FIELDS: [&str; 7] =
@@ -796,12 +951,13 @@ impl CrateInfoShapes {
 
 /// The mask uses the emitted retained field order. A set bit denotes a field
 /// whose name was recorded but whose payload has not been admitted.
-fn write_crate_info_fields(
+fn write_crate_info_fields<'a>(
     value: GraphReceiptValue<'_>,
-    provider: &ProviderOccurrence,
+    provider: &'a ProviderOccurrence,
     configurations: &mut ReceiptConfigurations,
     artifact_depsets: &mut ArtifactDepsets,
     collections: &mut CrateCollections,
+    schemas: &mut CrateSchemas<'a>,
 ) -> Written {
     let fields = provider.fields();
     if fields.len() > u64::BITS as usize {
@@ -815,51 +971,46 @@ fn write_crate_info_fields(
             "missing admitted CrateInfo field",
         ));
     }
-    value.record(1, |row| {
-        let mut remaining = 0u64;
-        row.field(1, |value| {
-            value.sequence(fields.len(), |items| {
-                for (slot, (name, _)) in fields.iter().enumerate() {
-                    if !matches!(
-                        name.as_str(),
-                        "owner"
-                            | "name"
-                            | "type"
-                            | "edition"
-                            | "root"
-                            | "output"
-                            | "data"
-                            | "root_path"
-                            | "wrapped_crate_type"
-                            | "metadata"
-                            | "rustc_output"
-                            | "rustc_rmeta_output"
-                            | "std_dylib"
-                            | "is_test"
-                            | "metadata_supports_pipelining"
-                            | "compile_data"
-                            | "srcs"
-                            | "cfgs"
-                            | "rustc_env"
-                            | "rustc_env_files"
-                    ) {
-                        remaining |= 1 << slot;
-                    }
-                    items.item(|value| value.text(name))?;
-                }
-                Ok(())
-            })
-        })?;
+    let mut remaining = 0u64;
+    for (slot, name) in fields.keys().enumerate() {
+        if !matches!(
+            name.as_str(),
+            "owner"
+                | "name"
+                | "type"
+                | "edition"
+                | "root"
+                | "output"
+                | "data"
+                | "root_path"
+                | "wrapped_crate_type"
+                | "metadata"
+                | "rustc_output"
+                | "rustc_rmeta_output"
+                | "std_dylib"
+                | "is_test"
+                | "metadata_supports_pipelining"
+                | "compile_data"
+                | "srcs"
+                | "cfgs"
+                | "rustc_env"
+                | "rustc_env_files"
+        ) {
+            remaining |= 1 << slot;
+        }
+    }
+    let schema = CrateFieldSchema { fields, remaining };
+    value.record(2, |row| {
+        row.field(1, |value| write_crate_field_schema(value, schema, schemas))?;
         let covered = fields.len() - remaining.count_ones() as usize;
-        row.field(2, |value| value.u64(remaining))?;
-        row.field(3, |value| {
+        row.field(2, |value| {
             value.sequence(covered, |items| {
                 for (slot, (name, field)) in fields.iter().enumerate() {
                     if remaining & (1 << slot) != 0 {
                         continue;
                     }
                     items.item(|value| match (name.as_str(), field.kind()) {
-                        ("owner", AnalysisValueKind::Label(label)) => write_label(value, label),
+                        ("owner", AnalysisValueKind::Label(label)) => write_crate_label(value, label),
                         (
                             "name" | "type" | "edition" | "root_path",
                             AnalysisValueKind::String(text),
@@ -1155,7 +1306,7 @@ pub(super) fn cquery_receipt(
     let mut artifact_depsets = ArtifactDepsets::new()
         .map_err(|cause| CqueryReceiptFailure::section(artifact_depsets::SECTION, cause))?;
     let crate_info_identity = rust_crate_info_identity();
-    let mut crate_collections = crate_collections()
+    let (mut crate_collections, mut crate_schemas) = crate_receipt_memos()
         .map_err(|cause| CqueryReceiptFailure::section(CRATE_INFO_FIELD_SECTION, cause))?;
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
@@ -1285,6 +1436,7 @@ pub(super) fn cquery_receipt(
                             &mut configurations,
                             &mut artifact_depsets,
                             &mut crate_collections,
+                            &mut crate_schemas,
                         )
                     })
                 })
@@ -1661,6 +1813,104 @@ fn output_group_receipt_credits_only_exact_native_roots() -> Result<(), GraphRec
 }
 
 #[test]
+fn crate_receipt_shares_only_exact_ordered_schemas_and_collection_occurrences() {
+    use slug_build_api_v2::published_value::PublishedNode;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+
+    #[derive(Debug)]
+    struct Originals;
+    impl PublishedOriginalBinding for Originals {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            1
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+    }
+
+    let ordered = [("owner", 0), ("name", 1)];
+    let fields = |rows: [(&str, i64); 2]| {
+        rows.into_iter()
+            .map(|(name, number)| (CompactString::new(name), AnalysisValue::integer(number)))
+            .collect::<SmallMap<_, _>>()
+    };
+    let first_fields = fields(ordered);
+    let equal_fields = fields([("owner", 2), ("name", 3)]);
+    let reversed_fields = fields([ordered[1], ordered[0]]);
+    let (mut collections, mut schemas) = crate_receipt_memos().unwrap();
+    let limits = GraphReceiptLimits::new(20, 256, 4_096, 10);
+    let mut writer =
+        GraphReceiptWriter::new(GraphReceiptVerb::Cquery, "crate_memo_test", limits).unwrap();
+    let mut configs = ReceiptConfigurations::default();
+    let list = AnalysisValue::list(vec![AnalysisValue::string("flag")]);
+    let distinct = AnalysisValue::list(vec![AnalysisValue::string("flag")]);
+    let empty = AnalysisValue::list(Vec::new());
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    let root = builder.reserve().unwrap();
+    let edges = builder.append_edges(&[]).unwrap();
+    builder.set_node(root, PublishedNode::List(edges)).unwrap();
+    builder
+        .set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let arena = builder.seal(Arc::new(Originals)).unwrap();
+    let original_list = || {
+        AnalysisValue::with_original_origin(
+            AnalysisValue::list(Vec::new()),
+            arena.value(root).unwrap(),
+        )
+        .unwrap()
+    };
+    let original_first = original_list();
+    let original_second = original_list();
+    let mut write_collection = |name, field| {
+        let before = writer.visit_usage().0;
+        writer
+            .record(1, |row| {
+                row.field(1, |value| {
+                    write_crate_collection(value, name, field, &mut configs, &mut collections)
+                })
+            })
+            .unwrap();
+        writer.visit_usage().0 - before
+    };
+    let first = write_collection("cfgs", &list);
+    assert!(write_collection("cfgs", &list) < first);
+    assert_eq!(write_collection("cfgs", &distinct), first);
+    let empty_definition = write_collection("cfgs", &empty);
+    assert_eq!(write_collection("rustc_env_files", &empty), empty_definition);
+    assert!(write_collection("rustc_env_files", &empty) < empty_definition);
+    assert_eq!(write_collection("cfgs", &original_first), empty_definition);
+    assert!(write_collection("cfgs", &original_second) < empty_definition);
+    assert_eq!(collections.len(), 4);
+
+    let mut write_schema = |fields, remaining| {
+        let before = writer.visit_usage().0;
+        writer
+            .record(2, |row| {
+                row.field(1, |value| {
+                    write_crate_field_schema(value, CrateFieldSchema { fields, remaining }, &mut schemas)
+                })
+            })
+            .unwrap();
+        writer.visit_usage().0 - before
+    };
+    let definition = write_schema(&first_fields, 0);
+    assert!(write_schema(&equal_fields, 0) < definition);
+    assert_eq!(write_schema(&reversed_fields, 0), definition);
+    assert_eq!(write_schema(&first_fields, 1), definition);
+    assert_eq!(schemas.len(), 3);
+}
+
+#[test]
 fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
     use slug_build_api_v2::ActionOutput;
     use slug_build_api_v2::AnalysisDepset;
@@ -1737,7 +1987,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
         );
         let mut configurations = ReceiptConfigurations::default();
         let mut artifact_depsets = ArtifactDepsets::new().unwrap();
-        let mut crate_collections = crate_collections().unwrap();
+        let (mut crate_collections, mut crate_schemas) = crate_receipt_memos().unwrap();
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Cquery,
             "crate_info_test",
@@ -1753,6 +2003,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
                         &mut configurations,
                         &mut artifact_depsets,
                         &mut crate_collections,
+                        &mut crate_schemas,
                     )
                 })
             })
