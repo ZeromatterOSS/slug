@@ -663,6 +663,32 @@ fn native_archive_stage_reads_exact_prior_generation_under_successor_scope() {
     let requests = [first_request, second_request];
     let graph = actor.selected_epoch(token, &requests).unwrap();
     assert_eq!(graph.borrowed_entries(&normalized, 2).unwrap().len(), 2);
+    let before_duplicate = third_scope.snapshot();
+    let retained_before_duplicate = bank.snapshot().retained_bytes;
+    let same_root_other_operation = PathObservationDemand::new(
+        demands[0].namespace(),
+        demands[0].path().clone(),
+        PathObservationOperation::Lstat,
+    );
+    assert!(matches!(
+        actor.observe_native(token, [
+            demands[1].clone(),
+            demands[0].clone(),
+            same_root_other_operation,
+            demands[0].clone(),
+        ]),
+        Err(RepositorySessionError::NativeWorkspace(reason))
+            if reason.as_ref() == "physical demand refused before IO"
+    ));
+    assert_eq!(
+        third_scope.snapshot().source_attempts,
+        before_duplicate.source_attempts
+    );
+    assert_eq!(
+        third_scope.snapshot().decoded_bytes,
+        before_duplicate.decoded_bytes
+    );
+    assert_eq!(bank.snapshot().retained_bytes, retained_before_duplicate);
     let observed = actor.observe_native(token, demands.clone()).unwrap();
     for (demand, path) in demands.iter().zip([&first_path, &second_path]) {
         assert!(matches!(

@@ -921,6 +921,34 @@ pub(super) fn staged_provisional_root(
 }
 
 #[cfg(target_os = "linux")]
+type PhysicalObservationMap =
+    starlark_map::small_map::SmallMap<PathObservationDemand, Arc<PathObservationResult>>;
+
+#[cfg(target_os = "linux")]
+fn physical_observation_storage_bytes(
+    roots: usize,
+    matched: usize,
+    producer_maps: usize,
+) -> Option<usize> {
+    // One copied demand slot per matched row. Unmatched rows stay in the
+    // already-paid input vector. Each rooted producer's returned map and
+    // result owner stay paid through merge, after producer scratch drops.
+    let result_arc = std::mem::size_of::<PathObservationResult>()
+        + 2 * std::mem::size_of::<usize>()
+        + std::mem::align_of::<PathObservationResult>();
+    matched
+        .checked_mul(std::mem::size_of::<PathObservationDemand>() + result_arc)?
+        .checked_add(producer_maps)?
+        .checked_add(roots.checked_mul(
+            std::mem::size_of::<RetainedRepositoryRoot>() * 4
+                + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
+                + std::mem::size_of::<PhysicalObservationMap>()
+                + std::mem::size_of::<PathObservationEpoch>()
+                + 128,
+        )?)
+}
+
+#[cfg(target_os = "linux")]
 struct PhysicalObservationRoot {
     row: RetainedRepositoryRoot,
     demands: Vec<PathObservationDemand>,
@@ -1241,7 +1269,7 @@ impl RepositoryMaterializer {
                     .count()
             }
         };
-        let (credit, rows, matched) = {
+        let (credit, rows) = {
             let state = self
                 .state
                 .lock()
@@ -1268,10 +1296,6 @@ impl RepositoryMaterializer {
                     0
                 }
             };
-            type ResultMap = starlark_map::small_map::SmallMap<
-                PathObservationDemand,
-                Arc<PathObservationResult>,
-            >;
             let (count, matched, producer_maps) = state
                 .accepted_roots
                 .iter()
@@ -1284,7 +1308,9 @@ impl RepositoryMaterializer {
                         Some((
                             roots.checked_add(1)?,
                             matched.checked_add(count)?,
-                            bytes.checked_add(ResultMap::storage_bytes_for_capacity(count)?)?,
+                            bytes.checked_add(
+                                PhysicalObservationMap::storage_bytes_for_capacity(count)?,
+                            )?,
                         ))
                     },
                 )
@@ -1309,25 +1335,7 @@ impl RepositoryMaterializer {
                     "physical observation count exceeds input".into(),
                 )
             })?;
-            // Prepay the matched demand vectors and duplicate set. Unmatched
-            // rows stay in the input's original, already admitted vector.
-            // Each rooted producer's returned map and result Arcs stay live
-            // through the caller's merge, after its own scratch guard drops.
-            let result_arc = std::mem::size_of::<PathObservationResult>()
-                + 2 * std::mem::size_of::<usize>()
-                + std::mem::align_of::<PathObservationResult>();
-            let bytes = matched
-                .checked_mul(2 * std::mem::size_of::<PathObservationDemand>() + 64 + result_arc)
-                .and_then(|n| n.checked_add(producer_maps))
-                .and_then(|n| {
-                    n.checked_add(count.checked_mul(
-                        std::mem::size_of::<RetainedRepositoryRoot>() * 4
-                            + std::mem::size_of::<PendingArchiveDigestReceipts<'_>>()
-                            + std::mem::size_of::<ResultMap>()
-                            + std::mem::size_of::<PathObservationEpoch>()
-                            + 128,
-                    )?)
-                })
+            let bytes = physical_observation_storage_bytes(count, matched, producer_maps)
                 .ok_or_else(|| {
                     RepositorySessionError::NativeWorkspace(
                         "physical observation storage overflow".into(),
@@ -1359,7 +1367,7 @@ impl RepositoryMaterializer {
                         (count != 0).then(|| (row.clone(), staged, count))
                     }),
             );
-            (credit, rows, matched)
+            (credit, rows)
         };
         let mut physical = Vec::with_capacity(rows.len());
         for (row, staged, count) in rows {
@@ -1398,7 +1406,6 @@ impl RepositoryMaterializer {
             });
         }
         let mut paths = 0usize;
-        let mut seen = starlark_map::small_set::SmallSet::with_capacity(matched);
         let mut result = Ok(());
         demands.retain(|demand| {
             if result.is_err() {
@@ -1431,7 +1438,6 @@ impl RepositoryMaterializer {
                             | PathObservationOperation::FileBytes
                             | PathObservationOperation::FileDigest
                     )
-                    || !seen.insert(demand.clone())
                 {
                     return Err(RepositorySessionError::NativeWorkspace(
                         "physical demand refused before IO".into(),
@@ -1444,8 +1450,20 @@ impl RepositoryMaterializer {
         });
         result?;
         physical.retain(|physical| !physical.demands.is_empty());
-        for physical in &physical {
-            let batch = &physical.demands;
+        for physical in &mut physical {
+            let batch = &mut physical.demands;
+            // A demand's namespace selects its sole producer. Compare exact
+            // keys in each already-paid vector before launching any observer.
+            // Rooted I/O already uses this order; sorted certificate keys
+            // need no sorting or allocation.
+            if !batch.is_sorted() {
+                batch.sort_unstable();
+            }
+            if batch.windows(2).any(|pair| pair[0] == pair[1]) {
+                return Err(RepositorySessionError::NativeWorkspace(
+                    "physical demand refused before IO".into(),
+                ));
+            }
             let RetainedRootOwner::Physical(root) = &physical.row.root else {
                 unreachable!()
             };
@@ -1484,4 +1502,43 @@ impl RepositoryMaterializer {
             _credit: Some(credit),
         })
     }
+}
+
+#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn physical_observation_storage_fits_live_frontier_without_duplicate_table() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    const LIMIT: usize = 512 << 20;
+    const ROOTS: usize = 432;
+    const MATCHED: usize = 28_587;
+    const LIVE: usize = 521_847_807;
+    const PRIOR_RESERVATION: usize = 18_345_396;
+    let duplicate_table = MATCHED * (std::mem::size_of::<PathObservationDemand>() + 64);
+    let prior_without_maps =
+        physical_observation_storage_bytes(ROOTS, MATCHED, 0).unwrap() + duplicate_table;
+    let producer_maps = PRIOR_RESERVATION.checked_sub(prior_without_maps).unwrap();
+    let required = physical_observation_storage_bytes(ROOTS, MATCHED, producer_maps).unwrap();
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 8, 1).unwrap())
+            .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    // Hold the same prior retained ownership as the observed frontier, and
+    // verify that admission debits no second entire demand table.
+    let parked = resources.reserve(LIVE - baseline, 0, 0).unwrap();
+    assert!(required <= LIMIT - LIVE);
+    assert_eq!(required + duplicate_table, PRIOR_RESERVATION);
+    assert!(resources.reserve(PRIOR_RESERVATION, 0, 0).is_err());
+
+    let one_short = resources
+        .reserve(LIMIT - LIVE - required + 1, 0, 0)
+        .unwrap();
+    assert!(resources.reserve(required, 0, 0).is_err());
+    drop(one_short);
+    let exact = resources.reserve(LIMIT - LIVE - required, 0, 0).unwrap();
+    let admitted = resources.reserve(required, 0, 0).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT);
+    drop((admitted, exact, parked));
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
