@@ -90,9 +90,9 @@ At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions
 Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
 The helper now reserves 1,835,008 bytes for metadata and Source transfers
 its paid state. Thirteen O3 checks cover these changes and XZ replay history.
-Query visibility and Cquery endpoint receipts pass eleven focused O3 controls.
-The rustc TAR still needs a live reclaim measurement. At `cd77b6511`, the
-hash-bound Bazel release graph exceeds the edge membership bound. The scope retires.
+Eleven O3 controls pass for Query visibility, Cquery and replay evidence.
+The Bazel release census finds 385,895 memberships across 4,027 actions.
+Four-byte rows fit the 2 MiB bank. The pinned packed rustc TAR costs 196,935,680 bytes.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
