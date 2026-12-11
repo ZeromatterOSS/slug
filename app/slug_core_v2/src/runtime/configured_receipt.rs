@@ -1128,42 +1128,68 @@ impl CqueryCommandEvaluation {
     }
 }
 
-// Each byte value is an ordered chunk of at most 64 canonical big-endian
-// u32 raw edge ordinals. Chunks have no padding, and only the last may be short.
-fn write_filtered_topology_row(
-    writer: &mut CqueryReceiptSection,
-    node: usize,
-    count: usize,
-    mut ordinals: impl Iterator<Item = usize>,
-) -> ReceiptResult<()> {
-    const CHUNK: usize = 64;
-    writer.record(3, |row| {
-        let node =
-            u32::try_from(node).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-        row.field(1, |value| value.u32(node))?;
-        row.field(2, |value| {
-            value.sequence(count.div_ceil(CHUNK), |items| {
-                let mut bytes = [0u8; CHUNK * 4];
-                let mut remaining = count;
-                while remaining != 0 {
-                    let cells = remaining.min(CHUNK);
-                    let chunk = &mut bytes[..cells * 4];
-                    for cell in chunk.chunks_exact_mut(4) {
-                        let ordinal = ordinals.next().ok_or(GraphReceiptError::SequenceLength)?;
-                        let ordinal = u32::try_from(ordinal)
-                            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                        cell.copy_from_slice(&ordinal.to_be_bytes());
-                    }
-                    items.item(|value| value.bytes(chunk))?;
-                    remaining -= cells;
-                }
-                if ordinals.next().is_some() {
-                    return Err(GraphReceiptError::SequenceLength);
-                }
-                Ok(())
-            })
-        })
-    })
+const FILTERED_TOPOLOGY_CHUNK_WORDS: usize = 256;
+
+// Concatenate (selected node ordinal, edge count, raw edge ordinals...) as
+// big-endian u32 words. Tag 5 frames equally sized chunks of that stream,
+// aside from the last chunk. A node header or edge list may span chunks.
+struct FilteredTopologyWords {
+    bytes: [u8; FILTERED_TOPOLOGY_CHUNK_WORDS * 4],
+    len: usize,
+}
+
+impl FilteredTopologyWords {
+    fn new() -> Self {
+        Self {
+            bytes: [0; FILTERED_TOPOLOGY_CHUNK_WORDS * 4],
+            len: 0,
+        }
+    }
+
+    fn write_node(
+        &mut self,
+        writer: &mut CqueryReceiptSection,
+        node: usize,
+        count: usize,
+        mut ordinals: impl Iterator<Item = usize>,
+    ) -> ReceiptResult<()> {
+        self.push(writer, node)?;
+        self.push(writer, count)?;
+        let length_error = || {
+            CqueryReceiptFailure::section(FILTERED_TOPOLOGY_SECTION, GraphReceiptError::SequenceLength)
+        };
+        for _ in 0..count {
+            self.push(writer, ordinals.next().ok_or_else(length_error)?)?;
+        }
+        if ordinals.next().is_some() {
+            return Err(length_error());
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, writer: &mut CqueryReceiptSection, word: usize) -> ReceiptResult<()> {
+        let word = u32::try_from(word).map_err(|_| {
+            CqueryReceiptFailure::section(
+                FILTERED_TOPOLOGY_SECTION,
+                GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+            )
+        })?;
+        let end = self.len + 4;
+        self.bytes[self.len..end].copy_from_slice(&word.to_be_bytes());
+        self.len = end;
+        if self.len == self.bytes.len() {
+            self.flush(writer)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, writer: &mut CqueryReceiptSection) -> ReceiptResult<()> {
+        if self.len != 0 {
+            writer.record(5, |row| row.field(1, |value| value.bytes(&self.bytes[..self.len])))?;
+            self.len = 0;
+        }
+        Ok(())
+    }
 }
 
 fn write_filtered_topology_anchor(
@@ -1191,26 +1217,30 @@ fn selected_filtered_topology(
     retained: &GraphReceiptDigest,
     selected_configurations: &[Arc<[u8]>],
 ) -> ReceiptResult<GraphReceiptDigest> {
+    // The retained writer paid for every selected node and at least one visit
+    // per raw edge, including invisible edges. Two header words per node and
+    // one word per visible edge bound this stream and both occurrence scans.
+    let chunks = (2 * retained.rows + retained.visits).div_ceil(FILTERED_TOPOLOGY_CHUNK_WORDS);
     let mut writer = CqueryReceiptSection::new(
         FILTERED_TOPOLOGY_SECTION,
         GraphReceiptLimits::new(
-            TOPOLOGY_NODES + 1,
+            chunks + 1,
             TOPOLOGY_VISITS - retained.visits,
             TOPOLOGY_BYTES - retained.encoded_bytes,
             20,
         ),
     )?;
-    // The accepted retained topology has already charged at least one visit
-    // for every raw edge scanned here, including invisible edges.
+    let mut words = FilteredTopologyWords::new();
     for (node, analysis) in evaluation.analyses().enumerate() {
         let occurrences = || evaluation.graph_occurrences(analysis);
-        write_filtered_topology_row(
+        words.write_node(
             &mut writer,
             node,
             occurrences().count(),
             occurrences().map(|(ordinal, _, _)| ordinal),
         )?;
     }
+    words.flush(&mut writer)?;
     write_filtered_topology_anchor(&mut writer, retained, selected_configurations)?;
     writer.finish()
 }
@@ -1656,31 +1686,47 @@ fn cquery_section_refusal_retains_first_writer_visit_count() {
 
 #[test]
 fn cquery_filtered_receipt_binds_raw_slots_and_the_retained_topology() {
-    let capture = |node, ordinals: &[usize], retained_tag| {
-        let limits = GraphReceiptLimits::new(2, 32, 4_096, 8);
+    let capture = |nodes: &[(usize, &[usize])], retained_tag, config| {
+        let limits = GraphReceiptLimits::new(4, 32, 4_096, 8);
         let mut retained =
             GraphReceiptWriter::new(GraphReceiptVerb::Cquery, RETAINED_EDGES_SECTION, limits)
                 .unwrap();
         retained.record(retained_tag, |_| Ok(())).unwrap();
         let retained = retained.finish().unwrap();
         let mut filtered = CqueryReceiptSection::new(FILTERED_TOPOLOGY_SECTION, limits).unwrap();
-        write_filtered_topology_row(
-            &mut filtered,
-            node,
-            ordinals.len(),
-            ordinals.iter().copied(),
-        )
-        .unwrap();
-        write_filtered_topology_anchor(&mut filtered, &retained, &[]).unwrap();
+        let mut words = FilteredTopologyWords::new();
+        for &(node, ordinals) in nodes {
+            words.write_node(&mut filtered, node, ordinals.len(), ordinals.iter().copied()).unwrap();
+        }
+        words.flush(&mut filtered).unwrap();
+        write_filtered_topology_anchor(&mut filtered, &retained, &[Arc::from([config])]).unwrap();
         filtered.finish().unwrap()
     };
-    let small = capture(0, &[0, 3, 4], 1);
-    assert_ne!(small.sha256, capture(0, &[0, 3, 5], 1).sha256);
-    assert_ne!(small.sha256, capture(0, &[0, 4, 3], 1).sha256);
-    assert_ne!(small.sha256, capture(1, &[0, 3, 4], 1).sha256);
-    assert_ne!(small.sha256, capture(0, &[0, 3, 4], 2).sha256);
-    let larger = capture(0, &(0..65).collect::<Vec<_>>(), 1);
-    assert_eq!(larger.visits, small.visits + 1);
+    let nodes = [(0, &[0, 3, 4][..]), (1, &[][..]), (2, &[3][..])];
+    let small = capture(&nodes, 1, 7);
+    for changed in [
+        capture(&[(0, &[0, 3, 5]), nodes[1], nodes[2]], 1, 7),
+        capture(&[(0, &[0, 4, 3]), nodes[1], nodes[2]], 1, 7),
+        capture(&[(0, &[0, 3, 3, 4]), nodes[1], nodes[2]], 1, 7),
+        capture(&[(3, &[0, 3, 4]), nodes[1], nodes[2]], 1, 7),
+        capture(&[nodes[0], nodes[2]], 1, 7),
+        capture(&[nodes[0], nodes[2], nodes[1]], 1, 7),
+        capture(&nodes, 2, 7),
+        capture(&nodes, 1, 8),
+    ] {
+        assert_ne!(small.sha256, changed.sha256);
+    }
+
+    // A fourth header word exactly finishes a chunk. One more edge in the
+    // first node moves the next node's count into the second chunk.
+    let mut ordinals: Vec<_> = (0..FILTERED_TOPOLOGY_CHUNK_WORDS - 4).collect();
+    let full = capture(&[(0, &ordinals), (1, &[])], 1, 7);
+    assert_eq!((full.rows, full.visits), (small.rows, small.visits));
+    ordinals.push(FILTERED_TOPOLOGY_CHUNK_WORDS - 4);
+    let split = capture(&[(0, &ordinals), (1, &[])], 1, 7);
+    assert_eq!((split.rows, split.visits), (full.rows + 1, full.visits + 3));
+    assert_eq!(split.encoded_bytes, full.encoded_bytes + 4 + 16);
+    assert_ne!(full.sha256, split.sha256);
 }
 
 #[test]
