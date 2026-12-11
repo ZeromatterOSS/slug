@@ -707,6 +707,73 @@ class PublicBootstrapTest(unittest.TestCase):
             self.assertEqual(outside.read_bytes(), b"preserve")
             self.assertEqual(set(scratch.iterdir()), {active, outside})
 
+    def test_release_query_dot_compares_canonical_endpoints_without_discarding_ordinary_status(self) -> None:
+        from tools.v2_oracle import public_bootstrap, release_query_topology as topology
+
+        header = b"digraph mygraph {\n  node [shape=box];\n"
+        root = b'  "//app/slug_cli_v2:slug"\n'
+        leaf = b'  "@@dep+//pkg:leaf"\n'
+        isolated = b'  "@@dep+//pkg:isolated"\n'
+        edge = b'  "//app/slug_cli_v2:slug" -> "@@dep+//pkg:leaf"\n'
+        bazel = topology.parse_release_query_topology(
+            header + root.replace(b"//", b"@@//") + edge + leaf + isolated + b"}\n",
+        )
+        ordinary = header + isolated + leaf + root + edge + b"}\n"
+        report = topology.compare_release_query_topology(bazel, ordinary)
+        self.assertTrue(report["matched"])
+        self.assertEqual(report["slug"]["nodes"], 3)
+        self.assertEqual(report["slug"]["directed_edges"], 1)
+        self.assertNotEqual(report["bazel"]["sha256"], report["slug"]["sha256"])
+
+        report = topology.compare_release_query_topology(bazel, ordinary.replace(b"@@dep+", b"@@other+"))
+        self.assertEqual((report["missing_nodes"], report["extra_nodes"]), (2, 2))
+        self.assertEqual((report["missing_edges"], report["extra_edges"]), (1, 1))
+        reversed_edge = b'  "@@dep+//pkg:leaf" -> "//app/slug_cli_v2:slug"\n'
+        report = topology.compare_release_query_topology(bazel, ordinary.replace(edge, reversed_edge))
+        self.assertFalse(report["matched"])
+        self.assertEqual((report["missing_edges"], report["extra_edges"]), (1, 1))
+
+        result = subprocess.CompletedProcess([], 0, ordinary[:-2], b"")
+        evidence = public_bootstrap.graph_capture(
+            mock.Mock(return_value=result), [], [], stage="stage1", report=mock.Mock(),
+            verbs=("query",), bazel_query_topology=bazel,
+        )["query"]
+        self.assertEqual(evidence["sha256"], hashlib.sha256(result.stdout).hexdigest())
+        self.assertFalse(evidence["bazel_endpoint_topology"]["matched"])
+
+    def test_release_query_dot_refuses_ambiguity_and_checks_limits(self) -> None:
+        from tools.v2_oracle import release_query_topology as topology
+
+        header = b"digraph mygraph {\n  node [shape=box];\n"
+        root = b'  "//app/slug_cli_v2:slug"\n'
+        leaf = b'  "@@dep+//pkg:leaf"\n'
+        edge = b'  "//app/slug_cli_v2:slug" -> "@@dep+//pkg:leaf"\n'
+        graph = header + root + edge + leaf + b"}\n"
+        for bad in (
+            graph + leaf,
+            graph[:-2],
+            graph.replace(leaf, b"", 1),
+            graph.replace(root, b"", 1),
+            graph.replace(root, root + root.replace(b"//", b"@@//")),
+            graph.replace(edge, edge + edge),
+            graph.replace(b"@@dep+", b"@dep"),
+            graph.replace(b"@@dep+", b"@@dep+\\"),
+            graph.replace(edge, edge[:-1] + b' [label="condition"];\n'),
+            graph.replace(edge, edge.replace(b"@@dep+//pkg:leaf", b"//app/slug_cli_v2:slug")),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                topology.parse_release_query_topology(bad)
+        with mock.patch.multiple(topology, MAX_DOT_BYTES=len(graph), MAX_DOT_NODES=2, MAX_DOT_EDGES=1):
+            self.assertEqual(len(topology.parse_release_query_topology(graph).edges), 1)
+            with self.assertRaisesRegex(ValueError, "raw byte limit"):
+                topology.parse_release_query_topology(graph + b"\n")
+        with mock.patch.object(topology, "MAX_DOT_NODES", 1):
+            with self.assertRaisesRegex(ValueError, "node limit"):
+                topology.parse_release_query_topology(graph)
+        with mock.patch.object(topology, "MAX_DOT_EDGES", 0):
+            with self.assertRaisesRegex(ValueError, "edge limit"):
+                topology.parse_release_query_topology(graph)
+
     def test_graph_checkpoints_keep_completed_rows_when_later_graphs_fail(self) -> None:
         from tools.v2_oracle.public_bootstrap import graph_capture
 

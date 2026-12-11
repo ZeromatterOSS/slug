@@ -33,6 +33,7 @@ from .bootstrap_action_witness import (
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
+from .release_query_topology import compare_release_query_topology
 from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
@@ -461,7 +462,8 @@ def _clear_stage_publication(active, expected, scratch):
                 raise RuntimeError("stage output was not cleared under the same custody")
 
 
-def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS):
+def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS,
+                  bazel_query_topology=None):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -485,6 +487,12 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                 row = {"exit": result.returncode, "stderr_tail": repr(result.stderr[-512:])}
             else:
                 row = {"bytes": len(result.stdout), "sha256": hashlib.sha256(result.stdout).hexdigest()}
+                if verb == "query" and bazel_query_topology is not None:
+                    try:
+                        topology = compare_release_query_topology(bazel_query_topology, result.stdout)
+                    except ValueError as error:
+                        topology = {"matched": False, "error": str(error)}
+                    row["bazel_endpoint_topology"] = topology
                 if typed:
                     try:
                         sections, coverage = decode_sections(result.stderr, verb)
