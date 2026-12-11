@@ -331,6 +331,22 @@ impl SourcePreparationNeeds {
     /// Borrow an unaccompanied process checkpoint. A mixed frontier must remain
     /// intact until its other preparation requests can also be handled.
     pub fn only_selected_extension_process_request(&self) -> Option<&crate::SelectedScratchPrefix> {
+        self.selected_extension_process_with_observations(false)
+    }
+
+    /// An ordinary command may observe only these companion facts and then
+    /// recompute its full root before attempting to claim the process.
+    pub fn allows_checkpoint_observation_retry(&self) -> bool {
+        (self.repository_environment.is_some() || self.path_observations.is_some())
+            && self
+                .selected_extension_process_with_observations(true)
+                .is_some()
+    }
+
+    fn selected_extension_process_with_observations(
+        &self,
+        allow_observations: bool,
+    ) -> Option<&crate::SelectedScratchPrefix> {
         let Self {
             scratch_elf_metadata,
             selected_extension_process,
@@ -347,8 +363,8 @@ impl SourcePreparationNeeds {
         } = self;
         if scratch_elf_metadata.is_none()
             && root_module_bootstrap.is_none()
-            && repository_environment.is_none()
-            && path_observations.is_none()
+            && (allow_observations
+                || repository_environment.is_none() && path_observations.is_none())
             && repository_materializations.is_empty()
             && selected_extension_downloads.is_empty()
             && repository_executes.is_empty()
@@ -9728,6 +9744,7 @@ mod tests {
             Some(&prefix)
         );
         assert_eq!(process.try_union(&process).unwrap(), process);
+        assert!(!process.allows_checkpoint_observation_retry());
 
         let environment = SourcePreparationNeeds::environment(
             crate::NeedRepositoryEnvironmentNames::new(
@@ -9743,12 +9760,28 @@ mod tests {
                 .only_selected_extension_process_request()
                 .is_none()
         );
+        assert!(!environment.allows_checkpoint_observation_retry());
+        let bootstrap = SourcePreparationNeeds::root_module_bootstrap(RootModuleBootstrapRequest {
+            workspace: prefix.workspace().normalized_ref().dupe(),
+        });
+        let blocked = process
+            .try_union(&environment)
+            .unwrap()
+            .try_union(&bootstrap)
+            .unwrap();
+        assert!(!blocked.allows_checkpoint_observation_retry());
         for mixed in [
             process.try_union(&environment).unwrap(),
             environment.try_union(&process).unwrap(),
         ] {
             assert!(mixed.only_selected_extension_process_request().is_none());
-            assert_eq!(mixed.selected_extension_process_request(), Some(&prefix));
+            assert!(mixed.allows_checkpoint_observation_retry());
+            assert!(
+                mixed
+                    .selected_extension_process_request()
+                    .unwrap()
+                    .same_instance(&prefix)
+            );
             assert_eq!(
                 mixed.repository_environment(),
                 environment.repository_environment()

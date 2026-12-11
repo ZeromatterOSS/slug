@@ -7755,26 +7755,56 @@ impl WorkspaceRuntime {
                             if !needs.repository_executes().is_empty() {
                                 return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
                             }
-                            if needs.only_selected_extension_process_request().is_none() {
+                            let mixed = needs.only_selected_extension_process_request().is_none();
+                            if mixed && !(ordinary && needs.allows_checkpoint_observation_retry()) {
+                                let companions = [
+                                    needs
+                                        .scratch_elf_metadata_requests()
+                                        .map_or(0, |need| need.len()),
+                                    usize::from(needs.root_module_bootstrap_request().is_some()),
+                                    needs
+                                        .repository_environment()
+                                        .map_or(0, |need| need.names().len()),
+                                    needs
+                                        .path_observations()
+                                        .map_or(0, |need| need.demands().len()),
+                                    needs.repository_materializations().len(),
+                                    needs.selected_extension_downloads().len(),
+                                    needs.repository_filesystem_operations().len(),
+                                    needs.source_snapshots().len(),
+                                    needs.workspace_reservations().len(),
+                                    needs.workspace_operations().len(),
+                                ].map(|count| u32::try_from(count).unwrap_or(u32::MAX));
                                 return Err(NativeDemandSessionError::SelectedExtensionCheckpointRefused {
                                     ordinal: prefix.process_index(),
                                     stage: "dispatch",
-                                    reason: "mixed_frontier".into(),
+                                    reason: format!(
+                                        "mixed_frontier counts(elf,module,env,paths,materialize,download,filesystem,snapshots,reserve,workspace)={companions:?}"
+                                    ),
                                 });
                             }
                             let observed = guard
                                 .command()
                                 .observe_selected_extension_handoff(&mut transaction, prefix)
                                 .await?;
-                            if guard.command().is_ordinary_extension_command() {
-                                guard.seal_retry()?;
-                                return Ok(CommandAttemptResult::ClaimExtension(observed));
+                            if !mixed {
+                                if ordinary {
+                                    guard.seal_retry()?;
+                                    return Ok(CommandAttemptResult::ClaimExtension(observed));
+                                }
+                                if prepares_first {
+                                    guard.seal_retry()?;
+                                    return Ok(CommandAttemptResult::PrepareSelected(observed));
+                                }
+                                return Err(
+                                    NativeDemandSessionError::SelectedExtensionProcessPending(
+                                        observed,
+                                    ),
+                                );
                             }
-                            if prepares_first {
-                                guard.seal_retry()?;
-                                return Ok(CommandAttemptResult::PrepareSelected(observed));
-                            }
-                            return Err(NativeDemandSessionError::SelectedExtensionProcessPending(observed));
+                            // The current checkpoint was verified against its exact
+                            // live transaction. Drop it before sealing a fact retry.
+                            drop(observed);
                         }
                         let needs = needs.clone();
                         guard.seal_retry()?;
@@ -8258,7 +8288,13 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
-                    let progress = if keeps_writer_scope {
+                    let progress = if needs.selected_extension_process_request().is_some() {
+                        guard
+                            .command
+                            .as_mut()
+                            .unwrap()
+                            .progress_checkpoint_observations(&needs)
+                    } else if keeps_writer_scope {
                         guard.progress(&needs)
                     } else {
                         guard.progress_graph_retry(&needs)
@@ -9852,32 +9888,8 @@ impl NativeDemandCommand<'_> {
             return Ok(NativeDemandProgress::Repositories);
         }
 
-        if let Some(environment_need) = needs.repository_environment() {
-            begin_probe_phase!(need_phase, self.runtime, NeedEnvironment);
-            let expected =
-                NormalizedAbsolutePath::new(self.runtime.workspace.clone()).map_err(|error| {
-                    NativeDemandSessionError::Injection(anyhow::anyhow!(error.to_string()))
-                })?;
-            if environment_need.workspace() != &expected {
-                return Err(NativeDemandSessionError::ForeignEnvironmentWorkspace {
-                    expected,
-                    actual: environment_need.workspace().clone(),
-                });
-            }
-            if environment_need
-                .names()
-                .difference(&self.repository_environment_frontier)
-                .next()
-                .is_none()
-            {
-                return Err(NativeDemandSessionError::EnvironmentInternalNonProgress);
-            }
-            self.repository_environment_frontier = self
-                .repository_environment_frontier
-                .union(environment_need.names());
-            self.repository_environment_cells_committed = false;
-            finish_probe_phase!(need_phase);
-            return Ok(NativeDemandProgress::Environment);
+        if let Some(progress) = self.progress_repository_environment(needs)? {
+            return Ok(progress);
         }
 
         if !needs.selected_extension_downloads().is_empty() {
@@ -10018,6 +10030,58 @@ impl NativeDemandCommand<'_> {
                 .iter()
                 .any(|demand| self.path_observations.get(demand).is_none())
         })
+    }
+
+    fn progress_checkpoint_observations(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<NativeDemandProgress, NativeDemandSessionError> {
+        if !self.is_ordinary_extension_command() || !needs.allows_checkpoint_observation_retry() {
+            return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+        }
+        self.extension_discovery_scope()?;
+        self.validate_source_progress(needs)?;
+        if let Some(progress) = self.progress_repository_environment(needs)? {
+            return Ok(progress);
+        }
+        // Passing the full frontier prevents anchored read lookahead across the
+        // process barrier. Only the issued path observations are serviced.
+        self.progress_path_observations(needs, PathObservationRound::Ordinary)?
+            .ok_or(NativeDemandSessionError::PathInternalNonProgress)
+    }
+
+    fn progress_repository_environment(
+        &mut self,
+        needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+    ) -> Result<Option<NativeDemandProgress>, NativeDemandSessionError> {
+        let Some(environment_need) = needs.repository_environment() else {
+            return Ok(None);
+        };
+        begin_probe_phase!(need_phase, self.runtime, NeedEnvironment);
+        let expected =
+            NormalizedAbsolutePath::new(self.runtime.workspace.clone()).map_err(|error| {
+                NativeDemandSessionError::Injection(anyhow::anyhow!(error.to_string()))
+            })?;
+        if environment_need.workspace() != &expected {
+            return Err(NativeDemandSessionError::ForeignEnvironmentWorkspace {
+                expected,
+                actual: environment_need.workspace().clone(),
+            });
+        }
+        if environment_need
+            .names()
+            .difference(&self.repository_environment_frontier)
+            .next()
+            .is_none()
+        {
+            return Err(NativeDemandSessionError::EnvironmentInternalNonProgress);
+        }
+        self.repository_environment_frontier = self
+            .repository_environment_frontier
+            .union(environment_need.names());
+        self.repository_environment_cells_committed = false;
+        finish_probe_phase!(need_phase);
+        Ok(Some(NativeDemandProgress::Environment))
     }
 
     fn progress_path_observations(

@@ -1531,7 +1531,39 @@ fn enable_ordinary_test_workspaces(fixture: &mut Fixture) {
         .unwrap();
 }
 
-fn claimed_ordinary_checkpoint_fixture() -> Fixture {
+#[derive(Clone)]
+struct OrdinaryCheckpointWithObservation {
+    root: RootQueryCommandObservationKey,
+    path: Option<PathObservationDemand>,
+}
+
+#[async_trait]
+impl NativeCommandRoot for OrdinaryCheckpointWithObservation {
+    type Terminal = <RootQueryCommandObservationKey as NativeCommandRoot>::Terminal;
+
+    async fn compute(
+        &self,
+        transaction: &mut dice::DiceTransaction,
+    ) -> Result<slug_bzlmod_v2::SourcePreparationOutcome<Self::Terminal>, NativeDemandSessionError>
+    {
+        let mut outcome = NativeCommandRoot::compute(&self.root, transaction).await?;
+        if let (Some(path), slug_bzlmod_v2::SourcePreparationOutcome::Need(needs)) =
+            (&self.path, &mut outcome)
+            && needs.only_selected_extension_process_request().is_some()
+            && let slug_workspace_v2::PathOutcome::Need(paths) = transaction
+                .compute(&slug_workspace_v2::PathObservationKey::new(path.clone()))
+                .await
+                .unwrap()
+        {
+            *needs = needs
+                .try_union(&slug_bzlmod_v2::SourcePreparationNeeds::path(paths))
+                .unwrap();
+        }
+        Ok(outcome)
+    }
+}
+
+fn claimed_ordinary_checkpoint_fixture(with_observation: bool) -> Fixture {
     const SOURCE: &str = r#"
 def _repo(ctx):
     ctx.file('BUILD.bazel', 'filegroup(name="value")')
@@ -1555,10 +1587,22 @@ ext = module_extension(implementation=_ext)
         lockfile_mode: LockfileMode::Off,
         ..NativeDemandRequestInputBundle::normalized_initial()
     };
+    let path = with_observation.then(|| {
+        let path = fixture.workspace.path().join("checkpoint-observation");
+        fs::write(&path, b"independent observation").unwrap();
+        PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(path).unwrap(),
+            PathObservationOperation::FileBytes,
+        )
+    });
     let mut claim = match runtime
         .drive_ordinary_extension_discovery(
             request,
-            proof_query(&fixture),
+            OrdinaryCheckpointWithObservation {
+                root: proof_query(&fixture),
+                path: path.clone(),
+            },
             slug_bzlmod_v2::SelectedScratchPolicy::plain(),
         )
         .unwrap()
@@ -1566,6 +1610,13 @@ ext = module_extension(implementation=_ext)
         NativeCommandOutcome::Claimed(claim) => claim,
         _ => panic!("normal query must claim the demanded extension checkpoint"),
     };
+    if let Some(path) = path {
+        assert!(matches!(
+            claim.guard.command().path_observations.get(&path).map(Arc::as_ref),
+            Some(PathObservationResult::FileBytes(PathOperationResult::Present(bytes)))
+                if bytes.as_ref() == b"independent observation"
+        ));
+    }
     assert!(claim.guard.attempt.is_none());
     assert!(claim.guard.command().owns_command_scope);
     let scope = claim
@@ -1611,13 +1662,18 @@ ext = module_extension(implementation=_ext)
 
 #[test]
 fn ordinary_query_claims_the_live_extension_checkpoint() {
-    claimed_ordinary_checkpoint_fixture();
+    claimed_ordinary_checkpoint_fixture(false);
+}
+
+#[test]
+fn ordinary_query_observes_mixed_paths_before_claiming_the_extension_checkpoint() {
+    claimed_ordinary_checkpoint_fixture(true);
 }
 
 #[test]
 #[ignore = "actual compiled CLI and finite native workspace supervisor required"]
 fn ordinary_query_accepts_process_free_extension_after_claim() {
-    let fixture = claimed_ordinary_checkpoint_fixture();
+    let fixture = claimed_ordinary_checkpoint_fixture(false);
     fixture.replace(
         r#"
 def _repo(ctx):
