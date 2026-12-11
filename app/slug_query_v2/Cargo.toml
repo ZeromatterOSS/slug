@@ -17,6 +17,7 @@ nom = { workspace = true }
 regex = { workspace = true }
 regex-automata = { version = "0.4.16", default-features = false, features = ["meta", "syntax"] }
 regex-syntax = { version = "0.8.11", default-features = false }
+sha2 = { workspace = true }
 slug_identity_v2 = { workspace = true }
 slug_bzlmod_v2 = { workspace = true }
 slug_loading_v2 = { workspace = true }

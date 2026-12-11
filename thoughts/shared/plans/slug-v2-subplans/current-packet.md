@@ -72,9 +72,9 @@ mode. Its SHA-256 is
 `884536a06dc38fc5cefb05f92137d4c176a5351fef8ac49d9953d9523ad95e6b`.
 Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
 guard covers the single scratch directory, which retires after the gate.
-The bounded CAS witness reads Command and input-root digests within each store's
-lifetime. Typed declaration fingerprints pair the same producer across stages,
-while cold validation retains exact order and Stage 2 can attempt replay.
+The bounded CAS witness pairs exact Action components by typed producer.
+Query, Cquery and Aquery receipts preserve typed order and expose omissions.
+Twenty-five O3 controls pass. Whole typed graph parity remains open.
 
 The public release embeds the reviewed helper, worker, admission and worker pin.
 Bazel 9.2 verifies the release Rustc bindings. Raw refresh charges once.
@@ -88,7 +88,7 @@ passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI
 misses each, zero direct-local actions, in 3,955.27 s and 3,969.23 s. Stage 2
 launches the exact Stage 1 ELF. Both publish the same five-row inventory and
 14-entry manifest, with ELF `bdf958f62949cb60dfbcd1aa79cf94e6356cd7995ca7b82543c60e833a44d2d5/95019520`.
-Producer order and all Commands match. Verified input roots differ at 40
+Producer order and Command digests match. Verified inputs differ at 40
 producers, first at ordinal 767. The final Rustc parameter bytes match exactly.
 Both retained Queries reach authorized Execute 1 with 903 captured entries and
 then refuse a 4,194,816-byte finalizer capture. Cquery, Aquery and Stage 2 warm

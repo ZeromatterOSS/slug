@@ -47,6 +47,7 @@ pub enum CqueryOutputMode {
 pub struct CqueryRequest {
     pub expression: String,
     pub output_mode: CqueryOutputMode,
+    pub slug_graph_receipt: bool,
     pub include_implicit: bool,
     pub include_tool: bool,
     pub output_base: Option<String>,
@@ -126,6 +127,7 @@ impl CqueryRequest {
         let mut include_tool = true;
         let mut saw_noimplicit_deps = false;
         let mut graph_unfactored = false;
+        let mut slug_graph_receipt = false;
         let mut saw_graph_unfactored = false;
         for flag in &parsed.flags {
             if let Some(occurrence) = command_configuration_occurrence(flag)? {
@@ -151,6 +153,10 @@ impl CqueryRequest {
                     saw_graph_unfactored = true;
                 }
                 "noshow_progress" => validate_bare_boolean_flag(flag)?,
+                "slug_graph_receipt" => {
+                    validate_bare_boolean_flag(flag)?;
+                    slug_graph_receipt = true;
+                }
                 "allow_yanked_versions"
                 | "ignore_dev_dependency"
                 | "noignore_dev_dependency"
@@ -209,6 +215,9 @@ impl CqueryRequest {
                 ));
             }
         };
+        if slug_graph_receipt && output_mode != CqueryOutputMode::Graph {
+            return Err(unsupported("--slug_graph_receipt requires --output=graph"));
+        }
         if output_mode != CqueryOutputMode::Graph && saw_graph_unfactored {
             return Err(unsupported(
                 "--nograph:factored is supported only with --output=graph",
@@ -224,6 +233,7 @@ impl CqueryRequest {
         Ok(Self {
             expression: cquery_expression,
             output_mode,
+            slug_graph_receipt,
             include_implicit,
             include_tool,
             output_base,
@@ -267,6 +277,24 @@ fn unsupported(message: &str) -> CommandParseError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_receipt_flag_preserves_cquery_graph_output() {
+        let mut args = vec![
+            "deps(//app/slug_cli_v2:slug)",
+            "--noimplicit_deps",
+            "--output=graph",
+            "--nograph:factored",
+        ];
+        assert!(!CqueryRequest::parse(&args).unwrap().slug_graph_receipt);
+        args.push("--slug_graph_receipt");
+        let request = CqueryRequest::parse(&args).unwrap();
+        assert!(request.slug_graph_receipt);
+        assert_eq!(request.output_mode, CqueryOutputMode::Graph);
+        assert!(CqueryRequest::parse(&["//app/slug_cli_v2:slug", "--slug_graph_receipt"]).is_err());
+        args[4] = "--slug_graph_receipt=true";
+        assert!(CqueryRequest::parse(&args).is_err());
+    }
 
     #[test]
     fn noshow_progress_is_compatible_with_existing_cquery_output() {

@@ -1,0 +1,235 @@
+//! Typed Spawn fields borrowed from the ordinary Aquery rendering pass.
+
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedParamFileFormat;
+use slug_build_api_v2::SpawnSpec;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptWriter;
+use slug_query_v2::receipt::WrittenGraphValue;
+
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
+pub(super) struct SpawnFieldOmissions {
+    /// The query supplies one flattened slice, without the Args segment offsets.
+    pub args_segment_boundaries: bool,
+    /// Whether a policy spilled and the worker's actual bytes require CAS evidence.
+    pub parameter_materialization: bool,
+    pub conditional_threshold: bool,
+    pub inherited_values: bool,
+    pub resource_set_value: bool,
+    pub unused_inputs_artifact: bool,
+}
+
+/// `ordinal` is the matching declaration ordinal before family/mnemonic filtering.
+/// `all_arguments` comes from the caller's normal `SpawnSpec` Aquery expansion.
+pub(super) fn write_spawn_fields(
+    writer: &mut GraphReceiptWriter,
+    ordinal: u32,
+    spawn: &SpawnSpec,
+    all_arguments: &[String],
+    min_param_file_size: Option<i32>,
+) -> Result<SpawnFieldOmissions, GraphReceiptError> {
+    let environment = spawn.environment();
+    let segments = spawn.command_line().segments();
+    let mut omissions = SpawnFieldOmissions {
+        inherited_values: environment.inherited().iter().len() != 0,
+        resource_set_value: spawn.resource_set().is_some(),
+        unused_inputs_artifact: spawn.unused_inputs_list().is_some(),
+        ..SpawnFieldOmissions::default()
+    };
+    writer.record(1, |row| {
+        if all_arguments.is_empty() {
+            return Err(GraphReceiptError::Unsupported(
+                "missing rendered Spawn argv",
+            ));
+        }
+        row.field(1, |value| value.u32(ordinal))?;
+        row.field(2, |value| {
+            texts(value, all_arguments.iter().map(String::as_str))
+        })?;
+        row.field(3, |value| pairs(value, environment.declared_fixed()))?;
+        row.field(4, |value| pairs(value, environment.fixed().iter()))?;
+        row.field(5, |value| texts(value, environment.inherited().iter()))?;
+        row.field(6, |value| {
+            pairs(value, spawn.execution_requirements().iter())
+        })?;
+        row.field(7, |value| {
+            value.sequence(segments.len(), |sequence| {
+                for segment in segments {
+                    sequence.item(|value| {
+                        encode_segment(value, segment, min_param_file_size, &mut omissions)
+                    })?;
+                }
+                Ok(())
+            })
+        })?;
+        row.field(8, |value| value.boolean(omissions.resource_set_value))?;
+        row.field(9, |value| value.boolean(omissions.unused_inputs_artifact))
+    })?;
+    Ok(omissions)
+}
+
+fn encode_segment(
+    value: GraphReceiptValue<'_>,
+    segment: &RetainedCommandLineSegment,
+    min_param_file_size: Option<i32>,
+    omissions: &mut SpawnFieldOmissions,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    match segment {
+        RetainedCommandLineSegment::LiteralRun(words) => value.record(1, |row| {
+            row.field(1, |value| {
+                texts(value, words.iter().map(|word| word.as_str()))
+            })
+        }),
+        RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
+            omissions.args_segment_boundaries = true;
+            value.record(2, |row| {
+                row.field(1, |value| {
+                    value.u32(match snapshot.recipe().write_format() {
+                        RetainedParamFileFormat::Shell => 1,
+                        RetainedParamFileFormat::Multiline => 2,
+                        RetainedParamFileFormat::FlagPerLine => 3,
+                        RetainedParamFileFormat::Gcc => 4,
+                    })
+                })?;
+                row.field(2, |value| {
+                    let Some(policy) = snapshot.param_file() else {
+                        return value.absent();
+                    };
+                    omissions.parameter_materialization = true;
+                    omissions.conditional_threshold |=
+                        !policy.use_always() && min_param_file_size.is_none();
+                    value.present(|value| {
+                        value.record(1, |row| {
+                            row.field(1, |value| value.text(policy.flag_format()))?;
+                            row.field(2, |value| value.boolean(policy.use_always()))?;
+                            row.field(3, |value| {
+                                match min_param_file_size.filter(|_| !policy.use_always()) {
+                                    // This schema field is a signed 32-bit big-endian threshold.
+                                    Some(bytes) => {
+                                        value.present(|value| value.bytes(&bytes.to_be_bytes()))
+                                    }
+                                    None => value.absent(),
+                                }
+                            })
+                        })
+                    })
+                })
+            })
+        }
+    }
+}
+
+pub(super) fn texts<'a>(
+    value: GraphReceiptValue<'_>,
+    values: impl ExactSizeIterator<Item = &'a str>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    value.sequence(values.len(), |sequence| {
+        for text in values {
+            sequence.item(|value| value.text(text))?;
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn pairs<'a>(
+    value: GraphReceiptValue<'_>,
+    values: impl ExactSizeIterator<Item = (&'a str, &'a str)>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    value.sequence(values.len(), |sequence| {
+        for (name, value) in values {
+            sequence.item(|field| {
+                field.record(1, |row| {
+                    row.field(1, |field| field.text(name))?;
+                    row.field(2, |field| field.text(value))
+                })
+            })?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::RetainedArgsRecipe;
+    use slug_build_api_v2::RetainedCommandLine;
+    use slug_build_api_v2::RetainedSpawnArgsSnapshot;
+    use slug_build_api_v2::RetainedSpawnInvocation;
+    use slug_build_api_v2::RetainedSpawnParamFilePolicy;
+    use slug_configuration_v2::CanonicalStringMap;
+    use slug_configuration_v2::CanonicalStringSet;
+    use slug_configuration_v2::RetainedActionEnvironment;
+    use slug_query_v2::receipt::GraphReceiptDigest;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    use super::*;
+
+    fn spawn(
+        verbatim_env: [(&str, &str); 2],
+        format: RetainedParamFileFormat,
+        use_always: bool,
+    ) -> SpawnSpec {
+        let defaults = RetainedActionEnvironment::from_channels(
+            CanonicalStringMap::default(),
+            CanonicalStringSet::from_values(["HOME"]),
+        );
+        SpawnSpec::new(
+            RetainedSpawnInvocation::Shell {
+                shell_executable: "/bin/bash".into(),
+                command: "printf '%s' a b".into(),
+                pad_dollar_zero: false,
+            },
+            RetainedCommandLine::new(vec![RetainedCommandLineSegment::ArgsSnapshot(
+                RetainedSpawnArgsSnapshot::new(
+                    RetainedArgsRecipe::new(Vec::new(), format),
+                    Some(RetainedSpawnParamFilePolicy::new("@%s", use_always)),
+                ),
+            )]),
+            ArtifactInputs::new(Vec::new()),
+            ArtifactInputs::new(Vec::new()),
+            Vec::new(),
+            None,
+            defaults.for_action(true, verbatim_env),
+            CanonicalStringMap::from_pairs([("supports-path-mapping", "")]),
+            "Probe",
+            None::<&str>,
+        )
+    }
+
+    fn receipt(spawn: &SpawnSpec, argv: &[String]) -> (GraphReceiptDigest, SpawnFieldOmissions) {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "spawn_fields",
+            GraphReceiptLimits::new(1, 128, 2048, 16),
+        )
+        .unwrap();
+        let omitted = write_spawn_fields(&mut writer, 9, spawn, argv, Some(1024)).unwrap();
+        (writer.finish().unwrap(), omitted)
+    }
+
+    #[test]
+    fn receipt_distinguishes_declared_env_order_argv_and_parameter_policy() {
+        let env = [("A", "a"), ("B", "b")];
+        let first = spawn(env, RetainedParamFileFormat::Multiline, false);
+        let argv = first.render_argv().unwrap();
+        let (digest, omitted) = receipt(&first, &argv);
+        assert!(omitted.args_segment_boundaries);
+        assert!(omitted.parameter_materialization);
+        assert!(omitted.inherited_values);
+        assert!(!omitted.conditional_threshold);
+        let mut reordered_argv = argv.clone();
+        reordered_argv.swap(1, 2);
+        assert_ne!(digest.sha256, receipt(&first, &reordered_argv).0.sha256);
+        for other in [
+            spawn([env[1], env[0]], RetainedParamFileFormat::Multiline, false),
+            spawn(env, RetainedParamFileFormat::Shell, false),
+            spawn(env, RetainedParamFileFormat::Multiline, true),
+        ] {
+            assert_eq!(other.environment().fixed(), first.environment().fixed());
+            assert_eq!(other.render_argv().unwrap(), argv);
+            assert_ne!(digest.sha256, receipt(&other, &argv).0.sha256);
+        }
+    }
+}

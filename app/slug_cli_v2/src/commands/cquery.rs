@@ -97,6 +97,13 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         .new_runtime(&workspace)
         .map_err(CqueryCommandError::infrastructure)
         .and_then(|runtime| {
+            if request.slug_graph_receipt {
+                runtime.require_cquery_bootstrap_graph_receipt(
+                    &request.expression,
+                    request.include_implicit,
+                    request.include_tool,
+                )?;
+            }
             runtime.cquery_command_with_repository_environment_and_distdirs(
                 &request.expression,
                 request.include_implicit,
@@ -134,7 +141,17 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             CqueryOutput::StarlarkFile { name, source } => {
                 format_cquery_starlark_file(evaluation, &name, &source)
             }
-            CqueryOutput::Graph => TerminalOutput::new(0, evaluation.graph_stdout(), String::new()),
+            CqueryOutput::Graph => {
+                let stderr = if request.slug_graph_receipt {
+                    match evaluation.bootstrap_graph_receipt_stderr() {
+                        Ok(stderr) => stderr,
+                        Err(error) => return terminal_error(&error, "one-shot"),
+                    }
+                } else {
+                    String::new()
+                };
+                TerminalOutput::new(0, evaluation.graph_stdout(), stderr)
+            }
         },
         Err(error) => terminal_error(error, "one-shot"),
     });
@@ -186,6 +203,7 @@ fn run_daemon(
             expression: request.expression,
             include_implicit: request.include_implicit,
             include_tool: request.include_tool,
+            slug_graph_receipt: request.slug_graph_receipt,
             output,
             configuration_overlay: request.configuration_overlay,
             distdirs: request.distdirs,

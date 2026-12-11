@@ -75,6 +75,8 @@ use crate::graph::RootUnconfiguredPackageGraphObservationKey;
 use crate::graph::SubtreePackageSetKey;
 use crate::graph::UnconfiguredPackageGraph;
 use crate::graph::UnconfiguredPackageGraphKey;
+use crate::loading_receipt::LoadingGraphReceipt;
+use crate::loading_receipt::LoadingGraphReceiptCapture;
 use crate::output::SelectedQueryGraph;
 use crate::output::SelectedQueryGraphNode;
 use crate::provenance::QueryCandidate;
@@ -102,6 +104,7 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     observation_mode: QueryObservationMode,
     policy: QueryPolicy,
     evaluation_graph: ResolvedGraph<QueryLabel>,
+    loading_receipt: Option<LoadingGraphReceiptCapture>,
     node_kinds: SmallMap<QueryLabel, CompactString>,
     generated_file_labels: SmallSet<QueryLabel>,
     pub(crate) candidates: QueryCandidateArena,
@@ -123,6 +126,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             observation_mode: QueryObservationMode::Legacy,
             policy,
             evaluation_graph: ResolvedGraph::new(),
+            loading_receipt: None,
             node_kinds: SmallMap::new(),
             generated_file_labels: SmallSet::new(),
             candidates: QueryCandidateArena::new(),
@@ -144,6 +148,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             observation_mode: QueryObservationMode::Legacy,
             policy,
             evaluation_graph: ResolvedGraph::new(),
+            loading_receipt: None,
             node_kinds: SmallMap::new(),
             generated_file_labels: SmallSet::new(),
             candidates: QueryCandidateArena::new(),
@@ -970,6 +975,20 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         )
     }
 
+    pub(crate) fn start_loading_graph_receipt(&mut self, expression: &crate::QueryExpression) {
+        self.loading_receipt = Some(LoadingGraphReceiptCapture::new(expression));
+    }
+
+    pub(crate) fn finish_loading_graph_receipt(
+        &mut self,
+        graph_nodes: usize,
+        labels: usize,
+    ) -> Option<Arc<LoadingGraphReceipt>> {
+        self.loading_receipt
+            .take()
+            .map(|capture| Arc::new(capture.finish(graph_nodes, labels)))
+    }
+
     pub(crate) fn selected_graph(
         &self,
         targets: &QueryCandidateBatches,
@@ -1359,6 +1378,9 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
     ) -> Result<Arc<[Self::Target]>, QueryError> {
         let candidate = self.candidates.get(*target).clone();
         let Some(label) = candidate.evaluation_graph_label().cloned() else {
+            if let Some(receipt) = &mut self.loading_receipt {
+                receipt.refuse("synthetic_query_candidate");
+            }
             return Ok(Arc::from([]));
         };
         let node = self.resolve_single(label.clone()).await?;
@@ -1399,6 +1421,9 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                 self.candidates
                     .intern(QueryCandidate::real(edge.target.clone())),
             );
+        }
+        if let Some(receipt) = &mut self.loading_receipt {
+            receipt.record_node(&label, &node);
         }
         Ok(dependencies.into())
     }

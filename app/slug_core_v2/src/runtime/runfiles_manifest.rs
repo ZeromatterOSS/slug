@@ -1,6 +1,7 @@
 //! Observed, metadata-only preparation of retained runfiles manifest inputs.
 
 use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::RunfilesLayout;
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 
@@ -89,9 +90,18 @@ impl<'a> RunfilesManifestPaths<'a> {
         &self,
         support: &RunfilesSupport,
     ) -> Result<Vec<u8>, Arc<str>> {
-        support
-            .layout()
-            .map_err(error)?
+        self.source_manifest_bytes_with_layout(support, |_, _| {})
+    }
+
+    /// Lend the layout that produced the accepted bytes. The observer cannot
+    /// change the source resolution or the ordinary command result.
+    pub(in crate::runtime) fn source_manifest_bytes_with_layout(
+        &self,
+        support: &RunfilesSupport,
+        observe: impl FnOnce(&RunfilesLayout<'_>, &[u8]),
+    ) -> Result<Vec<u8>, Arc<str>> {
+        let layout = support.layout().map_err(error)?;
+        let bytes = layout
             .source_manifest_bytes(|artifact| match artifact {
                 AnalysisArtifact::WorkspaceStatus(_) => {
                     Err(error("workspace-status materialization is unsupported"))
@@ -106,7 +116,9 @@ impl<'a> RunfilesManifestPaths<'a> {
                     paths::generated_target(self.workspace, &self.declared, artifact)
                 }
             })
-            .map_err(error)
+            .map_err(error)?;
+        observe(&layout, &bytes);
+        Ok(bytes)
     }
 }
 

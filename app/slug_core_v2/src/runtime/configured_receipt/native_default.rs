@@ -1,0 +1,266 @@
+//! Typed native DefaultInfo and FilesToRun payloads, including retained runfiles DAGs.
+
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::FilesToRunProvider;
+use slug_build_api_v2::ProviderValue;
+use slug_build_api_v2::RetainedRunfiles;
+use slug_build_api_v2::RunfilesConflictPolicy;
+use slug_query_v2::receipt::GraphReceiptDigest;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptVerb;
+use slug_query_v2::receipt::GraphReceiptWriter;
+
+use super::CqueryCommandEvaluation;
+use super::ReceiptConfigurations;
+use super::Written;
+use super::artifact_depsets::ArtifactDepsets;
+use super::write_artifact;
+use super::write_provider_identity;
+
+pub(super) const SECTION: &str = "selected_native_default_payloads";
+#[path = "runfiles_auxiliary.rs"]
+mod auxiliary;
+use auxiliary::RunfilesAuxiliary;
+
+#[derive(Debug)]
+pub(super) struct NativeDefaultReceipt {
+    pub(super) digest: GraphReceiptDigest,
+    pub(super) projected: usize,
+    pub(super) auxiliary_unprojected: usize,
+    pub(super) artifact_provenance_unprojected: usize,
+    pub(super) wrappers_unprojected: usize,
+}
+
+pub(super) fn capture(
+    evaluation: &CqueryCommandEvaluation,
+    configurations: &mut ReceiptConfigurations,
+    artifacts: &mut ArtifactDepsets,
+    visits: usize,
+    bytes: usize,
+) -> Result<NativeDefaultReceipt, GraphReceiptError> {
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        SECTION,
+        GraphReceiptLimits::new(
+            super::TOPOLOGY_NODES + auxiliary::MAX_NODES,
+            visits,
+            bytes,
+            20,
+        ),
+    )?;
+    let mut auxiliary = RunfilesAuxiliary::new()?;
+    let mut projected = 0;
+    let mut auxiliary_unprojected = 0;
+    let mut artifact_provenance_unprojected = 0;
+    let mut wrappers_unprojected = 0;
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        // Native Alias nodes forward the actual node's provider values. The
+        // row binds the alias's selected index without changing artifact owners.
+        for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+            let (default, files) = match provider {
+                ProviderValue::DefaultInfo(info) => (Some(info), info.files_to_run()),
+                ProviderValue::FilesToRunProvider(files) => (None, files),
+                ProviderValue::Occurrence(_)
+                    if identity.is_builtin("DefaultInfo")
+                        || identity.is_builtin("FilesToRunProvider") =>
+                {
+                    wrappers_unprojected += 1;
+                    continue;
+                }
+                _ => continue,
+            };
+            let checkpoint = auxiliary.checkpoint();
+            let runfiles = default
+                .into_iter()
+                .flat_map(|info| [info.default_runfiles(), info.data_runfiles()])
+                .chain(files.support.iter().map(|support| &support.runfiles));
+            if !auxiliary.admit(runfiles) {
+                auxiliary.rollback(checkpoint);
+                auxiliary_unprojected += 1;
+                continue;
+            }
+            let native_roots = default
+                .into_iter()
+                .flat_map(|info| {
+                    [
+                        info.files(),
+                        &info.default_runfiles().files,
+                        &info.data_runfiles().files,
+                    ]
+                })
+                .chain(std::iter::once(files.files()))
+                .chain(files.support.iter().map(|support| &support.runfiles.files));
+            let mut direct_artifacts =
+                files
+                    .executable()
+                    .into_iter()
+                    .chain(files.support.iter().flat_map(|support| {
+                        [
+                            Some(&support.tree),
+                            Some(&support.input_manifest),
+                            support.manifest.as_ref(),
+                            support.repo_mapping_manifest.as_ref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                    }));
+            if direct_artifacts
+                .any(|artifact| matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)))
+                || !artifacts.admit_native_roots(native_roots)?
+            {
+                auxiliary.rollback(checkpoint);
+                artifact_provenance_unprojected += 1;
+                continue;
+            }
+            let node = u32::try_from(node)
+                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+            let slot = u32::try_from(slot)
+                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+            writer.record(1, |row| {
+                row.field(1, |value| value.u32(node))?;
+                row.field(2, |value| value.u32(slot))?;
+                row.field(3, |value| write_provider_identity(value, identity))?;
+                row.field(4, |value| {
+                    let Some(info) = default else {
+                        return value.absent();
+                    };
+                    value.present(|value| {
+                        value.record(1, |row| {
+                            row.field(1, |value| artifacts.write_root(value, info.files()))?;
+                            row.field(2, |value| {
+                                write_runfiles(
+                                    value,
+                                    info.default_runfiles(),
+                                    artifacts,
+                                    &auxiliary,
+                                )
+                            })?;
+                            row.field(3, |value| {
+                                write_runfiles(value, info.data_runfiles(), artifacts, &auxiliary)
+                            })
+                        })
+                    })
+                })?;
+                row.field(5, |value| {
+                    write_files_to_run(value, files, configurations, artifacts, &auxiliary)
+                })
+            })?;
+            projected += 1;
+        }
+    }
+    auxiliary.write_definitions(&mut writer, configurations)?;
+    Ok(NativeDefaultReceipt {
+        digest: writer.finish()?,
+        projected,
+        auxiliary_unprojected,
+        artifact_provenance_unprojected,
+        wrappers_unprojected,
+    })
+}
+
+fn write_runfiles(
+    value: GraphReceiptValue<'_>,
+    runfiles: &RetainedRunfiles,
+    artifacts: &mut ArtifactDepsets,
+    auxiliary: &RunfilesAuxiliary,
+) -> Written {
+    value.record(1, |row| {
+        row.field(1, |value| artifacts.write_root(value, &runfiles.files))?;
+        row.field(2, |value| {
+            value.u32(auxiliary.symlink_id(&runfiles.symlinks)?)
+        })?;
+        row.field(3, |value| {
+            value.u32(auxiliary.symlink_id(&runfiles.root_symlinks)?)
+        })?;
+        row.field(4, |value| {
+            value.u32(auxiliary.empty_name_id(&runfiles.empty_filenames)?)
+        })?;
+        row.field(5, |value| {
+            value.u32(match runfiles.conflict_policy {
+                RunfilesConflictPolicy::Warn => 1,
+                RunfilesConflictPolicy::Error => 2,
+            })
+        })?;
+        row.field(6, |value| value.text(runfiles.repository_prefix.as_str()))
+    })
+}
+
+fn write_optional_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: Option<&AnalysisArtifact>,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    match artifact {
+        Some(artifact) => value.present(|value| write_artifact(value, artifact, configurations)),
+        None => value.absent(),
+    }
+}
+
+fn write_files_to_run(
+    value: GraphReceiptValue<'_>,
+    files: &FilesToRunProvider,
+    configurations: &mut ReceiptConfigurations,
+    artifacts: &mut ArtifactDepsets,
+    auxiliary: &RunfilesAuxiliary,
+) -> Written {
+    value.record(1, |row| {
+        row.field(1, |value| artifacts.write_root(value, files.files()))?;
+        row.field(2, |value| {
+            write_optional_artifact(value, files.executable(), configurations)
+        })?;
+        row.field(3, |value| {
+            let Some(support) = &files.support else {
+                return value.absent();
+            };
+            value.present(|value| {
+                value.record(1, |row| {
+                    row.field(1, |value| {
+                        write_runfiles(value, &support.runfiles, artifacts, auxiliary)
+                    })?;
+                    row.field(2, |value| {
+                        write_artifact(value, &support.tree, configurations)
+                    })?;
+                    row.field(3, |value| {
+                        write_artifact(value, &support.input_manifest, configurations)
+                    })?;
+                    row.field(4, |value| {
+                        write_optional_artifact(value, support.manifest.as_ref(), configurations)
+                    })?;
+                    row.field(5, |value| {
+                        write_optional_artifact(
+                            value,
+                            support.repo_mapping_manifest.as_ref(),
+                            configurations,
+                        )
+                    })?;
+                    row.field(6, |value| {
+                        let fixed = support.launch_environment.declared_fixed();
+                        value.sequence(fixed.len(), |items| {
+                            for (name, value) in fixed {
+                                items.item(|field| {
+                                    field.record(1, |row| {
+                                        row.field(1, |field| field.text(name))?;
+                                        row.field(2, |field| field.text(value))
+                                    })
+                                })?;
+                            }
+                            Ok(())
+                        })
+                    })?;
+                    row.field(7, |value| {
+                        let inherited = support.launch_environment.inherited().iter();
+                        value.sequence(inherited.len(), |items| {
+                            for name in inherited {
+                                items.item(|value| value.text(name))?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })
+            })
+        })
+    })
+}

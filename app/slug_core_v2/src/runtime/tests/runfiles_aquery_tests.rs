@@ -347,4 +347,59 @@ async fn runfiles_aquery_restores_owned_results() {
     assert!(!original.contains("input-b.txt"));
 }
 
+#[tokio::test]
+async fn runfiles_aquery_layout_receipt_distinguishes_aliases_with_the_same_inputs() {
+    use slug_build_api_v2::RunfilesSymlink;
+    use slug_build_api_v2::RunfilesSymlinkDepset;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    use crate::runtime::aquery_file_action_fields::write_runfiles_layout;
+
+    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let mut transaction = build_root_transaction(&dice, runfiles_epoch(1, &[])).await;
+    let result = transaction.compute(&runfiles_key("//:subject")).await.unwrap();
+    let support = tool_owner(runfiles_evaluation(&result))
+        .actions()
+        .iter()
+        .find_map(|action| action.runfiles_support_spec())
+        .unwrap()
+        .support();
+    let links = support.runfiles.symlinks.to_list();
+    assert_eq!(links.len(), 1);
+    let digest = |support: &RunfilesSupport| {
+        let layout = support.layout().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "runfiles_layout_test",
+            GraphReceiptLimits::new(1, 8_192, 1 << 20, 16),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| {
+                row.field(1, |value| write_runfiles_layout(value, &layout))
+            })
+            .unwrap();
+        writer.finish().unwrap()
+    };
+    let map_alias = |path: &str| {
+        let mut changed = support.as_ref().clone();
+        changed.runfiles.symlinks = RunfilesSymlinkDepset::from_direct(
+            support.runfiles.symlinks.order(),
+            vec![RunfilesSymlink::new(path, links[0].artifact.clone())],
+        )
+        .unwrap();
+        changed
+    };
+    let equivalent = map_alias(&links[0].path);
+    let changed = map_alias("other-alias");
+    assert_eq!(
+        support.layout().unwrap().constituents(),
+        changed.layout().unwrap().constituents()
+    );
+    assert_eq!(digest(support), digest(&equivalent));
+    assert_ne!(digest(support).sha256, digest(&changed).sha256);
+}
+
 include!("runfiles_aquery_metadata_tests.rs");

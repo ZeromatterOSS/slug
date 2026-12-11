@@ -27,15 +27,17 @@ use slug_query_v2::AqueryScope;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use starlark_map::small_set::SmallSet;
 
+use super::aquery_file_action_fields::FileActionFields;
+use super::aquery_receipt::ActionFields;
 use super::build_info_aquery_text::append_build_info;
 use super::cpp_compile_aquery_text::append_cpp_compile;
 use super::dice::BuildCommandEvaluation;
 use super::dice::ResolvedFileWriteSemanticView;
 use super::dice::RunfilesManifestPaths;
-use super::file_write_aquery_text::append_file_write;
+use super::file_write_aquery_text::append_file_write_with_fields;
 use super::file_write_aquery_text::aquery_label;
 use super::file_write_aquery_text::validate_file_write_query_context;
-use super::runfiles_support_aquery_text::append_runfiles_support;
+use super::runfiles_support_aquery_text::append_runfiles_support_with_fields;
 use super::solib_aquery_text::append_solib;
 use super::spawn_query_inputs::visit_declared_artifacts;
 use super::symlink_aquery_text::append_symlink;
@@ -141,6 +143,24 @@ pub(super) fn render_aquery_text(
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
 ) -> Result<String, String> {
+    render_aquery_text_with_fields(
+        evaluation,
+        scope,
+        options,
+        args_context,
+        manifest_paths,
+        None,
+    )
+}
+
+pub(super) fn render_aquery_text_with_fields(
+    evaluation: &BuildCommandEvaluation,
+    scope: AqueryScope,
+    options: AqueryTextOptions<'_>,
+    args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
+    manifest_paths: Option<&RunfilesManifestPaths<'_>>,
+    mut fields: Option<&mut ActionFields>,
+) -> Result<String, String> {
     let selected = |action: &&ConfiguredAction| options.selects_mnemonic(text_mnemonic(action));
     // Preserve the old FileWrite guard-before-render error priority across all
     // selected owners. This pass only constructs borrowed views.
@@ -160,6 +180,7 @@ pub(super) fn render_aquery_text(
             args_context,
             options.include_file_write_contents,
             manifest_paths,
+            fields.as_deref_mut(),
         )
     })?;
     if output.is_empty() && options.mnemonic_filter.is_none() {
@@ -227,46 +248,62 @@ fn append_actions<'a>(
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     include_file_write_contents: bool,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
+    mut fields: Option<&mut ActionFields>,
 ) -> Result<(), String> {
     for action in actions {
         if matches!(action.kind(), ActionKind::Write { .. }) {
             let view = ResolvedFileWriteSemanticView::from_configured_action(
                 ConfiguredActionView::from_configured_action(action)?,
             );
-            append_file_write(output, &view, include_file_write_contents)?;
+            append_file_write_with_fields(
+                output,
+                &view,
+                include_file_write_contents,
+                fields.as_deref_mut(),
+            )?;
             output.push_str("\n\n");
         } else if action.symlink_spec().is_some() {
-            append_symlink(
-                output,
-                ConfiguredSymlinkActionView::from_configured_action(action)?,
-            )?;
+            let view = ConfiguredSymlinkActionView::from_configured_action(action)?;
+            append_symlink(output, view)?;
+            if let Some(fields) = fields.as_deref_mut() {
+                fields.file(FileActionFields::Symlink(view.spec()));
+            }
         } else if action.runfiles_support_spec().is_some() {
-            append_runfiles_support(
+            append_runfiles_support_with_fields(
                 output,
                 ConfiguredRunfilesSupportActionView::from_configured_action(action)?,
                 include_file_write_contents,
                 manifest_paths,
+                fields.as_deref_mut(),
             )?;
         } else if action.solib_symlink_spec().is_some() {
             append_solib(
                 output,
                 ConfiguredSolibActionView::from_configured_action(action)?,
             )?;
+            if let Some(fields) = fields.as_deref_mut() {
+                fields.unprojected();
+            }
         } else if action.build_info_transform_spec().is_some() {
-            append_build_info(
-                output,
-                ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?,
-            )?;
+            let view = ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?;
+            append_build_info(output, view)?;
+            if let Some(fields) = fields.as_deref_mut() {
+                fields.file(FileActionFields::BuildInfo(view.spec()));
+            }
         } else if action.cpp_compile_spec().is_some() {
             append_cpp_compile(
                 output,
                 ConfiguredCppCompileActionView::from_configured_action(action)?,
             )?;
+            if let Some(fields) = fields.as_deref_mut() {
+                fields.unprojected();
+            }
         } else {
             append_spawn(
                 output,
                 ConfiguredSpawnActionView::from_configured_action(action)?,
                 args_context,
+                fields.as_deref_mut(),
             )?;
         }
     }
@@ -277,6 +314,7 @@ fn append_spawn(
     output: &mut String,
     view: ConfiguredSpawnActionView<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
+    fields: Option<&mut ActionFields>,
 ) -> Result<(), String> {
     if cfg!(windows) {
         return Err("Spawn aquery Windows command text is not admitted".into());
@@ -362,6 +400,9 @@ fn append_spawn(
             &platform,
             argv.iter().map(|argument| argument.as_str()),
         );
+        if let Some(fields) = fields {
+            fields.spawn(spawn, &argv, configuration.min_param_file_size().ok());
+        }
     }
     append_execution_info(output, spawn.execution_requirements().iter());
     output.push('\n');

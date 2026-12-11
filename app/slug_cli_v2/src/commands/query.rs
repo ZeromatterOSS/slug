@@ -77,7 +77,9 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             startup,
         );
     }
-    let completion = if request.output == QueryOutputFormat::LabelKind {
+    let completion = if request.slug_graph_receipt {
+        QueryOutputCompletion::BootstrapDepsReceipt
+    } else if request.output == QueryOutputFormat::LabelKind {
         QueryOutputCompletion::LabelKind
     } else {
         QueryOutputCompletion::Standard
@@ -105,6 +107,11 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
     let published = accepted
         .project(|terminal| match terminal.as_ref() {
             Ok(output) => {
+                let stderr = if request.slug_graph_receipt {
+                    output.loading_graph_receipt_stderr()
+                } else {
+                    String::new()
+                };
                 let stdout = match request.output {
                     QueryOutputFormat::Text | QueryOutputFormat::Label => output.stdout(),
                     QueryOutputFormat::Graph => {
@@ -114,7 +121,7 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
                     QueryOutputFormat::Package => output.package_stdout(),
                     _ => unreachable!("query parser rejects deferred output formats"),
                 };
-                TerminalOutput::new(0, stdout, String::new())
+                TerminalOutput::new(0, stdout, stderr)
             }
             Err(error) => TerminalOutput::new(
                 error.exit_code,
@@ -156,6 +163,7 @@ fn run_daemon_query(
         order_output: request.order.to_string(),
         output: request.output.to_string(),
         graph_factored: request.graph_factored,
+        slug_graph_receipt: request.slug_graph_receipt,
         strict_test_suite: request.policy.strict_test_suite,
         distdirs: request.distdirs,
         repository_cache: request.repository_cache,

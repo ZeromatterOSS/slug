@@ -7,6 +7,8 @@ use slug_analysis_v2::ConfigurationKind;
 use slug_analysis_v2::ConfiguredRunfilesSupportActionView;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 
+use super::aquery_file_action_fields::FileActionFields;
+use super::aquery_receipt::ActionFields;
 use super::aquery_text::append_environment;
 use super::aquery_text::append_execution_info;
 use super::aquery_text::append_list;
@@ -16,11 +18,28 @@ use super::file_write_aquery_text::append_file_write_contents;
 use super::file_write_aquery_text::aquery_label;
 use super::symlink_aquery_text::progress_message;
 
+#[cfg(test)]
 pub(super) fn append_runfiles_support(
     output: &mut String,
     view: ConfiguredRunfilesSupportActionView<'_>,
     include_file_write_contents: bool,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
+) -> Result<(), String> {
+    append_runfiles_support_with_fields(
+        output,
+        view,
+        include_file_write_contents,
+        manifest_paths,
+        None,
+    )
+}
+
+pub(super) fn append_runfiles_support_with_fields(
+    output: &mut String,
+    view: ConfiguredRunfilesSupportActionView<'_>,
+    include_file_write_contents: bool,
+    manifest_paths: Option<&RunfilesManifestPaths<'_>>,
+    mut fields: Option<&mut ActionFields>,
 ) -> Result<(), String> {
     let spec = view.spec();
     let owner = view.owner();
@@ -134,18 +153,40 @@ pub(super) fn append_runfiles_support(
                     RunfilesSupportActionSpec::SourceSymlinkManifest { support, .. } => {
                         manifest_paths
                             .ok_or("SourceSymlinkManifest aquery contents require prepared artifact paths")?
-                            .source_manifest_bytes(support)
+                            .source_manifest_bytes_with_layout(support, |layout, contents| {
+                                if let Some(fields) = fields.take() {
+                                    fields.file(FileActionFields::Runfiles {
+                                        view,
+                                        rendered_contents: Some(contents),
+                                        layout: Some(layout),
+                                    });
+                                }
+                            })
                             .map_err(|error| error.to_string())?
                     }
                     _ => spec
                         .repo_mapping_manifest_bytes()
                         .map_err(|error| error.to_string())?,
                 };
+                if let Some(fields) = fields.take() {
+                    fields.file(FileActionFields::Runfiles {
+                        view,
+                        rendered_contents: Some(&contents),
+                        layout: None,
+                    });
+                }
                 append_manifest_contents(output, &contents);
                 output.push('\n');
             }
         }
         RunfilesSupportActionSpec::RunfilesTree { .. } => {}
+    }
+    if let Some(fields) = fields {
+        fields.file(FileActionFields::Runfiles {
+            view,
+            rendered_contents: None,
+            layout: None,
+        });
     }
     output.push('\n');
     Ok(())

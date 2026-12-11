@@ -168,7 +168,7 @@ fn callback_owner() -> ConfiguredNodeResult {
 fn aquery_spawn_preserves_owned_args_callback_diagnostic() {
     let owner = callback_owner();
     let view = ConfiguredSpawnActionView::from_configured_action(&owner.actions()[0]).unwrap();
-    let error = append_spawn(&mut String::new(), view, &NoopArgsDirectoryContext).unwrap_err();
+    let error = append_spawn(&mut String::new(), view, &NoopArgsDirectoryContext, None).unwrap_err();
     assert!(
         error.contains("Generic //:unrelated")
             && error.contains("//:unrelated.bzl:17")
@@ -192,7 +192,7 @@ impl ArgsDirectoryContext for CancelledQuery {
 fn aquery_spawn_uses_current_consumer_cancellation_before_callback() {
     let owner = callback_owner();
     let view = ConfiguredSpawnActionView::from_configured_action(&owner.actions()[0]).unwrap();
-    let error = append_spawn(&mut String::new(), view, &CancelledQuery).unwrap_err();
+    let error = append_spawn(&mut String::new(), view, &CancelledQuery, None).unwrap_err();
     assert!(error.contains("Args expansion cancelled"), "{error}");
     assert!(
         !error.contains("deliberate args callback failure"),
@@ -200,7 +200,7 @@ fn aquery_spawn_uses_current_consumer_cancellation_before_callback() {
     );
     // A subsequent unrelated consumer sees the published callback unchanged.
     let view = ConfiguredSpawnActionView::from_configured_action(&owner.actions()[0]).unwrap();
-    let error = append_spawn(&mut String::new(), view, &NoopArgsDirectoryContext).unwrap_err();
+    let error = append_spawn(&mut String::new(), view, &NoopArgsDirectoryContext, None).unwrap_err();
     assert!(
         error.contains("deliberate args callback failure"),
         "{error}"

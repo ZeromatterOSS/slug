@@ -2,7 +2,9 @@ use slug_query_v2::AqueryScope;
 
 use super::*;
 use crate::runtime::AqueryTextOptions;
-use crate::runtime::aquery_text::render_aquery_text;
+use crate::runtime::aquery_receipt;
+use crate::runtime::aquery_receipt::ActionFields;
+use crate::runtime::aquery_text::render_aquery_text_with_fields;
 use crate::runtime::aquery_text::selected_source_manifests;
 
 #[cfg(all(
@@ -36,10 +38,35 @@ pub struct PreparedAqueryText<'a> {
     manifests: Option<AqueryManifestInputs>,
     scope: AqueryScope,
     options: AqueryTextOptions<'a>,
+    graph_receipt: bool,
 }
 
 impl PreparedAqueryText<'_> {
+    #[doc(hidden)]
+    pub fn render_terminal(&self) -> Result<(String, String), BuildCommandError> {
+        if !self.graph_receipt {
+            return self.render().map(|stdout| (stdout, String::new()));
+        }
+        let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
+        let receipt = aquery_receipt::declarations(evaluation);
+        let mut fields = receipt.as_ref().ok().map(|receipt| receipt.action_fields());
+        let stdout = self.render_with_fields(fields.as_mut())?;
+        let stderr = receipt
+            .and_then(|receipt| {
+                receipt.terminal_json(fields.expect("admitted declaration receipt"))
+            })
+            .map_err(BuildCommandError::infrastructure)?;
+        Ok((stdout, stderr))
+    }
+
     pub fn render(&self) -> Result<String, BuildCommandError> {
+        self.render_with_fields(None)
+    }
+
+    fn render_with_fields(
+        &self,
+        fields: Option<&mut ActionFields>,
+    ) -> Result<String, BuildCommandError> {
         let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
         let paths = self
             .manifests
@@ -47,12 +74,13 @@ impl PreparedAqueryText<'_> {
             .map(|inputs| RunfilesManifestPaths::new(evaluation, inputs.sources()))
             .transpose()
             .map_err(BuildCommandError::infrastructure)?;
-        render_aquery_text(
+        render_aquery_text_with_fields(
             evaluation,
             self.scope,
             self.options,
             &slug_build_api_v2::NoopArgsDirectoryContext,
             paths.as_ref(),
+            fields,
         )
         .map_err(BuildCommandError::infrastructure)
     }
@@ -223,6 +251,37 @@ impl WorkspaceRuntime {
         configuration_overlay: CommandConfigurationOverlay,
         archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
     ) -> Result<AcceptedCommand<PreparedAqueryText<'a>>, BuildCommandError> {
+        self.prepare_aquery_terminal(
+            target,
+            scope,
+            options,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            archive_distdirs,
+            false,
+        )
+    }
+
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_aquery_terminal<'a>(
+        &self,
+        target: &TargetPattern,
+        scope: AqueryScope,
+        options: AqueryTextOptions<'a>,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        graph_receipt: bool,
+    ) -> Result<AcceptedCommand<PreparedAqueryText<'a>>, BuildCommandError> {
         let targets = std::slice::from_ref(target);
         let include_source_manifests = options.may_include_source_manifest();
         #[cfg(all(
@@ -243,6 +302,38 @@ impl WorkspaceRuntime {
             target_pointer_width = "64"
         )))]
         let protected = false;
+        if graph_receipt {
+            if scope != AqueryScope::Deps || options.mnemonic_filter.is_some() {
+                return Err(BuildCommandError::infrastructure(
+                    "--slug_graph_receipt requires unfiltered aquery deps",
+                ));
+            }
+            if !matches!(target, TargetPattern::Single(label) if label.repo().is_root()
+                && label.package().as_str() == "app/slug_cli_v2"
+                && label.target().as_str() == "slug")
+            {
+                return Err(BuildCommandError::infrastructure(
+                    "--slug_graph_receipt requires deps(//app/slug_cli_v2:slug)",
+                ));
+            }
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            let admitted = protected && self.installed_bootstrap_build;
+            #[cfg(not(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            )))]
+            let admitted = false;
+            if !admitted {
+                return Err(BuildCommandError::infrastructure(
+                    "--slug_graph_receipt requires the installed bootstrap profile",
+                ));
+            }
+        }
         if protected && !matches!(target, TargetPattern::Single(label) if label.repo().is_root()) {
             return Err(BuildCommandError::infrastructure(
                 "protected aquery requires one main-repository literal target",
@@ -266,6 +357,7 @@ impl WorkspaceRuntime {
                         manifests: None,
                         scope,
                         options,
+                        graph_receipt,
                     })
                 });
         }
@@ -316,6 +408,7 @@ impl WorkspaceRuntime {
             manifests: terminal.manifests,
             scope,
             options,
+            graph_receipt,
         }))
     }
 }

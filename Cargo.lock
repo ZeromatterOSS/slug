@@ -3627,6 +3627,7 @@ dependencies = [
  "regex",
  "regex-automata",
  "regex-syntax 0.8.11",
+ "sha2",
  "slug_bzlmod_v2",
  "slug_identity_v2",
  "slug_loading_v2",

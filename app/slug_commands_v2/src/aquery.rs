@@ -44,6 +44,7 @@ pub struct AqueryRequest {
     pub scope: AqueryScope,
     pub mnemonic_filter: Option<AqueryMnemonicFilter>,
     pub include_file_write_contents: bool,
+    pub slug_graph_receipt: bool,
     pub output_base: Option<String>,
     pub configuration_overlay: CommandConfigurationOverlay,
     pub distdirs: Vec<String>,
@@ -107,6 +108,7 @@ impl AqueryRequest {
 
         let mut output_seen = false;
         let mut include_file_write_contents = false;
+        let mut slug_graph_receipt = false;
         let mut output_base = None;
         let mut configuration = Vec::new();
         let mut distdirs = Vec::new();
@@ -143,6 +145,10 @@ impl AqueryRequest {
                 }
                 "output_base" => set_once(&mut output_base, flag, "--output_base")?,
                 "noshow_progress" => validate_bare_boolean_flag(flag)?,
+                "slug_graph_receipt" => {
+                    validate_bare_boolean_flag(flag)?;
+                    slug_graph_receipt = true;
+                }
                 "distdir" => distdirs.push(archive_distdir_value(flag)?),
                 "repository_cache" => repository_cache = archive_repository_cache_value(flag)?,
                 "allow_yanked_versions"
@@ -161,6 +167,12 @@ impl AqueryRequest {
             }
         }
 
+        if slug_graph_receipt && (spec.scope() != AqueryScope::Deps || mnemonic_filter.is_some()) {
+            return Err(CommandParseError::InvalidFlagValue {
+                flag: "--slug_graph_receipt".to_owned(),
+                message: "aquery graph receipts require unfiltered deps".to_owned(),
+            });
+        }
         let repository_environment_overrides = repository_environment_overrides(&parsed.flags)?;
         Ok(Self {
             expression,
@@ -168,6 +180,7 @@ impl AqueryRequest {
             scope: spec.scope(),
             mnemonic_filter,
             include_file_write_contents,
+            slug_graph_receipt,
             output_base,
             configuration_overlay: configuration.into(),
             distdirs,
@@ -200,6 +213,24 @@ fn set_once(
         return Err(unsupported(&format!("{name} may be specified only once")));
     }
     Ok(())
+}
+
+#[test]
+fn aquery_graph_receipt_requires_unfiltered_deps_and_a_bare_flag() {
+    let deps = "deps(//app/slug_cli_v2:slug)";
+    let flag = "--slug_graph_receipt";
+    assert!(!AqueryRequest::parse(&[deps]).unwrap().slug_graph_receipt);
+    assert!(
+        AqueryRequest::parse(&[deps, flag])
+            .unwrap()
+            .slug_graph_receipt
+    );
+    assert!(AqueryRequest::parse(&[deps, "--slug_graph_receipt=true"]).is_err());
+    assert!(AqueryRequest::parse(&["//app/slug_cli_v2:slug", flag]).is_err());
+    assert!(AqueryRequest::parse(&[
+        r#"mnemonic("Rustc", deps(//app/slug_cli_v2:slug))"#,
+        flag,
+    ]).is_err());
 }
 
 fn unsupported(message: &str) -> CommandParseError {

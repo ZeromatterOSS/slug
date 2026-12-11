@@ -1,0 +1,417 @@
+//! Supplemental fields from the ordinary Aquery renderers. The declaration
+//! receipt supplies owner, configuration, output and exact input identities.
+
+use slug_analysis_v2::ConfiguredRunfilesSupportActionView;
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::ActionOutputMetadata;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::BuildInfoTransformKind;
+use slug_build_api_v2::BuildInfoTransformSpec;
+use slug_build_api_v2::RunfilesConflictPolicy;
+use slug_build_api_v2::RunfilesLayout;
+use slug_build_api_v2::RunfilesLayoutDiagnostic;
+use slug_build_api_v2::RunfilesLayoutTarget;
+use slug_build_api_v2::RunfilesSupportActionSpec;
+use slug_build_api_v2::RunfilesSymlinkMode;
+use slug_build_api_v2::SymlinkSpec;
+use slug_build_api_v2::SymlinkTarget;
+use slug_configuration_v2::RetainedActionEnvironment;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptWriter;
+use slug_query_v2::receipt::WrittenGraphValue;
+
+use super::aquery_spawn_fields::pairs;
+use super::aquery_spawn_fields::texts;
+use super::configured_receipt::write_label;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(super) enum FileActionOmission {
+    ManifestContents,
+    SymlinkTreeInheritedEnvironment,
+    /// The virtual action's typed support slots and policies are covered.
+    /// Raw member DAG, conflict/layout result and physical execution are open.
+    RunfilesTreeAuxiliaryDag {
+        inherits_launch_values: bool,
+    },
+    BuildInfoCallbackAndContents,
+}
+
+/// All inputs come from the checked ordinary rendering pass. The caller keeps
+/// a receipt refusal separate from the ordinary rendering result and publishes
+/// the receipt only after that render succeeds.
+pub(super) enum FileActionFields<'a> {
+    Write {
+        contents: &'a [u8],
+        is_executable: bool,
+    },
+    Symlink(&'a SymlinkSpec),
+    Runfiles {
+        view: ConfiguredRunfilesSupportActionView<'a>,
+        /// Exact manifest bytes before its text widening or Base64 encoding.
+        /// `None` means the ordinary command did not request the contents.
+        rendered_contents: Option<&'a [u8]>,
+        /// The SourceSymlinkManifest's accepted, typed logical layout.
+        layout: Option<&'a RunfilesLayout<'a>>,
+    },
+    BuildInfo(&'a BuildInfoTransformSpec),
+}
+
+/// `ordinal` joins the declaration receipt before family/mnemonic filtering.
+/// A Symlink's input slot is the exact sole slot emitted by `visit_action_inputs`.
+pub(super) fn write_file_action_fields(
+    writer: &mut GraphReceiptWriter,
+    ordinal: u32,
+    fields: FileActionFields<'_>,
+) -> Result<Option<FileActionOmission>, GraphReceiptError> {
+    use FileActionOmission::*;
+    let omission = match fields {
+        FileActionFields::Write {
+            contents,
+            is_executable,
+        } => {
+            writer.record(2, |row| {
+                row.field(1, |value| value.u32(ordinal))?;
+                row.field(2, |value| value.bytes(contents))?;
+                row.field(3, |value| value.boolean(is_executable))
+            })?;
+            None
+        }
+        FileActionFields::Symlink(spec) => {
+            writer.record(3, |row| {
+                row.field(1, |value| value.u32(ordinal))?;
+                row.field(2, |value| match spec.target() {
+                    SymlinkTarget::Artifact {
+                        require_executable,
+                        use_exec_root_for_source,
+                        ..
+                    } => value.record(1, |row| {
+                        row.field(1, |value| value.u32(0))?;
+                        row.field(2, |value| value.boolean(*require_executable))?;
+                        row.field(3, |value| value.boolean(*use_exec_root_for_source))
+                    }),
+                    SymlinkTarget::AbsolutePath { target } => {
+                        value.record(2, |row| row.field(1, |value| value.text(target.as_str())))
+                    }
+                })?;
+                row.field(3, |value| match spec.progress_message() {
+                    Some(message) => value.present(|value| value.text(message)),
+                    None => value.absent(),
+                })
+            })?;
+            None
+        }
+        FileActionFields::Runfiles {
+            view,
+            rendered_contents,
+            layout,
+        } => match view.spec() {
+            RunfilesSupportActionSpec::RepoMappingManifest {
+                workspace_name,
+                emit_compact_repo_mapping,
+                ..
+            } => {
+                writer.record(4, |row| {
+                    row.field(1, |value| value.u32(ordinal))?;
+                    row.field(2, |value| value.text(workspace_name.as_str()))?;
+                    row.field(3, |value| value.boolean(*emit_compact_repo_mapping))?;
+                    row.field(4, |value| value.boolean(false))?;
+                    row.field(5, |value| write_manifest_contents(value, rendered_contents))
+                })?;
+                rendered_contents.is_none().then_some(ManifestContents)
+            }
+            RunfilesSupportActionSpec::SourceSymlinkManifest { remotable, .. } => {
+                if rendered_contents.is_some() != layout.is_some() {
+                    return Err(GraphReceiptError::Unsupported(
+                        "source manifest layout loan",
+                    ));
+                }
+                writer.record(5, |row| {
+                    row.field(1, |value| value.u32(ordinal))?;
+                    row.field(2, |value| value.boolean(*remotable))?;
+                    row.field(3, |value| value.boolean(false))?;
+                    row.field(4, |value| write_manifest_contents(value, rendered_contents))?;
+                    row.field(5, |value| match layout {
+                        Some(layout) => value.present(|value| write_runfiles_layout(value, layout)),
+                        None => value.absent(),
+                    })
+                })?;
+                rendered_contents.is_none().then_some(ManifestContents)
+            }
+            RunfilesSupportActionSpec::SymlinkTree {
+                environment, mode, ..
+            } => {
+                writer.record(6, |row| {
+                    reject_tree_contents(rendered_contents)?;
+                    row.field(1, |value| value.u32(ordinal))?;
+                    row.field(2, |value| {
+                        value.u32(match mode {
+                            RunfilesSymlinkMode::Create => 1,
+                        })
+                    })?;
+                    row.field(3, |value| write_runfiles_environment(value, environment))?;
+                    let execution_properties = &view
+                        .context()
+                        .platform_fact()
+                        .expect("validated effective execution platform")
+                        .exec_properties;
+                    row.field(4, |value| {
+                        pairs(
+                            value,
+                            execution_properties
+                                .iter()
+                                .map(|(key, value)| (key.as_str(), value.as_str())),
+                        )
+                    })
+                })?;
+                (environment.inherited().iter().len() != 0)
+                    .then_some(SymlinkTreeInheritedEnvironment)
+            }
+            RunfilesSupportActionSpec::RunfilesTree { support, .. } => {
+                writer.record(7, |row| {
+                    reject_tree_contents(rendered_contents)?;
+                    row.field(1, |value| value.u32(ordinal))?;
+                    row.field(2, |value| value.text(&support.runfiles.repository_prefix))?;
+                    row.field(3, |value| {
+                        value.u32(match support.runfiles.conflict_policy {
+                            RunfilesConflictPolicy::Warn => 1,
+                            RunfilesConflictPolicy::Error => 2,
+                        })
+                    })?;
+                    // These are retained launch channels, separate from the
+                    // SymlinkTree action's environment and live client values.
+                    row.field(4, |value| {
+                        write_runfiles_environment(value, &support.launch_environment)
+                    })
+                })?;
+                Some(RunfilesTreeAuxiliaryDag {
+                    inherits_launch_values: support.launch_environment.inherited().iter().len()
+                        != 0,
+                })
+            }
+        },
+        FileActionFields::BuildInfo(spec) => {
+            writer.record(8, |row| {
+                row.field(1, |value| value.u32(ordinal))?;
+                row.field(2, |value| {
+                    value.u32(match spec.kind() {
+                        BuildInfoTransformKind::Info => 1,
+                        BuildInfoTransformKind::Version => 2,
+                    })
+                })?;
+                row.field(3, |value| value.boolean(spec.is_volatile()))?;
+                row.field(4, |value| value.boolean(spec.execute_unconditionally()))
+            })?;
+            Some(BuildInfoCallbackAndContents)
+        }
+    };
+    Ok(omission)
+}
+
+fn write_manifest_contents(
+    value: GraphReceiptValue<'_>,
+    contents: Option<&[u8]>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    match contents {
+        Some(contents) => value.present(|value| value.bytes(contents)),
+        None => value.absent(),
+    }
+}
+
+/// This is the logical layout, including effective replacements. The raw
+/// member DAG and the physical symlink tree remain separate surfaces.
+pub(super) fn write_runfiles_layout(
+    value: GraphReceiptValue<'_>,
+    layout: &RunfilesLayout<'_>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    value.record(1, |row| {
+        row.field(1, |value| {
+            value.sequence(layout.entries().len(), |entries| {
+                for entry in layout.entries() {
+                    entries.item(|value| {
+                        value.record(1, |row| {
+                            row.field(1, |value| value.text(entry.path()))?;
+                            row.field(2, |value| match entry.target() {
+                                RunfilesLayoutTarget::Empty => value.absent(),
+                                RunfilesLayoutTarget::Artifact(artifact) => {
+                                    value.present(|value| write_layout_artifact(value, artifact))
+                                }
+                            })
+                        })
+                    })?;
+                }
+                Ok(())
+            })
+        })?;
+        row.field(2, |value| {
+            value.sequence(layout.diagnostics().len(), |diagnostics| {
+                for diagnostic in layout.diagnostics() {
+                    diagnostics.item(|value| write_layout_diagnostic(value, diagnostic))?;
+                }
+                Ok(())
+            })
+        })?;
+        row.field(3, |value| match layout.manifest_link() {
+            Some(link) => value.present(|value| {
+                value.record(1, |row| {
+                    row.field(1, |value| write_layout_artifact(value, link.output()))?;
+                    row.field(2, |value| write_layout_artifact(value, link.target()))
+                })
+            }),
+            None => value.absent(),
+        })
+    })
+}
+
+fn write_layout_diagnostic(
+    value: GraphReceiptValue<'_>,
+    diagnostic: &RunfilesLayoutDiagnostic,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    match diagnostic {
+        RunfilesLayoutDiagnostic::NestedRunfilesTree { path, artifact } => value.record(1, |row| {
+            row.field(1, |value| value.text(path))?;
+            row.field(2, |value| write_layout_artifact(value, artifact))
+        }),
+        RunfilesLayoutDiagnostic::Obscured {
+            path,
+            artifact,
+            ancestor_path,
+            ancestor,
+            policy,
+        } => value.record(2, |row| {
+            row.field(1, |value| value.text(path))?;
+            row.field(2, |value| write_layout_artifact(value, artifact))?;
+            row.field(3, |value| value.text(ancestor_path))?;
+            row.field(4, |value| write_layout_artifact(value, ancestor))?;
+            row.field(5, |value| {
+                value.u32(match policy {
+                    RunfilesConflictPolicy::Warn => 1,
+                    RunfilesConflictPolicy::Error => 2,
+                })
+            })
+        }),
+    }
+}
+
+fn write_layout_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    match artifact {
+        AnalysisArtifact::Source(label) => {
+            value.record(1, |row| row.field(1, |value| write_label(value, label)))
+        }
+        AnalysisArtifact::Derived { owner, output } => value.record(2, |row| {
+            row.field(1, |value| write_label(value, owner.label()))?;
+            row.field(2, |value| value.bytes(owner.configuration()))?;
+            row.field(3, |value| match owner.toolchain_execution_platform() {
+                Some(platform) => value.present(|value| write_label(value, platform)),
+                None => value.absent(),
+            })?;
+            let root = output.root();
+            row.field(4, |value| {
+                value.bytes(root.configuration().canonical_bytes())
+            })?;
+            row.field(5, |value| value.text(root.path()))?;
+            row.field(6, |value| value.text(output.root_relative_path()))?;
+            row.field(7, |value| {
+                value.u32(match output.kind() {
+                    ActionOutputKind::File => 1,
+                    ActionOutputKind::Directory => 2,
+                    ActionOutputKind::Symlink => 3,
+                    ActionOutputKind::RunfilesTree => 4,
+                })
+            })?;
+            row.field(8, |value| {
+                value.u32(match output.metadata() {
+                    ActionOutputMetadata::Ordinary => 1,
+                    ActionOutputMetadata::Constant => 2,
+                })
+            })
+        }),
+        AnalysisArtifact::WorkspaceStatus(_) => Err(GraphReceiptError::Unsupported(
+            "workspace status runfiles target",
+        )),
+    }
+}
+
+fn reject_tree_contents(contents: Option<&[u8]>) -> Result<(), GraphReceiptError> {
+    if contents.is_some() {
+        return Err(GraphReceiptError::Unsupported(
+            "manifest bytes supplied for tree action",
+        ));
+    }
+    Ok(())
+}
+
+fn write_runfiles_environment(
+    value: GraphReceiptValue<'_>,
+    env: &RetainedActionEnvironment,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    value.record(1, |row| {
+        row.field(1, |value| pairs(value, env.declared_fixed()))?;
+        row.field(2, |value| pairs(value, env.fixed().iter()))?;
+        row.field(3, |value| texts(value, env.inherited().iter()))
+    })
+}
+
+// Call `Write` with the validated contents and mode in append_file_write, and
+// `Symlink` with its checked view.spec() in append_symlink. In
+// append_runfiles_support, lend `Some(&contents)` inside the existing manifest
+// contents branch; all other ordinary branches lend `None`. Use exactly one
+// call per action. The resulting omission indicates an incomplete field slice
+// even when the selected action has a successful declaration and field digest.
+
+#[cfg(test)]
+mod tests {
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    use super::*;
+
+    fn writer() -> GraphReceiptWriter {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_file_actions",
+            GraphReceiptLimits::new(8, 64, 1024, 8),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn write_retains_authored_bytes_and_mode() {
+        let write = |contents, is_executable| {
+            let mut writer = writer();
+            assert_eq!(
+                write_file_action_fields(
+                    &mut writer,
+                    3,
+                    FileActionFields::Write {
+                        contents,
+                        is_executable
+                    },
+                )
+                .unwrap(),
+                None
+            );
+            writer.finish().unwrap().sha256
+        };
+        assert_ne!(write(b"a\n", false), write(b"a\n", true));
+        assert_ne!(write(b"a\n", false), write(b"a\0", false));
+    }
+
+    #[test]
+    fn manifest_raw_bytes_and_omission_are_distinct() {
+        let write = |contents| {
+            let mut writer = writer();
+            writer
+                .record(4, |row| {
+                    row.field(1, |value| write_manifest_contents(value, contents))
+                })
+                .unwrap();
+            writer.finish().unwrap().sha256
+        };
+        assert_ne!(write(None), write(Some(b"")));
+        assert_ne!(write(Some(&[0xe9][..])), write(Some("é".as_bytes())));
+    }
+}

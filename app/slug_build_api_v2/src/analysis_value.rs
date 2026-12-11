@@ -349,7 +349,8 @@ impl AnalysisConfiguredTargetKey {
         self.configuration_backing()
     }
 
-    pub(crate) fn configuration_backing(&self) -> &Arc<[u8]> {
+    #[doc(hidden)]
+    pub fn configuration_backing(&self) -> &Arc<[u8]> {
         self.0.configuration.key()
     }
 
@@ -785,6 +786,31 @@ impl Hash for ProviderOccurrence {
 
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct AnalysisDepset(Depset<AnalysisValue, AnalysisDepsetMetadata>);
+
+/// A guarded, phase-local key for the exact retained depset node.
+#[doc(hidden)]
+#[derive(Debug, Clone)]
+pub struct AnalysisDepsetNodeIdentity(AnalysisDepset);
+
+impl AnalysisDepsetNodeIdentity {
+    pub fn depset(&self) -> &AnalysisDepset {
+        &self.0
+    }
+}
+
+impl PartialEq for AnalysisDepsetNodeIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.shares_node_with(&other.0)
+    }
+}
+
+impl Eq for AnalysisDepsetNodeIdentity {}
+
+impl Hash for AnalysisDepsetNodeIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.pointer().hash(state);
+    }
+}
 
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct AnalysisDepsetOccurrence(Arc<()>);
@@ -1360,6 +1386,11 @@ impl AnalysisDepset {
 
     pub fn occurrence(&self) -> AnalysisDepsetOccurrence {
         self.0.metadata().occurrence.dupe()
+    }
+
+    #[doc(hidden)]
+    pub fn node_identity(&self) -> AnalysisDepsetNodeIdentity {
+        AnalysisDepsetNodeIdentity(self.dupe())
     }
 
     /// Physical node key for phase-only memos retaining this depset as a guard.

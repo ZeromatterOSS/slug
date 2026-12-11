@@ -8,6 +8,7 @@
  * above-listed licenses.
  */
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
@@ -85,6 +86,7 @@ use slug_analysis_v2::CommandConfigurationPreparationOuterError;
 use slug_analysis_v2::ConfigurationKey;
 use slug_analysis_v2::ConfiguredActionPlatformConstraint;
 use slug_analysis_v2::ConfiguredActionView;
+use slug_analysis_v2::ConfiguredEdge;
 use slug_analysis_v2::ConfiguredNodeAnalysisKey;
 use slug_analysis_v2::ConfiguredNodeAnalysisObservationKey;
 use slug_analysis_v2::ConfiguredNodeKey;
@@ -3433,6 +3435,12 @@ impl PartialEq for CqueryResultTarget {
 
 impl Eq for CqueryResultTarget {}
 
+impl Borrow<ConfiguredNodeKey> for CqueryResultTarget {
+    fn borrow(&self) -> &ConfiguredNodeKey {
+        &self.key
+    }
+}
+
 impl Hash for CqueryResultTarget {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.key.hash(state);
@@ -4514,6 +4522,14 @@ impl CqueryCommandEvaluation {
         self.targets.iter().map(|target| target.analysis.as_ref())
     }
 
+    /// Every visible edge occurrence in its retained order. Indices refer to analyses().
+    pub(super) fn graph_occurrences<'a>(
+        &'a self,
+        analysis: &'a ConfiguredNodeResult,
+    ) -> impl Iterator<Item = (&'a ConfiguredEdge, usize)> + 'a {
+        cquery_graph_occurrences(analysis.edges(), move |key| self.targets.get_index_of(key))
+    }
+
     pub(super) fn formatter_rows(&self) -> impl Iterator<Item = (&ConfiguredNodeResult, &str)> {
         self.targets
             .iter()
@@ -4552,6 +4568,16 @@ fn cquery_graph_label(target: &CqueryResultTarget) -> String {
     }
 }
 
+fn cquery_graph_occurrences<'a, T: 'a>(
+    edges: &'a [ConfiguredEdge],
+    mut member_index: impl FnMut(&ConfiguredNodeKey) -> Option<T> + 'a,
+) -> impl Iterator<Item = (&'a ConfiguredEdge, T)> + 'a {
+    edges
+        .iter()
+        .filter(|edge| !edge.implicit())
+        .filter_map(move |edge| Some((edge, member_index(edge.target())?)))
+}
+
 fn cquery_graph_successor(
     targets: &[&CqueryResultTarget],
     node_indices: &SmallMap<ConfiguredNodeKey, u32>,
@@ -4561,14 +4587,12 @@ fn cquery_graph_successor(
     let target = targets.get(node as usize)?;
     let mut previous = None;
     for _ in 0..=cursor {
-        let next = target
-            .analysis
-            .edges()
-            .iter()
-            .filter(|edge| !edge.implicit())
-            .filter_map(|edge| node_indices.get(edge.target()).copied())
-            .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
-            .min()?;
+        let next = cquery_graph_occurrences(target.analysis.edges(), |key| {
+            node_indices.get(key).copied()
+        })
+        .map(|(_, index)| index)
+        .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
+        .min()?;
         previous = Some(next);
     }
     previous
@@ -8575,6 +8599,45 @@ impl WorkspaceRuntime {
         )
     }
 
+    /// Admit the bounded receipt before driving the ordinary configured query.
+    pub fn require_cquery_bootstrap_graph_receipt(
+        &self,
+        expression: &str,
+        include_implicit: bool,
+        include_tool: bool,
+    ) -> Result<(), CqueryCommandError> {
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let admitted = self.installed_bootstrap_build && self.installed_cquery_admission.is_some();
+        #[cfg(not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        )))]
+        let admitted = false;
+        if !admitted {
+            return Err(CqueryCommandError::request(
+                "--slug_graph_receipt requires the installed bootstrap profile",
+            ));
+        }
+        if include_implicit
+            || !include_tool
+            || !QueryExpression::parse(expression).is_ok_and(|expression| {
+                expression.cquery_deps_spec().is_some_and(|deps| {
+                    deps.target() == "//app/slug_cli_v2:slug" && deps.depth().is_none()
+                })
+            })
+        {
+            return Err(CqueryCommandError::request(
+                "--slug_graph_receipt requires depthless deps(//app/slug_cli_v2:slug), --noimplicit_deps and tool dependencies",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn cquery_command_with_repository_environment_and_distdirs(
         &self,
         expression: &str,
@@ -8781,6 +8844,25 @@ impl WorkspaceRuntime {
             policy,
             completion,
         )?;
+        if completion == QueryOutputCompletion::BootstrapDepsReceipt {
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            let admitted = self.installed_bootstrap_build && self.installed_cquery_admission.is_some();
+            #[cfg(not(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            )))]
+            let admitted = false;
+            if !admitted {
+                return Err(QueryError::syntax(
+                    "--slug_graph_receipt requires the installed bootstrap profile",
+                ));
+            }
+        }
         let request = NativeDemandRequestInputBundle {
             archive_distdirs,
             runtime_sources: None,
@@ -13165,6 +13247,29 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
                 .map(|value| (*value).to_owned())
                 .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn cquery_graph_occurrences_keep_duplicate_visible_edges_in_retained_order() {
+        use slug_analysis_v2::ConfiguredEdgeKind;
+
+        let node = |label| ConfiguredNodeKey::null(CanonicalLabel::parse(label).unwrap());
+        let first = node("@@//:first");
+        let second = node("@@//:second");
+        let outside = node("@@//:outside");
+        let mut selected = TargetSet::default();
+        selected.insert(second.clone());
+        selected.insert(first.clone());
+        let edges = [
+            ConfiguredEdge::new(first.clone(), ConfiguredEdgeKind::Source),
+            ConfiguredEdge::new(first.clone(), ConfiguredEdgeKind::ToolchainRequirement),
+            ConfiguredEdge::new(outside, ConfiguredEdgeKind::Source),
+            ConfiguredEdge::new(second, ConfiguredEdgeKind::GeneratedBy),
+            ConfiguredEdge::new(first, ConfiguredEdgeKind::Source),
+        ];
+        let visible = cquery_graph_occurrences(&edges, |key| selected.get_index_of(key))
+            .collect::<Vec<_>>();
+        assert_eq!(visible, [(&edges[0], 1), (&edges[3], 0), (&edges[4], 1)]);
     }
 
     #[test]

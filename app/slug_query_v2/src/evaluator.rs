@@ -32,6 +32,7 @@ use crate::QueryPolicy;
 use crate::generic::QueryEvaluator;
 use crate::graph::QueryError;
 use crate::loading_environment::LoadingQueryEnvironment;
+use crate::loading_receipt::admits_loading_graph_receipt;
 pub use crate::output::QueryOrder;
 pub use crate::output::QueryOutput;
 use crate::parse_query_expression;
@@ -42,6 +43,7 @@ pub enum QueryOutputCompletion {
     #[default]
     Standard,
     LabelKind,
+    BootstrapDepsReceipt,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
@@ -94,6 +96,13 @@ impl RootQueryCommandKey {
             .map_err(|error| QueryError::syntax(error.to_string()))?;
         validate_loading_query(&expression)
             .map_err(|error| QueryError::syntax(error.to_string()))?;
+        if completion == QueryOutputCompletion::BootstrapDepsReceipt
+            && !admits_loading_graph_receipt(&expression)
+        {
+            return Err(QueryError::syntax(
+                "--slug_graph_receipt requires deps(//app/slug_cli_v2:slug) without a depth",
+            ));
+        }
         Ok(Self {
             workspace,
             source,
@@ -352,6 +361,9 @@ async fn evaluate_parsed_query(
     order: QueryOrder,
     completion: QueryOutputCompletion,
 ) -> Result<QueryOutput, QueryError> {
+    if completion == QueryOutputCompletion::BootstrapDepsReceipt {
+        evaluator.environment.start_loading_graph_receipt(expression);
+    }
     let targets = evaluator.evaluate(&expression).await?;
     if completion == QueryOutputCompletion::LabelKind {
         evaluator.environment.complete_label_kinds(&targets).await?;
@@ -378,8 +390,12 @@ async fn evaluate_parsed_query(
             .map(|label| label.output_label())
             .collect()
     };
+    let loading_receipt = evaluator
+        .environment
+        .finish_loading_graph_receipt(graph.nodes.len(), labels.len());
     Ok(QueryOutput {
         labels: labels.into(),
         graph,
+        loading_receipt,
     })
 }

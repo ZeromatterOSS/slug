@@ -260,6 +260,14 @@ impl QueryLabel {
         self.canonical.package().repo().is_root()
     }
 
+    pub(crate) fn receipt_routing(&self) -> (&CanonicalLabel, u32, Option<&str>) {
+        match &self.repository {
+            QueryRepository::Unrouted => (&self.canonical, 1, None),
+            QueryRepository::Apparent(repo) => (&self.canonical, 2, Some(repo.as_str())),
+            QueryRepository::Canonical => (&self.canonical, 3, None),
+        }
+    }
+
     pub(crate) fn output_label(&self) -> CompactString {
         Self::output_label_for(&self.canonical, self.apparent_repo())
     }

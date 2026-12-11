@@ -29,6 +29,8 @@ struct IncomingCquery<'a> {
     include_implicit: bool,
     #[serde(default = "default_true")]
     include_tool: bool,
+    #[serde(default)]
+    slug_graph_receipt: bool,
     #[serde(borrow)]
     output: IncomingCqueryOutput<'a>,
     #[serde(default)]
@@ -246,6 +248,19 @@ impl<'de> Deserialize<'de> for IncomingRequest<'de> {
     }
 }
 
+#[test]
+fn cquery_receipt_flag_survives_the_socket_decoder() {
+    for (field, expected) in [("", false), (r#","slug_graph_receipt":true"#, true)] {
+        let json = format!(
+            r#"{{"kind":"cquery","request":{{"expression":"deps(//app/slug_cli_v2:slug)","output":"graph"{field}}}}}"#
+        );
+        let DaemonRequest::Cquery(request) = decode_request(&json).unwrap() else {
+            panic!("expected cquery");
+        };
+        assert_eq!(request.slug_graph_receipt, expected);
+    }
+}
+
 pub(super) fn decode_request(input: &str) -> Result<DaemonRequest, RequestDecodeError> {
     match serde_json::from_str(input).map_err(|_| RequestDecodeError::Malformed)? {
         IncomingRequest::Ordinary(request) => Ok(request),
@@ -253,6 +268,7 @@ pub(super) fn decode_request(input: &str) -> Result<DaemonRequest, RequestDecode
             expression: request.expression,
             include_implicit: request.include_implicit,
             include_tool: request.include_tool,
+            slug_graph_receipt: request.slug_graph_receipt,
             output: request.output.admit()?,
             configuration_overlay: request.configuration_overlay,
             bzlmod: request.bzlmod,

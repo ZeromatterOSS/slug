@@ -10,6 +10,7 @@
 
 //! Generic query expression evaluation and function dispatch.
 
+use std::borrow::Borrow;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -67,6 +68,15 @@ where
 
     pub fn contains(&self, value: &T) -> bool {
         self.0.contains(value)
+    }
+
+    /// Index in the same insertion order as iter(), using a borrowed identity.
+    pub fn get_index_of<Q>(&self, value: &Q) -> Option<usize>
+    where
+        T: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        self.0.get_index_of(value)
     }
 }
 

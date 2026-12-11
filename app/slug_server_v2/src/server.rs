@@ -118,6 +118,8 @@ pub struct QueryRequest {
     pub output: String,
     #[serde(default = "default_graph_factored")]
     pub graph_factored: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slug_graph_receipt: bool,
     #[serde(default)]
     pub strict_test_suite: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -135,6 +137,8 @@ pub struct AqueryRequest {
     pub expression: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub include_file_write_contents: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slug_graph_receipt: bool,
     #[serde(default, skip_serializing_if = "CommandConfigurationOverlay::is_empty")]
     pub configuration_overlay: CommandConfigurationOverlay,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -154,6 +158,8 @@ pub struct CqueryRequest {
     pub include_implicit: bool,
     #[serde(default = "default_true")]
     pub include_tool: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub slug_graph_receipt: bool,
     pub output: CqueryOutput,
     #[serde(default)]
     pub configuration_overlay: CommandConfigurationOverlay,
@@ -680,6 +686,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 order,
                 &request.output,
                 request.graph_factored,
+                request.slug_graph_receipt,
                 slug_query_v2::QueryPolicy {
                     strict_test_suite: request.strict_test_suite,
                 },
@@ -741,6 +748,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 request.configuration_overlay,
                 &request.distdirs,
                 request.repository_cache.as_deref(),
+                request.slug_graph_receipt,
             );
             DaemonResponse {
                 exit_code: result.exit_code,
@@ -764,6 +772,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 &request.expression,
                 request.include_implicit,
                 &request.output,
+                request.slug_graph_receipt,
             ) {
                 return DaemonResponse {
                     exit_code: 2,
@@ -777,7 +786,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                     run_launch_plan: None,
                 };
             }
-            let result = daemon.cquery_with_repository_environment_and_distdirs(
+            let result = daemon.cquery_with_receipt_option(
                 &request.expression,
                 request.include_implicit,
                 request.include_tool,
@@ -790,6 +799,7 @@ pub(crate) fn handle_request(daemon: &mut Daemon, request_json: &str) -> DaemonR
                 request.configuration_overlay.clone(),
                 &request.distdirs,
                 request.repository_cache.as_deref(),
+                request.slug_graph_receipt,
             );
             DaemonResponse {
                 exit_code: result.exit_code,
@@ -825,7 +835,11 @@ fn validate_cquery_expression(
     expression: &str,
     include_implicit: bool,
     output: &CqueryOutput,
+    slug_graph_receipt: bool,
 ) -> Result<(), String> {
+    if slug_graph_receipt && !matches!(output, CqueryOutput::Graph) {
+        return Err("--slug_graph_receipt requires --output=graph".to_owned());
+    }
     let expression =
         slug_query_v2::QueryExpression::parse(expression).map_err(|error| error.to_string())?;
     slug_query_v2::validate_cquery_query(&expression).map_err(|error| error.to_string())?;
@@ -958,6 +972,7 @@ pub fn send_query_request(
             order_output: request.order_output.clone(),
             output: request.output.clone(),
             graph_factored: request.graph_factored,
+            slug_graph_receipt: request.slug_graph_receipt,
             strict_test_suite: request.strict_test_suite,
             distdirs: request.distdirs.clone(),
             repository_cache: request.repository_cache.clone(),
@@ -984,6 +999,7 @@ pub fn send_aquery_request(
         &DaemonRequest::Aquery(AqueryRequest {
             expression: request.expression.clone(),
             include_file_write_contents: request.include_file_write_contents,
+            slug_graph_receipt: request.slug_graph_receipt,
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),
             repository_cache: request.repository_cache.clone(),
@@ -1011,6 +1027,7 @@ pub fn send_cquery_request(
             expression: request.expression.clone(),
             include_implicit: request.include_implicit,
             include_tool: request.include_tool,
+            slug_graph_receipt: request.slug_graph_receipt,
             output: request.output.clone(),
             configuration_overlay: request.configuration_overlay.clone(),
             distdirs: request.distdirs.clone(),

@@ -21,6 +21,8 @@ use slug_configuration_v2::HostPathFlavor;
 use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::AqueryScope;
 
+use super::aquery_file_action_fields::FileActionFields;
+use super::aquery_receipt::ActionFields;
 use super::aquery_text::escaped_unicode;
 use super::dice::BuildCommandEvaluation;
 use super::dice::ResolvedFileWriteSemanticView;
@@ -39,6 +41,15 @@ pub(super) fn append_file_write(
     text: &mut String,
     view: &ResolvedFileWriteSemanticView<'_>,
     include_contents: bool,
+) -> Result<(), &'static str> {
+    append_file_write_with_fields(text, view, include_contents, None)
+}
+
+pub(super) fn append_file_write_with_fields(
+    text: &mut String,
+    view: &ResolvedFileWriteSemanticView<'_>,
+    include_contents: bool,
+    fields: Option<&mut ActionFields>,
 ) -> Result<(), &'static str> {
     let action = view.action();
     validate_file_write_query_context(action)?;
@@ -79,6 +90,12 @@ pub(super) fn append_file_write(
         // The retained Starlark string already uses Bazel's internal byte
         // representation. Base64 encodes its UTF-8 form exactly once.
         append_file_write_contents(text, contents.as_bytes());
+    }
+    if let Some(fields) = fields {
+        fields.file(FileActionFields::Write {
+            contents: contents.as_bytes(),
+            is_executable,
+        });
     }
     Ok(())
 }

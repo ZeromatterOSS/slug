@@ -314,6 +314,13 @@ impl RunfilesSymlink {
         })
     }
 
+    /// Process-local occurrence key, valid while any exact symlink owner is live.
+    /// For comparison tables only. Receipts must encode local ordinals.
+    #[doc(hidden)]
+    pub fn occurrence_key(&self) -> usize {
+        Arc::as_ptr(&self.occurrence) as usize
+    }
+
     pub(crate) fn publication_eq(&self, other: &Self) -> bool {
         self.path == other.path && self.artifact == other.artifact
     }
@@ -329,7 +336,7 @@ impl Eq for RunfilesSymlink {}
 
 impl Hash for RunfilesSymlink {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        (Arc::as_ptr(&self.occurrence) as usize).hash(state);
+        self.occurrence_key().hash(state);
     }
 }
 

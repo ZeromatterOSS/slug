@@ -82,7 +82,7 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             Ok(runtime) => runtime,
             Err(error) => return emit_error(2, &error, "one-shot"),
         };
-        runtime.prepare_aquery_text_with_repository_environment_and_distdirs(
+        runtime.prepare_aquery_terminal(
             &request.target,
             request.scope,
             AqueryTextOptions {
@@ -96,6 +96,7 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
             repository_environment,
             request.configuration_overlay,
             archive_distdirs,
+            request.slug_graph_receipt,
         )
     };
     let accepted = match accepted {
@@ -106,8 +107,8 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
         }
     };
     let published = accepted
-        .project(|terminal| match terminal.render() {
-            Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
+        .project(|terminal| match terminal.render_terminal() {
+            Ok((stdout, stderr)) => TerminalOutput::new(0, stdout, stderr),
             Err(error) => {
                 let (_, exit_code) = error.terminal_error();
                 TerminalOutput::new(
@@ -145,6 +146,7 @@ fn run_daemon(
     match daemon.send(slug_server_v2::DaemonRequest::Aquery(DaemonAqueryRequest {
         expression: request.expression,
         include_file_write_contents: request.include_file_write_contents,
+        slug_graph_receipt: request.slug_graph_receipt,
         configuration_overlay: request.configuration_overlay,
         distdirs: request.distdirs,
         repository_cache: request.repository_cache,

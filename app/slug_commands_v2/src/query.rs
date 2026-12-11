@@ -39,6 +39,7 @@ pub struct QueryRequest {
     pub output: QueryOutputFormat,
     pub order: QueryOrder,
     pub graph_factored: bool,
+    pub slug_graph_receipt: bool,
     pub policy: QueryPolicy,
     pub flags: Vec<ParsedFlag>,
     pub bzlmod_policy: BzlmodCommandPolicyKey,
@@ -99,11 +100,23 @@ pub(crate) fn parse_query_like(
             bzlmod_registry_urls(&parsed.flags)?,
         )
     };
+    let slug_graph_receipt = parsed
+        .flags
+        .iter()
+        .any(|flag| flag.name == "slug_graph_receipt");
+    if slug_graph_receipt && output == QueryOutputFormat::LabelKind {
+        return Err(CommandParseError::InvalidFlagValue {
+            flag: "--slug_graph_receipt".to_owned(),
+            message: "--output=label_kind is incompatible with the loading graph receipt"
+                .to_owned(),
+        });
+    }
     Ok(QueryRequest {
         expression,
         output,
         order,
         graph_factored,
+        slug_graph_receipt,
         policy,
         flags: parsed.flags,
         bzlmod_policy,
@@ -201,7 +214,7 @@ fn validate_query_flags(
             "nostrict_test_suite" => {
                 policy.strict_test_suite = parse_bool_flag(flag, true)?;
             }
-            "noshow_progress" => validate_bare_boolean_flag(flag)?,
+            "noshow_progress" | "slug_graph_receipt" => validate_bare_boolean_flag(flag)?,
             _ => {
                 return Err(CommandParseError::InvalidFlagValue {
                     flag: flag.raw.clone(),
@@ -211,6 +224,24 @@ fn validate_query_flags(
         }
     }
     Ok((order, graph_factored, policy))
+}
+
+#[test]
+fn loading_graph_receipt_is_an_explicit_bare_flag() {
+    let expression = "deps(//app/slug_cli_v2:slug)";
+    assert!(
+        !QueryRequest::parse(&[expression])
+            .unwrap()
+            .slug_graph_receipt
+    );
+    let request =
+        QueryRequest::parse(&[expression, "--output=graph", "--slug_graph_receipt"]).unwrap();
+    assert!(request.slug_graph_receipt);
+    assert_eq!(request.output, QueryOutputFormat::Graph);
+    assert!(QueryRequest::parse(&[expression, "--slug_graph_receipt=true"]).is_err());
+    assert!(
+        QueryRequest::parse(&[expression, "--output=label_kind", "--slug_graph_receipt"]).is_err()
+    );
 }
 
 #[cfg(test)]

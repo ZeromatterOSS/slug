@@ -720,6 +720,10 @@ impl RetainedArgsRecipe {
         &self.calls
     }
 
+    pub fn write_format(&self) -> RetainedParamFileFormat {
+        self.write_format
+    }
+
     pub fn new(
         calls: impl Into<Arc<[RetainedArgCall]>>,
         write_format: RetainedParamFileFormat,

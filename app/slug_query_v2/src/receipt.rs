@@ -1,0 +1,571 @@
+//! Typed, streaming bytes for command comparison receipts.
+//!
+//! A receipt is diagnostic evidence. Its digest carries no graph, cache, or
+//! execution authority. Each section has its own explicit budget.
+
+use std::fmt;
+use std::fmt::Write as _;
+
+use allocative::Allocative;
+use sha2::Digest;
+use sha2::Sha256;
+
+const DOMAIN: &[u8] = b"slug.graph-receipt\0";
+pub const GRAPH_RECEIPT_VERSION: u16 = 1;
+const SECTION_NAME_LIMIT: usize = 48;
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+#[repr(u8)]
+pub enum GraphReceiptVerb {
+    Query = 1,
+    Cquery = 2,
+    Aquery = 3,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub struct GraphReceiptLimits {
+    rows: usize,
+    visits: usize,
+    encoded_bytes: usize,
+    depth: usize,
+}
+
+impl GraphReceiptLimits {
+    pub const fn new(rows: usize, visits: usize, encoded_bytes: usize, depth: usize) -> Self {
+        Self {
+            rows,
+            visits,
+            encoded_bytes,
+            depth,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub enum GraphReceiptLimit {
+    Rows,
+    Visits,
+    Bytes,
+    Depth,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub enum GraphReceiptError {
+    InvalidSection,
+    FieldOrder,
+    SequenceLength,
+    Limit(GraphReceiptLimit),
+    Unsupported(&'static str),
+}
+
+impl fmt::Display for GraphReceiptError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidSection => f.write_str("invalid graph receipt section"),
+            Self::FieldOrder => f.write_str("graph receipt fields must have increasing tags"),
+            Self::SequenceLength => f.write_str("graph receipt sequence length differs"),
+            Self::Limit(limit) => write!(f, "graph receipt limit exceeded ({limit:?})"),
+            Self::Unsupported(reason) => write!(f, "unsupported graph receipt field ({reason})"),
+        }
+    }
+}
+
+impl std::error::Error for GraphReceiptError {}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub struct GraphReceiptDigest {
+    pub rows: usize,
+    pub visits: usize,
+    pub encoded_bytes: usize,
+    pub sha256: [u8; 32],
+}
+
+impl GraphReceiptDigest {
+    /// One bounded terminal record of a completed receipt section.
+    pub fn terminal_json(
+        &self,
+        verb: GraphReceiptVerb,
+        section: &'static str,
+    ) -> Result<String, GraphReceiptError> {
+        validate_section(section)?;
+        let verb = match verb {
+            GraphReceiptVerb::Query => "query",
+            GraphReceiptVerb::Cquery => "cquery",
+            GraphReceiptVerb::Aquery => "aquery",
+        };
+        let mut output = format!(
+            r#"{{"slug_graph_receipt":{{"version":{},"verb":"{verb}","section":"{section}","rows":{},"visits":{},"encoded_bytes":{},"sha256":""#,
+            GRAPH_RECEIPT_VERSION, self.rows, self.visits, self.encoded_bytes,
+        );
+        for byte in self.sha256 {
+            write!(output, "{byte:02x}").unwrap();
+        }
+        output.push_str("\"}}\n");
+        Ok(output)
+    }
+}
+
+#[test]
+fn terminal_receipt_is_one_bounded_versioned_json_record() {
+    let digest = GraphReceiptDigest {
+        rows: 1,
+        visits: 2,
+        encoded_bytes: 3,
+        sha256: [0xab; 32],
+    };
+    let json = digest
+        .terminal_json(GraphReceiptVerb::Query, "loading_query_edges")
+        .unwrap();
+    assert_eq!(
+        json,
+        concat!(
+            r#"{"slug_graph_receipt":{"version":1,"verb":"query","section":"loading_query_edges","rows":1,"visits":2,"encoded_bytes":3,"sha256":""#,
+            "abababababababababababababababababababababababababababababababab",
+            "\"}}\n",
+        )
+    );
+    assert_eq!(
+        digest.terminal_json(GraphReceiptVerb::Query, "invalid\"section"),
+        Err(GraphReceiptError::InvalidSection),
+    );
+}
+
+fn validate_section(section: &str) -> Result<(), GraphReceiptError> {
+    if section.is_empty()
+        || section.len() > SECTION_NAME_LIMIT
+        || !section.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'_' | b'.')
+        })
+    {
+        return Err(GraphReceiptError::InvalidSection);
+    }
+    Ok(())
+}
+
+// Wire tags are explicit and versioned. Each value is self-delimiting: records
+// end with a marker, and sequences contain exactly the declared value count.
+#[repr(u8)]
+enum Wire {
+    Record = 1,
+    Field = 2,
+    EndRecord = 3,
+    Sequence = 4,
+    Bytes = 5,
+    Text = 6,
+    U32 = 7,
+    U64 = 8,
+    Bool = 9,
+    Absent = 10,
+    Present = 11,
+    EndSection = 12,
+}
+
+pub struct GraphReceiptWriter {
+    hash: Sha256,
+    limits: GraphReceiptLimits,
+    rows: usize,
+    visits: usize,
+    encoded_bytes: usize,
+    failure: Option<GraphReceiptError>,
+}
+
+impl GraphReceiptWriter {
+    pub fn new(
+        verb: GraphReceiptVerb,
+        section: &'static str,
+        limits: GraphReceiptLimits,
+    ) -> Result<Self, GraphReceiptError> {
+        validate_section(section)?;
+        let mut writer = Self {
+            hash: Sha256::new(),
+            limits,
+            rows: 0,
+            visits: 0,
+            encoded_bytes: 0,
+            failure: None,
+        };
+        writer.write(&[
+            DOMAIN,
+            &GRAPH_RECEIPT_VERSION.to_be_bytes(),
+            &[verb as u8, section.len() as u8],
+            section.as_bytes(),
+        ])?;
+        Ok(writer)
+    }
+
+    /// Write a top-level row. Nested records consume visits but no row slots.
+    pub fn record(
+        &mut self,
+        tag: u16,
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<(), GraphReceiptError> {
+        self.check()?;
+        let next = self.rows.checked_add(1).filter(|&n| n <= self.limits.rows);
+        let Some(next) = next else {
+            return self.refuse(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+        };
+        let depth = self.child_depth(0)?;
+        self.write_record(tag, depth, fields)?;
+        self.rows = next;
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let rows = count_bytes(self.rows);
+        self.write(&[&[Wire::EndSection as u8], &rows])?;
+        Ok(GraphReceiptDigest {
+            rows: self.rows,
+            visits: self.visits,
+            encoded_bytes: self.encoded_bytes,
+            sha256: self.hash.finalize().into(),
+        })
+    }
+
+    fn check(&self) -> Result<(), GraphReceiptError> {
+        self.failure.map_or(Ok(()), Err)
+    }
+
+    fn refuse<T>(&mut self, error: GraphReceiptError) -> Result<T, GraphReceiptError> {
+        Err(*self.failure.get_or_insert(error))
+    }
+
+    fn check_result<T>(
+        &mut self,
+        result: Result<T, GraphReceiptError>,
+    ) -> Result<T, GraphReceiptError> {
+        self.check()?;
+        match result {
+            Ok(value) => Ok(value),
+            Err(error) => self.refuse(error),
+        }
+    }
+
+    fn child_depth(&mut self, depth: usize) -> Result<usize, GraphReceiptError> {
+        self.check()?;
+        match depth.checked_add(1).filter(|&n| n <= self.limits.depth) {
+            Some(next) => Ok(next),
+            None => self.refuse(GraphReceiptError::Limit(GraphReceiptLimit::Depth)),
+        }
+    }
+
+    fn visit(&mut self) -> Result<(), GraphReceiptError> {
+        self.check()?;
+        match self
+            .visits
+            .checked_add(1)
+            .filter(|&n| n <= self.limits.visits)
+        {
+            Some(next) => {
+                self.visits = next;
+                Ok(())
+            }
+            None => self.refuse(GraphReceiptError::Limit(GraphReceiptLimit::Visits)),
+        }
+    }
+
+    fn write(&mut self, pieces: &[&[u8]]) -> Result<(), GraphReceiptError> {
+        self.check()?;
+        let next = pieces
+            .iter()
+            .try_fold(self.encoded_bytes, |bytes, piece| {
+                bytes.checked_add(piece.len())
+            })
+            .filter(|&bytes| bytes <= self.limits.encoded_bytes);
+        let Some(next) = next else {
+            return self.refuse(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        };
+        self.encoded_bytes = next;
+        for piece in pieces {
+            self.hash.update(piece);
+        }
+        Ok(())
+    }
+
+    fn write_record(
+        &mut self,
+        tag: u16,
+        depth: usize,
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<(), GraphReceiptError> {
+        self.visit()?;
+        self.write(&[&[Wire::Record as u8], &tag.to_be_bytes()])?;
+        let result = fields(&mut GraphReceiptRecord {
+            writer: self,
+            last_field: None,
+            depth,
+        });
+        self.check_result(result)?;
+        self.write(&[&[Wire::EndRecord as u8]])
+    }
+}
+
+pub struct GraphReceiptRecord<'a> {
+    writer: &'a mut GraphReceiptWriter,
+    last_field: Option<u16>,
+    depth: usize,
+}
+
+impl GraphReceiptRecord<'_> {
+    pub fn field(
+        &mut self,
+        tag: u16,
+        value: impl FnOnce(GraphReceiptValue<'_>) -> Result<WrittenGraphValue, GraphReceiptError>,
+    ) -> Result<(), GraphReceiptError> {
+        self.writer.check()?;
+        if self.last_field.is_some_and(|previous| previous >= tag) {
+            return self.writer.refuse(GraphReceiptError::FieldOrder);
+        }
+        self.last_field = Some(tag);
+        self.writer.visit()?;
+        self.writer
+            .write(&[&[Wire::Field as u8], &tag.to_be_bytes()])?;
+        let result = value(GraphReceiptValue {
+            writer: &mut *self.writer,
+            depth: self.depth,
+        });
+        self.writer.check_result(result).map(|_| ())
+    }
+}
+
+pub struct GraphReceiptSequence<'a> {
+    writer: &'a mut GraphReceiptWriter,
+    expected: usize,
+    written: usize,
+    depth: usize,
+}
+
+impl GraphReceiptSequence<'_> {
+    pub fn item(
+        &mut self,
+        value: impl FnOnce(GraphReceiptValue<'_>) -> Result<WrittenGraphValue, GraphReceiptError>,
+    ) -> Result<(), GraphReceiptError> {
+        self.writer.check()?;
+        if self.written == self.expected {
+            return self.writer.refuse(GraphReceiptError::SequenceLength);
+        }
+        let result = value(GraphReceiptValue {
+            writer: &mut *self.writer,
+            depth: self.depth,
+        });
+        self.writer.check_result(result)?;
+        self.written += 1;
+        Ok(())
+    }
+}
+
+pub struct GraphReceiptValue<'a> {
+    writer: &'a mut GraphReceiptWriter,
+    depth: usize,
+}
+
+/// Constructed only by writing one typed value in a field or sequence slot.
+pub struct WrittenGraphValue(());
+
+impl GraphReceiptValue<'_> {
+    pub fn bytes(self, bytes: &[u8]) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[&[Wire::Bytes as u8], &count_bytes(bytes.len()), bytes])
+    }
+
+    pub fn text(self, text: &str) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[
+            &[Wire::Text as u8],
+            &count_bytes(text.len()),
+            text.as_bytes(),
+        ])
+    }
+
+    pub fn u32(self, value: u32) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[&[Wire::U32 as u8], &value.to_be_bytes()])
+    }
+
+    pub fn u64(self, value: u64) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[&[Wire::U64 as u8], &value.to_be_bytes()])
+    }
+
+    pub fn boolean(self, value: bool) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[&[Wire::Bool as u8, u8::from(value)]])
+    }
+
+    pub fn absent(self) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.scalar(&[&[Wire::Absent as u8]])
+    }
+
+    pub fn present(
+        self,
+        value: impl FnOnce(GraphReceiptValue<'_>) -> Result<WrittenGraphValue, GraphReceiptError>,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        let depth = self.writer.child_depth(self.depth)?;
+        self.writer.visit()?;
+        self.writer.write(&[&[Wire::Present as u8]])?;
+        let result = value(GraphReceiptValue {
+            writer: &mut *self.writer,
+            depth,
+        });
+        self.writer.check_result(result)
+    }
+
+    pub fn record(
+        self,
+        tag: u16,
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        let depth = self.writer.child_depth(self.depth)?;
+        self.writer.write_record(tag, depth, fields)?;
+        Ok(WrittenGraphValue(()))
+    }
+
+    pub fn sequence(
+        self,
+        count: usize,
+        items: impl FnOnce(&mut GraphReceiptSequence<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        let depth = self.writer.child_depth(self.depth)?;
+        self.writer.visit()?;
+        self.writer
+            .write(&[&[Wire::Sequence as u8], &count_bytes(count)])?;
+        let (result, complete) = {
+            let mut sequence = GraphReceiptSequence {
+                writer: &mut *self.writer,
+                expected: count,
+                written: 0,
+                depth,
+            };
+            let result = items(&mut sequence);
+            (result, sequence.written == count)
+        };
+        self.writer.check_result(result)?;
+        if !complete {
+            return self.writer.refuse(GraphReceiptError::SequenceLength);
+        }
+        Ok(WrittenGraphValue(()))
+    }
+
+    fn scalar(self, pieces: &[&[u8]]) -> Result<WrittenGraphValue, GraphReceiptError> {
+        self.writer.visit()?;
+        self.writer.write(pieces)?;
+        Ok(WrittenGraphValue(()))
+    }
+}
+
+fn count_bytes(count: usize) -> [u8; 8] {
+    (count as u64).to_be_bytes()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: GraphReceiptLimits = GraphReceiptLimits::new(10, 100, 1024, 10);
+
+    fn writer(limits: GraphReceiptLimits) -> GraphReceiptWriter {
+        GraphReceiptWriter::new(GraphReceiptVerb::Query, "loading-edges", limits).unwrap()
+    }
+
+    fn sample(
+        mut writer: GraphReceiptWriter,
+        names: &[&str],
+    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        writer.record(4, |row| {
+            row.field(2, |value| {
+                value.sequence(names.len(), |items| {
+                    for name in names {
+                        items.item(|value| value.text(name))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(3, |value| value.present(|value| value.bytes(b"")))
+        })?;
+        writer.finish()
+    }
+
+    #[test]
+    fn versioned_preimage_preserves_order_and_duplicate_values() {
+        let first = sample(writer(LIMITS), &["ab", "c", "c"]).unwrap();
+        let preimage = b"slug.graph-receipt\x00\x00\x01\x01\x0dloading-edges\
+            \x01\x00\x04\x02\x00\x02\x04\x00\x00\x00\x00\x00\x00\x00\x03\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x02ab\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x01c\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x01c\
+            \x02\x00\x03\x0b\x05\x00\x00\x00\x00\x00\x00\x00\x00\
+            \x03\x0c\x00\x00\x00\x00\x00\x00\x00\x01";
+        assert_eq!(first.encoded_bytes, preimage.len());
+        assert_eq!(first.sha256, <[u8; 32]>::from(Sha256::digest(preimage)));
+        assert_ne!(
+            first.sha256,
+            sample(writer(LIMITS), &["c", "ab", "c"]).unwrap().sha256
+        );
+        assert_ne!(
+            first.sha256,
+            sample(writer(LIMITS), &["ab", "c"]).unwrap().sha256
+        );
+        let other =
+            GraphReceiptWriter::new(GraphReceiptVerb::Cquery, "loading-edges", LIMITS).unwrap();
+        assert_ne!(
+            first.sha256,
+            sample(other, &["ab", "c", "c"]).unwrap().sha256
+        );
+    }
+
+    #[test]
+    fn duplicate_fields_and_incomplete_sequences_are_sticky() {
+        for tag in [1, 2] {
+            let mut writer = writer(LIMITS);
+            assert_eq!(
+                writer.record(4, |row| {
+                    row.field(2, |value| value.absent())?;
+                    let _ = row.field(tag, |value| value.absent());
+                    Ok(())
+                }),
+                Err(GraphReceiptError::FieldOrder)
+            );
+            assert_eq!(writer.finish(), Err(GraphReceiptError::FieldOrder));
+        }
+        let mut writer = writer(LIMITS);
+        assert_eq!(
+            writer.record(4, |row| {
+                row.field(2, |value| value.sequence(1, |_| Ok(())))
+            }),
+            Err(GraphReceiptError::SequenceLength)
+        );
+        assert_eq!(writer.finish(), Err(GraphReceiptError::SequenceLength));
+    }
+
+    #[test]
+    fn byte_row_visit_and_depth_boundaries_refuse_one_more() {
+        let names = &["one"];
+        let expected = sample(writer(LIMITS), names).unwrap();
+        let exact =
+            GraphReceiptLimits::new(expected.rows, expected.visits, expected.encoded_bytes, 2);
+        assert_eq!(sample(writer(exact), names), Ok(expected));
+        for (limits, refusal) in [
+            (
+                GraphReceiptLimits { rows: 0, ..exact },
+                GraphReceiptLimit::Rows,
+            ),
+            (
+                GraphReceiptLimits {
+                    visits: expected.visits - 1,
+                    ..exact
+                },
+                GraphReceiptLimit::Visits,
+            ),
+            (
+                GraphReceiptLimits {
+                    encoded_bytes: expected.encoded_bytes - 1,
+                    ..exact
+                },
+                GraphReceiptLimit::Bytes,
+            ),
+            (
+                GraphReceiptLimits { depth: 1, ..exact },
+                GraphReceiptLimit::Depth,
+            ),
+        ] {
+            assert_eq!(
+                sample(writer(limits), names),
+                Err(GraphReceiptError::Limit(refusal))
+            );
+        }
+    }
+}

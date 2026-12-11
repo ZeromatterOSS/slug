@@ -1,5 +1,5 @@
 {
-  "checksum": "ec985154f2a4c20b0cebeaa042143395b168e92b48d923f8e189aa166ea4869a",
+  "checksum": "655598908e77af775b1e4e83498573f7eb989ad3eb435b9c825761c82637a1c5",
   "crates": {
     "Inflector 0.11.4": {
       "name": "Inflector",
@@ -22422,6 +22422,10 @@
             {
               "id": "regex-syntax 0.8.11",
               "target": "regex_syntax"
+            },
+            {
+              "id": "sha2 0.10.9",
+              "target": "sha2"
             }
           ],
           "selects": {}

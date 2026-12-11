@@ -1,0 +1,1034 @@
+//! Receipt-only projection of one accepted configured-query selection.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use sha2::Digest;
+use sha2::Sha256;
+use slug_analysis_v2::ConfiguredAttributeDependency;
+use slug_analysis_v2::ConfiguredEdge;
+use slug_analysis_v2::ConfiguredEdgeKind;
+use slug_analysis_v2::ConfiguredExecGroup;
+use slug_analysis_v2::ConfiguredNodeKey;
+use slug_analysis_v2::ConfiguredNodeKind;
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::ActionOutputMetadata;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisConfiguredTargetKey;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::ProviderId;
+use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::ProviderOccurrence;
+use slug_build_api_v2::ProviderValue;
+use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
+use slug_build_api_v2::published_value::PublishedValueIdentity;
+use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
+use slug_query_v2::receipt::GraphReceiptDigest;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptVerb;
+use slug_query_v2::receipt::GraphReceiptWriter;
+use slug_query_v2::receipt::WrittenGraphValue;
+use starlark_map::small_map::SmallMap;
+
+use super::CqueryCommandError;
+use super::CqueryCommandEvaluation;
+
+mod artifact_depsets;
+mod native_default;
+use artifact_depsets::ArtifactDepsets;
+
+const CONFIGURATIONS: usize = 512;
+pub(super) const CONFIGURATION_BYTES: usize = 8 * 1024 * 1024;
+const CONFIGURATION_VISITS: usize = 10_000;
+const CONFIGURATION_WORK_BYTES: usize = 256 * 1024 * 1024;
+const MEMO_BACKINGS: usize = 4_096;
+const CONFIGURATION_SECTION: &str = "configurations";
+const RETAINED_EDGES_SECTION: &str = "retained_configured_edges";
+const FILTERED_TOPOLOGY_SECTION: &str = "selected_filtered_topology";
+const TOPOLOGY_NODES: usize = 32_768;
+// Cquery sections share 2M visits and 64 MiB of emitted bytes.
+const CQUERY_VISITS: usize = 2_000_000;
+const CQUERY_BYTES: usize = 64 << 20;
+const TOPOLOGY_VISITS: usize = 1_150_000;
+const TOPOLOGY_BYTES: usize = 34 << 20;
+const PROVIDER_IDENTITY_SECTION: &str = "selected_provider_identities";
+const CRATE_INFO_FIELD_SECTION: &str = "selected_rules_rust_crate_fields";
+const OUTPUT_GROUP_ROOT_SECTION: &str = "selected_output_group_roots";
+type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+/// First occurrence orders configuration IDs. Digests and process-local
+/// addresses route lookups; every distinct backing is checked by exact bytes.
+#[derive(Default)]
+pub(super) struct ReceiptConfigurations {
+    rows: Vec<Arc<[u8]>>,
+    by_digest: BTreeMap<[u8; 32], u32>,
+    by_backing: BTreeMap<usize, (Arc<[u8]>, u32)>,
+    storage_bytes: usize,
+    memo_bytes: usize,
+    work_bytes: usize,
+}
+
+impl ReceiptConfigurations {
+    pub(super) fn register(&mut self, bytes: &Arc<[u8]>) -> Result<u32, GraphReceiptError> {
+        if bytes.is_empty() {
+            return Err(GraphReceiptError::Unsupported(
+                "empty configuration identity",
+            ));
+        }
+        let address = bytes.as_ptr() as usize;
+        if let Some((known, id)) = self.by_backing.get(&address)
+            && Arc::ptr_eq(known, bytes)
+        {
+            return Ok(*id);
+        }
+        self.work_bytes = self
+            .work_bytes
+            .checked_add(bytes.len().saturating_mul(2))
+            .filter(|total| *total <= CONFIGURATION_WORK_BYTES)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        let digest: [u8; 32] = Sha256::digest(bytes.as_ref()).into();
+        let id = if let Some(&id) = self.by_digest.get(&digest) {
+            if self.rows[id as usize].as_ref() != bytes.as_ref() {
+                return Err(GraphReceiptError::Unsupported(
+                    "ambiguous configuration digest",
+                ));
+            }
+            id
+        } else {
+            if self.rows.len() == CONFIGURATIONS {
+                return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+            }
+            self.storage_bytes = self
+                .storage_bytes
+                .checked_add(bytes.len())
+                .filter(|total| *total <= CONFIGURATION_BYTES)
+                .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+            let id = self.rows.len() as u32;
+            self.rows.push(bytes.clone());
+            self.by_digest.insert(digest, id);
+            id
+        };
+        if self.by_backing.len() < MEMO_BACKINGS
+            && let Some(total) = self.memo_bytes.checked_add(bytes.len())
+            && total <= CONFIGURATION_BYTES
+        {
+            self.by_backing.insert(address, (bytes.clone(), id));
+            self.memo_bytes = total;
+        }
+        Ok(id)
+    }
+
+    pub(super) fn finish(
+        self,
+        verb: GraphReceiptVerb,
+    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let mut writer = GraphReceiptWriter::new(
+            verb,
+            CONFIGURATION_SECTION,
+            GraphReceiptLimits::new(CONFIGURATIONS, CONFIGURATION_VISITS, CONFIGURATION_BYTES, 4),
+        )?;
+        for (id, bytes) in self.rows.iter().enumerate() {
+            writer.record(1, |record| {
+                record.field(1, |value| value.u32(id as u32))?;
+                record.field(2, |value| write_configuration_bytes(value, bytes))
+            })?;
+        }
+        writer.finish()
+    }
+}
+
+pub(super) fn write_configuration_bytes(value: GraphReceiptValue<'_>, bytes: &[u8]) -> Written {
+    value.bytes(bytes)
+}
+
+pub(super) fn write_label(value: GraphReceiptValue<'_>, label: &CanonicalLabel) -> Written {
+    value.record(1, |record| {
+        record.field(1, |value| value.text(label.package().repo().as_str()))?;
+        record.field(2, |value| value.text(label.package().package().as_str()))?;
+        record.field(3, |value| value.text(label.target().as_str()))?;
+        record.field(4, |value| match label.mapping_id() {
+            Some(id) => value.present(|value| value.text(id.as_str())),
+            None => value.absent(),
+        })
+    })
+}
+
+pub(super) fn write_artifact_owner(
+    value: GraphReceiptValue<'_>,
+    owner: &AnalysisConfiguredTargetKey,
+    configuration: u32,
+) -> Written {
+    value.record(1, |record| {
+        record.field(1, |value| write_label(value, owner.label()))?;
+        record.field(2, |value| value.u32(configuration))?;
+        record.field(3, |value| {
+            write_optional_label(value, owner.toolchain_execution_platform().map(Arc::as_ref))
+        })
+    })
+}
+
+fn write_optional_label(value: GraphReceiptValue<'_>, label: Option<&CanonicalLabel>) -> Written {
+    match label {
+        Some(label) => value.present(|value| write_label(value, label)),
+        None => value.absent(),
+    }
+}
+
+fn write_node_key(
+    value: GraphReceiptValue<'_>,
+    key: &ConfiguredNodeKey,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    value.record(1, |record| {
+        record.field(1, |value| write_label(value, key.label()))?;
+        record.field(2, |value| match key.configured_target() {
+            None => value.absent(),
+            Some(key) => value.present(|value| {
+                value.record(1, |record| {
+                    let configuration = key.configuration().slug_configuration().ok_or(
+                        GraphReceiptError::Unsupported("opaque configured query key"),
+                    )?;
+                    let id = configurations.register(configuration.canonical_bytes_backing())?;
+                    record.field(1, |value| value.u32(id))?;
+                    record.field(2, |value| value.boolean(key.should_apply_rule_transition()))?;
+                    record.field(3, |value| {
+                        write_optional_label(
+                            value,
+                            key.toolchain_execution_platform().map(Arc::as_ref),
+                        )
+                    })
+                })
+            }),
+        })
+    })
+}
+
+fn write_exec_group(value: GraphReceiptValue<'_>, group: &ConfiguredExecGroup) -> Written {
+    match group {
+        ConfiguredExecGroup::Default => value.record(1, |_| Ok(())),
+        ConfiguredExecGroup::Named(name) => {
+            value.record(2, |row| row.field(1, |value| value.text(name)))
+        }
+        ConfiguredExecGroup::Automatic(label) => {
+            value.record(3, |row| row.field(1, |value| write_label(value, label)))
+        }
+    }
+}
+
+fn write_attribute_dependency(
+    value: GraphReceiptValue<'_>,
+    dependency: &ConfiguredAttributeDependency,
+) -> Written {
+    match dependency {
+        ConfiguredAttributeDependency::Target => value.record(1, |_| Ok(())),
+        ConfiguredAttributeDependency::Exec(group) => value.record(2, |row| {
+            row.field(1, |value| write_exec_group(value, group))
+        }),
+        ConfiguredAttributeDependency::Starlark {
+            outputs,
+            exec_group,
+        } => value.record(3, |row| {
+            row.field(1, |value| {
+                value.sequence(outputs.len(), |items| {
+                    for label in outputs.iter() {
+                        items.item(|value| write_label(value, label))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(2, |value| match exec_group {
+                Some(group) => value.present(|value| write_exec_group(value, group)),
+                None => value.absent(),
+            })
+        }),
+    }
+}
+
+fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> Written {
+    use ConfiguredEdgeKind::*;
+    match kind {
+        Attribute {
+            attribute,
+            index,
+            hidden,
+            dependency,
+        } => value.record(1, |row| {
+            row.field(1, |value| value.text(attribute))?;
+            row.field(2, |value| value.u32(*index))?;
+            row.field(3, |value| value.boolean(*hidden))?;
+            row.field(4, |value| write_attribute_dependency(value, dependency))
+        }),
+        AliasActual { rule_class } => value.record(2, |row| {
+            row.field(1, |value| match rule_class {
+                Some(class) => value.present(|value| value.text(class)),
+                None => value.absent(),
+            })
+        }),
+        GeneratedBy => value.record(3, |_| Ok(())),
+        Source => value.record(4, |_| Ok(())),
+        DeclaringVisibility => value.record(5, |_| Ok(())),
+        PackageGroupInclude { index } => {
+            value.record(6, |row| row.field(1, |value| value.u32(*index)))
+        }
+        ToolchainRequirement => value.record(7, |_| Ok(())),
+        SelectedToolchainImplementation => value.record(8, |_| Ok(())),
+        CandidateExecutionPlatform { index } => {
+            value.record(9, |row| row.field(1, |value| value.u32(*index)))
+        }
+        HostPlatform => value.record(10, |_| Ok(())),
+        PlatformConstraint { index } => {
+            value.record(11, |row| row.field(1, |value| value.u32(*index)))
+        }
+        ConstraintSetting => value.record(12, |_| Ok(())),
+        FunctionTransitionAllowlist => value.record(13, |_| Ok(())),
+    }
+}
+
+fn write_edge(
+    value: GraphReceiptValue<'_>,
+    edge: &ConfiguredEdge,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    value.record(1, |row| {
+        row.field(1, |value| {
+            write_node_key(value, edge.target(), configurations)
+        })?;
+        row.field(2, |value| write_edge_kind(value, edge.kind()))
+    })
+}
+
+fn node_kind(kind: &ConfiguredNodeKind) -> u32 {
+    match kind {
+        ConfiguredNodeKind::Rule => 1,
+        ConfiguredNodeKind::Alias => 2,
+        ConfiguredNodeKind::SourceFile => 3,
+        ConfiguredNodeKind::GeneratedFile => 4,
+        ConfiguredNodeKind::PackageGroup => 5,
+        ConfiguredNodeKind::Platform => 6,
+        ConfiguredNodeKind::ConstraintValue => 7,
+        ConfiguredNodeKind::ConstraintSetting => 8,
+        ConfiguredNodeKind::ToolchainType => 9,
+        ConfiguredNodeKind::ToolchainDeclaration => 10,
+        ConfiguredNodeKind::ConfigSetting => 11,
+    }
+}
+
+fn write_provider_identity(value: GraphReceiptValue<'_>, identity: &ProviderIdentity) -> Written {
+    match identity {
+        ProviderIdentity::Builtin(name) => {
+            value.record(1, |row| row.field(1, |value| value.text(name)))
+        }
+        ProviderIdentity::User(id) => value.record(2, |row| {
+            row.field(1, |value| value.text(id.source_label()))?;
+            row.field(2, |value| value.text(id.exported_name()))
+        }),
+    }
+}
+
+fn rust_crate_info_identity() -> ProviderIdentity {
+    ProviderIdentity::user(
+        ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "CrateInfo")
+            .expect("pinned CrateInfo identity"),
+    )
+}
+
+fn write_crate_file(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    if matches!(artifact, AnalysisArtifact::Derived { output, .. } if output.kind() != ActionOutputKind::File)
+    {
+        return Err(GraphReceiptError::Unsupported(
+            "CrateInfo requires a regular File",
+        ));
+    }
+    write_artifact(value, artifact, configurations)
+}
+
+fn write_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    match artifact {
+        AnalysisArtifact::Source(label) => {
+            value.record(1, |row| row.field(1, |value| write_label(value, label)))
+        }
+        AnalysisArtifact::Derived { owner, output } => {
+            let owner_id = configurations.register(owner.configuration_backing())?;
+            let root = output.root();
+            let root_id =
+                configurations.register(root.configuration().canonical_bytes_backing())?;
+            value.record(2, |row| {
+                row.field(1, |value| write_artifact_owner(value, owner, owner_id))?;
+                row.field(2, |value| value.u32(root_id))?;
+                row.field(3, |value| value.text(root.path()))?;
+                row.field(4, |value| value.text(output.root_relative_path()))?;
+                row.field(5, |value| {
+                    value.boolean(output.metadata() == ActionOutputMetadata::Constant)
+                })?;
+                row.field(6, |value| {
+                    value.u32(match output.kind() {
+                        ActionOutputKind::File => 1,
+                        ActionOutputKind::Directory => 2,
+                        ActionOutputKind::Symlink => 3,
+                        ActionOutputKind::RunfilesTree => 4,
+                    })
+                })
+            })
+        }
+        AnalysisArtifact::WorkspaceStatus(_) => Err(GraphReceiptError::Unsupported(
+            "workspace status artifact receipt",
+        )),
+    }
+}
+
+// The pinned rules_rust 0.73.0 CrateInfo schema and constructors declare
+// these collection shapes. Memo keys guard the original or native occurrence.
+#[derive(PartialEq, Eq, Hash)]
+enum CrateCollection {
+    Original(PublishedValueIdentity),
+    Native(AnalysisProjectionIdentity),
+}
+
+type CrateCollections = SmallMap<CrateCollection, ()>;
+const MAX_CRATE_COLLECTIONS: usize = 8_192;
+
+fn crate_collections() -> Result<CrateCollections, GraphReceiptError> {
+    CrateCollections::storage_bytes_for_capacity(MAX_CRATE_COLLECTIONS)
+        .filter(|&bytes| bytes <= 1 << 20)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    Ok(CrateCollections::with_capacity(MAX_CRATE_COLLECTIONS))
+}
+
+fn write_crate_collection(
+    value: GraphReceiptValue<'_>,
+    name: &str,
+    field: &AnalysisValue,
+    configurations: &mut ReceiptConfigurations,
+    collections: &mut CrateCollections,
+) -> Written {
+    let key = match field.original_origin() {
+        Some(original) => CrateCollection::Original(original.identity()),
+        None => CrateCollection::Native(
+            field
+                .container_identity()
+                .ok_or(GraphReceiptError::Unsupported("CrateInfo collection type"))?,
+        ),
+    };
+    let id = if let Some(id) = collections.get_index_of(&key) {
+        id
+    } else {
+        let id = collections.len();
+        if id == MAX_CRATE_COLLECTIONS {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+        }
+        collections.insert(key, ());
+        id
+    };
+    value.record(1, |row| {
+        row.field(1, |value| value.u32(id as u32))?;
+        row.field(2, |value| match (name, field.kind()) {
+            ("cfgs" | "rustc_env_files", AnalysisValueKind::List(values)) => {
+                value.sequence(values.len(), |items| {
+                    for member in values {
+                        items.item(|value| match (name, member.kind()) {
+                            ("cfgs", AnalysisValueKind::String(text)) => value.text(text),
+                            ("rustc_env_files", AnalysisValueKind::Artifact(file)) => {
+                                write_crate_file(value, file, configurations)
+                            }
+                            _ => Err(GraphReceiptError::Unsupported(
+                                "CrateInfo list element type",
+                            )),
+                        })?;
+                    }
+                    Ok(())
+                })
+            }
+            ("rustc_env", AnalysisValueKind::Dictionary(entries)) => {
+                value.sequence(entries.len(), |items| {
+                    for (key, bound) in entries {
+                        let (AnalysisValueKind::String(key), AnalysisValueKind::String(bound)) =
+                            (key.kind(), bound.kind())
+                        else {
+                            return Err(GraphReceiptError::Unsupported("CrateInfo env entry type"));
+                        };
+                        items.item(|value| {
+                            value.record(1, |entry| {
+                                entry.field(1, |value| value.text(key))?;
+                                entry.field(2, |value| value.text(bound))
+                            })
+                        })?;
+                    }
+                    Ok(())
+                })
+            }
+            _ => Err(GraphReceiptError::Unsupported("CrateInfo collection type")),
+        })
+    })
+}
+
+const REQUIRED_CRATE_FIELDS: [&str; 7] =
+    ["owner", "name", "type", "edition", "root", "output", "data"];
+
+/// The mask uses the emitted retained field order. A set bit denotes a field
+/// whose name was recorded but whose payload has not been admitted.
+fn write_crate_info_fields(
+    value: GraphReceiptValue<'_>,
+    provider: &ProviderOccurrence,
+    configurations: &mut ReceiptConfigurations,
+    artifact_depsets: &mut ArtifactDepsets,
+    collections: &mut CrateCollections,
+) -> Written {
+    let fields = provider.fields();
+    if fields.len() > u64::BITS as usize {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+    }
+    if REQUIRED_CRATE_FIELDS
+        .iter()
+        .any(|name| !fields.contains_key(*name))
+    {
+        return Err(GraphReceiptError::Unsupported(
+            "missing admitted CrateInfo field",
+        ));
+    }
+    value.record(1, |row| {
+        let mut remaining = 0u64;
+        row.field(1, |value| {
+            value.sequence(fields.len(), |items| {
+                for (slot, (name, _)) in fields.iter().enumerate() {
+                    if !matches!(
+                        name.as_str(),
+                        "owner"
+                            | "name"
+                            | "type"
+                            | "edition"
+                            | "root"
+                            | "output"
+                            | "data"
+                            | "root_path"
+                            | "wrapped_crate_type"
+                            | "metadata"
+                            | "rustc_output"
+                            | "rustc_rmeta_output"
+                            | "std_dylib"
+                            | "is_test"
+                            | "metadata_supports_pipelining"
+                            | "compile_data"
+                            | "srcs"
+                            | "cfgs"
+                            | "rustc_env"
+                            | "rustc_env_files"
+                    ) {
+                        remaining |= 1 << slot;
+                    }
+                    items.item(|value| value.text(name))?;
+                }
+                Ok(())
+            })
+        })?;
+        let covered = fields.len() - remaining.count_ones() as usize;
+        row.field(2, |value| value.u64(remaining))?;
+        row.field(3, |value| {
+            value.sequence(covered, |items| {
+                for (slot, (name, field)) in fields.iter().enumerate() {
+                    if remaining & (1 << slot) != 0 {
+                        continue;
+                    }
+                    items.item(|value| match (name.as_str(), field.kind()) {
+                        ("owner", AnalysisValueKind::Label(label)) => write_label(value, label),
+                        (
+                            "name" | "type" | "edition" | "root_path",
+                            AnalysisValueKind::String(text),
+                        ) => value.text(text),
+                        ("wrapped_crate_type", AnalysisValueKind::String(text)) => {
+                            value.present(|value| value.text(text))
+                        }
+                        ("root" | "output" | "std_dylib", AnalysisValueKind::Artifact(file)) => {
+                            write_crate_file(value, file, configurations)
+                        }
+                        (
+                            "metadata" | "rustc_output" | "rustc_rmeta_output",
+                            AnalysisValueKind::Artifact(file),
+                        ) => value.present(|value| write_crate_file(value, file, configurations)),
+                        (
+                            "metadata" | "rustc_output" | "rustc_rmeta_output"
+                            | "wrapped_crate_type",
+                            AnalysisValueKind::None,
+                        ) => value.absent(),
+                        (
+                            "is_test" | "metadata_supports_pipelining",
+                            AnalysisValueKind::Boolean(flag),
+                        ) => value.boolean(flag),
+                        ("data" | "compile_data" | "srcs", AnalysisValueKind::Depset(data)) => {
+                            artifact_depsets.write_root(value, data)
+                        }
+                        (name @ ("cfgs" | "rustc_env" | "rustc_env_files"), _) => {
+                            write_crate_collection(value, name, field, configurations, collections)
+                        }
+                        _ => Err(GraphReceiptError::Unsupported("CrateInfo field type")),
+                    })?;
+                }
+                Ok(())
+            })
+        })
+    })
+}
+
+/// Retained edges cover each selected configured node's ordered edge records,
+/// including implicit edges and endpoints outside the selected result set.
+/// CrateInfo has partial field coverage. OutputGroupInfo has complete named
+/// roots and native artifact DAG coverage. The unprojected total remains
+/// conservative because frozen carrier payloads are outside this projection.
+#[derive(Debug)]
+pub(super) struct CqueryGraphReceipt {
+    pub(super) configurations: GraphReceiptDigest,
+    pub(super) topology: GraphReceiptDigest,
+    pub(super) filtered_topology: GraphReceiptDigest,
+    pub(super) provider_identities: GraphReceiptDigest,
+    pub(super) crate_info_fields: GraphReceiptDigest,
+    pub(super) output_group_roots: GraphReceiptDigest,
+    pub(super) artifact_depsets: GraphReceiptDigest,
+    native_default: native_default::NativeDefaultReceipt,
+    pub(super) provider_payloads_unprojected: usize,
+}
+
+impl CqueryCommandEvaluation {
+    /// Project bounded receipt sections from this accepted configured selection.
+    pub fn bootstrap_graph_receipt_stderr(&self) -> Result<String, CqueryCommandError> {
+        let receipt = cquery_receipt(self).map_err(CqueryCommandError::infrastructure)?;
+        let mut stderr = String::new();
+        for (section, digest) in [
+            (CONFIGURATION_SECTION, receipt.configurations),
+            (RETAINED_EDGES_SECTION, receipt.topology),
+            (FILTERED_TOPOLOGY_SECTION, receipt.filtered_topology),
+            (PROVIDER_IDENTITY_SECTION, receipt.provider_identities),
+            (CRATE_INFO_FIELD_SECTION, receipt.crate_info_fields),
+            (OUTPUT_GROUP_ROOT_SECTION, receipt.output_group_roots),
+            (artifact_depsets::SECTION, receipt.artifact_depsets),
+            (native_default::SECTION, receipt.native_default.digest),
+        ] {
+            let row = digest
+                .terminal_json(GraphReceiptVerb::Cquery, section)
+                .map_err(CqueryCommandError::infrastructure)?;
+            stderr.push_str(&row);
+        }
+        writeln!(
+            stderr,
+            concat!(
+                r#"{{"slug_graph_coverage":{{"version":{},"verb":"cquery","provider_payloads_unprojected":{},"#,
+                r#""native_default_auxiliary_unprojected":{},"native_default_artifact_provenance_unprojected":{},"#,
+                r#""native_default_wrappers_unprojected":{}}}}}"#,
+            ),
+            GRAPH_RECEIPT_VERSION,
+            receipt.provider_payloads_unprojected,
+            receipt.native_default.auxiliary_unprojected,
+            receipt.native_default.artifact_provenance_unprojected,
+            receipt.native_default.wrappers_unprojected,
+        )
+        .unwrap();
+        Ok(stderr)
+    }
+}
+
+fn selected_filtered_topology(
+    evaluation: &CqueryCommandEvaluation,
+    configurations: &mut ReceiptConfigurations,
+) -> Result<GraphReceiptDigest, GraphReceiptError> {
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        FILTERED_TOPOLOGY_SECTION,
+        GraphReceiptLimits::new(TOPOLOGY_NODES + 1, TOPOLOGY_VISITS, TOPOLOGY_BYTES, 20),
+    )?;
+    for analysis in evaluation.analyses() {
+        writer.record(1, |row| {
+            row.field(1, |value| {
+                write_node_key(value, analysis.key(), configurations)
+            })?;
+            row.field(2, |value| {
+                let occurrences = || evaluation.graph_occurrences(analysis);
+                value.sequence(occurrences().count(), |items| {
+                    for (edge, index) in occurrences() {
+                        let index = u32::try_from(index)
+                            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                        items.item(|value| {
+                            value.record(1, |edge_record| {
+                                edge_record.field(1, |value| value.u32(index))?;
+                                edge_record.field(2, |value| write_edge_kind(value, edge.kind()))
+                            })
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+    }
+    // Bind the canonical bytes of the configurations used by these nodes before
+    // retained-only edges register any other configuration.
+    writer.record(2, |row| {
+        row.field(1, |value| {
+            value.sequence(configurations.rows.len(), |items| {
+                for bytes in &configurations.rows {
+                    items.item(|value| write_configuration_bytes(value, bytes))?;
+                }
+                Ok(())
+            })
+        })
+    })?;
+    writer.finish()
+}
+
+pub(super) fn cquery_receipt(
+    evaluation: &CqueryCommandEvaluation,
+) -> Result<CqueryGraphReceipt, GraphReceiptError> {
+    let mut configurations = ReceiptConfigurations::default();
+    let filtered_topology = selected_filtered_topology(evaluation, &mut configurations)?;
+    let mut topology = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        RETAINED_EDGES_SECTION,
+        GraphReceiptLimits::new(
+            TOPOLOGY_NODES,
+            TOPOLOGY_VISITS - filtered_topology.visits,
+            TOPOLOGY_BYTES - filtered_topology.encoded_bytes,
+            20,
+        ),
+    )?;
+    let mut provider_identities = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        PROVIDER_IDENTITY_SECTION,
+        GraphReceiptLimits::new(32_768, 440_000, 10 * 1024 * 1024, 12),
+    )?;
+    let mut crate_info_fields = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        CRATE_INFO_FIELD_SECTION,
+        GraphReceiptLimits::new(32_768, 100_000, 4 * 1024 * 1024, 12),
+    )?;
+    let mut output_group_roots = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        OUTPUT_GROUP_ROOT_SECTION,
+        GraphReceiptLimits::new(32_768, 80_000, 2 * 1024 * 1024, 12),
+    )?;
+    let mut artifact_depsets = ArtifactDepsets::new()?;
+    let crate_info_identity = rust_crate_info_identity();
+    let mut crate_collections = crate_collections()?;
+    let mut provider_payloads_unprojected = 0usize;
+    for (index, analysis) in evaluation.analyses().enumerate() {
+        let index =
+            u32::try_from(index).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        topology.record(1, |row| {
+            row.field(1, |value| value.u32(index))?;
+            row.field(2, |value| {
+                write_node_key(value, analysis.key(), &mut configurations)
+            })?;
+            row.field(3, |value| {
+                write_node_key(value, analysis.actual_target(), &mut configurations)
+            })?;
+            row.field(4, |value| value.u32(node_kind(analysis.kind())))?;
+            row.field(5, |value| match analysis.rule_capability() {
+                Some(capability) => value.present(|value| value.text(&capability.rule_class)),
+                None => value.absent(),
+            })?;
+            row.field(6, |value| {
+                value.sequence(analysis.edges().len(), |items| {
+                    for edge in analysis.edges() {
+                        items.item(|value| write_edge(value, edge, &mut configurations))?;
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        let providers = analysis.providers();
+        provider_identities.record(1, |row| {
+            row.field(1, |value| value.u32(index))?;
+            row.field(2, |value| {
+                value.sequence(providers.len(), |items| {
+                    for (identity, _) in providers.iter() {
+                        items.item(|value| write_provider_identity(value, identity))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(3, |value| value.u64(providers.len() as u64))
+        })?;
+        for (ordinal, (identity, provider)) in providers.iter().enumerate() {
+            if let ProviderValue::OutputGroupInfo(provider) = provider {
+                let ordinal = u32::try_from(ordinal)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                output_group_roots.record(1, |row| {
+                    row.field(1, |value| value.u32(index))?;
+                    row.field(2, |value| value.u32(ordinal))?;
+                    row.field(3, |value| {
+                        let groups = provider.groups();
+                        value.sequence(groups.len(), |items| {
+                            for (name, root) in groups {
+                                items.item(|value| {
+                                    value.record(1, |group| {
+                                        group.field(1, |value| value.text(name))?;
+                                        group.field(2, |value| {
+                                            artifact_depsets.write_root(value, root)
+                                        })
+                                    })
+                                })?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })?;
+                continue;
+            }
+            if identity != &crate_info_identity {
+                continue;
+            }
+            let ProviderValue::Occurrence(provider) = provider else {
+                return Err(GraphReceiptError::Unsupported(
+                    "CrateInfo must be a provider occurrence",
+                ));
+            };
+            let ordinal = u32::try_from(ordinal)
+                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+            crate_info_fields.record(1, |row| {
+                row.field(1, |value| value.u32(index))?;
+                row.field(2, |value| value.u32(ordinal))?;
+                row.field(3, |value| write_provider_identity(value, identity))?;
+                row.field(4, |value| {
+                    write_crate_info_fields(
+                        value,
+                        provider,
+                        &mut configurations,
+                        &mut artifact_depsets,
+                        &mut crate_collections,
+                    )
+                })
+            })?;
+        }
+        provider_payloads_unprojected = provider_payloads_unprojected
+            .checked_add(providers.len())
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    }
+    let topology = topology.finish()?;
+    let provider_identities = provider_identities.finish()?;
+    let crate_info_fields = crate_info_fields.finish()?;
+    let output_group_roots = output_group_roots.finish()?;
+    let sealed = [
+        topology,
+        filtered_topology,
+        provider_identities,
+        crate_info_fields,
+        output_group_roots,
+    ];
+    let visits = sealed.iter().map(|row| row.visits).sum::<usize>();
+    let bytes = sealed.iter().map(|row| row.encoded_bytes).sum::<usize>();
+    // Keep room for the configuration and shared artifact tables, which are
+    // sealed only after every native provider root has registered.
+    let native_visits =
+        (CQUERY_VISITS - CONFIGURATION_VISITS - artifact_depsets::MAX_ENCODED_VISITS)
+            .checked_sub(visits)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    let native_bytes = (CQUERY_BYTES - CONFIGURATION_BYTES - artifact_depsets::MAX_ENCODED_BYTES)
+        .checked_sub(bytes)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    let native_default = native_default::capture(
+        evaluation,
+        &mut configurations,
+        &mut artifact_depsets,
+        native_visits,
+        native_bytes,
+    )?;
+    let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
+    Ok(CqueryGraphReceipt {
+        configurations: configurations.finish(GraphReceiptVerb::Cquery)?,
+        topology,
+        filtered_topology,
+        provider_identities,
+        crate_info_fields,
+        output_group_roots,
+        artifact_depsets,
+        provider_payloads_unprojected: provider_payloads_unprojected - native_default.projected,
+        native_default,
+    })
+}
+
+#[test]
+fn configuration_receipt_reuses_only_equal_complete_bytes() {
+    let mut configurations = ReceiptConfigurations::default();
+    let first: Arc<[u8]> = Arc::from(b"opt".as_slice());
+    let equal: Arc<[u8]> = Arc::from(b"opt".as_slice());
+    let distinct: Arc<[u8]> = Arc::from(b"dbg".as_slice());
+    assert!(!Arc::ptr_eq(&first, &equal));
+    assert_eq!(configurations.register(&first).unwrap(), 0);
+    let first_work = configurations.work_bytes;
+    assert_eq!(configurations.register(&first).unwrap(), 0);
+    assert_eq!(configurations.work_bytes, first_work);
+    assert_eq!(configurations.register(&equal).unwrap(), 0);
+    assert!(configurations.work_bytes > first_work);
+    assert_eq!(configurations.register(&distinct).unwrap(), 1);
+    assert_eq!(
+        configurations
+            .finish(GraphReceiptVerb::Cquery)
+            .unwrap()
+            .rows,
+        2
+    );
+}
+
+#[test]
+fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
+    let digest = |index| {
+        let mut configurations = ReceiptConfigurations::default();
+        let target = ConfiguredNodeKey::null(CanonicalLabel::parse("@@//:leaf").unwrap());
+        let edge = ConfiguredEdge::new(
+            target,
+            ConfiguredEdgeKind::Attribute {
+                attribute: "deps".into(),
+                index,
+                hidden: false,
+                dependency: ConfiguredAttributeDependency::Target,
+            },
+        );
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "edge_test",
+            GraphReceiptLimits::new(1, 128, 4_096, 12),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| {
+                row.field(1, |value| write_edge(value, &edge, &mut configurations))
+            })
+            .unwrap();
+        writer.finish().unwrap()
+    };
+    assert_ne!(digest(1).sha256, digest(2).sha256);
+}
+
+#[test]
+fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let configuration = SlugConfiguration::default_target(&host).unwrap();
+    let output = ActionOutput::new(
+        DerivedArtifactRoot::bin(configuration.clone()).unwrap(),
+        "pkg/probe",
+        ActionOutputKind::File,
+    );
+    let digest = |edition: &str, output_owner: &str, data_path: &str, cfg: &str| {
+        let data = AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse(data_path).unwrap(),
+            ))],
+            Vec::new(),
+        )
+        .unwrap();
+        let provider = ProviderOccurrence::new(
+            rust_crate_info_identity(),
+            [
+                (
+                    "owner",
+                    AnalysisValue::label(CanonicalLabel::parse("@@//pkg:probe").unwrap()),
+                ),
+                ("name", AnalysisValue::string("probe")),
+                ("type", AnalysisValue::string("bin")),
+                ("edition", AnalysisValue::string(edition)),
+                (
+                    "root",
+                    AnalysisValue::artifact(AnalysisArtifact::Source(
+                        CanonicalLabel::parse("@@//pkg:main.rs").unwrap(),
+                    )),
+                ),
+                (
+                    "output",
+                    AnalysisValue::artifact(AnalysisArtifact::Derived {
+                        owner: AnalysisConfiguredTargetKey::new(
+                            CanonicalLabel::parse(output_owner).unwrap(),
+                            configuration.canonical_bytes_backing().clone(),
+                        ),
+                        output: output.clone(),
+                    }),
+                ),
+                ("data", AnalysisValue::depset(data)),
+                (
+                    "cfgs",
+                    AnalysisValue::list(vec![AnalysisValue::string(cfg)]),
+                ),
+                ("metadata", AnalysisValue::none()),
+                ("root_path", AnalysisValue::string("")),
+                ("is_test", AnalysisValue::boolean(false)),
+                (
+                    "deps",
+                    AnalysisValue::depset(AnalysisDepset::empty(DepsetOrder::Default)),
+                ),
+            ],
+        );
+        let mut configurations = ReceiptConfigurations::default();
+        let mut artifact_depsets = ArtifactDepsets::new().unwrap();
+        let mut crate_collections = crate_collections().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "crate_info_test",
+            GraphReceiptLimits::new(1, 256, 4096, 12),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| {
+                row.field(1, |value| {
+                    write_crate_info_fields(
+                        value,
+                        &provider,
+                        &mut configurations,
+                        &mut artifact_depsets,
+                        &mut crate_collections,
+                    )
+                })
+            })
+            .unwrap();
+        (
+            writer.finish().unwrap().sha256,
+            artifact_depsets.finish(&mut configurations).unwrap().sha256,
+        )
+    };
+    let first = digest("2024", "@@//pkg:probe", "@@//pkg:data", "flag-a");
+    assert_eq!(
+        first,
+        digest("2024", "@@//pkg:probe", "@@//pkg:data", "flag-a")
+    );
+    assert_ne!(
+        first.0,
+        digest("2021", "@@//pkg:probe", "@@//pkg:data", "flag-a").0
+    );
+    assert_ne!(
+        first.0,
+        digest("2024", "@@other+//pkg:probe", "@@//pkg:data", "flag-a").0
+    );
+    assert_ne!(
+        first.1,
+        digest("2024", "@@//pkg:probe", "@@//pkg:changed", "flag-a").1
+    );
+    assert_ne!(
+        first.0,
+        digest("2024", "@@//pkg:probe", "@@//pkg:data", "flag-b").0
+    );
+}

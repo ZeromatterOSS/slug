@@ -565,6 +565,7 @@ impl Daemon {
             order,
             output_format,
             graph_factored,
+            false,
             policy,
             command_policy,
             environment_policy,
@@ -582,6 +583,7 @@ impl Daemon {
         order: QueryOrder,
         output_format: &str,
         graph_factored: bool,
+        slug_graph_receipt: bool,
         policy: QueryPolicy,
         command_policy: BzlmodCommandPolicyKey,
         environment_policy: BzlmodEnvironmentPolicyKey,
@@ -591,10 +593,19 @@ impl Daemon {
         raw_distdirs: &[String],
         repository_cache: Option<&str>,
     ) -> QueryResult {
-        let completion = match output_format {
-            "text" | "label" | "graph" | "package" => QueryOutputCompletion::Standard,
-            "label_kind" => QueryOutputCompletion::LabelKind,
-            other => {
+        let completion = match (output_format, slug_graph_receipt) {
+            ("text" | "label" | "graph" | "package", false) => QueryOutputCompletion::Standard,
+            ("text" | "label" | "graph" | "package", true) => {
+                QueryOutputCompletion::BootstrapDepsReceipt
+            }
+            ("label_kind", false) => QueryOutputCompletion::LabelKind,
+            ("label_kind", true) => {
+                return QueryResult::error(
+                    2,
+                    "--output=label_kind is incompatible with the loading graph receipt",
+                );
+            }
+            (other, _) => {
                 return QueryResult::error(
                     2,
                     &format!("output format '{other}' is not supported by loading query"),
@@ -650,6 +661,11 @@ impl Daemon {
         let published = accepted
             .project(|terminal| match terminal.as_ref() {
                 Ok(output) => {
+                    let stderr = if slug_graph_receipt {
+                        output.loading_graph_receipt_stderr()
+                    } else {
+                        String::new()
+                    };
                     let stdout = match output_format {
                         "text" | "label" => output.stdout(),
                         "graph" => output.graph_stdout(graph_factored, order.is_full()),
@@ -657,7 +673,7 @@ impl Daemon {
                         "package" => output.package_stdout(),
                         _ => unreachable!("output format was validated before evaluation"),
                     };
-                    TerminalOutput::new(0, stdout, String::new())
+                    TerminalOutput::new(0, stdout, stderr)
                 }
                 Err(error) => TerminalOutput::new(
                     error.exit_code,
@@ -745,6 +761,48 @@ impl Daemon {
         raw_distdirs: &[String],
         repository_cache: Option<&str>,
     ) -> QueryResult {
+        self.cquery_with_receipt_option(
+            expression,
+            include_implicit,
+            include_tool,
+            output,
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+            raw_distdirs,
+            repository_cache,
+            false,
+        )
+    }
+
+    pub(crate) fn cquery_with_receipt_option(
+        &mut self,
+        expression: &str,
+        include_implicit: bool,
+        include_tool: bool,
+        output: crate::server::CqueryOutput,
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: Vec<String>,
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        raw_distdirs: &[String],
+        repository_cache: Option<&str>,
+        slug_graph_receipt: bool,
+    ) -> QueryResult {
+        if slug_graph_receipt {
+            if let Err(error) = self.runtime.require_cquery_bootstrap_graph_receipt(
+                expression,
+                include_implicit,
+                include_tool,
+            ) {
+                return cquery_error_result_for_terminal(&error, 0);
+            }
+        }
         if let crate::server::CqueryOutput::StarlarkFile { name, source } = &output {
             if let Err(error) = validate_cquery_starlark_source(name, source) {
                 return cquery_error_result(&error, 0);
@@ -815,7 +873,21 @@ impl Daemon {
                     format_cquery_starlark_file(evaluation, &name, &source)
                 }
                 crate::server::CqueryOutput::Graph => {
-                    TerminalOutput::new(0, evaluation.graph_stdout(), String::new())
+                    let stderr = if slug_graph_receipt {
+                        match evaluation.bootstrap_graph_receipt_stderr() {
+                            Ok(stderr) => stderr,
+                            Err(error) => {
+                                return TerminalOutput::new(
+                                    error.exit_code(),
+                                    String::new(),
+                                    cquery_error_json(&error, invalidated),
+                                );
+                            }
+                        }
+                    } else {
+                        String::new()
+                    };
+                    TerminalOutput::new(0, evaluation.graph_stdout(), stderr)
                 }
             },
             Err(error) => match error.missing_stderr() {
@@ -883,6 +955,7 @@ impl Daemon {
             CommandConfigurationOverlay::default(),
             &[],
             None,
+            false,
         )
     }
 
@@ -899,6 +972,7 @@ impl Daemon {
         configuration_overlay: CommandConfigurationOverlay,
         raw_distdirs: &[String],
         repository_cache: Option<&str>,
+        slug_graph_receipt: bool,
     ) -> QueryResult {
         for occurrence in configuration_overlay.iter() {
             match occurrence {
@@ -960,7 +1034,7 @@ impl Daemon {
             .push(repository_environment.clone());
         let accepted = match self
             .runtime
-            .prepare_aquery_text_with_repository_environment_and_distdirs(
+            .prepare_aquery_terminal(
                 target,
                 scope,
                 text_options,
@@ -971,6 +1045,7 @@ impl Daemon {
                 repository_environment,
                 configuration_overlay,
                 archive_distdirs,
+                slug_graph_receipt,
             ) {
             Ok(accepted) => accepted,
             Err(error) => {
@@ -979,8 +1054,8 @@ impl Daemon {
             }
         };
         let published = accepted
-            .project(|terminal| match terminal.render() {
-                Ok(stdout) => TerminalOutput::new(0, stdout, String::new()),
+            .project(|terminal| match terminal.render_terminal() {
+                Ok((stdout, stderr)) => TerminalOutput::new(0, stdout, stderr),
                 Err(error) => {
                     let (_, exit_code) = error.terminal_error();
                     TerminalOutput::new(

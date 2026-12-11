@@ -94,6 +94,8 @@ pub use analysis_value::AnalysisDepset;
 pub use analysis_value::AnalysisDepsetGraphInput;
 pub use analysis_value::AnalysisDepsetGraphNode;
 pub use analysis_value::AnalysisDepsetGraphRow;
+#[doc(hidden)]
+pub use analysis_value::AnalysisDepsetNodeIdentity;
 pub use analysis_value::AnalysisDepsetInput;
 pub use analysis_value::AnalysisDepsetOccurrence;
 pub use analysis_value::AnalysisDepsetSuccessor;

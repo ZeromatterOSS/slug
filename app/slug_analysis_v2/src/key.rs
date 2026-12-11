@@ -330,7 +330,8 @@ impl ConfiguredTargetKey {
         &self.configuration
     }
 
-    pub(crate) fn should_apply_rule_transition(&self) -> bool {
+    #[doc(hidden)]
+    pub fn should_apply_rule_transition(&self) -> bool {
         self.should_apply_rule_transition
     }
 

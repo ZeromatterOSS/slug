@@ -134,6 +134,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
                 order_output: "auto".to_owned(),
                 output: "label".to_owned(),
                 graph_factored: true,
+                slug_graph_receipt: false,
                 strict_test_suite: false,
                 distdirs: Vec::new(),
                 repository_cache: None,
@@ -148,6 +149,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
             DaemonRequest::Aquery(AqueryRequest {
                 expression: "//:probe".to_owned(),
                 include_file_write_contents: false,
+                slug_graph_receipt: false,
                 configuration_overlay: Default::default(),
                 distdirs: Vec::new(),
                 repository_cache: None,
@@ -163,6 +165,7 @@ fn repository_environment_wire_is_canonical_redacted_and_never_falls_back() {
                 expression: "//:probe".to_owned(),
                 include_implicit: true,
                 include_tool: true,
+                slug_graph_receipt: false,
                 output: CqueryOutput::Label,
                 distdirs: Vec::new(),
                 repository_cache: None,
@@ -407,6 +410,7 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
         serde_json::to_string(&DaemonRequest::Aquery(AqueryRequest {
             expression: expression.to_owned(),
             include_file_write_contents: false,
+            slug_graph_receipt: false,
             configuration_overlay: Default::default(),
             distdirs: Vec::new(),
             repository_cache: None,
@@ -415,6 +419,15 @@ fn aquery_wire_revalidates_the_raw_expression_scope() {
         }))
         .unwrap()
     };
+
+    let bare_receipt = request("deps(//app/slug_cli_v2:slug)");
+    let mut receipt: serde_json::Value = serde_json::from_str(&bare_receipt).unwrap();
+    assert!(receipt["request"].get("slug_graph_receipt").is_none());
+    receipt["request"]["slug_graph_receipt"] = serde_json::Value::Bool(true);
+    let refused = handle_request(&mut daemon, &receipt.to_string());
+    assert_eq!(refused.exit_code, 2);
+    assert!(stderr_text(&refused.stderr).contains("requires the installed bootstrap profile"));
+    assert!(refused.stdout.is_empty());
 
     let invalid = handle_request(&mut daemon, &request("deps(//pkg:probe, 1)"));
     assert_eq!(invalid.exit_code, 2);
@@ -464,6 +477,7 @@ writer(name = 'probe', name_part = select({':selected': 'selected', '//condition
         serde_json::to_value(DaemonRequest::Aquery(AqueryRequest {
             expression: "mnemonic(\"(FileWrite|Missing)\", //pkg:probe)".to_owned(),
             include_file_write_contents: false,
+            slug_graph_receipt: false,
             configuration_overlay,
             distdirs,
             repository_cache: None,
@@ -764,6 +778,7 @@ fn retained_daemon_native_fdo_overlay_restores_a_b_a_without_source_invalidation
             expression: "deps(//pkg:probe, 1)".to_owned(),
             include_implicit: false,
             include_tool: true,
+            slug_graph_receipt: false,
             output: CqueryOutput::Label,
             distdirs: Vec::new(),
             repository_cache: None,
@@ -952,6 +967,7 @@ unprovided = rule(implementation = _unprovided)
             expression: "//pkg:subject".to_owned(),
             include_implicit: true,
             include_tool: true,
+            slug_graph_receipt: false,
             output: CqueryOutput::Label,
             distdirs: Vec::new(),
             repository_cache: None,
@@ -1260,6 +1276,7 @@ fn tagged_query_protocol_carries_output_and_preserves_old_request_defaults() {
         order_output: "full".to_owned(),
         output: "graph".to_owned(),
         graph_factored: false,
+        slug_graph_receipt: true,
         strict_test_suite: true,
         distdirs: Vec::new(),
         repository_cache: None,
@@ -1272,8 +1289,9 @@ fn tagged_query_protocol_carries_output_and_preserves_old_request_defaults() {
     assert_eq!(json["request"]["order_output"], "full");
     assert_eq!(json["request"]["output"], "graph");
     assert_eq!(json["request"]["graph_factored"], false);
+    assert_eq!(json["request"]["slug_graph_receipt"], true);
     assert_eq!(json["request"]["strict_test_suite"], true);
-    assert_eq!(json["request"].as_object().unwrap().len(), 7);
+    assert_eq!(json["request"].as_object().unwrap().len(), 8);
 
     let old: DaemonRequest = serde_json::from_str(
         r#"{"kind":"query","request":{"expression":"//pkg:bin","order_output":"auto"}}"#,
@@ -1284,6 +1302,7 @@ fn tagged_query_protocol_carries_output_and_preserves_old_request_defaults() {
     };
     assert_eq!(old.output, "text");
     assert!(old.graph_factored);
+    assert!(!old.slug_graph_receipt);
     assert!(!old.strict_test_suite);
     assert_eq!(old.bzlmod, BzlmodRequestInputs::default());
     assert!(old.distdirs.is_empty());
@@ -1306,6 +1325,7 @@ fn loading_query_archive_policy_is_request_local() {
             order_output: "auto".to_owned(),
             output: "label".to_owned(),
             graph_factored: true,
+            slug_graph_receipt: false,
             strict_test_suite: false,
             distdirs,
             repository_cache,
@@ -1742,6 +1762,7 @@ fn tagged_cquery_protocol_is_narrow_and_round_trips() {
             expression: "//pkg:probe".to_owned(),
             include_implicit: false,
             include_tool: false,
+            slug_graph_receipt: false,
             output: output.clone(),
             distdirs: Vec::new(),
             repository_cache: None,
@@ -2065,6 +2086,7 @@ fn cquery_starlark_file_uses_supplied_source_on_the_retained_daemon() {
             expression: "//pkg:probe".to_owned(),
             include_implicit: true,
             include_tool: true,
+            slug_graph_receipt: false,
             output: CqueryOutput::StarlarkFile {
                 name: name.to_owned(),
                 source: source.to_owned(),
@@ -3925,6 +3947,7 @@ fn cquery_distdirs_round_trip_defaults_and_normalize_per_request() {
             expression: "//:probe".to_owned(),
             include_implicit: true,
             include_tool: true,
+            slug_graph_receipt: false,
             output: CqueryOutput::Label,
             configuration_overlay: Default::default(),
             bzlmod: Default::default(),
@@ -4145,6 +4168,7 @@ fn managed_listener_checks_the_retained_workspace_on_the_command_stream() {
             order_output: "full".into(),
             output: "label".into(),
             graph_factored: true,
+            slug_graph_receipt: false,
             strict_test_suite: false,
             distdirs: Vec::new(),
             repository_cache: None,

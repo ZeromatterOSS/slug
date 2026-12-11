@@ -19,6 +19,7 @@ use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
 use crate::graph::QueryError;
+use crate::loading_receipt::LoadingGraphReceipt;
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Allocative)]
 pub enum QueryOrder {
@@ -58,9 +59,15 @@ impl fmt::Display for QueryOrder {
 pub struct QueryOutput {
     pub labels: Arc<[CompactString]>,
     pub(crate) graph: SelectedQueryGraph,
+    pub(crate) loading_receipt: Option<Arc<LoadingGraphReceipt>>,
 }
 
 impl QueryOutput {
+    /// Ordered typed edges of the admitted loading Query closure, if requested.
+    pub fn loading_graph_receipt(&self) -> Option<&LoadingGraphReceipt> {
+        self.loading_receipt.as_deref()
+    }
+
     pub fn stdout(&self) -> String {
         let mut output = String::new();
         for label in self.labels.iter() {

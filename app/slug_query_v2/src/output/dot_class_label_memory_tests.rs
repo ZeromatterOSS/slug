@@ -95,6 +95,7 @@ fn dot_outputs_preserve_modes_graph_owners_and_retained_text() {
         let query = QueryOutput {
             labels: Arc::from(labels.iter().map(CompactString::new).collect::<Vec<_>>()),
             graph: selected,
+            loading_receipt: None,
         };
         let clone = query.clone();
         drop(labels);
