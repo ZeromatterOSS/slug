@@ -66,8 +66,10 @@ mod runfiles_dag;
 
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
-const MAX_MEMBERS: usize = 262_144;
 const MAX_VISITS: usize = 2_000_000;
+// Each declaration row has at least a record, a field and a value visit.
+const MIN_DECLARATION_ROW_VISITS: usize = 3;
+const MAX_DECLARATION_ROWS: usize = MAX_VISITS / MIN_DECLARATION_ROW_VISITS;
 const MAX_PATH_BYTES: usize = 4_096;
 const MAX_DECLARATION_BYTES: usize = (64 << 20) - CONFIGURATION_BYTES;
 type Producers<'a> = HashMap<(AnalysisConfiguredTargetKey, &'a ActionOutput), Producer<'a>>;
@@ -712,7 +714,6 @@ impl ActionFields {
 
 fn member_refusal(
     writer: &GraphReceiptWriter,
-    phase: &'static str,
     action: usize,
     members: usize,
     cause: GraphReceiptError,
@@ -721,8 +722,8 @@ fn member_refusal(
     let (visits, visits_limit) = writer.visit_usage();
     let (bytes, bytes_limit) = writer.encoded_byte_usage();
     anyhow::Error::new(cause).context(format!(
-        "aquery receipt aquery_declarations: {cause} ({phase} action {action}, members \
-         {members}/{MAX_MEMBERS}, writer rows {rows}/{rows_limit}, visits {visits}/{visits_limit}, \
+        "aquery receipt aquery_declarations: {cause} (member row action {action}, members \
+         {members}, writer rows {rows}/{rows_limit}, visits {visits}/{visits_limit}, \
          bytes {bytes}/{bytes_limit})",
     ))
 }
@@ -768,12 +769,7 @@ pub(super) fn declarations(
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         "aquery_declarations",
-        GraphReceiptLimits::new(
-            MAX_ACTIONS + MAX_MEMBERS,
-            MAX_VISITS,
-            MAX_DECLARATION_BYTES,
-            16,
-        ),
+        GraphReceiptLimits::new(MAX_DECLARATION_ROWS, MAX_VISITS, MAX_DECLARATION_BYTES, 16),
     )?;
     let mut members = 0;
     let mut runfiles_dag = None;
@@ -849,13 +845,6 @@ pub(super) fn declarations(
             if failure.is_some() {
                 return;
             }
-            if members == MAX_MEMBERS {
-                failure = Some((
-                    "member limit",
-                    GraphReceiptError::Limit(GraphReceiptLimit::Rows),
-                ));
-                return;
-            }
             let result = writer.record(5, |row| {
                 row.field(1, |value| {
                     let resolved = input
@@ -870,11 +859,11 @@ pub(super) fn declarations(
                     members += 1;
                     slot += u32::from(input.artifact.is_some());
                 }
-                Err(cause) => failure = Some(("member row", cause)),
+                Err(cause) => failure = Some(cause),
             }
         });
-        if let Some((phase, cause)) = failure {
-            return Err(member_refusal(&writer, phase, ordinal, members, cause));
+        if let Some(cause) = failure {
+            return Err(member_refusal(&writer, ordinal, members, cause));
         }
         roles.map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
     }
@@ -1386,7 +1375,7 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
 }
 
 #[test]
-fn aquery_declaration_limit_diagnostics_distinguish_member_and_writer_caps() {
+fn aquery_declaration_limit_diagnostics_keep_first_member_writer_refusal() {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
         "aquery_declarations",
@@ -1397,23 +1386,12 @@ fn aquery_declaration_limit_diagnostics_distinguish_member_and_writer_caps() {
     record().unwrap();
     let cause = record().unwrap_err();
     assert_eq!(cause, GraphReceiptError::Limit(GraphReceiptLimit::Visits));
-    let wire = member_refusal(&writer, "member row", 4, 1, cause);
+    let wire = member_refusal(&writer, 4, 1, cause);
     assert_eq!(wire.downcast_ref::<GraphReceiptError>(), Some(&cause));
-    assert!(wire.to_string().ends_with(
-        "member row action 4, members 1/262144, writer rows 1/2, visits 4/4, bytes 83/512)"
-    ));
-
-    let members = member_refusal(
-        &writer,
-        "member limit",
-        5,
-        MAX_MEMBERS,
-        GraphReceiptError::Limit(GraphReceiptLimit::Rows),
-    );
     assert!(
-        members
-            .to_string()
-            .contains("member limit action 5, members 262144/262144")
+        wire.to_string().ends_with(
+            "member row action 4, members 1, writer rows 1/2, visits 4/4, bytes 83/512)"
+        )
     );
 }
 
@@ -1426,7 +1404,7 @@ fn compact_aquery_member_distinguishes_fields_at_three_visits() {
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             "aquery_declarations",
-            GraphReceiptLimits::new(1, 3, 512, 2),
+            GraphReceiptLimits::new(1, MIN_DECLARATION_ROW_VISITS, 512, 2),
         )
         .unwrap();
         writer
@@ -1437,7 +1415,10 @@ fn compact_aquery_member_distinguishes_fields_at_three_visits() {
             })
             .unwrap();
         let receipt = writer.finish().unwrap();
-        assert_eq!((receipt.rows, receipt.visits), (1, 3));
+        assert_eq!(
+            (receipt.rows, receipt.visits),
+            (1, MIN_DECLARATION_ROW_VISITS)
+        );
         receipt.sha256
     };
     let role = ActionInputRole::SpawnInput;
