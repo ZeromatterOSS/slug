@@ -486,6 +486,25 @@ fn write_edge(
     selected_endpoint: Option<u32>,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
+    if let (
+        Some(endpoint),
+        ConfiguredEdgeKind::Attribute {
+            attribute,
+            index,
+            hidden,
+            dependency: ConfiguredAttributeDependency::Target,
+        },
+    ) = (selected_endpoint, edge.kind())
+    {
+        // The byte frame distinguishes this compact selected Target attribute
+        // from a full edge record and bounds the exact trailing attribute name.
+        return value.bytes_parts([
+            &endpoint.to_be_bytes(),
+            &[1, u8::from(*hidden)],
+            &index.to_be_bytes(),
+            attribute.as_bytes(),
+        ]);
+    }
     value.record(1, |row| {
         // Each selected row already declares its complete key. Only endpoints
         // outside the selected graph require a standalone node key.
@@ -1693,8 +1712,9 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
     };
     let full = digest(1, "@@//:leaf", None, "deps", false);
     let selected = digest(1, "@@//:leaf", Some(0), "deps", false);
-    assert_eq!(selected.visits, 7);
+    assert_eq!(selected.visits, 3);
     assert!(selected.visits < full.visits);
+    assert_ne!(selected.sha256, full.sha256);
     for changed in [
         digest(2, "@@//:leaf", Some(0), "deps", false),
         digest(1, "@@//:leaf", Some(1), "deps", false),

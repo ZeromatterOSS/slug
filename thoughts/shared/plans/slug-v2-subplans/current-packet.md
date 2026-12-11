@@ -89,10 +89,10 @@ The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
 Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
 needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
-Release pairs 4,027 actions across four configurations and matches 385,895
-inputs including 80,160 generated and workspace-status memberships. Two verified
-Solib recipes retain literal paths. Packed replay and derived Aquery row limits
-pass O3 checks. Warm Build and full typed graph coverage remain open.
+Release pairs 4,027 actions across four configurations and all 385,895 inputs.
+Two Solib recipes retain literal paths. Packed XZ survives three hits before a
+helper needs 15,036,416 backing bytes. Cquery hits 1,150,000 retained-edge visits.
+Compact retained edges and the native toolchain-type alias pass O3 controls.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
