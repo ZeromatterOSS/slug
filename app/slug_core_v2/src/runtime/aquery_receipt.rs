@@ -30,6 +30,7 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use super::BuildCommandEvaluation;
 use super::aquery_file_action_fields::FileActionFields;
 use super::aquery_file_action_fields::FileActionOmission;
+use super::aquery_file_action_fields::ManifestLayoutReceipt;
 use super::aquery_file_action_fields::write_file_action_fields;
 use super::aquery_spawn_fields::write_spawn_fields;
 use super::aquery_text::text_mnemonic;
@@ -43,6 +44,9 @@ use super::spawn_query_inputs::DeclaredSpawnRole;
 use super::spawn_query_inputs::visit_declared_artifact_sources;
 use super::spawn_query_inputs::visit_declared_spawn_inputs;
 use super::symlink_action_equivalence::equivalent_artifact_symlinks;
+
+#[path = "aquery_authored_args.rs"]
+mod authored_args;
 
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
@@ -90,31 +94,42 @@ pub(super) struct AqueryDeclarationReceipt {
     action_count: usize,
     input_roles_unprojected: usize,
     extra_cpp_input_sources_unprojected: usize,
+    samples: OmissionSamples,
 }
 
 impl AqueryDeclarationReceipt {
     pub(super) fn action_fields(&self) -> ActionFields {
-        ActionFields {
-            writer: GraphReceiptWriter::new(
-                GraphReceiptVerb::Aquery,
-                FIELD_SECTION,
-                GraphReceiptLimits::new(
-                    MAX_ACTIONS,
-                    MAX_VISITS
-                        .saturating_sub(self.configurations.visits + self.declarations.visits),
-                    (64usize << 20).saturating_sub(
-                        self.configurations.encoded_bytes + self.declarations.encoded_bytes,
-                    ),
-                    16,
+        let writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            FIELD_SECTION,
+            GraphReceiptLimits::new(
+                MAX_ACTIONS,
+                MAX_VISITS.saturating_sub(self.configurations.visits + self.declarations.visits),
+                (64usize << 20).saturating_sub(
+                    self.configurations.encoded_bytes + self.declarations.encoded_bytes,
                 ),
-            )
-            .ok(),
+                16,
+            ),
+        );
+        let mut coverage = FieldCoverage::default();
+        if let Err(error) = &writer {
+            coverage
+                .samples
+                .note(Omission::FieldRefusal, None, refusal_reason(*error));
+        }
+        ActionFields {
+            writer: writer.ok(),
             ordinal: 0,
-            coverage: FieldCoverage::default(),
+            coverage,
+            manifest_layout: ManifestLayoutReceipt::default(),
         }
     }
 
-    pub(super) fn terminal_json(self, fields: ActionFields) -> Result<String, GraphReceiptError> {
+    pub(super) fn terminal_json(
+        self,
+        fields: ActionFields,
+        evaluation: &BuildCommandEvaluation,
+    ) -> Result<String, GraphReceiptError> {
         let mut output = self
             .configurations
             .terminal_json(GraphReceiptVerb::Aquery, "configurations")?;
@@ -125,8 +140,28 @@ impl AqueryDeclarationReceipt {
         );
 
         let (fields, coverage) = fields.finish(self.action_count);
+        let mut samples = self.samples;
+        samples.merge(coverage.samples);
         if let Some(fields) = fields {
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
+            // Preserve the accepted argv/environment digest if the supplementary
+            // authored projection cannot fit the rest of this verb's allowance.
+            let visits = MAX_VISITS.saturating_sub(
+                self.configurations.visits + self.declarations.visits + fields.visits,
+            );
+            let bytes = (64usize << 20).saturating_sub(
+                self.configurations.encoded_bytes
+                    + self.declarations.encoded_bytes
+                    + fields.encoded_bytes,
+            );
+            match authored_args::capture(evaluation, visits, bytes) {
+                Ok(authored) => output.push_str(
+                    &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
+                ),
+                Err((ordinal, error)) => {
+                    samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
+                }
+            }
         }
         writeln!(output, concat!(
             r#"{{"slug_graph_coverage":{{"version":{},"verb":"aquery","input_roles_unprojected":{},"#,
@@ -136,11 +171,141 @@ impl AqueryDeclarationReceipt {
             r#""other_action_fields_unprojected":{}}}}}"#,
         ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected, self.extra_cpp_input_sources_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
+        samples.append(
+            &mut output,
+            evaluation.analyses().flat_map(|node| node.actions()),
+        );
         Ok(output)
     }
 }
 
 const FIELD_SECTION: &str = "aquery_action_fields";
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum Omission {
+    InputRoles,
+    ExtraCpp,
+    SpawnRecipe,
+    Inherited,
+    Resources,
+    Manifests,
+    Callbacks,
+    Other,
+    FieldRefusal,
+    AuthoredRefusal,
+}
+
+const SAMPLE_CATEGORIES: [&str; 10] = [
+    "input_roles_unprojected",
+    "extra_cpp_input_sources_unprojected",
+    "spawn_recipe_details_unprojected",
+    "inherited_environment_values_unprojected",
+    "spawn_resources_unprojected",
+    "manifest_contents_unprojected",
+    "build_info_callbacks_unprojected",
+    "other_action_fields_unprojected",
+    "field_receipt_refusal",
+    "authored_args_refusal",
+];
+
+#[derive(Default)]
+struct OmissionSamples([Option<(Option<u32>, &'static str)>; SAMPLE_CATEGORIES.len()]);
+
+impl OmissionSamples {
+    fn note(&mut self, category: Omission, ordinal: Option<u32>, reason: &'static str) {
+        self.0[category as usize].get_or_insert((ordinal, reason));
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (slot, recorded) in self.0.iter_mut().zip(other.0) {
+            *slot = slot.or(recorded);
+        }
+    }
+
+    fn append<'a>(self, output: &mut String, actions: impl Iterator<Item = &'a ConfiguredAction>) {
+        let mut samples = SAMPLE_CATEGORIES
+            .into_iter()
+            .zip(self.0)
+            .filter_map(|(category, sample)| {
+                sample.map(|(ordinal, reason)| (ordinal, category, reason))
+            })
+            .collect::<Vec<_>>();
+        if samples.is_empty() {
+            return;
+        }
+        samples.sort_unstable();
+        let mut actions = actions.enumerate().peekable();
+        let start = output.len();
+        write!(
+            output,
+            r#"{{"slug_graph_omissions":{{"version":{},"verb":"aquery","samples":["#,
+            GRAPH_RECEIPT_VERSION
+        )
+        .unwrap();
+        for (index, (ordinal, category, reason)) in samples.into_iter().enumerate() {
+            if index != 0 {
+                output.push(',');
+            }
+            write!(
+                output,
+                r#"{{"category":"{category}","reason":"{reason}","ordinal":"#
+            )
+            .unwrap();
+            if let Some(ordinal) = ordinal {
+                while actions
+                    .peek()
+                    .is_some_and(|(index, _)| *index < ordinal as usize)
+                {
+                    actions.next();
+                }
+                let family = actions
+                    .peek()
+                    .filter(|(index, _)| *index == ordinal as usize)
+                    .map_or("Other", |(_, action)| diagnostic_family(action));
+                write!(output, "{ordinal},\"family\":\"{family}\"}}").unwrap();
+            } else {
+                output.push_str("null,\"family\":null}");
+            }
+        }
+        output.push_str("]}}\n");
+        if output.len() - start > 2_048 {
+            output.truncate(start);
+        }
+    }
+}
+
+fn diagnostic_family(action: &ConfiguredAction) -> &str {
+    let mnemonic = text_mnemonic(action);
+    if mnemonic.len() <= 48
+        && mnemonic
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphabetic)
+        && mnemonic
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+    {
+        mnemonic
+    } else if action.spawn_spec().is_some() {
+        "Spawn"
+    } else {
+        "Other"
+    }
+}
+
+fn refusal_reason(error: GraphReceiptError) -> &'static str {
+    match error {
+        GraphReceiptError::InvalidSection => "invalid_section",
+        GraphReceiptError::FieldOrder => "field_order",
+        GraphReceiptError::SequenceLength => "sequence_length",
+        GraphReceiptError::Limit(GraphReceiptLimit::Rows) => "row_limit",
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits) => "visit_limit",
+        GraphReceiptError::Limit(GraphReceiptLimit::Bytes) => "byte_limit",
+        GraphReceiptError::Limit(GraphReceiptLimit::Depth) => "depth_limit",
+        GraphReceiptError::Unsupported(_) => "unsupported_field",
+    }
+}
 
 /// Receives exactly one call per ordinary unfiltered action. No value outlives
 /// its renderer and the ordinal joins the same closure's declaration receipt.
@@ -148,6 +313,7 @@ pub(super) struct ActionFields {
     writer: Option<GraphReceiptWriter>,
     ordinal: u32,
     coverage: FieldCoverage,
+    manifest_layout: ManifestLayoutReceipt,
 }
 
 #[derive(Default)]
@@ -158,6 +324,7 @@ struct FieldCoverage {
     manifests: usize,
     callbacks: usize,
     other: usize,
+    samples: OmissionSamples,
 }
 
 impl ActionFields {
@@ -172,71 +339,167 @@ impl ActionFields {
         let ordinal = self.ordinal;
         self.ordinal += 1;
         if let Some(writer) = &mut self.writer
-            && write(writer, ordinal, &mut self.coverage).is_err()
+            && let Err(error) = write(writer, ordinal, &mut self.coverage)
         {
+            self.coverage.samples.note(
+                Omission::FieldRefusal,
+                Some(ordinal),
+                refusal_reason(error),
+            );
             self.writer = None;
         }
+    }
+
+    pub(super) fn spawn_segment_ends(&self, spec: &SpawnSpec) -> Option<Vec<usize>> {
+        const MAX_OFFSETS: usize = 4096;
+        self.writer.as_ref()?;
+        let count = spec.command_line().segments().len().checked_add(1)?;
+        if count > MAX_OFFSETS {
+            return None;
+        }
+        let mut ends = Vec::new();
+        ends.try_reserve_exact(count).ok()?;
+        Some(ends)
     }
 
     pub(super) fn spawn(
         &mut self,
         spec: &SpawnSpec,
         argv: &[String],
+        segment_ends: Option<&[usize]>,
         min_param_file_size: Option<i32>,
     ) {
         self.record(|writer, ordinal, coverage| {
-            let missing = write_spawn_fields(writer, ordinal, spec, argv, min_param_file_size)?;
-            coverage.spawn_recipe += usize::from(
-                missing.args_segment_boundaries
-                    || missing.parameter_materialization
-                    || missing.conditional_threshold
-                    || missing.unused_inputs_artifact,
-            );
-            coverage.inherited += usize::from(missing.inherited_values);
-            coverage.resources += usize::from(missing.resource_set_value);
-            Ok(())
-        });
-    }
-
-    pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
-        self.record(|writer, ordinal, coverage| {
-            match write_file_action_fields(writer, ordinal, fields)? {
-                Some(FileActionOmission::ManifestContents) => coverage.manifests += 1,
-                Some(FileActionOmission::BuildInfoCallbackAndContents) => coverage.callbacks += 1,
-                Some(FileActionOmission::SymlinkTreeInheritedEnvironment) => {
-                    coverage.inherited += 1;
+            let missing = write_spawn_fields(
+                writer,
+                ordinal,
+                spec,
+                argv,
+                segment_ends,
+                min_param_file_size,
+            )?;
+            for (missing, reason) in [
+                (missing.args_segment_boundaries, "segment_offsets"),
+                (missing.conditional_threshold, "conditional_threshold"),
+                (
+                    missing.parameter_materialization,
+                    "parameter_materialization",
+                ),
+                (missing.authored_args_calls, "authored_args_calls"),
+                (missing.unused_inputs_artifact, "unused_inputs_artifact"),
+            ] {
+                if missing {
+                    coverage.spawn_recipe += 1;
+                    coverage
+                        .samples
+                        .note(Omission::SpawnRecipe, Some(ordinal), reason);
+                    break;
                 }
-                Some(FileActionOmission::RunfilesTreeAuxiliaryDag {
-                    inherits_launch_values,
-                }) => {
-                    coverage.other += 1;
-                    coverage.inherited += usize::from(inherits_launch_values);
-                }
-                None => {}
+            }
+            if missing.inherited_values {
+                coverage.inherited += 1;
+                coverage
+                    .samples
+                    .note(Omission::Inherited, Some(ordinal), "inherited_values");
+            }
+            if missing.resource_set_value {
+                coverage.resources += 1;
+                coverage
+                    .samples
+                    .note(Omission::Resources, Some(ordinal), "resource_set_callback");
             }
             Ok(())
         });
     }
 
+    pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
+        let mut layout = std::mem::take(&mut self.manifest_layout);
+        self.record(|writer, ordinal, coverage| {
+            match write_file_action_fields(writer, ordinal, fields, &mut layout)? {
+                Some(FileActionOmission::ManifestContents) => {
+                    coverage.manifests += 1;
+                    coverage.samples.note(
+                        Omission::Manifests,
+                        Some(ordinal),
+                        "manifest_bytes_absent",
+                    );
+                }
+                Some(FileActionOmission::BuildInfoCallbackAndContents) => {
+                    coverage.callbacks += 1;
+                    coverage.samples.note(
+                        Omission::Callbacks,
+                        Some(ordinal),
+                        "build_info_callback",
+                    );
+                }
+                Some(FileActionOmission::SymlinkTreeInheritedEnvironment) => {
+                    coverage.inherited += 1;
+                    coverage
+                        .samples
+                        .note(Omission::Inherited, Some(ordinal), "inherited_values");
+                }
+                Some(FileActionOmission::RunfilesTreeAuxiliaryDag {
+                    inherits_launch_values,
+                }) => {
+                    coverage.other += 1;
+                    coverage
+                        .samples
+                        .note(Omission::Other, Some(ordinal), "runfiles_auxiliary_dag");
+                    if inherits_launch_values {
+                        coverage.inherited += 1;
+                        coverage.samples.note(
+                            Omission::Inherited,
+                            Some(ordinal),
+                            "inherited_values",
+                        );
+                    }
+                }
+                None => {}
+            }
+            Ok(())
+        });
+        self.manifest_layout = layout;
+    }
+
     pub(super) fn unprojected(&mut self) {
+        self.coverage.samples.note(
+            Omission::Other,
+            Some(self.ordinal),
+            "unsupported_action_fields",
+        );
         self.ordinal += 1;
         self.coverage.other += 1;
     }
 
-    fn finish(self, expected_actions: usize) -> (Option<GraphReceiptDigest>, FieldCoverage) {
-        let digest = self
-            .writer
-            .filter(|_| self.ordinal as usize == expected_actions)
-            .and_then(|writer| writer.finish().ok());
+    fn finish(mut self, expected_actions: usize) -> (Option<GraphReceiptDigest>, FieldCoverage) {
+        let digest = self.writer.and_then(|writer| {
+            if self.ordinal as usize != expected_actions {
+                self.coverage
+                    .samples
+                    .note(Omission::FieldRefusal, None, "action_count_mismatch");
+                return None;
+            }
+            match writer.finish() {
+                Ok(digest) => Some(digest),
+                Err(error) => {
+                    self.coverage
+                        .samples
+                        .note(Omission::FieldRefusal, None, refusal_reason(error));
+                    None
+                }
+            }
+        });
         match digest {
             Some(digest) => (Some(digest), self.coverage),
-            None => (
-                None,
-                FieldCoverage {
+            None => {
+                let mut coverage = FieldCoverage {
                     other: expected_actions,
                     ..Default::default()
-                },
-            ),
+                };
+                let index = Omission::FieldRefusal as usize;
+                coverage.samples.0[index] = self.coverage.samples.0[index];
+                (None, coverage)
+            }
         }
     }
 }
@@ -287,6 +550,7 @@ pub(super) fn declarations(
     let mut members = 0;
     let mut input_roles_unprojected = 0;
     let mut extra_cpp_input_sources_unprojected = 0usize;
+    let mut samples = OmissionSamples::default();
     for (ordinal, action) in actions().enumerate() {
         let owner = action.context().owner().artifact_owner();
         let config = configurations.register(owner.configuration_backing())?;
@@ -357,6 +621,11 @@ pub(super) fn declarations(
                     slot += u32::from(input.artifact.is_some());
                     if role == ActionInputRole::RunfilesTreeConstituent {
                         input_roles_unprojected += 1;
+                        samples.note(
+                            Omission::InputRoles,
+                            Some(ordinal as u32),
+                            "aggregate_runfiles_constituent",
+                        );
                     }
                 }
                 Err(error) => failure = Some(error),
@@ -367,6 +636,9 @@ pub(super) fn declarations(
         }
         let extra_cpp = coverage
             .map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
+        if extra_cpp != 0 {
+            samples.note(Omission::ExtraCpp, Some(ordinal as u32), "cpp_input_roles");
+        }
         extra_cpp_input_sources_unprojected = extra_cpp_input_sources_unprojected
             .checked_add(extra_cpp)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -377,6 +649,7 @@ pub(super) fn declarations(
         action_count,
         input_roles_unprojected,
         extra_cpp_input_sources_unprojected,
+        samples,
     })
 }
 
@@ -686,4 +959,32 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
     assert_eq!(producers[&(owner.clone(), &output)].ordinal, 0);
     assert!(register_producer(&mut producers, &owner, &output, producer(2)).is_err());
     assert_eq!(producers[&(owner, &output)].ordinal, 0);
+}
+
+#[test]
+fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
+    let mut samples = OmissionSamples::default();
+    samples.note(Omission::SpawnRecipe, Some(17), "segment_offsets");
+    samples.note(Omission::SpawnRecipe, Some(23), "authored_args_calls");
+    assert_eq!(
+        samples.0[Omission::SpawnRecipe as usize],
+        Some((Some(17), "segment_offsets"))
+    );
+
+    let mut samples = OmissionSamples::default();
+    samples.note(
+        Omission::FieldRefusal,
+        None,
+        refusal_reason(GraphReceiptError::Limit(GraphReceiptLimit::Bytes)),
+    );
+    let mut output = String::new();
+    samples.append(&mut output, std::iter::empty());
+    assert_eq!(
+        output,
+        concat!(
+            r#"{"slug_graph_omissions":{"version":1,"verb":"aquery","samples":[{"category":"field_receipt_refusal","#,
+            r#""reason":"byte_limit","ordinal":null,"family":null}]}}"#,
+            "\n",
+        ),
+    );
 }

@@ -53,7 +53,7 @@ impl PreparedAqueryText<'_> {
         let stdout = self.render_with_fields(fields.as_mut())?;
         let stderr = receipt
             .and_then(|receipt| {
-                receipt.terminal_json(fields.expect("admitted declaration receipt"))
+                receipt.terminal_json(fields.expect("admitted declaration receipt"), evaluation)
             })
             .map_err(BuildCommandError::infrastructure)?;
         Ok((stdout, stderr))

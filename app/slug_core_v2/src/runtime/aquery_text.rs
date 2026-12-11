@@ -391,9 +391,16 @@ fn append_spawn(
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {
-        let argv = spawn
-            .render_argv_with_context(args_context)
-            .map_err(|error| format!("{} {target}: {error}", spawn.mnemonic()))?;
+        let mut segment_ends = fields
+            .as_ref()
+            .and_then(|fields| fields.spawn_segment_ends(spawn));
+        let argv = match &mut segment_ends {
+            Some(ends) => spawn.render_argv_with_context_and_segment_ends(args_context, |end| {
+                ends.push(end);
+            }),
+            None => spawn.render_argv_with_context(args_context),
+        }
+        .map_err(|error| format!("{} {target}: {error}", spawn.mnemonic()))?;
         append_command_line(
             output,
             &configuration_token,
@@ -401,7 +408,12 @@ fn append_spawn(
             argv.iter().map(|argument| argument.as_str()),
         );
         if let Some(fields) = fields {
-            fields.spawn(spawn, &argv, configuration.min_param_file_size().ok());
+            fields.spawn(
+                spawn,
+                &argv,
+                segment_ends.as_deref(),
+                configuration.min_param_file_size().ok(),
+            );
         }
     }
     append_execution_info(output, spawn.execution_requirements().iter());

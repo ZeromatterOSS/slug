@@ -18,6 +18,7 @@ use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::OutputGroupInfo;
 use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
@@ -38,6 +39,7 @@ use starlark_map::small_map::SmallMap;
 
 use super::CqueryCommandError;
 use super::CqueryCommandEvaluation;
+use crate::error::json_escape;
 
 mod artifact_depsets;
 mod native_default;
@@ -61,6 +63,83 @@ const PROVIDER_IDENTITY_SECTION: &str = "selected_provider_identities";
 const CRATE_INFO_FIELD_SECTION: &str = "selected_rules_rust_crate_fields";
 const OUTPUT_GROUP_ROOT_SECTION: &str = "selected_output_group_roots";
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+const MAX_OMISSION_SAMPLES: usize = 6;
+const MAX_OMISSION_IDENTITY_BYTES: usize = 160;
+
+#[derive(Debug)]
+struct OmissionSample {
+    coordinate: (usize, usize),
+    identity: ProviderIdentity,
+    reason: &'static str,
+}
+
+#[derive(Debug, Default)]
+struct ProviderOmissions {
+    samples: Vec<OmissionSample>,
+    oversize_identity_skipped: bool,
+}
+
+impl ProviderOmissions {
+    fn record(&mut self, node: usize, slot: usize, identity: &ProviderIdentity, reason: &'static str) {
+        let coordinate = (node, slot);
+        let identity_bytes = match identity {
+            ProviderIdentity::Builtin(name) => name.len(),
+            ProviderIdentity::User(id) => id.source_label().len().saturating_add(id.exported_name().len()),
+        };
+        if identity_bytes > MAX_OMISSION_IDENTITY_BYTES {
+            self.oversize_identity_skipped = true;
+            return;
+        }
+        if self.samples.len() == MAX_OMISSION_SAMPLES
+            && self.samples.last().is_some_and(|sample| sample.coordinate <= coordinate)
+        {
+            return;
+        }
+        if let Some(index) = self.samples.iter().position(|sample| {
+            &sample.identity == identity && sample.reason == reason
+        }) {
+            if self.samples[index].coordinate <= coordinate {
+                return;
+            }
+            self.samples.remove(index);
+        }
+        if self.samples.len() == MAX_OMISSION_SAMPLES {
+            self.samples.pop();
+        }
+        let index = self.samples.partition_point(|sample| sample.coordinate < coordinate);
+        self.samples.insert(index, OmissionSample { coordinate, identity: identity.clone(), reason });
+    }
+
+    fn write_stderr(&self, stderr: &mut String) {
+        if self.samples.is_empty() && !self.oversize_identity_skipped {
+            return;
+        }
+        let start = stderr.len();
+        write!(stderr, r#"{{"slug_graph_omissions":{{"version":{},"verb":"cquery","samples":["#,
+               GRAPH_RECEIPT_VERSION).unwrap();
+        for (index, sample) in self.samples.iter().enumerate() {
+            if index != 0 {
+                stderr.push(',');
+            }
+            let (node, slot) = sample.coordinate;
+            write!(stderr, r#"{{"node":{node},"slot":{slot},"reason":"{}","#, sample.reason).unwrap();
+            match &sample.identity {
+                ProviderIdentity::Builtin(name) => {
+                    write!(stderr, r#""kind":"builtin","name":"{}"}}"#, json_escape(name)).unwrap();
+                }
+                ProviderIdentity::User(id) => {
+                    write!(stderr, r#""kind":"user","name":"{}","source":"{}"}}"#,
+                           json_escape(id.exported_name()), json_escape(id.source_label())).unwrap();
+                }
+            }
+        }
+        writeln!(stderr, r#"],"oversize_identity_skipped":{}}}}}"#,
+                 self.oversize_identity_skipped).unwrap();
+        // Six source/name pairs of at most 160 bytes, with at most 6x JSON escaping.
+        debug_assert!(stderr.len() - start <= 8 << 10);
+    }
+}
 
 /// First occurrence orders configuration IDs. Digests and process-local
 /// addresses route lookups; every distinct backing is checked by exact bytes.
@@ -584,9 +663,9 @@ fn write_crate_info_fields(
 
 /// Retained edges cover each selected configured node's ordered edge records,
 /// including implicit edges and endpoints outside the selected result set.
-/// CrateInfo has partial field coverage. OutputGroupInfo has complete named
-/// roots and native artifact DAG coverage. The unprojected total remains
-/// conservative because frozen carrier payloads are outside this projection.
+/// CrateInfo has partial field coverage. Effective native OutputGroupInfo
+/// receives full coverage when all named roots have exact native artifact DAGs.
+/// Frozen carrier payloads remain outside this projection.
 #[derive(Debug)]
 pub(super) struct CqueryGraphReceipt {
     pub(super) configurations: GraphReceiptDigest,
@@ -598,6 +677,7 @@ pub(super) struct CqueryGraphReceipt {
     pub(super) artifact_depsets: GraphReceiptDigest,
     native_default: native_default::NativeDefaultReceipt,
     pub(super) provider_payloads_unprojected: usize,
+    provider_omissions: ProviderOmissions,
 }
 
 impl CqueryCommandEvaluation {
@@ -634,6 +714,7 @@ impl CqueryCommandEvaluation {
             receipt.native_default.wrappers_unprojected,
         )
         .unwrap();
+        receipt.provider_omissions.write_stderr(&mut stderr);
         Ok(stderr)
     }
 }
@@ -685,6 +766,43 @@ fn selected_filtered_topology(
     writer.finish()
 }
 
+fn write_output_group_roots(
+    writer: &mut GraphReceiptWriter,
+    artifacts: &mut ArtifactDepsets,
+    node: u32,
+    ordinal: u32,
+    provider: &OutputGroupInfo,
+) -> Result<bool, GraphReceiptError> {
+    let mut complete = true;
+    writer.record(1, |row| {
+        row.field(1, |value| value.u32(node))?;
+        row.field(2, |value| value.u32(ordinal))?;
+        row.field(3, |value| {
+            let groups = provider.groups();
+            value.sequence(groups.len(), |items| {
+                for (name, root) in groups {
+                    let admitted = artifacts.admit_native_roots(std::iter::once(root))?;
+                    complete &= admitted;
+                    items.item(|value| {
+                        value.record(1, |group| {
+                            group.field(1, |value| value.text(name))?;
+                            group.field(2, |value| {
+                                if admitted {
+                                    value.present(|value| artifacts.write_root(value, root))
+                                } else {
+                                    value.absent()
+                                }
+                            })
+                        })
+                    })?;
+                }
+                Ok(())
+            })
+        })
+    })?;
+    Ok(complete)
+}
+
 pub(super) fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
 ) -> Result<CqueryGraphReceipt, GraphReceiptError> {
@@ -719,6 +837,7 @@ pub(super) fn cquery_receipt(
     let crate_info_identity = rust_crate_info_identity();
     let mut crate_collections = crate_collections()?;
     let mut provider_payloads_unprojected = 0usize;
+    let mut provider_omissions = ProviderOmissions::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
         let index =
             u32::try_from(index).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -757,33 +876,42 @@ pub(super) fn cquery_receipt(
             })?;
             row.field(3, |value| value.u64(providers.len() as u64))
         })?;
+        let mut unprojected = providers.len();
         for (ordinal, (identity, provider)) in providers.iter().enumerate() {
             if let ProviderValue::OutputGroupInfo(provider) = provider {
-                let ordinal = u32::try_from(ordinal)
+                let output_group_slot = u32::try_from(ordinal)
                     .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                output_group_roots.record(1, |row| {
-                    row.field(1, |value| value.u32(index))?;
-                    row.field(2, |value| value.u32(ordinal))?;
-                    row.field(3, |value| {
-                        let groups = provider.groups();
-                        value.sequence(groups.len(), |items| {
-                            for (name, root) in groups {
-                                items.item(|value| {
-                                    value.record(1, |group| {
-                                        group.field(1, |value| value.text(name))?;
-                                        group.field(2, |value| {
-                                            artifact_depsets.write_root(value, root)
-                                        })
-                                    })
-                                })?;
-                            }
-                            Ok(())
-                        })
-                    })
-                })?;
+                if write_output_group_roots(
+                    &mut output_group_roots,
+                    &mut artifact_depsets,
+                    index,
+                    output_group_slot,
+                    provider,
+                )? {
+                    unprojected -= 1;
+                } else {
+                    provider_omissions.record(index as usize, ordinal, identity,
+                                              "output_group_native_artifact_provenance");
+                }
                 continue;
             }
             if identity != &crate_info_identity {
+                let reason = match provider {
+                    ProviderValue::DefaultInfo(_) | ProviderValue::FilesToRunProvider(_) => None,
+                    ProviderValue::Occurrence(_)
+                        if identity.is_builtin("DefaultInfo") || identity.is_builtin("FilesToRunProvider") => None,
+                    ProviderValue::Occurrence(_) if identity.is_builtin("OutputGroupInfo") => {
+                        Some("output_group_wrapper")
+                    }
+                    ProviderValue::Occurrence(value) if value.original_origin().is_some() => {
+                        Some("published_provider_codec_unavailable")
+                    }
+                    ProviderValue::Occurrence(_) => Some("provider_occurrence_codec_unavailable"),
+                    _ => Some("native_provider_codec_unavailable"),
+                };
+                if let Some(reason) = reason {
+                    provider_omissions.record(index as usize, ordinal, identity, reason);
+                }
                 continue;
             }
             let ProviderValue::Occurrence(provider) = provider else {
@@ -791,6 +919,16 @@ pub(super) fn cquery_receipt(
                     "CrateInfo must be a provider occurrence",
                 ));
             };
+            provider_omissions.record(
+                index as usize,
+                ordinal,
+                identity,
+                if provider.original_origin().is_some() {
+                    "crate_info_original_projection_partial"
+                } else {
+                    "crate_info_projection_partial"
+                },
+            );
             let ordinal = u32::try_from(ordinal)
                 .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
             crate_info_fields.record(1, |row| {
@@ -809,7 +947,7 @@ pub(super) fn cquery_receipt(
             })?;
         }
         provider_payloads_unprojected = provider_payloads_unprojected
-            .checked_add(providers.len())
+            .checked_add(unprojected)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
     }
     let topology = topology.finish()?;
@@ -840,6 +978,7 @@ pub(super) fn cquery_receipt(
         &mut artifact_depsets,
         native_visits,
         native_bytes,
+        &mut provider_omissions,
     )?;
     let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
     Ok(CqueryGraphReceipt {
@@ -851,8 +990,36 @@ pub(super) fn cquery_receipt(
         output_group_roots,
         artifact_depsets,
         provider_payloads_unprojected: provider_payloads_unprojected - native_default.projected,
+        provider_omissions,
         native_default,
     })
+}
+
+#[test]
+fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
+    let mut samples = ProviderOmissions::default();
+    let first = ProviderIdentity::user(ProviderId::new("@@//:a.bzl", "Same").unwrap());
+    let second = ProviderIdentity::user(ProviderId::new("@@//:b.bzl", "Same").unwrap());
+    for index in 0..MAX_OMISSION_SAMPLES {
+        samples.record(100 + index, 0, &ProviderIdentity::builtin(format!("late{index}")), "late");
+    }
+    samples.record(4, 0, &first, "missing_codec");
+    samples.record(2, 1, &first, "missing_codec");
+    samples.record(2, 2, &second, "missing_codec");
+    samples.record(3, 0, &first, "native_wrapper");
+    let oversized = "x".repeat(MAX_OMISSION_IDENTITY_BYTES + 1);
+    samples.record(0, 0, &ProviderIdentity::builtin(oversized.as_str()), "oversize");
+    let mut stderr = String::new();
+    samples.write_stderr(&mut stderr);
+    let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    let diagnostic = &envelope["slug_graph_omissions"];
+    let rows = diagnostic["samples"].as_array().unwrap();
+    assert_eq!(rows.len(), MAX_OMISSION_SAMPLES);
+    assert_eq!(rows[0]["node"], 2);
+    assert_eq!(rows[0]["source"], "@@//:a.bzl");
+    assert_eq!(rows[1]["source"], "@@//:b.bzl");
+    assert_eq!(rows[2]["reason"], "native_wrapper");
+    assert_eq!(diagnostic["oversize_identity_skipped"], true);
 }
 
 #[test]
@@ -906,6 +1073,64 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
         writer.finish().unwrap()
     };
     assert_ne!(digest(1).sha256, digest(2).sha256);
+}
+
+#[test]
+fn output_group_receipt_credits_only_exact_native_roots() -> Result<(), GraphReceiptError> {
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::DepsetOrder;
+    use slug_build_api_v2::WorkspaceStatusArtifacts;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    let capture = |groups: OutputGroupInfo| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            OUTPUT_GROUP_ROOT_SECTION,
+            GraphReceiptLimits::new(1, 128, 4_096, 12),
+        )?;
+        let mut artifacts = ArtifactDepsets::new()?;
+        let complete = write_output_group_roots(&mut writer, &mut artifacts, 0, 0, &groups)?;
+        Ok::<_, GraphReceiptError>((
+            complete,
+            writer.finish()?,
+            artifacts.finish(&mut ReceiptConfigurations::default())?,
+        ))
+    };
+    let root = |files: Vec<_>| {
+        AnalysisDepset::new(DepsetOrder::Default, files, Vec::new()).unwrap()
+    };
+    let source = |name| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(CanonicalLabel::parse(name).unwrap()))
+    };
+    let empty = AnalysisDepset::empty(DepsetOrder::Default);
+    let (complete, _, artifact_rows) =
+        capture(OutputGroupInfo::new(std::iter::empty::<(&str, AnalysisDepset)>()).unwrap())?;
+    assert!(complete);
+    assert_eq!(artifact_rows.rows, 0);
+
+    let ordered = root(vec![source("@@//:a"), source("@@//:b")]);
+    let reversed = root(vec![source("@@//:b"), source("@@//:a")]);
+    let (complete, group_rows, artifact_rows) = capture(
+        OutputGroupInfo::new([("files", ordered.clone()), ("empty", empty.clone())]).unwrap(),
+    )?;
+    assert!(complete);
+    assert_eq!(artifact_rows.rows, 2);
+    let (_, _, reversed_rows) =
+        capture(OutputGroupInfo::new([("empty", empty), ("files", reversed)]).unwrap())?;
+    assert_ne!(artifact_rows.sha256, reversed_rows.sha256);
+
+    let status = WorkspaceStatusArtifacts::new(
+        NormalizedAbsolutePath::new(std::env::current_dir().unwrap()).unwrap(),
+    );
+    let unsupported = root(vec![AnalysisValue::artifact(AnalysisArtifact::WorkspaceStatus(
+        status.stable().clone(),
+    ))]);
+    let (complete, refused_rows, admitted_rows) =
+        capture(OutputGroupInfo::new([("empty", unsupported), ("files", ordered)]).unwrap())?;
+    assert!(!complete);
+    assert_ne!(group_rows.sha256, refused_rows.sha256);
+    assert_eq!(admitted_rows.rows, 1);
+    Ok(())
 }
 
 #[test]

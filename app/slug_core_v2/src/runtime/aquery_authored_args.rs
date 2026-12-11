@@ -1,0 +1,217 @@
+//! Exact authored Spawn call operands and options. No Args callback is evaluated here.
+
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedArgsInputs;
+use slug_build_api_v2::RetainedCommandLineSegment;
+use slug_build_api_v2::RetainedScalarValue;
+use slug_build_api_v2::RetainedVectorArg;
+use slug_build_api_v2::RetainedVectorSource;
+use slug_query_v2::receipt::GraphReceiptDigest;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptVerb;
+use slug_query_v2::receipt::GraphReceiptWriter;
+use slug_query_v2::receipt::WrittenGraphValue;
+
+use super::super::aquery_file_action_fields::write_field_artifact;
+use super::BuildCommandEvaluation;
+use super::MAX_ACTIONS;
+
+pub(super) const SECTION: &str = "aquery_authored_args";
+type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+pub(super) fn capture(
+    evaluation: &BuildCommandEvaluation,
+    visits: usize,
+    bytes: usize,
+) -> Result<GraphReceiptDigest, (Option<u32>, GraphReceiptError)> {
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Aquery,
+        SECTION,
+        GraphReceiptLimits::new(MAX_ACTIONS, visits, bytes, 16),
+    )
+    .map_err(|error| (None, error))?;
+    for (ordinal, action) in evaluation
+        .analyses()
+        .flat_map(|node| node.actions())
+        .enumerate()
+    {
+        let Some(spawn) = action.spawn_spec() else {
+            continue;
+        };
+        let segments = spawn.command_line().segments();
+        let result = writer.record(1, |row| {
+            row.field(1, |value| value.u32(ordinal as u32))?;
+            row.field(2, |value| {
+                value.sequence(segments.len(), |items| {
+                    for segment in segments {
+                        items.item(|value| match segment {
+                            // The action-fields receipt already owns the ordered literal bytes.
+                            RetainedCommandLineSegment::LiteralRun(_) => value.absent(),
+                            RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
+                                value.present(|value| {
+                                    let calls = snapshot.recipe().calls();
+                                    value.sequence(calls.len(), |items| {
+                                        for call in calls {
+                                            items.item(|value| write_call(value, call))?;
+                                        }
+                                        Ok(())
+                                    })
+                                })
+                            }
+                        })?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(3, |value| match spawn.unused_inputs_list() {
+                None => value.absent(),
+                Some(artifact) => value.present(|value| write_artifact(value, artifact)),
+            })
+        });
+        result.map_err(|error| (Some(ordinal as u32), error))?;
+    }
+    writer.finish().map_err(|error| (None, error))
+}
+
+fn write_call(value: GraphReceiptValue<'_>, call: &RetainedArgCall) -> Written {
+    match call {
+        RetainedArgCall::Scalar(arg) => value.record(1, |row| {
+            let (name, atom, format) = arg.authored_parts();
+            row.field(1, |value| optional_text(value, name))?;
+            row.field(2, |value| write_scalar(value, atom))?;
+            row.field(3, |value| optional_text(value, format))
+        }),
+        RetainedArgCall::AddAll(arg) => write_vector(value, 2, arg),
+        RetainedArgCall::AddJoined(arg) => write_vector(value, 3, arg),
+    }
+}
+
+fn write_vector(value: GraphReceiptValue<'_>, tag: u16, arg: &RetainedVectorArg) -> Written {
+    let options = arg.options();
+    value.record(tag, |row| {
+        for (index, text) in [
+            options.arg_name.as_deref(),
+            options.format_each.as_deref(),
+            options.before_each.as_deref(),
+            options.join_with.as_deref(),
+            options.format_joined.as_deref(),
+            options.terminate_with.as_deref(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            row.field(index as u16 + 1, |value| optional_text(value, text))?;
+        }
+        row.field(7, |value| value.boolean(options.omit_if_empty))?;
+        row.field(8, |value| value.boolean(options.uniquify))?;
+        row.field(9, |value| value.boolean(options.expand_directories))?;
+        row.field(10, |value| match arg.source() {
+            RetainedVectorSource::Sequence(values) => value.record(1, |row| {
+                row.field(1, |value| {
+                    value.sequence(values.len(), |items| {
+                        for atom in values.iter() {
+                            items.item(|value| write_scalar(value, atom))?;
+                        }
+                        Ok(())
+                    })
+                })
+            }),
+            // Distinct typed omissions. No allocation addresses, flattened
+            // values, evaluated callback outputs or rendered Debug strings.
+            RetainedVectorSource::Depset(_) => {
+                value.record(2, |row| row.field(1, |value| value.absent()))
+            }
+            RetainedVectorSource::Mapped { inputs, .. } => value.record(3, |row| {
+                row.field(1, |value| match inputs {
+                    RetainedArgsInputs::Sequence(values) => {
+                        value.present(|value| value.u64(values.len() as u64))
+                    }
+                    RetainedArgsInputs::Depset(_) => value.absent(),
+                })
+            }),
+        })
+    })
+}
+
+fn write_scalar(value: GraphReceiptValue<'_>, atom: &RetainedScalarValue) -> Written {
+    match atom {
+        RetainedScalarValue::String(text) => {
+            value.record(1, |row| row.field(1, |value| value.text(text)))
+        }
+        RetainedScalarValue::Integer(text) => {
+            value.record(2, |row| row.field(1, |value| value.text(text)))
+        }
+        RetainedScalarValue::Artifact(artifact) => value.record(3, |row| {
+            row.field(1, |value| write_artifact(value, artifact))
+        }),
+    }
+}
+
+fn write_artifact(value: GraphReceiptValue<'_>, artifact: &AnalysisArtifact) -> Written {
+    if matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)) {
+        // Status input roles are covered separately in aquery_declarations.
+        return value.absent();
+    }
+    value.present(|value| write_field_artifact(value, artifact))
+}
+
+fn optional_text(value: GraphReceiptValue<'_>, text: Option<&str>) -> Written {
+    match text {
+        Some(text) => value.present(|value| value.text(text)),
+        None => value.absent(),
+    }
+}
+
+#[test]
+fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
+    use slug_build_api_v2::RetainedArgsRecipe;
+    use slug_build_api_v2::RetainedParamFileFormat;
+    use slug_build_api_v2::RetainedScalarArg;
+    use slug_build_api_v2::RetainedVectorOptions;
+
+    let digest = |call: RetainedArgCall| {
+        let recipe = RetainedArgsRecipe::new(vec![call], RetainedParamFileFormat::Multiline);
+        let words = recipe.render().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            SECTION,
+            GraphReceiptLimits::new(1, 96, 4096, 16),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| {
+                row.field(1, |value| write_call(value, &recipe.calls()[0]))
+            })
+            .unwrap();
+        (words, writer.finish().unwrap().sha256)
+    };
+    let literal =
+        |value| RetainedArgCall::Scalar(RetainedScalarArg::new(None::<&str>, value, None::<&str>));
+    let text = digest(literal(RetainedScalarValue::String("42".into())));
+    let integer = digest(literal(RetainedScalarValue::Integer("42".into())));
+    assert_eq!(text.0, integer.0);
+    assert_ne!(text.1, integer.1);
+    let vector = |uniquify| {
+        RetainedArgCall::AddAll(RetainedVectorArg::new(
+            RetainedVectorSource::Sequence(vec![RetainedScalarValue::String("42".into())].into()),
+            RetainedVectorOptions {
+                arg_name: None,
+                format_each: None,
+                before_each: None,
+                join_with: None,
+                format_joined: None,
+                omit_if_empty: true,
+                uniquify,
+                expand_directories: false,
+                terminate_with: None,
+            },
+        ))
+    };
+    let first = digest(vector(false));
+    let second = digest(vector(true));
+    assert_eq!(first.0, second.0);
+    assert_ne!(first.1, second.1);
+}

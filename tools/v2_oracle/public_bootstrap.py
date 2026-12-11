@@ -36,7 +36,9 @@ from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .rust_build_compare import NATIVELINK_SHA256, _cache_records
 from .scoped_run import REPO_ROOT, scratch_env
-from .typed_graph_capture import compare_graph_evidence, decode_sections
+from .typed_graph_capture import (
+    compare_graph_evidence, decode_omission_samples, decode_sections,
+)
 
 
 TARGET = "//app/slug_cli_v2:slug"
@@ -405,6 +407,13 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False):
                         row["typed"] = {"sections": sections, "coverage": coverage}
                     except ValueError as error:
                         row["typed"] = {"error": str(error)[-300:]}
+                    try:
+                        omissions = decode_omission_samples(result.stderr, verb)
+                    except ValueError:
+                        row["omission_diagnostics_error"] = True
+                    else:
+                        if omissions is not None:
+                            row["omission_diagnostics"] = omissions
         evidence[verb] = row
         report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
     return evidence

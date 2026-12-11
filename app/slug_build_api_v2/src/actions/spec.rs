@@ -313,6 +313,16 @@ pub struct RetainedScalarArg {
 }
 
 impl RetainedScalarArg {
+    /// Raw immutable fields for typed action receipts.
+    #[doc(hidden)]
+    pub fn authored_parts(&self) -> (Option<&str>, &RetainedScalarValue, Option<&str>) {
+        (
+            self.arg_name.as_deref(),
+            &self.value,
+            self.format.as_deref(),
+        )
+    }
+
     pub fn new(
         arg_name: Option<impl Into<CompactString>>,
         value: RetainedScalarValue,
@@ -526,6 +536,12 @@ impl RetainedVectorArg {
     /// The immutable vector source retained at publication.
     pub fn source(&self) -> &RetainedVectorSource {
         &self.source
+    }
+
+    /// Raw immutable formatting and traversal options for typed action receipts.
+    #[doc(hidden)]
+    pub fn options(&self) -> &RetainedVectorOptions {
+        &self.options
     }
 
     pub fn new(source: RetainedVectorSource, options: RetainedVectorOptions) -> Self {
@@ -906,12 +922,13 @@ impl RetainedCommandLine {
         &self,
         context: &dyn ArgsDirectoryContext,
     ) -> Result<Vec<String>, ArgsExpansionError> {
-        self.render_with_budget(context, &mut ExpansionBudget::default())
+        self.render_with_budget(context, &mut ExpansionBudget::default(), |_| {})
     }
     fn render_with_budget(
         &self,
         context: &dyn ArgsDirectoryContext,
         budget: &mut ExpansionBudget,
+        mut segment_end: impl FnMut(usize),
     ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut argv = Vec::new();
         for segment in self.0.iter() {
@@ -925,6 +942,7 @@ impl RetainedCommandLine {
                     argv.extend(snapshot.recipe.render_with_budget(context, budget)?);
                 }
             }
+            segment_end(argv.len());
         }
         Ok(argv)
     }
@@ -1240,9 +1258,26 @@ impl SpawnSpec {
         &self,
         context: &dyn ArgsDirectoryContext,
     ) -> Result<Vec<String>, ArgsExpansionError> {
+        self.render_argv_with_context_and_segment_ends(context, |_| {})
+    }
+
+    /// Lend cumulative offsets during the ordinary unspilled render. The first
+    /// offset ends the invocation prefix, followed by every segment, even when
+    /// rendering that segment yields no arguments. On error discard all offsets.
+    #[doc(hidden)]
+    pub fn render_argv_with_context_and_segment_ends(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        mut segment_end: impl FnMut(usize),
+    ) -> Result<Vec<String>, ArgsExpansionError> {
         let mut budget = ExpansionBudget::default();
         let mut argv = self.invocation.render_prefix_with_budget(&mut budget)?;
-        argv.extend(self.command_line.render_with_budget(context, &mut budget)?);
+        let prefix = argv.len();
+        segment_end(prefix);
+        argv.extend(
+            self.command_line
+                .render_with_budget(context, &mut budget, |end| segment_end(prefix + end))?,
+        );
         Ok(argv)
     }
 

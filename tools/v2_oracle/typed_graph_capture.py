@@ -92,7 +92,9 @@ REQUIRED_SECTIONS = {
         "selected_provider_identities", "selected_rules_rust_crate_fields",
         "selected_output_group_roots", "provider_artifact_depsets", "selected_native_default_payloads",
     ),
-    "aquery": ("configurations", "aquery_declarations", "aquery_action_fields"),
+    "aquery": (
+        "configurations", "aquery_declarations", "aquery_action_fields", "aquery_authored_args",
+    ),
 }
 REQUIRED_COVERAGE = {
     "query": (),
@@ -128,3 +130,63 @@ def compare_graph_evidence(verb, first, second):
     )
     return {"sections": matches, "coverage_complete": complete,
             "matches": complete and all(matches.values())}
+
+
+def decode_omission_samples(stderr, verb):
+    """Read bounded optional hints independently of qualification."""
+    record = None
+    for line in BytesIO(stderr):
+        if not line.startswith(b'{"slug_graph_omissions":'):
+            continue
+        if record is not None or len(line) > 8 << 10:
+            raise ValueError("duplicate or oversized graph omission diagnostics")
+        envelope = json.loads(line, object_pairs_hook=_unique_object)
+        if not isinstance(envelope, dict) or set(envelope) != {"slug_graph_omissions"}:
+            raise ValueError("invalid graph omission envelope")
+        record = envelope["slug_graph_omissions"]
+        keys = {"version", "verb", "samples"}
+        if verb == "cquery":
+            keys.add("oversize_identity_skipped")
+        if (not isinstance(record, dict) or set(record) != keys
+                or type(record.get("version")) is not int or record["version"] != 1
+                or record.get("verb") != verb or verb not in ("cquery", "aquery")):
+            raise ValueError("invalid graph omission schema")
+        samples = record["samples"]
+        if (not isinstance(samples, list) or len(samples) > (6 if verb == "cquery" else 10)
+                or any(not isinstance(sample, dict) for sample in samples)):
+            raise ValueError("invalid graph omission sample count")
+        if verb == "cquery" and type(record["oversize_identity_skipped"]) is not bool:
+            raise ValueError("invalid configured omission bound")
+        for row in samples:
+            if (not isinstance(row.get("reason"), str)
+                    or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
+                raise ValueError("invalid graph omission reason")
+            if verb == "cquery":
+                _validate_provider_omission(row)
+            else:
+                _validate_action_omission(row)
+    return record
+
+
+def _validate_provider_omission(row):
+    kind = row.get("kind")
+    names = ("name", "source") if kind == "user" else ("name",)
+    if (set(row) != {"node", "slot", "kind", "reason", *names} or kind not in ("user", "builtin")
+            or type(row["node"]) is not int or not 0 <= row["node"] < 32_768
+            or type(row["slot"]) is not int or not 0 <= row["slot"] < 440_000
+            or any(not isinstance(row[key], str) for key in names)
+            or sum(len(row[key].encode()) for key in names) > 160):
+        raise ValueError("invalid configured provider omission")
+
+
+def _validate_action_omission(row):
+    whole = ("field_receipt_refusal", "authored_args_refusal")
+    if (set(row) != {"category", "ordinal", "family", "reason"}
+            or row["category"] not in (*REQUIRED_COVERAGE["aquery"], *whole)):
+        raise ValueError("invalid action omission category")
+    ordinal, family = row["ordinal"], row["family"]
+    if ordinal is None and family is None and row["category"] in whole:
+        return
+    if (type(ordinal) is not int or not 0 <= ordinal < 8192 or not isinstance(family, str)
+            or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,47}", family)):
+        raise ValueError("invalid action omission coordinate")

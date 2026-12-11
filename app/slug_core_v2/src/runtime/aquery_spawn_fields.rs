@@ -10,8 +10,10 @@ use slug_query_v2::receipt::WrittenGraphValue;
 
 #[derive(Debug, Default, Clone, Copy, Eq, PartialEq)]
 pub(super) struct SpawnFieldOmissions {
-    /// The query supplies one flattened slice, without the Args segment offsets.
+    /// The optional query observation did not have capacity for offsets.
     pub args_segment_boundaries: bool,
+    /// Retained calls, typed inputs, and mapper provenance are unprojected.
+    pub authored_args_calls: bool,
     /// Whether a policy spilled and the worker's actual bytes require CAS evidence.
     pub parameter_materialization: bool,
     pub conditional_threshold: bool,
@@ -27,11 +29,13 @@ pub(super) fn write_spawn_fields(
     ordinal: u32,
     spawn: &SpawnSpec,
     all_arguments: &[String],
+    segment_ends: Option<&[usize]>,
     min_param_file_size: Option<i32>,
 ) -> Result<SpawnFieldOmissions, GraphReceiptError> {
     let environment = spawn.environment();
     let segments = spawn.command_line().segments();
     let mut omissions = SpawnFieldOmissions {
+        args_segment_boundaries: segment_ends.is_none(),
         inherited_values: environment.inherited().iter().len() != 0,
         resource_set_value: spawn.resource_set().is_some(),
         unused_inputs_artifact: spawn.unused_inputs_list().is_some(),
@@ -64,7 +68,34 @@ pub(super) fn write_spawn_fields(
             })
         })?;
         row.field(8, |value| value.boolean(omissions.resource_set_value))?;
-        row.field(9, |value| value.boolean(omissions.unused_inputs_artifact))
+        row.field(9, |value| value.boolean(omissions.unused_inputs_artifact))?;
+        row.field(10, |value| {
+            let Some(ends) = segment_ends else {
+                return value.absent();
+            };
+            if ends.len() != segments.len() + 1
+                || ends.first() == Some(&0)
+                || ends.last() != Some(&all_arguments.len())
+                || ends.windows(2).any(|pair| pair[0] > pair[1])
+            {
+                return Err(GraphReceiptError::Unsupported(
+                    "invalid Spawn segment offsets",
+                ));
+            }
+            value.present(|value| {
+                value.sequence(ends.len(), |items| {
+                    for &end in ends {
+                        let end = u32::try_from(end).map_err(|_| {
+                            GraphReceiptError::Limit(
+                                slug_query_v2::receipt::GraphReceiptLimit::Rows,
+                            )
+                        })?;
+                        items.item(|value| value.u32(end))?;
+                    }
+                    Ok(())
+                })
+            })
+        })
     })?;
     Ok(omissions)
 }
@@ -82,7 +113,7 @@ fn encode_segment(
             })
         }),
         RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
-            omissions.args_segment_boundaries = true;
+            omissions.authored_args_calls = true;
             value.record(2, |row| {
                 row.field(1, |value| {
                     value.u32(match snapshot.recipe().write_format() {
@@ -171,6 +202,21 @@ mod tests {
         format: RetainedParamFileFormat,
         use_always: bool,
     ) -> SpawnSpec {
+        spawn_segments(
+            verbatim_env,
+            vec![RetainedCommandLineSegment::ArgsSnapshot(
+                RetainedSpawnArgsSnapshot::new(
+                    RetainedArgsRecipe::new(Vec::new(), format),
+                    Some(RetainedSpawnParamFilePolicy::new("@%s", use_always)),
+                ),
+            )],
+        )
+    }
+
+    fn spawn_segments(
+        verbatim_env: [(&str, &str); 2],
+        segments: Vec<RetainedCommandLineSegment>,
+    ) -> SpawnSpec {
         let defaults = RetainedActionEnvironment::from_channels(
             CanonicalStringMap::default(),
             CanonicalStringSet::from_values(["HOME"]),
@@ -181,12 +227,7 @@ mod tests {
                 command: "printf '%s' a b".into(),
                 pad_dollar_zero: false,
             },
-            RetainedCommandLine::new(vec![RetainedCommandLineSegment::ArgsSnapshot(
-                RetainedSpawnArgsSnapshot::new(
-                    RetainedArgsRecipe::new(Vec::new(), format),
-                    Some(RetainedSpawnParamFilePolicy::new("@%s", use_always)),
-                ),
-            )]),
+            RetainedCommandLine::new(segments),
             ArtifactInputs::new(Vec::new()),
             ArtifactInputs::new(Vec::new()),
             Vec::new(),
@@ -198,14 +239,18 @@ mod tests {
         )
     }
 
-    fn receipt(spawn: &SpawnSpec, argv: &[String]) -> (GraphReceiptDigest, SpawnFieldOmissions) {
+    fn receipt(
+        spawn: &SpawnSpec,
+        argv: &[String],
+        ends: Option<&[usize]>,
+    ) -> (GraphReceiptDigest, SpawnFieldOmissions) {
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             "spawn_fields",
             GraphReceiptLimits::new(1, 128, 2048, 16),
         )
         .unwrap();
-        let omitted = write_spawn_fields(&mut writer, 9, spawn, argv, Some(1024)).unwrap();
+        let omitted = write_spawn_fields(&mut writer, 9, spawn, argv, ends, Some(1024)).unwrap();
         (writer.finish().unwrap(), omitted)
     }
 
@@ -214,14 +259,17 @@ mod tests {
         let env = [("A", "a"), ("B", "b")];
         let first = spawn(env, RetainedParamFileFormat::Multiline, false);
         let argv = first.render_argv().unwrap();
-        let (digest, omitted) = receipt(&first, &argv);
+        let (digest, omitted) = receipt(&first, &argv, None);
         assert!(omitted.args_segment_boundaries);
         assert!(omitted.parameter_materialization);
         assert!(omitted.inherited_values);
         assert!(!omitted.conditional_threshold);
         let mut reordered_argv = argv.clone();
         reordered_argv.swap(1, 2);
-        assert_ne!(digest.sha256, receipt(&first, &reordered_argv).0.sha256);
+        assert_ne!(
+            digest.sha256,
+            receipt(&first, &reordered_argv, None).0.sha256
+        );
         for other in [
             spawn([env[1], env[0]], RetainedParamFileFormat::Multiline, false),
             spawn(env, RetainedParamFileFormat::Shell, false),
@@ -229,7 +277,59 @@ mod tests {
         ] {
             assert_eq!(other.environment().fixed(), first.environment().fixed());
             assert_eq!(other.render_argv().unwrap(), argv);
-            assert_ne!(digest.sha256, receipt(&other, &argv).0.sha256);
+            assert_ne!(digest.sha256, receipt(&other, &argv, None).0.sha256);
         }
+    }
+
+    #[test]
+    fn segment_offsets_distinguish_equal_argv_and_keep_empty_segments() {
+        use slug_build_api_v2::NoopArgsDirectoryContext;
+        use slug_build_api_v2::RetainedArgCall;
+        use slug_build_api_v2::RetainedScalarArg;
+        use slug_build_api_v2::RetainedScalarValue;
+
+        let args = |words: &[&str]| {
+            let calls = words
+                .iter()
+                .map(|word| {
+                    RetainedArgCall::Scalar(RetainedScalarArg::new(
+                        None::<&str>,
+                        RetainedScalarValue::String((*word).into()),
+                        None::<&str>,
+                    ))
+                })
+                .collect::<Vec<_>>();
+            RetainedCommandLineSegment::ArgsSnapshot(RetainedSpawnArgsSnapshot::new(
+                RetainedArgsRecipe::new(calls, RetainedParamFileFormat::Multiline),
+                None,
+            ))
+        };
+        let env = [("A", "a"), ("B", "b")];
+        let empty = spawn_segments(env, vec![args(&[]), args(&["one", "two"])]);
+        let split = spawn_segments(env, vec![args(&["one"]), args(&["two"])]);
+        let capture = |spawn: &SpawnSpec| {
+            let mut ends = Vec::new();
+            let argv = spawn
+                .render_argv_with_context_and_segment_ends(&NoopArgsDirectoryContext, |end| {
+                    ends.push(end)
+                })
+                .unwrap();
+            assert_eq!(argv, spawn.render_argv().unwrap());
+            (argv, ends)
+        };
+        let (argv, empty_ends) = capture(&empty);
+        let (split_argv, split_ends) = capture(&split);
+        assert_eq!(argv, split_argv);
+        assert_eq!(&argv[..3], ["/bin/bash", "-c", "printf '%s' a b"]);
+        assert_eq!(empty_ends, [3, 3, 5]);
+        assert_eq!(split_ends, [3, 4, 5]);
+        assert_eq!(
+            receipt(&empty, &argv, None).0,
+            receipt(&split, &argv, None).0
+        );
+        let (empty_receipt, omissions) = receipt(&empty, &argv, Some(&empty_ends));
+        assert_ne!(empty_receipt, receipt(&split, &argv, Some(&split_ends)).0);
+        assert!(!omissions.args_segment_boundaries);
+        assert!(omissions.authored_args_calls);
     }
 }

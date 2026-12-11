@@ -14,6 +14,7 @@ use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::CqueryCommandEvaluation;
+use super::ProviderOmissions;
 use super::ReceiptConfigurations;
 use super::Written;
 use super::artifact_depsets::ArtifactDepsets;
@@ -40,6 +41,7 @@ pub(super) fn capture(
     artifacts: &mut ArtifactDepsets,
     visits: usize,
     bytes: usize,
+    omissions: &mut ProviderOmissions,
 ) -> Result<NativeDefaultReceipt, GraphReceiptError> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Cquery,
@@ -68,6 +70,7 @@ pub(super) fn capture(
                         || identity.is_builtin("FilesToRunProvider") =>
                 {
                     wrappers_unprojected += 1;
+                    omissions.record(node, slot, identity, "native_default_wrapper");
                     continue;
                 }
                 _ => continue,
@@ -77,9 +80,10 @@ pub(super) fn capture(
                 .into_iter()
                 .flat_map(|info| [info.default_runfiles(), info.data_runfiles()])
                 .chain(files.support.iter().map(|support| &support.runfiles));
-            if !auxiliary.admit(runfiles) {
+            if let Err(reason) = auxiliary.admit(runfiles) {
                 auxiliary.rollback(checkpoint);
                 auxiliary_unprojected += 1;
+                omissions.record(node, slot, identity, reason);
                 continue;
             }
             let native_roots = default
@@ -107,12 +111,19 @@ pub(super) fn capture(
                         .into_iter()
                         .flatten()
                     }));
-            if direct_artifacts
+            let artifact_omission = if direct_artifacts
                 .any(|artifact| matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)))
-                || !artifacts.admit_native_roots(native_roots)?
             {
+                Some("native_default_workspace_status_artifact")
+            } else if !artifacts.admit_native_roots(native_roots)? {
+                Some("native_default_depset_artifact_provenance")
+            } else {
+                None
+            };
+            if let Some(reason) = artifact_omission {
                 auxiliary.rollback(checkpoint);
                 artifact_provenance_unprojected += 1;
+                omissions.record(node, slot, identity, reason);
                 continue;
             }
             let node = u32::try_from(node)

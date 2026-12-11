@@ -72,43 +72,39 @@ impl RunfilesAuxiliary {
     pub(super) fn admit<'a>(
         &mut self,
         runfiles: impl IntoIterator<Item = &'a RetainedRunfiles>,
-    ) -> bool {
+    ) -> Result<(), &'static str> {
         let occurrences = &mut self.occurrences;
         for runfiles in runfiles {
             for root in [&runfiles.symlinks, &runfiles.root_symlinks] {
-                if !admit(
+                admit(
                     &mut self.links,
                     root,
                     MAX_NODES - self.empty_names.len(),
                     &mut self.work,
                     |entry| {
                         if matches!(&entry.artifact, AnalysisArtifact::WorkspaceStatus(_)) {
-                            return false;
+                            return Err("runfiles_auxiliary_workspace_status_artifact");
                         }
                         let key = entry.occurrence_key();
                         if !occurrences.contains_key(&key) {
                             if occurrences.len() == MAX_OCCURRENCES {
-                                return false;
+                                return Err("runfiles_auxiliary_occurrence_limit");
                             }
                             occurrences.insert(key, ());
                         }
-                        true
+                        Ok(())
                     },
-                ) {
-                    return false;
-                }
+                )?;
             }
-            if !admit(
+            admit(
                 &mut self.empty_names,
                 &runfiles.empty_filenames,
                 MAX_NODES - self.links.len(),
                 &mut self.work,
-                |_| true,
-            ) {
-                return false;
-            }
+                |_| Ok(()),
+            )?;
         }
-        true
+        Ok(())
     }
 
     pub(super) fn symlink_id(
@@ -152,43 +148,38 @@ fn admit<T>(
     root: &Depset<T>,
     max_nodes: usize,
     work: &mut usize,
-    mut accept_leaf: impl FnMut(&T) -> bool,
-) -> bool {
-    fn register<T>(nodes: &mut Nodes<T>, root: &Depset<T>, max_nodes: usize) -> bool {
+    mut accept_leaf: impl FnMut(&T) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    fn register<T>(nodes: &mut Nodes<T>, root: &Depset<T>, max_nodes: usize) -> Result<(), &'static str> {
         let key = root.node_key();
         if nodes.contains_key(&key) {
-            return true;
+            return Ok(());
         }
         if nodes.len() == max_nodes {
-            return false;
+            return Err("runfiles_auxiliary_node_limit");
         }
         nodes.insert(key, root.clone());
-        true
+        Ok(())
     }
     let mut index = nodes.len();
-    if !register(nodes, root, max_nodes) {
-        return false;
-    }
+    register(nodes, root, max_nodes)?;
     while let Some((_, node)) = nodes.get_index(index) {
         let node: Depset<T> = node.clone();
         let children = node.successors();
         let Some(remaining) = work.checked_sub(1 + children.len()) else {
             *work = 0;
-            return false;
+            return Err("runfiles_auxiliary_work_limit");
         };
         *work = remaining;
         for child in children {
-            let admitted = match child {
-                DepsetSuccessor::Direct(leaf) => accept_leaf(leaf),
-                DepsetSuccessor::Transitive(child) => register(nodes, &child, max_nodes),
-            };
-            if !admitted {
-                return false;
+            match child {
+                DepsetSuccessor::Direct(leaf) => accept_leaf(leaf)?,
+                DepsetSuccessor::Transitive(child) => register(nodes, &child, max_nodes)?,
             }
         }
         index += 1;
     }
-    true
+    Ok(())
 }
 
 fn node_id<T>(nodes: &Nodes<T>, node: &Depset<T>) -> Result<u32, GraphReceiptError> {
@@ -267,7 +258,7 @@ fn auxiliary_runfiles_digest_distinguishes_shared_symlink_occurrence() {
         )
         .unwrap();
         let mut auxiliary = RunfilesAuxiliary::new().unwrap();
-        assert!(auxiliary.admit([&runfiles]));
+        assert!(auxiliary.admit([&runfiles]).is_ok());
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Cquery,
             "auxiliary_test",

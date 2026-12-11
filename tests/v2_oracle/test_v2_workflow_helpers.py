@@ -33,6 +33,35 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_graph_omission_samples_stay_outside_qualification(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        def envelope(verb, samples, **extra):
+            body = {"version": 1, "verb": verb, "samples": samples, **extra}
+            return json.dumps({"slug_graph_omissions": body}, separators=(",", ":")).encode() + b"\n"
+
+        provider = {"node": 2, "slot": 40_000, "kind": "user", "name": "DepInfo",
+                    "source": "@@//foo\u200b:bar.bzl", "reason": "unadmitted"}
+        cquery = envelope("cquery", [provider], oversize_identity_skipped=False)
+        self.assertEqual(typed.decode_omission_samples(cquery, "cquery")["samples"], [provider])
+        self.assertEqual(typed.decode_sections(cquery, "cquery"), ({}, {}))
+        self.assertFalse(typed.compare_graph_evidence("cquery", ({}, {}), ({}, {}))["matches"])
+        action = {"ordinal": 17, "family": "Rustc", "reason": "parameter_materialization",
+                  "category": "spawn_recipe_details_unprojected"}
+        aquery = envelope("aquery", [action])
+        self.assertEqual(typed.decode_omission_samples(aquery, "aquery")["samples"], [action])
+        self.assertIsNone(typed.decode_omission_samples(b"ordinary stderr", "aquery"))
+
+        for wire, verb in (
+            (cquery * 2, "cquery"),
+            (envelope("cquery", [dict(provider, name="x" * 161)], oversize_identity_skipped=False), "cquery"),
+            (envelope("aquery", [dict(action, ordinal=False)]), "aquery"),
+            (envelope("aquery", [action] * 11), "aquery"),
+            (aquery, "cquery"),
+        ):
+            with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, verb)
+
     def test_typed_receipt_requires_matching_complete_schema(self) -> None:
         from tools.v2_oracle import typed_graph_capture as typed
 

@@ -72,9 +72,9 @@ mode. Its SHA-256 is
 `884536a06dc38fc5cefb05f92137d4c176a5351fef8ac49d9953d9523ad95e6b`.
 Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
 guard covers the single scratch directory, which retires after the gate.
-The CAS witness pairs exact Action components and compares bounded Directory
-archives after store retirement. Typed Query, Cquery and Aquery receipts expose
-omissions and preserve order. Twenty-five O3 controls pass. Graph parity is open.
+The driver checks cold identity before warm replay and rejects unclaimed outputs.
+The CAS witness compares bounded Directory archives and the Rustc parameter slot.
+Typed graph receipts preserve order and name omissions. Seven O3 and 45 workflow checks pass.
 
 The O3 release embeds the reviewed helper, worker, admission and worker pin.
 Bazel verifies three pruned Rustix trees and 319 executed Rustc parameter lines.

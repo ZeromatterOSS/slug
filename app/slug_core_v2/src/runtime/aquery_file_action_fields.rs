@@ -1,6 +1,8 @@
 //! Supplemental fields from the ordinary Aquery renderers. The declaration
 //! receipt supplies owner, configuration, output and exact input identities.
 
+use std::sync::Arc;
+
 use slug_analysis_v2::ConfiguredRunfilesSupportActionView;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
@@ -11,6 +13,7 @@ use slug_build_api_v2::RunfilesConflictPolicy;
 use slug_build_api_v2::RunfilesLayout;
 use slug_build_api_v2::RunfilesLayoutDiagnostic;
 use slug_build_api_v2::RunfilesLayoutTarget;
+use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_build_api_v2::RunfilesSymlinkMode;
 use slug_build_api_v2::SymlinkSpec;
@@ -35,6 +38,32 @@ pub(super) enum FileActionOmission {
         inherits_launch_values: bool,
     },
     BuildInfoCallbackAndContents,
+}
+
+/// One retained support owner lets later actions link the already-written
+/// exact SourceSymlinkManifest layout without constructing a second layout.
+#[derive(Default)]
+pub(super) struct ManifestLayoutReceipt {
+    source: Option<(Arc<RunfilesSupport>, u32)>,
+}
+
+impl ManifestLayoutReceipt {
+    fn remember(&mut self, support: &Arc<RunfilesSupport>, ordinal: u32) {
+        self.source = Some((Arc::clone(support), ordinal));
+    }
+
+    fn write_link(
+        &self,
+        value: GraphReceiptValue<'_>,
+        support: &Arc<RunfilesSupport>,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        match &self.source {
+            Some((source, ordinal)) if Arc::ptr_eq(source, support) => {
+                value.present(|value| value.u32(*ordinal))
+            }
+            _ => value.absent(),
+        }
+    }
 }
 
 /// All inputs come from the checked ordinary rendering pass. The caller keeps
@@ -63,6 +92,7 @@ pub(super) fn write_file_action_fields(
     writer: &mut GraphReceiptWriter,
     ordinal: u32,
     fields: FileActionFields<'_>,
+    manifest_layout: &mut ManifestLayoutReceipt,
 ) -> Result<Option<FileActionOmission>, GraphReceiptError> {
     use FileActionOmission::*;
     let omission = match fields {
@@ -120,8 +150,13 @@ pub(super) fn write_file_action_fields(
                 })?;
                 rendered_contents.is_none().then_some(ManifestContents)
             }
-            RunfilesSupportActionSpec::SourceSymlinkManifest { remotable, .. } => {
-                if rendered_contents.is_some() != layout.is_some() {
+            RunfilesSupportActionSpec::SourceSymlinkManifest {
+                support, remotable, ..
+            } => {
+                if rendered_contents.is_some() != layout.is_some()
+                    || layout
+                        .is_some_and(|layout| !std::ptr::eq(layout.support(), support.as_ref()))
+                {
                     return Err(GraphReceiptError::Unsupported(
                         "source manifest layout loan",
                     ));
@@ -136,10 +171,16 @@ pub(super) fn write_file_action_fields(
                         None => value.absent(),
                     })
                 })?;
+                if layout.is_some() {
+                    manifest_layout.remember(support, ordinal);
+                }
                 rendered_contents.is_none().then_some(ManifestContents)
             }
             RunfilesSupportActionSpec::SymlinkTree {
-                environment, mode, ..
+                support,
+                environment,
+                mode,
+                ..
             } => {
                 writer.record(6, |row| {
                     reject_tree_contents(rendered_contents)?;
@@ -162,7 +203,8 @@ pub(super) fn write_file_action_fields(
                                 .iter()
                                 .map(|(key, value)| (key.as_str(), value.as_str())),
                         )
-                    })
+                    })?;
+                    row.field(5, |value| manifest_layout.write_link(value, support))
                 })?;
                 (environment.inherited().iter().len() != 0)
                     .then_some(SymlinkTreeInheritedEnvironment)
@@ -182,7 +224,8 @@ pub(super) fn write_file_action_fields(
                     // SymlinkTree action's environment and live client values.
                     row.field(4, |value| {
                         write_runfiles_environment(value, &support.launch_environment)
-                    })
+                    })?;
+                    row.field(5, |value| manifest_layout.write_link(value, support))
                 })?;
                 Some(RunfilesTreeAuxiliaryDag {
                     inherits_launch_values: support.launch_environment.inherited().iter().len()
@@ -234,7 +277,7 @@ pub(super) fn write_runfiles_layout(
                             row.field(2, |value| match entry.target() {
                                 RunfilesLayoutTarget::Empty => value.absent(),
                                 RunfilesLayoutTarget::Artifact(artifact) => {
-                                    value.present(|value| write_layout_artifact(value, artifact))
+                                    value.present(|value| write_field_artifact(value, artifact))
                                 }
                             })
                         })
@@ -254,8 +297,8 @@ pub(super) fn write_runfiles_layout(
         row.field(3, |value| match layout.manifest_link() {
             Some(link) => value.present(|value| {
                 value.record(1, |row| {
-                    row.field(1, |value| write_layout_artifact(value, link.output()))?;
-                    row.field(2, |value| write_layout_artifact(value, link.target()))
+                    row.field(1, |value| write_field_artifact(value, link.output()))?;
+                    row.field(2, |value| write_field_artifact(value, link.target()))
                 })
             }),
             None => value.absent(),
@@ -270,7 +313,7 @@ fn write_layout_diagnostic(
     match diagnostic {
         RunfilesLayoutDiagnostic::NestedRunfilesTree { path, artifact } => value.record(1, |row| {
             row.field(1, |value| value.text(path))?;
-            row.field(2, |value| write_layout_artifact(value, artifact))
+            row.field(2, |value| write_field_artifact(value, artifact))
         }),
         RunfilesLayoutDiagnostic::Obscured {
             path,
@@ -280,9 +323,9 @@ fn write_layout_diagnostic(
             policy,
         } => value.record(2, |row| {
             row.field(1, |value| value.text(path))?;
-            row.field(2, |value| write_layout_artifact(value, artifact))?;
+            row.field(2, |value| write_field_artifact(value, artifact))?;
             row.field(3, |value| value.text(ancestor_path))?;
-            row.field(4, |value| write_layout_artifact(value, ancestor))?;
+            row.field(4, |value| write_field_artifact(value, ancestor))?;
             row.field(5, |value| {
                 value.u32(match policy {
                     RunfilesConflictPolicy::Warn => 1,
@@ -293,7 +336,7 @@ fn write_layout_diagnostic(
     }
 }
 
-fn write_layout_artifact(
+pub(super) fn write_field_artifact(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
@@ -390,6 +433,7 @@ mod tests {
                         contents,
                         is_executable
                     },
+                    &mut ManifestLayoutReceipt::default(),
                 )
                 .unwrap(),
                 None
@@ -398,6 +442,52 @@ mod tests {
         };
         assert_ne!(write(b"a\n", false), write(b"a\n", true));
         assert_ne!(write(b"a\n", false), write(b"a\0", false));
+    }
+
+    #[test]
+    fn manifest_layout_link_uses_exact_support_and_render_ordinal() {
+        use slug_build_api_v2::ActionOutput;
+        use slug_build_api_v2::AnalysisConfiguredTargetKey;
+        use slug_build_api_v2::RetainedRunfiles;
+        use slug_identity_v2::CanonicalLabel;
+
+        let root = crate::runtime::configured_output::test_root();
+        let owner = AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:main").unwrap(),
+            root.configuration().canonical_bytes(),
+        );
+        let artifact = |path, kind| AnalysisArtifact::Derived {
+            owner: owner.clone(),
+            output: ActionOutput::new(root.clone(), path, kind),
+        };
+        let support = Arc::new(RunfilesSupport {
+            runfiles: RetainedRunfiles::empty(),
+            tree: artifact("main.runfiles", ActionOutputKind::RunfilesTree),
+            input_manifest: artifact("main.runfiles_manifest", ActionOutputKind::File),
+            manifest: Some(artifact("main.runfiles/MANIFEST", ActionOutputKind::File)),
+            repo_mapping_manifest: Some(artifact("main.repo_mapping", ActionOutputKind::File)),
+            launch_environment: Default::default(),
+        });
+        let distinct = Arc::new((*support).clone());
+        let write = |proof: &ManifestLayoutReceipt, owner: &Arc<RunfilesSupport>| {
+            let mut writer = writer();
+            writer
+                .record(7, |row| {
+                    row.field(5, |value| proof.write_link(value, owner))
+                })
+                .unwrap();
+            writer.finish().unwrap().sha256
+        };
+
+        let mut proof = ManifestLayoutReceipt::default();
+        let absent = write(&proof, &support);
+        proof.remember(&support, 3);
+        let first = write(&proof, &support);
+        assert_ne!(first, absent);
+        assert_eq!(write(&proof, &support.clone()), first);
+        assert_eq!(write(&proof, &distinct), absent);
+        proof.remember(&support, 4);
+        assert_ne!(write(&proof, &support), first);
     }
 
     #[test]
