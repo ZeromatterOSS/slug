@@ -12,6 +12,7 @@ use slug_bzlmod_v2::LockfileMode;
 use slug_bzlmod_v2::RepositoryEnvironmentEntry;
 use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
 use slug_configuration_v2::CommandConfigurationOccurrence;
+use slug_configuration_v2::NativeCommandOption;
 use slug_identity_v2::TargetPattern;
 use slug_query_v2::AqueryScope;
 
@@ -85,15 +86,50 @@ pub(super) fn prepared_aquery(
     target: &str,
     check_bazel_graph: impl FnOnce(&[u8]),
 ) -> AcceptedCommand<PreparedAqueryText<'static>> {
-    let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
     let fixture = manifest();
-    let workspace = Path::new(string(&fixture, "workspace"));
+    let registry = string(&fixture, "registry").to_owned();
+    check_bazel_graph(&bazel_graph(&fixture));
+    prepare(&fixture, target, vec![registry], false)
+}
+
+pub(super) fn prepared_bootstrap_aquery(
+    fixture: &Value,
+) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    let registries = fixture["registries"]
+        .as_array()
+        .expect("bootstrap registries must be the ordered Stage 0 registry pair");
+    assert_eq!(registries.len(), 2, "expected overlay and base registry");
+    let registries = registries
+        .iter()
+        .map(|registry| {
+            registry
+                .as_str()
+                .expect("registry must be a string")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    assert_ne!(registries[0], registries[1], "registry roles must differ");
+    prepare(fixture, "//app/slug_cli_v2:slug", registries, true)
+}
+
+fn prepare(
+    fixture: &Value,
+    target: &str,
+    registries: Vec<String>,
+    bootstrap: bool,
+) -> AcceptedCommand<PreparedAqueryText<'static>> {
+    let target = TargetPattern::parse(target).expect("invalid qualification aquery target");
+    let workspace = Path::new(string(fixture, "workspace"));
     assert!(
         workspace.is_absolute(),
         "workspace must be an absolute path"
     );
-    let registry = string(&fixture, "registry");
-    assert!(registry.starts_with("file:///"), "registry must be local");
+    assert!(
+        registries
+            .iter()
+            .all(|registry| registry.starts_with("file:///")),
+        "registries must be local"
+    );
     let distdirs = fixture["distdirs"]
         .as_array()
         .expect("distdirs must be an array")
@@ -103,7 +139,7 @@ pub(super) fn prepared_aquery(
     let archive_policy = ArchiveDistdirPolicy::from_request_with_cache(
         workspace,
         &distdirs,
-        Some(string(&fixture, "repository_cache")),
+        Some(string(fixture, "repository_cache")),
     )
     .expect("invalid fixture archive policy");
     let mut environment = fixture["repository_environment"]
@@ -122,22 +158,49 @@ pub(super) fn prepared_aquery(
     environment.sort_unstable_by(|a, b| a.name().cmp(b.name()));
     let environment = RepositoryEnvironmentSnapshot::from_canonical(environment)
         .expect("invalid canonical repository environment");
-    let helper = read_pinned(&fixture, "helper", "helper_sha256", HELPER_BYTES);
-    let admission = read_pinned(&fixture, "admission", "admission_sha256", ADMISSION_BYTES);
-    check_bazel_graph(&bazel_graph(&fixture));
-    // The installed constructor normally receives embedded bytes. The isolated
-    // qualification process owns this pair for the same lifetime.
-    let runtime = WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
-        workspace,
-        Box::leak(helper.into_boxed_slice()),
-        Box::leak(admission.into_boxed_slice()),
-    )
+    let helper = read_pinned(fixture, "helper", "helper_sha256", HELPER_BYTES);
+    let admission = read_pinned(fixture, "admission", "admission_sha256", ADMISSION_BYTES);
+    // The isolated qualification process owns the pinned pair for the runtime lifetime.
+    let helper = Box::leak(helper.into_boxed_slice());
+    let admission = Box::leak(admission.into_boxed_slice());
+    let runtime = if bootstrap {
+        WorkspaceRuntime::new_for_installed_bootstrap_daemon(workspace, helper, admission)
+    } else {
+        WorkspaceRuntime::new_with_installed_repository_launcher_and_cquery_admission(
+            workspace, helper, admission,
+        )
+    }
     .expect("could not initialize the installed aquery runtime");
-    let configuration = vec![CommandConfigurationOccurrence::starlark(
+    let mut configuration = Vec::new();
+    if bootstrap {
+        configuration.extend([
+            CommandConfigurationOccurrence::starlark(
+                "//app/slug_cli_v2:bootstrap_release",
+                Some("true"),
+                false,
+            ),
+            CommandConfigurationOccurrence::starlark(
+                "//app/slug_cli_v2:bootstrap_admission",
+                Some("@platforms//slug_bootstrap_profile:admission.tsv"),
+                false,
+            ),
+            CommandConfigurationOccurrence::starlark(
+                "//app/slug_cli_v2:bootstrap_worker_pin",
+                Some("@platforms//slug_bootstrap_profile:worker.digest"),
+                false,
+            ),
+            CommandConfigurationOccurrence::native(
+                NativeCommandOption::CompilationMode,
+                Some("opt"),
+                false,
+            ),
+        ]);
+    }
+    configuration.push(CommandConfigurationOccurrence::starlark(
         "@rules_rust//rust/toolchain/channel",
         Some("nightly"),
         false,
-    )];
+    ));
     runtime
         .prepare_aquery_text_with_repository_environment_and_distdirs(
             &target,
@@ -148,7 +211,7 @@ pub(super) fn prepared_aquery(
             BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None)
                 .expect("invalid default environment policy"),
             LockfileMode::Off,
-            &[registry.to_owned()],
+            &registries,
             environment,
             configuration.into(),
             archive_policy,

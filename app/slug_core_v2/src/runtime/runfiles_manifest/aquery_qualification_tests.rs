@@ -219,3 +219,150 @@ fn installed_production_generated_edges() {
         edges::compare_generated_edges(&bazel_graph.unwrap(), &slug_graph).unwrap()
     );
 }
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+#[ignore = "requires the installed Stage 0 bootstrap profile, no REAPI endpoint"]
+fn installed_bootstrap_resolves_input_drift_producer() {
+    use serde_json::json;
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    const MAX_ACTIONS: usize = 4096;
+    let fixture = fixture::manifest();
+    let digest = |name: &str| {
+        fixture.get(name).map(|value| {
+            let text = value
+                .as_str()
+                .expect("producer witness digest must be text");
+            let mut result = [0; 32];
+            hex::decode_to_slice(text, &mut result).expect("invalid producer witness SHA-256");
+            assert_eq!(
+                text,
+                hex::encode(result),
+                "noncanonical producer witness SHA-256"
+            );
+            result
+        })
+    };
+    let index = |name: &str, min: usize, max: usize| {
+        fixture.get(name).map(|value| {
+            let index = value
+                .as_u64()
+                .and_then(|value| usize::try_from(value).ok())
+                .filter(|index| (min..=max).contains(index))
+                .expect("producer witness count or ordinal exceeds its bound");
+            index
+        })
+    };
+    let expected = digest("producer_sha256").expect("missing requested producer_sha256");
+    let prior_count = index("prior_plan_count", 1, MAX_ACTIONS);
+    let prior_ordinal = index("prior_plan_ordinal", 0, MAX_ACTIONS - 1);
+    let prior_order = digest("prior_producer_order_sha256");
+    if let Some((ordinal, count)) = prior_ordinal.zip(prior_count) {
+        assert!(
+            ordinal < count,
+            "prior producer ordinal is outside its plan"
+        );
+    }
+
+    let accepted = fixture::prepared_bootstrap_aquery(&fixture);
+    let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
+    let plan = evaluation.requested_action_prerequisites().unwrap();
+    let count = plan.actions().len();
+    let mut report = json!({
+        "active_plan_count": count,
+        "active_plan_ordinal": null,
+        "active_producer_order_sha256": null,
+        "matched_occurrences": null,
+        "prior_plan_count_matches": prior_count.map(|prior| prior == count),
+        "prior_plan_ordinal_matches": null,
+        "prior_producer_order_matches": null,
+        "producer_sha256": hex::encode(expected),
+    });
+    if count > MAX_ACTIONS {
+        report["refusal"] = json!("action_limit");
+        println!("\nSLUG_BOOTSTRAP_PRODUCER {report}");
+        panic!("producer lookup exceeds its action bound");
+    }
+
+    let mut enc = [0; 64];
+    let mut last_match = None;
+    let mut matches = 0usize;
+    let mut order = Sha256::new();
+    order.update(b"[");
+    for (ordinal, step) in plan.actions().iter().enumerate() {
+        let digest = step
+            .bootstrap_producer_sha256()
+            .expect("bounded producer identity");
+        if digest == expected {
+            matches += 1;
+            last_match = Some(ordinal);
+        }
+        if ordinal != 0 {
+            order.update(b",");
+        }
+        // Same compact JSON array encoded by the public bootstrap checkpoint.
+        hex::encode_to_slice(digest, &mut enc).unwrap();
+        order.update(b"\"");
+        order.update(enc);
+        order.update(b"\"");
+    }
+    order.update(b"]");
+    let order: [u8; 32] = order.finalize().into();
+    report["active_producer_order_sha256"] = json!(hex::encode(order));
+    report["prior_producer_order_matches"] = json!(prior_order.map(|prior| prior == order));
+    report["matched_occurrences"] = json!(matches);
+    if matches != 1 {
+        report["refusal"] = json!(if matches == 0 {
+            "not_found"
+        } else {
+            "ambiguous"
+        });
+        println!("\nSLUG_BOOTSTRAP_PRODUCER {report}");
+        panic!("expected a unique exact producer fingerprint");
+    }
+    let plan_ordinal = last_match.unwrap();
+    report["active_plan_ordinal"] = json!(plan_ordinal);
+    report["prior_plan_ordinal_matches"] = json!(prior_ordinal.map(|prior| prior == plan_ordinal));
+
+    let action = plan.actions()[plan_ordinal].action();
+    let owner = action.context().owner();
+    let owner_label = owner.label().to_string();
+    let mut declaration = evaluation
+        .analyses()
+        .filter(|node| node.configured_target_key() == Some(owner))
+        .flat_map(|node| node.actions().iter().enumerate())
+        .filter_map(|(ordinal, candidate)| std::ptr::eq(action, candidate).then_some(ordinal));
+    let action_ordinal = declaration.next().expect("missing owning declaration");
+    assert!(declaration.next().is_none(), "duplicate owning declaration");
+    assert!(owner_label.len() <= 4096 && action.mnemonic().len() <= 256);
+    assert!(action.outputs().len() <= 64);
+    let mut output_bytes = 0;
+    let outputs = action
+        .outputs()
+        .iter()
+        .map(|output| {
+            output_bytes += output.path().len();
+            assert!(output.path().len() <= 4096 && output_bytes <= 16 * 1024);
+            json!({
+                "path": output.path(),
+                "kind": format!("{:?}", output.kind()),
+                "metadata": format!("{:?}", output.metadata()),
+            })
+        })
+        .collect::<Vec<_>>();
+    report["owner_ordinal"] = json!(action_ordinal);
+    report["owner"] = json!(owner_label);
+    report["configuration_kind"] = json!(format!("{:?}", owner.configuration().kind()));
+    report["mnemonic"] = json!(action.mnemonic());
+    report["outputs"] = json!(outputs);
+    let selected = evaluation.action_prerequisites(owner, action_ordinal);
+    report["selected_action_chain_count"] =
+        json!(selected.as_ref().ok().map(|plan| plan.actions().len()));
+    if let Err(error) = selected {
+        report["selected_action_chain_refusal"] =
+            json!(error.chars().take(256).collect::<String>());
+    }
+    println!("\nSLUG_BOOTSTRAP_PRODUCER {report}");
+}

@@ -88,11 +88,11 @@ passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI
 misses each, zero direct-local actions, in 3,955.27 s and 3,969.23 s. Stage 2
 launches the exact Stage 1 ELF. Both publish the same five-row inventory and
 14-entry manifest, with ELF `bdf958f62949cb60dfbcd1aa79cf94e6356cd7995ca7b82543c60e833a44d2d5/95019520`.
-Producer order and Command digests match. Verified inputs differ at 40
-producers, first at ordinal 767. The final Rustc parameter bytes match exactly.
-Both retained Queries reach authorized Execute 1 with 903 captured entries and
-then refuse a 4,194,816-byte finalizer capture. Cquery, Aquery and Stage 2 warm
-replay refuse at source admission before REAPI. The single scratch scope retires.
+Forty Actions differ only in input roots. O3 lookup matches the prior producer
+order and identifies exec `rustix 1.1.4` Rustc at slot 767 with a 195-action
+chain. Final Rustc parameter bytes match. Both Queries refuse the 4,194,816-byte
+capture after Execute 1. Cquery, Aquery and warm Build fail admission before
+REAPI. The single scratch scope retires.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
