@@ -89,10 +89,10 @@ The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
 Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
 needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
-Four-byte rows fit 385,895 Bazel memberships in 2 MiB. The 4,027-action release
-projections differ on two Solib paths. Pairing checks exact configuration
-membership and retains literal paths. Eighteen O3 checks cover pairing, aliases,
-CrateInfo, and runtime backing pressure. Whole-release graphs and warm Build are open.
+Release pairs 4,027 actions across four configurations. All 80,160 generated
+and workspace-status inputs and 305,735 source inputs match. Two verified Solib
+recipes share producers and retain their literal paths. Focused O3 checks pass.
+Warm Build and full typed graph coverage remain open.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
