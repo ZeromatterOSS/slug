@@ -1268,18 +1268,25 @@ impl NativeDemandCommand<'_> {
     ) -> Result<slug_loading_v2::ObservedSelectedExtensionScratchPrefix, NativeDemandSessionError>
     {
         if self.is_ordinary_extension_command() {
+            let refused = |reason: String| {
+                NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                    ordinal: prefix.process_index(),
+                    stage: "claim",
+                    reason,
+                }
+            };
             let input = self
                 .selected_extension_process
                 .as_ref()
-                .ok_or(NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+                .ok_or_else(|| refused("missing_input".into()))?;
             let scope = self.extension_discovery_scope()?;
             if !prefix.same_resources(&self.runtime.scratch_resources) {
-                return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                return Err(refused("foreign_resources".into()));
             }
             let observed =
                 slug_loading_v2::claim_discovered_extension_checkpoint(transaction, input, prefix)
                     .await
-                    .map_err(|_| NativeDemandSessionError::SelectedExtensionProcessRefused)?;
+                    .map_err(|error| refused(format!("{error:?}")))?;
             self.runtime.validate_selected_command_scope(scope)?;
             return Ok(observed);
         }

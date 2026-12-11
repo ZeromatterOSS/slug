@@ -106,7 +106,10 @@ fn native_kind(error: &NativeDemandSessionError) -> &'static str {
         NativeDemandSessionError::Computation(_) => "computation",
         NativeDemandSessionError::Injection(_) => "injection",
         NativeDemandSessionError::Restoration(_) => "restoration",
-        NativeDemandSessionError::SelectedExtensionProcessRefused => "selected_process_refused",
+        NativeDemandSessionError::SelectedExtensionProcessRefused
+        | NativeDemandSessionError::SelectedExtensionCheckpointRefused { .. } => {
+            "selected_process_refused"
+        }
         NativeDemandSessionError::SelectedExtensionProcessPending(_) => "selected_process_pending",
     }
 }

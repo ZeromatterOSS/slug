@@ -146,6 +146,7 @@ enum ReplayError {
     ChangedInvocation,
     ChangedCall,
     UnreachedCheckpoint,
+    CheckpointInstanceMismatch,
 }
 #[doc(hidden)]
 #[derive(Clone, PartialEq, Eq, Allocative, Dupe)]
@@ -610,7 +611,11 @@ pub async fn claim_discovered_extension_checkpoint(
         {
             Ok(observed)
         }
-        _ => Err(ReplayError::Foreign.into()),
+        SourcePreparationOutcome::Complete(Ok(_)) => {
+            Err(ReplayError::CheckpointInstanceMismatch.into())
+        }
+        SourcePreparationOutcome::Need(_) => Err(ReplayError::UnreachedCheckpoint.into()),
+        SourcePreparationOutcome::Complete(Err(_)) => Err(ReplayError::Foreign.into()),
     }
 }
 

@@ -974,6 +974,11 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     PathInternalNonProgress,
     LegacyRepositoryExecuteUnsupported,
     SelectedExtensionProcessRefused,
+    SelectedExtensionCheckpointRefused {
+        ordinal: usize,
+        stage: &'static str,
+        reason: String,
+    },
     SelectedExtensionProcessPending(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     ArchiveInternalNonProgress,
     RepositoryFilesystem(super::repository_io::ArchiveMaterializationError),
@@ -1122,6 +1127,14 @@ impl fmt::Display for NativeDemandSessionError {
             Self::SelectedExtensionProcessRefused => {
                 f.write_str("selected extension process checkpoint was refused")
             }
+            Self::SelectedExtensionCheckpointRefused {
+                ordinal,
+                stage,
+                reason,
+            } => write!(
+                f,
+                "selected extension process checkpoint was refused (ordinal={ordinal} stage={stage} reason={reason})"
+            ),
             Self::SelectedExtensionProcessPending(_) => {
                 f.write_str("selected extension process awaits native preparation")
             }
@@ -7743,7 +7756,11 @@ impl WorkspaceRuntime {
                                 return Err(NativeDemandSessionError::LegacyRepositoryExecuteUnsupported);
                             }
                             if needs.only_selected_extension_process_request().is_none() {
-                                return Err(NativeDemandSessionError::SelectedExtensionProcessRefused);
+                                return Err(NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                                    ordinal: prefix.process_index(),
+                                    stage: "dispatch",
+                                    reason: "mixed_frontier".into(),
+                                });
                             }
                             let observed = guard
                                 .command()

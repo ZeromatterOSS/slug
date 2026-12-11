@@ -147,9 +147,15 @@ impl InstalledCqueryAdmission {
         &self,
         observed: &ObservedSelectedExtensionScratchPrefix,
     ) -> Result<(SelectedToolSourcesPolicy, bool), NativeDemandSessionError> {
-        let refused = || NativeDemandSessionError::SelectedExtensionProcessRefused;
-        let site = observed.execute_site().ok_or_else(refused)?;
         let prefix = observed.prefix();
+        let refused = |reason: &'static str| {
+            NativeDemandSessionError::SelectedExtensionCheckpointRefused {
+                ordinal: prefix.process_index(),
+                stage: "tool_admission",
+                reason: reason.into(),
+            }
+        };
+        let site = observed.execute_site().ok_or_else(|| refused("missing_site"))?;
         let owner = prefix.owner().unique_name();
         let admission = self.executions.iter().find(|record| {
             &record.site.owner == owner
@@ -169,38 +175,40 @@ impl InstalledCqueryAdmission {
             )));
         };
         let arguments = prefix.process().arguments();
-        if arguments.len() != usize::from(admission.argument_count)
-            || !matches!(&arguments[1], SelectedScratchOperand::Literal(verb)
-                if verb.as_str() == admission.verb)
+        if arguments.len() != usize::from(admission.argument_count) {
+            return Err(refused("argument_count"));
+        }
+        if !matches!(&arguments[1], SelectedScratchOperand::Literal(verb)
+            if verb.as_str() == admission.verb)
         {
-            return Err(refused());
+            return Err(refused("verb"));
         }
         let program = arguments
             .first()
             .and_then(|operand| operand.scratch_path())
-            .ok_or_else(refused)?;
+            .ok_or_else(|| refused("program_path"))?;
         let generator = prefix
             .entries()
             .iter()
             .find(|entry| entry.path() == program && entry.mode() & 0o111 != 0)
             .and_then(|entry| entry.blob())
-            .ok_or_else(refused)?;
+            .ok_or_else(|| refused("generator_member"))?;
         let digest: [u8; 32] = generator.download().map_or_else(
             || Sha256::digest(generator.bytes()).into(),
             |download| *download.request().sha256(),
         );
         if digest != admission.generator {
-            return Err(refused());
+            return Err(refused("generator_digest"));
         }
         for operand in admission.tools.operands().iter().skip(1) {
             let event = arguments
                 .get(usize::from(operand.argument_index))
                 .and_then(|argument| argument.external_path())
-                .ok_or_else(refused)?;
+                .ok_or_else(|| refused("tool_operand"))?;
             if !observed.label_sources().iter().any(|source| {
                 source.is_process_input() && source.event_index() == event.event_index()
             }) {
-                return Err(refused());
+                return Err(refused("tool_label_witness"));
             }
         }
         Ok((
