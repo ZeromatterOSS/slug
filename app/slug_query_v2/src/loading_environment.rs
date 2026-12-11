@@ -65,6 +65,7 @@ use crate::generic::TestTargetKind;
 use crate::graph::ExternalQueryRoute;
 use crate::graph::ExternalUnconfiguredPackageGraphKey;
 use crate::graph::ExternalUnconfiguredPackageGraphObservationKey;
+use crate::graph::QueryEdgeKind;
 use crate::graph::QueryError;
 use crate::graph::QueryLabel;
 use crate::graph::QueryNode;
@@ -74,6 +75,7 @@ use crate::graph::RootUnconfiguredPackageGraphObservationKey;
 use crate::graph::SubtreePackageSetKey;
 use crate::graph::UnconfiguredPackageGraph;
 use crate::graph::UnconfiguredPackageGraphKey;
+use crate::graph::validate_external_alias_actual;
 use crate::loading_receipt::LoadingGraphReceipt;
 use crate::loading_receipt::LoadingGraphReceiptCapture;
 use crate::output::SelectedQueryGraph;
@@ -1379,7 +1381,19 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
             None
         };
         let mut dependencies = Vec::with_capacity(node.edges.len());
+        let alias = matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule");
         for edge in node.edges.iter() {
+            if alias
+                && matches!(edge.kind, QueryEdgeKind::Ordinary | QueryEdgeKind::SelectorCondition)
+                && node.label.crosses_external_package(&edge.target)
+            {
+                let destination = self.lookup_single(edge.target.dupe()).await?;
+                // Loading follows selector keys like other labels. Configured
+                // analysis establishes whether a key can match a configuration.
+                if edge.kind == QueryEdgeKind::Ordinary {
+                    validate_external_alias_actual(&node, &destination)?;
+                }
+            }
             if matches!(
                 edge.kind,
                 crate::QueryEdgeKind::Ordinary | crate::QueryEdgeKind::SelectorCondition
@@ -1581,8 +1595,10 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
             else {
                 continue;
             };
+            let alias_actual = attribute.name == "actual"
+                && matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule");
             for label in attribute.labels.iter().cloned() {
-                self.resolve_single(label.clone()).await.map_err(|error| {
+                let destination = self.resolve_single(label.clone()).await.map_err(|error| {
                     if error.is_preparation_restart() {
                         return error;
                     }
@@ -1590,6 +1606,9 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                         format!("in '{}' of rule {}: {error}", attribute.name, node.label);
                     error.with_message(message)
                 })?;
+                if alias_actual && node.label.crosses_external_package(&label) {
+                    validate_external_alias_actual(&node, &destination)?;
+                }
                 labels.insert(label);
             }
         }

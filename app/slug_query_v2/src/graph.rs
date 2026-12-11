@@ -249,6 +249,12 @@ impl QueryLabel {
         Self::in_owner_package(owner, label.target().as_str())
     }
 
+    pub(crate) fn crosses_external_package(&self, other: &Self) -> bool {
+        let owner = self.canonical.package();
+        let destination = other.canonical.package();
+        !owner.repo().is_root() && owner.repo() == destination.repo() && owner != destination
+    }
+
     pub fn package(&self) -> &str {
         self.canonical.package().package().as_str()
     }
@@ -1578,7 +1584,6 @@ fn external_package_graph_from_targets<'a>(
                                 external_alias_actual_label(
                                     canonical_repo,
                                     apparent_repo,
-                                    package,
                                     actual,
                                 )
                             }
@@ -1587,12 +1592,7 @@ fn external_package_graph_from_targets<'a>(
                     let condition_labels = selector_keys
                         .iter()
                         .map(|condition| {
-                            external_alias_actual_label(
-                                canonical_repo,
-                                apparent_repo,
-                                package,
-                                condition,
-                            )
+                            external_alias_actual_label(canonical_repo, apparent_repo, condition)
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     (
@@ -1605,7 +1605,7 @@ fn external_package_graph_from_targets<'a>(
                                 target,
                             })
                             .chain(condition_labels.iter().cloned().map(|target| QueryEdge {
-                                kind: QueryEdgeKind::Implicit,
+                                kind: QueryEdgeKind::SelectorCondition,
                                 target,
                             }))
                             .collect::<Vec<_>>()
@@ -1824,14 +1824,7 @@ fn external_package_graph_from_targets<'a>(
                 raw_visibility,
                 Some((canonical_repo, apparent_repo)),
                 matches!(&target.kind, PackageTargetKind::Alias { .. })
-                    .then(|| {
-                        edges
-                            .iter()
-                            .find(|edge| edge.kind == QueryEdgeKind::Ordinary)
-                    })
-                    .flatten()
-                    .filter(|edge| edge.target.canonical.package().repo() != canonical_repo)
-                    .map(|edge| &edge.target),
+                    .then_some(Arc::<[QueryAttribute]>::as_ref(&attributes)),
             )?
         } else {
             attributes
@@ -1898,10 +1891,9 @@ fn external_package_graph_from_targets<'a>(
         .values()
         .flat_map(|node| {
             node.edges.iter().filter(move |edge| {
-                matches!(
-                    edge.kind,
-                    QueryEdgeKind::Ordinary | QueryEdgeKind::SelectorCondition
-                )
+                edge.kind == QueryEdgeKind::Ordinary
+                    || (edge.kind == QueryEdgeKind::SelectorCondition
+                        && !matches!(&node.kind, QueryNodeKind::Rule(rule) if rule == "alias rule"))
                     || (matches!(&node.kind, QueryNodeKind::Rule(rule) if rule == "label_flag rule" || rule == "rule")
                         && edge.kind == QueryEdgeKind::Implicit)
             })
@@ -1942,29 +1934,11 @@ fn external_package_graph_from_targets<'a>(
             .filter(|edge| edge.kind == QueryEdgeKind::Ordinary)
             .map(|edge| &edge.target)
         {
-            if actual.canonical.package().repo() != canonical_repo {
-                continue;
-            }
-            match &nodes
-                .get(actual)
-                .expect("same-package external alias actual is projected")
-                .kind
-            {
-                QueryNodeKind::SourceFile => {}
-                QueryNodeKind::Rule(rule)
-                    if rule == "filegroup rule" || rule == "constraint_value rule" => {}
-                QueryNodeKind::Rule(rule) if rule == "alias rule" => {
-                    return Err(QueryError::evaluation(format!(
-                        "external repository alias chains are deferred: {}",
-                        node.label
-                    )));
-                }
-                _ => {
-                    return Err(QueryError::evaluation(format!(
-                        "external repository alias actual destination is deferred: {}",
-                        node.label
-                    )));
-                }
+            if actual.canonical.package() == node.label.canonical.package() {
+                let destination = nodes
+                    .get(actual)
+                    .expect("same-package external alias actual is projected");
+                validate_external_alias_actual(node, destination)?;
             }
         }
     }
@@ -1973,6 +1947,28 @@ fn external_package_graph_from_targets<'a>(
         package: CompactString::new(package.as_str()),
         nodes,
     })
+}
+
+pub(crate) fn validate_external_alias_actual(
+    alias: &QueryNode,
+    destination: &QueryNode,
+) -> Result<(), QueryError> {
+    match &destination.kind {
+        QueryNodeKind::SourceFile => Ok(()),
+        QueryNodeKind::Rule(rule)
+            if rule == "filegroup rule" || rule == "constraint_value rule" || rule == "rule" =>
+        {
+            Ok(())
+        }
+        QueryNodeKind::Rule(rule) if rule == "alias rule" => Err(QueryError::evaluation(format!(
+            "external repository alias chains are deferred: {}",
+            alias.label
+        ))),
+        _ => Err(QueryError::evaluation(format!(
+            "external repository alias actual destination is deferred: {}",
+            alias.label
+        ))),
+    }
 }
 
 fn validate_external_starlark_rule(
@@ -2280,23 +2276,20 @@ fn external_filegroup_source_label(
 fn external_alias_actual_label(
     canonical_repo: &CanonicalRepoName,
     apparent_repo: Option<&ApparentRepoName>,
-    package: &PackagePath,
     actual: &CanonicalLabel,
 ) -> Result<QueryLabel, QueryError> {
-    let actual_package = actual.package();
-    if external_package_deferred_kind(actual_package, canonical_repo, package).is_none() {
-        return QueryLabel::in_external_package(
-            canonical_repo,
-            apparent_repo,
-            package,
-            actual.target().as_str(),
-        );
+    let destination = actual.package();
+    if destination.repo() != canonical_repo {
+        return Err(QueryError::evaluation(format!(
+            "external repository alias named-repository actual is deferred: {actual}"
+        )));
     }
-    let deferred = external_package_deferred_kind(actual_package, canonical_repo, package)
-        .expect("nonmatching external alias actual has a deferred class");
-    Err(QueryError::evaluation(format!(
-        "external repository alias {deferred} actual is deferred: {actual}"
-    )))
+    QueryLabel::in_external_package(
+        canonical_repo,
+        apparent_repo,
+        destination.package(),
+        actual.target().as_str(),
+    )
 }
 
 fn effective_visibility(
@@ -2613,7 +2606,7 @@ fn project_native_attributes(
     attributes: &slug_loading_v2::NativeRuleAttributes,
     raw_visibility: &[CanonicalLabel],
     external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
-    external_alias_actual: Option<&QueryLabel>,
+    external_alias_attributes: Option<&[QueryAttribute]>,
 ) -> Result<Arc<[QueryAttribute]>, QueryError> {
     let projected = attributes
         .iter()
@@ -2631,36 +2624,33 @@ fn project_native_attributes(
                 // including an explicit main-repository label in an external rule.
                 _ => attribute.value.clone(),
             };
-            let mut labels = Vec::new();
-            if schema.query_name() == "visibility" {
-                labels.extend_from_slice(raw_visibility);
+            let routed_alias_attribute = external_alias_attributes
+                .and_then(|attributes| attributes.iter().find(|attr| attr.name == schema.query_name()));
+            let labels = if let Some(projected) = routed_alias_attribute {
+                projected.labels.dupe()
             } else {
-                value.labels(&mut labels);
-            }
-            let labels = labels
-                .into_iter()
-                .map(|label| {
-                    if schema.query_name() == "actual"
-                        && let Some(actual) = external_alias_actual
-                        && actual.canonical.as_ref() == &label
-                    {
-                        return actual.dupe();
-                    }
-                    match external_route {
+                let mut labels = Vec::new();
+                if schema.query_name() == "visibility" {
+                    labels.extend_from_slice(raw_visibility);
+                } else {
+                    value.labels(&mut labels);
+                }
+                labels
+                    .into_iter()
+                    .map(|label| match external_route {
                         Some((canonical_repo, apparent_repo)) => {
                             QueryLabel::from_canonical_for_external_owner(
-                                label,
-                                canonical_repo,
-                                apparent_repo,
+                                label, canonical_repo, apparent_repo,
                             )
                         }
                         None => QueryLabel::from_canonical(label),
-                    }
-                })
-                .collect::<Vec<_>>();
+                    })
+                    .collect::<Vec<_>>()
+                    .into()
+            };
             Ok(QueryAttribute {
                 name: CompactString::new(schema.query_name()),
-                labels: labels.into(),
+                labels,
                 explicit: attribute.provenance == AttributeProvenance::Explicit,
                 value: Some(AttributeQueryValue {
                     kind: schema.kind(),
@@ -4504,7 +4494,7 @@ subject = rule(
             [
                 (QueryEdgeKind::Ordinary, "@dep//:left".to_owned()),
                 (QueryEdgeKind::Ordinary, "@dep//:right".to_owned()),
-                (QueryEdgeKind::Implicit, "@dep//:condition".to_owned()),
+                (QueryEdgeKind::SelectorCondition, "@dep//:condition".to_owned()),
             ]
         );
         assert!(matches!(

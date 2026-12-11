@@ -4908,6 +4908,108 @@ async fn external_filegroup_cross_package_selector_key_requires_real_destination
 }
 
 #[tokio::test]
+async fn external_aliases_route_same_repository_actuals_and_selector_conditions() {
+    let dice = root_query_dice();
+    let variant = 236;
+    let mut builder = RootQueryEpochBuilder::external_starlark_package(variant);
+    builder.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        r#"
+load(":defs.bzl", "probe")
+probe(name = "branch", empty = [])
+alias(name = "literal", actual = "//other:leaf")
+alias(
+    name = "selected",
+    actual = select({
+        "@@dep+//other:chosen": ":branch",
+        "//conditions:default": "//other:leaf",
+    }),
+)
+alias(name = "absent", actual = "//other:missing")
+alias(name = "wrong", actual = "//other:BUILD.bazel")
+alias(name = "filegroup_condition", actual = select({"//other:leaf": ":branch"}))
+alias(name = "missing_condition", actual = select({"//other:missing_key": ":branch"}))
+alias(name = "precedence", actual = select({"//other:missing_key": "//other:missing"}))
+"#,
+        variant,
+    );
+    builder.package_at(
+        "/workspace/dep",
+        "other",
+        "BUILD.bazel",
+        "config_setting(name = 'chosen', values = {'compilation_mode': 'dbg'})\nfilegroup(name = 'leaf')\n",
+        variant,
+    );
+    let mut transaction = root_query_transaction(
+        &dice,
+        builder.build(),
+        Arc::new(RootAnchorTracker::default()),
+    )
+    .await;
+
+    for observed in [false, true] {
+        for (expression, expected) in [
+            ("@dep//rule:absent", &["@dep//rule:absent"][..]),
+            ("@dep//rule:selected", &["@dep//rule:selected"][..]),
+            ("labels(actual, @dep//rule:literal)", &["@dep//other:leaf"][..]),
+            (
+                "labels(actual, @dep//rule:selected)",
+                &["@dep//other:leaf", "@dep//rule:branch"][..],
+            ),
+            (
+                "labels('$config_dependencies', @dep//rule:selected)",
+                &["@dep//other:chosen"][..],
+            ),
+            (
+                "deps(@dep//rule:filegroup_condition, 1)",
+                &["@dep//other:leaf", "@dep//rule:branch", "@dep//rule:filegroup_condition"][..],
+            ),
+            (
+                "labels(actual, @dep//rule:missing_condition)",
+                &["@dep//rule:branch"][..],
+            ),
+            (
+                "deps(@dep//rule:selected, 1)",
+                &[
+                    "@dep//other:chosen",
+                    "@dep//other:leaf",
+                    "@dep//rule:branch",
+                    "@dep//rule:selected",
+                ][..],
+            ),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction, expression, observed, QueryOutputCompletion::Standard,
+            )
+            .await;
+            let mut actual = result.as_ref().as_ref().unwrap().labels.iter()
+                .map(|label| label.as_str())
+                .collect::<Vec<_>>();
+            actual.sort_unstable();
+            assert_eq!(actual, expected, "{expression}, observed={observed}");
+        }
+        for (expression, expected) in [
+            ("labels(actual, @dep//rule:absent)", "@@dep+//other:missing"),
+            ("deps(@dep//rule:precedence, 1)", "target 'missing' not declared"),
+            ("labels(actual, @dep//rule:wrong)", "alias actual destination is deferred"),
+            ("deps(@dep//rule:wrong, 1)", "alias actual destination is deferred"),
+            ("deps(@dep//rule:missing_condition, 1)", "target 'missing_key' not declared"),
+            (
+                "labels('$config_dependencies', @dep//rule:missing_condition)",
+                "target 'missing_key' not declared",
+            ),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction, expression, observed, QueryOutputCompletion::Standard,
+            )
+            .await;
+            let error = result.as_ref().as_ref().unwrap_err().to_string();
+            assert!(error.contains(expected), "{expression}, observed={observed}: {error}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn external_unselected_nonvisible_alias_is_deferred_per_selected_query_and_restores() {
     let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
