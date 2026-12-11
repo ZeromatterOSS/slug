@@ -630,10 +630,6 @@ repos = module_extension(implementation = _repos)
                 "alias(name = \"to_build\", actual = \":BUILD.bazel\")\n",
                 "external repository alias actual destination is deferred",
             ),
-            (
-                "alias(name = \"cross\", actual = \"//other:item\")\n",
-                "external repository alias cross-package actual is deferred",
-            ),
         ] {
             fs::write(workspace.path().join("dep/BUILD.bazel"), build).unwrap();
             let stopped = test_runtime(workspace.path()).unwrap();

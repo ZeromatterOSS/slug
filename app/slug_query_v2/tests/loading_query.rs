@@ -4917,6 +4917,9 @@ async fn external_aliases_route_same_repository_actuals_and_selector_conditions(
         r#"
 load(":defs.bzl", "probe")
 probe(name = "branch", empty = [])
+toolchain_type(name = "toolchain_type")
+alias(name = "toolchain", actual = "toolchain_type", tags = ["manual"])
+alias(name = "cross_type", actual = "//other:leaf_type")
 alias(name = "literal", actual = "//other:leaf")
 alias(
     name = "selected",
@@ -4937,7 +4940,11 @@ alias(name = "precedence", actual = select({"//other:missing_key": "//other:miss
         "/workspace/dep",
         "other",
         "BUILD.bazel",
-        "config_setting(name = 'chosen', values = {'compilation_mode': 'dbg'})\nfilegroup(name = 'leaf')\n",
+        concat!(
+            "config_setting(name = 'chosen', values = {'compilation_mode': 'dbg'})\n",
+            "filegroup(name = 'leaf')\n",
+            "toolchain_type(name = 'leaf_type')\n",
+        ),
         variant,
     );
     let mut transaction = root_query_transaction(
@@ -4951,6 +4958,18 @@ alias(name = "precedence", actual = select({"//other:missing_key": "//other:miss
         for (expression, expected) in [
             ("@dep//rule:absent", &["@dep//rule:absent"][..]),
             ("@dep//rule:selected", &["@dep//rule:selected"][..]),
+            (
+                "kind('toolchain_type rule', labels(actual, @dep//rule:toolchain))",
+                &["@dep//rule:toolchain_type"][..],
+            ),
+            (
+                "deps(@dep//rule:toolchain, 1)",
+                &["@dep//rule:toolchain", "@dep//rule:toolchain_type"][..],
+            ),
+            (
+                "deps(@dep//rule:cross_type, 1)",
+                &["@dep//other:leaf_type", "@dep//rule:cross_type"][..],
+            ),
             ("labels(actual, @dep//rule:literal)", &["@dep//other:leaf"][..]),
             (
                 "labels(actual, @dep//rule:selected)",

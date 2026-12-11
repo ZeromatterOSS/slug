@@ -1956,7 +1956,10 @@ pub(crate) fn validate_external_alias_actual(
     match &destination.kind {
         QueryNodeKind::SourceFile => Ok(()),
         QueryNodeKind::Rule(rule)
-            if rule == "filegroup rule" || rule == "constraint_value rule" || rule == "rule" =>
+            if matches!(
+                rule.as_str(),
+                "filegroup rule" | "constraint_value rule" | "toolchain_type rule" | "rule"
+            ) =>
         {
             Ok(())
         }
