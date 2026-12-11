@@ -12,6 +12,7 @@ use slug_analysis_v2::ConfiguredEdgeKind;
 use slug_analysis_v2::ConfiguredExecGroup;
 use slug_analysis_v2::ConfiguredNodeKey;
 use slug_analysis_v2::ConfiguredNodeKind;
+use slug_analysis_v2::ConfiguredTargetKey;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
@@ -342,6 +343,19 @@ fn write_optional_label(value: GraphReceiptValue<'_>, label: Option<&CanonicalLa
     }
 }
 
+fn register_node_configuration(
+    key: &ConfiguredTargetKey,
+    configurations: &mut ReceiptConfigurations,
+) -> Result<u32, GraphReceiptError> {
+    let configuration =
+        key.configuration()
+            .slug_configuration()
+            .ok_or(GraphReceiptError::Unsupported(
+                "opaque configured query key",
+            ))?;
+    configurations.register(configuration.canonical_bytes_backing())
+}
+
 fn write_node_key(
     value: GraphReceiptValue<'_>,
     key: &ConfiguredNodeKey,
@@ -353,10 +367,7 @@ fn write_node_key(
             None => value.absent(),
             Some(key) => value.present(|value| {
                 value.record(1, |record| {
-                    let configuration = key.configuration().slug_configuration().ok_or(
-                        GraphReceiptError::Unsupported("opaque configured query key"),
-                    )?;
-                    let id = configurations.register(configuration.canonical_bytes_backing())?;
+                    let id = register_node_configuration(key, configurations)?;
                     record.field(1, |value| value.u32(id))?;
                     record.field(2, |value| value.boolean(key.should_apply_rule_transition()))?;
                     record.field(3, |value| {
@@ -415,6 +426,20 @@ fn write_attribute_dependency(
 fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> Written {
     use ConfiguredEdgeKind::*;
     match kind {
+        Attribute {
+            attribute,
+            index,
+            hidden,
+            dependency: ConfiguredAttributeDependency::Target,
+        } => {
+            // The byte frame bounds the trailing name. Its fixed prefix is
+            // the target-attribute kind, hidden bit and big-endian slot.
+            value.bytes_parts([
+                &[1, u8::from(*hidden)],
+                &index.to_be_bytes(),
+                attribute.as_bytes(),
+            ])
+        }
         Attribute {
             attribute,
             index,
@@ -933,49 +958,90 @@ impl CqueryCommandEvaluation {
     }
 }
 
-fn selected_filtered_topology(
-    evaluation: &CqueryCommandEvaluation,
-    configurations: &mut ReceiptConfigurations,
-) -> ReceiptResult<GraphReceiptDigest> {
-    let mut writer = CqueryReceiptSection::new(
-        FILTERED_TOPOLOGY_SECTION,
-        GraphReceiptLimits::new(TOPOLOGY_NODES + 1, TOPOLOGY_VISITS, TOPOLOGY_BYTES, 20),
-    )?;
-    for analysis in evaluation.analyses() {
-        writer.record(1, |row| {
-            row.field(1, |value| {
-                write_node_key(value, analysis.key(), configurations)
-            })?;
-            row.field(2, |value| {
-                let occurrences = || evaluation.graph_occurrences(analysis);
-                value.sequence(occurrences().count(), |items| {
-                    for (edge, index) in occurrences() {
-                        let index = u32::try_from(index)
+// Each byte value is an ordered chunk of at most 64 canonical big-endian
+// u32 raw edge ordinals. Chunks have no padding, and only the last may be short.
+fn write_filtered_topology_row(
+    writer: &mut CqueryReceiptSection,
+    node: usize,
+    count: usize,
+    mut ordinals: impl Iterator<Item = usize>,
+) -> ReceiptResult<()> {
+    const CHUNK: usize = 64;
+    writer.record(3, |row| {
+        let node =
+            u32::try_from(node).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        row.field(1, |value| value.u32(node))?;
+        row.field(2, |value| {
+            value.sequence(count.div_ceil(CHUNK), |items| {
+                let mut bytes = [0u8; CHUNK * 4];
+                let mut remaining = count;
+                while remaining != 0 {
+                    let cells = remaining.min(CHUNK);
+                    let chunk = &mut bytes[..cells * 4];
+                    for cell in chunk.chunks_exact_mut(4) {
+                        let ordinal = ordinals.next().ok_or(GraphReceiptError::SequenceLength)?;
+                        let ordinal = u32::try_from(ordinal)
                             .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                        items.item(|value| {
-                            value.record(1, |edge_record| {
-                                edge_record.field(1, |value| value.u32(index))?;
-                                edge_record.field(2, |value| write_edge_kind(value, edge.kind()))
-                            })
-                        })?;
+                        cell.copy_from_slice(&ordinal.to_be_bytes());
                     }
-                    Ok(())
-                })
+                    items.item(|value| value.bytes(chunk))?;
+                    remaining -= cells;
+                }
+                if ordinals.next().is_some() {
+                    return Err(GraphReceiptError::SequenceLength);
+                }
+                Ok(())
             })
-        })?;
-    }
-    // Bind the canonical bytes of the configurations used by these nodes before
-    // retained-only edges register any other configuration.
-    writer.record(2, |row| {
-        row.field(1, |value| {
-            value.sequence(configurations.rows.len(), |items| {
-                for bytes in &configurations.rows {
+        })
+    })
+}
+
+fn write_filtered_topology_anchor(
+    writer: &mut CqueryReceiptSection,
+    retained: &GraphReceiptDigest,
+    selected_configurations: &[Arc<[u8]>],
+) -> ReceiptResult<()> {
+    writer.record(4, |row| {
+        // Bind the exact ordered row/edge coordinate domain. The complete
+        // configuration section is independently required by the comparator.
+        row.field(1, |value| value.bytes(&retained.sha256))?;
+        row.field(2, |value| {
+            value.sequence(selected_configurations.len(), |items| {
+                for bytes in selected_configurations {
                     items.item(|value| write_configuration_bytes(value, bytes))?;
                 }
                 Ok(())
             })
         })
-    })?;
+    })
+}
+
+fn selected_filtered_topology(
+    evaluation: &CqueryCommandEvaluation,
+    retained: &GraphReceiptDigest,
+    selected_configurations: &[Arc<[u8]>],
+) -> ReceiptResult<GraphReceiptDigest> {
+    let mut writer = CqueryReceiptSection::new(
+        FILTERED_TOPOLOGY_SECTION,
+        GraphReceiptLimits::new(
+            TOPOLOGY_NODES + 1,
+            TOPOLOGY_VISITS - retained.visits,
+            TOPOLOGY_BYTES - retained.encoded_bytes,
+            20,
+        ),
+    )?;
+    // The accepted retained topology has already charged at least one visit
+    // for every raw edge scanned here, including invisible edges.
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        let occurrences = || evaluation.graph_occurrences(analysis);
+        write_filtered_topology_row(
+            &mut writer,
+            node,
+            occurrences().count(),
+            occurrences().map(|(ordinal, _, _)| ordinal),
+        )?;
+    }
+    write_filtered_topology_anchor(&mut writer, retained, selected_configurations)?;
     writer.finish()
 }
 
@@ -1056,15 +1122,23 @@ pub(super) fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
 ) -> ReceiptResult<CqueryGraphReceipt> {
     let mut configurations = ReceiptConfigurations::default();
-    let filtered_topology = selected_filtered_topology(evaluation, &mut configurations)?;
+    // Keep selected node configuration IDs ahead of retained-only endpoints.
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        if node == TOPOLOGY_NODES {
+            return Err(CqueryReceiptFailure::section(
+                RETAINED_EDGES_SECTION,
+                GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+            ));
+        }
+        if let Some(key) = analysis.key().configured_target() {
+            register_node_configuration(key, &mut configurations)
+                .map_err(|cause| CqueryReceiptFailure::section(FILTERED_TOPOLOGY_SECTION, cause))?;
+        }
+    }
+    let selected_configurations = configurations.rows.len();
     let mut topology = CqueryReceiptSection::new(
         RETAINED_EDGES_SECTION,
-        GraphReceiptLimits::new(
-            TOPOLOGY_NODES,
-            TOPOLOGY_VISITS - filtered_topology.visits,
-            TOPOLOGY_BYTES - filtered_topology.encoded_bytes,
-            20,
-        ),
+        GraphReceiptLimits::new(TOPOLOGY_NODES, TOPOLOGY_VISITS, TOPOLOGY_BYTES, 20),
     )?;
     let mut provider_identities = CqueryReceiptSection::new(
         PROVIDER_IDENTITY_SECTION,
@@ -1227,6 +1301,11 @@ pub(super) fn cquery_receipt(
             })?;
     }
     let topology = topology.finish()?;
+    let filtered_topology = selected_filtered_topology(
+        evaluation,
+        &topology,
+        &configurations.rows[..selected_configurations],
+    )?;
     let provider_identities = provider_identities.finish()?;
     let crate_info_fields = crate_info_fields.finish()?;
     let output_group_roots = output_group_roots.finish()?;
@@ -1393,22 +1472,57 @@ fn cquery_section_refusal_retains_first_writer_visit_count() {
     let refusal = writer
         .record(1, |row| row.field(1, |value| value.u32(7)))
         .unwrap_err();
-    assert_eq!(refusal.cause, GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+    assert_eq!(
+        refusal.cause,
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits)
+    );
     assert_eq!(refusal.visits, Some(("writer", 2, 2)));
-    assert_eq!(writer.finish().unwrap_err().to_string(), refusal.to_string());
+    assert_eq!(
+        writer.finish().unwrap_err().to_string(),
+        refusal.to_string()
+    );
+}
+
+#[test]
+fn cquery_filtered_receipt_binds_raw_slots_and_the_retained_topology() {
+    let capture = |node, ordinals: &[usize], retained_tag| {
+        let limits = GraphReceiptLimits::new(2, 32, 4_096, 8);
+        let mut retained =
+            GraphReceiptWriter::new(GraphReceiptVerb::Cquery, RETAINED_EDGES_SECTION, limits)
+                .unwrap();
+        retained.record(retained_tag, |_| Ok(())).unwrap();
+        let retained = retained.finish().unwrap();
+        let mut filtered = CqueryReceiptSection::new(FILTERED_TOPOLOGY_SECTION, limits).unwrap();
+        write_filtered_topology_row(
+            &mut filtered,
+            node,
+            ordinals.len(),
+            ordinals.iter().copied(),
+        )
+        .unwrap();
+        write_filtered_topology_anchor(&mut filtered, &retained, &[]).unwrap();
+        filtered.finish().unwrap()
+    };
+    let small = capture(0, &[0, 3, 4], 1);
+    assert_ne!(small.sha256, capture(0, &[0, 3, 5], 1).sha256);
+    assert_ne!(small.sha256, capture(0, &[0, 4, 3], 1).sha256);
+    assert_ne!(small.sha256, capture(1, &[0, 3, 4], 1).sha256);
+    assert_ne!(small.sha256, capture(0, &[0, 3, 4], 2).sha256);
+    let larger = capture(0, &(0..65).collect::<Vec<_>>(), 1);
+    assert_eq!(larger.visits, small.visits + 1);
 }
 
 #[test]
 fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
-    let digest = |index, target, endpoint| {
+    let digest = |index, target, endpoint, attribute: &str, hidden| {
         let mut configurations = ReceiptConfigurations::default();
         let target = ConfiguredNodeKey::null(CanonicalLabel::parse(target).unwrap());
         let edge = ConfiguredEdge::new(
             target,
             ConfiguredEdgeKind::Attribute {
-                attribute: "deps".into(),
+                attribute: attribute.into(),
                 index,
-                hidden: false,
+                hidden,
                 dependency: ConfiguredAttributeDependency::Target,
             },
         );
@@ -1425,12 +1539,19 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
             .unwrap();
         writer.finish().unwrap()
     };
-    let full = digest(1, "@@//:leaf", None);
-    let selected = digest(1, "@@//:leaf", Some(0));
+    let full = digest(1, "@@//:leaf", None, "deps", false);
+    let selected = digest(1, "@@//:leaf", Some(0), "deps", false);
+    assert_eq!(selected.visits, 7);
     assert!(selected.visits < full.visits);
-    assert_ne!(selected.sha256, digest(2, "@@//:leaf", Some(0)).sha256);
-    assert_ne!(selected.sha256, digest(1, "@@//:leaf", Some(1)).sha256);
-    assert_ne!(full.sha256, digest(1, "@@//:other", None).sha256);
+    for changed in [
+        digest(2, "@@//:leaf", Some(0), "deps", false),
+        digest(1, "@@//:leaf", Some(1), "deps", false),
+        digest(1, "@@//:leaf", Some(0), "deps", true),
+        digest(1, "@@//:leaf", Some(0), "data", false),
+    ] {
+        assert_ne!(selected.sha256, changed.sha256);
+    }
+    assert_ne!(full.sha256, digest(1, "@@//:other", None, "deps", false).sha256);
 }
 
 #[test]

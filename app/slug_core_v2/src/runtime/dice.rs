@@ -4552,11 +4552,11 @@ impl CqueryCommandEvaluation {
         self.targets.get_index_of(key)
     }
 
-    /// Every visible edge occurrence in its retained order. Indices refer to analyses().
+    /// Every visible occurrence as its raw edge ordinal, edge, and selected node ordinal.
     pub(super) fn graph_occurrences<'a>(
         &'a self,
         analysis: &'a ConfiguredNodeResult,
-    ) -> impl Iterator<Item = (&'a ConfiguredEdge, usize)> + 'a {
+    ) -> impl Iterator<Item = (usize, &'a ConfiguredEdge, usize)> + 'a {
         cquery_graph_occurrences(
             analysis.key(),
             analysis.edges(),
@@ -4608,11 +4608,12 @@ fn cquery_graph_occurrences<'a, T: 'a>(
     edges: &'a [ConfiguredEdge],
     include_tool: bool,
     mut member_index: impl FnMut(&ConfiguredNodeKey) -> Option<T> + 'a,
-) -> impl Iterator<Item = (&'a ConfiguredEdge, T)> + 'a {
+) -> impl Iterator<Item = (usize, &'a ConfiguredEdge, T)> + 'a {
     edges
         .iter()
-        .filter(move |edge| cquery_edge_visible(parent, edge, include_tool))
-        .filter_map(move |edge| Some((edge, member_index(edge.target())?)))
+        .enumerate()
+        .filter(move |(_, edge)| cquery_edge_visible(parent, edge, include_tool))
+        .filter_map(move |(ordinal, edge)| Some((ordinal, edge, member_index(edge.target())?)))
 }
 
 fn cquery_graph_successor(
@@ -4625,15 +4626,13 @@ fn cquery_graph_successor(
     let target = targets.get(node as usize)?;
     let mut previous = None;
     for _ in 0..=cursor {
-        let next = cquery_graph_occurrences(
-            &target.key,
-            target.analysis.edges(),
-            include_tool,
-            |key| node_indices.get(key).copied(),
-        )
-        .map(|(_, index)| index)
-        .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
-        .min()?;
+        let next =
+            cquery_graph_occurrences(&target.key, target.analysis.edges(), include_tool, |key| {
+                node_indices.get(key).copied()
+            })
+            .map(|(_, _, index)| index)
+            .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
+            .min()?;
         previous = Some(next);
     }
     previous
@@ -13445,11 +13444,13 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             ConfiguredEdge::new(first, ConfiguredEdgeKind::Source),
         ];
         let parent = node("@@//:parent");
-        let visible = cquery_graph_occurrences(&parent, &edges, true, |key| {
-            selected.get_index_of(key)
-        })
-        .collect::<Vec<_>>();
-        assert_eq!(visible, [(&edges[0], 1), (&edges[3], 0), (&edges[4], 1)]);
+        let visible =
+            cquery_graph_occurrences(&parent, &edges, true, |key| selected.get_index_of(key))
+                .collect::<Vec<_>>();
+        assert_eq!(
+            visible,
+            [(0, &edges[0], 1), (3, &edges[3], 0), (4, &edges[4], 1)]
+        );
     }
 
     #[test]
@@ -13519,8 +13520,8 @@ node(name = "leaf")
             );
             let visible_exec_attribute_kinds = evaluation
                 .graph_occurrences(root)
-                .filter(|(edge, _)| edge.tool())
-                .map(|(edge, _)| kind(edge.target()))
+                .filter(|(_, edge, _)| edge.tool())
+                .map(|(_, edge, _)| kind(edge.target()))
                 .collect::<Vec<_>>();
             assert_eq!(
                 visible_exec_attribute_kinds,
