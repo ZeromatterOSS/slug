@@ -12,11 +12,12 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
-use slug_query_v2::receipt::GraphReceiptVerb;
-use slug_query_v2::receipt::GraphReceiptWriter;
 use starlark_map::small_map::SmallMap;
 
+use super::CqueryReceiptFailure;
+use super::CqueryReceiptSection;
 use super::ReceiptConfigurations;
+use super::ReceiptResult;
 use super::Written;
 use super::write_artifact;
 
@@ -86,6 +87,20 @@ impl ArtifactDepsets {
             self.refusal = Some(error);
         }
         result
+    }
+
+    pub(super) fn registration_failure(
+        &self,
+        failure: CqueryReceiptFailure,
+    ) -> CqueryReceiptFailure {
+        if self.refusal == Some(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+            && self.refusal == Some(failure.cause)
+        {
+            CqueryReceiptFailure::section(SECTION, failure.cause)
+                .with_visits("registration work", (MAX_WORK - self.work, MAX_WORK))
+        } else {
+            failure
+        }
     }
 
     /// Admit exact native File roots without leaving definitions for a refused row.
@@ -199,15 +214,18 @@ impl ArtifactDepsets {
     pub(super) fn finish(
         mut self,
         configurations: &mut ReceiptConfigurations,
-    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
-        if let Some(error) = self.refusal {
-            return Err(error);
+    ) -> ReceiptResult<GraphReceiptDigest> {
+        if let Some(cause) = self.refusal {
+            return Err(self.registration_failure(CqueryReceiptFailure::section(SECTION, cause)));
         }
-        let mut writer = GraphReceiptWriter::new(GraphReceiptVerb::Cquery, SECTION, LIMITS)?;
+        let mut writer = CqueryReceiptSection::new(SECTION, LIMITS)?;
         for (index, (key, proof)) in self.nodes.iter().enumerate() {
             let depset = key.depset();
             let successors = depset.successors();
-            debit(&mut self.work, 1 + successors.len())?;
+            debit(&mut self.work, 1 + successors.len()).map_err(|cause| {
+                CqueryReceiptFailure::section(SECTION, cause)
+                    .with_visits("definition work", (MAX_WORK - self.work, MAX_WORK))
+            })?;
             writer.record(1, |row| {
                 row.field(1, |value| value.u32(index as u32))?;
                 row.field(2, |value| value.u32(proof.occurrence))?;

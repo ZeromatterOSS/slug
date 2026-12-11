@@ -210,6 +210,11 @@ impl GraphReceiptWriter {
         Ok(())
     }
 
+    /// Accepted writer visits and the fixed section limit, including after refusal.
+    pub fn visit_usage(&self) -> (usize, usize) {
+        (self.visits, self.limits.visits)
+    }
+
     pub fn finish(mut self) -> Result<GraphReceiptDigest, GraphReceiptError> {
         let rows = count_bytes(self.rows);
         self.write(&[&[Wire::EndSection as u8], &rows])?;

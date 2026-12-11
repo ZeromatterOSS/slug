@@ -4547,6 +4547,11 @@ impl CqueryCommandEvaluation {
         self.targets.iter().map(|target| target.analysis.as_ref())
     }
 
+    /// Exact configured-node coordinate in analyses(), including configuration.
+    pub(super) fn selected_node_index(&self, key: &ConfiguredNodeKey) -> Option<usize> {
+        self.targets.get_index_of(key)
+    }
+
     /// Every visible edge occurrence in its retained order. Indices refer to analyses().
     pub(super) fn graph_occurrences<'a>(
         &'a self,
@@ -4556,7 +4561,7 @@ impl CqueryCommandEvaluation {
             analysis.key(),
             analysis.edges(),
             self.include_tool,
-            move |key| self.targets.get_index_of(key),
+            move |key| self.selected_node_index(key),
         )
     }
 
@@ -13499,7 +13504,19 @@ node(name = "leaf")
             expected.sort_unstable();
             assert_eq!(rows, expected);
 
+            for (ordinal, analysis) in evaluation.analyses().enumerate() {
+                assert_eq!(evaluation.selected_node_index(analysis.key()), Some(ordinal));
+            }
             let root = evaluation.analyses().next().unwrap();
+            let exec_edge = root
+                .edges()
+                .iter()
+                .find(|edge| edge.tool() && kind(edge.target()) == Some(ConfigurationKind::Exec))
+                .expect("the retained root has its original exec edge");
+            assert_eq!(
+                evaluation.selected_node_index(exec_edge.target()).is_some(),
+                include_tool
+            );
             let visible_exec_attribute_kinds = evaluation
                 .graph_occurrences(root)
                 .filter(|(edge, _)| edge.tool())

@@ -10,10 +10,11 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
 use slug_query_v2::receipt::GraphReceiptValue;
-use slug_query_v2::receipt::GraphReceiptVerb;
-use slug_query_v2::receipt::GraphReceiptWriter;
 
 use super::CqueryCommandEvaluation;
+use super::CqueryReceiptFailure;
+use super::CqueryReceiptSection;
+use super::ReceiptResult;
 use super::ProviderOmissions;
 use super::ReceiptConfigurations;
 use super::Written;
@@ -42,9 +43,8 @@ pub(super) fn capture(
     visits: usize,
     bytes: usize,
     omissions: &mut ProviderOmissions,
-) -> Result<NativeDefaultReceipt, GraphReceiptError> {
-    let mut writer = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+) -> ReceiptResult<NativeDefaultReceipt> {
+    let mut writer = CqueryReceiptSection::new(
         SECTION,
         GraphReceiptLimits::new(
             super::TOPOLOGY_NODES + auxiliary::MAX_NODES,
@@ -53,7 +53,8 @@ pub(super) fn capture(
             20,
         ),
     )?;
-    let mut auxiliary = RunfilesAuxiliary::new()?;
+    let mut auxiliary = RunfilesAuxiliary::new()
+        .map_err(|cause| CqueryReceiptFailure::section(SECTION, cause))?;
     let mut projected = 0;
     let mut auxiliary_unprojected = 0;
     let mut artifact_provenance_unprojected = 0;
@@ -115,7 +116,9 @@ pub(super) fn capture(
                 .any(|artifact| matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)))
             {
                 Some("native_default_workspace_status_artifact")
-            } else if !artifacts.admit_native_roots(native_roots)? {
+            } else if !artifacts.admit_native_roots(native_roots).map_err(|cause| {
+                artifacts.registration_failure(CqueryReceiptFailure::section(SECTION, cause))
+            })? {
                 Some("native_default_depset_artifact_provenance")
             } else {
                 None
@@ -126,11 +129,11 @@ pub(super) fn capture(
                 omissions.record(node, slot, identity, reason);
                 continue;
             }
-            let node = u32::try_from(node)
-                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-            let slot = u32::try_from(slot)
-                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
             writer.record(1, |row| {
+                let node = u32::try_from(node)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                let slot = u32::try_from(slot)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
                 row.field(1, |value| value.u32(node))?;
                 row.field(2, |value| value.u32(slot))?;
                 row.field(3, |value| write_provider_identity(value, identity))?;
@@ -162,7 +165,7 @@ pub(super) fn capture(
             projected += 1;
         }
     }
-    auxiliary.write_definitions(&mut writer, configurations)?;
+    writer.write(|writer| auxiliary.write_definitions(writer, configurations))?;
     Ok(NativeDefaultReceipt {
         digest: writer.finish()?,
         projected,

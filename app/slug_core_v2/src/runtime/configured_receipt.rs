@@ -33,6 +33,7 @@ use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptLimits;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
@@ -65,6 +66,74 @@ const PROVIDER_IDENTITY_SECTION: &str = "selected_provider_identities";
 const CRATE_INFO_FIELD_SECTION: &str = "selected_rules_rust_crate_fields";
 const OUTPUT_GROUP_ROOT_SECTION: &str = "selected_output_group_roots";
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
+
+type ReceiptResult<T> = Result<T, CqueryReceiptFailure>;
+
+#[derive(Debug)]
+pub(super) struct CqueryReceiptFailure {
+    section: &'static str,
+    cause: GraphReceiptError,
+    visits: Option<(&'static str, usize, usize)>,
+}
+
+impl CqueryReceiptFailure {
+    fn section(section: &'static str, cause: GraphReceiptError) -> Self {
+        Self { section, cause, visits: None }
+    }
+
+    fn with_visits(mut self, meter: &'static str, (used, limit): (usize, usize)) -> Self {
+        self.visits = Some((meter, used, limit));
+        self
+    }
+}
+
+impl std::fmt::Display for CqueryReceiptFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "cquery receipt {}: {}", self.section, self.cause)?;
+        if let Some((meter, used, limit)) = self.visits {
+            write!(f, " ({meter} visits {used}/{limit})")?;
+        }
+        Ok(())
+    }
+}
+
+struct CqueryReceiptSection {
+    writer: GraphReceiptWriter,
+    section: &'static str,
+}
+
+impl CqueryReceiptSection {
+    fn new(section: &'static str, limits: GraphReceiptLimits) -> ReceiptResult<Self> {
+        let writer = GraphReceiptWriter::new(GraphReceiptVerb::Cquery, section, limits)
+            .map_err(|cause| CqueryReceiptFailure::section(section, cause))?;
+        Ok(Self { writer, section })
+    }
+
+    fn write<T>(
+        &mut self,
+        write: impl FnOnce(&mut GraphReceiptWriter) -> Result<T, GraphReceiptError>,
+    ) -> ReceiptResult<T> {
+        write(&mut self.writer).map_err(|cause| {
+            CqueryReceiptFailure::section(self.section, cause)
+                .with_visits("writer", self.writer.visit_usage())
+        })
+    }
+
+    fn record(
+        &mut self,
+        tag: u16,
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> ReceiptResult<()> {
+        self.write(|writer| writer.record(tag, fields))
+    }
+
+    fn finish(self) -> ReceiptResult<GraphReceiptDigest> {
+        let visits = self.writer.visit_usage();
+        self.writer.finish().map_err(|cause| {
+            CqueryReceiptFailure::section(self.section, cause).with_visits("writer", visits)
+        })
+    }
+}
 
 const MAX_OMISSION_SAMPLES: usize = 6;
 const MAX_OMISSION_IDENTITY_BYTES: usize = 160;
@@ -386,11 +455,15 @@ fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> W
 fn write_edge(
     value: GraphReceiptValue<'_>,
     edge: &ConfiguredEdge,
+    selected_endpoint: Option<u32>,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
     value.record(1, |row| {
-        row.field(1, |value| {
-            write_node_key(value, edge.target(), configurations)
+        // Each selected row already declares its complete key. Only endpoints
+        // outside the selected graph require a standalone node key.
+        row.field(1, |value| match selected_endpoint {
+            Some(index) => value.u32(index),
+            None => write_node_key(value, edge.target(), configurations),
         })?;
         row.field(2, |value| write_edge_kind(value, edge.kind()))
     })
@@ -863,9 +936,8 @@ impl CqueryCommandEvaluation {
 fn selected_filtered_topology(
     evaluation: &CqueryCommandEvaluation,
     configurations: &mut ReceiptConfigurations,
-) -> Result<GraphReceiptDigest, GraphReceiptError> {
-    let mut writer = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+) -> ReceiptResult<GraphReceiptDigest> {
+    let mut writer = CqueryReceiptSection::new(
         FILTERED_TOPOLOGY_SECTION,
         GraphReceiptLimits::new(TOPOLOGY_NODES + 1, TOPOLOGY_VISITS, TOPOLOGY_BYTES, 20),
     )?;
@@ -982,11 +1054,10 @@ fn write_run_environment_payload(
 
 pub(super) fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
-) -> Result<CqueryGraphReceipt, GraphReceiptError> {
+) -> ReceiptResult<CqueryGraphReceipt> {
     let mut configurations = ReceiptConfigurations::default();
     let filtered_topology = selected_filtered_topology(evaluation, &mut configurations)?;
-    let mut topology = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+    let mut topology = CqueryReceiptSection::new(
         RETAINED_EDGES_SECTION,
         GraphReceiptLimits::new(
             TOPOLOGY_NODES,
@@ -995,30 +1066,33 @@ pub(super) fn cquery_receipt(
             20,
         ),
     )?;
-    let mut provider_identities = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+    let mut provider_identities = CqueryReceiptSection::new(
         PROVIDER_IDENTITY_SECTION,
         GraphReceiptLimits::new(32_768, 440_000, 10 * 1024 * 1024, 12),
     )?;
-    let mut crate_info_fields = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+    let mut crate_info_fields = CqueryReceiptSection::new(
         CRATE_INFO_FIELD_SECTION,
         GraphReceiptLimits::new(32_768, 100_000, 4 * 1024 * 1024, 12),
     )?;
-    let mut output_group_roots = GraphReceiptWriter::new(
-        GraphReceiptVerb::Cquery,
+    let mut output_group_roots = CqueryReceiptSection::new(
         OUTPUT_GROUP_ROOT_SECTION,
         GraphReceiptLimits::new(32_768, 80_000, 2 * 1024 * 1024, 12),
     )?;
-    let mut artifact_depsets = ArtifactDepsets::new()?;
+    let mut artifact_depsets = ArtifactDepsets::new()
+        .map_err(|cause| CqueryReceiptFailure::section(artifact_depsets::SECTION, cause))?;
     let crate_info_identity = rust_crate_info_identity();
-    let mut crate_collections = crate_collections()?;
+    let mut crate_collections = crate_collections()
+        .map_err(|cause| CqueryReceiptFailure::section(CRATE_INFO_FIELD_SECTION, cause))?;
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
     let mut provider_omissions = ProviderOmissions::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
-        let index =
-            u32::try_from(index).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        let index = u32::try_from(index).map_err(|_| {
+            CqueryReceiptFailure::section(
+                RETAINED_EDGES_SECTION,
+                GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+            )
+        })?;
         topology.record(1, |row| {
             row.field(1, |value| value.u32(index))?;
             row.field(2, |value| {
@@ -1035,7 +1109,14 @@ pub(super) fn cquery_receipt(
             row.field(6, |value| {
                 value.sequence(analysis.edges().len(), |items| {
                     for edge in analysis.edges() {
-                        items.item(|value| write_edge(value, edge, &mut configurations))?;
+                        let endpoint = evaluation
+                            .selected_node_index(edge.target())
+                            .map(u32::try_from)
+                            .transpose()
+                            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                        items.item(|value| {
+                            write_edge(value, edge, endpoint, &mut configurations)
+                        })?;
                     }
                     Ok(())
                 })
@@ -1057,22 +1138,23 @@ pub(super) fn cquery_receipt(
         let mut unprojected = providers.len();
         for (ordinal, (identity, provider)) in providers.iter().enumerate() {
             if let ProviderValue::RunEnvironmentInfo(info) = provider {
-                let slot = u32::try_from(ordinal)
-                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                write_run_environment_payload(&mut provider_identities, index, slot, info)?;
+                provider_identities.write(|writer| {
+                    let slot = u32::try_from(ordinal)
+                        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                    write_run_environment_payload(writer, index, slot, info)
+                })?;
                 unprojected -= 1;
                 continue;
             }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
-                let output_group_slot = u32::try_from(ordinal)
-                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                if write_output_group_roots(
-                    &mut output_group_roots,
-                    &mut artifact_depsets,
-                    index,
-                    output_group_slot,
-                    provider,
-                )? {
+                let complete = output_group_roots
+                    .write(|writer| {
+                        let slot = u32::try_from(ordinal)
+                            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                        write_output_group_roots(writer, &mut artifact_depsets, index, slot, provider)
+                    })
+                    .map_err(|error| artifact_depsets.registration_failure(error))?;
+                if complete {
                     unprojected -= 1;
                 } else {
                     provider_omissions.record(index as usize, ordinal, identity,
@@ -1100,8 +1182,9 @@ pub(super) fn cquery_receipt(
                 continue;
             }
             let ProviderValue::Occurrence(provider) = provider else {
-                return Err(GraphReceiptError::Unsupported(
-                    "CrateInfo must be a provider occurrence",
+                return Err(CqueryReceiptFailure::section(
+                    CRATE_INFO_FIELD_SECTION,
+                    GraphReceiptError::Unsupported("CrateInfo must be a provider occurrence"),
                 ));
             };
             provider_omissions.record(
@@ -1114,27 +1197,34 @@ pub(super) fn cquery_receipt(
                     "crate_info_projection_partial"
                 },
             );
-            let ordinal = u32::try_from(ordinal)
-                .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-            crate_info_fields.record(1, |row| {
-                row.field(1, |value| value.u32(index))?;
-                row.field(2, |value| value.u32(ordinal))?;
-                row.field(3, |value| write_provider_identity(value, identity))?;
-                row.field(4, |value| {
-                    write_crate_info_fields(
-                        value,
-                        provider,
-                        &mut configurations,
-                        &mut artifact_depsets,
-                        &mut crate_collections,
-                    )
+            crate_info_fields
+                .record(1, |row| {
+                    let ordinal = u32::try_from(ordinal)
+                        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                    row.field(1, |value| value.u32(index))?;
+                    row.field(2, |value| value.u32(ordinal))?;
+                    row.field(3, |value| write_provider_identity(value, identity))?;
+                    row.field(4, |value| {
+                        write_crate_info_fields(
+                            value,
+                            provider,
+                            &mut configurations,
+                            &mut artifact_depsets,
+                            &mut crate_collections,
+                        )
+                    })
                 })
-            })?;
+                .map_err(|error| artifact_depsets.registration_failure(error))?;
             crate_info_shapes.record(provider);
         }
         provider_payloads_unprojected = provider_payloads_unprojected
             .checked_add(unprojected)
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+            .ok_or_else(|| {
+                CqueryReceiptFailure::section(
+                    PROVIDER_IDENTITY_SECTION,
+                    GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+                )
+            })?;
     }
     let topology = topology.finish()?;
     let provider_identities = provider_identities.finish()?;
@@ -1151,13 +1241,22 @@ pub(super) fn cquery_receipt(
     let bytes = sealed.iter().map(|row| row.encoded_bytes).sum::<usize>();
     // Keep room for the configuration and shared artifact tables, which are
     // sealed only after every native provider root has registered.
-    let native_visits =
-        (CQUERY_VISITS - CONFIGURATION_VISITS - artifact_depsets::MAX_ENCODED_VISITS)
-            .checked_sub(visits)
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Visits))?;
+    let visit_limit = CQUERY_VISITS - CONFIGURATION_VISITS - artifact_depsets::MAX_ENCODED_VISITS;
+    let native_visits = visit_limit.checked_sub(visits).ok_or_else(|| {
+        CqueryReceiptFailure::section(
+            native_default::SECTION,
+            GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+        )
+        .with_visits("sealed sections", (visits, visit_limit))
+    })?;
     let native_bytes = (CQUERY_BYTES - CONFIGURATION_BYTES - artifact_depsets::MAX_ENCODED_BYTES)
         .checked_sub(bytes)
-        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        .ok_or_else(|| {
+            CqueryReceiptFailure::section(
+                native_default::SECTION,
+                GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+            )
+        })?;
     let native_default = native_default::capture(
         evaluation,
         &mut configurations,
@@ -1168,7 +1267,9 @@ pub(super) fn cquery_receipt(
     )?;
     let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
     Ok(CqueryGraphReceipt {
-        configurations: configurations.finish(GraphReceiptVerb::Cquery)?,
+        configurations: configurations
+            .finish(GraphReceiptVerb::Cquery)
+            .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?,
         topology,
         filtered_topology,
         provider_identities,
@@ -1283,10 +1384,25 @@ fn configuration_receipt_reuses_only_equal_complete_bytes() {
 }
 
 #[test]
+fn cquery_section_refusal_retains_first_writer_visit_count() {
+    let mut writer = CqueryReceiptSection::new(
+        FILTERED_TOPOLOGY_SECTION,
+        GraphReceiptLimits::new(2, 2, 4_096, 4),
+    )
+    .unwrap();
+    let refusal = writer
+        .record(1, |row| row.field(1, |value| value.u32(7)))
+        .unwrap_err();
+    assert_eq!(refusal.cause, GraphReceiptError::Limit(GraphReceiptLimit::Visits));
+    assert_eq!(refusal.visits, Some(("writer", 2, 2)));
+    assert_eq!(writer.finish().unwrap_err().to_string(), refusal.to_string());
+}
+
+#[test]
 fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
-    let digest = |index| {
+    let digest = |index, target, endpoint| {
         let mut configurations = ReceiptConfigurations::default();
-        let target = ConfiguredNodeKey::null(CanonicalLabel::parse("@@//:leaf").unwrap());
+        let target = ConfiguredNodeKey::null(CanonicalLabel::parse(target).unwrap());
         let edge = ConfiguredEdge::new(
             target,
             ConfiguredEdgeKind::Attribute {
@@ -1304,12 +1420,17 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
         .unwrap();
         writer
             .record(1, |row| {
-                row.field(1, |value| write_edge(value, &edge, &mut configurations))
+                row.field(1, |value| write_edge(value, &edge, endpoint, &mut configurations))
             })
             .unwrap();
         writer.finish().unwrap()
     };
-    assert_ne!(digest(1).sha256, digest(2).sha256);
+    let full = digest(1, "@@//:leaf", None);
+    let selected = digest(1, "@@//:leaf", Some(0));
+    assert!(selected.visits < full.visits);
+    assert_ne!(selected.sha256, digest(2, "@@//:leaf", Some(0)).sha256);
+    assert_ne!(selected.sha256, digest(1, "@@//:leaf", Some(1)).sha256);
+    assert_ne!(full.sha256, digest(1, "@@//:other", None).sha256);
 }
 
 #[test]
@@ -1376,7 +1497,9 @@ fn output_group_receipt_credits_only_exact_native_roots() -> Result<(), GraphRec
         Ok::<_, GraphReceiptError>((
             complete,
             writer.finish()?,
-            artifacts.finish(&mut ReceiptConfigurations::default())?,
+            artifacts
+                .finish(&mut ReceiptConfigurations::default())
+                .map_err(|failure| failure.cause)?,
         ))
     };
     let root = |files: Vec<_>| {
