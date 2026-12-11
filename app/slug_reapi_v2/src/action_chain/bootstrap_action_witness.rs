@@ -17,6 +17,9 @@ use slug_reapi_cache_v2::cache_client::from_proto;
 use slug_reapi_cache_v2::proto::Action;
 use tonic::transport::Endpoint;
 
+#[path = "bootstrap_directory_witness.rs"]
+mod directories;
+
 const MAX_ACTIONS: usize = 4096;
 const MAX_REQUEST_BYTES: usize = MAX_ACTIONS * 85;
 const MAX_ACTION_BYTES: u64 = 4 * 1024;

@@ -76,6 +76,68 @@ class PublicBootstrapTest(unittest.TestCase):
                     witness.capture_components(Path("harness"), scratch, scratch, {}, "loopback", [action])
             self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_directory_comparison_uses_producer_ordinals_and_exact_roots(self) -> None:
+        from tools.v2_oracle import bootstrap_action_witness as witness
+
+        def component(number):
+            return bytes([number]) * 32 + (123).to_bytes(8, "little")
+
+        command, selected = component(1), component(2)
+        old_root, new_root = component(3), component(4)
+        first = witness.ActionDirectoryArchive(
+            Path("first"), ("a", "b"), ("p", "q"), command + selected + command + old_root, 0,
+            archive_sha256="1" * 64,
+        )
+        second = witness.ActionDirectoryArchive(
+            Path("second"), ("c", "a"), ("q", "p"), command + new_root + command + selected, 1,
+            archive_sha256="2" * 64,
+        )
+        comparison = witness.compare_components(
+            first.actions, second.actions, first.components, second.components,
+            first_producers=first.producers, second_producers=second.producers,
+        )
+
+        def run(_argv, *, env, **_):
+            self.assertEqual(env["SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST_SHA256"], "1" * 64)
+            self.assertEqual(env["SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND_SHA256"], "2" * 64)
+            receipt = {
+                "first_root": env["SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST_ROOT"],
+                "second_root": env["SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND_ROOT"],
+                "rows": [{"path": "external", "change": "uncaptured"}],
+                "visits": 1, "truncated": False,
+            }
+            lines = ("slug_directory_comparison=" + json.dumps(receipt)
+                     + "\n1 passed; 0 failed; 0 ignored\n")
+            return subprocess.CompletedProcess([], 0, lines.encode(), b"")
+
+        with mock.patch.object(witness, "capture", side_effect=run) as capture:
+            result = witness.compare_directory_archives(
+                Path("harness"), Path("."), {}, first, second, comparison,
+            )
+        capture.assert_called_once()
+        self.assertEqual(result["selected_rustc"]["rows"], [])
+        self.assertEqual(result["first_changed_producer"]["first_ordinal"], 1)
+        self.assertEqual(result["first_changed_producer"]["second_ordinal"], 0)
+        self.assertEqual(result["first_changed_producer"]["rows"][0]["path"], "external")
+
+    def test_directory_witness_retires_partial_capture(self) -> None:
+        from tools.v2_oracle import bootstrap_action_witness as witness
+
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            archive = witness.ActionDirectoryArchive(scratch / "archive", ("action",), None,
+                                                     bytes(witness.ROW_BYTES), 0)
+
+            def run(_argv, *, env, **_):
+                Path(env["SLUG_V2_BOOTSTRAP_DIRECTORY_WITNESS"]).write_bytes(b"partial")
+                return subprocess.CompletedProcess([], 1, b"", b"refused")
+
+            with mock.patch.object(witness, "capture", side_effect=run):
+                with self.assertRaisesRegex(RuntimeError, "selector failed"):
+                    witness.capture_directory_witness(Path("harness"), scratch, scratch, {},
+                                                      "loopback", archive, 1 << 20)
+            self.assertEqual(list(scratch.iterdir()), [])
+
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
 

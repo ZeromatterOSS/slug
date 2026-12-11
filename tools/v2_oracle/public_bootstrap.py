@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 import hashlib
 from itertools import zip_longest
 import json
@@ -27,7 +28,8 @@ from tools.v2_oracle_lib.manifest import collect_manifest
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
 from .bootstrap_action_witness import (
-    MAX_ACTIONS, capture_components, compare_components, summarize_components,
+    MAX_ACTIONS, ActionDirectoryArchive, capture_components, capture_directory_witness,
+    compare_components, compare_directory_archives, summarize_components,
 )
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
@@ -403,6 +405,10 @@ def run_stages(custody, options):
     report = getattr(options, "report", _report_checkpoint)
     verify_parameters = getattr(options, "verify_parameters", None)
     action_harness = getattr(options, "action_witness_harness", None)
+    directory_witness = getattr(options, "action_directory_witness", False)
+    if directory_witness and action_harness is None:
+        raise ValueError("Directory witness requires the compiled Action witness harness")
+    archives = {}
     if action_harness is not None:
         action_harness = action_harness.resolve(strict=True)
     stage0 = options.stage0.absolute()
@@ -482,6 +488,26 @@ def run_stages(custody, options):
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     component_receipt = {"error": str(error)[-1200:]}
                 report("public_bootstrap_action_components", stage=name, receipt=component_receipt)
+            if directory_witness and components is not None:
+                archive = ActionDirectoryArchive(
+                    scratch / f"{name}-directory-witness.bin",
+                    tuple(actions), tuple(producers) if producers is not None else None,
+                    components, receipt["producer"],
+                )
+                try:
+                    remaining = options.disk_growth_bytes - max(
+                        0, initial_free - shutil.disk_usage(scratch).free,
+                    )
+                    if remaining <= 0:
+                        raise RuntimeError("Directory witness exceeded bootstrap scratch allowance")
+                    summary = capture_directory_witness(
+                        action_harness, scratch, workspace, env, backend.endpoint, archive, remaining,
+                    )
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+                    summary = {"error": str(error)[-600:]}
+                else:
+                    archives[name] = replace(archive, archive_sha256=summary["sha256"])
+                report("public_bootstrap_directory_witness", stage=name, receipt=summary)
             parameter = None
             if verify_parameters is not None:
                 try:
@@ -588,6 +614,18 @@ def run_stages(custody, options):
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components
+    directory_comparison = None
+    if directory_witness:
+        try:
+            if len(archives) != 2:
+                raise RuntimeError("both Directory archives are required")
+            directory_comparison = compare_directory_archives(
+                action_harness, workspace, env, archives["stage1"], archives["stage2"],
+                action_component_comparison,
+            )
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+            directory_comparison = {"error": str(error)[-600:]}
+        report("public_bootstrap_directory_comparison", receipt=directory_comparison)
     if verify_parameters is not None:
         first = rows["stage1"]["rustc_parameter"]
         graph_matches["rustc_parameter"] = (
@@ -603,6 +641,7 @@ def run_stages(custody, options):
         "cold_matches": cold_matches, "graph_matches": graph_matches,
         "typed_graph_matches": typed_matches,
         "action_component_comparison": action_component_comparison,
+        **({"action_directory_comparison": directory_comparison} if directory_witness else {}),
         "receipt_checks_passed": (
             all(cold_matches.values()) and all(graph_matches.values()) and action_components_verified
             and rows["stage2"]["warm"]["passed"]
@@ -627,6 +666,8 @@ def main() -> int:
     parser.add_argument("--timeout", type=int, default=7000, help="Build capture deadline in seconds")
     parser.add_argument("--cas-retention-bytes", type=int, default=3 << 30)
     parser.add_argument("--disk-growth-bytes", type=int, default=8 << 30)
+    parser.add_argument("--action-directory-witness", action="store_true",
+                        help="capture bounded Directory metadata inside the bootstrap scratch")
     options = parser.parse_args()
     if min(options.timeout, options.cas_retention_bytes, options.disk_growth_bytes) <= 0:
         parser.error("all resource limits must be positive")

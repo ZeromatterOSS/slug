@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import dataclass
 import hashlib
+import json
 import os
 from pathlib import Path
 import stat
@@ -15,6 +17,12 @@ MAX_ACTIONS = 4096
 COMPONENT_BYTES = 40
 ROW_BYTES = 2 * COMPONENT_BYTES
 SELECTOR = "action_chain::bootstrap_action_witness::nativelink_bootstrap_action_components"
+DIRECTORY_SELECTOR = "action_chain::bootstrap_action_witness::directories::nativelink_bootstrap_directory_witness"
+DIRECTORY_COMPARISON_SELECTOR = (
+    "action_chain::bootstrap_action_witness::directories::comparison::"
+    "nativelink_bootstrap_compare_directories"
+)
+ARCHIVE_LIMIT = (16 << 20) + (1 + 8192 + MAX_ACTIONS + 65536) * 41 + 13
 
 
 def capture_components(harness, scratch, workspace, env, endpoint, actions):
@@ -61,6 +69,139 @@ def _row(view, ordinal):
 
 def _component_digest(component):
     return f"{component[:32].hex()}/{int.from_bytes(component[32:], 'little')}"
+
+
+@dataclass(frozen=True)
+class ActionDirectoryArchive:
+    path: Path
+    actions: tuple[str, ...]
+    producers: tuple[str, ...] | None
+    components: bytes
+    selected: int
+    archive_sha256: str = ""
+
+    def roots(self):
+        indices = (self.selected, *range(len(self.actions)))
+        if (not 0 <= self.selected < len(self.actions) <= MAX_ACTIONS
+                or len(self.components) != len(self.actions) * ROW_BYTES):
+            raise ValueError("Directory witness requires a complete Action component table")
+        return tuple(dict.fromkeys(
+            _component_digest(_row(memoryview(self.components), index)[1])
+            for index in indices
+        ))
+
+    def root(self, ordinal):
+        if not 0 <= ordinal < len(self.actions):
+            raise ValueError("Directory witness producer ordinal outside its Action table")
+        return _component_digest(_row(memoryview(self.components), ordinal)[1])
+
+
+def _directory_result(result, prefix):
+    if result.returncode or b"1 passed; 0 failed; 0 ignored" not in result.stdout:
+        raise RuntimeError("Directory witness selector failed")
+    rows = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
+    if len(rows) != 1:
+        raise RuntimeError("Directory witness selector did not emit one receipt")
+    value = json.loads(rows[0])
+    if not isinstance(value, dict):
+        raise RuntimeError("invalid Directory witness receipt")
+    return value
+
+
+def _archive_sha256(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= ARCHIVE_LIMIT:
+            raise RuntimeError("invalid Directory witness archive")
+        digest = hashlib.sha256()
+        remaining = info.st_size
+        while remaining:
+            block = stream.read(min(remaining, 64 << 10))
+            if not block:
+                raise RuntimeError("Directory witness archive shrank")
+            digest.update(block)
+            remaining -= len(block)
+        if stream.read(1):
+            raise RuntimeError("Directory witness archive grew")
+    return digest.hexdigest()
+
+
+def capture_directory_witness(harness, scratch, workspace, env, endpoint, archive, disk_growth):
+    """Read only input Directory messages using the already verified Action index."""
+    roots = archive.roots()
+    if os.path.lexists(archive.path):
+        raise RuntimeError("Directory witness archive already exists")
+    try:
+        with tempfile.NamedTemporaryFile(prefix="directory-roots-", dir=scratch) as request:
+            request.write("".join(f"{root}\n" for root in roots).encode("ascii"))
+            request.flush()
+            result = capture(
+                [str(harness), "--exact", DIRECTORY_SELECTOR, "--ignored", "--nocapture"],
+                cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=(scratch, disk_growth),
+                env={
+                    **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
+                    "SLUG_V2_BOOTSTRAP_DIRECTORY_ROOTS": request.name,
+                    "SLUG_V2_BOOTSTRAP_DIRECTORY_WITNESS": str(archive.path),
+                },
+            )
+        summary = _directory_result(result, b"slug_directory_witness=")
+        if summary.get("selected_root") != roots[0] or summary.get("roots") != len(roots):
+            raise RuntimeError("Directory witness receipt root mismatch")
+        return {**summary, "sha256": _archive_sha256(archive.path)}
+    except BaseException:
+        archive.path.unlink(missing_ok=True)
+        raise
+
+
+def compare_directory_archives(harness, workspace, env, first, second, comparison):
+    """Compare exact producer pairs without reopening either NativeLink store."""
+    pairs = {"selected_rustc": (first.selected, second.selected, None)}
+    changed = (comparison or {}).get("first_difference")
+    if changed is not None and "producer_sha256" in changed:
+        producer = changed["producer_sha256"]
+        left, right = changed["first"]["ordinal"], changed["second"]["ordinal"]
+        for archive, index, side in ((first, left, "first"), (second, right, "second")):
+            root = archive.root(index)
+            if (archive.producers is None or archive.producers[index] != producer
+                    or archive.actions[index] != changed[side]["action_digest"]
+                    or root != changed[side]["input_root_digest"]):
+                raise RuntimeError("Directory witness producer mismatch")
+        pairs["first_changed_producer"] = left, right, producer
+
+    report = {}
+    for name, (left, right, producer) in pairs.items():
+        roots = {"first_root": first.root(left), "second_root": second.root(right)}
+        row = {**roots, "first_ordinal": left, "second_ordinal": right}
+        if producer is not None:
+            row["producer_sha256"] = producer
+        if roots["first_root"] == roots["second_root"]:
+            row.update(rows=[], visits=0, decoded_bytes=0, truncated=False)
+        else:
+            try:
+                if not first.archive_sha256 or not second.archive_sha256:
+                    raise RuntimeError("missing captured Directory archive digest")
+                result = capture(
+                    [str(harness), "--exact", DIRECTORY_COMPARISON_SELECTOR, "--ignored", "--nocapture"],
+                    cwd=workspace, env={
+                        **env, "SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST": str(first.path),
+                        "SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND": str(second.path),
+                        "SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST_SHA256": first.archive_sha256,
+                        "SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND_SHA256": second.archive_sha256,
+                        "SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST_ROOT": roots["first_root"],
+                        "SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND_ROOT": roots["second_root"],
+                    },
+                    timeout=25, max_bytes=20 << 10,
+                )
+                result = _directory_result(result, b"slug_directory_comparison=")
+                if any(result.get(key) != value for key, value in roots.items()):
+                    raise RuntimeError("Directory comparison receipt root mismatch")
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                row["error"] = str(error)[-512:]
+            else:
+                row.update(result)
+        report[name] = row
+    return report
 
 
 def _describe_row(row):
