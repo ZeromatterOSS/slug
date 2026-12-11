@@ -450,15 +450,18 @@ pub(super) fn native_batch_comparison_bytes(batches: usize) -> Option<usize> {
 
 #[cfg(target_os = "linux")]
 pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<usize> {
+    native_batch_comparison_bytes(batches)?.checked_add(native_batch_output_bytes(rows, batches)?)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn native_batch_output_bytes(rows: usize, batches: usize) -> Option<usize> {
     if batches <= 1 {
         return Some(0);
     }
-    let heap = native_batch_comparison_bytes(batches)?;
     let map =
         SmallMap::<PathObservationDemand, Arc<PathObservationResult>>::storage_bytes_for_capacity(
             rows,
         )?;
-    // The heap remains allocated through publication of the shared map.
     let owner = std::alloc::Layout::new::<[usize; 2]>()
         .extend(std::alloc::Layout::new::<
             SortedMap<PathObservationDemand, Arc<PathObservationResult>>,
@@ -466,7 +469,7 @@ pub(super) fn native_batch_merge_bytes(rows: usize, batches: usize) -> Option<us
         .ok()?
         .0
         .pad_to_align();
-    heap.checked_add(map)?.checked_add(owner.size())
+    map.checked_add(owner.size())
 }
 
 fn observe_with(

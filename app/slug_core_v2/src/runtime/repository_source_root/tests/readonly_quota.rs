@@ -1035,8 +1035,11 @@ fn native_source_certificate_reuses_manifest_frames_at_the_acquisition_limit() {
         .unwrap();
     let before = fixture.scope.snapshot();
     let read_work = read_work_for_test::begin();
-    let certified = certify(demands.to_vec(), &first).unwrap();
-    assert_eq!(certified, first);
+    let certified = fixture
+        .actor
+        .reobserve_native_certificate(fixture.token, &first, &mut |_| {}, &mut |_, _, _| {})
+        .unwrap();
+    assert!(certified.shares_observations(&first));
     assert_eq!(
         read_work.snapshot(),
         read_work_for_test::Snapshot::default()

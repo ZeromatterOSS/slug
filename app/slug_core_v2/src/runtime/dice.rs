@@ -8100,9 +8100,8 @@ impl WorkspaceRuntime {
                                             };
                                         }
                                         self.repository_materializer
-                                            .observe_native_certificate(
+                                            .reobserve_native_certificate(
                                                 repository_session,
-                                                certificate.observations().keys().cloned(),
                                                 certificate,
                                                 #[cfg(all(test, target_os = "linux"))]
                                                 &mut |demand| context.report(demand),

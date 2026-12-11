@@ -90,9 +90,9 @@ At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
 Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
 needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
-Two Solib recipes retain literal paths. Mode-based backing clears the rustc
-replay refusal. Aquery reaches Clippy. Cquery has 44,156 filtered visits left.
-Ordered filtered frames and canonical visibility predicates pass O3 controls.
+Two Solib recipes retain literal paths. Release Aquery exits 0 and seals
+401,261 declarations. Its action-field writer stops at a source manifest.
+O3 covers exact Host certificate reuse, package groups, and explicit outputs.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

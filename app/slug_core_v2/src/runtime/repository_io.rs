@@ -1365,8 +1365,9 @@ impl RepositoryMaterializer {
         }
     }
 
-    /// The revision owner has checked that these certificate rows belong to
-    /// the current full observation epoch before invoking this observer.
+    /// Observe the requested demands, using available certificate rows as
+    /// frame hints. The requested demand set may also contain other rows.
+    #[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
     pub(super) fn observe_native_certificate(
         &self,
         token: RepositorySessionToken,
@@ -1387,6 +1388,59 @@ impl RepositoryMaterializer {
             #[cfg(all(test, target_os = "linux"))]
             on_charge,
         )
+    }
+
+    /// Reobserve exactly the certificate's demands for final DICE revision
+    /// validation. A partial frame hint uses observe_native_certificate.
+    pub(super) fn reobserve_native_certificate(
+        &self,
+        token: RepositorySessionToken,
+        certificate: &PathObservationEpoch,
+        #[cfg(all(test, target_os = "linux"))] on_first_refusal: &mut dyn FnMut(
+            &PathObservationDemand,
+        ),
+        #[cfg(all(test, target_os = "linux"))]
+        on_charge: &mut super::path_observation::SourceChargeCallback<'_>,
+    ) -> Result<PathObservationEpoch, RepositorySessionError> {
+        let demands = certificate.observations().keys().cloned();
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.observe_native_certificate(token, demands, certificate)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            // Keep any late output credit through the source/root rechecks.
+            let mut _merge_output_credit = None;
+            self.observe_native_reduce(
+                token,
+                demands,
+                Some(certificate),
+                true,
+                #[cfg(test)]
+                on_first_refusal,
+                #[cfg(test)]
+                on_charge,
+                |legacy, physical, sources| {
+                    let epochs = std::iter::once(&legacy).chain(physical).chain(sources);
+                    let epoch = reobserve_native_observation_epochs(
+                        epochs,
+                        certificate,
+                        |rows, batches| {
+                            // The prepaid heap covers both sequential traversals.
+                            _merge_output_credit = self.reserve_native_batch_storage(
+                                token,
+                                rows,
+                                batches,
+                                "merge output",
+                                super::path_observation::native_batch_output_bytes(rows, batches),
+                            )?;
+                            Ok(())
+                        },
+                    )?;
+                    Ok((epoch, true))
+                },
+            )
+        }
     }
 
     pub(super) fn compare_native_certificate(
@@ -1481,13 +1535,31 @@ impl RepositoryMaterializer {
         compare_only: bool,
     ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
     {
-        let mode = if compare_only { "comparison" } else { "merge" };
-        let bytes = if compare_only {
-            super::path_observation::native_batch_comparison_bytes(batches)
+        let (mode, bytes) = if compare_only {
+            (
+                "comparison",
+                super::path_observation::native_batch_comparison_bytes(batches),
+            )
         } else {
-            super::path_observation::native_batch_merge_bytes(rows, batches)
-        }
-        .ok_or_else(|| {
+            (
+                "merge",
+                super::path_observation::native_batch_merge_bytes(rows, batches),
+            )
+        };
+        self.reserve_native_batch_storage(token, rows, batches, mode, bytes)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn reserve_native_batch_storage(
+        &self,
+        token: RepositorySessionToken,
+        rows: usize,
+        batches: usize,
+        mode: &'static str,
+        bytes: Option<usize>,
+    ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
+    {
+        let bytes = bytes.ok_or_else(|| {
             RepositorySessionError::NativeWorkspace(
                 format!("native observation {mode} storage overflow").into(),
             )
@@ -3494,9 +3566,46 @@ pub(crate) fn install(builder: &mut DiceDataBuilder) {
 fn merge_native_observation_epochs<'a>(
     epochs: impl IntoIterator<Item = &'a PathObservationEpoch>,
 ) -> Result<PathObservationEpoch, RepositorySessionError> {
-    super::path_observation::merge_native_batches(epochs).map_err(|_| {
-        RepositorySessionError::NativeWorkspace("mixed native observation epoch refused".into())
-    })
+    super::path_observation::merge_native_batches(epochs).map_err(native_batch_error)
+}
+
+#[cfg(target_os = "linux")]
+fn reobserve_native_observation_epochs<'a>(
+    epochs: impl Iterator<Item = &'a PathObservationEpoch> + Clone,
+    certificate: &PathObservationEpoch,
+    reserve_output: impl FnOnce(usize, usize) -> Result<(), RepositorySessionError>,
+) -> Result<PathObservationEpoch, RepositorySessionError> {
+    match super::path_observation::compare_native_batches(epochs.clone(), certificate)
+        .map_err(native_batch_error)?
+    {
+        Some(true) => Ok(certificate.clone()),
+        Some(false) => {
+            // These are the original freshly observed batches. No filesystem
+            // action is repeated when producing the exact retry epoch.
+            let (rows, batches) = epochs
+                .clone()
+                .map(|epoch| epoch.observations().len())
+                .filter(|rows| *rows != 0)
+                .try_fold((0usize, 0usize), |(rows, batches), len| {
+                    Some((rows.checked_add(len)?, batches.checked_add(1)?))
+                })
+                .ok_or_else(|| {
+                    RepositorySessionError::NativeWorkspace(
+                        "native observation merge output count overflow".into(),
+                    )
+                })?;
+            reserve_output(rows, batches)?;
+            merge_native_observation_epochs(epochs)
+        }
+        None => Err(RepositorySessionError::NativeWorkspace(
+            "kernel returned a different certificate demand set".into(),
+        )),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn native_batch_error(_: slug_workspace_v2::PathObservationEpochError) -> RepositorySessionError {
+    RepositorySessionError::NativeWorkspace("mixed native observation epoch refused".into())
 }
 
 fn native_observation_error(
@@ -3525,6 +3634,110 @@ mod tests {
     use starlark_map::small_map::SmallMap;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    fn native_certificate_batches(bytes: &[u8], mode: i32) -> [PathObservationEpoch; 2] {
+        let row = |path, result: PathObservationResult| {
+            let demand = PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                NormalizedAbsolutePath::new(path).unwrap(),
+                result.operation(),
+            );
+            PathObservationEpoch::new([(demand, result)]).unwrap()
+        };
+        [
+            row(
+                "/workspace/a",
+                PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(bytes))),
+            ),
+            row(
+                "/workspace/b",
+                PathObservationResult::Lstat(PathOperationResult::Present(PathLstat::new(
+                    PathNodeKind::RegularFile,
+                    1,
+                    2,
+                    3,
+                    4,
+                    mode,
+                ))),
+            ),
+        ]
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_certificate_reduction_reuses_unchanged_epoch_when_merge_cannot_fit() {
+        use crate::runtime::path_observation::native_batch_comparison_bytes;
+        use crate::runtime::path_observation::native_batch_output_bytes;
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+        use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+        let expected = native_certificate_batches(b"v1", 0o644);
+        let certificate = merge_native_observation_epochs(&expected).unwrap();
+        let new = native_certificate_batches(b"v1", 0o644);
+        let key = certificate.observations().keys().next().unwrap();
+        assert!(!Arc::ptr_eq(
+            certificate.get(key).unwrap(),
+            new[0].get(key).unwrap()
+        ));
+
+        const LIMIT: usize = 1 << 20;
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(LIMIT, 8, 1 << 20).unwrap(),
+        )
+        .unwrap();
+        let heap = native_batch_comparison_bytes(2).unwrap();
+        let used = bank.snapshot().retained_bytes;
+        let _held = bank.reserve(LIMIT - used - heap, 0, 0).unwrap();
+        let _heap = bank.reserve(heap, 0, 0).unwrap();
+        let output = native_batch_output_bytes(2, 2).unwrap();
+        assert!(bank.reserve(output, 0, 0).is_err());
+        let unchanged = reobserve_native_observation_epochs(new.iter(), &certificate, |_, _| {
+            panic!("equal fresh rows need no output allocation")
+        })
+        .unwrap();
+        assert!(certificate.shares_observations(&unchanged));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn native_certificate_reduction_preserves_changed_rows_and_refuses_inexact_keys() {
+        let old = native_certificate_batches(b"v1", 0o644);
+        let certificate = merge_native_observation_epochs(&old).unwrap();
+        let changed = native_certificate_batches(b"v2", 0o755);
+        let result =
+            reobserve_native_observation_epochs(changed.iter(), &certificate, |rows, batches| {
+                assert_eq!((rows, batches), (2, 2));
+                Ok(())
+            })
+            .unwrap();
+        assert!(!certificate.shares_observations(&result));
+        for (demand, observed) in changed.iter().flat_map(|epoch| epoch.observations()) {
+            assert_ne!(certificate.get(demand), Some(observed));
+            assert!(Arc::ptr_eq(result.get(demand).unwrap(), observed));
+        }
+        let wrong_keys =
+            reobserve_native_observation_epochs(changed[..1].iter(), &certificate, |_, _| {
+                panic!("an incomplete demand set must refuse before merging")
+            });
+        assert_eq!(
+            wrong_keys.unwrap_err(),
+            RepositorySessionError::NativeWorkspace(
+                "kernel returned a different certificate demand set".into()
+            ),
+        );
+        let conflict = reobserve_native_observation_epochs(
+            [&changed[0], &old[1], &changed[1]].into_iter(),
+            &certificate,
+            |_, _| panic!("a later conflicting demand must refuse even after an earlier change"),
+        );
+        assert_eq!(
+            conflict.unwrap_err(),
+            RepositorySessionError::NativeWorkspace(
+                "mixed native observation epoch refused".into()
+            ),
+        );
+    }
 
     pub(super) fn generated_plan(
         effects: impl IntoIterator<Item = (&'static str, &'static [u8], bool)>,
