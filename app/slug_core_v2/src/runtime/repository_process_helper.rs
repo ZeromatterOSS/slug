@@ -311,15 +311,16 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         plan.mode,
         RunMode::FinalizeArchive
             | RunMode::FinalizeSourceArchive
+            | RunMode::FinalizeCompactSourceArchive
             | RunMode::FinalizeProjectedArchiveLower
     ) {
         let (before, after) = readonly_quota::compact_attached_from(
             attached.as_ref().ok_or_else(|| invalid(6))?,
             Path::new(plan.display.to_str().map_err(|_| invalid(6))?),
-            if plan.mode == RunMode::FinalizeProjectedArchiveLower {
-                wire::SELECTED_RUNTIME_QUOTA
-            } else {
-                quota(RepositoryWorkspaceMode::Archive)
+            match plan.mode {
+                RunMode::FinalizeProjectedArchiveLower => wire::SELECTED_RUNTIME_QUOTA,
+                RunMode::FinalizeCompactSourceArchive => SourceArchiveOpening::Compact.quota(),
+                _ => quota(RepositoryWorkspaceMode::Archive),
             },
             &resources,
             &scope,
@@ -365,6 +366,9 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         | RunMode::ExecuteSelectedLayeredWorkspace => wire::SELECTED_RUNTIME_QUOTA,
         RunMode::InitializeArchive | RunMode::FinalizeArchive | RunMode::FinalizeSourceArchive => {
             quota(RepositoryWorkspaceMode::Archive)
+        }
+        RunMode::InitializeCompactSourceArchive | RunMode::FinalizeCompactSourceArchive => {
+            SourceArchiveOpening::Compact.quota()
         }
         RunMode::GrowArchiveUpper => grown_archive_upper.ok_or_else(|| invalid(6))?,
         _ => quota(RepositoryWorkspaceMode::Process),
@@ -427,6 +431,12 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         )
         .map_err(|e| native(7, e))?
     };
+    if plan.mode.compact_source_archive() {
+        // The detached token is O_PATH. Its identity was already attested
+        // during cloning; statfs checks the same superblock's explicit quota.
+        quota::facts_for_quota(&successor.token, compact_quota.unwrap_or(root_quota))
+            .map_err(|_| invalid(7))?;
+    }
     let a = successor.attached;
     send_mount_successor(plan, Kind::Successor, root, &successor)?;
     if !plan.mode.selected_workspace() {

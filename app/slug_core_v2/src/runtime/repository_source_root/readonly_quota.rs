@@ -21,6 +21,7 @@ pub(in crate::runtime::repository_physical_root) struct PendingSourceReadOnlyCom
     detached: RootIdentity,
     namespace: NamespaceIdentity,
     nonce: [u8; 16],
+    opening: SourceArchiveOpening,
     class: FrozenArchiveQuota,
     after: QuotaFacts,
     _credit: ResourceCredit,
@@ -72,7 +73,7 @@ impl PendingSourceReadOnlyCompaction {
             used_inodes: words[7],
         };
         let class = FrozenArchiveQuota::select(before);
-        if (before.bytes, before.inodes) != quota(RepositoryWorkspaceMode::Archive)
+        if (before.bytes, before.inodes) != builder.opening.quota()
             || (after.bytes, after.inodes) != class.quota()
             || before.allocated > before.bytes
             || before.used_inodes > before.inodes
@@ -82,6 +83,8 @@ impl PendingSourceReadOnlyCompaction {
             || facts_for_quota(attached, class.quota())? != after
             || backing_identity_for_quota(&builder.file, class.quota())? != builder.identity
             || backing_identity_for_quota(attached, class.quota())? != successor.attached
+            || (builder.opening == SourceArchiveOpening::Compact
+                && facts_for_quota(&successor.token, class.quota())? != after)
             || !same_backing(builder.identity, successor.attached)
         {
             return Err(PhysicalRootError::Backing);
@@ -109,6 +112,7 @@ impl PendingSourceReadOnlyCompaction {
             detached: successor.detached,
             namespace: successor.namespace,
             nonce,
+            opening: builder.opening,
             class,
             after,
             _credit: credit,
@@ -122,10 +126,11 @@ impl PendingSourceReadOnlyCompaction {
         super::super::super::check_origin(&builder.scope, &self.scope, &|| true)?;
         capture.binding().verify_finalize_attempt(
             self.root,
-            crate::runtime::repository_process_wire::RunMode::FinalizeSourceArchive,
+            self.opening.finalize_mode(),
             &self.nonce,
         )?;
         if builder.frozen_archive_quota.is_some()
+            || builder.opening != self.opening
             || builder.identity != self.root
             || !Arc::ptr_eq(&builder.backing, &self.backing)
             || !Arc::ptr_eq(&builder.reservation, &self.reservation)
@@ -160,7 +165,7 @@ impl PendingSourceReadOnlyCompaction {
         root.check_origin(&self.scope, &|| true)?;
         capture.binding().verify_finalize_attempt(
             self.root,
-            crate::runtime::repository_process_wire::RunMode::FinalizeSourceArchive,
+            self.opening.finalize_mode(),
             &self.nonce,
         )?;
         if root.frozen_archive_quota != Some(self.class)
@@ -222,6 +227,10 @@ impl VerifiedSourceReadOnlyCompaction<'_> {
     pub(in crate::runtime::repository_physical_root) fn class(&self) -> FrozenArchiveQuota {
         self.pending.class
     }
+    pub(in crate::runtime::repository_physical_root) fn opening_bytes(&self) -> u64 {
+        self.pending.opening.quota().0
+    }
+
     pub(in crate::runtime::repository_physical_root) fn matches_binding(
         &self,
         backing: &RepositoryRootBacking,

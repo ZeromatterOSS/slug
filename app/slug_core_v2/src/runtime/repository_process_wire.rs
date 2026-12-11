@@ -80,12 +80,15 @@ pub(super) enum RunMode {
     // The retired mode 21 grew a fixed quota without receiving a growth frame.
     GrowArchiveUpper = 22,
     PackArchiveReadGroup = 23,
+    InitializeCompactSourceArchive = 24,
+    FinalizeCompactSourceArchive = 25,
 }
 impl RunMode {
     pub fn is_initialize(self) -> bool {
         matches!(
             self,
             Self::InitializeArchive
+                | Self::InitializeCompactSourceArchive
                 | Self::InitializeSelectedScratch
                 | Self::InitializeSelectedRuntime
         )
@@ -169,6 +172,7 @@ impl RunMode {
             Self::FinalizeArchive
                 | Self::FinalizeProcess
                 | Self::FinalizeSourceArchive
+                | Self::FinalizeCompactSourceArchive
                 | Self::FinalizeSelectedRuntime
                 | Self::ComposeSelectedRuntime
                 | Self::ComposeArchiveOverlay
@@ -185,6 +189,7 @@ impl RunMode {
             Self::FirstExecute
                 | Self::FinalizeArchive
                 | Self::FinalizeSourceArchive
+                | Self::FinalizeCompactSourceArchive
                 | Self::PrepareArchiveOverlayProcess
                 | Self::FirstExecuteLayered
                 | Self::SealArchiveOverlay
@@ -192,6 +197,13 @@ impl RunMode {
                 | Self::GrowArchiveUpper
         )
     }
+    pub(super) fn compact_source_archive(self) -> bool {
+        matches!(
+            self,
+            Self::InitializeCompactSourceArchive | Self::FinalizeCompactSourceArchive
+        )
+    }
+
     pub fn selected_root(self) -> Option<&'static str> {
         match self {
             Self::PackArchiveReadGroup => Some(ARCHIVE_READ_GROUP_ROOT),
@@ -234,6 +246,8 @@ impl TryFrom<u8> for RunMode {
             20 => Ok(Self::FinalizeProjectedArchiveLower),
             22 => Ok(Self::GrowArchiveUpper),
             23 => Ok(Self::PackArchiveReadGroup),
+            24 => Ok(Self::InitializeCompactSourceArchive),
+            25 => Ok(Self::FinalizeCompactSourceArchive),
             _ => Err(invalid()),
         }
     }
@@ -325,6 +339,15 @@ impl RunPlan {
 
     pub fn validate(&self) -> io::Result<()> {
         let display = self.display.as_bytes();
+        if self.mode.compact_source_archive()
+            && !display
+                .strip_prefix(b"/__slug_repositories__/s1/")
+                .is_some_and(|slot| {
+                    slot.len() == 64 && slot.iter().all(|&b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
+        {
+            return Err(invalid());
+        }
         let selected_exec = self.mode.selected_execution();
         let pack = self.mode == RunMode::PackArchiveReadGroup;
         let selected = self.mode.selected_root();

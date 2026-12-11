@@ -132,6 +132,7 @@ fn source_bootstrap_admits_exact_backing_budget_and_refuses_one_more_byte_before
             resources.clone(),
             scope.clone(),
             None,
+            SourceArchiveOpening::Full,
             observer.clone(),
             &|| true,
         )
@@ -392,6 +393,7 @@ impl Fixture {
             resources.clone(),
             scope.clone(),
             None,
+            SourceArchiveOpening::Full,
             command.retirement_observer(),
             &|| true,
         )
@@ -893,6 +895,7 @@ fn native_source_contraction_cannot_borrow_another_reservations_claim() {
             fixture.resources.clone(),
             fixture.scope.clone(),
             None,
+            SourceArchiveOpening::Full,
             fixture.command.retirement_observer(),
             &|| true
         ),

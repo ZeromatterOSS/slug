@@ -23,12 +23,24 @@ pub(super) enum SelectedLayerRole {
 pub(super) enum StandaloneArchiveOpening {
     General,
     Source(RepositorySourceSnapshotKind),
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    CompactImmutableSource,
 }
 
 impl StandaloneArchiveOpening {
+    fn bytes(self) -> u64 {
+        match self {
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            Self::CompactImmutableSource => COMPACT_SOURCE_ARCHIVE_BYTES,
+            _ => ARCHIVE_BYTES,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::General => "open_general",
+            #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+            Self::CompactImmutableSource => "open_source_immutable",
             Self::Source(kind) => match kind {
                 RepositorySourceSnapshotKind::Workspace => "open_source_workspace",
                 RepositorySourceSnapshotKind::Local => "open_source_local",
@@ -817,7 +829,7 @@ impl RepositoryRootBacking {
         let bytes = if archive_lower.is_some() {
             PROJECTED_ARCHIVE_UPPER_QUOTA.0
         } else {
-            quota(mode).0
+            opening.map_or_else(|| quota(mode).0, StandaloneArchiveOpening::bytes)
         };
         let retained = arc_bytes::<Self>()?;
         let credit = match opening {
@@ -1013,13 +1025,15 @@ impl RepositoryRootBacking {
             || state.frozen_archive_quota.is_some()
             || state.binding.is_some()
             || state.claim.is_some()
-            || state.credit.slots.backing != ARCHIVE_BYTES
+            || state.writable_bytes != proof.opening_bytes()
+            || state.credit.slots.backing != state.writable_bytes
             || !proof.matches_binding(self, *identity, reservation, claim)
         {
             return Err(PhysicalRootError::Backing);
         }
         let class = proof.class();
-        let delta = ARCHIVE_BYTES
+        let delta = state
+            .writable_bytes
             .checked_sub(class.bytes())
             .ok_or(PhysicalRootError::Resource)?;
         let mut usage = self

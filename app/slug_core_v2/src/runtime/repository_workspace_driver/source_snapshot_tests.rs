@@ -248,7 +248,20 @@ fn run(family: Family, commands: usize) {
     let mut runtime =
         WorkspaceRuntime::new(workspace.path(), crate::runtime::ProcessHostOwner::native())
             .unwrap();
-    let resources = bank();
+    // Allow both commands to open their General root with prior retained
+    // backing. The immutable Source opens alongside a 64 MiB Process charge
+    // and 73 MiB of admitted captures, so it requires the compact opening.
+    let resources = if matches!(family, Family::Immutable) {
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+
+        RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(512 << 20, 512, (2_u64 << 30) + (112_u64 << 20))
+                .unwrap(),
+        )
+        .unwrap()
+    } else {
+        bank()
+    };
     let baseline = resources.snapshot().retained_bytes;
     runtime
         .enable_general_repository_workspaces_for_test(resources.clone(), limits())

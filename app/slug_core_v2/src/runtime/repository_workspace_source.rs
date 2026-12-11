@@ -69,6 +69,7 @@ impl RepositoryWorkspaceCommand {
                 self.resources.clone(),
                 scope.clone(),
                 self.mount_domain.clone(),
+                input.opening(),
                 observer.clone(),
                 active,
             );

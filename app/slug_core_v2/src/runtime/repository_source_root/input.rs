@@ -1,5 +1,7 @@
 //! Closed source acquisition. Only actual admitted producers create these
 //! inputs; captured files, source descriptors and storage credits remain private.
+use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
@@ -18,6 +20,82 @@ use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
 const OVERLAY_CAPTURE_LIMIT: u64 = 64 * 1024 * 1024;
 const PATCH_CAPTURE_LIMIT: u64 = 8 * 1024 * 1024;
 const MODULE_CAPTURE_LIMIT: u64 = 1024 * 1024;
+const PAGE_BYTES: u64 = 4096;
+
+fn compact_opening_fits(
+    mut placements: impl Iterator<Item = u64>,
+    mut patches: impl ExactSizeIterator<Item = u64>,
+) -> bool {
+    use crate::runtime::repository_archive_realize::DECOMPRESSED_LIMIT;
+    use crate::runtime::repository_archive_realize::LOGICAL_LIMIT;
+    // A TAR payload plus at most one page of rounding/allocation per logical
+    // entry covers regular files and symlink bodies. Keep the original inode
+    // quota for implicit directories and the one private replacement inode.
+    let archive = DECOMPRESSED_LIMIT + LOGICAL_LIMIT as u64 * PAGE_BYTES;
+    // A rooted patch only replaces existing files. Its raw bytes bound the
+    // added text, and one complete staged file can coexist with the old one.
+    let will_patch = patches.len() != 0;
+    let staged_patch = if !will_patch {
+        0
+    } else {
+        slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_FILE_BYTES
+    };
+    placements
+        .try_fold(archive + staged_patch, |bytes, len| {
+            let slack = len.checked_add(PAGE_BYTES - 1)?;
+            // An overlay may itself be patched. Reserve its maximum final
+            // rounding separately from the raw patch growth and staged copy.
+            bytes.checked_add(if will_patch {
+                slack
+            } else {
+                slack & !(PAGE_BYTES - 1)
+            })
+        })
+        .and_then(|bytes| patches.try_fold(bytes, u64::checked_add))
+        .is_some_and(|bytes| bytes <= COMPACT_SOURCE_ARCHIVE_BYTES)
+}
+
+fn ordinary_shmem_policy(row: &[u8]) -> bool {
+    let mut selected = row
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| field.starts_with(b"["));
+    row.ends_with(b"\n")
+        && selected
+            .next()
+            .is_some_and(|field| field == b"[never]" || field == b"[deny]")
+        && selected.next().is_none()
+}
+
+fn compact_tmpfs_supported(resources: &Arc<RepositoryRootResources>) -> bool {
+    if unsafe { libc::sysconf(libc::_SC_PAGESIZE) } != PAGE_BYTES as libc::c_long {
+        return false;
+    }
+    let Ok(_fd) = resources.reserve_optional(0, 1, 0) else {
+        return false;
+    };
+    // The compact helper mounts with huge=never. A trusted Host force policy
+    // could override that mount choice. Select the original opening if this
+    // fixed kernel control cannot establish ordinary page accounting.
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+        .open("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
+    else {
+        return false;
+    };
+    let mut fs = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    if unsafe { libc::fstatfs(file.as_raw_fd(), fs.as_mut_ptr()) } != 0
+        || unsafe { fs.assume_init() }.f_type != libc::SYSFS_MAGIC
+        || !file
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.mode() & 0o022 == 0)
+    {
+        return false;
+    }
+    let mut row = [0; 128];
+    file.read(&mut row)
+        .is_ok_and(|len| len < row.len() && ordinary_shmem_policy(&row[..len]))
+}
 
 pub(in crate::runtime) struct SourceRootInput {
     request: Arc<Request>,
@@ -467,6 +545,24 @@ impl SourceRootInput {
         }
         check(scope, active)
     }
+    pub(in crate::runtime::repository_physical_root) fn opening(&self) -> SourceArchiveOpening {
+        if let Input::Archive(archive) = &self.input
+            && compact_opening_fits(
+                archive
+                    .overlays
+                    .iter()
+                    .chain(std::iter::once(&archive.module))
+                    .map(|capture| capture.frame().len()),
+                archive.patches.iter().map(|capture| capture.frame().len()),
+            )
+            && compact_tmpfs_supported(&self.resources)
+        {
+            SourceArchiveOpening::Compact
+        } else {
+            SourceArchiveOpening::Full
+        }
+    }
+
     pub(in crate::runtime::repository_physical_root) fn with_retirement(
         mut self,
         observer: progress::command::RepositoryWorkspaceRetirementObserver,
@@ -666,6 +762,48 @@ impl SourceRootInput {
         Ok(captured)
     }
 }
+#[test]
+fn compact_immutable_opening_covers_page_rounding_patch_staging_and_full_fallback() {
+    let overhead = crate::runtime::repository_archive_realize::DECOMPRESSED_LIMIT
+        + crate::runtime::repository_archive_realize::LOGICAL_LIMIT as u64 * PAGE_BYTES;
+    let remainder = COMPACT_SOURCE_ARCHIVE_BYTES - overhead;
+    assert!(compact_opening_fits(
+        [remainder].into_iter(),
+        [].into_iter()
+    ));
+    assert!(!compact_opening_fits(
+        [remainder + 1].into_iter(),
+        [].into_iter()
+    ));
+    assert!(!compact_opening_fits(
+        [u64::MAX].into_iter(),
+        [].into_iter()
+    ));
+    let patch = slug_bzlmod_v2::REPOSITORY_SOURCE_SNAPSHOT_FILE_BYTES;
+    assert!(compact_opening_fits(
+        [remainder - patch - 2 * PAGE_BYTES + 1].into_iter(),
+        [PAGE_BYTES].into_iter(),
+    ));
+    assert!(!compact_opening_fits(
+        [remainder - patch - 2 * PAGE_BYTES + 1].into_iter(),
+        [PAGE_BYTES + 1].into_iter(),
+    ));
+    // Pre-rounding an aligned overlay allowed positive growth to escape the
+    // per-file rounding hold when two files independently gained a page.
+    assert!(!compact_opening_fits(
+        [PAGE_BYTES, remainder - patch - 2 * PAGE_BYTES].into_iter(),
+        [128].into_iter(),
+    ));
+    assert!(ordinary_shmem_policy(
+        b"always within_size advise [never] deny force\n"
+    ));
+    assert!(!ordinary_shmem_policy(
+        b"always within_size advise never deny [force]\n"
+    ));
+    assert!(!ordinary_shmem_policy(b"[never] [force]\n"));
+    assert!(!ordinary_shmem_policy(b"[never]"));
+}
+
 impl From<slug_bzlmod_v2::BuiltinBazelToolsSourceFileError> for PhysicalRootError {
     fn from(_: slug_bzlmod_v2::BuiltinBazelToolsSourceFileError) -> Self {
         Self::Snapshot

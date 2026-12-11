@@ -119,6 +119,35 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
 }
 
 #[test]
+fn compact_source_modes_require_exact_source_slot_and_closed_plan() {
+    for mode in [
+        RunMode::InitializeCompactSourceArchive,
+        RunMode::FinalizeCompactSourceArchive,
+    ] {
+        let mut p = plan();
+        p.mode = mode;
+        p.argv.clear();
+        p.env.clear();
+        p.mirrors.clear();
+        p.views.clear();
+        p.index = 0;
+        p.cwd = p.display.clone();
+        assert!(
+            p.encode().is_err(),
+            "a General slot cannot choose compact Source"
+        );
+        p.display = CString::new(format!("/__slug_repositories__/s1/{}", "a".repeat(64))).unwrap();
+        p.cwd = p.display.clone();
+        let encoded = p.encode().unwrap();
+        assert_eq!(RunPlan::decode(&encoded).unwrap().mode, mode);
+        assert!(!mode.has_payload());
+        assert_eq!(mode.expects_quota(), mode.is_finalize());
+        p.argv.push(CString::new("payload").unwrap());
+        assert!(p.encode().is_err());
+    }
+}
+
+#[test]
 fn plan_refuses_truncation_trailing_bytes_version_and_forged_counts() {
     let encoded = plan().encode().unwrap();
     for length in 0..encoded.len() {

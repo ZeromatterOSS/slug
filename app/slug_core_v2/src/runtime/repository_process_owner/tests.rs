@@ -228,7 +228,14 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
     let initial = bank.snapshot().retained_bytes;
     let source = control_bytes(source_mode);
     let payload = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
-    assert_eq!(control_bytes(RunMode::FinalizeSourceArchive), source);
+    for mode in [
+        RunMode::FinalizeSourceArchive,
+        RunMode::InitializeCompactSourceArchive,
+        RunMode::FinalizeCompactSourceArchive,
+    ] {
+        assert_eq!(control_bytes(mode), source);
+        assert_eq!(mode.temporary_backing(), source_mode.temporary_backing());
+    }
     for mode in [
         RunMode::FirstExecute,
         RunMode::AttachSelectedWorkspace,

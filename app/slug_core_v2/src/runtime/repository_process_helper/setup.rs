@@ -502,6 +502,9 @@ fn mountpoint_at(display: &CStr) -> Result<()> {
 pub(super) fn initialize_root(plan: &RunPlan) -> Result<File> {
     let (options, flags) = match plan.mode {
         RunMode::InitializeArchive => (c"size=2147483648,nr_inodes=262144,mode=0755", 0),
+        RunMode::InitializeCompactSourceArchive => {
+            (c"size=1073741824,nr_inodes=262144,mode=0755,huge=never", 0)
+        }
         RunMode::InitializeSelectedScratch => {
             (c"size=134217728,nr_inodes=4096,mode=0755", libc::MS_NOEXEC)
         }

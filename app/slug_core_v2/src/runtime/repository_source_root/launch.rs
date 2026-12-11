@@ -28,6 +28,7 @@ pub(in crate::runtime::repository_physical_root) struct SourceBootstrap {
     scope: Arc<SourceServiceScope>,
     backing: Arc<RepositoryRootBacking>,
     domain: Option<Arc<domain::NativeMountDomain>>,
+    opening: SourceArchiveOpening,
     observer: super::super::progress::command::RepositoryWorkspaceRetirementObserver,
     _credit: ResourceCredit,
 }
@@ -38,6 +39,7 @@ impl SourceBootstrap {
         resources: Arc<RepositoryRootResources>,
         scope: Arc<SourceServiceScope>,
         domain: Option<Arc<domain::NativeMountDomain>>,
+        opening: SourceArchiveOpening,
         observer: super::super::progress::command::RepositoryWorkspaceRetirementObserver,
         active: &dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
@@ -63,10 +65,17 @@ impl SourceBootstrap {
             1,
             0,
         )?;
-        let backing = RepositoryRootBacking::new_standalone_archive(
-            &resources,
-            StandaloneArchiveOpening::Source(reservation.request().kind()),
-        )?;
+        let kind = reservation.request().kind();
+        let owner = match opening {
+            SourceArchiveOpening::Full => StandaloneArchiveOpening::Source(kind),
+            SourceArchiveOpening::Compact
+                if kind == slug_bzlmod_v2::RepositorySourceSnapshotKind::Immutable =>
+            {
+                StandaloneArchiveOpening::CompactImmutableSource
+            }
+            SourceArchiveOpening::Compact => return Err(PhysicalRootError::Reservation),
+        };
+        let backing = RepositoryRootBacking::new_standalone_archive(&resources, owner)?;
         backing.bind_source_claim(&reservation, claim)?;
         Ok(Self {
             root: None,
@@ -76,6 +85,7 @@ impl SourceBootstrap {
             scope,
             backing,
             domain,
+            opening,
             observer,
             _credit: credit,
         })
@@ -84,7 +94,7 @@ impl SourceBootstrap {
 impl ProcessLaunch for SourceBootstrap {
     type Output = SourceRootBuilder;
     fn mode(&self) -> RunMode {
-        RunMode::InitializeArchive
+        self.opening.initialize_mode()
     }
     fn workspace(&self) -> &slug_workspace_v2::NormalizedAbsolutePath {
         self.reservation.workspace()
@@ -142,8 +152,12 @@ impl ProcessLaunch for SourceBootstrap {
                 .check_clone(&successor, &self.scope, &|| true)
                 .map_err(PhysicalRootError::mount)?;
         }
-        if backing_identity(&attached, RepositoryWorkspaceMode::Archive)? != successor.attached {
+        let quota = self.opening.quota();
+        if backing_identity_for_quota(&attached, quota)? != successor.attached {
             return Err(PhysicalRootError::Backing);
+        }
+        if self.opening == SourceArchiveOpening::Compact {
+            super::quota::facts_for_quota(&successor.token, quota)?;
         }
         self.root = Some(attached);
         self.successor = Some(successor);
@@ -188,6 +202,7 @@ impl ProcessLaunch for SourceBootstrap {
             self.scope,
             domain,
             SourceMountSeed { clone },
+            self.opening,
             &self.observer,
         )
     }
@@ -246,7 +261,7 @@ impl SourceFinalize {
 impl ProcessLaunch for SourceFinalize {
     type Output = FinalizedSource;
     fn mode(&self) -> RunMode {
-        RunMode::FinalizeSourceArchive
+        self.builder.opening.finalize_mode()
     }
     fn workspace(&self) -> &slug_workspace_v2::NormalizedAbsolutePath {
         self.builder.reservation.workspace()
@@ -289,6 +304,10 @@ impl ProcessLaunch for SourceFinalize {
         nonce: &[u8; 16],
     ) -> Result<(), PhysicalRootError> {
         let incoming = &self.incoming.as_ref().ok_or(PhysicalRootError::Mode)?.clone;
+        if self.builder.opening == SourceArchiveOpening::Compact {
+            self.builder.check(&self.builder.scope, &|| true)?;
+            super::quota::facts_for_quota(&incoming.token, self.builder.opening.quota())?;
+        }
         self.builder
             .domain
             .check_clone(incoming, &self.builder.scope, &|| true)
@@ -361,7 +380,7 @@ impl ProcessLaunch for SourceFinalize {
     ) -> Result<FinalizedSource, PhysicalRootError> {
         capture.binding().verify_finalize_attempt(
             self.builder.identity,
-            RunMode::FinalizeSourceArchive,
+            self.builder.opening.finalize_mode(),
             &self.nonce.ok_or(PhysicalRootError::Reservation)?,
         )?;
         if capture.return_code() != 0

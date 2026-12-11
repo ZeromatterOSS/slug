@@ -101,6 +101,7 @@ pub(in crate::runtime::repository_physical_root) struct SourceRootBuilder {
     pub(super) scope: Arc<SourceServiceScope>,
     pub(super) domain: Arc<mount_lease::domain::NativeMountDomain>,
     pub(super) seed: Option<mount_lease::source::SourceMountSeed>,
+    pub(super) opening: SourceArchiveOpening,
     pub(super) credit: ResourceCredit,
     // Last: queued source setup/results cannot signal retirement prematurely.
     pub(super) retirement: progress::command::RepositoryWorkspaceRetirementGuard,
@@ -316,6 +317,7 @@ impl SourceRootBuilder {
         scope: Arc<SourceServiceScope>,
         domain: Arc<mount_lease::domain::NativeMountDomain>,
         seed: mount_lease::source::SourceMountSeed,
+        opening: SourceArchiveOpening,
         observer: &progress::command::RepositoryWorkspaceRetirementObserver,
     ) -> Result<Self, PhysicalRootError> {
         struct Incoming {
@@ -359,6 +361,7 @@ impl SourceRootBuilder {
             scope,
             domain: incoming.domain,
             seed: Some(incoming.seed),
+            opening,
             credit,
             retirement: observer.worker_guard(),
         };
@@ -367,7 +370,7 @@ impl SourceRootBuilder {
         owner
             .backing
             .matches(&owner.resources, RepositoryWorkspaceMode::Archive)?;
-        owner.identity = backing_identity(&owner.file, RepositoryWorkspaceMode::Archive)?;
+        owner.identity = backing_identity_for_quota(&owner.file, owner.opening.quota())?;
         owner
             .backing
             .bind_source(owner.identity, &owner.reservation)?;
@@ -391,10 +394,9 @@ impl SourceRootBuilder {
         active: &dyn Fn() -> bool,
     ) -> Result<(), PhysicalRootError> {
         super::check_origin(&self.scope, scope, active)?;
-        let native_quota = self.frozen_archive_quota.map_or_else(
-            || quota(RepositoryWorkspaceMode::Archive),
-            |class| class.quota(),
-        );
+        let native_quota = self
+            .frozen_archive_quota
+            .map_or_else(|| self.opening.quota(), FrozenArchiveQuota::quota);
         if backing_identity_for_quota(&self.file, native_quota)? != self.identity {
             return Err(PhysicalRootError::RootIdentity);
         }

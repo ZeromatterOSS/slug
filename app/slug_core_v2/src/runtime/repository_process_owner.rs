@@ -765,7 +765,9 @@ fn drive<L: ProcessLaunch>(
 ) -> Result<L::Output, PhysicalRootError> {
     #[cfg(all(test, feature = "native-probe-observer"))]
     let closed_stream_stage = match mode {
-        RunMode::InitializeArchive => Some(Stage::BootstrapClosedStreamPoll),
+        RunMode::InitializeArchive | RunMode::InitializeCompactSourceArchive => {
+            Some(Stage::BootstrapClosedStreamPoll)
+        }
         mode if mode.has_payload() => Some(Stage::ExecuteClosedStreamPoll),
         _ => None,
     };
@@ -1094,7 +1096,10 @@ fn drive<L: ProcessLaunch>(
             #[cfg(all(test, feature = "native-probe-observer"))]
             let post_reap_span = probe.and_then(|probe| {
                 use crate::runtime::probe_observer::workspace_progress::Stage;
-                if owner.mode() == RunMode::FinalizeSourceArchive {
+                if matches!(
+                    owner.mode(),
+                    RunMode::FinalizeSourceArchive | RunMode::FinalizeCompactSourceArchive
+                ) {
                     probe.workspace_progress_span(Stage::SourcePostReap)
                 } else {
                     None

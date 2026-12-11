@@ -137,6 +137,44 @@ pub(in crate::runtime) async fn run_selected_process(
 const ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const PROCESS_BYTES: u64 = 64 * 1024 * 1024;
 const ARCHIVE_INODES: u64 = 262_144;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+const COMPACT_SOURCE_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SourceArchiveOpening {
+    Full,
+    Compact,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl SourceArchiveOpening {
+    fn quota(self) -> (u64, u64) {
+        (
+            match self {
+                Self::Full => ARCHIVE_BYTES,
+                Self::Compact => COMPACT_SOURCE_ARCHIVE_BYTES,
+            },
+            ARCHIVE_INODES,
+        )
+    }
+
+    fn initialize_mode(self) -> crate::runtime::repository_process_wire::RunMode {
+        use crate::runtime::repository_process_wire::RunMode;
+        match self {
+            Self::Full => RunMode::InitializeArchive,
+            Self::Compact => RunMode::InitializeCompactSourceArchive,
+        }
+    }
+
+    fn finalize_mode(self) -> crate::runtime::repository_process_wire::RunMode {
+        use crate::runtime::repository_process_wire::RunMode;
+        match self {
+            Self::Full => RunMode::FinalizeSourceArchive,
+            Self::Compact => RunMode::FinalizeCompactSourceArchive,
+        }
+    }
+}
 const PROJECTED_ARCHIVE_UPPER_QUOTA: (u64, u64) = (256 * 1024, ARCHIVE_INODES);
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
