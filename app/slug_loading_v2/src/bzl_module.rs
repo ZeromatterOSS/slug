@@ -6692,7 +6692,7 @@ fn loaded_external_starlark_rule_reason<'a>(
         let supported_visibility = if query {
             target
                 .visibility
-                .supports_external_starlark_query_rule(&loaded.default_visibility, repo)
+                .supports_external_starlark_query_rule(&loaded.default_visibility)
         } else {
             target
                 .visibility

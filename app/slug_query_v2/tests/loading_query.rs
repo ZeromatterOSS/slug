@@ -6238,6 +6238,94 @@ async fn external_restricted_visibility_projects_every_enabled_consumer_and_call
 }
 
 #[tokio::test]
+async fn loaded_external_package_default_visibility_retains_exact_direct_predicates() {
+    let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker::default());
+    let mut fixture = RootQueryEpochBuilder::external_starlark_package(338);
+    fixture.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        r#"load(":defs.bzl", "probe")
+package(default_visibility = ["//viewer:__subpackages__", "@@//main_friend:__pkg__"])
+probe(name = "allocator", out = "allocator.txt")
+filegroup(name = "native")
+probe(name = "private", out = "private.txt", visibility = ["//visibility:private"])
+"#,
+        338,
+    );
+    fixture.file(
+        "/workspace/dep/rule/defs.bzl",
+        "def _impl(ctx):\n    fail('unconfigured Query evaluated an implementation')\nprobe = rule(implementation = _impl, attrs = {'out': attr.output(mandatory = True)})\n",
+        338,
+    );
+    let caller = "filegroup(name = 'caller')\n";
+    fixture.package_at("/workspace/dep", "viewer", "BUILD.bazel", caller, 338);
+    fixture.package_at("/workspace/dep", "viewer/child", "BUILD.bazel", caller, 338);
+    fixture.package_at("/workspace/dep", "main_friend", "BUILD.bazel", caller, 338);
+    fixture.package("viewer", caller, 338);
+    fixture.package("viewer/child", caller, 338);
+    fixture.package("main_friend", caller, 338);
+    let mut transaction = root_query_transaction(&dice, fixture.build(), tracker.clone()).await;
+    for observed in [false, true] {
+        for (source, expected) in [
+            (
+                "visible(@dep//viewer/child:caller, @dep//rule:allocator)",
+                "@dep//rule:allocator\n",
+            ),
+            (
+                "visible(@dep//viewer/child:caller, @dep//rule:allocator.txt)",
+                "@dep//rule:allocator.txt\n",
+            ),
+            (
+                "visible(@dep//viewer/child:caller, @dep//rule:private.txt)",
+                "",
+            ),
+            ("visible(//viewer/child:caller, @dep//rule:allocator)", ""),
+            (
+                "visible(//main_friend:caller, @dep//rule:native)",
+                "@dep//rule:native\n",
+            ),
+            ("visible(@dep//main_friend:caller, @dep//rule:native)", ""),
+            ("deps(@dep//rule:allocator, 1)", "@dep//rule:allocator\n"),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            assert_eq!(
+                result.as_ref().as_ref().unwrap().stdout(),
+                expected,
+                "{source}"
+            );
+        }
+    }
+
+    let mut grouped = RootQueryEpochBuilder::external_starlark_package(339);
+    grouped.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        "load(':defs.bzl', 'probe')\npackage(default_visibility = [':group'])\npackage_group(name = 'group')\nprobe(name = 'allocator')\n",
+        339,
+    );
+    let mut transaction = root_query_transaction(&dice, grouped.build(), tracker).await;
+    for observed in [false, true] {
+        let result = external_wildcard_result(
+            &mut transaction,
+            "@dep//rule:allocator",
+            observed,
+            QueryOutputCompletion::Standard,
+        )
+        .await;
+        let error = result.as_ref().as_ref().unwrap_err().to_string();
+        assert!(
+            error.contains("visibility requires an unsupported external package predicate"),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn external_restricted_visibility_rejections_precede_competing_synthesis_failures() {
     let sentinel = concat!(
         "alias(name = \"sentinel_a\", actual = \":sentinel_b\")\n",

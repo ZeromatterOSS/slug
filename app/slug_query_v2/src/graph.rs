@@ -1409,7 +1409,7 @@ fn external_package_graph_from_targets<'a>(
     let build_file = CompactString::new(build_path.to_string_lossy());
     let mut nodes = SmallMap::with_capacity(targets.len() + 1);
 
-    validate_external_starlark_rule(canonical_repo, default_visibility, targets)?;
+    validate_external_starlark_rule(default_visibility, targets)?;
     // Validate native test-suite membership before the generic same-package
     // source synthesis below. A test_suite may name only another loaded native
     // test_suite in this external slice, so it never causes a source node to
@@ -1468,20 +1468,19 @@ fn external_package_graph_from_targets<'a>(
                 // direct predicate's exact repository, including explicit @@//.
                 (target_effective_visibility, target.visibility.clone())
             }
-            _ => {
-                let effective_visibility = target_effective_visibility
-                    .in_repository_context(canonical_repo)
-                    .map_err(|error| QueryError::evaluation(error.to_string()))?;
-                let visibility_source = match &target.visibility {
-                    VisibilitySource::Declared(visibility) => VisibilitySource::Declared(
-                        visibility
-                            .in_repository_context(canonical_repo)
-                            .map_err(|error| QueryError::evaluation(error.to_string()))?,
-                    ),
-                    source => source.clone(),
-                };
-                (effective_visibility, visibility_source)
-            }
+            _ => match &target.visibility {
+                VisibilitySource::Declared(_) => {
+                    let effective_visibility = target_effective_visibility
+                        .in_repository_context(canonical_repo)
+                        .map_err(|error| QueryError::evaluation(error.to_string()))?;
+                    let visibility_source = VisibilitySource::Declared(effective_visibility.clone());
+                    (effective_visibility, visibility_source)
+                }
+                // The host recorder resolved package defaults using the loaded
+                // repository's mapping. Preserve explicit main and foreign
+                // predicates instead of rebinding their canonical repositories.
+                source => (target_effective_visibility, source.clone()),
+            },
         };
         let label = match &target.kind {
             PackageTargetKind::GeneratedFile { label, .. } => {
@@ -1920,12 +1919,6 @@ fn external_package_graph_from_targets<'a>(
         );
     }
 
-    if !default_visibility.dependency_labels().is_empty() {
-        return Err(QueryError::evaluation(format!(
-            "external repository default visibility edges are deferred: {}//{}",
-            canonical_repo, package
-        )));
-    }
     let build_label =
         QueryLabel::in_external_package(canonical_repo, apparent_repo, package, build_basename)?;
     if nodes.get(&build_label).is_none() {
@@ -2017,7 +2010,6 @@ pub(crate) fn validate_external_alias_actual(
 }
 
 fn validate_external_starlark_rule(
-    repo: &CanonicalRepoName,
     default_visibility: &RuleVisibility,
     targets: &[slug_loading_v2::PackageTarget],
 ) -> Result<(), QueryError> {
@@ -2033,7 +2025,7 @@ fn validate_external_starlark_rule(
         };
         if !target
             .visibility
-            .supports_external_starlark_query_rule(default_visibility, repo)
+            .supports_external_starlark_query_rule(default_visibility)
         {
             return Err(fail(
                 "visibility requires an unsupported external package predicate",
@@ -2143,7 +2135,7 @@ fn validate_external_restricted_visibility(
     default_visibility: &RuleVisibility,
     targets: &[slug_loading_v2::PackageTarget],
 ) -> Result<(), QueryError> {
-    if matches!(default_visibility, RuleVisibility::Restricted(_)) {
+    if !default_visibility.dependency_labels().is_empty() {
         return Err(QueryError::evaluation(
             "external repository Restricted package default visibility is deferred",
         ));
