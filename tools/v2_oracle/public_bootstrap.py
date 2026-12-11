@@ -459,18 +459,19 @@ def _clear_stage_publication(active, expected, scratch):
                 raise RuntimeError("stage output was not cleared under the same custody")
 
 
-def graph_capture(run, repositories, configured, *, stage, report, typed=False):
+def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
-    cases = (
-        ("query", [dependency, "--output=graph", "--nograph:factored", *repositories,
-                   *(flag for flag in configured if flag.startswith("--repo_env="))]),
-        ("cquery", [dependency, "--output=graph", "--noimplicit_deps", "--nograph:factored", *configured]),
-        ("aquery", [dependency, "--output=text", "--include_file_write_contents", *configured]),
-    )
+    cases = {
+        "query": [dependency, "--output=graph", "--nograph:factored", *repositories,
+                  *(flag for flag in configured if flag.startswith("--repo_env="))],
+        "cquery": [dependency, "--output=graph", "--noimplicit_deps", "--nograph:factored", *configured],
+        "aquery": [dependency, "--output=text", "--include_file_write_contents", *configured],
+    }
     evidence = {}
-    for verb, flags in cases:
+    for verb in verbs:
+        flags = cases[verb]
         try:
             result = run([verb, *flags, *(["--slug_graph_receipt"] if typed else [])], MAX_GRAPH_LOG)
         except DiskGrowthExceeded:

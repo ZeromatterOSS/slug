@@ -661,6 +661,16 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertTrue(evidence["cquery"]["stderr_tail"].endswith("refused'"))
         self.assertLess(len(evidence["cquery"]["stderr_tail"]), 520)
 
+        primer = mock.Mock(return_value=result)
+        selected = graph_capture(primer, [], [], stage="primer", report=mock.Mock(),
+                                 typed=True, verbs=("aquery",))
+        self.assertEqual(list(selected), ["aquery"])
+        self.assertEqual(selected["aquery"]["typed"]["sections"], {})
+        args, _ = primer.call_args.args
+        self.assertEqual(args, ["aquery", "deps(//app/slug_cli_v2:slug)", "--output=text",
+                                "--include_file_write_contents", "--slug_graph_receipt"])
+        primer.assert_called_once()
+
     def test_profile_refuses_unreviewed_admission_and_malformed_worker_pin(self) -> None:
         from tools.v2_oracle.bootstrap_profile import profile_data
 
