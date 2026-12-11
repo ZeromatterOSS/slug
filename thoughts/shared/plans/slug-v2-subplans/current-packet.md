@@ -89,10 +89,10 @@ The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions.
 Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
 The helper reserves 1,835,008 metadata bytes. Source transfers its paid state.
-Bazel counts 385,895 memberships in 4,027 actions. Four-byte rows fit 2 MiB.
-At `14872c32a`, Query reaches an external executable. Filtered Cquery exhausts
-1,150,000 visits. Aquery evicts 379,322,368 bytes of rustc replay with
-247,992,320 still needed. Sizing shows packed replay saves 182,386,688 bytes.
+Bazel counts 385,895 memberships. Four-byte rows fit 2 MiB.
+At `4bf0498ce`, both edge projections contain 4,027 actions with two differing
+Solib declarations. Cquery hits 100,000 CrateInfo visits. Query reaches a cross-package
+selector. A runtime delta evicts rustc replay with 247,988,224 bytes needed.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
