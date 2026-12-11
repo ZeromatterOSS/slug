@@ -195,6 +195,21 @@ pub enum VisibilitySource {
 }
 
 impl VisibilitySource {
+    /// Loading Query can evaluate direct package predicates with their
+    /// resolved canonical repositories. Package groups still need routing.
+    pub fn supports_external_starlark_query_rule(
+        &self,
+        default: &RuleVisibility,
+        repo: &CanonicalRepoName,
+    ) -> bool {
+        match self {
+            Self::Declared(RuleVisibility::Restricted(visibility)) => {
+                visibility.package_groups().is_empty()
+            }
+            _ => self.supports_external_starlark_rule(default, repo),
+        }
+    }
+
     /// External Starlark rules can expose local package predicates without
     /// treating any visibility label as a loadable target.
     pub fn supports_external_starlark_rule(

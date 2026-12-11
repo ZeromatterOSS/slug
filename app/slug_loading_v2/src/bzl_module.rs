@@ -6683,10 +6683,16 @@ fn loaded_external_starlark_rule_reason<'a>(
             .rule_capability()
             .expect("Starlark rule retains its exported capability");
         let query = projection == RepositoryPackageProjection::UnconfiguredQuery;
-        let reason = if !target
-            .visibility
-            .supports_external_starlark_rule(&loaded.default_visibility, repo)
-        {
+        let supported_visibility = if query {
+            target
+                .visibility
+                .supports_external_starlark_query_rule(&loaded.default_visibility, repo)
+        } else {
+            target
+                .visibility
+                .supports_external_starlark_rule(&loaded.default_visibility, repo)
+        };
+        let reason = if !supported_visibility {
             Some(LoadedStarlarkRuleReason::Visibility)
         } else if !query && capability.test_kind.is_some() {
             Some(LoadedStarlarkRuleReason::Test)

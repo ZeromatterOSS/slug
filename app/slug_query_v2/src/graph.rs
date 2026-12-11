@@ -1439,6 +1439,12 @@ fn external_package_graph_from_targets<'a>(
             PackageTargetKind::PackageGroup { .. } => {
                 (RuleVisibility::Public, VisibilitySource::AlwaysPublic)
             }
+            PackageTargetKind::StarlarkRule(_) => {
+                // External Starlark Loading resolves relative and apparent labels
+                // using its canonical package and repository mapping. Keep each
+                // direct predicate's exact repository, including explicit @@//.
+                (target_effective_visibility, target.visibility.clone())
+            }
             _ => {
                 let effective_visibility = target_effective_visibility
                     .in_repository_context(canonical_repo)
@@ -1991,7 +1997,7 @@ fn validate_external_starlark_rule(
         };
         if !target
             .visibility
-            .supports_external_starlark_rule(default_visibility, repo)
+            .supports_external_starlark_query_rule(default_visibility, repo)
         {
             return Err(fail(
                 "visibility requires an unsupported external package predicate",
@@ -2385,8 +2391,9 @@ fn project_attributes(
             // distinction in both attr() values and dependency edges.
             let projected_value = (*value.value).clone();
             debug_assert_eq!(value.declaration_name, schema.declaration_name());
+            let visibility = schema.is_builtin() && schema.query_name() == "visibility";
             let mut labels = Vec::new();
-            if schema.query_name() == "visibility" {
+            if visibility {
                 labels.extend_from_slice(raw_visibility);
             } else {
                 projected_value.labels(&mut labels);
@@ -2394,7 +2401,9 @@ fn project_attributes(
             let labels = labels
                 .into_iter()
                 .map(|label| match external_route {
-                    Some((canonical_repo, apparent_repo)) if !schema.ordinary_dependency() => {
+                    Some((canonical_repo, apparent_repo))
+                        if !visibility && !schema.ordinary_dependency() =>
+                    {
                         external_starlark_label(label, canonical_repo, apparent_repo)
                     }
                     owner => Ok(resolved_dependency_label(label, owner)),

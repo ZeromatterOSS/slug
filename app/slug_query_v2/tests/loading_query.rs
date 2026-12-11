@@ -6764,6 +6764,15 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
         "filegroup(name = \"leaf\")\n",
         variant,
     );
+    for name in ["pkg", "pkg/child"] {
+        builder.package_at(
+            "/workspace/peer",
+            name,
+            "BUILD.bazel",
+            "filegroup(name = 'caller')\n",
+            variant,
+        );
+    }
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
         concat!(
@@ -6771,6 +6780,9 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
             "probe(name = \"parent\", deps = [\":restricted\"])\n",
             "probe(name = \"restricted\", deps = [\"@local_peer//api:leaf\"], visibility = [\"//pkg:__pkg__\"])\n",
             "probe(name = \"subtree\", visibility = [\"//pkg:__subpackages__\"])\n",
+            "probe(name = 'peer_exact', visibility = ['@local_peer//pkg:__pkg__'])\n",
+            "probe(name = 'peer_subtree', visibility = ['@local_peer//pkg:__subpackages__'])\n",
+            "probe(name = 'root_grant', visibility = ['@@//pkg:__pkg__'])\n",
             "filegroup(name = \"source_group\", srcs = [\":exported.bzl\"], visibility = [\"//pkg:__subpackages__\"])\n",
             "exports_files([\"exported.bzl\"], visibility = [\"//pkg:__pkg__\"])\n",
         ),
@@ -6796,6 +6808,11 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
             "probe(name = \"exported\", ref = \"@dep//rule:exported.bzl\")\n",
             "probe(name = \"caller\", ref = \"@dep//pkg:caller\")\n",
             "probe(name = \"child\", ref = \"@dep//pkg/child:caller\")\n",
+            "probe(name = 'peer_caller', ref = '@root_peer//pkg:caller')\n",
+            "probe(name = 'peer_child', ref = '@root_peer//pkg/child:caller')\n",
+            "probe(name = 'peer_exact', ref = '@dep//rule:peer_exact')\n",
+            "probe(name = 'peer_subtree', ref = '@dep//rule:peer_subtree')\n",
+            "probe(name = 'root_grant', ref = '@dep//rule:root_grant')\n",
             "probe(name = \"listed\", deps = [\"@dep//rule:parent\", \"@dep//rule:restricted\", \"@dep//rule:subtree\", \"@dep//rule:source_group\", \"@dep//rule:exported.bzl\"])\n",
         ),
         variant,
@@ -6834,6 +6851,34 @@ async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencie
             (
                 "visible(labels(ref, //main:child), labels(ref, //main:subtree))",
                 &["@@dep+//rule:subtree"],
+            ),
+            (
+                "visible(labels(ref, //main:peer_caller), labels(ref, //main:peer_exact))",
+                &["@@dep+//rule:peer_exact"],
+            ),
+            (
+                "visible(labels(ref, //main:peer_child), labels(ref, //main:peer_exact))",
+                &[],
+            ),
+            (
+                "visible(labels(ref, //main:peer_child), labels(ref, //main:peer_subtree))",
+                &["@@dep+//rule:peer_subtree"],
+            ),
+            (
+                "visible(labels(ref, //main:child), labels(ref, //main:peer_subtree))",
+                &[],
+            ),
+            (
+                "visible(//pkg:private, labels(ref, //main:root_grant))",
+                &["@@dep+//rule:root_grant"],
+            ),
+            (
+                "visible(labels(ref, //main:caller), labels(ref, //main:root_grant))",
+                &[],
+            ),
+            (
+                "deps(labels(ref, //main:peer_exact))",
+                &["@@dep+//rule:peer_exact"],
             ),
             (
                 "visible(//pkg:private, labels(ref, //main:restricted))",
