@@ -7,7 +7,6 @@ use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
-use std::panic::Location;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -18,6 +17,7 @@ use super::super::NativeResourceBank;
 use super::super::PhysicalRootError;
 use super::super::RepositoryRootResources;
 use super::super::arc_bytes;
+use super::super::resources::ReplayReserveSite;
 use super::super::resources::ReplaySlots;
 use super::super::resources::ResourceCredit;
 
@@ -73,7 +73,7 @@ pub(in crate::runtime::repository_physical_root) struct ReplayHistory {
 
 #[derive(Clone, Copy)]
 struct ReclaimWitness {
-    site: &'static Location<'static>,
+    site: ReplayReserveSite,
     left: u64,
     refunded: u64,
     victim_refund: u64,
@@ -87,7 +87,7 @@ impl ReplayHistory {
         victim: ReplaySlots,
         earlier_refund: ReplaySlots,
         eligible: u16,
-        site: &'static Location<'static>,
+        site: ReplayReserveSite,
     ) {
         let bank = pressure_bank(needed, victim);
         let (left, refunded, victim_refund) = match bank {
@@ -130,13 +130,10 @@ impl std::fmt::Debug for ReplayHistory {
             self.replayed
         )?;
         if let Some(reclaim) = self.reclaim {
-            let file = reclaim.site.file().rsplit('/').next().unwrap_or("?");
-            let file = file.strip_suffix(".rs").unwrap_or(file);
-            let file = if file.len() <= 32 { file } else { "?" };
             write!(
                 f,
-                " reclaim={file}:{} left={} freed={} victim={} n={}",
-                reclaim.site.line(),
+                " reclaim={} left={} freed={} victim={} n={}",
+                reclaim.site,
                 reclaim.left,
                 reclaim.refunded,
                 reclaim.victim_refund,
@@ -205,7 +202,7 @@ impl ArchiveReplay {
     pub(in crate::runtime::repository_physical_root) fn reclaim_mandatory(
         &self,
         requested: ReplaySlots,
-        site: &'static Location<'static>,
+        site: ReplayReserveSite,
     ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -940,7 +937,10 @@ mod tests {
             history.last_eviction_bank,
             Some(NativeResourceBank::BackingBytes)
         );
-        assert_eq!(reclaim.site.line(), expected_line);
+        let ReplayReserveSite::Caller(site) = reclaim.site else {
+            panic!("caller site expected");
+        };
+        assert_eq!(site.line(), expected_line);
         assert_eq!(reclaim.left, 2 * BACKING_STEP);
         assert_eq!(reclaim.refunded, BACKING_STEP);
         assert_eq!(reclaim.victim_refund, 3 * BACKING_STEP);

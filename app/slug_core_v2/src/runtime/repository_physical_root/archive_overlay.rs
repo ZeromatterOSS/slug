@@ -259,7 +259,7 @@ impl SealedArchiveLower {
         let mut projection = None;
         let mut base = runtime.block_on(seal_layer(
             domain.borrow_namespace(),
-            true,
+            resources::SelectedLayerRole::ProjectedArchiveLower,
             scope,
             resources,
             retirement.clone(),

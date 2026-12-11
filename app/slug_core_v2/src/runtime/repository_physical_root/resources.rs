@@ -10,6 +10,37 @@ use super::*;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::native_fd_census::NativeFdSites;
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum SelectedLayerRole {
+    FullRuntime,
+    RuntimeDelta,
+    ProjectedArchiveLower,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ReplayReserveSite {
+    Caller(&'static std::panic::Location<'static>),
+    SelectedLayer(SelectedLayerRole),
+}
+
+impl std::fmt::Display for ReplayReserveSite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Caller(site) => {
+                let file = site.file().rsplit('/').next().unwrap_or("?");
+                let file = file.strip_suffix(".rs").unwrap_or(file);
+                let file = if file.len() <= 32 { file } else { "?" };
+                write!(f, "{file}:{}", site.line())
+            }
+            Self::SelectedLayer(role) => f.write_str(match role {
+                SelectedLayerRole::FullRuntime => "selected_runtime_full",
+                SelectedLayerRole::RuntimeDelta => "selected_runtime_delta",
+                SelectedLayerRole::ProjectedArchiveLower => "projected_archive_lower",
+            }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(in crate::runtime) struct RepositoryRootResourceLimits {
     retained_bytes: usize,
@@ -207,6 +238,33 @@ impl RepositoryRootResources {
         fds: usize,
         backing: u64,
     ) -> Result<ResourceCredit, PhysicalRootError> {
+        self.reserve_with_site(
+            bytes,
+            fds,
+            backing,
+            ReplayReserveSite::Caller(std::panic::Location::caller()),
+        )
+    }
+
+    #[track_caller]
+    pub(super) fn reserve_selected_layer(
+        self: &Arc<Self>,
+        bytes: usize,
+        fds: usize,
+        backing: u64,
+        role: SelectedLayerRole,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
+        self.reserve_with_site(bytes, fds, backing, ReplayReserveSite::SelectedLayer(role))
+    }
+
+    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
+    fn reserve_with_site(
+        self: &Arc<Self>,
+        bytes: usize,
+        fds: usize,
+        backing: u64,
+        site: ReplayReserveSite,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
         let result = self.reserve_optional(bytes, fds, backing);
         if matches!(
             &result,
@@ -217,8 +275,7 @@ impl RepositoryRootResources {
         ) && fds <= self.limits.native_fds
             && backing <= self.limits.backing_bytes
             && let Some(archive) = self.archive_replay()
-            && archive
-                .reclaim_mandatory(ReplaySlots { fds, backing }, std::panic::Location::caller())
+            && archive.reclaim_mandatory(ReplaySlots { fds, backing }, site)
         {
             // Reclaim returns owned credits, not a reservation. A concurrent
             // acquirer may win them; the ordinary bank check remains final.

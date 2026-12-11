@@ -30,6 +30,7 @@ use super::batch::RestoredProcessViews;
 use super::domain::NativeMountDomain;
 use super::launch::attest_successor;
 use super::launch::attest_successor_mount;
+use super::resources::SelectedLayerRole;
 use super::selected_scratch_volume::ScratchTree;
 use super::selected_scratch_volume::SelectedScratchVolume;
 use super::*;
@@ -257,7 +258,11 @@ async fn install_with_base(
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
     let volume = seal_layer(
         namespace,
-        false,
+        if base.is_some() {
+            SelectedLayerRole::RuntimeDelta
+        } else {
+            SelectedLayerRole::FullRuntime
+        },
         scope,
         resources,
         retirement.clone(),
@@ -293,7 +298,7 @@ async fn install_with_base(
 
 async fn seal_layer(
     namespace: impl AsFd,
-    compact_archive_lower: bool,
+    role: SelectedLayerRole,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
     retirement: RepositoryWorkspaceRetirementObserver,
@@ -306,13 +311,14 @@ async fn seal_layer(
         NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT).expect("fixed selected runtime root");
     // The next root returned while the previous root is held is covered by
     // the runner's temporary descriptor allowance. Both share this backing.
-    let credit = Arc::new(resources.reserve(
+    let credit = Arc::new(resources.reserve_selected_layer(
         add(
             std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
             arc_bytes::<resources::ResourceCredit>()?,
         )?,
         1,
         SELECTED_RUNTIME_QUOTA.0,
+        role,
     )?);
     let setup = Setup {
         archive_lower_before: None,
@@ -341,6 +347,7 @@ async fn seal_layer(
         let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
         seed(&volume.root.file)?;
     }
+    let compact_archive_lower = role == SelectedLayerRole::ProjectedArchiveLower;
     let archive_lower_before = compact_archive_lower
         .then(|| quota::facts_for_quota(&volume.root.file, SELECTED_RUNTIME_QUOTA))
         .transpose()?;
@@ -1467,7 +1474,7 @@ mod tests {
             };
             let base = seal_layer(
                 namespace.clone.owner.as_fd(),
-                false,
+                SelectedLayerRole::FullRuntime,
                 &scope,
                 &resources,
                 command.retirement_observer(),
@@ -1479,7 +1486,7 @@ mod tests {
             .unwrap();
             let delta = seal_layer(
                 namespace.clone.owner.as_fd(),
-                false,
+                SelectedLayerRole::RuntimeDelta,
                 &scope,
                 &resources,
                 command.retirement_observer(),
