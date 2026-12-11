@@ -31,6 +31,7 @@ use super::domain::NativeMountDomain;
 use super::launch::attest_successor;
 use super::launch::attest_successor_mount;
 use super::resources::SelectedLayerRole;
+use super::selected_scratch_volume::ScratchAdmission;
 use super::selected_scratch_volume::ScratchTree;
 use super::selected_scratch_volume::SelectedScratchVolume;
 use super::*;
@@ -136,6 +137,49 @@ impl SelectedRuntimeBaseSlot {
 
 type ToolLayout = [Option<u64>; wire::MAX_SELECTED_TOOL_VIEWS];
 
+struct LayeredPlacementAdmission {
+    scratch: ScratchAdmission,
+    runtime: Arc<resources::ResourceCredit>,
+}
+
+impl LayeredPlacementAdmission {
+    fn reserve(
+        scope: &Arc<SourceServiceScope>,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        let scratch = ScratchAdmission::reserve(scope, resources)?;
+        let runtime = Arc::new(resources.reserve_optional(
+            runtime_control_bytes()?,
+            1,
+            SELECTED_RUNTIME_QUOTA.0,
+        )?);
+        Ok(Self { scratch, runtime })
+    }
+}
+
+fn admit_layered_placement<T>(
+    base: Option<T>,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+) -> Result<(Option<T>, Option<LayeredPlacementAdmission>), PhysicalRootError> {
+    let Some(base) = base else {
+        return Ok((None, None));
+    };
+    match LayeredPlacementAdmission::reserve(scope, resources) {
+        Ok(admission) => Ok((Some(base), Some(admission))),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::BackingBytes | NativeResourceBank::NativeDescriptors,
+            ..
+        }) => {
+            // Retire the optional mount before a full installation can reclaim
+            // archive replay. The authenticated current view can seed it alone.
+            drop(base);
+            Ok((None, None))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(in crate::runtime::repository_physical_root) async fn execute_view(
     view: PreparedGuestNamespaceViewLease,
     replay: Option<&SelectedProcessReplay>,
@@ -149,6 +193,7 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<(SelectedProcessObservation, Option<RestoredProcessViews>), PhysicalRootError> {
     check(scope, active)?;
+    check_bank(scope, resources)?;
     if !view.authorizes_command_scope(scope) {
         return Err(PhysicalRootError::Reservation);
     }
@@ -168,16 +213,11 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
         }
         _ => None,
     };
-    let mode = if base.is_some() {
-        RunMode::ExecuteSelectedLayeredWorkspace
-    } else if keep_base {
-        RunMode::ExecuteSelectedWorkspaceWithBase
-    } else {
-        RunMode::ExecuteSelectedWorkspace
-    };
+    let (base, admission) = admit_layered_placement(base, scope, resources)?;
     let (scratch, runtime) = prepare_placement(
         view,
         base,
+        admission,
         inputs.as_ref(),
         scope,
         resources,
@@ -186,6 +226,13 @@ pub(in crate::runtime::repository_physical_root) async fn execute_view(
         active,
     )
     .await?;
+    let mode = if runtime.volume.lower.is_some() {
+        RunMode::ExecuteSelectedLayeredWorkspace
+    } else if keep_base {
+        RunMode::ExecuteSelectedWorkspaceWithBase
+    } else {
+        RunMode::ExecuteSelectedWorkspace
+    };
     let mut attached = attach(
         mode, scratch, runtime, inputs, scope, resources, retirement, launcher, active,
     )
@@ -209,6 +256,7 @@ pub(in crate::runtime::repository_physical_root) async fn install(
         scratch,
         view,
         None,
+        None,
         &[],
         scope,
         resources,
@@ -223,6 +271,7 @@ async fn install_with_base(
     scratch: &SelectedScratchVolume,
     view: PreparedGuestNamespaceViewLease,
     base: Option<RuntimeBase>,
+    admission: Option<Arc<resources::ResourceCredit>>,
     native_roots: &[&Path],
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
@@ -256,7 +305,7 @@ async fn install_with_base(
     }
     let namespace =
         scratch.runtime_namespace(view.facts().profile().tool_sources().prefix(), scope)?;
-    let volume = seal_layer(
+    let volume = seal_layer_admitted(
         namespace,
         if base.is_some() {
             SelectedLayerRole::RuntimeDelta
@@ -268,6 +317,7 @@ async fn install_with_base(
         retirement.clone(),
         launcher,
         active,
+        admission,
         |file| {
             view.seed_runtime(
                 file,
@@ -306,20 +356,45 @@ async fn seal_layer(
     active: &(dyn Fn() -> bool + Sync),
     seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
 ) -> Result<Volume, PhysicalRootError> {
+    seal_layer_admitted(
+        namespace, role, scope, resources, retirement, launcher, active, None, seed,
+    )
+    .await
+}
+
+fn runtime_control_bytes() -> Result<usize, PhysicalRootError> {
+    add(
+        std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
+        arc_bytes::<resources::ResourceCredit>()?,
+    )
+}
+
+async fn seal_layer_admitted(
+    namespace: impl AsFd,
+    role: SelectedLayerRole,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+    admission: Option<Arc<resources::ResourceCredit>>,
+    seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
+) -> Result<Volume, PhysicalRootError> {
     let namespace = PinnedNamespace::new(namespace, resources)?;
     let display =
         NormalizedAbsolutePath::new(SELECTED_RUNTIME_ROOT).expect("fixed selected runtime root");
     // The next root returned while the previous root is held is covered by
     // the runner's temporary descriptor allowance. Both share this backing.
-    let credit = Arc::new(resources.reserve_selected_layer(
-        add(
-            std::mem::size_of::<Setup>() + SELECTED_RUNTIME_ROOT.len(),
-            arc_bytes::<resources::ResourceCredit>()?,
-        )?,
-        1,
-        SELECTED_RUNTIME_QUOTA.0,
-        role,
-    )?);
+    let credit = match admission {
+        Some(credit) if role == SelectedLayerRole::RuntimeDelta => credit,
+        Some(_) => return Err(PhysicalRootError::Reservation),
+        None => Arc::new(resources.reserve_selected_layer(
+            runtime_control_bytes()?,
+            1,
+            SELECTED_RUNTIME_QUOTA.0,
+            role,
+        )?),
+    };
     let setup = Setup {
         archive_lower_before: None,
         mode: RunMode::InitializeSelectedRuntime,
@@ -820,6 +895,7 @@ fn tool_layout(inputs: Option<&SelectedViewInputs>) -> Result<ToolLayout, Physic
 async fn prepare_placement(
     view: PreparedGuestNamespaceViewLease,
     base: Option<RuntimeBase>,
+    admission: Option<LayeredPlacementAdmission>,
     inputs: Option<&SelectedViewInputs>,
     scope: &Arc<SourceServiceScope>,
     resources: &Arc<RepositoryRootResources>,
@@ -836,6 +912,13 @@ async fn prepare_placement(
             *slot = controller.display().as_path();
         }
     }
+    let (scratch_admission, runtime_admission) = match admission {
+        Some(admission) if admission.scratch.belongs_to(scope, resources) => {
+            (Some(admission.scratch), Some(admission.runtime))
+        }
+        Some(_) => return Err(PhysicalRootError::Reservation),
+        None => (None, None),
+    };
     let scratch = {
         let (_credit, namespace) = match (base.as_ref(), inputs) {
             (None, Some(inputs)) => {
@@ -852,7 +935,7 @@ async fn prepare_placement(
             .as_ref()
             .map(|base| &base.layer.root.mount.owner.file)
             .or(namespace.as_ref());
-        super::selected_scratch_volume::initialize(
+        super::selected_scratch_volume::initialize_admitted(
             view.facts().profile().tool_sources().prefix().dupe(),
             owner,
             scope,
@@ -860,6 +943,7 @@ async fn prepare_placement(
             retirement.clone(),
             launcher,
             active,
+            scratch_admission,
         )
         .await?
     };
@@ -867,6 +951,7 @@ async fn prepare_placement(
         &scratch,
         view,
         base,
+        runtime_admission,
         &paths[..count],
         scope,
         resources,
@@ -889,6 +974,7 @@ pub(in crate::runtime::repository_physical_root) async fn attach_native_tool_tre
 ) -> Result<SelectedWorkspace, PhysicalRootError> {
     let (scratch, runtime) = prepare_placement(
         view,
+        None,
         None,
         Some(&inputs),
         scope,
@@ -1415,6 +1501,55 @@ mod tests {
     use super::*;
     use crate::runtime::repository_physical_root::native_tests::reservation;
     use crate::runtime::repository_root_io::WriteMode;
+
+    #[test]
+    fn optional_runtime_base_refunds_before_fresh_placement() {
+        let runtime_bytes = SELECTED_RUNTIME_QUOTA.0;
+        let scratch_bytes = wire::SELECTED_SCRATCH_QUOTA.0;
+        let combined = 2 * runtime_bytes + scratch_bytes;
+        for shortage in [0, 1] {
+            let resources = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(1 << 20, 32, combined - shortage).unwrap(),
+            )
+            .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let new_scope = || {
+                SourceServiceScope::new_command(
+                    NormalizedAbsolutePath::new("/selected_runtime_fixture").unwrap(),
+                    deadline,
+                    deadline + Duration::from_secs(3),
+                    Default::default(),
+                    resources.clone(),
+                )
+                .unwrap()
+            };
+            let scope = new_scope();
+            let base = resources.reserve_optional(0, 1, runtime_bytes).unwrap();
+            let (base, admission) =
+                admit_layered_placement(Some(base), &scope, &resources).unwrap();
+            if shortage == 0 {
+                assert!(base.is_some());
+                let scratch = &admission.as_ref().unwrap().scratch;
+                assert!(scratch.belongs_to(&scope, &resources));
+                assert!(!scratch.belongs_to(&new_scope(), &resources));
+                assert_eq!(resources.snapshot().backing_bytes, combined);
+            } else {
+                assert!(base.is_none());
+                assert!(admission.is_none());
+                assert_eq!(resources.snapshot().backing_bytes, 0);
+                let _scratch = ScratchAdmission::reserve(&scope, &resources).unwrap();
+                let _runtime = resources
+                    .reserve(runtime_control_bytes().unwrap(), 1, runtime_bytes)
+                    .unwrap();
+                assert_eq!(
+                    resources.snapshot().backing_bytes,
+                    runtime_bytes + scratch_bytes
+                );
+            }
+            drop((base, admission));
+            assert_eq!(resources.snapshot().backing_bytes, 0);
+        }
+    }
 
     #[test]
     #[ignore = "requires the installed native helper and unprivileged overlay mounts"]

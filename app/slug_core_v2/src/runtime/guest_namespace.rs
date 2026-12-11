@@ -837,7 +837,7 @@ impl WorkspaceRuntime {
                 .prepare(tool_policy)
                 .map_err(|error| step_error("preparing", error))?;
             let mut observation = active
-                .execute_native_selected_view(previous.as_mut(), true)
+                .execute_native_selected_view(previous.as_mut(), retain_tool_images)
                 .map_err(|error| step_error("running or capturing", error))?;
             let replay = active
                 .authorize_selected_process_replay(&mut observation, previous.as_ref())

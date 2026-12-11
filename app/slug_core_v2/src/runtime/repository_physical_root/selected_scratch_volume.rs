@@ -38,6 +38,38 @@ pub(in crate::runtime) struct SelectedScratchVolume {
     _retirement: RepositoryWorkspaceRetirementGuard,
 }
 
+pub(super) struct ScratchAdmission {
+    scope: Arc<SourceServiceScope>,
+    resources: Arc<RepositoryRootResources>,
+    credit: resources::ResourceCredit,
+}
+
+impl ScratchAdmission {
+    pub(super) fn reserve(
+        scope: &Arc<SourceServiceScope>,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        check_bank(scope, resources)?;
+        let credit = resources.reserve_selected_scratch(add(
+            std::mem::size_of::<Bootstrap>(),
+            SELECTED_SCRATCH_ROOT.len(),
+        )?)?;
+        Ok(Self {
+            scope: scope.clone(),
+            resources: resources.clone(),
+            credit,
+        })
+    }
+
+    pub(super) fn belongs_to(
+        &self,
+        scope: &Arc<SourceServiceScope>,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> bool {
+        Arc::ptr_eq(&self.scope, scope) && Arc::ptr_eq(&self.resources, resources)
+    }
+}
+
 pub(in crate::runtime::repository_physical_root) async fn initialize(
     prefix: ObservedSelectedExtensionScratchPrefix,
     namespace: Option<&File>,
@@ -47,15 +79,32 @@ pub(in crate::runtime::repository_physical_root) async fn initialize(
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
 ) -> Result<SelectedScratchVolume, PhysicalRootError> {
+    initialize_admitted(
+        prefix, namespace, scope, resources, retirement, launcher, active, None,
+    )
+    .await
+}
+
+pub(super) async fn initialize_admitted(
+    prefix: ObservedSelectedExtensionScratchPrefix,
+    namespace: Option<&File>,
+    scope: &Arc<SourceServiceScope>,
+    resources: &Arc<RepositoryRootResources>,
+    retirement: RepositoryWorkspaceRetirementObserver,
+    launcher: &RepositoryWorkspaceLauncher,
+    active: &(dyn Fn() -> bool + Sync),
+    admission: Option<ScratchAdmission>,
+) -> Result<SelectedScratchVolume, PhysicalRootError> {
     check(scope, active)?;
     check_bank(scope, resources)?;
     if prefix.prefix().workspace().normalized_ref() != scope.workspace() {
         return Err(PhysicalRootError::Reservation);
     }
-    let credit = resources.reserve_selected_scratch(add(
-        std::mem::size_of::<Bootstrap>(),
-        SELECTED_SCRATCH_ROOT.len(),
-    )?)?;
+    let credit = match admission {
+        Some(admission) if admission.belongs_to(scope, resources) => admission.credit,
+        Some(_) => return Err(PhysicalRootError::Reservation),
+        None => ScratchAdmission::reserve(scope, resources)?.credit,
+    };
     let bootstrap = Bootstrap {
         candidate: None,
         prefix,
