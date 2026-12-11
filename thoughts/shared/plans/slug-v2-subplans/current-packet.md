@@ -88,11 +88,11 @@ each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions.
 Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
-The helper now reserves 1,835,008 bytes for metadata and Source transfers
-its paid state. Thirteen O3 checks cover these changes and XZ replay history.
-Eleven O3 controls pass for Query visibility, Cquery and replay evidence.
-The Bazel release census finds 385,895 memberships across 4,027 actions.
-Four-byte rows fit the 2 MiB bank. The pinned packed rustc TAR costs 196,935,680 bytes.
+The helper reserves 1,835,008 metadata bytes. Source transfers its paid state.
+Bazel counts 385,895 memberships in 4,027 actions. Four-byte rows fit 2 MiB.
+At `14872c32a`, Query reaches an external executable. Filtered Cquery exhausts
+1,150,000 visits. Aquery evicts 379,322,368 bytes of rustc replay with
+247,992,320 still needed. Sizing shows packed replay saves 182,386,688 bytes.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
