@@ -86,9 +86,9 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-At `44a9f911f`, one O3 stage has 2,571 cold misses and zero direct-local actions.
-Warm Build refuses 9,175,040 bytes. All graph verbs refuse pinned rustc XZ.
-The helper reserves 1,835,008 metadata bytes and transfers paid Source state.
+At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
+Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
+needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
 Four-byte rows fit 385,895 Bazel memberships in 2 MiB. The 4,027-action release
 projections differ on two Solib paths. Pairing checks exact configuration
 membership and retains literal paths. Eighteen O3 checks cover pairing, aliases,
