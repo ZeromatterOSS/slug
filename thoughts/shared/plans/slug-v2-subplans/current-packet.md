@@ -88,11 +88,11 @@ The O3 Slug stages complete 2,589 verified cold misses each in 3,828.88 s and
 3,829.81 s, with exact cache membership and zero direct-local actions. The
 five-row inventory, 14-entry manifest and ELF match across both stages.
 The final Rustc Action and 319 parameter lines match. Producer order matches.
-Four input roots differ. O3 lookup identifies slot 784 as the exec
-`protoc-bin-vendored` Rustc with a 200-action closure. Warm Build and Query
-exhaust retained history credit at finalization. Later graphs refuse the 64 MiB XZ
-dictionary allocation. The scratch retires. Seven O3 controls verify shared
-history and final-state credit, comparison memo growth and replay eviction.
+Four input roots differ. Two 200-action O3 replays trace slot 784 to eight
+vendored Protoc libraries with worker paths. Bazel's declared tool removes
+nine wrapper Rustc actions and matches all six Cargo outputs. Warm Build and
+Query exhaust retained history credit. Later graphs refuse the 64 MiB XZ dictionary.
+Seven O3 controls verify history, final-state, comparison memo and replay credit.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

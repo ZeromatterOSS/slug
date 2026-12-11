@@ -1,6 +1,6 @@
 load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
 load("@rules_rust//rust:defs.bzl", "rust_library")
-load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_edition")
+load("@slug_crates//:defs.bzl", "aliases", "all_crate_deps", "crate_deps", "crate_edition")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -9,7 +9,6 @@ _protos = glob(["proto/**/*.proto"])
 cargo_build_script(
     name = "build_script",
     srcs = ["build.rs"],
-    aliases = aliases(build = True, build_proc_macro = True),
     build_script_env = {
         "SLUG_BAZEL_PROTOC": "$(execpath //:vendored_protoc)",
     },
@@ -17,7 +16,11 @@ cargo_build_script(
     crate_root = "build.rs",
     data = _protos + ["//:vendored_protoc_inputs"],
     edition = crate_edition(),
-    deps = all_crate_deps(build = True),
+    deps = crate_deps(["tonic-build"]),
+    rustc_flags = [
+        "--cfg=slug_bazel_protoc",
+        "--check-cfg=cfg(slug_bazel_protoc)",
+    ],
     proc_macro_deps = all_crate_deps(build_proc_macro = True),
     tools = ["//:vendored_protoc"],
 )

@@ -42,7 +42,7 @@ operations, four well-known protobuf definitions, and RPC status.
 `operations.proto` imports API annotations/client, more well-known definitions,
 and RPC status; API annotations/client recursively import HTTP/launch-stage.
 `bytestream.proto` has no imports. This table contains the complete recursive
-source closure. Cargo and Bazel use the locked `protoc-bin-vendored` 3.2.0
-compiler and `tonic-build` from `Cargo.lock`/`Cargo.Bazel.lock`; the Bazel
-build script selects `//:vendored_protoc` and includes these exact source files
-as action inputs.
+source closure. Cargo can select the locked 3.2.0 compiler through
+`protoc-bin-vendored`. Bazel declares the same compiler as `//:vendored_protoc`
+and includes these exact proto sources as action inputs. Both use the locked
+`tonic-build` generator.

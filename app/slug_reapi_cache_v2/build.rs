@@ -8,13 +8,22 @@
  * above-listed licenses.
  */
 
+// rules_rust sets the Bazel cfg. Cargo compiles the fallback.
+#[allow(unexpected_cfgs)]
+fn protoc_path() -> std::path::PathBuf {
+    let protoc = std::env::var_os("SLUG_BAZEL_PROTOC").map(std::path::PathBuf::from);
+    #[cfg(slug_bazel_protoc)]
+    let protoc = protoc.expect("Bazel must supply the declared vendored protoc tool");
+    #[cfg(not(slug_bazel_protoc))]
+    let protoc = protoc.unwrap_or_else(|| {
+        protoc_bin_vendored::protoc_bin_path().expect("vendored protoc is available")
+    });
+    protoc
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=SLUG_BAZEL_PROTOC");
-    let protoc = std::env::var_os("SLUG_BAZEL_PROTOC")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| {
-            protoc_bin_vendored::protoc_bin_path().expect("vendored protoc is available")
-        });
+    let protoc = protoc_path();
     unsafe {
         std::env::set_var("PROTOC", protoc);
     }
