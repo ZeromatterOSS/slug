@@ -2919,9 +2919,16 @@ impl ObservedRepositoryPackageInventory {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative)]
+enum RepositoryPackageProjection {
+    Source,
+    UnconfiguredQuery,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
 pub struct RepositoryPackageLoadKey {
     inventory: RepositoryPackageInventoryKey,
+    projection: RepositoryPackageProjection,
 }
 
 #[doc(hidden)]
@@ -2938,6 +2945,13 @@ impl RepositoryPackageLoadObservationKey {
         package: PackagePath,
     ) -> Self {
         Self(RepositoryPackageLoadKey::new_canonical(input, package))
+    }
+
+    #[doc(hidden)]
+    pub fn for_unconfigured_query(route: HostRepositorySourceRoute, package: PackagePath) -> Self {
+        Self(RepositoryPackageLoadKey::for_unconfigured_query(
+            route, package,
+        ))
     }
 }
 
@@ -2971,6 +2985,7 @@ impl RepositoryPackageLoadKey {
                 HostRepositorySourceRoute::root(route),
                 package,
             ),
+            projection: RepositoryPackageProjection::Source,
         }
     }
 
@@ -2983,6 +2998,15 @@ impl RepositoryPackageLoadKey {
                 HostRepositorySourceRoute::canonical(input),
                 package,
             ),
+            projection: RepositoryPackageProjection::Source,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn for_unconfigured_query(route: HostRepositorySourceRoute, package: PackagePath) -> Self {
+        Self {
+            inventory: RepositoryPackageInventoryKey::new(route, package),
+            projection: RepositoryPackageProjection::UnconfiguredQuery,
         }
     }
 }
@@ -6649,25 +6673,24 @@ fn loaded_external_target_kind(
 fn loaded_external_starlark_rule_reason<'a>(
     loaded: &'a LoadedPackage,
     repo: &CanonicalRepoName,
+    projection: RepositoryPackageProjection,
 ) -> Option<(&'a str, LoadedStarlarkRuleReason)> {
     loaded.targets.iter().find_map(|target| {
         let PackageTargetKind::StarlarkRule(implementation) = &target.kind else {
             return None;
         };
+        let capability = target
+            .rule_capability()
+            .expect("Starlark rule retains its exported capability");
+        let query = projection == RepositoryPackageProjection::UnconfiguredQuery;
         let reason = if !target
             .visibility
             .supports_external_starlark_rule(&loaded.default_visibility, repo)
         {
             Some(LoadedStarlarkRuleReason::Visibility)
-        } else if target
-            .rule_capability()
-            .is_some_and(|capability| capability.test_kind.is_some())
-        {
+        } else if !query && capability.test_kind.is_some() {
             Some(LoadedStarlarkRuleReason::Test)
-        } else if target
-            .rule_capability()
-            .is_some_and(|capability| capability.executable)
-        {
+        } else if !query && capability.executable {
             Some(LoadedStarlarkRuleReason::Executable)
         } else if implementation.schema().len() != implementation.values().len()
             || implementation
@@ -6697,9 +6720,9 @@ fn loaded_external_starlark_rule_reason<'a>(
                     {
                         return None;
                     }
-                    // Selector keys live in this builtin aggregate, but an
-                    // ordinary external edge would give them the wrong class.
-                    (schema.declaration_name() == "$config_dependencies"
+                    // Query projects this typed aggregate as selector edges,
+                    // separately from ordinary branch label values.
+                    ((!query && schema.declaration_name() == "$config_dependencies")
                         || !schema.ordinary_dependency())
                     .then(|| {
                         LoadedStarlarkRuleReason::ReachableLabels(Arc::from(schema.query_name()))
@@ -6709,11 +6732,21 @@ fn loaded_external_starlark_rule_reason<'a>(
                     implementation
                         .configured_dependency_attributes()
                         .find(|attribute| {
+                            let ConfiguredDependencyDefault::ConfigurationField(identity) =
+                                attribute.default()
+                            else {
+                                return false;
+                            };
+                            // Bazel 9.2's CppConfiguration and CoverageConfiguration
+                            // StarlarkConfigurationField annotations omit defaultLabel.
+                            // The configured option may still have a value. Leave
+                            // other fields deferred in the newly admitted capability.
+                            let field = identity.field();
                             attribute.is_hidden()
-                                && matches!(
-                                    attribute.default(),
-                                    ConfiguredDependencyDefault::ConfigurationField(_)
-                                )
+                                || (query
+                                    && capability.executable
+                                    && field.cpp_field().is_none()
+                                    && field.coverage_field().is_none())
                         })
                         .map(|attribute| {
                             LoadedStarlarkRuleReason::HiddenConfigurationField(Arc::from(
@@ -7388,21 +7421,24 @@ async fn evaluate_repository_package(
 }
 
 fn validate_loaded_repository_package(
-    key: &RepositoryPackageInventoryKey,
+    key: &RepositoryPackageLoadKey,
     loaded: &LoadedPackage,
 ) -> Result<(), RepositoryPackageLoadError> {
+    let inventory = &key.inventory;
     // Package evaluation retains one direct root for every first-seen BUILD
     // load, so emptiness preserves the former syntactic `has_loads` gate.
     if loaded.direct_load_roots.is_empty() {
         return Ok(());
     }
-    if let Some((target, reason)) =
-        loaded_external_starlark_rule_reason(loaded, key.route.canonical_repo())
-    {
+    if let Some((target, reason)) = loaded_external_starlark_rule_reason(
+        loaded,
+        inventory.route.canonical_repo(),
+        key.projection,
+    ) {
         return Err(RepositoryPackageLoadError::new(
             RepositoryPackageLoadErrorInner::LoadedStarlarkRule {
-                canonical_repo: CompactString::new(key.route.canonical_repo().as_str()),
-                package: key.package.clone(),
+                canonical_repo: CompactString::new(inventory.route.canonical_repo().as_str()),
+                package: inventory.package.clone(),
                 target: Arc::from(target),
                 reason,
             },
@@ -7414,8 +7450,8 @@ fn validate_loaded_repository_package(
     }) {
         return Err(RepositoryPackageLoadError::new(
             RepositoryPackageLoadErrorInner::LoadedTargetKind {
-                canonical_repo: CompactString::new(key.route.canonical_repo().as_str()),
-                package: key.package.clone(),
+                canonical_repo: CompactString::new(inventory.route.canonical_repo().as_str()),
+                package: inventory.package.clone(),
                 target: Arc::from(target),
                 kind: Arc::from(kind),
             },
@@ -7543,7 +7579,7 @@ impl Key for RepositoryPackageLoadObservationKey {
             }
             SourcePreparationOutcome::Complete(Ok(inventory)) => {
                 SourcePreparationOutcome::Complete(Ok(ObservedRepositoryPackageLoad {
-                    result: project_repository_package_policy(&self.0.inventory, inventory.result),
+                    result: project_repository_package_policy(&self.0, inventory.result),
                     observations: inventory.observations,
                 }))
             }
@@ -7615,7 +7651,7 @@ impl Key for RepositoryPackageInventoryObservationKey {
 }
 
 fn project_repository_package_policy(
-    key: &RepositoryPackageInventoryKey,
+    key: &RepositoryPackageLoadKey,
     result: RepositoryPackageInventoryCarrier,
 ) -> RepositoryPackageInventoryCarrier {
     let policy_error = result
@@ -7636,9 +7672,9 @@ impl Key for RepositoryPackageLoadKey {
     ) -> CancellableResult<Self::Value> {
         Ok(match ctx.compute_cancellable(&self.inventory).await? {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
-            SourcePreparationOutcome::Complete(result) => SourcePreparationOutcome::Complete(
-                project_repository_package_policy(&self.inventory, result),
-            ),
+            SourcePreparationOutcome::Complete(result) => {
+                SourcePreparationOutcome::Complete(project_repository_package_policy(self, result))
+            }
         })
     }
 

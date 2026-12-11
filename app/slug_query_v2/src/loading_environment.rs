@@ -18,7 +18,6 @@ use compact_str::CompactString;
 use dice::DiceComputations;
 use dupe::Dupe;
 use regex::Regex;
-use slug_bzlmod_v2::HostRepositorySourceRoute;
 use slug_bzlmod_v2::HostRootPackageBoundaryKey;
 use slug_bzlmod_v2::HostRootPackageBoundaryKind;
 use slug_bzlmod_v2::HostRootPackageBoundaryObservationKey;
@@ -551,17 +550,10 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         match self.observation_mode {
             QueryObservationMode::Legacy => match self
                 .ctx
-                .compute(&match route.source() {
-                    HostRepositorySourceRoute::Root(root) => {
-                        RepositoryPackageLoadKey::new(root.clone(), owner.package().clone())
-                    }
-                    HostRepositorySourceRoute::Canonical(input) => {
-                        RepositoryPackageLoadKey::new_canonical(
-                            input.clone(),
-                            owner.package().clone(),
-                        )
-                    }
-                })
+                .compute(&RepositoryPackageLoadKey::for_unconfigured_query(
+                    route.source().clone(),
+                    owner.package().clone(),
+                ))
                 .await
                 .expect("external package loading DICE invariant")
             {
@@ -573,20 +565,12 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             },
             QueryObservationMode::Observed => match self
                 .ctx
-                .compute(&match route.source() {
-                    HostRepositorySourceRoute::Root(root) => {
-                        RepositoryPackageLoadObservationKey::new(
-                            root.clone(),
-                            owner.package().clone(),
-                        )
-                    }
-                    HostRepositorySourceRoute::Canonical(input) => {
-                        RepositoryPackageLoadObservationKey::new_canonical(
-                            input.clone(),
-                            owner.package().clone(),
-                        )
-                    }
-                })
+                .compute(
+                    &RepositoryPackageLoadObservationKey::for_unconfigured_query(
+                        route.source().clone(),
+                        owner.package().clone(),
+                    ),
+                )
                 .await
                 .expect("observed external package loading DICE invariant")
             {

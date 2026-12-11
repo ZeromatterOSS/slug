@@ -6837,29 +6837,95 @@ async fn external_starlark_literal_hidden_default_is_an_implicit_dependency() {
 }
 
 #[tokio::test]
-async fn external_starlark_selector_keys_do_not_become_ordinary_edges() {
+async fn external_executable_starlark_preserves_selector_and_source_dependencies() {
     let dice = root_query_dice();
-    let mut builder = RootQueryEpochBuilder::external_starlark_package(19);
+    let variant = 19;
+    let mut builder = RootQueryEpochBuilder::external_starlark_package(variant);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
-        "load(\":defs.bzl\", \"probe\")\nconfig_setting(name = \"cfg\", values = {\"compilation_mode\": \"dbg\"})\nprobe(name = \"selected\", empty = select({\":cfg\": [], \"//conditions:default\": []}), visibility = [\"//visibility:public\"])\n",
-        19,
+        r#"
+load(":defs.bzl", "launcher", "launcher_test")
+
+config_setting(name = "chosen", values = {"compilation_mode": "dbg"})
+config_setting(name = "shared", values = {"compilation_mode": "opt"})
+launcher(
+    name = "tool",
+    srcs = [":tool.txt", ":shared"],
+    extra = ":tool.txt",
+    enabled = select({":chosen": True, ":shared": False, "//conditions:default": False}),
+)
+launcher_test(name = "unused_test")
+"#,
+        variant,
     );
+    builder.file(
+        "/workspace/dep/rule/defs.bzl",
+        r#"
+def _never(ctx):
+    fail("loading query must not implement a rule")
+
+launcher = rule(implementation = _never, executable = True, attrs = {
+    "srcs": attr.label_list(allow_files = True),
+    "extra": attr.label(allow_files = True),
+    "enabled": attr.bool(),
+    "_coverage": attr.label(
+        default = configuration_field(fragment = "coverage", name = "output_generator"),
+        executable = True,
+        cfg = "exec",
+    ),
+})
+launcher_test = rule(implementation = _never, test = True)
+"#,
+        variant,
+    );
+    builder.file("/workspace/dep/rule/tool.txt", "source", variant);
     let mut transaction = root_query_transaction(
         &dice,
         builder.build(),
         Arc::new(RootAnchorTracker::default()),
     )
     .await;
-    let QueryPreparationOutcome::Complete(result) = transaction
-        .compute(&root_query_key("deps(@dep//rule:selected)"))
-        .await
-        .unwrap()
-    else {
-        panic!("selector package requested preparation")
-    };
-    let error = result.as_ref().as_ref().unwrap_err().to_string();
-    assert!(error.contains("$config_dependencies"), "{error}");
+    for observed in [false, true] {
+        for (source, expected) in [
+            (
+                "executables(set(@dep//rule:tool @dep//rule:unused_test))",
+                &["@dep//rule:tool"][..],
+            ),
+            (
+                "deps(@dep//rule:tool)",
+                &[
+                    "@dep//rule:chosen",
+                    "@dep//rule:shared",
+                    "@dep//rule:tool",
+                    "@dep//rule:tool.txt",
+                ][..],
+            ),
+            (
+                "labels('$config_dependencies', @dep//rule:tool)",
+                &["@dep//rule:chosen", "@dep//rule:shared"][..],
+            ),
+            (
+                "labels(srcs, @dep//rule:tool)",
+                &["@dep//rule:shared", "@dep//rule:tool.txt"][..],
+            ),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            let output = result.as_ref().as_ref().unwrap();
+            let mut labels = output
+                .labels
+                .iter()
+                .map(|label| label.as_str())
+                .collect::<Vec<_>>();
+            labels.sort_unstable();
+            assert_eq!(labels, expected, "{source}, observed={observed}");
+        }
+    }
 }
 
 #[tokio::test]

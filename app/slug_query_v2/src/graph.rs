@@ -378,7 +378,7 @@ pub enum QueryEdgeKind {
     Nodep,
     Ordinary,
     Implicit,
-    /// A native filegroup select key, distinct from a generic implicit edge.
+    /// A select key retained independently of branch attribute dependencies.
     SelectorCondition,
     /// Default rule-class toolchain requirement, distinct from attributes.
     RuleToolchain,
@@ -901,14 +901,10 @@ async fn compute_external_unconfigured_package_graph(
 ) -> ObservedGraphValue {
     let (loaded, observations) = match mode {
         QueryObservationMode::Legacy => match ctx
-            .compute(&match key.route.source() {
-                HostRepositorySourceRoute::Root(route) => {
-                    RepositoryPackageLoadKey::new(route.clone(), key.package.clone())
-                }
-                HostRepositorySourceRoute::Canonical(input) => {
-                    RepositoryPackageLoadKey::new_canonical(input.clone(), key.package.clone())
-                }
-            })
+            .compute(&RepositoryPackageLoadKey::for_unconfigured_query(
+                key.route.source().clone(),
+                key.package.clone(),
+            ))
             .await
             .expect("external package loading DICE invariant")
         {
@@ -918,17 +914,12 @@ async fn compute_external_unconfigured_package_graph(
             LoadingPreparationOutcome::Complete(loaded) => (loaded, PathObservationEpoch::empty()),
         },
         QueryObservationMode::Observed => match ctx
-            .compute(&match key.route.source() {
-                HostRepositorySourceRoute::Root(route) => {
-                    RepositoryPackageLoadObservationKey::new(route.clone(), key.package.clone())
-                }
-                HostRepositorySourceRoute::Canonical(input) => {
-                    RepositoryPackageLoadObservationKey::new_canonical(
-                        input.clone(),
-                        key.package.clone(),
-                    )
-                }
-            })
+            .compute(
+                &RepositoryPackageLoadObservationKey::for_unconfigured_query(
+                    key.route.source().clone(),
+                    key.package.clone(),
+                ),
+            )
             .await
             .expect("observed external package loading DICE invariant")
         {
@@ -1231,17 +1222,8 @@ fn package_graph_from_loaded(
                 let mut attributes =
                     project_attributes(implementation, raw_visibility(&target.visibility), None)?
                         .to_vec();
-                let ordinary = implementation
-                    .dependencies()
-                    .iter()
-                    .cloned()
-                    .map(QueryLabel::from_canonical_dependency)
-                    .collect::<Vec<_>>();
                 let mut edges = visibility_edges;
-                edges.extend(ordinary.into_iter().map(|target| QueryEdge {
-                    kind: QueryEdgeKind::Ordinary,
-                    target,
-                }));
+                append_starlark_dependency_edges(&mut edges, implementation, &attributes);
                 edges.extend(starlark_nodep_edges(&attributes));
                 let hidden = project_literal_hidden_attributes(implementation, None)?;
                 edges.extend(hidden_dependency_edges(&hidden));
@@ -1802,13 +1784,7 @@ fn external_package_graph_from_targets<'a>(
                     Some((canonical_repo, apparent_repo)),
                 )?;
                 let mut edges = visibility_query_edges(&effective_visibility).to_vec();
-                edges.extend(implementation.dependencies().iter().map(|dependency| {
-                    resolved_dependency_edge(
-                        dependency,
-                        Some((canonical_repo, apparent_repo)),
-                        QueryEdgeKind::Ordinary,
-                    )
-                }));
+                append_starlark_dependency_edges(&mut edges, implementation, &attributes);
                 edges.extend(starlark_nodep_edges(&attributes));
                 edges.extend(hidden_dependency_edges(&hidden));
                 edges.extend(
@@ -2022,12 +1998,6 @@ fn validate_external_starlark_rule(
                 "visibility requires an unsupported external package predicate",
             ));
         }
-        let capability = target
-            .rule_capability()
-            .expect("Starlark rule retains its exported capability");
-        if capability.test_kind.is_some() || capability.executable {
-            return Err(fail("test or executable capability is deferred"));
-        }
         if implementation.schema().len() != implementation.values().len()
             || implementation
                 .schema()
@@ -2045,9 +2015,6 @@ fn validate_external_starlark_rule(
             value.value.labels(&mut labels);
             if labels.is_empty() {
                 continue;
-            }
-            if schema.query_name() == "$config_dependencies" {
-                return Err(fail("$config_dependencies selector edges are deferred"));
             }
             if !schema.ordinary_dependency()
                 && !(schema.is_builtin()
@@ -2496,6 +2463,37 @@ fn hidden_dependency_edges(hidden: &[QueryAttribute]) -> impl Iterator<Item = Qu
             target,
         })
     })
+}
+
+fn append_starlark_dependency_edges(
+    edges: &mut Vec<QueryEdge>,
+    implementation: &StarlarkRuleImplementation,
+    attributes: &[QueryAttribute],
+) {
+    // Bazel 9.2 AggregatingAttributeMapper.visitLabelsInSelect visits each
+    // selector key separately from branch attribute labels. Loading retains key
+    // order in $config_dependencies, including keys of scalar selects.
+    let mut ordinary = SmallSet::new();
+    let mut selectors = SmallSet::new();
+    for (schema, attribute) in implementation.schema().iter().zip(attributes) {
+        if !schema.dependency_reachable() || !schema.ordinary_dependency() {
+            continue;
+        }
+        let (kind, seen) =
+            if schema.is_builtin() && schema.declaration_name() == "$config_dependencies" {
+                (QueryEdgeKind::SelectorCondition, &mut selectors)
+            } else {
+                (QueryEdgeKind::Ordinary, &mut ordinary)
+            };
+        for label in attribute.labels.iter() {
+            if seen.insert(label) {
+                edges.push(QueryEdge {
+                    kind,
+                    target: label.dupe(),
+                });
+            }
+        }
+    }
 }
 
 fn starlark_nodep_edges(attributes: &[QueryAttribute]) -> impl Iterator<Item = QueryEdge> + '_ {
@@ -2999,7 +2997,18 @@ mod graph_tests {
         let build = workspace.join("BUILD.bazel");
         let defs = workspace.join("defs.bzl");
         let module_source = "module(name = 'root')\n";
-        let build_source = "load(':defs.bzl', 'subject')\nsubject(name = 'subject')\n";
+        let build_source = r#"
+load(":defs.bzl", "subject")
+subject(name = "subject")
+config_setting(name = "chosen", values = {"compilation_mode": "dbg"})
+config_setting(name = "shared", values = {"compilation_mode": "opt"})
+subject(
+    name = "selected_edges",
+    srcs = [":tool.txt", ":shared"],
+    extra = ":tool.txt",
+    enabled = select({":chosen": True, ":shared": False, "//conditions:default": False}),
+)
+"#;
         let defs_source = r#"
 def _sub(ctx, **kwargs): pass
 probe = subrule(
@@ -3010,7 +3019,16 @@ probe = subrule(
         "_late": attr.label(default = configuration_field(fragment = "cpp", name = "fdo_profile")),
     },
 )
-subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains = [":missing_toolchain"])
+subject = rule(
+    implementation = lambda ctx: [],
+    subrules = [probe],
+    toolchains = [":missing_toolchain"],
+    attrs = {
+        "srcs": attr.label_list(allow_files = True),
+        "extra": attr.label(allow_files = True),
+        "enabled": attr.bool(),
+    },
+)
 "#;
         fs::write(&module, module_source).unwrap();
         fs::write(&build, build_source).unwrap();
@@ -3159,6 +3177,26 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
                 QueryNodeKind::SourceFile
             );
         }
+        let selected = graph
+            .nodes
+            .get(&QueryLabel::parse_root("//:selected_edges").unwrap())
+            .unwrap();
+        use QueryEdgeKind::{Ordinary, SelectorCondition};
+        let edges = selected
+            .edges
+            .iter()
+            .filter(|edge| matches!(edge.kind, Ordinary | SelectorCondition))
+            .map(|edge| (edge.kind, edge.target.target()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            edges,
+            [
+                (SelectorCondition, "chosen"),
+                (SelectorCondition, "shared"),
+                (Ordinary, "tool.txt"),
+                (Ordinary, "shared"),
+            ]
+        );
         let mut genrule_loaded = (*loaded).clone();
         genrule_loaded.targets[0].kind = genrule_kind("@@//:generated.out");
         let error = super::package_graph_from_loaded(&workspace, Path::new(""), &genrule_loaded)
