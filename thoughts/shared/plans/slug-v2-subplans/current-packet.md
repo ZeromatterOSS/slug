@@ -83,16 +83,16 @@ the consumed tree and library. Both exclude the probe and match Bazel's cfg
 flags and empty environment. The single scratch retires. Quiet finalization
 reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 
-At `9fa2e6c79`, Bazel 9.2 builds Stage 0 in 255.47 s and both startup routes pass.
-The O3 Slug stages complete 2,589 verified cold misses each in 3,828.88 s and
-3,829.81 s, with exact cache membership and zero direct-local actions. The
-five-row inventory, 14-entry manifest and ELF match across both stages.
-The final Rustc Action and 319 parameter lines match. Producer order matches.
-Four input roots differ. Two 200-action O3 replays trace slot 784 to eight
-vendored Protoc libraries with worker paths. Bazel's declared tool removes
-nine wrapper Rustc actions and matches all six Cargo outputs. Warm Build and
-Query exhaust retained history credit. Later graphs refuse the 64 MiB XZ dictionary.
-O3 checks cover retained validation credit, tool leases and exact XZ refusals.
+At `9fa2e6c79`, two O3 stages each verify 2,589 cold misses and publish the
+same ELF and 14-entry manifest. Producer order and final Rustc match. Four input
+roots differ. Two O3 replays trace the first to eight Protoc libraries with
+worker paths. Bazel's declared tool drops nine wrapper Rustc actions and
+matches all six Cargo outputs.
+At `44a9f911f`, one O3 stage verifies 2,571 cold misses and zero direct-local
+actions in 3,860.06 s. After Execute 1, warm Build refuses a 9,175,040-byte
+source bootstrap reservation at 530,949,823 bytes. Warm replay has zero hits.
+All three graph verbs miss the pinned rustc archive replay and refuse the
+67,109,520-byte XZ allocation at 506,941,992 bytes. The scratch retires.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
