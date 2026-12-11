@@ -68,7 +68,8 @@ mod runfiles_dag;
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
 const MAX_VISITS: usize = 2_000_000;
-// Each declaration row has at least a record, a field and a value visit.
+// Keep the original logical row ceiling when a member no longer owns a
+// separate wire row. Every member still pays one typed scalar visit.
 const MIN_DECLARATION_ROW_VISITS: usize = 3;
 const MAX_DECLARATION_ROWS: usize = MAX_VISITS / MIN_DECLARATION_ROW_VISITS;
 const MAX_PATH_BYTES: usize = 4_096;
@@ -849,6 +850,9 @@ pub(super) fn declarations(
     let mut members = 0;
     let mut runfiles_dag = None;
     for (ordinal, action) in actions().enumerate() {
+        let remaining_rows = MAX_DECLARATION_ROWS
+            .checked_sub(ordinal + 1 + members)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
         let owner = action.context().owner().artifact_owner();
         let config = configurations.register(owner.configuration_backing())?;
         writer.record(1, |row| {
@@ -914,36 +918,53 @@ pub(super) fn declarations(
             }
             Ok(())
         })?;
-        let mut failure = None;
-        let mut slot = 0;
-        let roles = visit_action_input_roles(action, |role, input| {
-            if failure.is_some() {
-                return;
-            }
-            let result = writer.record(5, |row| {
-                row.field(1, |value| {
-                    let resolved = input
-                        .artifact
-                        .map(|artifact| resolve_input(artifact, &producers, evaluation.workspace()))
-                        .transpose()?;
-                    write_member(value, ordinal as u32, slot, role, input, resolved)
+        let mut traversal_refused = false;
+        let result = writer.record(5, |row| {
+            row.field(1, |value| {
+                value.streaming_sequence(remaining_rows, |items| {
+                    let mut failure = None;
+                    let mut slot = 0;
+                    let roles = visit_action_input_roles(action, |role, input| {
+                        if failure.is_some() {
+                            return;
+                        }
+                        let result = items.item(|value| {
+                            let resolved = input
+                                .artifact
+                                .map(|artifact| {
+                                    resolve_input(artifact, &producers, evaluation.workspace())
+                                })
+                                .transpose()?;
+                            write_member(value, ordinal as u32, slot, role, input, resolved)
+                        });
+                        match result {
+                            Ok(()) => {
+                                members += 1;
+                                slot += u32::from(input.artifact.is_some());
+                            }
+                            Err(cause) => failure = Some(cause),
+                        }
+                    });
+                    if let Some(cause) = failure {
+                        return Err(cause);
+                    }
+                    roles.map_err(|_| {
+                        traversal_refused = true;
+                        GraphReceiptError::Unsupported("declared input role traversal")
+                    })
                 })
-            });
-            match result {
-                Ok(()) => {
-                    members += 1;
-                    slot += u32::from(input.artifact.is_some());
-                }
-                Err(cause) => failure = Some(cause),
-            }
+            })
         });
-        if let Some(cause) = failure {
+        if let Err(cause) = result {
+            if traversal_refused {
+                return Err(cause.into());
+            }
             return Err(member_refusal(&writer, ordinal, members, cause));
         }
-        roles.map_err(|_| GraphReceiptError::Unsupported("declared input role traversal"))?;
     }
     if let Some(runfiles_dag) = runfiles_dag {
-        runfiles_dag.write_definitions(&mut writer, |value, artifact| {
+        let remaining_rows = MAX_DECLARATION_ROWS - action_count - members;
+        runfiles_dag.write_definitions(&mut writer, remaining_rows, |value, artifact| {
             write_input(value, artifact, &producers, evaluation.workspace())
         })?;
     }
@@ -1156,7 +1177,8 @@ enum ActionInputRole {
     CppPrimarySource = 20,
 }
 
-/// Aquery declaration tag 5. Five big-endian u32 fields hold action, next
+/// A member of Aquery declaration tag 5's per-action stream. Five
+/// big-endian u32 fields hold action, next
 /// artifact slot, role, source kind and source ordinal. Then come a flag byte
 /// (executable/tree) and an artifact-kind byte. Empty rows do not advance the
 /// next slot. Generation writes two u32 coordinates. Source writes four u32
@@ -1556,6 +1578,60 @@ fn compact_aquery_member_distinguishes_fields_at_three_visits() {
             input,
             status(WorkspaceStatusArtifactKind::Volatile)
         )
+    );
+}
+
+#[test]
+fn aquery_action_member_stream_keeps_order_duplicates_and_empty_slots() {
+    let source = CanonicalLabel::parse("@@//pkg:file").unwrap();
+    let emit = |slots: &[(u32, bool)], max_members, max_visits| {
+        let input = DeclaredInput::new(DeclaredInputSource::Depset, 13, None);
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_declarations",
+            GraphReceiptLimits::new(1, max_visits, 1024, 3),
+        )?;
+        writer.record(5, |row| {
+            row.field(1, |value| {
+                value.streaming_sequence(max_members, |items| {
+                    for &(slot, present) in slots {
+                        items.item(|value| {
+                            write_member(
+                                value,
+                                7,
+                                slot,
+                                ActionInputRole::SpawnInput,
+                                input,
+                                present.then_some(ResolvedInput::Source(&source)),
+                            )
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+        })?;
+        writer.finish()
+    };
+    let slots = &[(0, false), (0, true), (1, true)];
+    let complete = emit(slots, 3, 6).unwrap();
+    assert_eq!((complete.rows, complete.visits), (1, 6));
+    assert_ne!(
+        emit(&[(0, true), (0, false), (1, true)], 3, 6)
+            .unwrap()
+            .sha256,
+        complete.sha256
+    );
+    assert_ne!(
+        emit(&[(0, false), (0, true)], 3, 6).unwrap().sha256,
+        complete.sha256
+    );
+    assert_eq!(
+        emit(slots, 2, 6),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows))
+    );
+    assert_eq!(
+        emit(slots, 3, 5),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
     );
 }
 

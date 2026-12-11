@@ -143,7 +143,7 @@ fn validate_section(section: &str) -> Result<(), GraphReceiptError> {
 }
 
 // Wire tags are explicit and versioned. Each value is self-delimiting: records
-// end with a marker, and sequences contain exactly the declared value count.
+// end with a marker. Sequences carry their exact count before or after their values.
 #[repr(u8)]
 enum Wire {
     Record = 1,
@@ -158,6 +158,8 @@ enum Wire {
     Absent = 10,
     Present = 11,
     EndSection = 12,
+    StreamSequence = 13,
+    EndStreamSequence = 14,
 }
 
 pub struct GraphReceiptWriter {
@@ -342,7 +344,8 @@ impl GraphReceiptRecord<'_> {
 
 pub struct GraphReceiptSequence<'a> {
     writer: &'a mut GraphReceiptWriter,
-    expected: usize,
+    limit: usize,
+    excess: GraphReceiptError,
     written: usize,
     depth: usize,
 }
@@ -353,8 +356,8 @@ impl GraphReceiptSequence<'_> {
         value: impl FnOnce(GraphReceiptValue<'_>) -> Result<WrittenGraphValue, GraphReceiptError>,
     ) -> Result<(), GraphReceiptError> {
         self.writer.check()?;
-        if self.written == self.expected {
-            return self.writer.refuse(GraphReceiptError::SequenceLength);
+        if self.written == self.limit {
+            return self.writer.refuse(self.excess);
         }
         let result = value(GraphReceiptValue {
             writer: &mut *self.writer,
@@ -468,7 +471,8 @@ impl GraphReceiptValue<'_> {
         let (result, complete) = {
             let mut sequence = GraphReceiptSequence {
                 writer: &mut *self.writer,
-                expected: count,
+                limit: count,
+                excess: GraphReceiptError::SequenceLength,
                 written: 0,
                 depth,
             };
@@ -479,6 +483,34 @@ impl GraphReceiptValue<'_> {
         if !complete {
             return self.writer.refuse(GraphReceiptError::SequenceLength);
         }
+        Ok(WrittenGraphValue(()))
+    }
+
+    /// Write ordered, self-delimiting values from a single bounded traversal.
+    /// Each item still pays its own visits and encoded bytes. The distinct end
+    /// marker and exact footer count delimit even a stream of empty values.
+    pub fn streaming_sequence(
+        self,
+        max_items: usize,
+        items: impl FnOnce(&mut GraphReceiptSequence<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        let depth = self.writer.child_depth(self.depth)?;
+        self.writer.visit()?;
+        self.writer.write(&[&[Wire::StreamSequence as u8]])?;
+        let (result, count) = {
+            let mut sequence = GraphReceiptSequence {
+                writer: &mut *self.writer,
+                limit: max_items,
+                excess: GraphReceiptError::Limit(GraphReceiptLimit::Rows),
+                written: 0,
+                depth,
+            };
+            let result = items(&mut sequence);
+            (result, sequence.written)
+        };
+        self.writer.check_result(result)?;
+        self.writer
+            .write(&[&[Wire::EndStreamSequence as u8], &count_bytes(count)])?;
         Ok(WrittenGraphValue(()))
     }
 
@@ -583,6 +615,76 @@ mod tests {
         assert_ne!(
             first.sha256,
             sample(other, &["ab", "c", "c"]).unwrap().sha256
+        );
+    }
+
+    #[test]
+    fn streaming_sequence_binds_count_order_and_sticky_bound() {
+        let stream = |mut writer: GraphReceiptWriter, maximum, items: &[&str]| {
+            writer.record(1, |row| {
+                row.field(1, |value| {
+                    value.streaming_sequence(maximum, |stream| {
+                        for item in items {
+                            stream.item(|value| value.text(item))?;
+                        }
+                        Ok(())
+                    })
+                })
+            })?;
+            writer.finish()
+        };
+        let items = &["a", "", "a"];
+        let complete = stream(writer(LIMITS), 3, items).unwrap();
+        assert_eq!((complete.rows, complete.visits), (1, 6));
+        let preimage = b"slug.graph-receipt\x00\x00\x01\x01\x0dloading-edges\
+            \x01\x00\x01\x02\x00\x01\x0d\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x01a\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x00\
+            \x06\x00\x00\x00\x00\x00\x00\x00\x01a\
+            \x0e\x00\x00\x00\x00\x00\x00\x00\x03\
+            \x03\x0c\x00\x00\x00\x00\x00\x00\x00\x01";
+        assert_eq!(complete.encoded_bytes, preimage.len());
+        assert_eq!(complete.sha256, <[u8; 32]>::from(Sha256::digest(preimage)));
+        let exact = GraphReceiptLimits::new(1, 6, complete.encoded_bytes, 2);
+        assert_eq!(stream(writer(exact), 3, items), Ok(complete));
+        assert_ne!(stream(writer(exact), 3, &["a", "a", ""]).unwrap(), complete);
+        assert_eq!(
+            stream(writer(exact), 2, items),
+            Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows)),
+        );
+        for (limits, refusal) in [
+            (
+                GraphReceiptLimits { visits: 5, ..exact },
+                GraphReceiptLimit::Visits,
+            ),
+            (
+                GraphReceiptLimits {
+                    encoded_bytes: complete.encoded_bytes - 1,
+                    ..exact
+                },
+                GraphReceiptLimit::Bytes,
+            ),
+        ] {
+            assert_eq!(
+                stream(writer(limits), 3, items),
+                Err(GraphReceiptError::Limit(refusal))
+            );
+        }
+
+        let mut refused = writer(LIMITS);
+        assert_eq!(
+            refused.record(1, |row| row.field(1, |value| value.streaming_sequence(
+                0,
+                |stream| {
+                    let _ = stream.item(|value| value.text("excess"));
+                    Ok(())
+                }
+            ))),
+            Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows)),
+        );
+        assert_eq!(
+            refused.finish(),
+            Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows))
         );
     }
 

@@ -137,12 +137,16 @@ impl RunfilesDag {
     pub(super) fn write_definitions(
         mut self,
         writer: &mut GraphReceiptWriter,
+        max_rows: usize,
         mut artifact: impl FnMut(GraphReceiptValue<'_>, &AnalysisArtifact) -> Written,
     ) -> Result<(), GraphReceiptError> {
         // The writer meters each node and each ordered successor slot, and the
         // fixed tables cap identities before insertion. No unfolded traversal.
         let mut ordinal = 0;
         while let Some((_, node)) = self.nodes.get_index(ordinal) {
+            if ordinal == max_rows {
+                return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+            }
             let node = node.clone();
             let (kind, order, len) = node.shape();
             writer.record(4, |row| {
@@ -287,7 +291,7 @@ fn runfiles_dag_distinguishes_split_nodes_split_symlinks_and_order() {
             })
             .unwrap();
         graph
-            .write_definitions(&mut writer, |value, artifact| {
+            .write_definitions(&mut writer, MAX_NODES, |value, artifact| {
                 let AnalysisArtifact::Source(label) = artifact else {
                     unreachable!("runfiles test fixture is source-only");
                 };
