@@ -27,7 +27,8 @@ use crate::runtime::repository_archive_http::verify_scoped_archive;
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
 pub(in crate::runtime) use replay::ArchiveReplay;
-pub(super) use replay::ReplayHistory;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(super) use replay::ReplayHistorySnapshot;
 
 const CAPTURE_BYTES: u64 = CAPTURE_LIMIT;
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -644,17 +645,22 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             if let PhysicalRootError::SourceService(cause) = &error
                 && xz_library_retained == Some(*cause)
                 && scope.installed_cquery_progress().is_some()
+                && let ArchiveInput::Compressed(capture) = &self.capture
             {
-                let replay_history = replay.and_then(|owner| owner.history(digest));
-                let replay = match (replay.is_some(), writer.is_some()) {
-                    (false, _) => "unavailable",
-                    (true, false) => "miss",
-                    (true, true) => "miss_recording",
+                let replay_history = replay.map_or(ReplayHistorySnapshot::Unavailable, |owner| {
+                    owner.history_snapshot(digest)
+                });
+                let replay = match (replay.is_some(), compressed_bytes, writer.is_some()) {
+                    (false, _, _) => "unavailable",
+                    (true, None, _) => "parked_reader_refused",
+                    (true, Some(_), false) => "miss",
+                    (true, Some(_), true) => "miss_recording",
                 };
                 return PhysicalRootError::XzArchiveRetained(XzArchiveRetainedError {
                     error: *cause,
                     archive_sha256: digest,
                     ordinal: self.request.index(),
+                    compressed_bytes: capture.len(),
                     replay,
                     replay_history,
                 });

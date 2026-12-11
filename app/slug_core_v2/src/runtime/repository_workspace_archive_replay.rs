@@ -23,6 +23,7 @@ use super::super::resources::ReplaySlots;
 use super::super::resources::ResourceCredit;
 
 const BACKING_STEP: u64 = 64 * 1024;
+const REPLAY_WITNESS_LIMIT: usize = 8;
 // A joined encoder costs more than streaming a small compressed Source.
 const MIN_PACKED_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
 const SEALS: i32 = libc::F_SEAL_SEAL | libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
@@ -48,16 +49,25 @@ struct Parked {
     logical_backing: u64,
     recording: Option<(u64, Option<[u8; 32]>, DecodedRecording)>,
     next_recording: u64,
-    witness: Option<ReplayWitness>,
+    witnesses: [Option<ReplayWitness>; REPLAY_WITNESS_LIMIT],
+    witness_overflow: bool,
     packed: Option<PackedEntry>,
     packed_recording: Option<u64>,
 }
 
-// One lifetime-bounded diagnostic lane, independent of replay admission.
+// Inline in ArchiveReplay, whose Arc body is charged at construction. Keep
+// the first exact diagnostic digests for this owner's lifetime so an eviction
+// or a subsequent larger archive cannot erase a witnessed outcome.
 struct ReplayWitness {
     digest: [u8; 32],
-    compressed_bytes: u64,
     observed: ReplayHistory,
+}
+
+pub(in crate::runtime::repository_physical_root) enum ReplayHistorySnapshot {
+    Known(ReplayHistory),
+    Unseen,
+    Saturated,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -71,6 +81,8 @@ pub(in crate::runtime::repository_physical_root) struct ReplayHistory {
     published: u16,
     evicted: u16,
     replayed: u16,
+    published_decoded_bytes: u64,
+    published_backing_bytes: u64,
     last_eviction_bank: Option<NativeResourceBank>,
     reclaim: Option<ReclaimWitness>,
 }
@@ -133,6 +145,13 @@ impl std::fmt::Debug for ReplayHistory {
             self.recording_evicted,
             self.replayed
         )?;
+        if self.published != 0 {
+            write!(
+                f,
+                " decoded={} stored_backing={}",
+                self.published_decoded_bytes, self.published_backing_bytes,
+            )?;
+        }
         if let Some(reclaim) = self.reclaim {
             write!(
                 f,
@@ -149,10 +168,37 @@ impl std::fmt::Debug for ReplayHistory {
 }
 
 impl Parked {
+    fn remember(&mut self, digest: [u8; 32]) {
+        for slot in &mut self.witnesses {
+            match slot {
+                Some(witness) if witness.digest == digest => return,
+                Some(_) => {}
+                None => {
+                    *slot = Some(ReplayWitness {
+                        digest,
+                        observed: ReplayHistory::default(),
+                    });
+                    return;
+                }
+            }
+        }
+        self.witness_overflow = true;
+    }
+
+    fn history(&self, digest: &[u8; 32]) -> Option<&ReplayHistory> {
+        self.witnesses
+            .iter()
+            .flatten()
+            .find(|witness| &witness.digest == digest)
+            .map(|witness| &witness.observed)
+    }
+
     fn history_mut(&mut self, digest: Option<[u8; 32]>) -> Option<&mut ReplayHistory> {
-        self.witness
-            .as_mut()
-            .filter(|witness| Some(witness.digest) == digest)
+        let digest = digest?;
+        self.witnesses
+            .iter_mut()
+            .flatten()
+            .find(|witness| witness.digest == digest)
             .map(|witness| &mut witness.observed)
     }
 }
@@ -191,7 +237,8 @@ impl ArchiveReplay {
                 logical_backing: 0,
                 recording: None,
                 next_recording: 0,
-                witness: None,
+                witnesses: [const { None }; REPLAY_WITNESS_LIMIT],
+                witness_overflow: false,
                 packed: None,
                 packed_recording: None,
             }),
@@ -370,17 +417,15 @@ impl ArchiveReplay {
         if state.entries.is_empty() && state.recording.is_none() {
             return false;
         }
-        let parked = state
-            .witness
-            .as_ref()
-            .filter(|witness| state.entries.contains_key(&witness.digest))
-            .map(|witness| witness.digest);
-        let current = state.recording.as_ref().and_then(|(_, digest, _)| *digest);
-        if let Some(history) = state.history_mut(parked) {
-            count(&mut history.evicted);
-            history.last_eviction_bank = Some(bank);
-            history.reclaim = None;
+        let state = &mut *state;
+        for witness in state.witnesses.iter_mut().flatten() {
+            if state.entries.contains_key(&witness.digest) {
+                count(&mut witness.observed.evicted);
+                witness.observed.last_eviction_bank = Some(bank);
+                witness.observed.reclaim = None;
+            }
         }
+        let current = state.recording.as_ref().and_then(|(_, digest, _)| *digest);
         if let Some(history) = state.history_mut(current) {
             count(&mut history.recording_evicted);
             history.last_eviction_bank = Some(bank);
@@ -396,10 +441,7 @@ impl ArchiveReplay {
     pub(super) fn get(&self, digest: &[u8; 32]) -> Option<(Arc<StoredDecodedTar>, bool)> {
         let state = self.state.lock().ok()?;
         let tar = state.entries.get(digest)?.clone();
-        let watched = state
-            .witness
-            .as_ref()
-            .is_some_and(|witness| &witness.digest == digest);
+        let watched = state.history(digest).is_some();
         Some((tar, watched))
     }
 
@@ -407,13 +449,20 @@ impl ArchiveReplay {
         Arc::ptr_eq(&self.resources, resources)
     }
 
-    pub(super) fn history(&self, digest: [u8; 32]) -> Option<ReplayHistory> {
-        let state = self.state.lock().ok()?;
-        state
-            .witness
-            .as_ref()
-            .filter(|witness| witness.digest == digest)
-            .map(|witness| witness.observed)
+    pub(super) fn history_snapshot(&self, digest: [u8; 32]) -> ReplayHistorySnapshot {
+        let Ok(state) = self.state.lock() else {
+            return ReplayHistorySnapshot::Unavailable;
+        };
+        match state.history(&digest) {
+            Some(history) => ReplayHistorySnapshot::Known(*history),
+            None if state.witness_overflow => ReplayHistorySnapshot::Saturated,
+            None => ReplayHistorySnapshot::Unseen,
+        }
+    }
+
+    #[cfg(test)]
+    fn history(&self, digest: [u8; 32]) -> Option<ReplayHistory> {
+        self.state.lock().ok()?.history(&digest).copied()
     }
 
     pub(super) fn record_hit(&self, digest: [u8; 32]) {
@@ -430,17 +479,8 @@ impl ArchiveReplay {
         observed: Option<[u8; 32]>,
     ) -> Option<Writer<'_>> {
         let mut state = self.state.lock().ok()?;
-        if let Some(digest) = observed
-            && state
-                .witness
-                .as_ref()
-                .is_none_or(|witness| compressed_bytes > witness.compressed_bytes)
-        {
-            state.witness = Some(ReplayWitness {
-                digest,
-                compressed_bytes,
-                observed: ReplayHistory::default(),
-            });
+        if let Some(digest) = observed {
+            state.remember(digest);
         }
         // The capture size selects storage. The decoded length still owns
         // placement and eviction, and the witness only affects diagnostics.
@@ -514,6 +554,8 @@ impl ArchiveReplay {
         }
         if let Some(history) = state.history_mut(observed.filter(|key| *key == digest)) {
             count(&mut history.published);
+            history.published_decoded_bytes = tar.decoded_bytes();
+            history.published_backing_bytes = tar.replay_slots().backing;
         }
         state.entries.insert(digest, Arc::new(tar));
         state.logical_backing = logical_backing;
@@ -948,8 +990,18 @@ mod tests {
 
         let smaller = [2; 32];
         drop(owner.record(10, Some(smaller)));
-        assert!(owner.history(smaller).is_none());
+        let unsealed = owner.history(smaller).unwrap();
+        assert_eq!(
+            (unsealed.started, unsealed.published, unsealed.evicted),
+            (1, 0, 0)
+        );
+        assert_eq!(unsealed.published_decoded_bytes, 0);
         let history = owner.history(digest).unwrap();
+        assert_eq!(
+            history.published_decoded_bytes,
+            b"verified stream".len() as u64
+        );
+        assert_eq!(history.published_backing_bytes, BACKING_STEP);
         assert_eq!(history.started, 2);
         assert_eq!(history.descriptor_refused, 1);
         assert_eq!(history.backing_abandoned, 1);
@@ -961,6 +1013,32 @@ mod tests {
             history.last_eviction_bank,
             Some(NativeResourceBank::NativeDescriptors)
         );
+    }
+
+    #[test]
+    fn replay_history_saturation_preserves_first_exact_digests() {
+        let resources = bank();
+        let owner = resources.enable_archive_replay(2).unwrap();
+        let overflow = [255; 32];
+        assert!(matches!(
+            owner.history_snapshot(overflow),
+            ReplayHistorySnapshot::Unseen
+        ));
+        for index in 0..REPLAY_WITNESS_LIMIT {
+            drop(owner.record(index as u64 + 1, Some([index as u8; 32])));
+        }
+        assert!(matches!(
+            owner.history_snapshot(overflow),
+            ReplayHistorySnapshot::Unseen
+        ));
+        drop(owner.record(4096, Some(overflow)));
+        assert!(matches!(
+            owner.history_snapshot(overflow),
+            ReplayHistorySnapshot::Saturated
+        ));
+        drop(owner.record(1, Some([0; 32])));
+        assert_eq!(owner.history([0; 32]).unwrap().started, 2);
+        assert_eq!(owner.history([1; 32]).unwrap().started, 1);
     }
 
     #[test]

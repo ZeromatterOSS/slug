@@ -194,8 +194,9 @@ pub(in crate::runtime) struct XzArchiveRetainedError {
     pub(in crate::runtime) error: SourceServiceError,
     archive_sha256: [u8; 32],
     ordinal: usize,
+    compressed_bytes: u64,
     replay: &'static str,
-    replay_history: Option<archive::ReplayHistory>,
+    replay_history: archive::ReplayHistorySnapshot,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -207,13 +208,15 @@ impl std::fmt::Debug for XzArchiveRetainedError {
         }
         write!(
             f,
-            " archive_ordinal={} replay={}",
-            self.ordinal, self.replay
+            " archive_ordinal={} compressed_bytes={} replay={}",
+            self.ordinal, self.compressed_bytes, self.replay
         )?;
-        if let Some(history) = self.replay_history {
-            write!(f, " history[{history:?}]")
-        } else {
-            f.write_str(" history=untracked")
+        use archive::ReplayHistorySnapshot;
+        match &self.replay_history {
+            ReplayHistorySnapshot::Known(history) => write!(f, " history[{history:?}]"),
+            ReplayHistorySnapshot::Unseen => f.write_str(" history=unseen"),
+            ReplayHistorySnapshot::Saturated => f.write_str(" history=saturated"),
+            ReplayHistorySnapshot::Unavailable => f.write_str(" history=unavailable"),
         }
     }
 }
