@@ -5113,7 +5113,7 @@ async fn external_default_rule_toolchain_is_an_implicit_edge_not_an_attribute_or
 }
 
 #[tokio::test]
-async fn observed_root_receipt_resolves_the_defining_repositories_toolchain_type() {
+async fn observed_root_receipt_routes_canonical_starlark_dependencies() {
     let dice = root_query_dice();
     let tracker = Arc::new(RootAnchorTracker::default());
     let key = RootQueryCommandObservationKey::new(
@@ -5124,48 +5124,93 @@ async fn observed_root_receipt_resolves_the_defining_repositories_toolchain_type
         QueryOutputCompletion::BootstrapDepsReceipt,
     )
     .unwrap();
-    let foreign_build =
-        RootQueryEpochBuilder::demand("/workspace/dep/BUILD.bazel", PathObservationOperation::FileBytes);
-    for (variant, present) in [(210, true), (211, false), (212, true)] {
-        let build = if present {
-            "toolchain_type(name = 'toolchain_type')\n"
-        } else {
+    let foreign_build = RootQueryEpochBuilder::demand(
+        "/workspace/dep/inputs/BUILD.bazel",
+        PathObservationOperation::FileBytes,
+    );
+    for (variant, missing) in [
+        (210, None),
+        (211, Some("@@dep+//:toolchain_type")),
+        (212, Some("@@dep+//inputs:ordinary")),
+        (213, None),
+    ] {
+        let toolchain = if variant == 211 {
             "filegroup(name = 'other')\n"
+        } else {
+            "toolchain_type(name = 'toolchain_type')\n"
         };
-        let mut epoch = RootQueryEpochBuilder::external_visibility_package(variant, "tc_alias", build);
+        let ordinary = if variant == 212 {
+            ""
+        } else {
+            "filegroup(name = 'ordinary', srcs = [':leaf.txt'])\n"
+        };
+        let mut epoch = RootQueryEpochBuilder::external_visibility_package(
+            variant, "tc_alias", toolchain,
+        );
+        epoch.package_at(
+            "/workspace/dep",
+            "inputs",
+            "BUILD.bazel",
+            &format!("filegroup(name = 'hidden')\n{ordinary}"),
+            variant,
+        );
         epoch.file(
             "/workspace/dep/defs.bzl",
-            "probe = rule(implementation = lambda ctx: [], toolchains = [':toolchain_type'])\n",
+            concat!(
+                "def _sub(ctx, **kwargs): pass\n",
+                "helper = subrule(implementation = _sub, attrs = {'_dep': attr.label(default = '//inputs:hidden')})\n",
+                "probe = rule(implementation = lambda ctx: [], attrs = {'dep': attr.label()}, ",
+                "subrules = [helper], toolchains = [':toolchain_type'])\n",
+            ),
             variant,
         );
         epoch.directory("/workspace/app", variant);
         epoch.package(
             "app/slug_cli_v2",
-            "load('@tc_alias//:defs.bzl', 'probe')\nprobe(name = 'slug')\ntoolchain_type(name = 'toolchain_type')\n",
+            concat!(
+                "load('@tc_alias//:defs.bzl', 'probe')\n",
+                "probe(name = 'slug', dep = '@tc_alias//inputs:ordinary')\n",
+                "toolchain_type(name = 'toolchain_type')\n",
+                "filegroup(name = 'ordinary')\n",
+            ),
             variant,
         );
         let mut transaction = root_query_transaction(&dice, epoch.build(), tracker.clone()).await;
         let QueryPreparationOutcome::Complete(observed) = transaction.compute(&key).await.unwrap()
         else {
-            panic!("foreign toolchain unexpectedly requested preparation");
+            panic!("foreign dependency unexpectedly requested preparation");
         };
         let observed = observed.unwrap();
-        assert!(observed.observations().get(&foreign_build).is_some());
         let result = observed.result().as_ref();
-        if present {
+        if let Some(missing) = missing {
+            let error = result.as_ref().unwrap_err().to_string();
+            assert!(error.contains("no such target") && error.contains(missing), "{error}");
+        } else {
+            assert!(observed.observations().get(&foreign_build).is_some());
             let output = result.as_ref().unwrap();
             assert_eq!(
                 output.labels.as_ref(),
-                ["//app/slug_cli_v2:slug", "@@dep+//:toolchain_type"]
+                [
+                    "//app/slug_cli_v2:slug",
+                    "@@dep+//:toolchain_type",
+                    "@@dep+//inputs:hidden",
+                    "@@dep+//inputs:leaf.txt",
+                    "@@dep+//inputs:ordinary",
+                ]
             );
             assert!(
                 output
                     .loading_graph_receipt()
                     .is_some_and(|receipt| receipt.as_ref().is_ok())
             );
-        } else {
-            let error = result.as_ref().unwrap_err().to_string();
-            assert!(error.contains("no such target") && error.contains("@@dep+//:toolchain_type"));
+        }
+        if variant == 213 {
+            assert_eq!(
+                root_query_labels(&mut transaction, "deps(labels(dep, //app/slug_cli_v2:slug))")
+                    .await
+                    .unwrap(),
+                ["@@dep+//inputs:leaf.txt", "@@dep+//inputs:ordinary"]
+            );
         }
     }
 }

@@ -1219,7 +1219,7 @@ fn package_graph_from_loaded(
                     .dependencies()
                     .iter()
                     .cloned()
-                    .map(QueryLabel::from_canonical)
+                    .map(QueryLabel::from_canonical_dependency)
                     .collect::<Vec<_>>();
                 let mut edges = visibility_edges;
                 edges.extend(ordinary.into_iter().map(|target| QueryEdge {
@@ -2401,7 +2401,7 @@ fn project_attributes(
                     Some((canonical_repo, apparent_repo)) => {
                         external_starlark_label(label, canonical_repo, apparent_repo)
                     }
-                    None => Ok(QueryLabel::from_canonical(label)),
+                    None => Ok(QueryLabel::from_canonical_dependency(label)),
                 })
                 .collect::<Result<Vec<_>, QueryError>>()?;
             Ok(QueryAttribute {
@@ -2439,7 +2439,7 @@ fn project_literal_hidden_attributes(
                 Some((canonical_repo, apparent_repo)) => {
                     external_starlark_label(label, canonical_repo, apparent_repo)
                 }
-                None => Ok(QueryLabel::from_canonical(label)),
+                None => Ok(QueryLabel::from_canonical_dependency(label)),
             })
             .collect::<Result<Vec<_>, _>>()?;
         projected.push(QueryAttribute {
