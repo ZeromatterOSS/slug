@@ -38792,7 +38792,7 @@ async fn repository_package_load_accepts_mixed_public_starlark_rules_and_typed_d
 }
 
 #[tokio::test]
-async fn repository_package_public_starlark_rules_replay_source_need_and_policy_a_b_a() {
+async fn repository_package_starlark_rules_replay_source_need_and_visibility_edits() {
     const BUILD_A: &[u8] = b"load(\":defs.bzl\", \"probe\")\npackage(default_visibility = [\"//visibility:public\"])\nfilegroup(name = \"seed\", srcs = [])\nprobe(name = \"declared\", visibility = [\"//visibility:public\"])\nprobe(name = \"inherited\")\n";
     const BUILD_PRIVATE: &[u8] = b"load(\":defs.bzl\", \"probe\")\npackage(default_visibility = [\"//visibility:private\"])\nfilegroup(name = \"seed\", srcs = [])\nprobe(name = \"declared\", visibility = [\"//visibility:public\"])\nprobe(name = \"inherited\")\n";
     const DEFS_A: &[u8] = b"def _impl(ctx):\n    return [DefaultInfo()]\nprobe = rule(implementation = _impl, attrs = {\"deps\": attr.label_list(default = [])})\n";
@@ -38823,42 +38823,23 @@ async fn repository_package_public_starlark_rules_replay_source_need_and_policy_
     );
     assert!(!RepositoryPackageLoadKey::equality(&a, &edited));
 
-    let mut private = transaction(
+    let private = load_repository_package_fixture_on(
         &dice,
-        EpochBuilder::external_sources(
-            &[("BUILD.bazel", BUILD_PRIVATE), ("defs.bzl", DEFS_A)],
-            786,
-        )
-        .build(),
-        false,
-        None,
+        &[("BUILD.bazel", BUILD_PRIVATE), ("defs.bzl", DEFS_A)],
+        786,
     )
     .await;
-    let route = external_route(&mut private).await;
-    let package = PackagePath::parse("").unwrap();
-    let inventory = private
-        .compute(&RepositoryPackageInventoryKey::new(
-            HostRepositorySourceRoute::root(route.clone()),
-            package.clone(),
-        ))
-        .await
-        .unwrap();
+    let loaded = repository_package_terminal(&private);
+    assert_eq!(loaded.targets.len(), 3);
     assert_eq!(
-        repository_package_inventory_terminal(&inventory)
-            .targets
-            .len(),
-        3
+        loaded.effective_visibility(&loaded.targets[1]),
+        Some(RuleVisibility::Public),
     );
-    let rejected = private
-        .compute(&RepositoryPackageLoadKey::new(route, package))
-        .await
-        .unwrap();
-    let error = repository_package_error(&rejected);
-    assert!(error.contains("inherited"), "{error}");
-    assert!(
-        error.contains("effective visibility is not public"),
-        "{error}"
+    assert_eq!(
+        loaded.effective_visibility(&loaded.targets[2]),
+        Some(RuleVisibility::Private),
     );
+    assert!(!RepositoryPackageLoadKey::equality(&a, &private));
 
     let mut need = transaction(
         &dice,
@@ -38963,16 +38944,12 @@ async fn repository_package_load_rejects_unadmitted_starlark_rule_attributes() {
     let dice = host_fixture_dice();
     let cases = [
         (
-            "probe(name = \"bad\")",
-            "effective visibility is not public",
+            "probe(name = \"bad\", visibility = [\"//pkg:group\"])",
+            "visibility requires an unsupported external package predicate",
         ),
         (
-            "probe(name = \"bad\", visibility = [\"//visibility:private\"])",
-            "effective visibility is not public",
-        ),
-        (
-            "probe(name = \"bad\", visibility = [\"//pkg:__pkg__\"])",
-            "effective visibility is not public",
+            "probe(name = \"bad\", visibility = [\"@@//pkg:__pkg__\"])",
+            "visibility requires an unsupported external package predicate",
         ),
         (
             "config_setting(name = \"condition\", values = {\"compilation_mode\": \"dbg\"})\nprobe(name = \"bad\", dep = select({\":condition\": \"dep.txt\"}), visibility = [\"//visibility:public\"])",
@@ -38983,8 +38960,8 @@ async fn repository_package_load_rejects_unadmitted_starlark_rule_attributes() {
             "attribute `out` contains a reachable label",
         ),
         (
-            "probe(name = \"good\", visibility = [\"//visibility:public\"])\nprobe(name = \"bad\", visibility = [\"//visibility:private\"])",
-            "effective visibility is not public",
+            "probe(name = \"good\", visibility = [\"//visibility:public\"])\nprobe(name = \"bad\", visibility = [\":missing_group\"])",
+            "visibility requires an unsupported external package predicate",
         ),
     ];
     for (index, (invocation, expected)) in cases.into_iter().enumerate() {

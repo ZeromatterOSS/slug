@@ -54,6 +54,14 @@ impl RestrictedVisibility {
     pub fn direct_packages(&self) -> &PackageGroupContents {
         &self.direct_packages
     }
+
+    pub fn consists_of_local_package_predicates(&self, repo: &CanonicalRepoName) -> bool {
+        self.package_groups().is_empty()
+            && self
+                .declared_labels()
+                .iter()
+                .all(|label| label.package().repo() == repo)
+    }
 }
 
 impl RuleVisibility {
@@ -184,6 +192,27 @@ pub enum VisibilitySource {
     PackageDefault,
     GeneratingRule,
     AlwaysPublic,
+}
+
+impl VisibilitySource {
+    /// External Starlark rules can expose local package predicates without
+    /// treating any visibility label as a loadable target.
+    pub fn supports_external_starlark_rule(
+        &self,
+        default: &RuleVisibility,
+        repo: &CanonicalRepoName,
+    ) -> bool {
+        match self {
+            Self::Declared(RuleVisibility::Public | RuleVisibility::Private) => true,
+            Self::Declared(RuleVisibility::Restricted(visibility)) => {
+                visibility.consists_of_local_package_predicates(repo)
+            }
+            Self::PackageDefault => {
+                matches!(default, RuleVisibility::Public | RuleVisibility::Private)
+            }
+            Self::GeneratingRule | Self::AlwaysPublic => false,
+        }
+    }
 }
 
 pub use slug_build_api_v2::PackageGroupContents;

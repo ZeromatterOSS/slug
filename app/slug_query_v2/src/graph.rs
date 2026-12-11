@@ -1416,7 +1416,7 @@ fn external_package_graph_from_targets<'a>(
     let build_file = CompactString::new(build_path.to_string_lossy());
     let mut nodes = SmallMap::with_capacity(targets.len() + 1);
 
-    validate_external_starlark_rule(default_visibility, targets)?;
+    validate_external_starlark_rule(canonical_repo, default_visibility, targets)?;
     // Validate native test-suite membership before the generic same-package
     // source synthesis below. A test_suite may name only another loaded native
     // test_suite in this external slice, so it never causes a source node to
@@ -1534,7 +1534,18 @@ fn external_package_graph_from_targets<'a>(
                 ) {
                     attributes.push(QueryAttribute {
                         name: CompactString::new("visibility"),
-                        labels: visibility_labels.into(),
+                        labels: raw_visibility(&visibility_source)
+                            .iter()
+                            .cloned()
+                            .map(|label| {
+                                QueryLabel::from_canonical_for_external_owner(
+                                    label,
+                                    canonical_repo,
+                                    apparent_repo,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .into(),
                         explicit: true,
                         value: None,
                     });
@@ -1782,26 +1793,21 @@ fn external_package_graph_from_targets<'a>(
             PackageTargetKind::StarlarkRule(implementation) => {
                 let mut attributes = project_attributes(
                     implementation,
-                    raw_visibility(&target.visibility),
+                    raw_visibility(&visibility_source),
                     Some((canonical_repo, apparent_repo)),
                 )?
                 .to_vec();
-                let ordinary = implementation
-                    .dependencies()
-                    .iter()
-                    .cloned()
-                    .map(|dependency| {
-                        external_starlark_label(dependency, canonical_repo, apparent_repo)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
                 let hidden = project_literal_hidden_attributes(
                     implementation,
                     Some((canonical_repo, apparent_repo)),
                 )?;
                 let mut edges = visibility_query_edges(&effective_visibility).to_vec();
-                edges.extend(ordinary.into_iter().map(|target| QueryEdge {
-                    kind: QueryEdgeKind::Ordinary,
-                    target,
+                edges.extend(implementation.dependencies().iter().map(|dependency| {
+                    resolved_dependency_edge(
+                        dependency,
+                        Some((canonical_repo, apparent_repo)),
+                        QueryEdgeKind::Ordinary,
+                    )
                 }));
                 edges.extend(starlark_nodep_edges(&attributes));
                 edges.extend(hidden_dependency_edges(&hidden));
@@ -1994,6 +2000,7 @@ fn external_package_graph_from_targets<'a>(
 }
 
 fn validate_external_starlark_rule(
+    repo: &CanonicalRepoName,
     default_visibility: &RuleVisibility,
     targets: &[slug_loading_v2::PackageTarget],
 ) -> Result<(), QueryError> {
@@ -2007,15 +2014,13 @@ fn validate_external_starlark_rule(
                 target.name
             ))
         };
-        let effective_visibility = match &target.visibility {
-            VisibilitySource::Declared(visibility) => visibility,
-            VisibilitySource::PackageDefault => default_visibility,
-            VisibilitySource::GeneratingRule | VisibilitySource::AlwaysPublic => {
-                return Err(fail("visibility provenance is invalid"));
-            }
-        };
-        if !matches!(effective_visibility, RuleVisibility::Public) {
-            return Err(fail("effective visibility is not public"));
+        if !target
+            .visibility
+            .supports_external_starlark_rule(default_visibility, repo)
+        {
+            return Err(fail(
+                "visibility requires an unsupported external package predicate",
+            ));
         }
         let capability = target
             .rule_capability()
@@ -2137,10 +2142,23 @@ fn validate_external_restricted_visibility(
     }
     let mut protected = None;
     for target in targets {
+        if matches!(target.kind, PackageTargetKind::StarlarkRule(_)) {
+            // The Starlark validator already checked local typed predicates.
+            continue;
+        }
         let VisibilitySource::Declared(RuleVisibility::Restricted(visibility)) = &target.visibility
         else {
             continue;
         };
+        if matches!(
+            target.kind,
+            PackageTargetKind::Filegroup { .. } | PackageTargetKind::ExportedFile
+        ) && visibility.consists_of_local_package_predicates(canonical_repo)
+        {
+            // Direct package predicates add neither visibility dependencies
+            // nor a package-group lookup in visible().
+            continue;
+        }
         if protected.replace(target.name.as_str()).is_some() {
             return Err(QueryError::evaluation(
                 "a second external repository Restricted target is deferred",
@@ -2149,20 +2167,6 @@ fn validate_external_restricted_visibility(
         if !matches!(target.kind, PackageTargetKind::Filegroup { .. }) {
             return Err(QueryError::evaluation(format!(
                 "external repository Restricted visibility is deferred for non-filegroup '{}'",
-                target.name
-            )));
-        }
-        if visibility.package_groups().is_empty() {
-            // The authentic tools/cpp BUILD uses `//tools:__pkg__` on one
-            // filegroup. This is a direct package predicate, not a graph edge.
-            // Keep other restricted forms behind the existing validator.
-            let direct_package_only = matches!(visibility.declared_labels(), [label]
-                if label.package().repo() == canonical_repo && label.target().as_str() == "__pkg__");
-            if direct_package_only {
-                continue;
-            }
-            return Err(QueryError::evaluation(format!(
-                "external repository direct package visibility is deferred: {}",
                 target.name
             )));
         }
@@ -2427,10 +2431,10 @@ fn project_attributes(
             let labels = labels
                 .into_iter()
                 .map(|label| match external_route {
-                    Some((canonical_repo, apparent_repo)) => {
+                    Some((canonical_repo, apparent_repo)) if !schema.ordinary_dependency() => {
                         external_starlark_label(label, canonical_repo, apparent_repo)
                     }
-                    None => Ok(QueryLabel::from_canonical_dependency(label)),
+                    owner => Ok(resolved_dependency_label(label, owner)),
                 })
                 .collect::<Result<Vec<_>, QueryError>>()?;
             Ok(QueryAttribute {
@@ -2536,15 +2540,24 @@ fn resolved_dependency_edge(
     owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
     kind: QueryEdgeKind,
 ) -> QueryEdge {
+    QueryEdge {
+        kind,
+        target: resolved_dependency_label(label.clone(), owner),
+    }
+}
+
+fn resolved_dependency_label(
+    label: CanonicalLabel,
+    owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
+) -> QueryLabel {
     // Loading resolved this label. Only a dependency in the consuming
     // repository can borrow that repository's apparent route.
-    let target = match owner {
+    match owner {
         Some((repo, apparent)) if label.package().repo() == repo => {
-            QueryLabel::from_canonical_for_external_owner(label.clone(), repo, apparent)
+            QueryLabel::from_canonical_for_external_owner(label, repo, apparent)
         }
-        _ => QueryLabel::from_canonical_dependency(label.clone()),
-    };
-    QueryEdge { kind, target }
+        _ => QueryLabel::from_canonical_dependency(label),
+    }
 }
 
 fn filegroup_selector_condition_edges(

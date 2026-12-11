@@ -166,7 +166,6 @@ use crate::package::prepare_module_extension_tag_attributes;
 use crate::package::validate_module_extension_tag_schema;
 use crate::provider::BzlEvaluationContext;
 use crate::subrule::ConfiguredDependencyDefault;
-use crate::visibility::RuleVisibility;
 
 /// Local-root loading operations over a caller-owned DICE transaction.
 ///
@@ -2653,7 +2652,9 @@ enum LoadedStarlarkRuleReason {
 impl fmt::Display for LoadedStarlarkRuleReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Visibility => f.write_str("effective visibility is not public"),
+            Self::Visibility => {
+                f.write_str("visibility requires an unsupported external package predicate")
+            }
             Self::Test => f.write_str("test rules are deferred"),
             Self::Executable => f.write_str("executable rules are deferred"),
             Self::SchemaValues => f.write_str("schema/value relationship is malformed"),
@@ -6645,17 +6646,18 @@ fn loaded_external_target_kind(
     }
 }
 
-fn loaded_external_starlark_rule_reason(
-    loaded: &LoadedPackage,
-) -> Option<(&str, LoadedStarlarkRuleReason)> {
+fn loaded_external_starlark_rule_reason<'a>(
+    loaded: &'a LoadedPackage,
+    repo: &CanonicalRepoName,
+) -> Option<(&'a str, LoadedStarlarkRuleReason)> {
     loaded.targets.iter().find_map(|target| {
         let PackageTargetKind::StarlarkRule(implementation) = &target.kind else {
             return None;
         };
-        let reason = if !matches!(
-            loaded.effective_visibility(target),
-            Some(RuleVisibility::Public)
-        ) {
+        let reason = if !target
+            .visibility
+            .supports_external_starlark_rule(&loaded.default_visibility, repo)
+        {
             Some(LoadedStarlarkRuleReason::Visibility)
         } else if target
             .rule_capability()
@@ -7394,7 +7396,9 @@ fn validate_loaded_repository_package(
     if loaded.direct_load_roots.is_empty() {
         return Ok(());
     }
-    if let Some((target, reason)) = loaded_external_starlark_rule_reason(loaded) {
+    if let Some((target, reason)) =
+        loaded_external_starlark_rule_reason(loaded, key.route.canonical_repo())
+    {
         return Err(RepositoryPackageLoadError::new(
             RepositoryPackageLoadErrorInner::LoadedStarlarkRule {
                 canonical_repo: CompactString::new(key.route.canonical_repo().as_str()),

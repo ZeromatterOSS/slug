@@ -4412,7 +4412,7 @@ async fn root_query_transaction_with_roots(
     tracker: Arc<RootAnchorTracker>,
     package_roots: Vec<NormalizedAbsolutePath>,
 ) -> DiceTransaction {
-    root_query_transaction_with_policy(dice, epoch, tracker, package_roots, &[]).await
+    root_query_transaction_with_policy(dice, epoch, tracker, package_roots, &[], &["dep"]).await
 }
 
 async fn root_query_transaction_with_policy(
@@ -4421,6 +4421,7 @@ async fn root_query_transaction_with_policy(
     tracker: Arc<RootAnchorTracker>,
     package_roots: Vec<NormalizedAbsolutePath>,
     deleted_packages: &[&str],
+    local_repositories: &[&str],
 ) -> DiceTransaction {
     let user_data = UserComputationData {
         cycle_detector: Some(bzl_load_cycle_detector()),
@@ -4476,40 +4477,44 @@ async fn root_query_transaction_with_policy(
         RegistryRequestGeneration(1),
     )
     .unwrap();
-    let mut attributes = SmallMap::new();
-    attributes.insert("path".into(), OverrideAttributeValue::String("dep".into()));
-    let request = Arc::new(RepositoryMaterializationRequest {
-        id: RepositoryMaterializationRequestId {
-            workspace: root_query_workspace(),
-            canonical_repo: CanonicalRepoName::new("dep+").unwrap(),
-        },
-        repo_spec: RepoSpec {
-            rule_id: RepoRuleId {
-                bzl_file: CanonicalLabel::parse("@@bazel_tools//tools/build_defs/repo:local.bzl")
+    let local_results = local_repositories.iter().map(|&name| {
+        let mut attributes = SmallMap::new();
+        attributes.insert("path".into(), OverrideAttributeValue::String(name.into()));
+        RepositoryMaterializationEpochEntry {
+            request: Arc::new(RepositoryMaterializationRequest {
+                id: RepositoryMaterializationRequestId {
+                    workspace: root_query_workspace(),
+                    canonical_repo: CanonicalRepoName::new(format!("{name}+")).unwrap(),
+                },
+                repo_spec: RepoSpec {
+                    rule_id: RepoRuleId {
+                        bzl_file: CanonicalLabel::parse(
+                            "@@bazel_tools//tools/build_defs/repo:local.bzl",
+                        )
+                        .unwrap(),
+                        rule_name: "local_repository".into(),
+                    },
+                    attributes: Arc::new(attributes),
+                },
+                kind: RepositoryMaterializationKind::Local {
+                    logical_root: NormalizedAbsolutePath::new(
+                        root_query_workspace().as_path().join(name),
+                    )
                     .unwrap(),
-                rule_name: "local_repository".into(),
-            },
-            attributes: Arc::new(attributes),
-        },
-        kind: RepositoryMaterializationKind::Local {
-            logical_root: NormalizedAbsolutePath::new("/workspace/dep").unwrap(),
-        },
+                },
+            }),
+            result: RepositoryMaterializationResult::Success(
+                RepositoryMaterializationSuccess::Local,
+            ),
+        }
     });
     updater
         .changed_to(vec![(
             RepositoryMaterializationResultEpochKey {
                 workspace: root_query_workspace(),
             },
-            RepositoryMaterializationResultEpoch::new(
-                root_query_workspace(),
-                [RepositoryMaterializationEpochEntry {
-                    request,
-                    result: RepositoryMaterializationResult::Success(
-                        RepositoryMaterializationSuccess::Local,
-                    ),
-                }],
-            )
-            .unwrap(),
+            RepositoryMaterializationResultEpoch::new(root_query_workspace(), local_results)
+                .unwrap(),
         )])
         .unwrap();
     updater.commit().await
@@ -5923,7 +5928,7 @@ async fn external_restricted_visibility_rejections_precede_competing_synthesis_f
             "deferred for non-filegroup",
         ),
         (
-            "filegroup(name = \"restricted\", srcs = [\"//other:source\"], visibility = [\"//viewer:__subpackages__\"])\n",
+            "filegroup(name = \"restricted\", srcs = [\"//other:source\"], visibility = [\"@@//viewer:__subpackages__\"])\n",
             "direct package visibility",
         ),
         (
@@ -6602,12 +6607,160 @@ async fn external_starlark_dependency_edits_invalidate_and_restore_same_dice_que
 }
 
 #[tokio::test]
+async fn external_starlark_rule_keeps_package_visibility_and_foreign_dependencies() {
+    let dice = root_query_dice();
+    let variant = 324;
+    let mut builder = RootQueryEpochBuilder::external_starlark_edges_package(variant);
+    builder.file(
+        "/workspace/MODULE.bazel",
+        concat!(
+            "module(name = \"root\")\n",
+            "bazel_dep(name = \"dep\", version = \"1.0.0\")\n",
+            "bazel_dep(name = \"peer\", version = \"1.0.0\", repo_name = \"root_peer\")\n",
+            "local_path_override(module_name = \"dep\", path = \"dep\")\n",
+            "local_path_override(module_name = \"peer\", path = \"peer\")\n",
+        ),
+        variant,
+    );
+    builder.file(
+        "/workspace/dep/MODULE.bazel",
+        "module(name = \"dep\", version = \"1.0.0\")\nbazel_dep(name = \"peer\", version = \"1.0.0\", repo_name = \"local_peer\")\n",
+        variant,
+    );
+    builder.directory("/workspace/peer", variant);
+    builder.directory_entries("/workspace/peer", &[]);
+    builder.missing("/workspace/peer/REPO.bazel");
+    builder.missing("/workspace/peer/.bazelignore");
+    builder.file(
+        "/workspace/peer/MODULE.bazel",
+        "module(name = \"peer\", version = \"1.0.0\")\n",
+        variant,
+    );
+    builder.package_at(
+        "/workspace/peer",
+        "api",
+        "BUILD.bazel",
+        "filegroup(name = \"leaf\")\n",
+        variant,
+    );
+    builder.file(
+        "/workspace/dep/rule/BUILD.bazel",
+        concat!(
+            "load(\":defs.bzl\", \"probe\")\n",
+            "probe(name = \"parent\", deps = [\":restricted\"])\n",
+            "probe(name = \"restricted\", deps = [\"@local_peer//api:leaf\"], visibility = [\"//pkg:__pkg__\"])\n",
+            "probe(name = \"subtree\", visibility = [\"//pkg:__subpackages__\"])\n",
+            "filegroup(name = \"source_group\", srcs = [\":exported.bzl\"], visibility = [\"//pkg:__subpackages__\"])\n",
+            "exports_files([\"exported.bzl\"], visibility = [\"//pkg:__pkg__\"])\n",
+        ),
+        variant,
+    );
+    builder.package_at(
+        "/workspace/dep",
+        "pkg/child",
+        "BUILD.bazel",
+        "filegroup(name = \"caller\")\n",
+        variant,
+    );
+    // Root Starlark attributes retain resolved labels and reach the defining
+    // canonical route. An ordinary apparent local route only owns file paths.
+    builder.package(
+        "main",
+        concat!(
+            "load(\"@dep//rule:defs.bzl\", \"probe\")\n",
+            "probe(name = \"parent\", ref = \"@dep//rule:parent\")\n",
+            "probe(name = \"restricted\", ref = \"@dep//rule:restricted\")\n",
+            "probe(name = \"subtree\", ref = \"@dep//rule:subtree\")\n",
+            "probe(name = \"source_group\", ref = \"@dep//rule:source_group\")\n",
+            "probe(name = \"exported\", ref = \"@dep//rule:exported.bzl\")\n",
+            "probe(name = \"caller\", ref = \"@dep//pkg:caller\")\n",
+            "probe(name = \"child\", ref = \"@dep//pkg/child:caller\")\n",
+            "probe(name = \"listed\", deps = [\"@dep//rule:parent\", \"@dep//rule:restricted\", \"@dep//rule:subtree\", \"@dep//rule:source_group\", \"@dep//rule:exported.bzl\"])\n",
+        ),
+        variant,
+    );
+    let mut transaction = root_query_transaction_with_policy(
+        &dice,
+        builder.build(),
+        Arc::new(RootAnchorTracker::default()),
+        vec![root_query_workspace()],
+        &[],
+        &["dep", "peer"],
+    )
+    .await;
+    for observed in [false, true] {
+        for (source, expected) in [
+            (
+                "deps(labels(ref, //main:parent))",
+                &[
+                    "@@dep+//rule:parent",
+                    "@@dep+//rule:restricted",
+                    "@@peer+//api:leaf",
+                ][..],
+            ),
+            (
+                "labels(deps, labels(ref, //main:restricted))",
+                &["@@peer+//api:leaf"],
+            ),
+            (
+                "visible(labels(ref, //main:caller), labels(ref, //main:restricted))",
+                &["@@dep+//rule:restricted"],
+            ),
+            (
+                "visible(labels(ref, //main:child), labels(ref, //main:restricted))",
+                &[],
+            ),
+            (
+                "visible(labels(ref, //main:child), labels(ref, //main:subtree))",
+                &["@@dep+//rule:subtree"],
+            ),
+            (
+                "visible(//pkg:private, labels(ref, //main:restricted))",
+                &[],
+            ),
+            (
+                "visible(labels(ref, //main:caller), labels(ref, //main:parent))",
+                &[],
+            ),
+            (
+                "deps(labels(ref, //main:source_group))",
+                &["@@dep+//rule:exported.bzl", "@@dep+//rule:source_group"],
+            ),
+            (
+                "visible(labels(ref, //main:child), labels(deps, //main:listed))",
+                &["@@dep+//rule:source_group", "@@dep+//rule:subtree"],
+            ),
+            (
+                "visible(labels(ref, //main:caller), labels(ref, //main:exported))",
+                &["@@dep+//rule:exported.bzl"],
+            ),
+        ] {
+            let result = external_wildcard_result(
+                &mut transaction,
+                source,
+                observed,
+                QueryOutputCompletion::Standard,
+            )
+            .await;
+            let result = result.as_ref().as_ref().unwrap();
+            let mut labels = result
+                .labels
+                .iter()
+                .map(|label| label.as_str())
+                .collect::<Vec<_>>();
+            labels.sort_unstable();
+            assert_eq!(labels, expected, "{source}, observed={observed}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn external_starlark_second_rule_invalidity_rejects_the_whole_package() {
     let dice = root_query_dice();
     let mut builder = RootQueryEpochBuilder::external_starlark_edges_package(17);
     builder.file(
         "/workspace/dep/rule/BUILD.bazel",
-        "load(\":defs.bzl\", \"probe\")\npackage(default_visibility = [\"//visibility:public\"])\nprobe(name = \"first\", deps = [])\nprobe(name = \"second\", deps = [], visibility = [\"//visibility:private\"])\n",
+        "load(\":defs.bzl\", \"probe\")\npackage(default_visibility = [\"//visibility:public\"])\nprobe(name = \"first\", deps = [])\nprobe(name = \"second\", deps = [], visibility = [\":missing_group\"])\n",
         17,
     );
     let mut transaction = root_query_transaction(
@@ -6626,7 +6779,7 @@ async fn external_starlark_second_rule_invalidity_rejects_the_whole_package() {
     let error = result.as_ref().as_ref().unwrap_err().to_string();
     assert!(error.contains("second"), "{error}");
     assert!(
-        error.contains("visibility") || error.contains("public"),
+        error.contains("unsupported external package predicate"),
         "{error}"
     );
 }
@@ -7323,6 +7476,7 @@ async fn typed_recursive_query_unions_package_roots_and_replays_package_lifecycl
         tracker.clone(),
         roots(),
         &["//beta"],
+        &["dep"],
     )
     .await;
     let QueryPreparationOutcome::Complete(policy_deleted) =
