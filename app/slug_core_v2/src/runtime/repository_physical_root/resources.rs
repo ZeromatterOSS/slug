@@ -200,7 +200,7 @@ impl RepositoryRootResources {
             peak_backing_bytes: usage.peak_backing,
         }
     }
-    #[cfg_attr(all(test, feature = "native-probe-observer"), track_caller)]
+    #[track_caller]
     pub(in crate::runtime) fn reserve(
         self: &Arc<Self>,
         bytes: usize,
@@ -217,7 +217,8 @@ impl RepositoryRootResources {
         ) && fds <= self.limits.native_fds
             && backing <= self.limits.backing_bytes
             && let Some(archive) = self.archive_replay()
-            && archive.reclaim_mandatory(ReplaySlots { fds, backing })
+            && archive
+                .reclaim_mandatory(ReplaySlots { fds, backing }, std::panic::Location::caller())
         {
             // Reclaim returns owned credits, not a reservation. A concurrent
             // acquirer may win them; the ordinary bank check remains final.

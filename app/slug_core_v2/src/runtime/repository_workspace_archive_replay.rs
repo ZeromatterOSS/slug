@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::os::fd::FromRawFd;
 use std::os::unix::fs::FileExt;
 use std::os::unix::fs::MetadataExt;
+use std::panic::Location;
 use std::sync::Arc;
 use std::sync::Mutex;
 
@@ -67,6 +68,39 @@ pub(in crate::runtime::repository_physical_root) struct ReplayHistory {
     evicted: u16,
     replayed: u16,
     last_eviction_bank: Option<NativeResourceBank>,
+    reclaim: Option<ReclaimWitness>,
+}
+
+#[derive(Clone, Copy)]
+struct ReclaimWitness {
+    site: &'static Location<'static>,
+    left: u64,
+    refunded: u64,
+    eligible: u16,
+}
+
+impl ReplayHistory {
+    fn record_reclaim(
+        &mut self,
+        needed: ReplaySlots,
+        victim: ReplaySlots,
+        earlier_refund: ReplaySlots,
+        eligible: u16,
+        site: &'static Location<'static>,
+    ) {
+        let bank = pressure_bank(needed, victim);
+        let (left, refunded) = match bank {
+            NativeResourceBank::NativeDescriptors => (needed.fds as u64, earlier_refund.fds as u64),
+            _ => (needed.backing, earlier_refund.backing),
+        };
+        self.last_eviction_bank = Some(bank);
+        self.reclaim = Some(ReclaimWitness {
+            site,
+            left,
+            refunded,
+            eligible,
+        });
+    }
 }
 
 impl std::fmt::Debug for ReplayHistory {
@@ -88,7 +122,21 @@ impl std::fmt::Debug for ReplayHistory {
             self.evicted,
             self.recording_evicted,
             self.replayed
-        )
+        )?;
+        if let Some(reclaim) = self.reclaim {
+            let file = reclaim.site.file().rsplit('/').next().unwrap_or("?");
+            let file = file.strip_suffix(".rs").unwrap_or(file);
+            let file = if file.len() <= 32 { file } else { "?" };
+            write!(
+                f,
+                " reclaim={file}:{} left={} freed={} n={}",
+                reclaim.site.line(),
+                reclaim.left,
+                reclaim.refunded,
+                reclaim.eligible
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -150,6 +198,7 @@ impl ArchiveReplay {
     pub(in crate::runtime::repository_physical_root) fn reclaim_mandatory(
         &self,
         requested: ReplaySlots,
+        site: &'static Location<'static>,
     ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
@@ -173,12 +222,21 @@ impl ArchiveReplay {
             .as_ref()
             .map(|(_, _, tar)| tar.credit.replay_slots())
             .unwrap_or_default();
+        // Count the optional owners that can refund either bank in the
+        // initial shortage. Holders with other live Arc owners are excluded.
+        let eligible_for_shortage = |slots: ReplaySlots| {
+            (slots.backing != 0 && needed.backing != 0) || (slots.fds != 0 && needed.fds != 0)
+        };
+        let mut eligible =
+            u16::from(eligible_for_shortage(packed)) + u16::from(eligible_for_shortage(recording));
         let available = state
             .entries
             .iter_mut()
             .filter_map(|(_, tar)| Arc::get_mut(tar))
-            .fold(packed.add(recording), |slots, tar| {
-                slots.add(tar.credit.replay_slots())
+            .fold(packed.add(recording), |total, tar| {
+                let slots = tar.credit.replay_slots();
+                eligible = eligible.saturating_add(u16::from(eligible_for_shortage(slots)));
+                total.add(slots)
             });
         if needed.missing(available).any() {
             return false;
@@ -186,9 +244,11 @@ impl ArchiveReplay {
 
         // Keep the existing packed-first preference. The in-flight packed
         // encoder is elsewhere and cancelling its publication refunds nothing.
+        let mut refunded = ReplaySlots::default();
         if packed.helps(needed) {
             drop(state.packed.take());
             needed = needed.missing(packed);
+            refunded = packed;
         }
         while needed.any() {
             let candidate = state
@@ -211,9 +271,10 @@ impl ArchiveReplay {
             drop(tar);
             if let Some(history) = state.history_mut(Some(digest)) {
                 count(&mut history.evicted);
-                history.last_eviction_bank = Some(pressure_bank(needed, slots));
+                history.record_reclaim(needed, slots, refunded, eligible, site);
             }
             needed = needed.missing(slots);
+            refunded = refunded.add(slots);
         }
         if needed.any() {
             // The decoded writer's file and credit are owned here. Removing
@@ -222,7 +283,7 @@ impl ArchiveReplay {
             drop(tar);
             if let Some(history) = state.history_mut(digest) {
                 count(&mut history.recording_evicted);
-                history.last_eviction_bank = Some(pressure_bank(needed, recording));
+                history.record_reclaim(needed, recording, refunded, eligible, site);
             }
         }
         true
@@ -287,10 +348,12 @@ impl ArchiveReplay {
         if let Some(history) = state.history_mut(parked) {
             count(&mut history.evicted);
             history.last_eviction_bank = Some(bank);
+            history.reclaim = None;
         }
         if let Some(history) = state.history_mut(current) {
             count(&mut history.recording_evicted);
             history.last_eviction_bank = Some(bank);
+            history.reclaim = None;
         }
         // Resource reserve releases its usage lock before calling evict.
         state.entries.clear();
@@ -842,6 +905,43 @@ mod tests {
         drop((pinned, required, owner));
         assert_eq!(resources.snapshot().native_fds, 0);
         assert_eq!(resources.snapshot().backing_bytes, 0);
+    }
+
+    #[test]
+    fn watched_reclaim_reports_remaining_shortage_and_earlier_refund() {
+        let resources = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(1 << 20, 4, 7 * BACKING_STEP).unwrap(),
+        )
+        .unwrap();
+        let owner = resources.enable_archive_replay(3).unwrap();
+        let (large, cheap, in_use) = ([1; 32], [2; 32], [3; 32]);
+        let mut writer = owner.record(Some((large, 40))).unwrap();
+        writer.record(&vec![17; 3 * BACKING_STEP as usize]);
+        writer.publish(large);
+        for digest in [cheap, in_use] {
+            let mut writer = owner.record(None).unwrap();
+            writer.record(b"single backing quantum");
+            writer.publish(digest);
+        }
+        let (pinned, _) = owner.get(&in_use).unwrap();
+
+        let expected_line = line!() + 1;
+        let required = resources.reserve(0, 0, 5 * BACKING_STEP).unwrap();
+        let history = owner.history(large).unwrap();
+        let reclaim = history.reclaim.unwrap();
+        assert_eq!(
+            history.last_eviction_bank,
+            Some(NativeResourceBank::BackingBytes)
+        );
+        assert_eq!(reclaim.site.line(), expected_line);
+        assert_eq!(reclaim.left, 2 * BACKING_STEP);
+        assert_eq!(reclaim.refunded, BACKING_STEP);
+        assert_eq!(reclaim.eligible, 2);
+        assert!(owner.get(&large).is_none());
+        assert!(owner.get(&cheap).is_none());
+        assert!(owner.get(&in_use).is_some());
+        assert!(format!("{history:?}").contains(" left=131072 freed=65536 n=2"));
+        drop((pinned, required));
     }
 
     #[test]
