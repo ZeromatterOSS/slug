@@ -5,6 +5,7 @@ use slug_bzlmod_v2::RepositorySourceSnapshotReservation as Reservation;
 use super::super::process_owner::ProcessLaunch;
 use super::super::process_owner::ReapedCapture;
 use super::super::process_owner::{self};
+use super::super::resources::StandaloneArchiveOpening;
 use super::super::source::CapturedSourceState;
 use super::super::source::SealedSourceSnapshot;
 use super::super::source::SourceRootBuilder;
@@ -62,7 +63,10 @@ impl SourceBootstrap {
             1,
             0,
         )?;
-        let backing = RepositoryRootBacking::new(&resources, RepositoryWorkspaceMode::Archive)?;
+        let backing = RepositoryRootBacking::new_standalone_archive(
+            &resources,
+            StandaloneArchiveOpening::Source(reservation.request().kind()),
+        )?;
         backing.bind_source_claim(&reservation, claim)?;
         Ok(Self {
             root: None,

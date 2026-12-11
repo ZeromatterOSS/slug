@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 use std::sync::Weak;
 
+use slug_bzlmod_v2::RepositorySourceSnapshotKind;
 use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
 
@@ -19,10 +20,31 @@ pub(super) enum SelectedLayerRole {
 }
 
 #[derive(Clone, Copy)]
+pub(super) enum StandaloneArchiveOpening {
+    General,
+    Source(RepositorySourceSnapshotKind),
+}
+
+impl StandaloneArchiveOpening {
+    fn name(self) -> &'static str {
+        match self {
+            Self::General => "open_general",
+            Self::Source(kind) => match kind {
+                RepositorySourceSnapshotKind::Workspace => "open_source_workspace",
+                RepositorySourceSnapshotKind::Local => "open_source_local",
+                RepositorySourceSnapshotKind::Immutable => "open_source_immutable",
+                RepositorySourceSnapshotKind::Builtin => "open_source_builtin",
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum ReplayReserveSite {
     Caller(&'static std::panic::Location<'static>),
     SelectedLayer(SelectedLayerRole),
     ProcessTemporary(RunMode),
+    ArchiveOpening(StandaloneArchiveOpening, u64),
 }
 
 impl std::fmt::Display for ReplayReserveSite {
@@ -40,6 +62,7 @@ impl std::fmt::Display for ReplayReserveSite {
                 SelectedLayerRole::ProjectedArchiveLower => "projected_archive_lower",
             }),
             Self::ProcessTemporary(mode) => write!(f, "process_{mode:?}"),
+            Self::ArchiveOpening(owner, backing) => write!(f, "{}/{backing}", owner.name()),
         }
     }
 }
@@ -717,7 +740,19 @@ impl RepositoryRootBacking {
         resources: &Arc<RepositoryRootResources>,
         mode: RepositoryWorkspaceMode,
     ) -> Result<Arc<Self>, PhysicalRootError> {
-        Self::new_inner(resources, mode, None)
+        Self::new_inner(resources, mode, None, None)
+    }
+
+    pub(super) fn new_standalone_archive(
+        resources: &Arc<RepositoryRootResources>,
+        opening: StandaloneArchiveOpening,
+    ) -> Result<Arc<Self>, PhysicalRootError> {
+        Self::new_inner(
+            resources,
+            RepositoryWorkspaceMode::Archive,
+            None,
+            Some(opening),
+        )
     }
 
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -728,20 +763,30 @@ impl RepositoryRootBacking {
         if !Arc::ptr_eq(resources, &lower.slots.resources) || lower.slots.fds != 0 {
             return Err(PhysicalRootError::Backing);
         }
-        Self::new_inner(resources, RepositoryWorkspaceMode::Archive, Some(lower))
+        Self::new_inner(resources, RepositoryWorkspaceMode::Archive, Some(lower), None)
     }
 
     fn new_inner(
         resources: &Arc<RepositoryRootResources>,
         mode: RepositoryWorkspaceMode,
         archive_lower: Option<Arc<ResourceCredit>>,
+        opening: Option<StandaloneArchiveOpening>,
     ) -> Result<Arc<Self>, PhysicalRootError> {
         let bytes = if archive_lower.is_some() {
             PROJECTED_ARCHIVE_UPPER_QUOTA.0
         } else {
             quota(mode).0
         };
-        let credit = resources.reserve(arc_bytes::<Self>()?, 0, bytes)?;
+        let retained = arc_bytes::<Self>()?;
+        let credit = match opening {
+            Some(owner) => resources.reserve_with_site(
+                retained,
+                0,
+                bytes,
+                ReplayReserveSite::ArchiveOpening(owner, bytes),
+            )?,
+            None => resources.reserve(retained, 0, bytes)?,
+        };
         Ok(Arc::new(Self {
             resources: resources.clone(),
             _archive_lower: archive_lower,

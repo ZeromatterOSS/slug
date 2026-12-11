@@ -5,6 +5,7 @@ use super::super::process_owner::ReapedCapture;
 use super::super::progress::command::NativeProcessAdmission;
 use super::super::progress::command::RepositoryWorkspaceCommand;
 use super::super::progress::command::finalize::NativeViewFinalization;
+use super::super::resources::StandaloneArchiveOpening;
 use super::batch::NativeViewBatch;
 use super::domain::NativeMountDomain;
 use super::quota::ProcessQuotaTransition;
@@ -590,7 +591,10 @@ impl BootstrapLaunch {
             1,
             0,
         )?;
-        let backing = RepositoryRootBacking::new(&resources, RepositoryWorkspaceMode::Archive)?;
+        let backing = RepositoryRootBacking::new_standalone_archive(
+            &resources,
+            StandaloneArchiveOpening::General,
+        )?;
         Ok(Self {
             successor: None,
             root: None,

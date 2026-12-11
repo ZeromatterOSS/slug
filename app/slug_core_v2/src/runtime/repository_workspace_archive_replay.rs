@@ -1227,6 +1227,48 @@ mod tests {
     }
 
     #[test]
+    fn standalone_archive_reclaim_names_opening_owner_and_exact_backing() {
+        use super::super::super::ARCHIVE_BYTES;
+        use super::super::super::resources::RepositoryRootBacking;
+        use super::super::super::resources::StandaloneArchiveOpening;
+        use slug_bzlmod_v2::RepositorySourceSnapshotKind;
+
+        for (opening, expected) in [
+            (StandaloneArchiveOpening::General, "open_general"),
+            (
+                StandaloneArchiveOpening::Source(RepositorySourceSnapshotKind::Immutable),
+                "open_source_immutable",
+            ),
+        ] {
+            let limit = ARCHIVE_BYTES + BACKING_STEP;
+            let resources = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(1 << 20, 4, limit).unwrap(),
+            )
+            .unwrap();
+            let replay = resources.enable_archive_replay(1).unwrap();
+            let held = resources.reserve(0, 0, BACKING_STEP).unwrap();
+            let digest = [1; 32];
+            let mut writer = replay.record(0, Some(digest)).unwrap();
+            writer.record(b"one backing quantum");
+            writer.publish(digest);
+
+            let root = RepositoryRootBacking::new_standalone_archive(&resources, opening).unwrap();
+            let history = replay.history(digest).unwrap();
+            let reclaim = history.reclaim.unwrap();
+            assert_eq!(
+                reclaim.site.to_string(),
+                format!("{expected}/{ARCHIVE_BYTES}")
+            );
+            assert_eq!(reclaim.left, BACKING_STEP);
+            assert_eq!(reclaim.victim_refund, BACKING_STEP);
+            assert_eq!(resources.snapshot().backing_bytes, limit);
+            assert!(replay.get(&digest).is_none());
+            drop((root, held));
+            assert_eq!(resources.snapshot().backing_bytes, 0);
+        }
+    }
+
+    #[test]
     fn watched_reclaim_reports_remaining_shortage_and_earlier_refund() {
         let resources = RepositoryRootResources::new(
             RepositoryRootResourceLimits::new(1 << 20, 4, 7 * BACKING_STEP).unwrap(),
