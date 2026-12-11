@@ -97,6 +97,19 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(graphs["cquery"]["crate_info_shapes"], shape)
         self.assertNotIn("crate_info_shapes", graphs["aquery"])
 
+        terminal = json_line({"error": "cquery_runtime_error", "message": "late receipt refusal"})
+        refused = public_bootstrap.graph_capture(
+            mock.Mock(return_value=subprocess.CompletedProcess([], 2, b"", valid + terminal)),
+            [], [], stage="stage1", report=mock.Mock(), typed=True, verbs=("cquery",),
+        )["cquery"]
+        self.assertEqual(refused["exit"], 2)
+        self.assertEqual(refused["crate_info_shapes_after_refusal"], shape)
+        self.assertNotIn("typed", refused)
+        self.assertNotIn("sha256", refused)
+        too_many_carriers = census(dict(shape, original_carriers=32_768))
+        with self.assertRaises(ValueError):
+            typed.decode_crate_info_shapes(too_many_carriers, None, diagnostic_only=True)
+
         for invalid, rows in (
             (valid + valid, 2),
             (valid.rstrip() + b" " * (2 << 10), 2),

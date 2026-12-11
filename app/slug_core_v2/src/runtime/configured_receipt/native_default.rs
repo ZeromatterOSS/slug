@@ -1,5 +1,6 @@
 //! Typed native DefaultInfo and FilesToRun payloads, including retained runfiles DAGs.
 
+use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::ProviderValue;
@@ -20,9 +21,13 @@ use super::ReceiptConfigurations;
 use super::Written;
 use super::artifact_depsets::ArtifactDepsets;
 use super::write_artifact;
+use super::write_crate_file;
 use super::write_provider_identity;
 
 pub(super) const SECTION: &str = "selected_native_default_payloads";
+// Distinguish the packed provider rows from the original format (tag 1).
+// Auxiliary depset definitions retain tags 2 and 3.
+const PROVIDER_ROW: u16 = 4;
 #[path = "runfiles_auxiliary.rs"]
 mod auxiliary;
 use auxiliary::RunfilesAuxiliary;
@@ -129,15 +134,16 @@ pub(super) fn capture(
                 omissions.record(node, slot, identity, reason);
                 continue;
             }
-            writer.record(1, |row| {
+            writer.record(PROVIDER_ROW, |row| {
                 let node = u32::try_from(node)
                     .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
                 let slot = u32::try_from(slot)
                     .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                row.field(1, |value| value.u32(node))?;
-                row.field(2, |value| value.u32(slot))?;
-                row.field(3, |value| write_provider_identity(value, identity))?;
-                row.field(4, |value| {
+                row.field(1, |value| {
+                    value.bytes_parts([&node.to_be_bytes(), &slot.to_be_bytes()])
+                })?;
+                row.field(2, |value| write_provider_identity(value, identity))?;
+                row.field(3, |value| {
                     let Some(info) = default else {
                         return value.absent();
                     };
@@ -158,7 +164,7 @@ pub(super) fn capture(
                         })
                     })
                 })?;
-                row.field(5, |value| {
+                row.field(4, |value| {
                     write_files_to_run(value, files, configurations, artifacts, &auxiliary)
                 })
             })?;
@@ -181,25 +187,53 @@ fn write_runfiles(
     artifacts: &mut ArtifactDepsets,
     auxiliary: &RunfilesAuxiliary,
 ) -> Written {
-    value.record(1, |row| {
-        row.field(1, |value| artifacts.write_root(value, &runfiles.files))?;
-        row.field(2, |value| {
-            value.u32(auxiliary.symlink_id(&runfiles.symlinks)?)
-        })?;
-        row.field(3, |value| {
-            value.u32(auxiliary.symlink_id(&runfiles.root_symlinks)?)
-        })?;
-        row.field(4, |value| {
-            value.u32(auxiliary.empty_name_id(&runfiles.empty_filenames)?)
-        })?;
-        row.field(5, |value| {
-            value.u32(match runfiles.conflict_policy {
-                RunfilesConflictPolicy::Warn => 1,
-                RunfilesConflictPolicy::Error => 2,
-            })
-        })?;
-        row.field(6, |value| value.text(runfiles.repository_prefix.as_str()))
-    })
+    let roots = [
+        artifacts.register(&runfiles.files)?,
+        auxiliary.symlink_id(&runfiles.symlinks)?,
+        auxiliary.symlink_id(&runfiles.root_symlinks)?,
+        auxiliary.empty_name_id(&runfiles.empty_filenames)?,
+    ];
+    write_runfiles_frame(
+        value,
+        roots,
+        runfiles.conflict_policy,
+        runfiles.repository_prefix.as_str(),
+    )
+}
+
+fn write_runfiles_frame(
+    value: GraphReceiptValue<'_>,
+    roots: [u32; 4],
+    conflict_policy: RunfilesConflictPolicy,
+    repository_prefix: &str,
+) -> Written {
+    // The frame retains the four ordered root ordinals and conflict policy.
+    // Its outer byte length bounds the remaining repository prefix.
+    let roots = roots.map(u32::to_be_bytes);
+    let policy = match conflict_policy {
+        RunfilesConflictPolicy::Warn => 1,
+        RunfilesConflictPolicy::Error => 2,
+    };
+    value.bytes_parts([
+        roots.as_flattened(),
+        &[policy],
+        repository_prefix.as_bytes(),
+    ])
+}
+
+fn write_native_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    // Reuse the lossless regular-File representation. Other output kinds
+    // retain their complete typed record, including the declared kind.
+    match artifact {
+        AnalysisArtifact::Derived { output, .. } if output.kind() != ActionOutputKind::File => {
+            write_artifact(value, artifact, configurations)
+        }
+        _ => write_crate_file(value, artifact, configurations),
+    }
 }
 
 fn write_optional_artifact(
@@ -208,7 +242,9 @@ fn write_optional_artifact(
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
     match artifact {
-        Some(artifact) => value.present(|value| write_artifact(value, artifact, configurations)),
+        Some(artifact) => {
+            value.present(|value| write_native_artifact(value, artifact, configurations))
+        }
         None => value.absent(),
     }
 }
@@ -235,10 +271,10 @@ fn write_files_to_run(
                         write_runfiles(value, &support.runfiles, artifacts, auxiliary)
                     })?;
                     row.field(2, |value| {
-                        write_artifact(value, &support.tree, configurations)
+                        write_native_artifact(value, &support.tree, configurations)
                     })?;
                     row.field(3, |value| {
-                        write_artifact(value, &support.input_manifest, configurations)
+                        write_native_artifact(value, &support.input_manifest, configurations)
                     })?;
                     row.field(4, |value| {
                         write_optional_artifact(value, support.manifest.as_ref(), configurations)
@@ -277,4 +313,60 @@ fn write_files_to_run(
             })
         })
     })
+}
+
+#[test]
+fn runfiles_reference_frame_preserves_exact_roots_and_fixed_visit_debit() {
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    fn digest(
+        visits: usize,
+        roots: [u32; 4],
+        policy: RunfilesConflictPolicy,
+        prefix: &str,
+    ) -> Result<GraphReceiptDigest, GraphReceiptError> {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            SECTION,
+            GraphReceiptLimits::new(1, visits, 1024, 20),
+        )?;
+        writer.record(PROVIDER_ROW, |row| {
+            row.field(1, |value| {
+                write_runfiles_frame(value, roots, policy, prefix)
+            })
+        })?;
+        writer.finish()
+    }
+
+    let roots = [0, 265, 17, 265];
+    let policy = RunfilesConflictPolicy::Warn;
+    let baseline = digest(3, roots, policy, "_main").unwrap();
+    assert_eq!(baseline.visits, 3);
+    assert_eq!(
+        digest(2, roots, policy, "_main").unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+    assert_eq!(
+        digest(3, roots, policy, "_main").unwrap().sha256,
+        baseline.sha256
+    );
+    for slot in 0..roots.len() {
+        let mut changed = roots;
+        changed[slot] ^= 256;
+        assert_ne!(
+            digest(3, changed, policy, "_main").unwrap().sha256,
+            baseline.sha256
+        );
+    }
+    assert_ne!(
+        digest(3, roots, RunfilesConflictPolicy::Error, "_main")
+            .unwrap()
+            .sha256,
+        baseline.sha256,
+    );
+    assert_ne!(
+        digest(3, roots, policy, "_main2").unwrap().sha256,
+        baseline.sha256
+    );
 }

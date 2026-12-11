@@ -873,20 +873,15 @@ impl Daemon {
                     format_cquery_starlark_file(evaluation, &name, &source)
                 }
                 crate::server::CqueryOutput::Graph => {
-                    let stderr = if slug_graph_receipt {
-                        match evaluation.bootstrap_graph_receipt_stderr() {
-                            Ok(stderr) => stderr,
-                            Err(error) => {
-                                return TerminalOutput::new(
-                                    error.exit_code(),
-                                    String::new(),
-                                    cquery_error_json(&error, invalidated),
-                                );
-                            }
+                    let mut stderr = String::new();
+                    if slug_graph_receipt {
+                        if let Err(error) =
+                            evaluation.write_bootstrap_graph_receipt_stderr(&mut stderr)
+                        {
+                            stderr.push_str(&cquery_error_json(&error, invalidated));
+                            return TerminalOutput::new(error.exit_code(), String::new(), stderr);
                         }
-                    } else {
-                        String::new()
-                    };
+                    }
                     TerminalOutput::new(0, evaluation.graph_stdout(), stderr)
                 }
             },

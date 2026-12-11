@@ -234,7 +234,7 @@ _CRATE_SHAPE_KINDS = {
 }
 
 
-def decode_crate_info_shapes(stderr, expected_rows):
+def decode_crate_info_shapes(stderr, expected_rows, *, diagnostic_only=False):
     """Read the optional fixed census independently of graph qualification."""
     marker = b"\n" + _CRATE_SHAPE_PREFIX
     if stderr.startswith(_CRATE_SHAPE_PREFIX):
@@ -263,10 +263,14 @@ def decode_crate_info_shapes(stderr, expected_rows):
             or type(record["version"]) is not int or record["version"] != 1
             or record["verb"] != "cquery"):
         raise ValueError("invalid CrateInfo census schema")
+    if any(type(record[key]) is not int or not 0 <= record[key] <= _CRATE_SHAPE_MAX_ROWS
+           for key in carriers):
+        raise ValueError("invalid CrateInfo census carrier total")
+    carrier_total = sum(record[key] for key in carriers)
+    if diagnostic_only and expected_rows is None:
+        expected_rows = carrier_total
     if (type(expected_rows) is not int or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
-            or any(type(record[key]) is not int or not 0 <= record[key] <= expected_rows
-                   for key in carriers)
-            or sum(record[key] for key in carriers) != expected_rows):
+            or carrier_total != expected_rows):
         raise ValueError("invalid CrateInfo census carrier total")
     fields = record["fields"]
     if not isinstance(fields, dict) or set(fields) != _CRATE_SHAPE_FIELDS:

@@ -877,6 +877,20 @@ struct CrateInfoShapes {
 }
 
 impl CrateInfoShapes {
+    fn seal(
+        self,
+        section: CqueryReceiptSection,
+        completed: &mut Option<Self>,
+    ) -> ReceiptResult<GraphReceiptDigest> {
+        let digest = section.finish()?;
+        debug_assert_eq!(
+            digest.rows,
+            (self.original_carriers + self.native_carriers) as usize
+        );
+        *completed = Some(self);
+        Ok(digest)
+    }
+
     // The caller has already emitted one counted CrateInfo row. This census
     // borrows at most five roots, does not walk edges or inspect any leaf value,
     // and does not credit fields or claim original/Depset identity equality.
@@ -1085,23 +1099,54 @@ pub(super) struct CqueryGraphReceipt {
     native_default: native_default::NativeDefaultReceipt,
     pub(super) provider_payloads_unprojected: usize,
     provider_omissions: ProviderOmissions,
-    crate_info_shapes: CrateInfoShapes,
 }
 
 impl CqueryCommandEvaluation {
     /// Project bounded receipt sections from this accepted configured selection.
     pub fn bootstrap_graph_receipt_stderr(&self) -> Result<String, CqueryCommandError> {
-        let receipt = cquery_receipt(self).map_err(CqueryCommandError::infrastructure)?;
+        let mut stderr = String::new();
+        self.write_bootstrap_graph_receipt_stderr(&mut stderr)?;
+        Ok(stderr)
+    }
+
+    /// Append a completed graph receipt, or a completed shape census on error.
+    /// The caller retains the original error and owns terminal rendering.
+    #[doc(hidden)]
+    pub fn write_bootstrap_graph_receipt_stderr(
+        &self,
+        stderr: &mut String,
+    ) -> Result<(), CqueryCommandError> {
+        append_cquery_graph_receipt(stderr, |completed| cquery_receipt(self, completed))
+    }
+}
+
+fn append_cquery_graph_receipt(
+    stderr: &mut String,
+    project: impl FnOnce(&mut Option<CrateInfoShapes>) -> ReceiptResult<CqueryGraphReceipt>,
+) -> Result<(), CqueryCommandError> {
+    let mut completed = None;
+    let projected = project(&mut completed)
+        .map_err(CqueryCommandError::infrastructure)
+        .and_then(CqueryGraphReceipt::receipt_stderr)
+        .map(|receipt| stderr.push_str(&receipt));
+    if let Some(shapes) = completed {
+        shapes.write_stderr(stderr);
+    }
+    projected
+}
+
+impl CqueryGraphReceipt {
+    fn receipt_stderr(self) -> Result<String, CqueryCommandError> {
         let mut stderr = String::new();
         for (section, digest) in [
-            (CONFIGURATION_SECTION, receipt.configurations),
-            (RETAINED_EDGES_SECTION, receipt.topology),
-            (FILTERED_TOPOLOGY_SECTION, receipt.filtered_topology),
-            (PROVIDER_IDENTITY_SECTION, receipt.provider_identities),
-            (CRATE_INFO_FIELD_SECTION, receipt.crate_info_fields),
-            (OUTPUT_GROUP_ROOT_SECTION, receipt.output_group_roots),
-            (artifact_depsets::SECTION, receipt.artifact_depsets),
-            (native_default::SECTION, receipt.native_default.digest),
+            (CONFIGURATION_SECTION, self.configurations),
+            (RETAINED_EDGES_SECTION, self.topology),
+            (FILTERED_TOPOLOGY_SECTION, self.filtered_topology),
+            (PROVIDER_IDENTITY_SECTION, self.provider_identities),
+            (CRATE_INFO_FIELD_SECTION, self.crate_info_fields),
+            (OUTPUT_GROUP_ROOT_SECTION, self.output_group_roots),
+            (artifact_depsets::SECTION, self.artifact_depsets),
+            (native_default::SECTION, self.native_default.digest),
         ] {
             let row = digest
                 .terminal_json(GraphReceiptVerb::Cquery, section)
@@ -1116,14 +1161,13 @@ impl CqueryCommandEvaluation {
                 r#""native_default_wrappers_unprojected":{}}}}}"#,
             ),
             GRAPH_RECEIPT_VERSION,
-            receipt.provider_payloads_unprojected,
-            receipt.native_default.auxiliary_unprojected,
-            receipt.native_default.artifact_provenance_unprojected,
-            receipt.native_default.wrappers_unprojected,
+            self.provider_payloads_unprojected,
+            self.native_default.auxiliary_unprojected,
+            self.native_default.artifact_provenance_unprojected,
+            self.native_default.wrappers_unprojected,
         )
         .unwrap();
-        receipt.provider_omissions.write_stderr(&mut stderr);
-        receipt.crate_info_shapes.write_stderr(&mut stderr);
+        self.provider_omissions.write_stderr(&mut stderr);
         Ok(stderr)
     }
 }
@@ -1318,8 +1362,9 @@ fn write_run_environment_payload(
     })
 }
 
-pub(super) fn cquery_receipt(
+fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
+    completed_shapes: &mut Option<CrateInfoShapes>,
 ) -> ReceiptResult<CqueryGraphReceipt> {
     let mut configurations = ReceiptConfigurations::default();
     // Keep selected node configuration IDs ahead of retained-only endpoints.
@@ -1508,7 +1553,7 @@ pub(super) fn cquery_receipt(
         &configurations.rows[..selected_configurations],
     )?;
     let provider_identities = provider_identities.finish()?;
-    let crate_info_fields = crate_info_fields.finish()?;
+    let crate_info_fields = crate_info_shapes.seal(crate_info_fields, completed_shapes)?;
     let output_group_roots = output_group_roots.finish()?;
     let sealed = [
         topology,
@@ -1558,9 +1603,53 @@ pub(super) fn cquery_receipt(
         artifact_depsets,
         provider_payloads_unprojected: provider_payloads_unprojected - native_default.projected,
         provider_omissions,
-        crate_info_shapes,
         native_default,
     })
+}
+
+#[test]
+fn cquery_late_receipt_error_preserves_only_finished_crate_info_census() {
+    let mut stderr = String::new();
+    let refusal = |completed: &mut Option<CrateInfoShapes>| {
+        let mut section = CqueryReceiptSection::new(
+            CRATE_INFO_FIELD_SECTION,
+            GraphReceiptLimits::new(1, 3, 1024, 3),
+        )?;
+        section.record(1, |row| row.field(1, |value| value.u32(0)))?;
+        let mut shapes = CrateInfoShapes::default();
+        shapes.record(&ProviderOccurrence::empty(rust_crate_info_identity()));
+        shapes.seal(section, completed)?;
+
+        // Fail the following section at its actual header-admission boundary.
+        CqueryReceiptSection::new(native_default::SECTION, GraphReceiptLimits::new(1, 1, 0, 3))?;
+        unreachable!("the native-default section has no byte allowance")
+    };
+    let error = append_cquery_graph_receipt(&mut stderr, refusal).unwrap_err();
+    let refusal = CqueryReceiptFailure::section(
+        native_default::SECTION,
+        GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+    );
+    assert_eq!(error, CqueryCommandError::infrastructure(refusal));
+    assert_eq!(error.exit_code(), 2);
+    let record: serde_json::Value = serde_json::from_str(&stderr).unwrap();
+    assert_eq!(record["slug_graph_crate_info_shapes"]["native_carriers"], 1);
+    assert_eq!(stderr.lines().count(), 1);
+
+    let mut stderr = String::new();
+    let early = append_cquery_graph_receipt(&mut stderr, |_| {
+        CqueryReceiptSection::new(
+            CRATE_INFO_FIELD_SECTION,
+            GraphReceiptLimits::new(1, 1, 0, 3),
+        )?;
+        unreachable!("the CrateInfo section has no byte allowance")
+    })
+    .unwrap_err();
+    let refusal = CqueryReceiptFailure::section(
+        CRATE_INFO_FIELD_SECTION,
+        GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+    );
+    assert_eq!(early, CqueryCommandError::infrastructure(refusal));
+    assert!(stderr.is_empty());
 }
 
 #[test]

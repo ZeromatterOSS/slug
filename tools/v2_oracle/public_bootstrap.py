@@ -499,16 +499,6 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                         row["typed"] = {"sections": sections, "coverage": coverage}
                     except ValueError as error:
                         row["typed"] = {"error": str(error)[-300:]}
-                    else:
-                        if verb == "cquery":
-                            crate_rows = sections.get("selected_rules_rust_crate_fields", {}).get("rows")
-                            try:
-                                shapes = decode_crate_info_shapes(result.stderr, crate_rows)
-                            except ValueError:
-                                row["crate_info_shapes_error"] = True
-                            else:
-                                if shapes is not None:
-                                    row["crate_info_shapes"] = shapes
                     if verb == "aquery":
                         try:
                             row["rustc_parameter_projection"] = decode_rustc_parameter_projection(result.stderr)
@@ -522,6 +512,19 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                     else:
                         if omissions is not None:
                             row["omission_diagnostics"] = omissions
+            if typed and verb == "cquery":
+                sections = row.get("typed", {}).get("sections")
+                refused = result.returncode != 0 and not result.stdout
+                if sections is not None or refused:
+                    crate_rows = (sections or {}).get("selected_rules_rust_crate_fields", {}).get("rows")
+                    try:
+                        shapes = decode_crate_info_shapes(result.stderr, crate_rows, diagnostic_only=refused)
+                    except ValueError:
+                        row["crate_info_shapes_error"] = True
+                    else:
+                        if shapes is not None:
+                            field = "crate_info_shapes_after_refusal" if refused else "crate_info_shapes"
+                            row[field] = shapes
         evidence[verb] = row
         report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
     return evidence
