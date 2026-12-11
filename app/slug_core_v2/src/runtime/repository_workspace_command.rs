@@ -1978,6 +1978,11 @@ impl RepositoryWorkspaceCommand {
         }
         let slot = self.root_slot(reservation)?;
         self.compare_transcript(slot)?;
+        let progress = self.roots[slot]
+            .progress
+            .as_ref()
+            .ok_or(PhysicalRootError::Reservation)?;
+        let shared_transcript = progress.shared_transcript_owned_bytes(expected.transcript())?;
         let bodies = self.materialization_body_candidates(&request, scope, active)?;
         let storage = request
             .general_workspace_body_covered_storage_partition()
@@ -1991,30 +1996,37 @@ impl RepositoryWorkspaceCommand {
         } else {
             storage.total_bytes().map_err(PhysicalRootError::Protocol)?
         };
+        let bytes = bytes
+            .checked_sub(shared_transcript.unwrap_or(0))
+            .ok_or(PhysicalRootError::Reservation)?;
         let credit = self.resources.reserve(add(bytes, envelope_bytes)?, 0, 0)?;
         let admission = MaterializationSealAdmission {
             request,
             command: self,
-            _bodies: bodies,
+            bodies,
             slot,
-            _credit: credit,
+            shared_transcript,
+            credit,
         };
-        let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
-            &admission.request.kind
-        else {
-            unreachable!()
-        };
-        let progress = admission.command.roots[slot]
-            .progress
-            .as_ref()
-            .ok_or(PhysicalRootError::Reservation)?;
-        if !ViewComparison::new(&admission.command.resources, scope, active)?
-            .transcript_equal(expected.transcript(), progress.transcript())?
-        {
-            return Err(PhysicalRootError::Protocol(
-                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
-            ));
+        if shared_transcript.is_none() {
+            let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
+                &admission.request.kind
+            else {
+                unreachable!()
+            };
+            let progress = admission.command.roots[slot]
+                .progress
+                .as_ref()
+                .ok_or(PhysicalRootError::Reservation)?;
+            if !ViewComparison::new(&admission.command.resources, scope, active)?
+                .transcript_equal(expected.transcript(), progress.transcript())?
+            {
+                return Err(PhysicalRootError::Protocol(
+                    slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+                ));
+            }
         }
+        check(scope, active)?;
         Ok(admission)
     }
     pub(in crate::runtime) fn seal_root(
@@ -2052,10 +2064,11 @@ mod backing_inventory;
 struct MaterializationSealAdmission {
     request: Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>,
     command: RepositoryWorkspaceCommand,
-    _bodies: NativeBodyCandidates,
+    bodies: NativeBodyCandidates,
     slot: usize,
+    shared_transcript: Option<usize>,
     // Retire the incoming allocation guard after the request and its body owners.
-    _credit: ResourceCredit,
+    credit: ResourceCredit,
 }
 
 #[cfg(any(test, all(target_arch = "x86_64", target_pointer_width = "64")))]
@@ -2084,10 +2097,9 @@ impl MaterializationSealAdmission {
         else {
             unreachable!()
         };
-        // Cover the exact structural comparison used to select the native graph.
-        let comparison = ViewComparison::new(&resources, scope, active)?;
         struct CreditedRequest {
             request: Arc<slug_bzlmod_v2::RepositoryMaterializationRequest>,
+            final_state_storage: Option<seal::FinalizedStateStorage>,
             bodies: NativeBodyCandidates,
             credit: ResourceCredit,
         }
@@ -2098,81 +2110,95 @@ impl MaterializationSealAdmission {
             return Err(PhysicalRootError::Reservation);
         }
         command.check_transcript_body_coverage(progress.transcript(), scope, active)?;
-        let terminal_copy = if Arc::ptr_eq(
-            expected.transcript().current(),
-            progress.transcript().current(),
-        ) {
-            0
+        let history_control = add(
+            arc_bytes::<NativeWorkspaceHistoryGuard>()?,
+            std::mem::size_of::<super::super::SealedWorkspaceMaterialization>(),
+        )?;
+        let (request, bodies, credit, exact_retained) = if let Some(history_bytes) =
+            self.shared_transcript
+        {
+            if progress.shared_transcript_owned_bytes(expected.transcript())? != Some(history_bytes)
+            {
+                return Err(PhysicalRootError::Reservation);
+            }
+            // Retain the existing exact request. The progress owner already
+            // covers its history, and the incoming credit covers the remainder.
+            self.credit.grow_bytes(history_control)?;
+            let retained = add(self.credit.bytes.charged_bytes(), history_bytes)?;
+            (self.request, self.bodies, self.credit, Some(retained))
         } else {
-            expected
-                .terminal_state_copy_storage_bytes()
-                .map_err(PhysicalRootError::Protocol)?
-        };
-        let canonical_bytes = add(
-            progress
-                .transcript()
-                .realization_body_covered_storage_partition()
-                .map_err(PhysicalRootError::Protocol)?
-                .owned_bytes(),
-            add(
-                terminal_copy,
+            // A foreign but equal request needs separately admitted
+            // construction and full replacement credit.
+            let comparison = ViewComparison::new(&resources, scope, active)?;
+            let terminal_copy = if Arc::ptr_eq(
+                expected.transcript().current(),
+                progress.transcript().current(),
+            ) {
+                0
+            } else {
+                expected
+                    .terminal_state_copy_storage_bytes()
+                    .map_err(PhysicalRootError::Protocol)?
+            };
+            let canonical_bytes = add(
+                progress
+                    .transcript()
+                    .realization_body_covered_storage_partition()
+                    .map_err(PhysicalRootError::Protocol)?
+                    .owned_bytes(),
                 add(
-                    self.request
-                        .repo_spec
-                        .workspace_retained_storage_bytes()
-                        .map_err(PhysicalRootError::Protocol)?,
+                    terminal_copy,
                     add(
-                        arc_bytes::<slug_bzlmod_v2::RepositoryMaterializationRequest>()?,
-                        arc_bytes::<NativeWorkspaceHistoryGuard>()?,
+                        self.request
+                            .repo_spec
+                            .workspace_retained_storage_bytes()
+                            .map_err(PhysicalRootError::Protocol)?,
+                        add(
+                            arc_bytes::<slug_bzlmod_v2::RepositoryMaterializationRequest>()?,
+                            arc_bytes::<NativeWorkspaceHistoryGuard>()?,
+                        )?,
                     )?,
                 )?,
-            )?,
-        )?;
-        let _construction = resources.reserve(canonical_bytes, 0, 0)?;
-        // Rebind only after full history equality to retain the native graph.
-        // Comparison working credit also covers the pure foreign-body fallback.
-        let canonical = expected
-            .canonicalized_for(progress.transcript())
-            .map_err(PhysicalRootError::Protocol)?;
-        drop(comparison);
-        let request = Arc::new(slug_bzlmod_v2::RepositoryMaterializationRequest {
-            id: self.request.id.clone(),
-            repo_spec: self.request.repo_spec.clone(),
-            kind: slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(canonical),
-        });
-        let owned = request
-            .general_workspace_body_covered_storage_partition()
-            .map_err(PhysicalRootError::Protocol)?
-            .owned_bytes();
-        let credit = resources.reserve(
-            add(
-                owned,
-                add(
-                    arc_bytes::<NativeWorkspaceHistoryGuard>()?,
-                    std::mem::size_of::<super::super::SealedWorkspaceMaterialization>(),
-                )?,
-            )?,
-            0,
-            0,
-        )?;
-        let mut bodies = command.materialization_body_candidates(&request, scope, active)?;
+            )?;
+            let _construction = resources.reserve(canonical_bytes, 0, 0)?;
+            // Complete structural equality still controls rehoming, including
+            // the pure fallback that reads distinct packed allocations.
+            let canonical = expected
+                .canonicalized_for(progress.transcript())
+                .map_err(PhysicalRootError::Protocol)?;
+            drop(comparison);
+            let request = Arc::new(slug_bzlmod_v2::RepositoryMaterializationRequest {
+                id: self.request.id.clone(),
+                repo_spec: self.request.repo_spec.clone(),
+                kind: slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(canonical),
+            });
+            let owned = request
+                .general_workspace_body_covered_storage_partition()
+                .map_err(PhysicalRootError::Protocol)?
+                .owned_bytes();
+            let credit = resources.reserve(add(owned, history_control)?, 0, 0)?;
+            let bodies = command.materialization_body_candidates(&request, scope, active)?;
+            drop(self.request);
+            drop(self.bodies);
+            drop(self.credit);
+            (request, bodies, credit, None)
+        };
+        let mut retained = CreditedRequest {
+            request,
+            final_state_storage: None,
+            bodies,
+            credit,
+        };
         if let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
-            &request.kind
+            &retained.request.kind
             && let Some(entry) = realization.created_repo_boundary()
         {
             let RepositoryWorkspaceNode::File(body) = entry.node() else {
                 return Err(PhysicalRootError::Reservation);
             };
-            let ledger = bodies.ledger().clone();
-            ledger.commit_canonical(&mut bodies, |visit| visit(body), active)?;
+            let ledger = retained.bodies.ledger().clone();
+            ledger.commit_canonical(&mut retained.bodies, |visit| visit(body), active)?;
         }
-        let retained = CreditedRequest {
-            request,
-            bodies,
-            credit,
-        };
-        drop(self.request);
-        drop(self._bodies);
         let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(expected) =
             &retained.request.kind
         else {
@@ -2180,20 +2206,55 @@ impl MaterializationSealAdmission {
         };
         drop(command.roots[slot].initial.take());
         drop(command.roots[slot].lease.take());
+        let dependencies = command
+            .source_dependencies
+            .for_transcript(expected.transcript(), &command.resources)?;
+        if exact_retained.is_some() {
+            // Keep the writer's charge behind the borrowed request on all
+            // refusal paths until the request has taken over that charge.
+            command.roots[slot]
+                .progress
+                .as_mut()
+                .ok_or(PhysicalRootError::Reservation)?
+                .transfer_transcript_bytes(&mut retained.credit)?;
+        }
         let progress = command.roots[slot]
             .progress
             .take()
             .ok_or(PhysicalRootError::Reservation)?;
-        let dependencies = command
-            .source_dependencies
-            .for_transcript(expected.transcript(), &command.resources)?;
-        let root = progress.seal_realization(expected, scope, active)?;
+        let root = if let Some(bytes) = exact_retained {
+            // Split the shared cells before verification. Keep them charged
+            // under the request while the root's independent coverage is armed.
+            retained.final_state_storage = seal::FinalizedStateStorage::from_history(
+                expected.final_state(),
+                &mut retained.credit,
+            )?;
+            let root = progress.seal_shared_realization(
+                expected,
+                retained.final_state_storage.clone(),
+                scope,
+                active,
+            )?;
+            let shared = retained
+                .final_state_storage
+                .as_ref()
+                .map_or(0, seal::FinalizedStateStorage::shared_bytes);
+            retained.credit.shrink_retained_to(
+                bytes
+                    .checked_sub(shared)
+                    .ok_or(PhysicalRootError::Reservation)?,
+            )?;
+            root
+        } else {
+            progress.seal_realization(expected, scope, active)?
+        };
         let sealed = super::super::SealedWorkspaceMaterialization::from_command(
             retained.request,
             root,
             NativeWorkspaceHistoryGuard::new_with_bodies(
                 dependencies,
                 retained.bodies.ledger().clone(),
+                retained.final_state_storage,
                 retained.credit,
             ),
         );

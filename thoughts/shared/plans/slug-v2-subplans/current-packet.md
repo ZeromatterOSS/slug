@@ -74,7 +74,7 @@ Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
 guard covers the single scratch directory, which retires after the gate.
 The driver checks cold identity before warm replay and rejects unclaimed outputs.
 The CAS witness compares bounded Directory archives and the Rustc parameter slot.
-Typed graph receipts preserve order and name omissions. Seven O3 and 45 workflow checks pass.
+Typed graph receipts preserve order and name omissions. The workflow suite has 46 checks.
 
 The O3 release embeds the reviewed helper, worker, admission and worker pin.
 Bazel verifies three pruned Rustix trees and 319 executed Rustc parameter lines.
@@ -83,16 +83,16 @@ the consumed tree and library. Both exclude the probe and match Bazel's cfg
 flags and empty environment. The single scratch retires. Quiet finalization
 reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 
-At `1180cbc8c`, pinned Bazel 9.2 Stage 0 builds the O3 release in 260.34 s and
-passes both startup routes. Stages 1 and 2 complete 2,589 verified cold REAPI
-misses each, zero direct-local actions, in 3,955.27 s and 3,969.23 s. Stage 2
-launches the exact Stage 1 ELF. Both publish the same five-row inventory and
-14-entry manifest, with ELF `bdf958f62949cb60dfbcd1aa79cf94e6356cd7995ca7b82543c60e833a44d2d5/95019520`.
-Producer order matches. Forty Action input roots differ. At slot 767, two
-195-action cold replays trace differing Rustix probe bytes to one build-script
-Action. The Rustix library and final Rustc parameters match. Both Queries refuse
-the 4,194,816-byte finalizer capture after Execute 1. Cquery, Aquery and warm
-Build fail admission before REAPI. The single scratch scope retires.
+At `9fa2e6c79`, Bazel 9.2 builds Stage 0 in 255.47 s and both startup routes pass.
+The O3 Slug stages complete 2,589 verified cold misses each in 3,828.88 s and
+3,829.81 s, with exact cache membership and zero direct-local actions. The
+five-row inventory, 14-entry manifest and ELF match across both stages.
+The final Rustc Action and 319 parameter lines match. Producer order matches.
+Four input roots differ, first at slot 784. The Directory comparison reaches
+the capture frontier. Warm Build and Query exhaust retained history
+credit at finalization. Later graph commands refuse the exact 64 MiB XZ
+dictionary allocation. The scratch retires. Seven O3 controls verify shared
+history and final-state credit, comparison memo growth and replay eviction.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

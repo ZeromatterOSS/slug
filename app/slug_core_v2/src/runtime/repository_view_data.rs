@@ -421,6 +421,8 @@ impl CoveredWorkspaceRequest {
 /// have no edge to request histories or setup controllers.
 #[derive(Debug)]
 pub(in crate::runtime) struct NativeWorkspaceHistoryGuard {
+    // Retire the state Arc while its dependency and body coverage is live.
+    _final_state_storage: Option<seal::FinalizedStateStorage>,
     dependencies: Arc<NativeReadViewDependencies>,
     _bodies: Option<Arc<NativeBodyLedger>>,
     _credit: ResourceCredit,
@@ -434,6 +436,7 @@ impl NativeWorkspaceHistoryGuard {
         credit: ResourceCredit,
     ) -> Arc<Self> {
         Arc::new(Self {
+            _final_state_storage: None,
             dependencies,
             _bodies: None,
             _credit: credit,
@@ -442,9 +445,11 @@ impl NativeWorkspaceHistoryGuard {
     pub(super) fn new_with_bodies(
         dependencies: Arc<NativeReadViewDependencies>,
         bodies: Arc<NativeBodyLedger>,
+        final_state_storage: Option<seal::FinalizedStateStorage>,
         credit: ResourceCredit,
     ) -> Arc<Self> {
         Arc::new(Self {
+            _final_state_storage: final_state_storage,
             dependencies,
             _bodies: Some(bodies),
             _credit: credit,

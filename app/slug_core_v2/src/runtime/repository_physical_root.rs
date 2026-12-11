@@ -364,8 +364,10 @@ pub(in crate::runtime) struct RepositoryPhysicalRoot {
     frozen_archive_quota: Option<FrozenArchiveQuota>,
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
     frozen_process: Option<FrozenProcessBacking>,
-    source_dependencies: Arc<NativeReadViewDependencies>,
     pinned_archive_content_identity: Option<PinnedArchiveContentIdentity>,
+    // Drop the last final-state Arc before releasing its body and Source guards.
+    _final_state_storage: Option<seal::FinalizedStateStorage>,
+    source_dependencies: Arc<NativeReadViewDependencies>,
     archive_emission_origins: Option<archive_emission::ArchiveEmissionOrigins>,
     // Only final-state allocations; complete historical bodies have a separate
     // native request guard. State payloads retire before these shared leases.
@@ -588,7 +590,7 @@ impl RepositoryPhysicalRootBuilder {
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         let dependencies = NativeReadViewDependencies::empty(&self.resources, 0)?;
-        seal::seal(self, realization, dependencies, None, scope, active)
+        seal::seal(self, realization, dependencies, None, None, scope, active)
     }
     fn seal_with_dependencies(
         self,
@@ -597,17 +599,26 @@ impl RepositoryPhysicalRootBuilder {
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
-        seal::seal(self, realization, dependencies, None, scope, active)
+        seal::seal(self, realization, dependencies, None, None, scope, active)
     }
     fn seal_with_body_coverage(
         self,
         realization: &RepositoryWorkspaceRealization,
         dependencies: Arc<NativeReadViewDependencies>,
         bodies: NativeBodySet,
+        final_state_storage: Option<seal::FinalizedStateStorage>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
-        seal::seal(self, realization, dependencies, Some(bodies), scope, active)
+        seal::seal(
+            self,
+            realization,
+            dependencies,
+            Some(bodies),
+            final_state_storage,
+            scope,
+            active,
+        )
     }
 }
 impl RepositoryPhysicalRoot {

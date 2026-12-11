@@ -418,6 +418,7 @@ impl DecodedTar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::repository_physical_root::NativeResourceBank;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 
     fn bank() -> Arc<RepositoryRootResources> {
@@ -470,6 +471,20 @@ mod tests {
         assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
         assert_eq!(resources.snapshot().native_fds, 1);
         drop(stored);
+
+        let retained = resources.snapshot().retained_bytes;
+        assert!(matches!(
+            resources.reserve(1024 * 1024, 0, 0),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                ..
+            }) if used == retained as u64
+        ));
+        assert!(owner.get(&digest).is_some());
+        assert_eq!(resources.snapshot().backing_bytes, BACKING_STEP);
+        assert_eq!(resources.snapshot().native_fds, 1);
+
         let required = resources.reserve(0, 0, BACKING_STEP).unwrap();
         assert!(owner.get(&digest).is_none());
         assert_eq!(resources.snapshot().native_fds, 0);

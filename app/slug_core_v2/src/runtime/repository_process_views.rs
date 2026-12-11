@@ -361,11 +361,14 @@ impl FinalizedRepositoryView {
             return Err(MountLeaseError::Request);
         }
         let (request, root, credit) = sealed.into_parts();
+        // A failed bind drops the request before its history guard. Move the
+        // root separately so an archive can still substitute its detached FD.
+        let history = (request, credit);
         let view =
             Self::from_sealed_mount(ViewDataRoot::Workspace(root), mount, domain, scope, active)?;
         let root = view.data_root().ok_or(MountLeaseError::Request)?.clone();
         Ok((
-            SealedWorkspaceMaterialization::from_command(request, root, credit),
+            SealedWorkspaceMaterialization::from_command(history.0, root, history.1),
             view,
         ))
     }

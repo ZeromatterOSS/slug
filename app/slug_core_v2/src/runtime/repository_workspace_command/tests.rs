@@ -391,7 +391,12 @@ fn native_command_seal_retires_seed_and_exact_replay_keeps_epoch_unchanged() {
 #[test]
 #[ignore = "requires actual archive root/initial seed under trusted Rust bwrap fixture"]
 fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_history() {
-    for extra_history in [false, true] {
+    for (native_input, extra_history, tight) in [
+        (true, false, true),
+        (false, false, true),
+        (false, false, false),
+        (false, true, false),
+    ] {
         let fixture = tempfile::Builder::new()
             .prefix("slug-wp425-rolling-")
             .tempdir()
@@ -429,19 +434,69 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             .unwrap();
         let native = &command.epoch().transcripts().unwrap()[0];
         let native_state = native.current().clone();
-        let (foreign, weak) = super::super::tests::foreign_file_realization(native, extra_history);
-        let identity = native.realize(1).unwrap().source_identity().clone();
-        assert_eq!(foreign.source_identity(), &identity);
+        let native_realization = native.realize(1).unwrap();
+        let identity = native_realization.source_identity().clone();
+        let history = native
+            .body_covered_storage_partition()
+            .unwrap()
+            .owned_bytes();
+        let (realization, weak) = if native_input {
+            (native_realization, None)
+        } else {
+            let (foreign, weak) =
+                super::super::tests::foreign_file_realization(native, extra_history);
+            (foreign, Some(weak))
+        };
+        assert_eq!(realization.source_identity(), &identity);
         let request = Arc::new(slug_bzlmod_v2::RepositoryMaterializationRequest {
             id: slug_bzlmod_v2::RepositoryMaterializationRequestId {
                 workspace: selected.workspace().clone(),
                 canonical_repo: selected.repository().clone(),
             },
             repo_spec: selected.expected_repo_spec().as_ref().clone(),
-            kind: slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(foreign),
+            kind: slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization),
         });
         let counters = scope.snapshot();
-        let result = command.seal_for_materialization(request.clone(), &scope, &|| true);
+        let incoming = request
+            .general_workspace_body_covered_storage_partition()
+            .unwrap()
+            .total_bytes()
+            .unwrap();
+        let filler = tight.then(|| {
+            const LIMIT: usize = 8 * 1024 * 1024; // The fixture bank in resources().
+            let before = bank.snapshot().retained_bytes;
+            let candidates = command
+                .materialization_body_candidates(&request, &scope, &|| true)
+                .unwrap();
+            let candidate_bytes = bank.snapshot().retained_bytes - before;
+            drop(candidates);
+            bank.reserve(
+                LIMIT - before - candidate_bytes - (incoming - history),
+                0,
+                0,
+            )
+            .unwrap()
+        });
+        let admission = command.admit_materialization_seal(request.clone(), &scope, &|| true, 0);
+        if tight && !native_input {
+            assert!(matches!(admission, Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, requested, ..
+            }) if requested as usize == incoming));
+            drop((request, native_state, filler, producer));
+            assert!(weak.is_none_or(|weak| weak.upgrade().is_none()));
+            release(&bank, baseline, fd);
+            continue;
+        }
+        // Finalization owns independent physical verification scratch.
+        drop(filler);
+        let result = admission.and_then(|admission| {
+            assert_eq!(
+                admission.credit.bytes.charged_bytes(),
+                incoming - if native_input { history } else { 0 },
+            );
+            assert_eq!(admission.shared_transcript, native_input.then_some(history));
+            admission.seal(&scope, &|| true)
+        });
         if extra_history {
             assert!(matches!(
                 result,
@@ -453,6 +508,7 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             let (command, sealed) = result.unwrap();
             command.check_epoch_body_coverage(&scope, &|| true).unwrap();
             let (canonical, root, history) = sealed.into_parts();
+            assert_eq!(Arc::ptr_eq(&canonical, &request), native_input);
             let slug_bzlmod_v2::RepositoryMaterializationKind::GeneralWorkspace(realization) =
                 &canonical.kind
             else {
@@ -462,7 +518,7 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             assert!(Arc::ptr_eq(realization.final_state(), &native_state));
             assert!(Arc::ptr_eq(root.state(), &native_state));
             drop(request);
-            assert!(weak.upgrade().is_none());
+            assert!(weak.is_none_or(|weak| weak.upgrade().is_none()));
             assert_eq!(scope.snapshot().source_attempts, counters.source_attempts);
             assert_eq!(scope.snapshot().decoded_bytes, counters.decoded_bytes);
             drop((command, canonical, root, history, native_state));
@@ -471,7 +527,7 @@ fn native_command_closed_realization_rehomes_equal_aliases_and_refuses_changed_h
             continue;
         }
         drop((request, native_state));
-        assert!(weak.upgrade().is_none());
+        assert!(weak.is_none_or(|weak| weak.upgrade().is_none()));
         drop(producer);
         release(&bank, baseline, fd);
     }

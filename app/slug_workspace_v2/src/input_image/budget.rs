@@ -191,6 +191,19 @@ impl ImageDescriptorReservation {
         self.charged
     }
 
+    /// Transfer part of an existing admission without a second bank debit.
+    #[doc(hidden)]
+    pub fn try_split_off(&mut self, bytes: usize) -> Result<Self, ImageDescriptorBudgetError> {
+        self.charged = self
+            .charged
+            .checked_sub(bytes)
+            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
+        Ok(Self {
+            budget: self.budget.dupe(),
+            charged: bytes,
+        })
+    }
+
     /// Return excess credit after the storage it covered has been released.
     /// A retained amount above this reservation's charge is an overflow.
     pub fn shrink_to(&mut self, retained: usize) -> Result<(), ImageDescriptorBudgetError> {

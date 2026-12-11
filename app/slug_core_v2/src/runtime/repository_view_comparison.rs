@@ -1,6 +1,7 @@
 //! Exact, cancellable comparison of foreign immutable workspace observations.
 //! Pointer pairs only route a phase-local memo; a miss proves complete logical equality.
 use std::collections::HashMap;
+use std::hash::Hash;
 
 use slug_bzlmod_v2::RepositoryMaterializationRequest;
 use slug_bzlmod_v2::RepositorySourceSnapshotState;
@@ -28,6 +29,53 @@ type BodyKey = (
 type StateValue = (ComparedState, ComparedState, bool);
 type BodyValue = (RepositoryWorkspaceBody, RepositoryWorkspaceBody, bool);
 type Memo<K, V> = HashMap<K, V, StarlarkHasherBuilder>;
+
+fn memo_allocation_bound<K, V>(capacity: usize) -> Result<usize, PhysicalRootError> {
+    capacity
+        .checked_mul(4 * (std::mem::size_of::<(K, V)>() + 1))
+        .ok_or(PhysicalRootError::Resource)
+}
+
+fn reserve_memo_slot<K: Eq + Hash, V>(
+    memo: &mut Memo<K, V>,
+    capacity: &mut usize,
+    credit: &mut ResourceCredit,
+) -> Result<(), PhysicalRootError> {
+    if memo.len() >= MAX_PAIRS {
+        return Err(PhysicalRootError::Resource);
+    }
+    if memo.len() < memo.capacity() {
+        return Ok(());
+    }
+    let next = capacity
+        .checked_mul(2)
+        .ok_or(PhysicalRootError::Resource)?
+        .max(16)
+        .max(memo.len() + 1)
+        .min(MAX_PAIRS);
+    let old_bytes = memo_allocation_bound::<K, V>(*capacity)?;
+    let new_bytes = memo_allocation_bound::<K, V>(next)?;
+    let retained_before = credit.bytes.charged_bytes();
+    let retained_after = add(
+        retained_before
+            .checked_sub(old_bytes)
+            .ok_or(PhysicalRootError::Resource)?,
+        new_bytes,
+    )?;
+    // HashMap may hold the old and new tables during allocation. The other
+    // memo and the decoding buffers already have their own live coverage.
+    credit.grow_bytes(new_bytes)?;
+    if memo.try_reserve(next - memo.len()).is_err() {
+        credit.shrink_retained_to(retained_before)?;
+        return Err(PhysicalRootError::Resource);
+    }
+    if memo.capacity() > next * 4 {
+        return Err(PhysicalRootError::Resource);
+    }
+    credit.shrink_retained_to(retained_after)?;
+    *capacity = next;
+    Ok(())
+}
 
 struct NativeComparisonCoverage {
     _bodies: NativeBodyCandidates,
@@ -91,13 +139,28 @@ impl<'a> ViewComparison<'a> {
             let bytes = next
                 .checked_mul(std::mem::size_of::<NativeComparisonCoverage>())
                 .ok_or(PhysicalRootError::Resource)?;
+            let old_bytes =
+                self.coverage.capacity() * std::mem::size_of::<NativeComparisonCoverage>();
+            let retained_before = self.credit.bytes.charged_bytes();
+            let retained_after = add(
+                retained_before
+                    .checked_sub(old_bytes)
+                    .ok_or(PhysicalRootError::Resource)?,
+                bytes,
+            )?;
             self.credit.grow_bytes(bytes)?;
-            self.coverage
+            if self
+                .coverage
                 .try_reserve_exact(next - self.coverage.len())
-                .map_err(|_| PhysicalRootError::Resource)?;
+                .is_err()
+            {
+                self.credit.shrink_retained_to(retained_before)?;
+                return Err(PhysicalRootError::Resource);
+            }
             if self.coverage.capacity() > next {
                 return Err(PhysicalRootError::Resource);
             }
+            self.credit.shrink_retained_to(retained_after)?;
         }
         Ok(())
     }
@@ -119,63 +182,11 @@ impl<'a> ViewComparison<'a> {
     fn check(&self) -> Result<(), PhysicalRootError> {
         check(self.scope, self.active)
     }
-    fn allocation_bound(
-        state_capacity: usize,
-        body_capacity: usize,
-    ) -> Result<usize, PhysicalRootError> {
-        let states = state_capacity
-            .checked_mul(4 * (std::mem::size_of::<(StateKey, StateValue)>() + 1))
-            .ok_or(PhysicalRootError::Resource)?;
-        let bodies = body_capacity
-            .checked_mul(4 * (std::mem::size_of::<(BodyKey, BodyValue)>() + 1))
-            .ok_or(PhysicalRootError::Resource)?;
-        add(add(std::mem::size_of::<Self>() + 256, states)?, bodies)
-    }
     fn state_slot(&mut self) -> Result<(), PhysicalRootError> {
-        if self.states.len() >= MAX_PAIRS {
-            return Err(PhysicalRootError::Resource);
-        }
-        if self.states.len() == self.states.capacity() {
-            let next = self
-                .state_capacity
-                .checked_mul(2)
-                .ok_or(PhysicalRootError::Resource)?
-                .max(16)
-                .min(MAX_PAIRS);
-            self.credit
-                .grow_bytes(Self::allocation_bound(next, self.body_capacity)?)?;
-            self.states
-                .try_reserve(next.saturating_sub(self.states.len()))
-                .map_err(|_| PhysicalRootError::Resource)?;
-            if self.states.capacity() > next.checked_mul(4).ok_or(PhysicalRootError::Resource)? {
-                return Err(PhysicalRootError::Resource);
-            }
-            self.state_capacity = next;
-        }
-        Ok(())
+        reserve_memo_slot(&mut self.states, &mut self.state_capacity, &mut self.credit)
     }
     fn body_slot(&mut self) -> Result<(), PhysicalRootError> {
-        if self.bodies.len() >= MAX_PAIRS {
-            return Err(PhysicalRootError::Resource);
-        }
-        if self.bodies.len() == self.bodies.capacity() {
-            let next = self
-                .body_capacity
-                .checked_mul(2)
-                .ok_or(PhysicalRootError::Resource)?
-                .max(16)
-                .min(MAX_PAIRS);
-            self.credit
-                .grow_bytes(Self::allocation_bound(self.state_capacity, next)?)?;
-            self.bodies
-                .try_reserve(next.saturating_sub(self.bodies.len()))
-                .map_err(|_| PhysicalRootError::Resource)?;
-            if self.bodies.capacity() > next.checked_mul(4).ok_or(PhysicalRootError::Resource)? {
-                return Err(PhysicalRootError::Resource);
-            }
-            self.body_capacity = next;
-        }
-        Ok(())
+        reserve_memo_slot(&mut self.bodies, &mut self.body_capacity, &mut self.credit)
     }
     fn body_equal(
         &mut self,
@@ -217,7 +228,6 @@ impl<'a> ViewComparison<'a> {
         if let Some((_, _, equal)) = self.states.get(&key) {
             return Ok(*equal);
         }
-        self.state_slot()?;
         let mut equal = left.reservation() == right.reservation()
             && left.mode() == right.mode()
             && left.source_bindings().len() == right.source_bindings().len()
@@ -256,6 +266,8 @@ impl<'a> ViewComparison<'a> {
                 }
             }
         }
+        // A nested Source comparison can consume the last free slot.
+        self.state_slot()?;
         self.check()?;
         self.states.insert(
             key,
@@ -374,6 +386,30 @@ mod body_coverage_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn growth_retires_superseded_memo_credit_and_preserves_the_other_table() {
+        let bank = super::super::tests::resources();
+        let scope = super::super::tests::scope();
+        let baseline = bank.snapshot().retained_bytes;
+        let active = || true;
+        {
+            let mut comparison = ViewComparison::new(&bank, &scope, &active).unwrap();
+            comparison.state_slot().unwrap();
+            let other = bank.snapshot().retained_bytes;
+            for ordinal in 0u32..256 {
+                let bytes = ordinal.to_le_bytes().to_vec();
+                let a: RepositoryWorkspaceBody = bytes.clone().into();
+                let b: RepositoryWorkspaceBody = bytes.into();
+                assert!(comparison.body_equal(&a, &b).unwrap());
+            }
+            assert_eq!(comparison.bodies.len(), 256);
+            let memo =
+                memo_allocation_bound::<BodyKey, BodyValue>(comparison.body_capacity).unwrap();
+            assert_eq!(bank.snapshot().retained_bytes, other + memo);
+        }
+        assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
+
     #[test]
     fn repeated_exact_body_pairs_are_compared_once_and_cancelled_hits_refuse() {
         let bank = super::super::tests::resources();

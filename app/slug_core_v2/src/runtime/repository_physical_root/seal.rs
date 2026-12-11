@@ -34,11 +34,70 @@ impl ArchiveFileFrame {
     }
 }
 
+/// Covers only the inline payloads of the final state and its entry slice.
+/// Names, Arc headers, body payload/controls, source bindings, and the anchor
+/// keep their own existing coverage. The block owns no native authority.
+#[derive(Clone, Debug)]
+pub(super) struct FinalizedStateStorage {
+    storage: slug_workspace_v2::BudgetedImageBlock<Arc<RepositoryWorkspaceState>>,
+    bytes: usize,
+}
+
+impl FinalizedStateStorage {
+    /// The command has already admitted the exact terminal history, including
+    /// either the final recorded state or the separately paid default marker
+    /// state. Split those existing bytes before any root can reuse them.
+    pub(super) fn from_history(
+        state: &Arc<RepositoryWorkspaceState>,
+        history: &mut ResourceCredit,
+    ) -> Result<Option<Self>, PhysicalRootError> {
+        let bytes = add(
+            std::mem::size_of::<RepositoryWorkspaceState>(),
+            state
+                .entries()
+                .len()
+                .checked_mul(std::mem::size_of::<slug_bzlmod_v2::RepositoryWorkspaceEntry>())
+                .ok_or(PhysicalRootError::Resource)?,
+        )?;
+        let portion = history
+            .bytes
+            .try_split_off(bytes)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        match portion.freeze_preserving(state.clone()) {
+            Ok(storage) => Ok(Some(Self { storage, bytes })),
+            Err((_, state, portion)) => {
+                drop(state);
+                history
+                    .bytes
+                    .try_absorb(portion)
+                    .map_err(|_| PhysicalRootError::Resource)?;
+                Ok(None)
+            }
+        }
+    }
+
+    pub(super) fn shared_bytes(&self) -> usize {
+        self.bytes
+    }
+
+    fn covered_bytes(
+        &self,
+        state: &Arc<RepositoryWorkspaceState>,
+        resources: &RepositoryRootResources,
+    ) -> Result<usize, PhysicalRootError> {
+        if !Arc::ptr_eq(state, self.storage.get()) || !resources.owns_body_block(&self.storage) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(self.bytes)
+    }
+}
+
 pub(super) fn seal(
     mut builder: RepositoryPhysicalRootBuilder,
     realization: &RepositoryWorkspaceRealization,
     dependencies: Arc<NativeReadViewDependencies>,
     bodies: Option<NativeBodySet>,
+    final_state_storage: Option<FinalizedStateStorage>,
     scope: &Arc<SourceServiceScope>,
     active: &dyn Fn() -> bool,
 ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
@@ -81,9 +140,18 @@ pub(super) fn seal(
     let anchor_bound = state
         .resolution_anchor_storage_bytes()
         .map_err(PhysicalRootError::Protocol)?;
+    let covered_bytes = match &final_state_storage {
+        Some(storage) if bodies.is_some() => storage.covered_bytes(state, &builder.resources)?,
+        Some(_) => return Err(PhysicalRootError::Reservation),
+        None => 0,
+    };
+    let retained_state = retained
+        .owned_bytes()
+        .checked_sub(covered_bytes)
+        .ok_or(PhysicalRootError::Reservation)?;
     builder
         .credit
-        .grow_bytes(add(retained.owned_bytes(), anchor_bound)?)?;
+        .grow_bytes(add(retained_state, anchor_bound)?)?;
     let _scratch = builder.resources.reserve(
         add(
             add(IO_SCRATCH, RepositoryWorkspaceBody::decode_scratch_bytes())?,
@@ -172,8 +240,9 @@ pub(super) fn seal(
         frozen_archive_quota: builder.frozen_archive_quota,
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
         frozen_process: builder.frozen_process,
-        source_dependencies,
         pinned_archive_content_identity,
+        _final_state_storage: final_state_storage,
+        source_dependencies,
         archive_emission_origins,
         _body_coverage: bodies,
         archive_digests: Mutex::new(archive_digests),
@@ -350,3 +419,55 @@ fn same_kind(expected: &RepositoryWorkspaceNode, actual: &libc::stat) -> bool {
 #[cfg(test)]
 #[path = "verification_tests.rs"]
 mod verification_tests;
+
+#[test]
+fn final_state_rows_follow_both_owners_and_refuse_equal_foreign_state() {
+    let workspace = crate::runtime::repository_physical_root::native_tests::reservation(
+        Path::new("/final-state-storage"),
+        989,
+    );
+    let transcript =
+        slug_bzlmod_v2::RepositoryWorkspaceTranscript::new(workspace.clone(), 0o755).unwrap();
+    let foreign = slug_bzlmod_v2::RepositoryWorkspaceTranscript::new(workspace, 0o755).unwrap();
+    let bank = super::tests::resources();
+    let baseline = bank.snapshot().retained_bytes;
+
+    for marker in [false, true] {
+        let realize = |transcript: &slug_bzlmod_v2::RepositoryWorkspaceTranscript| {
+            if marker {
+                transcript.realize_successful_repository_for_seal(0)
+            } else {
+                transcript.realize_for_seal(0)
+            }
+            .unwrap()
+        };
+        let exact = realize(&transcript);
+        let equal_foreign = realize(&foreign);
+        let state = exact.final_state();
+        assert_eq!(state, equal_foreign.final_state());
+        assert_eq!(state.entry("REPO.bazel").is_some(), marker);
+        let admitted = exact
+            .body_covered_storage_partition()
+            .unwrap()
+            .owned_bytes();
+        let mut history = bank.reserve(admitted, 0, 0).unwrap();
+        let storage = FinalizedStateStorage::from_history(state, &mut history)
+            .unwrap()
+            .unwrap();
+        let rows = storage.covered_bytes(state, &bank).unwrap();
+        assert_eq!(history.bytes.charged_bytes(), admitted - rows);
+        assert!(matches!(
+            storage.covered_bytes(equal_foreign.final_state(), &bank),
+            Err(PhysicalRootError::Reservation)
+        ));
+        let root = storage.clone();
+        let charged = storage.storage.charged_bytes();
+        drop(exact);
+        drop((storage, history));
+        assert_eq!(bank.snapshot().retained_bytes, baseline + charged);
+        assert_eq!(bank.snapshot().native_fds, 0);
+        assert_eq!(bank.snapshot().backing_bytes, 0);
+        drop(root);
+        assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
+}

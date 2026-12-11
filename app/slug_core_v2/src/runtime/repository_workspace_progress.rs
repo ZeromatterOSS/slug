@@ -643,6 +643,74 @@ impl RepositoryWorkspaceProgress {
         completed
     }
 
+    /// Exact immutable history equality, including the inline retention facts.
+    /// The pointer checks are local proofs against this owned progress only.
+    fn shares_transcript(&self, other: &RepositoryWorkspaceTranscript) -> bool {
+        let native = self.transcript();
+        Arc::ptr_eq(native.reservation(), other.reservation())
+            && Arc::ptr_eq(native.initial(), other.initial())
+            && std::ptr::eq(native.records(), other.records())
+            && native.retention() == other.retention()
+    }
+
+    pub(super) fn shared_transcript_owned_bytes(
+        &self,
+        other: &RepositoryWorkspaceTranscript,
+    ) -> Result<Option<usize>, PhysicalRootError> {
+        if !self.shares_transcript(other) {
+            return Ok(None);
+        }
+        let bytes = self
+            .transcript()
+            .body_covered_storage_partition()
+            .map_err(PhysicalRootError::Protocol)?
+            .owned_bytes();
+        if bytes > self.transcript.credit.bytes.charged_bytes() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn transfer_transcript_bytes(
+        &mut self,
+        target: &mut ResourceCredit,
+    ) -> Result<(), PhysicalRootError> {
+        let mut empty = self.builder.resources.reserve_optional(0, 0, 0)?;
+        std::mem::swap(&mut empty.bytes, &mut self.transcript.credit.bytes);
+        if let Err((_, bytes)) = target.bytes.try_absorb(empty.bytes) {
+            self.transcript.credit.bytes = bytes;
+            return Err(PhysicalRootError::Resource);
+        }
+        Ok(())
+    }
+
+    pub(super) fn seal_shared_realization(
+        self,
+        realization: &RepositoryWorkspaceRealization,
+        final_state_storage: Option<seal::FinalizedStateStorage>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
+        self.check_scope(scope)?;
+        check(scope, active)?;
+        if !self.shares_transcript(realization.transcript()) {
+            return Err(PhysicalRootError::Protocol(
+                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+            ));
+        }
+        // The caller has transferred the charged history into its retained
+        // request. The shared final state needs no separate construction.
+        let (deps, final_bodies) = self.seal_inputs(realization, active)?;
+        self.builder.seal_with_body_coverage(
+            realization,
+            deps,
+            final_bodies,
+            final_state_storage,
+            scope,
+            active,
+        )
+    }
+
     pub(super) fn seal_realization(
         self,
         realization: &RepositoryWorkspaceRealization,
@@ -744,26 +812,41 @@ impl RepositoryWorkspaceProgress {
             progress: self,
             _credit: realization_credit,
         };
-        let deps = match &input.progress.transcript.dependencies {
+        let (deps, final_bodies) = input.progress.seal_inputs(&input.realization, active)?;
+        input.progress.builder.seal_with_body_coverage(
+            &input.realization,
+            deps,
+            final_bodies,
+            None,
+            scope,
+            active,
+        )
+    }
+
+    fn seal_inputs(
+        &self,
+        realization: &RepositoryWorkspaceRealization,
+        active: &dyn Fn() -> bool,
+    ) -> Result<
+        (
+            Arc<NativeReadViewDependencies>,
+            super::body_coverage::NativeBodySet,
+        ),
+        PhysicalRootError,
+    > {
+        let deps = match &self.transcript.dependencies {
             Some(deps) => deps.clone(),
-            None => NativeReadViewDependencies::empty(&input.progress.builder.resources, 0)?,
+            None => NativeReadViewDependencies::empty(&self.builder.resources, 0)?,
         };
-        let final_bodies = input.progress.body_ledger().final_set(
+        let final_bodies = self.body_ledger().final_set(
             |visit| {
-                input
-                    .realization
+                realization
                     .final_state()
                     .try_visit_body_allocations(&mut |body| visit(body))
             },
             active,
         )?;
-        input.progress.builder.seal_with_body_coverage(
-            &input.realization,
-            deps,
-            final_bodies,
-            scope,
-            active,
-        )
+        Ok((deps, final_bodies))
     }
 }
 
