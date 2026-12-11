@@ -378,7 +378,7 @@ async fn runfiles_aquery_layout_receipt_distinguishes_aliases_with_the_same_inpu
         .unwrap();
         writer
             .record(1, |row| {
-                row.field(1, |value| write_runfiles_layout(value, &layout))
+                row.field(1, |value| write_runfiles_layout(value, &layout, &|_| None))
             })
             .unwrap();
         writer.finish().unwrap()

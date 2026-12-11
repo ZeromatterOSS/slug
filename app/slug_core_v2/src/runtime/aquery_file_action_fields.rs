@@ -20,6 +20,7 @@ use slug_build_api_v2::SymlinkSpec;
 use slug_build_api_v2::SymlinkTarget;
 use slug_configuration_v2::RetainedActionEnvironment;
 use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
@@ -44,9 +45,20 @@ pub(super) enum FileActionOmission {
 #[derive(Default)]
 pub(super) struct ManifestLayoutReceipt {
     source: Option<(Arc<RunfilesSupport>, u32)>,
+    refusal: Option<&'static str>,
 }
 
 impl ManifestLayoutReceipt {
+    pub(super) fn take_refusal(&mut self) -> Option<&'static str> {
+        self.refusal.take()
+    }
+
+    fn note_byte_refusal(&mut self, error: &GraphReceiptError, site: &'static str) {
+        if matches!(error, GraphReceiptError::Limit(GraphReceiptLimit::Bytes)) {
+            self.refusal = Some(site);
+        }
+    }
+
     fn remember(&mut self, support: &Arc<RunfilesSupport>, ordinal: u32) {
         self.source = Some((Arc::clone(support), ordinal));
     }
@@ -97,6 +109,7 @@ pub(super) fn write_file_action_fields(
     ordinal: u32,
     fields: FileActionFields<'_>,
     manifest_layout: &mut ManifestLayoutReceipt,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
 ) -> Result<Option<FileActionOmission>, GraphReceiptError> {
     use FileActionOmission::*;
     let omission = match fields {
@@ -169,10 +182,20 @@ pub(super) fn write_file_action_fields(
                     row.field(1, |value| value.u32(ordinal))?;
                     row.field(2, |value| value.boolean(*remotable))?;
                     row.field(3, |value| value.boolean(false))?;
-                    row.field(4, |value| write_manifest_contents(value, rendered_contents))?;
+                    row.field(4, |value| write_manifest_contents(value, rendered_contents))
+                        .inspect_err(|error| {
+                            manifest_layout
+                                .note_byte_refusal(error, "source_manifest_raw_byte_limit")
+                        })?;
                     row.field(5, |value| match layout {
-                        Some(layout) => value.present(|value| write_runfiles_layout(value, layout)),
+                        Some(layout) => {
+                            value.present(|value| write_runfiles_layout(value, layout, coordinate))
+                        }
                         None => value.absent(),
+                    })
+                    .inspect_err(|error| {
+                        manifest_layout
+                            .note_byte_refusal(error, "source_manifest_layout_byte_limit")
                     })
                 })?;
                 if layout.is_some() {
@@ -277,6 +300,7 @@ fn write_manifest_contents(
 pub(super) fn write_runfiles_layout(
     value: GraphReceiptValue<'_>,
     layout: &RunfilesLayout<'_>,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
     value.record(1, |row| {
         row.field(1, |value| {
@@ -288,7 +312,9 @@ pub(super) fn write_runfiles_layout(
                             row.field(2, |value| match entry.target() {
                                 RunfilesLayoutTarget::Empty => value.absent(),
                                 RunfilesLayoutTarget::Artifact(artifact) => {
-                                    value.present(|value| write_field_artifact(value, artifact))
+                                    value.present(|value| {
+                                        write_layout_artifact(value, artifact, coordinate)
+                                    })
                                 }
                             })
                         })
@@ -300,7 +326,8 @@ pub(super) fn write_runfiles_layout(
         row.field(2, |value| {
             value.sequence(layout.diagnostics().len(), |diagnostics| {
                 for diagnostic in layout.diagnostics() {
-                    diagnostics.item(|value| write_layout_diagnostic(value, diagnostic))?;
+                    diagnostics
+                        .item(|value| write_layout_diagnostic(value, diagnostic, coordinate))?;
                 }
                 Ok(())
             })
@@ -308,8 +335,12 @@ pub(super) fn write_runfiles_layout(
         row.field(3, |value| match layout.manifest_link() {
             Some(link) => value.present(|value| {
                 value.record(1, |row| {
-                    row.field(1, |value| write_field_artifact(value, link.output()))?;
-                    row.field(2, |value| write_field_artifact(value, link.target()))
+                    row.field(1, |value| {
+                        write_layout_artifact(value, link.output(), coordinate)
+                    })?;
+                    row.field(2, |value| {
+                        write_layout_artifact(value, link.target(), coordinate)
+                    })
                 })
             }),
             None => value.absent(),
@@ -320,11 +351,14 @@ pub(super) fn write_runfiles_layout(
 fn write_layout_diagnostic(
     value: GraphReceiptValue<'_>,
     diagnostic: &RunfilesLayoutDiagnostic,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
     match diagnostic {
         RunfilesLayoutDiagnostic::NestedRunfilesTree { path, artifact } => value.record(1, |row| {
             row.field(1, |value| value.text(path))?;
-            row.field(2, |value| write_field_artifact(value, artifact))
+            row.field(2, |value| {
+                write_layout_artifact(value, artifact, coordinate)
+            })
         }),
         RunfilesLayoutDiagnostic::Obscured {
             path,
@@ -334,9 +368,13 @@ fn write_layout_diagnostic(
             policy,
         } => value.record(2, |row| {
             row.field(1, |value| value.text(path))?;
-            row.field(2, |value| write_field_artifact(value, artifact))?;
+            row.field(2, |value| {
+                write_layout_artifact(value, artifact, coordinate)
+            })?;
             row.field(3, |value| value.text(ancestor_path))?;
-            row.field(4, |value| write_field_artifact(value, ancestor))?;
+            row.field(4, |value| {
+                write_layout_artifact(value, ancestor, coordinate)
+            })?;
             row.field(5, |value| {
                 value.u32(match policy {
                     RunfilesConflictPolicy::Warn => 1,
@@ -344,6 +382,20 @@ fn write_layout_diagnostic(
                 })
             })
         }),
+    }
+}
+
+fn write_layout_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    if let Some((producer, slot)) = coordinate(artifact) {
+        // A byte value is distinct from the source/full-artifact record tags.
+        // The declared producer/slot commits the full owner and output shape.
+        value.bytes_parts([&producer.to_be_bytes(), &slot.to_be_bytes()])
+    } else {
+        write_field_artifact(value, artifact)
     }
 }
 
@@ -445,6 +497,7 @@ mod tests {
                         is_executable
                     },
                     &mut ManifestLayoutReceipt::default(),
+                    &|_| None,
                 )
                 .unwrap(),
                 None
@@ -553,6 +606,54 @@ mod tests {
                 .map(|(_, artifact)| artifact)
                 .collect::<Vec<_>>(),
         );
+    }
+
+    #[test]
+    fn manifest_layout_uses_exact_declared_coordinates_and_full_fallback() {
+        use slug_build_api_v2::ActionOutput;
+        use slug_build_api_v2::AnalysisConfiguredTargetKey;
+        use slug_identity_v2::CanonicalLabel;
+
+        let root = crate::runtime::configured_output::test_root();
+        let artifact = |label| AnalysisArtifact::Derived {
+            owner: AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse(label).unwrap(),
+                root.configuration().canonical_bytes(),
+            ),
+            output: ActionOutput::new(root.clone(), "same", ActionOutputKind::File),
+        };
+        let declared = artifact("@@//:owner");
+        let equal = artifact("@@//:owner");
+        let other = artifact("@@//:other");
+        assert_eq!(declared.path(), other.path());
+        let full_identity_bytes = 2 * root.configuration().canonical_bytes().len() + 1024;
+        let emit = |artifact, reference| {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery,
+                "runfiles_layout_coordinate_test",
+                GraphReceiptLimits::new(1, 128, full_identity_bytes, 8),
+            )
+            .unwrap();
+            writer
+                .record(1, |row| {
+                    row.field(1, |value| {
+                        write_layout_artifact(value, artifact, &|candidate| {
+                            (candidate == &declared).then_some(reference).flatten()
+                        })
+                    })
+                })
+                .unwrap();
+            writer.finish().unwrap()
+        };
+        let coordinate = Some((7, 2));
+        let compact = emit(&declared, coordinate);
+        assert_eq!(compact, emit(&equal, coordinate));
+        assert_ne!(compact.sha256, emit(&declared, Some((7, 3))).sha256);
+        let full = emit(&declared, None);
+        assert!(compact.encoded_bytes < full.encoded_bytes);
+        assert!(compact.visits < full.visits);
+        assert_eq!(emit(&other, coordinate), emit(&other, None));
+        assert_ne!(full.sha256, emit(&other, None).sha256);
     }
 
     #[test]

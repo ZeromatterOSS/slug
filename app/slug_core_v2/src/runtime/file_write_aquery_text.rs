@@ -49,7 +49,7 @@ pub(super) fn append_file_write_with_fields(
     text: &mut String,
     view: &ResolvedFileWriteSemanticView<'_>,
     include_contents: bool,
-    fields: Option<&mut ActionFields>,
+    fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), &'static str> {
     let action = view.action();
     validate_file_write_query_context(action)?;

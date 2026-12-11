@@ -64,7 +64,7 @@ impl PreparedAqueryText<'_> {
 
     fn render_with_fields(
         &self,
-        fields: Option<&mut ActionFields>,
+        fields: Option<&mut ActionFields<'_>>,
     ) -> Result<String, BuildCommandError> {
         let evaluation = self.evaluation.as_ref().as_ref().map_err(Clone::clone)?;
         let paths = self

@@ -8,6 +8,11 @@ import re
 DIGEST_PREFIX = b'{"slug_graph_receipt":'
 COVERAGE_PREFIX = b'{"slug_graph_coverage":'
 RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
+RUSTC_PARAMETER_COVERAGE_PREFIX = b'{"slug_rustc_parameter_coverage":'
+RUSTC_PARAMETER_REFUSALS = {
+    "selected_rustc_missing", "ambiguous_selected_rustc", "segment_offsets_unavailable",
+    "forced_multiline_unavailable", "action_count_mismatch",
+}
 MAX_RECEIPT_BYTES = 4 << 10
 MAX_SECTIONS = 8
 OMISSION = re.compile(r"[a-z][a-z0-9_]{0,47}_unprojected")
@@ -84,13 +89,21 @@ def decode_sections(stderr, verb):
 def decode_rustc_parameter_projection(stderr):
     record = None
     for line in BytesIO(stderr):
-        if line.startswith(RUSTC_PARAMETER_PREFIX):
+        if line.startswith((RUSTC_PARAMETER_PREFIX, RUSTC_PARAMETER_COVERAGE_PREFIX)):
             if record is not None or len(line) > MAX_RECEIPT_BYTES:
                 raise ValueError("duplicate or oversized Rustc parameter projection")
             record = line
     if record is None:
         raise ValueError("missing Rustc parameter projection")
     envelope = json.loads(record, object_pairs_hook=_unique_object)
+    if set(envelope) == {"slug_rustc_parameter_coverage"}:
+        status = envelope["slug_rustc_parameter_coverage"]
+        if (not isinstance(status, dict) or set(status) != {"version", "reason"}
+                or type(status["version"]) is not int or status["version"] != 1
+                or not isinstance(status["reason"], str)
+                or status["reason"] not in RUSTC_PARAMETER_REFUSALS):
+            raise ValueError("malformed Rustc parameter projection coverage")
+        raise ValueError(f'Rustc parameter projection unavailable: {status["reason"]}')
     if set(envelope) != {"slug_rustc_parameter_projection"}:
         raise ValueError("invalid Rustc parameter projection envelope")
     row = envelope["slug_rustc_parameter_projection"]

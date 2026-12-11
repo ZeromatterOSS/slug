@@ -504,8 +504,9 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                     if verb == "aquery":
                         try:
                             row["rustc_parameter_projection"] = decode_rustc_parameter_projection(result.stderr)
-                        except ValueError:
+                        except ValueError as error:
                             row["rustc_parameter_projection_error"] = True
+                            row["rustc_parameter_projection_reason"] = str(error)[-96:]
                     try:
                         omissions = decode_omission_samples(result.stderr, verb)
                     except ValueError:

@@ -39,7 +39,7 @@ pub(super) fn append_runfiles_support_with_fields(
     view: ConfiguredRunfilesSupportActionView<'_>,
     include_file_write_contents: bool,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
-    mut fields: Option<&mut ActionFields>,
+    mut fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), String> {
     let spec = view.spec();
     let owner = view.owner();

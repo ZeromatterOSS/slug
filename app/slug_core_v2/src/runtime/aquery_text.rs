@@ -159,7 +159,7 @@ pub(super) fn render_aquery_text_with_fields(
     options: AqueryTextOptions<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
-    mut fields: Option<&mut ActionFields>,
+    mut fields: Option<&mut ActionFields<'_>>,
 ) -> Result<String, String> {
     let selected = |action: &&ConfiguredAction| options.selects_mnemonic(text_mnemonic(action));
     // Preserve the old FileWrite guard-before-render error priority across all
@@ -293,7 +293,7 @@ fn append_actions<'a>(
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
     include_file_write_contents: bool,
     manifest_paths: Option<&RunfilesManifestPaths<'_>>,
-    mut fields: Option<&mut ActionFields>,
+    mut fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), String> {
     for action in actions {
         if matches!(action.kind(), ActionKind::Write { .. }) {
@@ -357,7 +357,7 @@ fn append_spawn(
     output: &mut String,
     view: ConfiguredSpawnActionView<'_>,
     args_context: &dyn slug_build_api_v2::ArgsDirectoryContext,
-    fields: Option<&mut ActionFields>,
+    fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), String> {
     if cfg!(windows) {
         return Err("Spawn aquery Windows command text is not admitted".into());
@@ -431,12 +431,21 @@ fn append_spawn(
 
     append_environment(output, spawn.environment());
 
+    let label = owner.label();
+    let selected_rustc = fields.is_some()
+        && spawn.mnemonic() == "Rustc"
+        && owner.configuration().kind() == ConfigurationKind::Target
+        && label.package().repo().is_root()
+        && label.package().package().as_str() == "app/slug_cli_v2"
+        && label.target().as_str() == "slug"
+        && primary.kind() == ActionOutputKind::File
+        && primary.root_relative_path() == "app/slug_cli_v2/slug";
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {
         let mut segment_ends = fields
             .as_ref()
-            .and_then(|fields| fields.spawn_segment_ends(spawn));
+            .and_then(|fields| fields.spawn_segment_ends(spawn, selected_rustc));
         let argv = match &mut segment_ends {
             Some(ends) => spawn.render_argv_with_context_and_segment_ends(args_context, |end| {
                 ends.push(end);
@@ -451,14 +460,6 @@ fn append_spawn(
             argv.iter().map(|argument| argument.as_str()),
         );
         if let Some(fields) = fields {
-            let label = owner.label();
-            let selected_rustc = spawn.mnemonic() == "Rustc"
-                && owner.configuration().kind() == ConfigurationKind::Target
-                && label.package().repo().is_root()
-                && label.package().package().as_str() == "app/slug_cli_v2"
-                && label.target().as_str() == "slug"
-                && primary.kind() == ActionOutputKind::File
-                && primary.root_relative_path() == "app/slug_cli_v2/slug";
             fields.spawn(
                 spawn,
                 &argv,

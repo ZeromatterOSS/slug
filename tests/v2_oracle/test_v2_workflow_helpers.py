@@ -319,6 +319,13 @@ class PublicBootstrapTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             typed.decode_rustc_parameter_projection(terminal * 2)
         self.assertEqual(typed.decode_sections(terminal, "aquery"), ({}, {}))
+        refusal = (b'{"slug_rustc_parameter_coverage":{"version":1,'
+                   b'"reason":"ambiguous_selected_rustc"}}\n')
+        with self.assertRaisesRegex(ValueError, "ambiguous_selected_rustc"):
+            typed.decode_rustc_parameter_projection(refusal)
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            typed.decode_rustc_parameter_projection(terminal + refusal)
+        self.assertEqual(typed.decode_sections(refusal, "aquery"), ({}, {}))
 
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components

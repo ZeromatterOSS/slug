@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use compact_str::CompactString;
 use slug_analysis_v2::ConfiguredAction;
@@ -107,15 +108,16 @@ fn register_producer<'a>(
     Ok(())
 }
 
-pub(super) struct AqueryDeclarationReceipt {
+pub(super) struct AqueryDeclarationReceipt<'a> {
+    producers: Arc<Producers<'a>>,
     configurations: GraphReceiptDigest,
     declarations: GraphReceiptDigest,
     action_count: usize,
     input_roles_unprojected: usize,
 }
 
-impl AqueryDeclarationReceipt {
-    pub(super) fn action_fields(&self) -> ActionFields {
+impl<'a> AqueryDeclarationReceipt<'a> {
+    pub(super) fn action_fields(&self) -> ActionFields<'a> {
         let writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             FIELD_SECTION,
@@ -135,9 +137,11 @@ impl AqueryDeclarationReceipt {
                 .note(Omission::FieldRefusal, None, refusal_reason(*error));
         }
         ActionFields {
+            producers: self.producers.clone(),
             writer: writer.ok(),
             ordinal: 0,
             coverage,
+            rustc_parameter: RustcParameterProjection::default(),
             manifest_layout: ManifestLayoutReceipt::default(),
             cpp_values: None,
         }
@@ -145,9 +149,14 @@ impl AqueryDeclarationReceipt {
 
     pub(super) fn terminal_json(
         self,
-        fields: ActionFields,
+        fields: ActionFields<'_>,
         evaluation: &BuildCommandEvaluation,
     ) -> Result<String, GraphReceiptError> {
+        if !Arc::ptr_eq(&self.producers, &fields.producers) {
+            return Err(GraphReceiptError::Unsupported(
+                "Aquery fields from a different declaration owner",
+            ));
+        }
         let mut output = self
             .configurations
             .terminal_json(GraphReceiptVerb::Aquery, "configurations")?;
@@ -157,7 +166,7 @@ impl AqueryDeclarationReceipt {
                 .terminal_json(GraphReceiptVerb::Aquery, "aquery_declarations")?,
         );
 
-        let (fields, mut coverage) = fields.finish(self.action_count);
+        let (fields, mut coverage, rustc_parameter) = fields.finish(self.action_count);
         let mut samples = std::mem::take(&mut coverage.samples);
         if let Some(fields) = fields {
             output.push_str(&fields.terminal_json(GraphReceiptVerb::Aquery, FIELD_SECTION)?);
@@ -214,14 +223,7 @@ impl AqueryDeclarationReceipt {
             r#""other_action_fields_unprojected":{}}}}}"#,
         ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
-        if let Some(parameter) = coverage.rustc_parameter {
-            // The producer admits only exec-relative ASCII path characters.
-            writeln!(output, concat!(
-                r#"{{"slug_rustc_parameter_projection":{{"version":1,"primary":"{}","path":"{}","#,
-                r#""argument":{},"digest":"{}","lines":{},"argv_sha256":"{}"}}}}"#,
-            ), parameter.primary, parameter.path, parameter.argument, parameter.digest,
-               parameter.lines, parameter.argv_sha256).unwrap();
-        }
+        rustc_parameter.append_terminal(&mut output);
         samples.append(
             &mut output,
             evaluation.analyses().flat_map(|node| node.actions()),
@@ -391,10 +393,12 @@ fn refusal_reason(error: GraphReceiptError) -> &'static str {
 /// Receives one call per ordinary unfiltered action. The ordinal joins the
 /// declaration receipt. Rendered buffers are borrowed, with a bounded set of
 /// retained native identity guards held through receipt completion.
-pub(super) struct ActionFields {
+pub(super) struct ActionFields<'a> {
+    producers: Arc<Producers<'a>>,
     writer: Option<GraphReceiptWriter>,
     ordinal: u32,
     coverage: FieldCoverage,
+    rustc_parameter: RustcParameterProjection,
     manifest_layout: ManifestLayoutReceipt,
     cpp_values: Option<cpp_values::CppValues>,
 }
@@ -408,9 +412,50 @@ struct FieldCoverage {
     manifests: usize,
     callbacks: usize,
     other: usize,
-    rustc_parameter: Option<ForcedMultilineParamCommitment>,
-    rustc_seen: bool,
     samples: OmissionSamples,
+}
+
+#[derive(Default)]
+enum RustcParameterProjection {
+    #[default]
+    Unseen,
+    Refused(&'static str),
+    Observed(ForcedMultilineParamCommitment),
+}
+
+impl RustcParameterProjection {
+    fn observe(&mut self, spec: &SpawnSpec, argv: &[String], segment_ends: Option<&[usize]>) {
+        *self = if !matches!(self, Self::Unseen) {
+            Self::Refused("ambiguous_selected_rustc")
+        } else if let Some(ends) = segment_ends {
+            spec.observe_forced_multiline_param(argv, ends)
+                .map(Self::Observed)
+                .unwrap_or(Self::Refused("forced_multiline_unavailable"))
+        } else {
+            Self::Refused("segment_offsets_unavailable")
+        };
+    }
+
+    fn append_terminal(self, output: &mut String) {
+        let reason = match self {
+            Self::Unseen => "selected_rustc_missing",
+            Self::Refused(reason) => reason,
+            Self::Observed(parameter) => {
+                // The producer admits only exec-relative ASCII path characters.
+                writeln!(output, concat!(
+                    r#"{{"slug_rustc_parameter_projection":{{"version":1,"primary":"{}","path":"{}","#,
+                    r#""argument":{},"digest":"{}","lines":{},"argv_sha256":"{}"}}}}"#,
+                ), parameter.primary, parameter.path, parameter.argument, parameter.digest,
+                   parameter.lines, parameter.argv_sha256).unwrap();
+                return;
+            }
+        };
+        writeln!(
+            output,
+            r#"{{"slug_rustc_parameter_coverage":{{"version":1,"reason":"{reason}"}}}}"#,
+        )
+        .unwrap();
+    }
 }
 
 /// Actions that can be credited only by a complete authored receipt. An
@@ -441,7 +486,7 @@ impl PendingAuthoredArgs {
     }
 }
 
-impl ActionFields {
+impl ActionFields<'_> {
     fn record(
         &mut self,
         write: impl FnOnce(
@@ -464,9 +509,17 @@ impl ActionFields {
         }
     }
 
-    pub(super) fn spawn_segment_ends(&self, spec: &SpawnSpec) -> Option<Vec<usize>> {
+    pub(super) fn spawn_segment_ends(
+        &self,
+        spec: &SpawnSpec,
+        selected_rustc: bool,
+    ) -> Option<Vec<usize>> {
         const MAX_OFFSETS: usize = 4096;
-        self.writer.as_ref()?;
+        if self.writer.is_none()
+            && !(selected_rustc && matches!(self.rustc_parameter, RustcParameterProjection::Unseen))
+        {
+            return None;
+        }
         let count = spec.command_line().segments().len().checked_add(1)?;
         if count > MAX_OFFSETS {
             return None;
@@ -484,6 +537,9 @@ impl ActionFields {
         min_param_file_size: Option<i32>,
         selected_rustc: bool,
     ) {
+        if selected_rustc {
+            self.rustc_parameter.observe(spec, argv, segment_ends);
+        }
         self.record(|writer, ordinal, coverage| {
             let missing = write_spawn_fields(
                 writer,
@@ -493,14 +549,6 @@ impl ActionFields {
                 segment_ends,
                 min_param_file_size,
             )?;
-            if selected_rustc {
-                coverage.rustc_parameter = if coverage.rustc_seen {
-                    None
-                } else {
-                    segment_ends.and_then(|ends| spec.observe_forced_multiline_param(argv, ends))
-                };
-                coverage.rustc_seen = true;
-            }
             let incomplete = [
                 (missing.args_segment_boundaries, "segment_offsets"),
                 (missing.conditional_threshold, "conditional_threshold"),
@@ -627,8 +675,22 @@ impl ActionFields {
 
     pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
         let mut layout = std::mem::take(&mut self.manifest_layout);
+        let producers = self.producers.clone();
+        let coordinate = |artifact: &AnalysisArtifact| match artifact {
+            AnalysisArtifact::Derived { owner, output } => {
+                declared_coordinate(&producers, owner, output)
+            }
+            _ => None,
+        };
         self.record(|writer, ordinal, coverage| {
-            match write_file_action_fields(writer, ordinal, fields, &mut layout)? {
+            let result =
+                write_file_action_fields(writer, ordinal, fields, &mut layout, &coordinate);
+            if let Some(reason) = layout.take_refusal() {
+                coverage
+                    .samples
+                    .note(Omission::FieldRefusal, Some(ordinal), reason);
+            }
+            match result? {
                 Some(FileActionOmission::ManifestContents) => {
                     coverage.manifests += 1;
                     coverage.samples.note(
@@ -679,9 +741,22 @@ impl ActionFields {
         self.manifest_layout = layout;
     }
 
-    fn finish(mut self, expected_actions: usize) -> (Option<GraphReceiptDigest>, FieldCoverage) {
+    fn finish(
+        mut self,
+        expected_actions: usize,
+    ) -> (
+        Option<GraphReceiptDigest>,
+        FieldCoverage,
+        RustcParameterProjection,
+    ) {
+        let complete = self.ordinal as usize == expected_actions;
+        let rustc_parameter = if complete {
+            self.rustc_parameter
+        } else {
+            RustcParameterProjection::Refused("action_count_mismatch")
+        };
         let digest = self.writer.and_then(|writer| {
-            if self.ordinal as usize != expected_actions {
+            if !complete {
                 self.coverage
                     .samples
                     .note(Omission::FieldRefusal, None, "action_count_mismatch");
@@ -698,7 +773,7 @@ impl ActionFields {
             }
         });
         match digest {
-            Some(digest) => (Some(digest), self.coverage),
+            Some(digest) => (Some(digest), self.coverage, rustc_parameter),
             None => {
                 let mut coverage = FieldCoverage {
                     other: expected_actions,
@@ -706,7 +781,7 @@ impl ActionFields {
                 };
                 let index = Omission::FieldRefusal as usize;
                 coverage.samples.0[index] = self.coverage.samples.0[index];
-                (None, coverage)
+                (None, coverage, rustc_parameter)
             }
         }
     }
@@ -730,7 +805,7 @@ fn member_refusal(
 
 pub(super) fn declarations(
     evaluation: &BuildCommandEvaluation,
-) -> anyhow::Result<AqueryDeclarationReceipt> {
+) -> anyhow::Result<AqueryDeclarationReceipt<'_>> {
     let actions = || evaluation.analyses().flat_map(|node| node.actions());
     let mut producers = Producers::new();
     let mut action_count = 0;
@@ -873,6 +948,8 @@ pub(super) fn declarations(
         })?;
     }
     Ok(AqueryDeclarationReceipt {
+        // Move the already validated buckets into the shared receipt owner.
+        producers: Arc::new(producers),
         configurations: configurations.finish(GraphReceiptVerb::Aquery)?,
         declarations: writer.finish()?,
         action_count,
@@ -949,6 +1026,15 @@ enum ResolvedInput<'a> {
     Status(WorkspaceStatusArtifactKind),
 }
 
+fn declared_coordinate(
+    producers: &Producers<'_>,
+    owner: &AnalysisConfiguredTargetKey,
+    output: &ActionOutput,
+) -> Option<(u32, u32)> {
+    let producer = producers.get(&(owner.clone(), output))?;
+    Some((producer.ordinal, producer.slot))
+}
+
 fn resolve_input<'a>(
     input: &'a AnalysisArtifact,
     producers: &Producers<'_>,
@@ -957,13 +1043,9 @@ fn resolve_input<'a>(
     match input {
         AnalysisArtifact::Source(label) => Ok(ResolvedInput::Source(label)),
         AnalysisArtifact::Derived { owner, output } => {
-            let producer = producers
-                .get(&(owner.clone(), output))
+            let (action, output) = declared_coordinate(producers, owner, output)
                 .ok_or(GraphReceiptError::Unsupported("generated input producer"))?;
-            Ok(ResolvedInput::Generated {
-                action: producer.ordinal,
-                output: producer.slot,
-            })
+            Ok(ResolvedInput::Generated { action, output })
         }
         AnalysisArtifact::WorkspaceStatus(status) => {
             if status.root().workspace() != workspace {
@@ -1475,6 +1557,124 @@ fn compact_aquery_member_distinguishes_fields_at_three_visits() {
             status(WorkspaceStatusArtifactKind::Volatile)
         )
     );
+}
+
+#[test]
+fn aquery_rustc_parameter_survives_field_writer_refusal() {
+    use std::sync::Arc;
+
+    use sha2::Digest;
+    use slug_build_api_v2::ArtifactInputs;
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_build_api_v2::NoopArgsDirectoryContext;
+    use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsRecipe;
+    use slug_build_api_v2::RetainedCommandLine;
+    use slug_build_api_v2::RetainedCommandLineSegment;
+    use slug_build_api_v2::RetainedParamFileFormat;
+    use slug_build_api_v2::RetainedScalarArg;
+    use slug_build_api_v2::RetainedScalarValue;
+    use slug_build_api_v2::RetainedSpawnArgsSnapshot;
+    use slug_build_api_v2::RetainedSpawnInvocation;
+    use slug_build_api_v2::RetainedSpawnParamFilePolicy;
+    use slug_build_api_v2::SpawnExecutable;
+    use slug_configuration_v2::NormalizedBazelPath;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_configuration_v2::native::host::HostPathFlavor;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let root = DerivedArtifactRoot::bin(SlugConfiguration::default_target(&host).unwrap()).unwrap();
+    let primary = ActionOutput::new(root, "app/slug_cli_v2/slug", ActionOutputKind::File);
+    let args = RetainedArgsRecipe::new(
+        vec![RetainedArgCall::Scalar(RetainedScalarArg::new(
+            None::<&str>,
+            RetainedScalarValue::String("--cfg=one".into()),
+            None::<&str>,
+        ))],
+        RetainedParamFileFormat::Multiline,
+    );
+    let spec = SpawnSpec::new(
+        RetainedSpawnInvocation::Executable(SpawnExecutable::Path(
+            NormalizedBazelPath::new(HostPathFlavor::Unix, "process_wrapper").unwrap(),
+        )),
+        RetainedCommandLine::new(vec![RetainedCommandLineSegment::ArgsSnapshot(
+            RetainedSpawnArgsSnapshot::new(
+                args,
+                Some(RetainedSpawnParamFilePolicy::new("@%s", true)),
+            ),
+        )]),
+        ArtifactInputs::new(Vec::new()),
+        ArtifactInputs::new(Vec::new()),
+        vec![primary.clone()],
+        None,
+        Default::default(),
+        Default::default(),
+        "Rustc",
+        None::<&str>,
+    );
+    let mut fields = ActionFields {
+        producers: Arc::new(Producers::new()),
+        writer: Some(
+            GraphReceiptWriter::new(
+                GraphReceiptVerb::Aquery,
+                FIELD_SECTION,
+                GraphReceiptLimits::new(2, 64, 256, 16),
+            )
+            .unwrap(),
+        ),
+        ordinal: 0,
+        coverage: FieldCoverage::default(),
+        rustc_parameter: RustcParameterProjection::default(),
+        manifest_layout: ManifestLayoutReceipt::default(),
+        cpp_values: None,
+    };
+    fields.record(|writer, _, _| {
+        writer.record(5, |row| row.field(1, |value| value.bytes(&[0; 256])))
+    });
+    assert!(fields.writer.is_none());
+    assert!(fields.spawn_segment_ends(&spec, false).is_none());
+
+    let mut ends = fields.spawn_segment_ends(&spec, true).unwrap();
+    let argv = spec
+        .render_argv_with_context_and_segment_ends(&NoopArgsDirectoryContext, |end| ends.push(end))
+        .unwrap();
+    fields.spawn(&spec, &argv, Some(&ends), None, true);
+    let (digest, coverage, projection) = fields.finish(2);
+    assert!(digest.is_none());
+    assert_eq!(coverage.other, 2);
+    assert_eq!(
+        coverage.samples.0[Omission::FieldRefusal as usize],
+        Some((Some(0), OmissionReason::Fixed("byte_limit"))),
+    );
+    let RustcParameterProjection::Observed(projection) = projection else {
+        panic!("the independently observed Rustc parameter was lost");
+    };
+    assert_eq!(projection.primary, primary.path());
+    assert_eq!(projection.path, format!("{}-0.params", primary.path()));
+    assert_eq!(projection.argument, 1);
+    assert_eq!(projection.lines, 1);
+    let body = b"--cfg=one\n";
+    assert_eq!(
+        projection.digest,
+        format!("{:x}/{}", sha2::Sha256::digest(body), body.len()),
+    );
+
+    let mut duplicate = RustcParameterProjection::default();
+    duplicate.observe(&spec, &argv, Some(&ends));
+    duplicate.observe(&spec, &argv, None);
+    assert!(matches!(
+        duplicate,
+        RustcParameterProjection::Refused("ambiguous_selected_rustc"),
+    ));
 }
 
 #[test]

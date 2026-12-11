@@ -37,7 +37,7 @@ fn add_inputs(
 pub(super) fn append_cpp_compile(
     output: &mut String,
     view: ConfiguredCppCompileActionView<'_>,
-    fields: Option<&mut ActionFields>,
+    fields: Option<&mut ActionFields<'_>>,
 ) -> Result<(), &'static str> {
     if cfg!(windows) {
         return Err("CppCompile aquery Windows command text is not admitted");
