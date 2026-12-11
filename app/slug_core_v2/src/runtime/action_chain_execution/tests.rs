@@ -279,6 +279,24 @@ fn installed_build_qualification_requires_admission_before_output_or_transport()
         );
     }
 
+    let error = runtime
+        .qualify_installed_bootstrap_producer(
+            [0; 32],
+            BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+            BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+            LockfileMode::Off,
+            &[],
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            &transport,
+        )
+        .err()
+        .expect("a runtime without protected admission cannot qualify a producer");
+    assert_eq!(
+        error.to_string(),
+        "installed producer qualification requires protected bootstrap admission",
+    );
     assert_eq!(transport.starts.load(Ordering::SeqCst), 0);
     assert!(!root.path().join("bazel-out").exists());
 }

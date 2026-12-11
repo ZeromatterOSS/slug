@@ -791,6 +791,64 @@ impl WorkspaceRuntime {
         )
     }
 
+    /// Replay one exact producer from the protected installed self-build plan.
+    /// The whole source frontier stays fenced, and no outputs are published.
+    #[doc(hidden)]
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    pub fn qualify_installed_bootstrap_producer<T: ActionChainTransport>(
+        &self,
+        expected: [u8; 32],
+        command_policy: BzlmodCommandPolicyKey,
+        environment_policy: BzlmodEnvironmentPolicyKey,
+        lockfile_mode: LockfileMode,
+        registry_urls: &[String],
+        repository_environment: slug_bzlmod_v2::RepositoryEnvironmentSnapshot,
+        configuration_overlay: CommandConfigurationOverlay,
+        archive_distdirs: crate::runtime::ArchiveDistdirPolicy,
+        transport: &T,
+    ) -> Result<AcceptedCommand<ActionChainResult<T::Output>>, BuildCommandError> {
+        if !self.installed_bootstrap_build || self.installed_cquery_admission.is_none() {
+            return Err(BuildCommandError::infrastructure(
+                "installed producer qualification requires protected bootstrap admission",
+            ));
+        }
+        let target =
+            TargetPattern::parse("//app/slug_cli_v2:slug").expect("fixed bootstrap Build target");
+        self.configured_output
+            .prepare_marker_dir()
+            .map_err(BuildCommandError::infrastructure)?;
+        let (build, mut request) = self.prepare_build_request(
+            &[target],
+            command_policy,
+            environment_policy,
+            lockfile_mode,
+            registry_urls,
+            repository_environment,
+            configuration_overlay,
+        )?;
+        request.archive_distdirs = archive_distdirs;
+        self.drive_action_chain(
+            request,
+            ActionChainStagingKey::bootstrap_producer(build, expected),
+            transport,
+            NoPublication,
+            ActionChainDriver::Installed(source_service::InstalledCommandClock::BootstrapBuild),
+        )
+        .map(|accepted| {
+            accepted.map_terminal(|terminal| ActionChainResult {
+                inputs: terminal.inputs,
+                output: terminal.output.expect("accepted nonempty producer chain"),
+                published_outputs: None,
+            })
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn execute_requested_actions_with_policy<T: ActionChainTransport, P: PublicationPolicy<T>>(
         &self,

@@ -53,8 +53,38 @@ impl PlannedAction {
     pub fn action(&self) -> &ConfiguredAction {
         &self.owner.actions()[self.ordinal]
     }
+
+    #[cfg(feature = "installed-cquery-diagnostic")]
+    #[doc(hidden)]
+    pub fn bootstrap_owner_ordinal(&self) -> usize {
+        self.ordinal
+    }
+
     pub fn inputs(&self) -> &[PlannedActionInput] {
         &self.inputs
+    }
+
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(super) fn find_bootstrap_producer(
+        actions: &[Self],
+        expected: [u8; 32],
+    ) -> Result<(ConfiguredTargetKey, usize), Arc<str>> {
+        if !(1..=4_096).contains(&actions.len()) {
+            return Err("bootstrap producer plan is outside the action bound".into());
+        }
+        let mut selected = None;
+        for step in actions {
+            if step.bootstrap_producer_sha256()? == expected && selected.replace(step).is_some() {
+                return Err("bootstrap producer fingerprint is ambiguous".into());
+            }
+        }
+        let step = selected.ok_or("bootstrap producer fingerprint is absent")?;
+        Ok((step.action().context().owner().clone(), step.ordinal))
     }
 
     /// Bootstrap receipt association with this exact chosen declaration.
@@ -514,7 +544,7 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
     let configuration = ConfigurationKey::from_slug(root.configuration().clone());
     let label = CanonicalLabel::parse("@@//pkg:owner").unwrap();
     let owner = ConfiguredTargetKey::new(label, configuration.clone());
-    let digest = |owner: ConfiguredTargetKey, ordinal: usize, path: &str| {
+    let plan = |owner: ConfiguredTargetKey, ordinal: usize, path: &str| {
         let write = |path: &str| {
             ActionSpec::new(
                 ActionKind::Write {
@@ -547,9 +577,41 @@ fn bootstrap_producer_digest_binds_the_exact_declared_coordinate() {
         let closure = ValidatedActionClosure::new(Arc::from([Arc::new(node)])).unwrap();
         let plan = ActionPrerequisitePlan::new(&closure, &owner, ordinal).unwrap();
         assert_eq!(plan.actions().len(), 1);
-        plan.actions()[0].bootstrap_producer_sha256().unwrap()
+        plan
+    };
+    let digest = |owner: ConfiguredTargetKey, ordinal, path: &str| {
+        plan(owner, ordinal, path).actions()[0]
+            .bootstrap_producer_sha256()
+            .unwrap()
     };
     let baseline = digest(owner.clone(), 0, "out");
+    #[cfg(all(
+        feature = "installed-cquery-diagnostic",
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    {
+        let mut actions = plan(owner.clone(), 0, "out").actions;
+        actions.insert(0, plan(owner.clone(), 1, "different").actions.remove(0));
+        assert_eq!(
+            PlannedAction::find_bootstrap_producer(&actions, baseline).unwrap(),
+            (owner.clone(), 0)
+        );
+        assert_eq!(
+            PlannedAction::find_bootstrap_producer(&actions[..1], baseline)
+                .unwrap_err()
+                .as_ref(),
+            "bootstrap producer fingerprint is absent",
+        );
+        actions.push(plan(owner.clone(), 0, "out").actions.remove(0));
+        assert_eq!(
+            PlannedAction::find_bootstrap_producer(&actions, baseline)
+                .unwrap_err()
+                .as_ref(),
+            "bootstrap producer fingerprint is ambiguous",
+        );
+    }
     assert_eq!(digest(owner.clone(), 0, "out"), baseline);
     assert_ne!(digest(owner.clone(), 1, "out"), baseline);
     assert_ne!(digest(owner.clone(), 0, "renamed"), baseline);

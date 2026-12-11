@@ -46,6 +46,34 @@ fn pinned_image(path_env: &str, digest_env: &str, max_bytes: u64) -> (Vec<u8>, R
     (bytes, expected)
 }
 
+fn qualification_remote(args: &[String]) -> RemoteConfig {
+    let remote =
+        RemoteConfig::from_args(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
+    let address: SocketAddr = remote
+        .executor
+        .as_deref()
+        .and_then(|endpoint| endpoint.strip_prefix("grpc://"))
+        .expect("set a supervised loopback NativeLink executor")
+        .parse()
+        .unwrap();
+    assert!(address.ip().is_loopback() && address.port() != 0);
+    assert_eq!(remote.cache, remote.executor);
+    assert!(remote.instance_name.is_none() && remote.headers.is_empty());
+    remote
+}
+
+fn pinned_native_transport(remote: RemoteConfig) -> (ActionChainReapiTransport, ReapiDigest) {
+    let (bytes, digest) = pinned_image(
+        "SLUG_V2_NATIVE_SUPPORT_WORKER",
+        "SLUG_V2_NATIVE_SUPPORT_WORKER_DIGEST",
+        2 * 1024 * 1024,
+    );
+    (
+        ActionChainReapiTransport::with_native_support_worker(remote, bytes, &digest).unwrap(),
+        digest,
+    )
+}
+
 #[test]
 #[ignore = "requires the locked installed fixture and a fresh verifying NativeLink"]
 fn installed_lalrpop_build_executes_generated_tree_and_rustc() {
@@ -91,28 +119,10 @@ fn qualify_installed_build(target: InstalledBuildQualification, use_native_worke
             [],
         )
         .unwrap();
-    let remote =
-        RemoteConfig::from_args(&args.iter().map(String::as_str).collect::<Vec<_>>()).unwrap();
-    let address: SocketAddr = remote
-        .executor
-        .as_deref()
-        .and_then(|endpoint| endpoint.strip_prefix("grpc://"))
-        .expect("set a supervised loopback NativeLink executor")
-        .parse()
-        .unwrap();
-    assert!(address.ip().is_loopback() && address.port() != 0);
-    assert_eq!(remote.cache, remote.executor);
-    assert!(remote.instance_name.is_none() && remote.headers.is_empty());
+    let remote = qualification_remote(&args);
     let (transport, worker_digest) = if use_native_worker {
-        let (bytes, digest) = pinned_image(
-            "SLUG_V2_NATIVE_SUPPORT_WORKER",
-            "SLUG_V2_NATIVE_SUPPORT_WORKER_DIGEST",
-            2 * 1024 * 1024,
-        );
-        (
-            ActionChainReapiTransport::with_native_support_worker(remote, bytes, &digest).unwrap(),
-            Some(digest),
-        )
+        let (transport, digest) = pinned_native_transport(remote);
+        (transport, Some(digest))
     } else {
         (ActionChainReapiTransport::new(remote).unwrap(), None)
     };
@@ -125,7 +135,6 @@ fn qualify_installed_build(target: InstalledBuildQualification, use_native_worke
         helper: Box::leak(helper.into_boxed_slice()),
         assets: super::super::InstalledAssets::Repository {
             admission: Some(include_bytes!(env!("SLUG_CQUERY_ADMISSION_FILE"))),
-            worker: None,
         },
     }
     .new_runtime(&workspace)
@@ -378,4 +387,230 @@ fn verify_slug_result(result: &InstalledBuildResult, remote_count: usize) {
         steps.len(),
         rustc.action_digest,
     );
+}
+
+/// This reports an independently executed prerequisite closure. Its local
+/// ordinals do not identify positions from the historical full build.
+#[test]
+#[ignore = "requires the protected installed bootstrap profile and fresh verifying NativeLink"]
+fn installed_bootstrap_replays_selected_producer() {
+    use serde_json::json;
+    use slug_core_v2::runtime::WorkspaceRuntime;
+
+    const MAX_ACTIONS: usize = 4_096;
+    const MAX_INPUTS: usize = 4_096;
+    const MAX_PATH: usize = 4_096;
+    const MAX_INPUT_PATH_BYTES: usize = 128 << 10;
+    const MAX_RECEIPT_BYTES: usize = 512 << 10;
+
+    let expected = std::env::var("SLUG_BOOTSTRAP_PRODUCER_SHA256")
+        .expect("set the exact bootstrap producer SHA-256");
+    assert!(
+        ReapiDigest::new(&expected, 0).is_ok(),
+        "invalid producer SHA-256"
+    );
+    let expected_digest =
+        std::array::from_fn(|i| u8::from_str_radix(&expected[2 * i..2 * i + 2], 16).unwrap());
+    let requested_tree_leaf = std::env::var("SLUG_BOOTSTRAP_SELECTED_TREE_LEAF").ok();
+    if let Some(name) = &requested_tree_leaf {
+        assert!(!name.is_empty() && name.len() <= 256);
+        assert!(name != "." && name != ".." && !name.contains(['/', '\0']));
+    }
+    let workspace = std::env::current_dir().unwrap();
+    let args =
+        std::env::var("SLUG_INSTALLED_BUILD_ARGUMENTS").expect("set fixture Build arguments");
+    assert!(
+        args.len() <= 32 << 10,
+        "fixture Build arguments exceed their bound"
+    );
+    let mut args: Vec<String> =
+        serde_json::from_str(&args).expect("invalid fixture Build arguments");
+    for flag in [
+        "--//app/slug_cli_v2:bootstrap_release=true",
+        "--//app/slug_cli_v2:bootstrap_admission=@platforms//slug_bootstrap_profile:admission.tsv",
+        "--//app/slug_cli_v2:bootstrap_worker_pin=@platforms//slug_bootstrap_profile:worker.digest",
+        "--compilation_mode=opt",
+        "--@rules_rust//rust/toolchain/channel=nightly",
+        "--lockfile_mode=off",
+    ] {
+        assert!(
+            args.iter().any(|arg| arg == flag),
+            "missing protected Build flag {flag}"
+        );
+    }
+    args.push(SLUG_TARGET.to_owned());
+    let request = BuildRequest::parse_at_workspace(&args, &workspace).unwrap();
+    assert_eq!(request.targets.len(), 1);
+    assert!(matches!(request.registry_urls.as_slice(), [overlay, base]
+        if overlay != base && overlay.starts_with("file:///") && base.starts_with("file:///")));
+    assert!(request.repository_cache.is_some() && !request.distdirs.is_empty());
+    let archives = ArchiveDistdirPolicy::from_request_with_cache(
+        &workspace,
+        &request.distdirs,
+        request.repository_cache.as_deref(),
+    )
+    .unwrap();
+    let repository_environment =
+        super::super::repository_environment::capture_repository_environment(
+            &workspace,
+            &request.repository_environment_overrides,
+        )
+        .unwrap();
+    let environment_value = capture_bzlmod_allow_yanked_versions().unwrap();
+    let environment_policy =
+        normalize_bzlmod_environment_value(environment_value.as_deref()).unwrap();
+    let (transport, worker_digest) = pinned_native_transport(qualification_remote(&args));
+    let (helper, _) = pinned_image(
+        "SLUG_INSTALLED_BUILD_HELPER",
+        "SLUG_INSTALLED_BUILD_HELPER_DIGEST",
+        1024 * 1024,
+    );
+    let runtime = WorkspaceRuntime::new_for_installed_bootstrap_daemon(
+        &workspace,
+        Box::leak(helper.into_boxed_slice()),
+        include_bytes!(env!("SLUG_CQUERY_ADMISSION_FILE")),
+    )
+    .unwrap();
+    let accepted = runtime
+        .qualify_installed_bootstrap_producer(
+            expected_digest,
+            request.bzlmod_policy,
+            environment_policy,
+            request.lockfile_mode,
+            &request.registry_urls,
+            repository_environment,
+            request.configuration_overlay,
+            archives,
+            &transport,
+        )
+        .unwrap_or_else(|error| panic!("selected bootstrap producer replay failed: {error}"));
+    let (_, code, receipt, _) = accepted
+        .project(|result| {
+            assert!(result.published_outputs().is_none());
+            let plan = result.inputs().plan().unwrap();
+            assert!(plan.requested().is_none());
+            let steps = plan.actions();
+            let outcomes = result.output().results();
+            assert!((1..=MAX_ACTIONS).contains(&steps.len()));
+            assert_eq!(outcomes.len(), steps.len());
+            let selected_ordinal = steps.len() - 1;
+            let step = &steps[selected_ordinal];
+            assert_eq!(step.bootstrap_producer_sha256().unwrap(), expected_digest);
+            assert!(std::ptr::eq(
+                result.output().selected().unwrap(),
+                &outcomes[selected_ordinal]
+            ));
+
+            let mut action_digests = Vec::with_capacity(steps.len());
+            let mut producer_digests = Vec::with_capacity(steps.len());
+            let mut worker_actions = 0;
+            let mut worker_uploads = 0;
+            for (index, (step, outcome)) in steps.iter().zip(outcomes).enumerate() {
+                let remote = outcome
+                    .worker_receipt()
+                    .unwrap_or_else(|| panic!("step {index} has no REAPI receipt"));
+                let evidence = &remote.evidence;
+                assert_eq!(evidence.executor_boundary, "reapi");
+                assert_eq!(evidence.reapi_actions, 1);
+                assert_eq!(evidence.direct_local_actions, 0);
+                assert_eq!(evidence.ac_hits, 0);
+                assert_eq!(evidence.ac_misses, 1);
+                let action = step.action();
+                if action.runfiles_support_spec().is_some()
+                    || action.symlink_spec().is_some()
+                    || action.solib_symlink_spec().is_some()
+                {
+                    worker_actions += 1;
+                    assert_eq!(
+                        remote.platform_properties["slug-native-support-abi"],
+                        "linux-x86_64-v1"
+                    );
+                    worker_uploads += evidence
+                        .uploaded_digests
+                        .iter()
+                        .filter(|digest| *digest == &worker_digest)
+                        .count();
+                }
+                action_digests.push(remote.action_digest.to_string());
+                producer_digests.push(producer_hex(step.bootstrap_producer_sha256().unwrap()));
+            }
+            assert_eq!(worker_uploads, usize::from(worker_actions != 0));
+
+            let action = step.action();
+            let owner = action.context().owner();
+            let label = owner.label().to_string();
+            let remote = outcomes[selected_ordinal]
+                .remote()
+                .expect("Rustc has no remote output proof");
+            let files = remote.result.output_files();
+            assert_eq!(action.mnemonic(), "Rustc");
+            assert!(label.len() <= MAX_PATH);
+            assert!((1..=64).contains(&action.outputs().len()));
+            assert_eq!(files.len(), action.outputs().len());
+            assert!(remote.result.output_directories().is_empty());
+            let outputs = action
+                .outputs()
+                .iter()
+                .map(|output| {
+                    assert!(output.path().len() <= MAX_PATH);
+                    let file = files
+                        .iter()
+                        .find(|file| file.path() == output.path())
+                        .expect("missing declared Rustc output");
+                    json!({"path": output.path(), "kind": format!("{:?}", output.kind()),
+                "metadata": format!("{:?}", output.metadata()),
+                "digest": file.digest().to_string(), "executable": file.is_executable()})
+                })
+                .collect::<Vec<_>>();
+            assert!(step.inputs().len() <= MAX_INPUTS);
+            let mut path_bytes = 0;
+            let inputs = step
+                .inputs()
+                .iter()
+                .map(|input| {
+                    let path = input.artifact().path();
+                    path_bytes += path.len();
+                    assert!(path.len() <= MAX_PATH && path_bytes <= MAX_INPUT_PATH_BYTES);
+                    assert!(
+                        input
+                            .producer()
+                            .is_none_or(|producer| producer < selected_ordinal)
+                    );
+                    let producer_output_leaf = requested_tree_leaf.as_deref().zip(input.producer())
+                        .and_then(|(name, index)| {
+                            let remote = outcomes[index].remote()?;
+                            let tree = remote.result.output_directories().iter()
+                                .find(|tree| tree.path() == path)?;
+                            let file = tree.files().iter().find(|file| file.path() == name)?;
+                            Some(json!({"path": name, "digest": file.digest().to_string(),
+                                "executable": file.is_executable(), "tree_digest": tree.tree_digest().to_string()}))
+                        });
+                    json!({"path": path, "producer": input.producer(), "producer_output_leaf": producer_output_leaf})
+                })
+                .collect::<Vec<_>>();
+            let receipt = json!({
+                "producer_sha256": expected, "selected_ordinal": selected_ordinal,
+                "action_digests": action_digests, "producer_digests": producer_digests,
+                "owner": label, "owner_ordinal": step.bootstrap_owner_ordinal(),
+                "configuration_kind": format!("{:?}", owner.configuration().kind()),
+                "mnemonic": action.mnemonic(), "outputs": outputs, "inputs": inputs,
+                "ac_misses": steps.len(), "direct_local_actions": 0,
+            })
+            .to_string();
+            assert!(receipt.len() <= MAX_RECEIPT_BYTES);
+            TerminalOutput::new(0, receipt, String::new())
+        })
+        .publish()
+        .into_parts();
+    assert_eq!(code, 0);
+    println!("\nSLUG_BOOTSTRAP_SELECTED_PRODUCER {receipt}");
+}
+
+fn producer_hex(digest: [u8; 32]) -> String {
+    use std::fmt::Write as _;
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        write!(output, "{byte:02x}").unwrap();
+    }
+    output
 }
