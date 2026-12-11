@@ -1088,6 +1088,7 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         .runtime
         .block_on(command.finalize_workspace(terminal.clone(), &fixture.scope, &|| true))
         .unwrap();
+    let prior_root = sealed.root().clone();
     let mut reader = sealed
         .root()
         .open_member("repeated", &fixture.scope, &|| true)
@@ -1103,10 +1104,130 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
             None,
         )
         .unwrap();
-    fixture
-        .actor
-        .accept(fixture.token, std::slice::from_ref(&terminal), vec![])
+    let actor = &fixture.actor;
+    let legacy = Arc::new(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: actor.workspace().clone(),
+            canonical_repo: CanonicalRepoName::new("local").unwrap(),
+        },
+        repo_spec: spec().as_ref().clone(),
+        kind: RepositoryMaterializationKind::Local {
+            logical_root: actor.workspace().clone(),
+        },
+    });
+    actor
+        .materialize_with_scope(
+            fixture.token,
+            legacy.clone(),
+            RepositoryMaterializationGeneration(1),
+            Some(&fixture.scope),
+            || RepositoryMaterializationAttempt::Local,
+        )
         .unwrap();
+    let instance = fixture.executor.reservation().instance();
+    let general_demand = PathObservationDemand::new(
+        PathObservationNamespace::Materialization(instance),
+        NormalizedAbsolutePath::new(
+            prior_root
+                .reservation()
+                .display_root()
+                .as_path()
+                .join("absent"),
+        )
+        .unwrap(),
+        PathObservationOperation::Lstat,
+    );
+    let legacy_demand = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        NormalizedAbsolutePath::new(actor.workspace().as_path().join("absent")).unwrap(),
+        PathObservationOperation::Lstat,
+    );
+    let missing = PathObservationResult::Lstat(PathOperationResult::Missing);
+    let selected = [terminal.clone(), legacy.clone()];
+    assert_eq!(
+        actor.accept(
+            fixture.token,
+            &selected,
+            vec![RepositoryValidation::new(
+                terminal.clone(),
+                vec![(
+                    general_demand.clone(),
+                    PathObservationResult::FileBytes(PathOperationResult::Missing)
+                )],
+            )],
+        ),
+        Err(RepositorySessionError::InvalidValidation(
+            terminal.id.canonical_repo.clone()
+        )),
+    );
+    let general_validation =
+        RepositoryValidation::new(terminal.clone(), vec![(general_demand, missing.clone())]);
+    let general_observations = Arc::downgrade(&general_validation.observations);
+    let mut legacy_validation = RepositoryValidation::new(
+        legacy.clone(),
+        vec![(legacy_demand.clone(), missing.clone())],
+    );
+    let validation_bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(64 * 1024, 8, 1).unwrap())
+            .unwrap();
+    let validation_baseline = validation_bank.snapshot().retained_bytes;
+    let mut validation_credit = validation_bank.reserve(512, 0, 0).unwrap();
+    let legacy_credit = Arc::new(RepositoryReusableValidationCredit {
+        _rows: validation_credit.split_retained_bytes(64).unwrap(),
+        _paths: Arc::new(validation_credit.split_retained_bytes(64).unwrap()),
+    });
+    legacy_validation.retain_selection_credit(legacy_credit.clone());
+    let reusable = Arc::downgrade(&legacy_credit);
+    drop(legacy_credit);
+    assert_eq!(
+        validation_bank.snapshot().retained_bytes,
+        validation_baseline + 512
+    );
+    actor
+        .accept(
+            fixture.token,
+            &selected,
+            RepositoryAcceptanceValidation {
+                rows: vec![general_validation, legacy_validation],
+                construction_credit: Some(validation_credit.split_retained_bytes(384).unwrap()),
+            },
+        )
+        .unwrap();
+    assert!(general_observations.upgrade().is_none());
+    assert!(reusable.upgrade().is_some());
+    assert_eq!(
+        validation_bank.snapshot().retained_bytes,
+        validation_baseline + 128
+    );
+    {
+        let state = actor.state.lock().unwrap();
+        assert!(state.accepted_roots.iter().any(|row| {
+            row.observation_instance == instance
+                && row
+                    .root
+                    .same_owner(&RetainedRootOwner::Physical(prior_root.clone()))
+                && row.guard.is_some()
+        }));
+    }
+    drop(prior_root);
+    let next = actor.begin().unwrap();
+    let observations = std::cell::Cell::new(0);
+    actor
+        .validate(next, &mut |demand, root| {
+            assert_eq!(demand, &legacy_demand);
+            assert!(root.is_none());
+            observations.set(observations.get() + 1);
+            missing.clone()
+        })
+        .unwrap();
+    assert_eq!(observations.get(), 1);
+    assert!(actor.selected_epoch(next, &[legacy]).is_ok());
+    assert!(matches!(
+        actor.selected_epoch(next, &[terminal.clone()]),
+        Err(RepositorySessionError::UnknownSelection(repo)) if repo == terminal.id.canonical_repo
+    ));
+    actor.discard(next).unwrap();
+    drop(selected);
     drop(command);
     drop(terminal);
     fixture.sources.clear();
@@ -1138,6 +1259,10 @@ fn native_selected_execute_records_replays_and_retains_data_after_controller_dro
         executor_quota: _,
     } = fixture;
     drop(actor);
+    assert_eq!(
+        validation_bank.snapshot().retained_bytes,
+        validation_baseline
+    );
     drop((
         scope, runtime, executor, sources, results, command, _workspace,
     ));

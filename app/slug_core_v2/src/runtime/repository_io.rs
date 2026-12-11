@@ -44,6 +44,7 @@ use slug_bzlmod_v2::install_repository_io;
 use slug_bzlmod_v2::source_identity;
 use slug_identity_v2::CanonicalRepoName;
 use slug_workspace_v2::DirectoryTraversalObservation;
+use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathLstat;
 use slug_workspace_v2::PathNodeKind;
@@ -152,7 +153,7 @@ pub(super) struct RepositoryValidation {
     request: Arc<RepositoryMaterializationRequest>,
     observations: Arc<[(PathObservationDemand, PathObservationResult)]>,
     #[cfg(target_os = "linux")]
-    selection_credit: Option<Arc<super::repository_physical_root::ResourceCredit>>,
+    selection_credit: Option<Arc<RepositoryReusableValidationCredit>>,
 }
 
 #[allow(dead_code)]
@@ -172,7 +173,7 @@ impl RepositoryValidation {
     #[cfg(target_os = "linux")]
     pub(super) fn retain_selection_credit(
         &mut self,
-        credit: Arc<super::repository_physical_root::ResourceCredit>,
+        credit: Arc<RepositoryReusableValidationCredit>,
     ) {
         self.selection_credit = Some(credit);
     }
@@ -181,8 +182,38 @@ impl RepositoryValidation {
         &self.request
     }
 
+    pub(super) fn reusable_after_acceptance(&self) -> bool {
+        !matches!(
+            self.request.kind,
+            RepositoryMaterializationKind::GeneralWorkspace(_)
+        )
+    }
+
     pub(super) fn observations(&self) -> &[(PathObservationDemand, PathObservationResult)] {
         &self.observations
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) struct RepositoryReusableValidationCredit {
+    pub(super) _rows: ImageDescriptorReservation,
+    // The accepted slice holds the same demand and result backing as the
+    // selected path epoch, including if a legacy reuse pin outlives it.
+    pub(super) _paths: Arc<ImageDescriptorReservation>,
+}
+
+pub(super) struct RepositoryAcceptanceValidation {
+    pub(super) rows: Vec<RepositoryValidation>,
+    // The Vec and any non-reusable slices retire before this credit.
+    pub(super) construction_credit: Option<ImageDescriptorReservation>,
+}
+
+impl From<Vec<RepositoryValidation>> for RepositoryAcceptanceValidation {
+    fn from(rows: Vec<RepositoryValidation>) -> Self {
+        Self {
+            rows,
+            construction_credit: None,
+        }
     }
 }
 
@@ -193,7 +224,7 @@ struct AcceptedRepository {
     success: RepositoryMaterializationSuccess,
     validation: Arc<[(PathObservationDemand, PathObservationResult)]>,
     #[cfg(target_os = "linux")]
-    _selection_credit: Option<Arc<super::repository_physical_root::ResourceCredit>>,
+    _selection_credit: Option<Arc<RepositoryReusableValidationCredit>>,
 }
 
 #[allow(dead_code)]
@@ -1642,8 +1673,9 @@ impl RepositoryMaterializer {
         &self,
         token: RepositorySessionToken,
         selected: &[Arc<RepositoryMaterializationRequest>],
-        validation: Vec<RepositoryValidation>,
+        validation: impl Into<RepositoryAcceptanceValidation>,
     ) -> Result<(), RepositorySessionError> {
+        let validation = validation.into();
         let command_scope = self.command_source_scope(token)?;
         self.check_source_scope(self.source_scope.as_ref())?;
         let snapshot = {
@@ -1679,7 +1711,7 @@ impl RepositoryMaterializer {
                 .map(|domain| {
                     let count = cleanup_root_count
                         .checked_add(selected.len())
-                        .and_then(|n| n.checked_add(validation.len()))
+                        .and_then(|n| n.checked_add(validation.rows.len()))
                         .ok_or_else(|| {
                             RepositorySessionError::NativeWorkspace(
                                 "selection cleanup count overflow".into(),
@@ -1773,9 +1805,10 @@ impl RepositoryMaterializer {
         let accepted = selected_acceptance(
             &snapshot.entries,
             selected,
-            validation,
+            validation.rows,
             &mut |left, right| comparison.equal(left, right),
         )?;
+        drop(validation.construction_credit);
         #[cfg(target_os = "linux")]
         let claim_domain;
         let released = {
@@ -2114,21 +2147,27 @@ fn selected_acceptance(
                 }
             })
             .transpose()?;
-        let observations = selected_validation
-            .map(|candidate| candidate.observations.clone())
-            .unwrap_or_else(|| Arc::from([]));
-        if !valid_validation(success, &observations) {
+        if !valid_validation(
+            success,
+            selected_validation
+                .map(RepositoryValidation::observations)
+                .unwrap_or_default(),
+        ) {
             return Err(RepositorySessionError::InvalidValidation(
                 request.id.canonical_repo.clone(),
             ));
         }
+        // General workspaces re-enter through a fresh native scope. Their
+        // exact physical root and history remain in the associated root rows.
+        let reusable = selected_validation.filter(|row| row.reusable_after_acceptance());
         accepted.push(AcceptedRepository {
             request: entry.request.clone(),
             success: success.clone(),
-            validation: observations,
+            validation: reusable
+                .map(|candidate| candidate.observations.clone())
+                .unwrap_or_else(|| Arc::from([])),
             #[cfg(target_os = "linux")]
-            _selection_credit: selected_validation
-                .and_then(|candidate| candidate.selection_credit.clone()),
+            _selection_credit: reusable.and_then(|candidate| candidate.selection_credit.clone()),
         });
     }
     if let Some(unselected) = validation.iter().find(|candidate| {
@@ -4826,7 +4865,13 @@ mod tests {
         )
         .unwrap();
         let baseline = bank.snapshot().retained_bytes;
-        let credit = Arc::new(bank.reserve(256, 0, 0).unwrap());
+        let mut reservation = bank.reserve(256, 0, 0).unwrap();
+        let paths = Arc::new(reservation.split_retained_bytes(128).unwrap());
+        let credit = Arc::new(RepositoryReusableValidationCredit {
+            _rows: reservation.split_retained_bytes(128).unwrap(),
+            _paths: paths.clone(),
+        });
+        drop(paths);
         let weak = Arc::downgrade(&credit);
         let mut validation = RepositoryValidation::new(
             request.clone(),

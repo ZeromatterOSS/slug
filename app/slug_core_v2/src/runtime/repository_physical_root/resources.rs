@@ -417,6 +417,15 @@ pub(in crate::runtime) struct ResourceCredit {
 }
 
 impl ResourceCredit {
+    pub(in crate::runtime) fn split_retained_bytes(
+        &mut self,
+        bytes: usize,
+    ) -> Result<ImageDescriptorReservation, PhysicalRootError> {
+        self.bytes
+            .try_split_off(bytes)
+            .map_err(|_| PhysicalRootError::Resource)
+    }
+
     pub(in crate::runtime) fn shrink_retained_to(
         &mut self,
         retained: usize,

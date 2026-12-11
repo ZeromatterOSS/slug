@@ -911,7 +911,7 @@ struct AcceptedNativeDemandSnapshot {
     selected: SelectedWorkspaceDemands,
     events: AcceptedEventEpoch,
     #[cfg(target_os = "linux")]
-    _command_paths_credit: Option<Arc<super::repository_physical_root::ResourceCredit>>,
+    _command_paths_credit: Option<Arc<slug_workspace_v2::ImageDescriptorReservation>>,
 }
 
 #[allow(dead_code)]
@@ -1313,9 +1313,10 @@ struct NativeDemandTerminalSelection {
 struct NativeDemandPreparedAcceptance {
     events: super::events::SelectedEventBatches,
     provisional_events: ProvisionalEventEpoch,
-    snapshot: AcceptedNativeDemandSnapshot,
-    validation: Vec<super::repository_io::RepositoryValidation>,
+    // An uncommitted updater and validation can hold aliases of selected paths.
     selected_updater: Option<DiceTransactionUpdater>,
+    validation: super::repository_io::RepositoryAcceptanceValidation,
+    snapshot: AcceptedNativeDemandSnapshot,
     terminal_token: SelectedTerminalToken,
 }
 
@@ -7647,6 +7648,10 @@ impl WorkspaceRuntime {
                 return guard.abort(error);
             }
             let attempt_root = root.clone();
+            // A selected revision can commit before a later publication error.
+            // Keep its aliased path inputs paid through the outer rollback drain.
+            #[cfg(target_os = "linux")]
+            let mut _publishing_path_credit = None;
             // Fixed Diagnostic acquisition owns its own scoped waits. Use the
             // command clock for fresh and shared native scopes across retries.
             let command = guard.command();
@@ -7888,6 +7893,11 @@ impl WorkspaceRuntime {
                                 return Err(error);
                             }
                         };
+                        #[cfg(target_os = "linux")]
+                        {
+                            _publishing_path_credit =
+                                prepared.snapshot._command_paths_credit.clone();
+                        }
                         if let Some(observations) = attempt_root.observations(&terminal) {
                             validate_observed_terminal_with_association(
                                 observations,
@@ -10216,7 +10226,7 @@ impl NativeDemandCommand<'_> {
     ) -> Result<
         (
             AcceptedNativeDemandSnapshot,
-            Vec<super::repository_io::RepositoryValidation>,
+            super::repository_io::RepositoryAcceptanceValidation,
         ),
         NativeDemandSessionError,
     > {
@@ -10293,7 +10303,9 @@ impl NativeDemandCommand<'_> {
             .map_err(NativeDemandSessionError::Repository)?;
         let path_observations = select_path_observations(&selected, &self.path_observations)?;
         #[allow(unused_mut)]
-        let mut validation = select_repository_validation(&selected, &path_observations)?;
+        let mut validation = super::repository_io::RepositoryAcceptanceValidation::from(
+            select_repository_validation(&selected, &path_observations)?,
+        );
         let mut download_results =
             SelectedDownloadResults::with_capacity(selected.download_requests().len());
         for request in selected.download_requests() {
@@ -10308,33 +10320,51 @@ impl NativeDemandCommand<'_> {
             download_results.insert(owner.clone(), verified.clone());
         }
         #[cfg(target_os = "linux")]
-        if let Some(credit) = command_paths_credit.as_mut() {
-            // Intermediate vectors have retired. Keep the peak reservation
-            // through error cleanup until the retained allowance is known.
-            let bytes = retained_source_selection_bytes(
-                &selected,
-                path_observations.observations().len(),
-                &validation,
-            )
-            .ok_or_else(|| {
+        let command_paths_credit = if let Some(credit) = command_paths_credit.as_mut() {
+            let bounds_error = || {
                 NativeDemandSessionError::Computation(anyhow::anyhow!(
-                    "retained source selection storage overflow"
+                    "retained source selection exceeds its preflight reservation"
                 ))
-            })?;
-            credit.shrink_retained_to(bytes).map_err(|error| {
-                NativeDemandSessionError::Computation(anyhow::anyhow!(
-                    "retained source selection exceeds its preflight reservation: {error:?}"
-                ))
-            })?;
-        }
-        #[cfg(target_os = "linux")]
-        let command_paths_credit = command_paths_credit.map(|credit| {
-            let credit = Arc::new(credit);
-            for row in &mut validation {
-                row.retain_selection_credit(credit.clone());
-            }
+            };
+            let (validation_bytes, reusable_bytes) =
+                selection_validation_retained_bytes(&validation.rows).ok_or_else(bounds_error)?;
+            let path_bytes =
+                retained_source_selection_bytes(&selected, path_observations.observations().len())
+                    .ok_or_else(bounds_error)?;
+            let bytes = path_bytes
+                .checked_add(validation_bytes)
+                .ok_or_else(bounds_error)?;
             credit
-        });
+                .shrink_retained_to(bytes)
+                .map_err(|_| bounds_error())?;
+            let validation_credit = validation.construction_credit.insert(
+                credit
+                    .split_retained_bytes(validation_bytes)
+                    .map_err(|_| bounds_error())?,
+            );
+            let paths = Arc::new(
+                credit
+                    .split_retained_bytes(path_bytes)
+                    .map_err(|_| bounds_error())?,
+            );
+            if reusable_bytes != 0 {
+                let reusable_credit =
+                    Arc::new(super::repository_io::RepositoryReusableValidationCredit {
+                        _rows: validation_credit
+                            .try_split_off(reusable_bytes)
+                            .map_err(|_| bounds_error())?,
+                        _paths: paths.clone(),
+                    });
+                for row in &mut validation.rows {
+                    if row.reusable_after_acceptance() {
+                        row.retain_selection_credit(reusable_credit.clone());
+                    }
+                }
+            }
+            Some(paths)
+        } else {
+            None
+        };
         Ok((
             AcceptedNativeDemandSnapshot {
                 inputs: self.inputs.clone(),
@@ -10488,7 +10518,14 @@ fn source_snapshot_selection_peak(
 ) -> Option<usize> {
     let path_index = paths.checked_mul(std::mem::size_of::<&PathObservationDemand>())?;
     let rows = validation_paths.checked_mul(std::mem::size_of::<SelectionValidationRow>())?;
-    let validation = selection_validation_headers_bytes(scopes)?.checked_add(rows)?;
+    let control = if scopes != 0 {
+        SELECTION_REUSABLE_CREDIT_BYTES
+    } else {
+        0
+    };
+    let validation = selection_validation_headers_bytes(scopes)?
+        .checked_add(rows)?
+        .checked_add(control)?;
     // Validation's Vec buffers overlap their final Arc slices. The borrowed
     // path index has already dropped, and downloads follow validation.
     let grouping = SelectionValidationGroups::storage_bytes_for_capacity(scopes)?
@@ -10504,23 +10541,55 @@ fn source_snapshot_selection_peak(
 }
 
 #[cfg(target_os = "linux")]
+const SELECTION_REUSABLE_CREDIT_BYTES: usize = std::mem::size_of::<
+    super::repository_io::RepositoryReusableValidationCredit,
+>() + 2 * std::mem::size_of::<usize>()
+    + std::mem::align_of::<super::repository_io::RepositoryReusableValidationCredit>();
+
+#[cfg(target_os = "linux")]
+fn selection_validation_retained_bytes(
+    validation: &Vec<super::repository_io::RepositoryValidation>,
+) -> Option<(usize, usize)> {
+    let vector_bytes = validation.capacity().checked_mul(std::mem::size_of::<
+        super::repository_io::RepositoryValidation,
+    >())?;
+    let slice_header =
+        2 * std::mem::size_of::<usize>() + std::mem::align_of::<SelectionValidationRow>();
+    let (slices, reusable) =
+        validation
+            .iter()
+            .try_fold((0usize, 0usize), |(slices, reusable), row| {
+                let bytes = row
+                    .observations()
+                    .len()
+                    .checked_mul(std::mem::size_of::<SelectionValidationRow>())?
+                    .checked_add(slice_header)?;
+                let reusable = if row.reusable_after_acceptance() {
+                    reusable.checked_add(bytes)?
+                } else {
+                    reusable
+                };
+                Some((slices.checked_add(bytes)?, reusable))
+            })?;
+    let control = if reusable != 0 {
+        SELECTION_REUSABLE_CREDIT_BYTES
+    } else {
+        0
+    };
+    Some((
+        vector_bytes.checked_add(slices)?.checked_add(control)?,
+        reusable.checked_add(control)?,
+    ))
+}
+
+#[cfg(target_os = "linux")]
 fn retained_source_selection_bytes(
     selected: &SelectedWorkspaceDemands,
     observations: usize,
-    validation: &Vec<super::repository_io::RepositoryValidation>,
 ) -> Option<usize> {
-    let validation_table = selection_validation_headers_bytes(validation.capacity())?;
-    let validation_rows = validation.iter().try_fold(validation_table, |total, row| {
-        let cells = row
-            .observations()
-            .len()
-            .checked_mul(std::mem::size_of::<SelectionValidationRow>())?;
-        total.checked_add(cells)
-    })?;
     selected
         .retained_source_selection_storage_bytes()?
         .checked_add(selection_observation_storage_bytes(observations)?)?
-        .checked_add(validation_rows)?
         .checked_add(selection_download_map_bytes(selected)?)?
         .checked_add(4096)
 }
@@ -11085,15 +11154,8 @@ impl<'a> NativeDemandAbortGuard<'a> {
         prepared: NativeDemandPreparedAcceptance,
         terminal: T,
     ) -> Result<AcceptedCommand<T>, NativeDemandSessionError> {
-        let NativeDemandPreparedAcceptance {
-            events,
-            provisional_events: _,
-            snapshot,
-            validation,
-            selected_updater,
-            terminal_token,
-        } = prepared;
-        if selected_updater.is_some() {
+        if prepared.selected_updater.is_some() {
+            drop(prepared);
             return self.abort(NativeDemandSessionError::Injection(anyhow::anyhow!(
                 "prepared native snapshot reached acceptance before publication"
             )));
@@ -11114,6 +11176,13 @@ impl<'a> NativeDemandAbortGuard<'a> {
             .runtime
             .native_demand_sessions
             .mark_workspace_stage("acceptance");
+        let NativeDemandPreparedAcceptance {
+            events,
+            snapshot,
+            validation,
+            terminal_token,
+            ..
+        } = prepared;
         let materializer_accept = {
             let command = self.command();
             command.runtime.repository_materializer.accept(
@@ -16637,8 +16706,27 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
         ));
         assert!(Arc::ptr_eq(validation[0].request(), &request));
         assert_eq!(validation[0].observations().len(), 1);
-        let retained = retained_source_selection_bytes(&selected, 2, &validation).unwrap();
-        credit.shrink_retained_to(retained).unwrap();
+        let retained = retained_source_selection_bytes(&selected, 2).unwrap();
+        let (validation_bytes, reusable) =
+            selection_validation_retained_bytes(&validation).unwrap();
+        let vector = validation.capacity() * std::mem::size_of_val(&validation[0]);
+        assert_eq!(validation_bytes - reusable, vector);
+        credit
+            .shrink_retained_to(retained + validation_bytes)
+            .unwrap();
+        let mut construction = credit.split_retained_bytes(validation_bytes).unwrap();
+        let legacy = construction.try_split_off(reusable).unwrap();
+        assert_eq!(
+            bank.snapshot().retained_bytes,
+            control_bytes + retained + validation_bytes
+        );
+        drop(validation);
+        drop(construction);
+        assert_eq!(
+            bank.snapshot().retained_bytes,
+            control_bytes + retained + reusable
+        );
+        drop(legacy);
         assert_eq!(bank.snapshot().retained_bytes, control_bytes + retained);
     }
 
