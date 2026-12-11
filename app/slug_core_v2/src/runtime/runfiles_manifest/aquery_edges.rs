@@ -1,5 +1,6 @@
 //! Declared inputs compared through resolved producers and exact source exec paths.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -250,11 +251,16 @@ impl EdgeGraph {
         self.actions.iter().any(|row| row.owner == owner)
     }
 
-    fn declaration_order(&self) -> Result<Vec<usize>, String> {
+    fn sorted_declaration_indices(&self) -> Vec<usize> {
         let mut order = (0..self.actions.len()).collect::<Vec<_>>();
         order.sort_unstable_by(|&left, &right| {
             self.actions[left].key().cmp(&self.actions[right].key())
         });
+        order
+    }
+
+    fn declaration_order(&self) -> Result<Vec<usize>, String> {
+        let order = self.sorted_declaration_indices();
         if order
             .windows(2)
             .any(|pair| self.actions[pair[0]].key() == self.actions[pair[1]].key())
@@ -351,6 +357,78 @@ fn clipped(text: &str) -> &str {
         end -= 1;
     }
     &text[..end]
+}
+
+pub(super) fn declaration_pair_refusal_report(
+    bazel: &EdgeGraph,
+    slug: &EdgeGraph,
+    cause: &str,
+) -> Value {
+    let mut report = json!({
+        "edges_equal": false,
+        "declaration_pair_error": cause,
+    });
+    if bazel.validate().is_err() || slug.validate().is_err() {
+        return report;
+    }
+
+    let mut bazel_rows = bazel
+        .sorted_declaration_indices()
+        .into_iter()
+        .map(|index| &bazel.actions[index])
+        .peekable();
+    let mut slug_rows = slug
+        .sorted_declaration_indices()
+        .into_iter()
+        .map(|index| &slug.actions[index])
+        .peekable();
+    let mut counts = [0usize; 2];
+    let mut first = [None; 2];
+    loop {
+        let ordering = match (bazel_rows.peek(), slug_rows.peek()) {
+            (Some(left), Some(right)) => left.key().cmp(&right.key()),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => break,
+        };
+        let (side, row) = match ordering {
+            Ordering::Equal => {
+                bazel_rows.next();
+                slug_rows.next();
+                continue;
+            }
+            Ordering::Less => (0, bazel_rows.next()),
+            Ordering::Greater => (1, slug_rows.next()),
+        };
+        counts[side] += 1;
+        if first[side].is_none() {
+            first[side] = row;
+        }
+    }
+
+    fn example(row: &EdgeAction) -> Value {
+        json!({
+            "owner_prefix": clipped(&row.owner),
+            "family": &row.family,
+            "role": row.role.name(),
+            "output_names": row.outputs.len(),
+            "first_output": row.outputs.first().map(|output| json!({
+                "domain": output.domain(),
+                "name_prefix": clipped(output_text(output)),
+            })),
+        })
+    }
+
+    report["declaration_differences"] = json!({
+        "basis": "exact declaration keys after explicit sharing",
+        "bazel_actions": bazel.actions.len(),
+        "slug_actions": slug.actions.len(),
+        "missing_in_slug": counts[0],
+        "extra_in_slug": counts[1],
+        "first_missing_in_slug": first[0].map(example),
+        "first_extra_in_slug": first[1].map(example),
+    });
+    report
 }
 
 fn describe_input(graph: &EdgeGraph, input: InputRef) -> Value {
@@ -744,6 +822,56 @@ mod tests {
             compare_generated_edges(&bazel, &slug)
                 .unwrap_err()
                 .contains("non-bijective")
+        );
+    }
+
+    #[test]
+    fn declaration_pair_refusal_reports_both_sides_and_preserves_the_cause() {
+        let mut missing = action("bazel_only", 3, 2);
+        missing.role = ConfigurationRole::Exec;
+        let mut extra = action("slug_only", 4, 3);
+        extra.family = "Symlink".to_owned();
+        let mut bazel = EdgeGraph {
+            actions: vec![action("shared", 1, 1), missing],
+            source_paths: Vec::new(),
+            source_visits: 0,
+        };
+        let slug = EdgeGraph {
+            actions: vec![extra, action("shared", 5, 3)],
+            source_paths: Vec::new(),
+            source_visits: 0,
+        };
+
+        let error = compare_generated_edges(&bazel, &slug).unwrap_err();
+        assert!(error.starts_with("declared edge action differs"));
+        let report = declaration_pair_refusal_report(&bazel, &slug, &error);
+        assert_eq!(report["edges_equal"], false);
+        assert_eq!(report["declaration_pair_error"], error.as_str());
+        let diff = &report["declaration_differences"];
+        assert_eq!(diff["missing_in_slug"], 1);
+        assert_eq!(diff["extra_in_slug"], 1);
+        assert_eq!(
+            diff["first_missing_in_slug"]["owner_prefix"],
+            "@@//pkg:bazel_only"
+        );
+        assert_eq!(diff["first_missing_in_slug"]["role"], "exec");
+        assert_eq!(
+            diff["first_extra_in_slug"]["owner_prefix"],
+            "@@//pkg:slug_only"
+        );
+        assert_eq!(diff["first_extra_in_slug"]["family"], "Symlink");
+
+        bazel.actions.insert(0, action("z", 6, 1));
+        let error = compare_generated_edges(&bazel, &slug).unwrap_err();
+        assert!(error.starts_with("declared edge action count differs"));
+        let report = declaration_pair_refusal_report(&bazel, &slug, &error);
+        assert_eq!(report["declaration_pair_error"], error.as_str());
+        let diff = &report["declaration_differences"];
+        assert_eq!(diff["missing_in_slug"], 2);
+        assert_eq!(diff["extra_in_slug"], 1);
+        assert_eq!(
+            diff["first_missing_in_slug"]["owner_prefix"],
+            "@@//pkg:bazel_only"
         );
     }
 

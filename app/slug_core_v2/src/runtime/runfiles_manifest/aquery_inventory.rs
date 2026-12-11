@@ -23,7 +23,7 @@ pub(super) enum ConfigurationRole {
 }
 
 impl ConfigurationRole {
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Target => "target",
             Self::Exec => "exec",
@@ -46,7 +46,7 @@ impl OutputPath {
         }
     }
 
-    fn domain(&self) -> &'static str {
+    pub(super) fn domain(&self) -> &'static str {
         match self {
             Self::Bin(_) => "bin",
             Self::Other(_) => "other",

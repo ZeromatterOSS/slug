@@ -217,11 +217,20 @@ fn installed_production_generated_edges() {
         slug_graph.has_owner(ROOT_OWNER),
         "Slug graph omits the production root"
     );
-    let mut report = edges::compare_generated_edges(&bazel_graph, &slug_graph).unwrap();
+    let (mut report, error) = match edges::compare_generated_edges(&bazel_graph, &slug_graph) {
+        Ok(report) => (report, None),
+        Err(error) => (
+            edges::declaration_pair_refusal_report(&bazel_graph, &slug_graph, &error),
+            Some(error),
+        ),
+    };
     if bootstrap {
         report["production_edge_profile"] = serde_json::Value::from("installed_bootstrap");
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
+    if let Some(error) = error {
+        panic!("{error}");
+    }
     if bootstrap {
         assert_eq!(
             report["edges_equal"].as_bool(),
