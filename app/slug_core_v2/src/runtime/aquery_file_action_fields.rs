@@ -77,6 +77,8 @@ pub(super) enum FileActionFields<'a> {
         is_executable: bool,
     },
     Symlink(&'a SymlinkSpec),
+    /// A checked Solib uses only its declared library and output.
+    Solib,
     Runfiles {
         view: ConfiguredRunfilesSupportActionView<'a>,
         /// Exact manifest bytes before its text widening or Base64 encoding.
@@ -238,6 +240,10 @@ pub(super) fn write_file_action_fields(
                 })
             }
         },
+        FileActionFields::Solib => {
+            writer.record(10, |row| row.field(1, |value| value.u32(ordinal)))?;
+            None
+        }
         FileActionFields::BuildInfo(spec) => {
             writer.record(8, |row| {
                 row.field(1, |value| value.u32(ordinal))?;

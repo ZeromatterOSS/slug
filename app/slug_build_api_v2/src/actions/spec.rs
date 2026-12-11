@@ -259,6 +259,12 @@ impl RetainedArtifactInputs {
         }
     }
 
+    /// Borrow the exact producer DAG for typed publication observations.
+    #[doc(hidden)]
+    pub fn retained_depset(&self) -> &AnalysisDepset {
+        &self.0
+    }
+
     /// Retained producer order; does not flatten inputs or extend visitor loans.
     pub fn order(&self) -> crate::DepsetOrder {
         self.0.order()

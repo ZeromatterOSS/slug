@@ -327,7 +327,7 @@ fn append_actions<'a>(
                 ConfiguredSolibActionView::from_configured_action(action)?,
             )?;
             if let Some(fields) = fields.as_deref_mut() {
-                fields.unprojected();
+                fields.file(FileActionFields::Solib);
             }
         } else if action.build_info_transform_spec().is_some() {
             let view = ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?;

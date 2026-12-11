@@ -7,19 +7,21 @@ use std::fmt::Write as _;
 use compact_str::CompactString;
 use slug_analysis_v2::ConfiguredAction;
 use slug_analysis_v2::ConfiguredCppCompileActionView;
-use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_build_api_v2::ActionKind;
 use slug_build_api_v2::ActionOutput;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
+use slug_build_api_v2::RetainedCppFragment;
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::SymlinkTarget;
 use slug_build_api_v2::WorkspaceStatusArtifactKind;
+use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
 use slug_build_api_v2::actions::runfiles_support::RunfilesSupportInputRole;
+use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
@@ -29,8 +31,8 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
-use slug_identity_v2::CanonicalLabel;
 use slug_workspace_v2::NormalizedAbsolutePath;
+use starlark_map::small_map::SmallMap;
 
 use super::BuildCommandEvaluation;
 use super::aquery_file_action_fields::FileActionFields;
@@ -55,6 +57,10 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
 #[path = "aquery_authored_args.rs"]
 mod authored_args;
+#[path = "aquery_cpp_features.rs"]
+mod cpp_features;
+#[path = "aquery_cpp_values.rs"]
+mod cpp_values;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
 
@@ -65,6 +71,7 @@ const MAX_VISITS: usize = 2_000_000;
 const MAX_PATH_BYTES: usize = 4_096;
 const MAX_DECLARATION_BYTES: usize = (64 << 20) - CONFIGURATION_BYTES;
 type Producers<'a> = HashMap<(AnalysisConfiguredTargetKey, &'a ActionOutput), Producer<'a>>;
+type CppFragments<'a> = SmallMap<&'a RetainedCppFragment, ()>;
 
 struct Producer<'a> {
     declaration: &'a ConfiguredAction,
@@ -130,6 +137,7 @@ impl AqueryDeclarationReceipt {
             ordinal: 0,
             coverage,
             manifest_layout: ManifestLayoutReceipt::default(),
+            cpp_values: None,
         }
     }
 
@@ -341,13 +349,15 @@ fn refusal_reason(error: GraphReceiptError) -> &'static str {
     }
 }
 
-/// Receives exactly one call per ordinary unfiltered action. No value outlives
-/// its renderer and the ordinal joins the same closure's declaration receipt.
+/// Receives one call per ordinary unfiltered action. The ordinal joins the
+/// declaration receipt. Rendered buffers are borrowed, with a bounded set of
+/// retained native identity guards held through receipt completion.
 pub(super) struct ActionFields {
     writer: Option<GraphReceiptWriter>,
     ordinal: u32,
     coverage: FieldCoverage,
     manifest_layout: ManifestLayoutReceipt,
+    cpp_values: Option<cpp_values::CppValues>,
 }
 
 #[derive(Default)]
@@ -493,10 +503,17 @@ impl ActionFields {
         view: ConfiguredCppCompileActionView<'_>,
         options: &[CompactString],
     ) {
+        let mut cpp_values = self.cpp_values.take();
         self.record(|writer, ordinal, coverage| {
+            if cpp_values.is_none() {
+                cpp_values = Some(cpp_values::CppValues::new()?);
+            }
             let data = view.data();
             let environment = &data.environment;
-            let platform = view.context().platform_fact().expect("checked effective platform");
+            let platform = view
+                .context()
+                .platform_fact()
+                .expect("checked effective platform");
             writer.record(9, |row| {
                 row.field(1, |value| value.u32(ordinal))?;
                 row.field(2, |value| value.text(&data.action_name))?;
@@ -518,17 +535,37 @@ impl ActionFields {
                 row.field(8, |value| {
                     pairs(
                         value,
-                        platform.exec_properties.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+                        platform
+                            .exec_properties
+                            .iter()
+                            .map(|(k, v)| (k.as_str(), v.as_str())),
                     )
                 })?;
                 row.field(9, |value| {
-                    texts(value, data.builtin_include_directories.iter().map(|p| p.as_str()))
+                    texts(
+                        value,
+                        data.builtin_include_directories.iter().map(|p| p.as_str()),
+                    )
                 })?;
                 row.field(10, |value| value.boolean(data.use_pic))?;
-                row.field(11, |value| value.boolean(data.needs_include_validation))
+                row.field(11, |value| value.boolean(data.needs_include_validation))?;
+                row.field(12, |value| {
+                    cpp_values.as_mut().expect("admitted C++ values").write(
+                        value,
+                        &data.variables,
+                        &data.compilation_context,
+                        [
+                            &data.mandatory_spawn_inputs,
+                            &data.cache_key_inputs,
+                            &data.declared_headers,
+                            &data.builtin_inputs,
+                            &data.additional_prunable_inputs,
+                        ],
+                    )
+                })
             })?;
-            // Expanded options and the declared environment channels do not
-            // capture the feature, variables and include-discovery recipe.
+            // Sealed originals, unsupported native kinds, FilesToRun
+            // launch data and include discovery remain outside this receipt.
             coverage.other += 1;
             coverage.samples.note(
                 Omission::Other,
@@ -537,10 +574,13 @@ impl ActionFields {
             );
             if environment.inherited().iter().len() != 0 {
                 coverage.inherited += 1;
-                coverage.samples.note(Omission::Inherited, Some(ordinal), "inherited_values");
+                coverage
+                    .samples
+                    .note(Omission::Inherited, Some(ordinal), "inherited_values");
             }
             Ok(())
         });
+        self.cpp_values = cpp_values;
     }
 
     pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
@@ -597,16 +637,6 @@ impl ActionFields {
         self.manifest_layout = layout;
     }
 
-    pub(super) fn unprojected(&mut self) {
-        self.coverage.samples.note(
-            Omission::Other,
-            Some(self.ordinal),
-            "unsupported_action_fields",
-        );
-        self.ordinal += 1;
-        self.coverage.other += 1;
-    }
-
     fn finish(mut self, expected_actions: usize) -> (Option<GraphReceiptDigest>, FieldCoverage) {
         let digest = self.writer.and_then(|writer| {
             if self.ordinal as usize != expected_actions {
@@ -646,6 +676,7 @@ pub(super) fn declarations(
     let actions = || evaluation.analyses().flat_map(|node| node.actions());
     let mut producers = Producers::new();
     let mut action_count = 0;
+    let mut cpp_count = 0;
     let mut output_count = 0;
     for (ordinal, action) in actions().enumerate() {
         if ordinal == MAX_ACTIONS || action.outputs().len() > MAX_OUTPUTS - output_count {
@@ -666,12 +697,18 @@ pub(super) fn declarations(
             )?;
         }
         action_count += 1;
+        cpp_count += usize::from(action.cpp_compile_spec().is_some());
     }
     if action_count == 0 {
         return Err(GraphReceiptError::Unsupported(
             "no configured action declarations",
         ));
     }
+    CppFragments::storage_bytes_for_capacity(cpp_count)
+        .filter(|&bytes| bytes <= 1 << 20)
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    let mut cpp_fragments = CppFragments::with_capacity(cpp_count);
+    let mut cpp_features = cpp_features::FeatureConfigurations::new(cpp_count)?;
     let mut configurations = ReceiptConfigurations::default();
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
@@ -736,6 +773,19 @@ pub(super) fn declarations(
                         .write_roots(value, &support.runfiles)
                 })?;
             }
+            if let Some(spec) = action.cpp_compile_spec() {
+                row.field(9, |value| {
+                    write_cpp_fragment(
+                        value,
+                        &spec.data().toolchain_cpp,
+                        &mut cpp_fragments,
+                        &mut configurations,
+                    )
+                })?;
+                row.field(10, |value| {
+                    cpp_features.write(value, &spec.data().feature_configuration)
+                })?;
+            }
             Ok(())
         })?;
         let mut failure = None;
@@ -780,6 +830,34 @@ pub(super) fn declarations(
         declarations: writer.finish()?,
         action_count,
         input_roles_unprojected: 0,
+    })
+}
+
+fn write_cpp_fragment<'a>(
+    value: GraphReceiptValue<'_>,
+    fragment: &'a RetainedCppFragment,
+    fragments: &mut CppFragments<'a>,
+    configurations: &mut ReceiptConfigurations,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    let config = configurations.register(
+        fragment
+            .projection()
+            .configuration_ref()
+            .canonical_bytes_backing(),
+    )?;
+    // The retained action owns the borrowed occurrence for the whole receipt.
+    // Only first-encounter ordinals and exact configuration IDs are serialized.
+    let occurrence = match fragments.get_index_of(&fragment) {
+        Some(index) => index,
+        None => {
+            let index = fragments.len();
+            fragments.insert(fragment, ());
+            index
+        }
+    };
+    value.record(1, |row| {
+        row.field(1, |value| value.u32(occurrence as u32))?;
+        row.field(2, |value| value.u32(config))
     })
 }
 
@@ -1066,13 +1144,19 @@ fn visit_action_input_roles(
             DeclaredInput::new(Direct, 0, Some(spec.input())),
         );
     } else if let Some(spec) = action.cpp_compile_spec() {
-        visit(CppPrimarySource, DeclaredInput::new(Direct, 0, Some(spec.source())));
+        visit(
+            CppPrimarySource,
+            DeclaredInput::new(Direct, 0, Some(spec.source())),
+        );
         for (role, inputs) in [
             (CppMandatory, spec.mandatory_spawn_inputs()),
             (CppCacheKey, spec.cache_key_inputs()),
             (CppDeclaredHeader, spec.declared_headers()),
             (CppBuiltin, &spec.data().builtin_inputs),
-            (CppAdditionalPrunable, &spec.data().additional_prunable_inputs),
+            (
+                CppAdditionalPrunable,
+                &spec.data().additional_prunable_inputs,
+            ),
         ] {
             visit_declared_artifact_sources(inputs, |input| visit(role, input))
                 .map_err(|_| "invalid C++ declared inputs")?;
@@ -1095,6 +1179,78 @@ fn visit_action_input_roles(
         return Err("unprojected declaration roles");
     }
     Ok(())
+}
+
+#[test]
+fn aquery_cpp_fragment_commits_configuration_and_occurrence_aliases() {
+    use std::sync::Arc;
+
+    use slug_configuration_v2::CommandConfigurationOccurrence;
+    use slug_configuration_v2::CommandConfigurationOverlay;
+    use slug_configuration_v2::CppFragmentProjection;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::NativeCommandOption;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let target = SlugConfiguration::default_target(&host).unwrap();
+    let base = RetainedCppFragment::new(CppFragmentProjection::new(target.clone()).unwrap());
+    let fresh = RetainedCppFragment::new(base.projection().clone());
+    let overlay = CommandConfigurationOverlay::from(vec![CommandConfigurationOccurrence::native(
+        NativeCommandOption::ForcePic,
+        Some("true"),
+        false,
+    )]);
+    let altered = target
+        .with_command_configuration(target.starlark_options().clone(), &overlay)
+        .unwrap();
+    let altered = RetainedCppFragment::new(CppFragmentProjection::new(altered).unwrap());
+
+    let digest = |fragments: [&RetainedCppFragment; 2]| {
+        let mut occurrences = CppFragments::with_capacity(fragments.len());
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_declarations",
+            GraphReceiptLimits::new(2, 32, 1024, 8),
+        )
+        .unwrap();
+        for fragment in fragments {
+            writer
+                .record(1, |row| {
+                    row.field(9, |value| {
+                        write_cpp_fragment(value, fragment, &mut occurrences, &mut configurations)
+                    })
+                })
+                .unwrap();
+        }
+        (
+            writer.finish().unwrap().sha256,
+            configurations
+                .finish(GraphReceiptVerb::Aquery)
+                .unwrap()
+                .sha256,
+        )
+    };
+    let baseline = digest([&base, &base]);
+    assert_eq!(baseline, digest([&fresh, &fresh]));
+    assert_eq!(baseline, digest([&base, &base.clone()]));
+    let split = digest([&base, &fresh]);
+    assert_ne!(baseline.0, split.0);
+    assert_eq!(baseline.1, split.1);
+    let changed = digest([&altered, &altered]);
+    assert_eq!(baseline.0, changed.0);
+    assert_ne!(baseline.1, changed.1);
+    assert_ne!(split.0, digest([&base, &altered]).0);
 }
 
 #[test]

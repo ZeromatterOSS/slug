@@ -223,6 +223,9 @@ impl CcTool {
     pub fn origin(&self) -> CcToolPathOrigin {
         self.origin
     }
+    pub fn exec_os(&self) -> CcExecOs {
+        self.exec_os
+    }
     pub fn artifact(&self) -> Option<&AnalysisArtifact> {
         self.artifact.as_ref()
     }

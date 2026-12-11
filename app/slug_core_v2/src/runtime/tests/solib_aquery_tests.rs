@@ -164,6 +164,37 @@ async fn solib_aquery_real_binder_fields_scopes_and_tool_owners() {
         assert_eq!(solib_records(&literal).len(), literal_count);
         let blocks = solib_records(&deps);
         assert_eq!(blocks.len(), deps_count);
+        let declarations = crate::runtime::aquery_receipt::declarations(evaluation).unwrap();
+        let mut fields = declarations.action_fields();
+        let observed = crate::runtime::aquery_text::render_aquery_text_with_fields(
+            evaluation,
+            AqueryScope::Deps,
+            Default::default(),
+            &slug_build_api_v2::NoopArgsDirectoryContext,
+            None,
+            Some(&mut fields),
+        )
+        .unwrap();
+        assert_eq!(observed, deps);
+        let terminal = declarations.terminal_json(fields, evaluation).unwrap();
+        let records = terminal
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let receipt = records
+            .iter()
+            .map(|record| &record["slug_graph_receipt"])
+            .find(|row| row["section"] == "aquery_action_fields")
+            .unwrap();
+        assert_eq!(receipt["rows"].as_u64(), Some(deps_count as u64));
+        let coverage = records
+            .iter()
+            .find_map(|record| record.get("slug_graph_coverage"))
+            .unwrap();
+        assert_eq!(
+            coverage["other_action_fields_unprojected"].as_u64(),
+            Some(0)
+        );
         let expected = format!(
             "action 'SolibSymlink {}'\n  Mnemonic: SolibSymlink\n  Target: //:consumer\n  Configuration: {}\n  Execution platform: //:platform\n  Inputs: [{}]\n  Outputs: [{}]\n",
             view.output().root_relative_path(),

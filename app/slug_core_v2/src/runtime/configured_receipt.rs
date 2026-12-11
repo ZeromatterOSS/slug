@@ -412,7 +412,7 @@ fn node_kind(kind: &ConfiguredNodeKind) -> u32 {
     }
 }
 
-fn write_provider_identity(value: GraphReceiptValue<'_>, identity: &ProviderIdentity) -> Written {
+pub(super) fn write_provider_identity(value: GraphReceiptValue<'_>, identity: &ProviderIdentity) -> Written {
     match identity {
         ProviderIdentity::Builtin(name) => {
             value.record(1, |row| row.field(1, |value| value.text(name)))

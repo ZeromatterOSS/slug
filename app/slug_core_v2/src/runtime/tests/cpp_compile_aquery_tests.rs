@@ -737,6 +737,12 @@ fn cpp_spec(data: CppCompileData) -> ActionSpec {
 
 #[tokio::test]
 async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
+    use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisDepsetInput;
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::AnalysisDepsetSuccessor;
+    use slug_build_api_v2::AnalysisValueKind;
+
     use crate::runtime::aquery_receipt::declarations;
     use crate::runtime::aquery_text::render_aquery_text_with_fields;
 
@@ -747,16 +753,7 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
     let owner = cpp_owner(evaluation);
     let data = owner.actions()[1].cpp_compile_spec().unwrap().data();
     let member = ArtifactInputs::new(vec![ArtifactInputSource::Direct(data.source.clone())]);
-    let project = |as_builtin: bool| {
-        let mut data = data.clone();
-        let empty = ArtifactInputs::new(Vec::new());
-        let (builtin, prunable) = if as_builtin {
-            (member.clone(), empty)
-        } else {
-            (empty, member.clone())
-        };
-        data.construction.builtin_inputs = builtin;
-        data.construction.additional_prunable_inputs = prunable;
+    let project = |data: CppCompileData| {
         let changed = cpp_replaced(evaluation, cpp_node(owner, vec![cpp_spec(data)], true));
         let declarations = declarations(&changed).unwrap();
         let mut fields = declarations.action_fields();
@@ -792,11 +789,59 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
             digest("aquery_action_fields"),
         )
     };
-    let (builtin_text, builtin_declarations, builtin_fields) = project(true);
-    let (prunable_text, prunable_declarations, prunable_fields) = project(false);
+    let mut builtin = data.clone();
+    builtin.construction.builtin_inputs = member.clone();
+    builtin.construction.additional_prunable_inputs = ArtifactInputs::new(Vec::new());
+    let mut prunable = data.clone();
+    prunable.construction.builtin_inputs = ArtifactInputs::new(Vec::new());
+    prunable.construction.additional_prunable_inputs = member;
+    let (builtin_text, builtin_declarations, builtin_fields) = project(builtin);
+    let (prunable_text, prunable_declarations, prunable_fields) = project(prunable);
     assert_eq!(builtin_text, prunable_text);
     assert_ne!(builtin_declarations, prunable_declarations);
-    assert_eq!(builtin_fields, prunable_fields);
+    assert_ne!(builtin_fields, prunable_fields);
+
+    let AnalysisValueKind::Provider(context) = data.compilation_context.kind() else {
+        panic!("retained compilation context provider");
+    };
+    assert!(data.compilation_context.original_origin().is_none());
+    let AnalysisValueKind::Depset(context_headers) = context.field("headers").unwrap().kind()
+    else {
+        panic!("retained context headers");
+    };
+    let [ArtifactInputSource::Depset(role_headers)] = data.declared_headers.sources() else {
+        panic!("retained declared headers role");
+    };
+    let role_headers = role_headers.retained_depset();
+    assert_eq!(
+        role_headers.node_identity(),
+        context_headers.node_identity()
+    );
+    let separate = AnalysisDepset::from_canonical_successors(
+        AnalysisDepsetOccurrence::new(),
+        role_headers.order(),
+        role_headers.depth(),
+        role_headers
+            .successors()
+            .map(|child| match child {
+                AnalysisDepsetSuccessor::Direct(file) => AnalysisDepsetInput::Direct(file.clone()),
+                AnalysisDepsetSuccessor::Transitive(depset) => {
+                    AnalysisDepsetInput::Transitive(depset)
+                }
+            })
+            .collect(),
+    )
+    .unwrap();
+    assert_ne!(role_headers.node_identity(), separate.node_identity());
+    let mut split = data.clone();
+    split.construction.declared_headers = ArtifactInputs::new(vec![ArtifactInputSource::Depset(
+        RetainedArtifactInputs::new(separate).unwrap(),
+    )]);
+    let (shared_text, shared_declarations, shared_fields) = project(data.clone());
+    let (split_text, split_declarations, split_fields) = project(split);
+    assert_eq!(shared_text, split_text);
+    assert_eq!(shared_declarations, split_declarations);
+    assert_ne!(shared_fields, split_fields);
 }
 
 #[tokio::test]
