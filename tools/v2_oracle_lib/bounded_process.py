@@ -12,6 +12,29 @@ import subprocess
 import time
 
 
+class DiskGrowthExceeded(RuntimeError):
+    """A monitored filesystem crossed its growth allowance."""
+
+
+class DiskGrowthGuard:
+    """Sample one filesystem against the free space at scope entry."""
+
+    def __init__(self, path: Path, allowance: int) -> None:
+        if allowance <= 0:
+            raise ValueError("invalid fixture command bounds")
+        self.path = path
+        self.allowance = allowance
+        self._free_start = shutil.disk_usage(path).free
+
+    def check(self) -> None:
+        consumed = self._free_start - shutil.disk_usage(self.path).free
+        if consumed > self.allowance:
+            raise DiskGrowthExceeded(
+                f"fixture filesystem at {self.path} used {consumed} more bytes, "
+                f"exceeding its {self.allowance}-byte growth budget"
+            )
+
+
 def _save_logs(prefix: Path | None, output: dict[str, bytearray]) -> None:
     if prefix is not None:
         for stream, data in output.items():
@@ -26,30 +49,23 @@ def capture(
     max_bytes: int = 16 * 1024,
     log_prefix: Path | None = None,
     env: Mapping[str, str] | None = None,
-    disk_growth: tuple[Path, int] | None = None,
+    disk_growth: DiskGrowthGuard | tuple[Path, int] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     """Bound output per stream and optionally watch free space on a filesystem."""
-    if timeout <= 0 or max_bytes < 0 or (disk_growth is not None and disk_growth[1] <= 0):
+    if timeout <= 0 or max_bytes < 0:
         raise ValueError("invalid fixture command bounds")
     deadline = time.monotonic() + timeout
+    if isinstance(disk_growth, tuple):
+        disk_growth = DiskGrowthGuard(*disk_growth)
     if disk_growth is not None:
-        disk_path, allowance = disk_growth
-        free_start = shutil.disk_usage(disk_path).free
+        disk_growth.check()
     next_check = 0.0
-
-    def check_disk() -> None:
-        consumed = free_start - shutil.disk_usage(disk_path).free
-        if consumed > allowance:
-            raise RuntimeError(
-                f"fixture filesystem at {disk_path} used {consumed} more bytes, "
-                f"exceeding its {allowance}-byte growth budget"
-            )
 
     def remaining_time() -> float:
         nonlocal next_check
         now = time.monotonic()
         if disk_growth is not None and now >= next_check:
-            check_disk()
+            disk_growth.check()
             next_check = now + 0.25
         remaining = deadline - now
         if remaining <= 0:
@@ -104,5 +120,5 @@ def capture(
             raise
         _save_logs(log_prefix, output)
         if disk_growth is not None:
-            check_disk()
+            disk_growth.check()
     return subprocess.CompletedProcess(argv, code, stdout, stderr)

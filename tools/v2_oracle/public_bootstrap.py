@@ -16,14 +16,13 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 
-from tools.v2_oracle_lib.bounded_process import capture
+from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded, DiskGrowthGuard, capture
 from tools.v2_oracle_lib.manifest import collect_manifest
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
@@ -472,6 +471,8 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False):
     for verb, flags in cases:
         try:
             result = run([verb, *flags, *(["--slug_graph_receipt"] if typed else [])], MAX_GRAPH_LOG)
+        except DiskGrowthExceeded:
+            raise
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             row = {"error": type(error).__name__}
         else:
@@ -510,7 +511,8 @@ def _stage_with_native_store(custody, name):
             storage.cleanup()
 
 
-def run_stages(custody, options):
+def run_stages(custody, options, *, disk_growth: DiskGrowthGuard | None = None, retained_probe=False):
+    """Run the fixed point or exercise retained replay after one real cold build."""
     repositories, profile_digest, worker = profile_flags(options.profile)
     repo_env = repository_environment(options.repo_env)
     configured = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
@@ -528,22 +530,27 @@ def run_stages(custody, options):
     size = nativelink.stat().st_size
     verified_elf(nativelink, f"{NATIVELINK_SHA256}/{size}")
     scratch, workspace = custody.scratch, custody.checkout
+    if disk_growth is None:
+        disk_growth = DiskGrowthGuard(scratch, options.disk_growth_bytes)
+    elif disk_growth.path != scratch:
+        raise ValueError("bootstrap disk guard must monitor the custody scratch")
+    disk_growth.check()
     env = scratch_env(scratch)
-    initial_free = shutil.disk_usage(scratch).free
     stage_identity = {}
     rows = {}
     graph_matches = {}
     typed_matches = {}
-    typed = getattr(options, "typed_graphs", False)
+    typed = retained_probe or getattr(options, "typed_graphs", False)
     cold_matches = {}
     action_component_comparison = None
     action_components_verified = action_harness is None
     binary, expected = stage0, options.stage0_digest
 
-    for number in (1, 2):
+    for number in (1, 2) if not retained_probe else (1,):
         name = f"stage{number}"
         launch_identity, launch_mode = verified_elf(binary, expected)
         with _stage_with_native_store(custody, name) as (active, backend_root), ExitStack() as cleanup:
+            disk_growth.check()
             stage_identity[name] = identity(active.stat())
             if number == 2 and stage_identity["stage1"] == stage_identity["stage2"]:
                 raise RuntimeError("the cold stages used the same physical output root")
@@ -560,12 +567,9 @@ def run_stages(custody, options):
             command = [str(binary), f"--output_base={base}"]
 
             def run(args, limit):
-                remaining = options.disk_growth_bytes - max(0, initial_free - shutil.disk_usage(scratch).free)
-                if remaining <= 0:
-                    raise RuntimeError("public bootstrap scratch growth exceeded its allowance")
                 timeout = options.timeout if args[0] == "build" else GRAPH_TIMEOUT
                 return capture([*command, *args], cwd=workspace, env=env, timeout=timeout,
-                               max_bytes=limit, disk_growth=(scratch, remaining))
+                               max_bytes=limit, disk_growth=disk_growth)
 
             build = ["build", TARGET, *configured, f"--remote_executor={backend.endpoint}",
                      f"--remote_cache={backend.endpoint}"]
@@ -592,8 +596,11 @@ def run_stages(custody, options):
                 try:
                     components = capture_components(
                         action_harness, scratch, workspace, env, backend.endpoint, actions,
+                        disk_growth=disk_growth,
                     )
                     component_receipt = summarize_components(components, receipt["producer"])
+                except DiskGrowthExceeded:
+                    raise
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     component_receipt = {"error": str(error)[-1200:]}
                 report("public_bootstrap_action_components", stage=name, receipt=component_receipt)
@@ -604,14 +611,11 @@ def run_stages(custody, options):
                     components, receipt["producer"],
                 )
                 try:
-                    remaining = options.disk_growth_bytes - max(
-                        0, initial_free - shutil.disk_usage(scratch).free,
-                    )
-                    if remaining <= 0:
-                        raise RuntimeError("Directory witness exceeded bootstrap scratch allowance")
                     summary = capture_directory_witness(
-                        action_harness, scratch, workspace, env, backend.endpoint, archive, remaining,
+                        action_harness, scratch, workspace, env, backend.endpoint, archive, disk_growth,
                     )
+                except DiskGrowthExceeded:
+                    raise
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     summary = {"error": str(error)[-600:]}
                 else:
@@ -622,7 +626,7 @@ def run_stages(custody, options):
                 try:
                     parameter = capture_rustc_parameter(
                         action_harness, workspace, env, backend.endpoint,
-                        actions[receipt["producer"]], receipt["path"],
+                        actions[receipt["producer"]], receipt["path"], disk_growth=disk_growth,
                     )
                     selected = (component_receipt or {}).get("selected")
                     if selected is not None and (
@@ -630,6 +634,8 @@ def run_stages(custody, options):
                         or parameter["input_root"] != selected["input_root_digest"]
                     ):
                         raise RuntimeError("Rustc parameter witness differs from the verified Action components")
+                except DiskGrowthExceeded:
+                    raise
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     parameter = {"error": str(error)[-1200:]}
                 report("public_bootstrap_rustc_parameter", stage=name, receipt=parameter)
@@ -662,6 +668,7 @@ def run_stages(custody, options):
                        stage1=first_cold_digests, stage2=cold_digests, matches=cold_matches,
                        action_components_verified=action_components_verified if action_harness else None,
                        **({} if cold_equal else {"actions": _action_difference(first_actions, actions)}))
+            if number == 2 or retained_probe:
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 _clear_stage_publication(active, stage_identity[name], scratch)
                 completed, warm_seconds = run_build()
@@ -680,12 +687,12 @@ def run_stages(custody, options):
                             or hit_inventory != inventory or hit_output != output):
                         report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
                                actions=_action_difference(actions, hit_actions))
-                        raise RuntimeError("retained Stage 2 replay changed action identity or output")
+                        raise RuntimeError("retained replay changed action identity or output")
                     warm_cache = _cache_records(backend.root, hit_actions)
                     if warm_cache != cache:
                         report("public_bootstrap_warm_cache_mismatch",
                                cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))
-                        raise RuntimeError("retained Stage 2 replay changed the action cache")
+                        raise RuntimeError("retained replay changed the action cache")
                 except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
                     warm["error"] = str(error)[-1024:]
                 else:
@@ -716,6 +723,7 @@ def run_stages(custody, options):
                     if not graph_matches[verb]:
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
+            disk_growth.check()
             rows[name] = {
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
@@ -723,6 +731,17 @@ def run_stages(custody, options):
                 "rustc_parameter": parameter,
                 "action_components": component_receipt,
                 "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
+            }
+        if retained_probe:
+            coverage = {}
+            for verb in GRAPH_VERBS:
+                evidence = graphs.get(verb, {}).get("typed", {})
+                fields = evidence.get("sections", {}), evidence.get("coverage", {})
+                coverage[verb] = compare_graph_evidence(verb, fields, fields)["coverage_complete"]
+            return {
+                "profile_sha256": profile_digest, "worker_pin": worker, "stage": rows[name],
+                "typed_graph_coverage": coverage,
+                "retained_probe_passed": warm["passed"] and all(coverage.values()),
             }
         if number == 1:
             parked = scratch / "stage1-outputs"
@@ -743,8 +762,10 @@ def run_stages(custody, options):
                 raise RuntimeError("both Directory archives are required")
             directory_comparison = compare_directory_archives(
                 action_harness, workspace, env, archives["stage1"], archives["stage2"],
-                action_component_comparison,
+                action_component_comparison, disk_growth=disk_growth,
             )
+        except DiskGrowthExceeded:
+            raise
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             directory_comparison = {"error": str(error)[-600:]}
         report("public_bootstrap_directory_comparison", receipt=directory_comparison)
@@ -778,6 +799,8 @@ def main() -> int:
     parser.add_argument("--stage0-digest", required=True, help="reviewed SHA-256/size")
     parser.add_argument("--profile", type=Path, required=True, help="approved Stage 0 profile receipt")
     parser.add_argument("--nativelink", type=Path, required=True)
+    parser.add_argument("--retained-probe", action="store_true",
+                        help="verify one cold build followed by retained replay and typed graph coverage")
     parser.add_argument("--typed-graphs", action="store_true",
                         help="require complete matching typed evidence from each public graph command")
     parser.add_argument("--action-witness-harness", type=Path,
@@ -795,11 +818,12 @@ def main() -> int:
         parser.error("all resource limits must be positive")
     try:
         with checkout_output_scratch(REPO_ROOT, options.scratch_parent, options.disk_growth_bytes) as custody:
-            result = run_stages(custody, options)
+            result = run_stages(custody, options, retained_probe=options.retained_probe)
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Public bootstrap failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["receipt_checks_passed"] else 2
+    passed = "retained_probe_passed" if options.retained_probe else "receipt_checks_passed"
+    return 0 if result[passed] else 2
 
 
 if __name__ == "__main__":

@@ -167,6 +167,39 @@ class PublicBootstrapTest(unittest.TestCase):
                                                       "loopback", archive, 1 << 20)
             self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_directory_request_counts_against_the_existing_disk_floor(self) -> None:
+        from tools.v2_oracle import bootstrap_action_witness as witness
+        from tools.v2_oracle_lib import bounded_process
+
+        with tempfile.TemporaryDirectory() as directory:
+            scratch = Path(directory)
+            archive = witness.ActionDirectoryArchive(scratch / "archive", ("action",), None,
+                                                     bytes(witness.ROW_BYTES), 0)
+
+            def usage(path):
+                self.assertEqual(path, scratch)
+                return SimpleNamespace(free=196 if any(path.iterdir()) else 200)
+
+            with (mock.patch.object(bounded_process.shutil, "disk_usage", side_effect=usage),
+                  mock.patch.object(bounded_process.subprocess, "Popen") as launch):
+                disk_growth = bounded_process.DiskGrowthGuard(scratch, 3)
+                with self.assertRaisesRegex(bounded_process.DiskGrowthExceeded, "used 4 more bytes"):
+                    witness.capture_directory_witness(Path("harness"), scratch, scratch, {},
+                                                      "loopback", archive, disk_growth)
+                launch.assert_not_called()
+            self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_bootstrap_graph_propagates_disk_refusal(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+        from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded
+
+        run = mock.Mock(side_effect=DiskGrowthExceeded("scope floor crossed"))
+        report = mock.Mock()
+        with self.assertRaises(DiskGrowthExceeded):
+            public_bootstrap.graph_capture(run, [], [], stage="stage1", report=report)
+        run.assert_called_once()
+        report.assert_not_called()
+
     def test_rustc_parameter_capture_requires_the_selected_action_and_output(self) -> None:
         from tools.v2_oracle import bootstrap_action_witness as witness
 
@@ -253,6 +286,9 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(original["action_membership_sha256"], permutation["action_membership_sha256"])
         self.assertNotEqual(original["action_membership_sha256"], different["action_membership_sha256"])
 
+    def test_retained_probe_uses_one_cold_stage_and_requires_typed_graphs(self) -> None:
+        self._check_bootstrap_warm_retry("hit", retained_probe=True)
+
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", cold_identical=False)
 
@@ -271,6 +307,7 @@ class PublicBootstrapTest(unittest.TestCase):
 
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
+        retained_probe=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -328,9 +365,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     b'{"error":"daemon_connect_error","command":"build","message":"connection closed",'
                     b'"runtime_mode":"daemon"}\n'
                 ))
+            cold_response = subprocess.CompletedProcess([], 0, b"", b"")
+            cold_responses = [cold_response] if retained_probe else [cold_response, cold_response]
             capture = mock.Mock(side_effect=[
-                subprocess.CompletedProcess([], 0, b"", b""),
-                subprocess.CompletedProcess([], 0, b"", b""),
+                *cold_responses,
                 subprocess.TimeoutExpired(["build"], 1) if mode == "timeout" else replay,
             ])
 
@@ -343,6 +381,16 @@ class PublicBootstrapTest(unittest.TestCase):
             def read_graphs(_run, _repositories, _configured, *, stage, **_details):
                 sequence.append((stage, "graphs"))
                 rows = {verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")}
+                if retained_probe:
+                    from tools.v2_oracle import typed_graph_capture as typed
+
+                    self.assertTrue(_details["typed"])
+                    for verb, row in rows.items():
+                        row["typed"] = {
+                            "sections": dict.fromkeys(typed.REQUIRED_SECTIONS[verb], {"rows": 1}),
+                            "coverage": dict.fromkeys(typed.REQUIRED_COVERAGE[verb], 0),
+                        }
+                    rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
                 if stage == "stage2" and mode in ("miss", "refusal"):
                     rows["cquery"] = {"exit": 2}
                 return rows
@@ -354,7 +402,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 "is_executable": True, "argument": 3,
             }
             records = {"first": "checked", "second": "checked"}
-            cache_records = mock.Mock(side_effect=[{}, records, {}, records, records])
+            cache_records = mock.Mock(side_effect=[{}, records, records] if retained_probe
+                                      else [{}, records, {}, records, records])
             reset = mock.Mock(side_effect=RuntimeError("output custody changed")
                               if mode == "unsafe_reset" else None)
             with mock.patch.multiple(
@@ -385,7 +434,21 @@ class PublicBootstrapTest(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "completed daemon|output custody"):
                         public_bootstrap.run_stages(custody, options)
                 else:
-                    report = public_bootstrap.run_stages(custody, options)
+                    report = public_bootstrap.run_stages(custody, options, retained_probe=retained_probe)
+            if retained_probe:
+                self.assertEqual(sequence, [
+                    ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
+                    ("stage1", "warm_build"), ("stage1", "graphs"),
+                ])
+                self.assertEqual(report["stage"]["retained_hits"], 2)
+                self.assertEqual(report["typed_graph_coverage"], {
+                    "query": True, "cquery": True, "aquery": False,
+                })
+                self.assertFalse(report["retained_probe_passed"])
+                self.assertNotIn("receipt_checks_passed", report)
+                self.assertEqual([call.args[1] for call in cache_records.call_args_list], [[], cold, cold])
+                reset.assert_called_once()
+                return
             expected = [
                 ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
                 ("stage1", "graphs"), ("stage2", "cold_build"), ("stage2", "components"),

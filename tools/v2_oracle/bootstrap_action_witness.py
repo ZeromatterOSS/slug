@@ -11,7 +11,7 @@ from pathlib import Path
 import stat
 import tempfile
 
-from tools.v2_oracle_lib.bounded_process import capture
+from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded, DiskGrowthGuard, capture
 
 
 MAX_ACTIONS = 4096
@@ -30,7 +30,7 @@ PARAMETER_SELECTOR = (
 CAS_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
 
 
-def capture_components(harness, scratch, workspace, env, endpoint, actions):
+def capture_components(harness, scratch, workspace, env, endpoint, actions, *, disk_growth=None):
     if not 0 < len(actions) <= MAX_ACTIONS:
         raise ValueError("Action CAS witness exceeds the action count bound")
     expected = len(actions) * ROW_BYTES
@@ -41,7 +41,7 @@ def capture_components(harness, scratch, workspace, env, endpoint, actions):
         try:
             result = capture(
                 [str(harness), "--exact", SELECTOR, "--ignored"],
-                cwd=workspace, timeout=120, max_bytes=16 << 10,
+                cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=disk_growth,
                 env={
                     **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
                     "SLUG_V2_BOOTSTRAP_ACTIONS": request.name,
@@ -113,7 +113,7 @@ def _selector_result(result, prefix, witness):
     return value
 
 
-def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary):
+def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary, *, disk_growth=None):
     result = capture(
         [str(harness), "--exact", PARAMETER_SELECTOR, "--ignored", "--nocapture"],
         cwd=workspace, env={
@@ -121,7 +121,7 @@ def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary):
             "SLUG_V2_BOOTSTRAP_RUSTC_ACTION": action,
             "SLUG_V2_BOOTSTRAP_RUSTC_PRIMARY": primary,
         },
-        timeout=25, max_bytes=8 << 10,
+        timeout=25, max_bytes=8 << 10, disk_growth=disk_growth,
     )
     row = _selector_result(result, b"slug_rustc_parameter=", "Rustc parameter witness")
     if (row.get("action") != action or row.get("primary") != primary
@@ -156,6 +156,8 @@ def _archive_sha256(path):
 
 def capture_directory_witness(harness, scratch, workspace, env, endpoint, archive, disk_growth):
     """Read only input Directory messages using the already verified Action index."""
+    if isinstance(disk_growth, int):
+        disk_growth = DiskGrowthGuard(scratch, disk_growth)
     roots = archive.roots()
     if os.path.lexists(archive.path):
         raise RuntimeError("Directory witness archive already exists")
@@ -165,7 +167,7 @@ def capture_directory_witness(harness, scratch, workspace, env, endpoint, archiv
             request.flush()
             result = capture(
                 [str(harness), "--exact", DIRECTORY_SELECTOR, "--ignored", "--nocapture"],
-                cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=(scratch, disk_growth),
+                cwd=workspace, timeout=120, max_bytes=16 << 10, disk_growth=disk_growth,
                 env={
                     **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
                     "SLUG_V2_BOOTSTRAP_DIRECTORY_ROOTS": request.name,
@@ -181,7 +183,8 @@ def capture_directory_witness(harness, scratch, workspace, env, endpoint, archiv
         raise
 
 
-def compare_directory_archives(harness, workspace, env, first, second, comparison):
+def compare_directory_archives(harness, workspace, env, first, second, comparison, *,
+                               disk_growth=None):
     """Compare exact producer pairs without reopening either NativeLink store."""
     pairs = {"selected_rustc": (first.selected, second.selected, None)}
     changed = (comparison or {}).get("first_difference")
@@ -218,11 +221,13 @@ def compare_directory_archives(harness, workspace, env, first, second, compariso
                         "SLUG_V2_BOOTSTRAP_DIRECTORY_FIRST_ROOT": roots["first_root"],
                         "SLUG_V2_BOOTSTRAP_DIRECTORY_SECOND_ROOT": roots["second_root"],
                     },
-                    timeout=25, max_bytes=20 << 10,
+                    timeout=25, max_bytes=20 << 10, disk_growth=disk_growth,
                 )
                 result = _selector_result(result, b"slug_directory_comparison=", "Directory comparison")
                 if any(result.get(key) != value for key, value in roots.items()):
                     raise RuntimeError("Directory comparison receipt root mismatch")
+            except DiskGrowthExceeded:
+                raise
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
                 row["error"] = str(error)[-512:]
             else:
