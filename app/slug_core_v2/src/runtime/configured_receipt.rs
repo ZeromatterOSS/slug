@@ -23,6 +23,7 @@ use slug_build_api_v2::ProviderId;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::ProviderValue;
+use slug_build_api_v2::RunEnvironmentInfo;
 use slug_build_api_v2::analysis_value::AnalysisProjectionIdentity;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_identity_v2::CanonicalLabel;
@@ -226,13 +227,25 @@ pub(super) fn write_configuration_bytes(value: GraphReceiptValue<'_>, bytes: &[u
     value.bytes(bytes)
 }
 
+pub(super) fn label_components(label: &CanonicalLabel) -> ([&str; 3], Option<&str>) {
+    (
+        [
+            label.package().repo().as_str(),
+            label.package().package().as_str(),
+            label.target().as_str(),
+        ],
+        label.mapping_id().map(|id| id.as_str()),
+    )
+}
+
 pub(super) fn write_label(value: GraphReceiptValue<'_>, label: &CanonicalLabel) -> Written {
+    let ([repository, package, target], mapping) = label_components(label);
     value.record(1, |record| {
-        record.field(1, |value| value.text(label.package().repo().as_str()))?;
-        record.field(2, |value| value.text(label.package().package().as_str()))?;
-        record.field(3, |value| value.text(label.target().as_str()))?;
-        record.field(4, |value| match label.mapping_id() {
-            Some(id) => value.present(|value| value.text(id.as_str())),
+        record.field(1, |value| value.text(repository))?;
+        record.field(2, |value| value.text(package))?;
+        record.field(3, |value| value.text(target))?;
+        record.field(4, |value| match mapping {
+            Some(id) => value.present(|value| value.text(id)),
             None => value.absent(),
         })
     })
@@ -803,6 +816,42 @@ fn write_output_group_roots(
     Ok(complete)
 }
 
+// The selected provider identities row owns the node and ordered slot.
+fn write_run_environment_payload(
+    writer: &mut GraphReceiptWriter,
+    node: u32,
+    slot: u32,
+    info: &RunEnvironmentInfo,
+) -> Result<(), GraphReceiptError> {
+    writer.record(2, |row| {
+        row.field(1, |value| value.u32(node))?;
+        row.field(2, |value| value.u32(slot))?;
+        row.field(3, |value| {
+            let environment = info.environment();
+            value.sequence(environment.len(), |entries| {
+                for (name, value) in environment.iter() {
+                    entries.item(|item| {
+                        item.record(1, |entry| {
+                            entry.field(1, |item| item.text(name))?;
+                            entry.field(2, |item| item.text(value))
+                        })
+                    })?;
+                }
+                Ok(())
+            })
+        })?;
+        row.field(4, |value| {
+            let inherited = info.inherited_environment();
+            value.sequence(inherited.len(), |entries| {
+                for name in inherited {
+                    entries.item(|value| value.text(name))?;
+                }
+                Ok(())
+            })
+        })
+    })
+}
+
 pub(super) fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
 ) -> Result<CqueryGraphReceipt, GraphReceiptError> {
@@ -878,6 +927,13 @@ pub(super) fn cquery_receipt(
         })?;
         let mut unprojected = providers.len();
         for (ordinal, (identity, provider)) in providers.iter().enumerate() {
+            if let ProviderValue::RunEnvironmentInfo(info) = provider {
+                let slot = u32::try_from(ordinal)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                write_run_environment_payload(&mut provider_identities, index, slot, info)?;
+                unprojected -= 1;
+                continue;
+            }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
                 let output_group_slot = u32::try_from(ordinal)
                     .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -1073,6 +1129,52 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
         writer.finish().unwrap()
     };
     assert_ne!(digest(1).sha256, digest(2).sha256);
+}
+
+#[test]
+fn run_environment_receipt_preserves_native_order_and_inherited_multiplicity() {
+    use compact_str::CompactString;
+
+    let capture = |info: &RunEnvironmentInfo, slot| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            PROVIDER_IDENTITY_SECTION,
+            GraphReceiptLimits::new(1, 128, 4096, 12),
+        )
+        .unwrap();
+        write_run_environment_payload(&mut writer, 3, slot, info).unwrap();
+        writer.finish().unwrap().sha256
+    };
+    let info = |pairs: [(&str, &str); 2], inherited: &[&str]| {
+        RunEnvironmentInfo::new(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (CompactString::new(key), CompactString::new(value)))
+                .collect(),
+            inherited
+                .iter()
+                .map(|name| (*name).into())
+                .collect::<Vec<_>>()
+                .into(),
+        )
+    };
+    let order = [("Z", "1"), ("A", "2")];
+    let names = ["B", "A", "B"];
+    let original = info(order, &names);
+    let equal = info(order, &names);
+    assert_eq!(original, equal);
+    let digest = capture(&original, 7);
+    assert_eq!(digest, capture(&equal, 7));
+    assert_ne!(digest, capture(&equal, 8));
+    for changed in [
+        info([order[1], order[0]], &names),
+        info(order, &["A", "B", "B"]),
+        info(order, &["B", "A"]),
+        info([("Z", "3"), order[1]], &names),
+    ] {
+        assert_ne!(original, changed);
+        assert_ne!(digest, capture(&changed, 7));
+    }
 }
 
 #[test]

@@ -16,6 +16,7 @@ use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::SymlinkTarget;
 use slug_build_api_v2::WorkspaceStatusArtifactKind;
+use slug_build_api_v2::actions::runfiles_support::RunfilesSupportInputRole;
 use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
@@ -25,6 +26,7 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
+use slug_identity_v2::CanonicalLabel;
 use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::BuildCommandEvaluation;
@@ -36,6 +38,7 @@ use super::aquery_spawn_fields::write_spawn_fields;
 use super::aquery_text::text_mnemonic;
 use super::configured_receipt::CONFIGURATION_BYTES;
 use super::configured_receipt::ReceiptConfigurations;
+use super::configured_receipt::label_components;
 use super::configured_receipt::write_artifact_owner;
 use super::configured_receipt::write_label;
 use super::spawn_query_inputs::DeclaredInput;
@@ -47,6 +50,8 @@ use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
 #[path = "aquery_authored_args.rs"]
 mod authored_args;
+#[path = "aquery_runfiles_dag.rs"]
+mod runfiles_dag;
 
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
@@ -139,7 +144,7 @@ impl AqueryDeclarationReceipt {
                 .terminal_json(GraphReceiptVerb::Aquery, "aquery_declarations")?,
         );
 
-        let (fields, coverage) = fields.finish(self.action_count);
+        let (fields, mut coverage) = fields.finish(self.action_count);
         let mut samples = self.samples;
         samples.merge(coverage.samples);
         if let Some(fields) = fields {
@@ -154,12 +159,38 @@ impl AqueryDeclarationReceipt {
                     + self.declarations.encoded_bytes
                     + fields.encoded_bytes,
             );
-            match authored_args::capture(evaluation, visits, bytes) {
-                Ok(authored) => output.push_str(
-                    &authored.terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
-                ),
+            let mut completed = 0;
+            let mut first_partial = None;
+            let authored =
+                authored_args::capture(evaluation, visits, bytes, |ordinal, omission| {
+                    if coverage.pending_authored.contains(ordinal) {
+                        if let Some(reason) = omission {
+                            first_partial.get_or_insert((ordinal, reason));
+                        } else {
+                            completed += 1;
+                        }
+                    }
+                });
+            match authored {
+                Ok(authored) => {
+                    output.push_str(
+                        &authored
+                            .terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
+                    );
+                    coverage.spawn_recipe -= completed;
+                    if let Some((ordinal, reason)) = first_partial {
+                        samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
+                    }
+                }
                 Err((ordinal, error)) => {
                     samples.note(Omission::AuthoredRefusal, ordinal, refusal_reason(error));
+                    if let Some(first) = coverage.pending_authored.first() {
+                        samples.note(
+                            Omission::SpawnRecipe,
+                            Some(first),
+                            "authored_args_receipt_unavailable",
+                        );
+                    }
                 }
             }
         }
@@ -184,7 +215,6 @@ const FIELD_SECTION: &str = "aquery_action_fields";
 #[derive(Clone, Copy)]
 #[repr(usize)]
 enum Omission {
-    InputRoles,
     ExtraCpp,
     SpawnRecipe,
     Inherited,
@@ -196,8 +226,7 @@ enum Omission {
     AuthoredRefusal,
 }
 
-const SAMPLE_CATEGORIES: [&str; 10] = [
-    "input_roles_unprojected",
+const SAMPLE_CATEGORIES: [&str; 9] = [
     "extra_cpp_input_sources_unprojected",
     "spawn_recipe_details_unprojected",
     "inherited_environment_values_unprojected",
@@ -214,7 +243,10 @@ struct OmissionSamples([Option<(Option<u32>, &'static str)>; SAMPLE_CATEGORIES.l
 
 impl OmissionSamples {
     fn note(&mut self, category: Omission, ordinal: Option<u32>, reason: &'static str) {
-        self.0[category as usize].get_or_insert((ordinal, reason));
+        let slot = &mut self.0[category as usize];
+        if slot.is_none_or(|(previous, _)| ordinal < previous) {
+            *slot = Some((ordinal, reason));
+        }
     }
 
     fn merge(&mut self, other: Self) {
@@ -319,12 +351,41 @@ pub(super) struct ActionFields {
 #[derive(Default)]
 struct FieldCoverage {
     spawn_recipe: usize,
+    pending_authored: PendingAuthoredArgs,
     inherited: usize,
     resources: usize,
     manifests: usize,
     callbacks: usize,
     other: usize,
     samples: OmissionSamples,
+}
+
+/// Actions that can be credited only by a complete authored receipt. An
+/// action already missing offsets or parameter materialization stays counted.
+struct PendingAuthoredArgs([u64; MAX_ACTIONS.div_ceil(64)]);
+
+impl Default for PendingAuthoredArgs {
+    fn default() -> Self {
+        Self([0; MAX_ACTIONS.div_ceil(64)])
+    }
+}
+
+impl PendingAuthoredArgs {
+    fn insert(&mut self, ordinal: u32) {
+        let ordinal = ordinal as usize;
+        self.0[ordinal / 64] |= 1 << (ordinal % 64);
+    }
+
+    fn contains(&self, ordinal: u32) -> bool {
+        let ordinal = ordinal as usize;
+        self.0[ordinal / 64] & (1 << (ordinal % 64)) != 0
+    }
+
+    fn first(&self) -> Option<u32> {
+        self.0.iter().enumerate().find_map(|(index, word)| {
+            (*word != 0).then(|| index as u32 * 64 + word.trailing_zeros())
+        })
+    }
 }
 
 impl ActionFields {
@@ -378,23 +439,25 @@ impl ActionFields {
                 segment_ends,
                 min_param_file_size,
             )?;
-            for (missing, reason) in [
+            let incomplete = [
                 (missing.args_segment_boundaries, "segment_offsets"),
                 (missing.conditional_threshold, "conditional_threshold"),
                 (
                     missing.parameter_materialization,
                     "parameter_materialization",
                 ),
-                (missing.authored_args_calls, "authored_args_calls"),
                 (missing.unused_inputs_artifact, "unused_inputs_artifact"),
-            ] {
-                if missing {
-                    coverage.spawn_recipe += 1;
-                    coverage
-                        .samples
-                        .note(Omission::SpawnRecipe, Some(ordinal), reason);
-                    break;
-                }
+            ]
+            .into_iter()
+            .find_map(|(missing, reason)| missing.then_some(reason));
+            if let Some(reason) = incomplete {
+                coverage.spawn_recipe += 1;
+                coverage
+                    .samples
+                    .note(Omission::SpawnRecipe, Some(ordinal), reason);
+            } else if missing.has_authored_args {
+                coverage.spawn_recipe += 1;
+                coverage.pending_authored.insert(ordinal);
             }
             if missing.inherited_values {
                 coverage.inherited += 1;
@@ -438,13 +501,18 @@ impl ActionFields {
                         .samples
                         .note(Omission::Inherited, Some(ordinal), "inherited_values");
                 }
-                Some(FileActionOmission::RunfilesTreeAuxiliaryDag {
+                Some(FileActionOmission::RunfilesTree {
+                    layout_unprojected,
                     inherits_launch_values,
                 }) => {
-                    coverage.other += 1;
-                    coverage
-                        .samples
-                        .note(Omission::Other, Some(ordinal), "runfiles_auxiliary_dag");
+                    if layout_unprojected {
+                        coverage.other += 1;
+                        coverage.samples.note(
+                            Omission::Other,
+                            Some(ordinal),
+                            "runfiles_source_manifest_layout_link",
+                        );
+                    }
                     if inherits_launch_values {
                         coverage.inherited += 1;
                         coverage.samples.note(
@@ -548,7 +616,7 @@ pub(super) fn declarations(
         ),
     )?;
     let mut members = 0;
-    let mut input_roles_unprojected = 0;
+    let mut runfiles_dag = None;
     let mut extra_cpp_input_sources_unprojected = 0usize;
     let mut samples = OmissionSamples::default();
     for (ordinal, action) in actions().enumerate() {
@@ -589,6 +657,19 @@ pub(super) fn declarations(
                     )
                 })?;
             }
+            if let Some(RunfilesSupportActionSpec::RunfilesTree { support, .. }) =
+                action.runfiles_support_spec()
+            {
+                if runfiles_dag.is_none() {
+                    runfiles_dag = Some(runfiles_dag::RunfilesDag::new()?);
+                }
+                row.field(8, |value| {
+                    runfiles_dag
+                        .as_mut()
+                        .expect("admitted runfiles DAG")
+                        .write_roots(value, &support.runfiles)
+                })?;
+            }
             Ok(())
         })?;
         let mut failure = None;
@@ -601,32 +682,19 @@ pub(super) fn declarations(
                 failure = Some(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
                 return;
             }
-            let result = match input.artifact {
-                Some(artifact) => writer.record(2, |row| {
-                    row.field(1, |value| value.u32(ordinal as u32))?;
-                    row.field(2, |value| value.u32(slot))?;
-                    row.field(3, |value| {
-                        write_input(value, artifact, &producers, evaluation.workspace())
-                    })?;
-                    row.field(4, |value| write_declared_role(value, role, input))
-                }),
-                None => writer.record(3, |row| {
-                    row.field(1, |value| value.u32(ordinal as u32))?;
-                    row.field(2, |value| write_declared_role(value, role, input))
-                }),
-            };
+            let result = writer.record(5, |row| {
+                row.field(1, |value| {
+                    let resolved = input
+                        .artifact
+                        .map(|artifact| resolve_input(artifact, &producers, evaluation.workspace()))
+                        .transpose()?;
+                    write_member(value, ordinal as u32, slot, role, input, resolved)
+                })
+            });
             match result {
                 Ok(()) => {
                     members += 1;
                     slot += u32::from(input.artifact.is_some());
-                    if role == ActionInputRole::RunfilesTreeConstituent {
-                        input_roles_unprojected += 1;
-                        samples.note(
-                            Omission::InputRoles,
-                            Some(ordinal as u32),
-                            "aggregate_runfiles_constituent",
-                        );
-                    }
                 }
                 Err(error) => failure = Some(error),
             }
@@ -643,11 +711,16 @@ pub(super) fn declarations(
             .checked_add(extra_cpp)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
     }
+    if let Some(runfiles_dag) = runfiles_dag {
+        runfiles_dag.write_definitions(&mut writer, |value, artifact| {
+            write_input(value, artifact, &producers, evaluation.workspace())
+        })?;
+    }
     Ok(AqueryDeclarationReceipt {
         configurations: configurations.finish(GraphReceiptVerb::Aquery)?,
         declarations: writer.finish()?,
         action_count,
-        input_roles_unprojected,
+        input_roles_unprojected: 0,
         extra_cpp_input_sources_unprojected,
         samples,
     })
@@ -688,38 +761,59 @@ fn write_runfiles_support_links(
     })
 }
 
-fn write_input(
-    value: GraphReceiptValue<'_>,
-    input: &AnalysisArtifact,
+enum ResolvedInput<'a> {
+    Source(&'a CanonicalLabel),
+    Generated { action: u32, output: u32 },
+    Status(WorkspaceStatusArtifactKind),
+}
+
+fn resolve_input<'a>(
+    input: &'a AnalysisArtifact,
     producers: &Producers<'_>,
     workspace: &NormalizedAbsolutePath,
-) -> Result<WrittenGraphValue, GraphReceiptError> {
+) -> Result<ResolvedInput<'a>, GraphReceiptError> {
     match input {
-        AnalysisArtifact::Source(label) => {
-            value.record(1, |row| row.field(1, |value| write_label(value, label)))
-        }
+        AnalysisArtifact::Source(label) => Ok(ResolvedInput::Source(label)),
         AnalysisArtifact::Derived { owner, output } => {
             let producer = producers
                 .get(&(owner.clone(), output))
                 .ok_or(GraphReceiptError::Unsupported("generated input producer"))?;
-            value.record(2, |row| {
-                row.field(1, |value| value.u32(producer.ordinal))?;
-                row.field(2, |value| value.u32(producer.slot))
+            Ok(ResolvedInput::Generated {
+                action: producer.ordinal,
+                output: producer.slot,
             })
         }
         AnalysisArtifact::WorkspaceStatus(status) => {
             if status.root().workspace() != workspace {
                 return Err(GraphReceiptError::Unsupported("foreign workspace status"));
             }
-            value.record(3, |row| {
-                row.field(1, |value| {
-                    value.u32(match status.kind() {
-                        WorkspaceStatusArtifactKind::Stable => 1,
-                        WorkspaceStatusArtifactKind::Volatile => 2,
-                    })
+            Ok(ResolvedInput::Status(status.kind()))
+        }
+    }
+}
+
+fn write_input(
+    value: GraphReceiptValue<'_>,
+    input: &AnalysisArtifact,
+    producers: &Producers<'_>,
+    workspace: &NormalizedAbsolutePath,
+) -> Result<WrittenGraphValue, GraphReceiptError> {
+    match resolve_input(input, producers, workspace)? {
+        ResolvedInput::Source(label) => {
+            value.record(1, |row| row.field(1, |value| write_label(value, label)))
+        }
+        ResolvedInput::Generated { action, output } => value.record(2, |row| {
+            row.field(1, |value| value.u32(action))?;
+            row.field(2, |value| value.u32(output))
+        }),
+        ResolvedInput::Status(kind) => value.record(3, |row| {
+            row.field(1, |value| {
+                value.u32(match kind {
+                    WorkspaceStatusArtifactKind::Stable => 1,
+                    WorkspaceStatusArtifactKind::Volatile => 2,
                 })
             })
-        }
+        }),
     }
 }
 
@@ -788,27 +882,85 @@ enum ActionInputRole {
     BuildInfoTemplate = 10,
     SourceManifestSymlink = 11,
     SymlinkTreeManifest = 12,
-    RunfilesTreeConstituent = 13,
+    RunfilesFile = 13,
+    RunfilesSymlink = 14,
+    RunfilesRootSymlink = 15,
+    RunfilesPublicManifest = 16,
+    RunfilesRepositoryMappingManifest = 17,
 }
 
-fn write_declared_role(
+/// Aquery declaration tag 5. Five big-endian u32 fields hold action, next
+/// artifact slot, role, source kind and source ordinal. Then come a flag byte
+/// (executable/tree) and an artifact-kind byte. Empty rows do not advance the
+/// next slot. Generation writes two u32 coordinates. Source writes four u32
+/// byte lengths followed by their text, with u32::MAX reserved for no mapping.
+fn write_member(
     value: GraphReceiptValue<'_>,
+    action: u32,
+    slot: u32,
     role: ActionInputRole,
     input: DeclaredInput<'_>,
+    resolved: Option<ResolvedInput<'_>>,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
     let ordinal = u32::try_from(input.source_ordinal)
         .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-    value.record(1, |row| {
-        row.field(1, |value| value.u32(role as u32))?;
-        row.field(2, |value| value.u32(input.source as u32))?;
-        row.field(3, |value| value.u32(ordinal))?;
-        row.field(4, |value| value.boolean(input.provider_executable))?;
-        row.field(5, |value| value.boolean(input.provider_runfiles_tree))
-    })
+    let mut header = [0u8; 22];
+    for (target, word) in header[..20].chunks_exact_mut(4).zip([
+        action,
+        slot,
+        role as u32,
+        input.source as u32,
+        ordinal,
+    ]) {
+        target.copy_from_slice(&word.to_be_bytes());
+    }
+    header[20] =
+        u8::from(input.provider_executable) | (u8::from(input.provider_runfiles_tree) << 1);
+    match resolved {
+        None => value.bytes(&header),
+        Some(ResolvedInput::Source(label)) => {
+            header[21] = 1;
+            let ([repo, pkg, target], mapping) = label_components(label);
+            let mut lengths = [0u8; 16];
+            for (output, part) in
+                lengths
+                    .chunks_exact_mut(4)
+                    .zip([Some(repo), Some(pkg), Some(target), mapping])
+            {
+                let len = match part {
+                    None => u32::MAX,
+                    Some(text) => u32::try_from(text.len())
+                        .ok()
+                        .filter(|len| *len != u32::MAX)
+                        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
+                };
+                output.copy_from_slice(&len.to_be_bytes());
+            }
+            value.bytes_parts([
+                &header,
+                &lengths,
+                repo.as_bytes(),
+                pkg.as_bytes(),
+                target.as_bytes(),
+                mapping.unwrap_or("").as_bytes(),
+            ])
+        }
+        Some(ResolvedInput::Generated { action, output }) => {
+            header[21] = 2;
+            value.bytes_parts([&header, &action.to_be_bytes(), &output.to_be_bytes()])
+        }
+        Some(ResolvedInput::Status(kind)) => {
+            header[21] = match kind {
+                WorkspaceStatusArtifactKind::Stable => 3,
+                WorkspaceStatusArtifactKind::Volatile => 4,
+            };
+            value.bytes(&header)
+        }
+    }
 }
 
 /// Returns the number of known C++ source declarations outside the ordinary
-/// query surface. RunfilesTree's aggregate visitor has no constituent roles.
+/// query surface.
 fn visit_action_input_roles(
     action: &ConfiguredAction,
     mut visit: impl FnMut(ActionInputRole, DeclaredInput<'_>),
@@ -827,17 +979,21 @@ fn visit_action_input_roles(
         })
         .map_err(|_| "invalid Spawn declared inputs")?;
     } else if let Some(spec) = action.runfiles_support_spec() {
-        let role = match spec {
-            RunfilesSupportActionSpec::RepoMappingManifest { .. } => return Ok(0),
-            RunfilesSupportActionSpec::SourceSymlinkManifest { .. } => SourceManifestSymlink,
-            RunfilesSupportActionSpec::SymlinkTree { .. } => SymlinkTreeManifest,
-            RunfilesSupportActionSpec::RunfilesTree { .. } => RunfilesTreeConstituent,
-        };
-        spec.visit_declared_inputs(|artifact| {
+        spec.visit_declared_inputs_with_role(|role, artifact| {
+            use RunfilesSupportInputRole as Runfiles;
+            let role = match role {
+                Runfiles::SourceManifestSymlink => SourceManifestSymlink,
+                Runfiles::InputManifest => SymlinkTreeManifest,
+                Runfiles::File => RunfilesFile,
+                Runfiles::Symlink => RunfilesSymlink,
+                Runfiles::RootSymlink => RunfilesRootSymlink,
+                Runfiles::PublicManifest => RunfilesPublicManifest,
+                Runfiles::RepositoryMappingManifest => RunfilesRepositoryMappingManifest,
+            };
             visit(
                 role,
                 DeclaredInput::new(NativeProjection, 0, Some(artifact)),
-            )
+            );
         });
     } else if let Some(spec) = action.symlink_spec() {
         if let SymlinkTarget::Artifact { input, .. } = spec.target() {
@@ -962,13 +1118,97 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
 }
 
 #[test]
+fn compact_aquery_member_distinguishes_fields_at_three_visits() {
+    let first = CanonicalLabel::parse("@@//ab:c").unwrap();
+    let second = CanonicalLabel::parse("@@//a:bc").unwrap();
+    let input = DeclaredInput::new(DeclaredInputSource::FilesToRun, 13, None);
+    let emit = |action, slot, role, input, resolved| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_declarations",
+            GraphReceiptLimits::new(1, 3, 512, 2),
+        )
+        .unwrap();
+        writer
+            .record(5, |row| {
+                row.field(1, |value| {
+                    write_member(value, action, slot, role, input, resolved)
+                })
+            })
+            .unwrap();
+        let receipt = writer.finish().unwrap();
+        assert_eq!((receipt.rows, receipt.visits), (1, 3));
+        receipt.sha256
+    };
+    let role = ActionInputRole::SpawnInput;
+    let source = || Some(ResolvedInput::Source(&first));
+    let original = emit(1, 2, role, input, source());
+    let env = DeclaredInput {
+        provider_executable: true,
+        ..input
+    };
+    let tree = DeclaredInput {
+        provider_runfiles_tree: true,
+        ..input
+    };
+    let source_ordinal = DeclaredInput {
+        source_ordinal: 14,
+        ..input
+    };
+    let source_kind = DeclaredInput {
+        source: DeclaredInputSource::Depset,
+        ..input
+    };
+    for changed in [
+        emit(2, 2, role, input, source()),
+        emit(1, 3, role, input, source()),
+        emit(1, 2, ActionInputRole::SpawnTool, input, source()),
+        emit(1, 2, role, env, source()),
+        emit(1, 2, role, tree, source()),
+        emit(1, 2, role, source_ordinal, source()),
+        emit(1, 2, role, source_kind, source()),
+        emit(1, 2, role, input, Some(ResolvedInput::Source(&second))),
+        emit(1, 2, role, input, None),
+    ] {
+        assert_ne!(original, changed);
+    }
+    let coordinate = |action, output| Some(ResolvedInput::Generated { action, output });
+    assert_ne!(
+        emit(1, 2, role, input, coordinate(7, 8)),
+        emit(1, 2, role, input, coordinate(8, 7))
+    );
+    let status = |kind| Some(ResolvedInput::Status(kind));
+    assert_ne!(
+        emit(
+            1,
+            2,
+            role,
+            input,
+            status(WorkspaceStatusArtifactKind::Stable)
+        ),
+        emit(
+            1,
+            2,
+            role,
+            input,
+            status(WorkspaceStatusArtifactKind::Volatile)
+        )
+    );
+}
+
+#[test]
 fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     let mut samples = OmissionSamples::default();
     samples.note(Omission::SpawnRecipe, Some(17), "segment_offsets");
-    samples.note(Omission::SpawnRecipe, Some(23), "authored_args_calls");
+    samples.note(Omission::SpawnRecipe, Some(23), "retained_args_depset");
     assert_eq!(
         samples.0[Omission::SpawnRecipe as usize],
         Some((Some(17), "segment_offsets"))
+    );
+    samples.note(Omission::SpawnRecipe, Some(13), "map_each_sequence");
+    assert_eq!(
+        samples.0[Omission::SpawnRecipe as usize],
+        Some((Some(13), "map_each_sequence"))
     );
 
     let mut samples = OmissionSamples::default();

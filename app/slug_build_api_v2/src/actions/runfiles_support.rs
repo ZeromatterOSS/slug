@@ -27,6 +27,19 @@ pub enum RunfilesSymlinkMode {
     Create,
 }
 
+/// First contributing channel in the ordinary declared-input stream.
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[doc(hidden)]
+pub enum RunfilesSupportInputRole {
+    SourceManifestSymlink,
+    InputManifest,
+    File,
+    Symlink,
+    RootSymlink,
+    PublicManifest,
+    RepositoryMappingManifest,
+}
+
 #[derive(Debug, Clone, Allocative)]
 pub enum RunfilesSupportActionSpec {
     RepoMappingManifest {
@@ -177,6 +190,16 @@ impl RunfilesSupportActionSpec {
     }
 
     pub fn visit_declared_inputs(&self, mut visitor: impl FnMut(&AnalysisArtifact)) {
+        self.visit_declared_inputs_with_role(|_, artifact| visitor(artifact));
+    }
+
+    #[doc(hidden)]
+    pub fn visit_declared_inputs_with_role(
+        &self,
+        mut visitor: impl FnMut(RunfilesSupportInputRole, &AnalysisArtifact),
+    ) {
+        use RunfilesSupportInputRole as Role;
+
         match self {
             Self::RepoMappingManifest { .. } => {}
             Self::SourceSymlinkManifest { support, .. } => {
@@ -191,18 +214,20 @@ impl RunfilesSupportActionSpec {
                                     if output.kind() == ActionOutputKind::Symlink
                             )
                         {
-                            visitor(artifact);
+                            visitor(Role::SourceManifestSymlink, artifact);
                         }
                         Ok::<_, Infallible>(())
                     })
                     .unwrap_or_else(|never| match never {});
             }
-            Self::SymlinkTree { support, .. } => visitor(&support.input_manifest),
+            Self::SymlinkTree { support, .. } => {
+                visitor(Role::InputManifest, &support.input_manifest);
+            }
             Self::RunfilesTree { support, .. } => {
                 let mut seen = FxHashSet::default();
-                let mut visit = |artifact: &AnalysisArtifact| {
+                let mut visit = |role, artifact: &AnalysisArtifact| {
                     if !seen.contains(artifact) && seen.insert(artifact.clone()) {
-                        visitor(artifact);
+                        visitor(role, artifact);
                     }
                 };
                 support
@@ -210,7 +235,7 @@ impl RunfilesSupportActionSpec {
                     .files
                     .visit(|value| {
                         if let AnalysisValueKind::Artifact(artifact) = value.kind() {
-                            visit(artifact);
+                            visit(Role::File, artifact);
                         }
                         Ok::<_, Infallible>(())
                     })
@@ -219,7 +244,7 @@ impl RunfilesSupportActionSpec {
                     .runfiles
                     .symlinks
                     .visit(|symlink| {
-                        visit(&symlink.artifact);
+                        visit(Role::Symlink, &symlink.artifact);
                         Ok::<_, Infallible>(())
                     })
                     .unwrap_or_else(|never| match never {});
@@ -227,17 +252,19 @@ impl RunfilesSupportActionSpec {
                     .runfiles
                     .root_symlinks
                     .visit(|symlink| {
-                        visit(&symlink.artifact);
+                        visit(Role::RootSymlink, &symlink.artifact);
                         Ok::<_, Infallible>(())
                     })
                     .unwrap_or_else(|never| match never {});
                 visit(
+                    Role::PublicManifest,
                     support
                         .manifest
                         .as_ref()
                         .expect("default support has a public manifest"),
                 );
                 visit(
+                    Role::RepositoryMappingManifest,
                     support
                         .repo_mapping_manifest
                         .as_ref()

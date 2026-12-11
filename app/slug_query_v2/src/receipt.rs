@@ -366,6 +366,35 @@ impl GraphReceiptValue<'_> {
         self.scalar(&[&[Wire::Bytes as u8], &count_bytes(bytes.len()), bytes])
     }
 
+    /// Write one byte value from a small, bounded set of borrowed parts.
+    /// Chunk boundaries do not enter the wire representation.
+    pub fn bytes_parts<const N: usize>(
+        self,
+        parts: [&[u8]; N],
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        const MAX_PARTS: usize = 8;
+        if N > MAX_PARTS {
+            return self
+                .writer
+                .refuse(GraphReceiptError::Unsupported("byte value part count"));
+        }
+        let Some(bytes) = parts
+            .iter()
+            .try_fold(0usize, |sum, part| sum.checked_add(part.len()))
+        else {
+            return self
+                .writer
+                .refuse(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        };
+        let tag = [Wire::Bytes as u8];
+        let length = count_bytes(bytes);
+        let mut framed: [&[u8]; MAX_PARTS + 2] = [&[]; MAX_PARTS + 2];
+        framed[0] = &tag;
+        framed[1] = &length;
+        framed[2..N + 2].copy_from_slice(&parts);
+        self.scalar(&framed[..N + 2])
+    }
+
     pub fn text(self, text: &str) -> Result<WrittenGraphValue, GraphReceiptError> {
         self.scalar(&[
             &[Wire::Text as u8],
@@ -477,6 +506,43 @@ mod tests {
             row.field(3, |value| value.present(|value| value.bytes(b"")))
         })?;
         writer.finish()
+    }
+
+    #[test]
+    fn byte_parts_preserve_contiguous_preimage_and_limits() {
+        let mut contiguous = writer(LIMITS);
+        contiguous
+            .record(1, |row| row.field(1, |value| value.bytes(b"abc")))
+            .unwrap();
+        let contiguous = contiguous.finish().unwrap();
+        let mut borrowed = writer(GraphReceiptLimits::new(1, 3, contiguous.encoded_bytes, 10));
+        borrowed
+            .record(1, |row| {
+                row.field(1, |value| value.bytes_parts([b"ab", b"", b"c"]))
+            })
+            .unwrap();
+        assert_eq!(borrowed.finish().unwrap(), contiguous);
+
+        let mut refused = writer(GraphReceiptLimits::new(
+            1,
+            3,
+            contiguous.encoded_bytes - 1,
+            10,
+        ));
+        let result = refused
+            .record(1, |row| {
+                row.field(1, |value| value.bytes_parts([b"a", b"bc"]))
+            })
+            .and_then(|()| refused.finish());
+        assert_eq!(
+            result,
+            Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+        );
+        let mut refused = writer(LIMITS);
+        assert!(matches!(
+            refused.record(1, |row| row.field(1, |value| value.bytes_parts([b""; 9]))),
+            Err(GraphReceiptError::Unsupported("byte value part count"))
+        ));
     }
 
     #[test]

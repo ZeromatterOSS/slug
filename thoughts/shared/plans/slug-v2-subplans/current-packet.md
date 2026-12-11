@@ -73,8 +73,8 @@ mode. Its SHA-256 is
 Durable CAS retains 2,295,322,151 bytes under 3 GiB. The 8 GiB growth
 guard covers the single scratch directory, which retires after the gate.
 The driver checks cold identity before warm replay and rejects unclaimed outputs.
-The CAS witness compares bounded Directory archives and the Rustc parameter slot.
-Typed graph receipts preserve order and name omissions. The workflow suite has 46 checks.
+The CAS witness binds Directories and the Rustc parameter slot. Packed Aquery
+memberships preserve roles and order. All 49 workflow checks pass.
 
 The O3 release embeds the reviewed helper, worker, admission and worker pin.
 Bazel verifies three pruned Rustix trees and 319 executed Rustc parameter lines.
@@ -92,7 +92,7 @@ Four input roots differ. Two 200-action O3 replays trace slot 784 to eight
 vendored Protoc libraries with worker paths. Bazel's declared tool removes
 nine wrapper Rustc actions and matches all six Cargo outputs. Warm Build and
 Query exhaust retained history credit. Later graphs refuse the 64 MiB XZ dictionary.
-Seven O3 controls verify history, final-state, comparison memo and replay credit.
+Twelve O3 checks cover retained validation credit, warm replay and typed graphs.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

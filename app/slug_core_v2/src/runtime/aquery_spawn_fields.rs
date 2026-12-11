@@ -12,8 +12,8 @@ use slug_query_v2::receipt::WrittenGraphValue;
 pub(super) struct SpawnFieldOmissions {
     /// The optional query observation did not have capacity for offsets.
     pub args_segment_boundaries: bool,
-    /// Retained calls, typed inputs, and mapper provenance are unprojected.
-    pub authored_args_calls: bool,
+    /// At least one Args snapshot needs the supplemental authored receipt.
+    pub has_authored_args: bool,
     /// Whether a policy spilled and the worker's actual bytes require CAS evidence.
     pub parameter_materialization: bool,
     pub conditional_threshold: bool,
@@ -113,7 +113,7 @@ fn encode_segment(
             })
         }),
         RetainedCommandLineSegment::ArgsSnapshot(snapshot) => {
-            omissions.authored_args_calls = true;
+            omissions.has_authored_args = true;
             value.record(2, |row| {
                 row.field(1, |value| {
                     value.u32(match snapshot.recipe().write_format() {
@@ -330,6 +330,6 @@ mod tests {
         let (empty_receipt, omissions) = receipt(&empty, &argv, Some(&empty_ends));
         assert_ne!(empty_receipt, receipt(&split, &argv, Some(&split_ends)).0);
         assert!(!omissions.args_segment_boundaries);
-        assert!(omissions.authored_args_calls);
+        assert!(omissions.has_authored_args);
     }
 }

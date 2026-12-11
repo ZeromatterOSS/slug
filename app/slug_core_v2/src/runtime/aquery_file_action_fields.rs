@@ -32,9 +32,8 @@ use super::configured_receipt::write_label;
 pub(super) enum FileActionOmission {
     ManifestContents,
     SymlinkTreeInheritedEnvironment,
-    /// The virtual action's typed support slots and policies are covered.
-    /// Raw member DAG, conflict/layout result and physical execution are open.
-    RunfilesTreeAuxiliaryDag {
+    RunfilesTree {
+        layout_unprojected: bool,
         inherits_launch_values: bool,
     },
     BuildInfoCallbackAndContents,
@@ -52,16 +51,19 @@ impl ManifestLayoutReceipt {
         self.source = Some((Arc::clone(support), ordinal));
     }
 
+    fn ordinal_for(&self, support: &Arc<RunfilesSupport>) -> Option<u32> {
+        let (source, ordinal) = self.source.as_ref()?;
+        Arc::ptr_eq(source, support).then_some(*ordinal)
+    }
+
     fn write_link(
         &self,
         value: GraphReceiptValue<'_>,
         support: &Arc<RunfilesSupport>,
     ) -> Result<WrittenGraphValue, GraphReceiptError> {
-        match &self.source {
-            Some((source, ordinal)) if Arc::ptr_eq(source, support) => {
-                value.present(|value| value.u32(*ordinal))
-            }
-            _ => value.absent(),
+        match self.ordinal_for(support) {
+            Some(ordinal) => value.present(|value| value.u32(ordinal)),
+            None => value.absent(),
         }
     }
 }
@@ -227,9 +229,12 @@ pub(super) fn write_file_action_fields(
                     })?;
                     row.field(5, |value| manifest_layout.write_link(value, support))
                 })?;
-                Some(RunfilesTreeAuxiliaryDag {
-                    inherits_launch_values: support.launch_environment.inherited().iter().len()
-                        != 0,
+                let layout_unprojected = manifest_layout.ordinal_for(support).is_none();
+                let inherits_launch_values =
+                    support.launch_environment.inherited().iter().len() != 0;
+                (layout_unprojected || inherits_launch_values).then_some(RunfilesTree {
+                    layout_unprojected,
+                    inherits_launch_values,
                 })
             }
         },
@@ -488,6 +493,60 @@ mod tests {
         assert_eq!(write(&proof, &distinct), absent);
         proof.remember(&support, 4);
         assert_ne!(write(&proof, &support), first);
+
+        use slug_build_api_v2::RunfilesSymlink;
+        use slug_build_api_v2::actions::runfiles_support::RunfilesSupportInputRole as Role;
+        let file = artifact("ordinary", ActionOutputKind::File);
+        let symlink = artifact("linked", ActionOutputKind::File);
+        let root_symlink = artifact("root_linked", ActionOutputKind::File);
+        let mut with_members = support.as_ref().clone();
+        with_members.runfiles = RetainedRunfiles::from_parts(
+            vec![file.clone()],
+            vec![],
+            vec![
+                RunfilesSymlink::new("same-file", file.clone()),
+                RunfilesSymlink::new("linked", symlink.clone()),
+            ],
+            vec![],
+            vec![
+                RunfilesSymlink::new("same-linked", symlink.clone()),
+                RunfilesSymlink::new("root_linked", root_symlink.clone()),
+            ],
+            vec![],
+            RunfilesConflictPolicy::Warn,
+        )
+        .unwrap();
+        let AnalysisArtifact::Derived { output, .. } = &with_members.tree else {
+            unreachable!("test creates a derived RunfilesTree");
+        };
+        let spec = RunfilesSupportActionSpec::RunfilesTree {
+            output: output.clone(),
+            support: Arc::new(with_members),
+        };
+        let mut roles = Vec::new();
+        spec.visit_declared_inputs_with_role(|role, artifact| roles.push((role, artifact.clone())));
+        assert_eq!(
+            roles,
+            vec![
+                (Role::File, file),
+                (Role::Symlink, symlink),
+                (Role::RootSymlink, root_symlink),
+                (Role::PublicManifest, support.manifest.clone().unwrap()),
+                (
+                    Role::RepositoryMappingManifest,
+                    support.repo_mapping_manifest.clone().unwrap()
+                ),
+            ]
+        );
+        let mut legacy = Vec::new();
+        spec.visit_declared_inputs(|artifact| legacy.push(artifact.clone()));
+        assert_eq!(
+            legacy.iter().collect::<Vec<_>>(),
+            roles
+                .iter()
+                .map(|(_, artifact)| artifact)
+                .collect::<Vec<_>>(),
+        );
     }
 
     #[test]
