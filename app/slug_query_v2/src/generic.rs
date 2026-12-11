@@ -11,6 +11,7 @@
 //! Generic query expression evaluation and function dispatch.
 
 use std::borrow::Borrow;
+use std::collections::VecDeque;
 use std::hash::Hash;
 use std::sync::Arc;
 
@@ -411,6 +412,15 @@ pub(crate) trait QueryEnvironment {
         &mut self,
         target: &Self::Target,
     ) -> Result<Arc<[Self::Target]>, QueryError>;
+
+    async fn finish_dependency_error(
+        &mut self,
+        error: QueryError,
+        _pending: &VecDeque<(Self::Target, i32)>,
+        _max_depth: Option<i32>,
+    ) -> QueryError {
+        error
+    }
 
     async fn same_pkg_direct_rdeps(
         &mut self,

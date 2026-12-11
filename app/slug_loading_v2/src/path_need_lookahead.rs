@@ -32,6 +32,50 @@ pub(crate) trait PathNeedBreak: Sized {
     fn lookahead_extended(_added: usize) {}
 }
 
+// Cross-crate adapter for callers that already keep their ordered semantic
+// failures and only need to combine compatible, fully typed path frontiers.
+#[doc(hidden)]
+pub struct OrderedPathNeedLookahead(HomogeneousPathLookahead);
+
+impl PathNeedBreak for SourcePreparationNeeds {
+    fn into_need(self) -> Result<SourcePreparationNeeds, Self> {
+        Ok(self)
+    }
+
+    fn from_need(need: SourcePreparationNeeds) -> Self {
+        need
+    }
+}
+
+impl OrderedPathNeedLookahead {
+    pub async fn start(
+        ctx: &mut dice::DiceComputations<'_>,
+        first: SourcePreparationNeeds,
+    ) -> Result<Self, SourcePreparationNeeds> {
+        let mut window = HomogeneousPathLookahead::new();
+        match window.observe(ctx, Err(first)).await {
+            ControlFlow::Continue(()) => Ok(Self(window)),
+            ControlFlow::Break(need) => Err(need),
+        }
+    }
+
+    pub fn can_inspect_next(&self) -> bool {
+        self.0.can_inspect_next()
+    }
+
+    pub async fn observe(
+        &mut self,
+        ctx: &mut dice::DiceComputations<'_>,
+        result: Result<(), SourcePreparationNeeds>,
+    ) -> ControlFlow<SourcePreparationNeeds> {
+        self.0.observe(ctx, result).await
+    }
+
+    pub fn finish(self) -> Option<SourcePreparationNeeds> {
+        self.0.finish().err()
+    }
+}
+
 pub(crate) struct PathLookahead {
     pending: Option<SourcePreparationNeeds>,
     inspected: usize,
@@ -263,6 +307,33 @@ mod tests {
             panic!("expected pending Need")
         };
         need
+    }
+
+    #[tokio::test]
+    async fn ordered_adapter_deduplicates_paths_and_stops_before_mixed_need() {
+        let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
+        let mut ctx = dice.updater().commit().await;
+        let first = need([2]);
+        let mut window = OrderedPathNeedLookahead::start(&mut ctx, first.dupe())
+            .await
+            .unwrap_or_else(|need| panic!("leading Lstat refused: {need:?}"));
+        assert!(window.observe(&mut ctx, Err(need([2]))).await.is_continue());
+        assert!(window.observe(&mut ctx, Err(need([1]))).await.is_continue());
+
+        let names =
+            slug_bzlmod_v2::RepositoryEnvironmentNameFrontier::from_unsorted(["TEST_FLAG".into()]);
+        let environment = SourcePreparationNeeds::environment(
+            slug_bzlmod_v2::NeedRepositoryEnvironmentNames::new(
+                NormalizedAbsolutePath::new("/lookahead").unwrap(),
+                names,
+            )
+            .unwrap(),
+        );
+        let mixed = need([0]).try_union(&environment).unwrap();
+        let ControlFlow::Break(earlier) = window.observe(&mut ctx, Err(mixed)).await else {
+            panic!("mixed Need must stop the path window");
+        };
+        assert_eq!(earlier, need([1, 2]));
     }
 
     #[test]

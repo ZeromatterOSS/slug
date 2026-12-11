@@ -5341,6 +5341,110 @@ async fn observed_root_receipt_routes_canonical_starlark_dependencies() {
     }
 }
 
+#[tokio::test]
+async fn observed_receipt_deps_groups_fifo_paths_before_later_target_error() {
+    let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker::default());
+    let key = RootQueryCommandObservationKey::new(
+        root_query_workspace(),
+        "deps(//app/slug_cli_v2:slug)",
+        QueryOrder::Auto,
+        QueryPolicy::default(),
+        QueryOutputCompletion::BootstrapDepsReceipt,
+    )
+    .unwrap();
+    let ordinary_key = RootQueryCommandObservationKey::new(
+        root_query_workspace(),
+        "deps(//app/slug_cli_v2:slug)",
+        QueryOrder::Auto,
+        QueryPolicy::default(),
+        QueryOutputCompletion::Standard,
+    )
+    .unwrap();
+    let first = "/workspace/first/BUILD.bazel";
+    let later = "/workspace/later/BUILD.bazel";
+    let lstat_demand = |path| RootQueryEpochBuilder::demand(path, PathObservationOperation::Lstat);
+    for (omit, barrier) in [(true, false), (true, true), (false, true), (false, false)] {
+        let mut epoch = RootQueryEpochBuilder::base(214);
+        epoch.directory("/workspace/app", 214);
+        epoch.package(
+            "app/slug_cli_v2",
+            "filegroup(name = 'slug', srcs = ['//first:one', '//first:two', '//barrier:item', '//later:leaf'])",
+            214,
+        );
+        epoch.package(
+            "first",
+            "filegroup(name = 'one')\nfilegroup(name = 'two')",
+            214,
+        );
+        let barrier_source = if barrier {
+            "filegroup(name = 'other')"
+        } else {
+            "filegroup(name = 'item')"
+        };
+        epoch.package("barrier", barrier_source, 214);
+        epoch.package("later", "filegroup(name = 'leaf')", 214);
+        if omit {
+            epoch.omit(first, PathObservationOperation::Lstat);
+            epoch.omit(later, PathObservationOperation::Lstat);
+        }
+        let mut transaction = root_query_transaction(&dice, epoch.build(), tracker.clone()).await;
+        let result = transaction.compute(&key).await.unwrap();
+        if omit {
+            let QueryPreparationOutcome::Need(need) = result else {
+                panic!("first FIFO package should request paths: {result:?}");
+            };
+            let mut expected = vec![lstat_demand(first)];
+            if !barrier {
+                expected.push(lstat_demand(later));
+            }
+            assert_eq!(need.only_path_observations().unwrap().demands(), expected);
+            let QueryPreparationOutcome::Need(ordinary) =
+                transaction.compute(&ordinary_key).await.unwrap()
+            else {
+                panic!("ordinary Query should retain the leading Need alone");
+            };
+            assert_eq!(
+                ordinary.only_path_observations().unwrap().demands(),
+                &[lstat_demand(first)]
+            );
+        } else {
+            let QueryPreparationOutcome::Complete(observed) = result else {
+                panic!("all packages are observed: {result:?}");
+            };
+            let observed = observed.unwrap();
+            if barrier {
+                assert!(
+                    observed
+                        .result()
+                        .as_ref()
+                        .as_ref()
+                        .unwrap_err()
+                        .to_string()
+                        .contains("//barrier:item")
+                );
+            } else {
+                let output = observed.result().as_ref().as_ref().unwrap();
+                assert_eq!(
+                    output.labels.as_ref(),
+                    [
+                        "//app/slug_cli_v2:slug",
+                        "//barrier:item",
+                        "//first:one",
+                        "//first:two",
+                        "//later:leaf"
+                    ]
+                );
+                assert!(
+                    output
+                        .loading_graph_receipt()
+                        .is_some_and(|value| value.is_ok())
+                );
+            }
+        }
+    }
+}
+
 async fn external_wildcard_result(
     transaction: &mut DiceTransaction,
     source: &str,

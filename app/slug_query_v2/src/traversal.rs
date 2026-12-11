@@ -389,6 +389,8 @@ where
 /// Buck2 can queue concurrent immutable node lookups. Loading query owns a
 /// mutable `DiceComputations`, so this port preserves the generic lookup /
 /// visited / ordered-queue abstraction while resolving one node at a time.
+/// A preparation-error hook may inspect already queued rows before returning
+/// the same leading error. It cannot advance this traversal.
 async fn async_depth_limited_traversal<E>(
     environment: &mut E,
     roots: impl IntoIterator<Item = E::Target>,
@@ -413,7 +415,15 @@ where
         if max_depth.is_some_and(|limit| depth >= limit) {
             continue;
         }
-        for dependency in environment.dependencies(&target).await?.iter() {
+        let dependencies = match environment.dependencies(&target).await {
+            Ok(dependencies) => dependencies,
+            Err(error) => {
+                return Err(environment
+                    .finish_dependency_error(error, &pending, max_depth)
+                    .await);
+            }
+        };
+        for dependency in dependencies.iter() {
             if visited.insert(dependency.clone()) {
                 pending.push_back((dependency.clone(), depth.saturating_add(1)));
             }

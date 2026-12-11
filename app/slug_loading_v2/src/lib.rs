@@ -402,6 +402,8 @@ pub use package::RuleCapability;
 pub use package::TestMetadata;
 pub use package::TestRuleKind;
 pub use package::TestSuiteMembership;
+#[doc(hidden)]
+pub use path_need_lookahead::OrderedPathNeedLookahead;
 #[cfg(feature = "native-probe-observer")]
 #[doc(hidden)]
 pub use path_need_lookahead::file_bytes_lookahead_extended;
