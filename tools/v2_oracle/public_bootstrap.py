@@ -34,6 +34,7 @@ from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .rust_build_compare import NATIVELINK_SHA256, _cache_records
 from .scoped_run import REPO_ROOT, scratch_env
+from .typed_graph_capture import compare_graph_evidence, decode_sections
 
 
 TARGET = "//app/slug_cli_v2:slug"
@@ -49,6 +50,7 @@ CONFIGURATION_MARKERS = ".slug-configurations"
 MAX_BUILD_LOG = 8 << 20
 MAX_GRAPH_LOG = 64 << 20
 GRAPH_TIMEOUT = 1300
+GRAPH_VERBS = ("query", "cquery", "aquery")
 
 
 def repository_environment(entries):
@@ -123,6 +125,37 @@ def profile_flags(path):
     if not isinstance(worker, str) or not DIGEST.fullmatch(worker):
         raise ValueError("Stage 0 profile has no exact worker pin")
     return repositories, hashlib.sha256(data).hexdigest(), worker
+
+
+def _require_completed_warm_build(result):
+    if result.returncode == 0:
+        return
+    # The managed server writes invalidated_files only after retiring the
+    # serialized Build request. The CLI's local transport errors omit it.
+    refused = []
+    if result.returncode == 2:
+        for line in result.stderr.splitlines():
+            if not line.startswith(b'{"error":'):
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if (set(row) == {"error", "command", "message", "runtime_mode", "invalidated_files"}
+                    and row["command"] == "build" and row["runtime_mode"] == "daemon"
+                    and isinstance(row["error"], str) and isinstance(row["message"], str)
+                    and type(row["invalidated_files"]) is int and row["invalidated_files"] >= 0):
+                refused.append(row)
+    if len(refused) != 1:
+        raise RuntimeError("warm Build did not return a completed daemon response")
+
+
+def _check_stage_boundary(active, expected, daemon, generation):
+    info = active.lstat()
+    if not stat.S_ISDIR(info.st_mode) or identity(info) != expected:
+        raise RuntimeError("bootstrap stage output custody changed")
+    if daemon.sample() != generation:
+        raise RuntimeError("installed daemon generation changed between checkpoints")
 
 
 def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
@@ -317,7 +350,7 @@ def _clear_stage_publication(active, expected, scratch):
                 raise RuntimeError("stage output was not cleared under the same custody")
 
 
-def graph_capture(run, repositories, configured, *, stage, report):
+def graph_capture(run, repositories, configured, *, stage, report, typed=False):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -330,7 +363,7 @@ def graph_capture(run, repositories, configured, *, stage, report):
     evidence = {}
     for verb, flags in cases:
         try:
-            result = run([verb, *flags], MAX_GRAPH_LOG)
+            result = run([verb, *flags, *(["--slug_graph_receipt"] if typed else [])], MAX_GRAPH_LOG)
         except (RuntimeError, subprocess.TimeoutExpired) as error:
             row = {"error": type(error).__name__}
         else:
@@ -338,6 +371,12 @@ def graph_capture(run, repositories, configured, *, stage, report):
                 row = {"exit": result.returncode, "stderr_tail": repr(result.stderr[-512:])}
             else:
                 row = {"bytes": len(result.stdout), "sha256": hashlib.sha256(result.stdout).hexdigest()}
+                if typed:
+                    try:
+                        sections, coverage = decode_sections(result.stderr, verb)
+                        row["typed"] = {"sections": sections, "coverage": coverage}
+                    except ValueError as error:
+                        row["typed"] = {"error": str(error)[-300:]}
         evidence[verb] = row
         report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
     return evidence
@@ -376,6 +415,8 @@ def run_stages(custody, options):
     stage_identity = {}
     rows = {}
     graph_matches = {}
+    typed_matches = {}
+    typed = getattr(options, "typed_graphs", False)
     cold_matches = {}
     action_component_comparison = None
     binary, expected = stage0, options.stage0_digest
@@ -410,16 +451,16 @@ def run_stages(custody, options):
 
             build = ["build", TARGET, *configured, f"--remote_executor={backend.endpoint}",
                      f"--remote_cache={backend.endpoint}"]
-            def build_and_read(warm):
+            def run_build():
                 started = time.monotonic()
                 completed = run(build, MAX_BUILD_LOG)
-                seconds = round(time.monotonic() - started, 2)
-                return build_receipt(
-                    completed, warm=warm, report=report, stage=name, seconds=seconds,
-                ), seconds
+                return completed, round(time.monotonic() - started, 2)
 
             report("public_bootstrap_cold_build_started", stage=name, launch_digest=expected)
-            (actions, receipt, inventory, producers), cold_seconds = build_and_read(warm=False)
+            completed, cold_seconds = run_build()
+            actions, receipt, inventory, producers = build_receipt(
+                completed, warm=False, report=report, stage=name, seconds=cold_seconds,
+            )
             generation = daemon.sample()
             (published, image), output = publication(active, receipt, inventory)
             cache = _cache_records(backend.root)
@@ -451,9 +492,7 @@ def run_stages(custody, options):
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     parameter = {"error": str(error)[-1200:]}
                 report("public_bootstrap_rustc_parameter", stage=name, receipt=parameter)
-            graphs = graph_capture(run, repositories, configured, stage=name, report=report)
-            if daemon.sample() != generation:
-                raise RuntimeError("installed daemon generation changed after graph capture")
+            warm = None
             if number == 2:
                 if first_components is not None and components is not None:
                     action_component_comparison = compare_components(
@@ -462,9 +501,60 @@ def run_stages(custody, options):
                     )
                     report("public_bootstrap_action_component_comparison",
                            **action_component_comparison)
-                for verb, first in rows["stage1"]["graphs"].items():
-                    second = graphs[verb]
-                    graph_matches[verb] = "sha256" in first and first == second
+                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                if verified_elf(published, receipt["digest"])[0] != image:
+                    raise RuntimeError("Stage 2 publication changed before the retained replay")
+                report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
+                _clear_stage_publication(active, stage_identity[name], scratch)
+                completed, warm_seconds = run_build()
+                _require_completed_warm_build(completed)
+                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                warm = {"passed": False, "retained_hits": 0, "seconds": warm_seconds}
+                try:
+                    hit_actions, hit_receipt, hit_inventory, hit_producers = build_receipt(
+                        completed, warm=True, report=report, stage=name, seconds=warm_seconds,
+                    )
+                    _, hit_output = publication(active, hit_receipt, hit_inventory)
+                    warm_digests = _build_digests(hit_actions, hit_output)
+                    report("public_bootstrap_warm_build_observed", stage=name,
+                           actions=len(hit_actions), **warm_digests)
+                    if (hit_actions != actions or hit_producers != producers
+                            or hit_inventory != inventory or hit_output != output):
+                        report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
+                               actions=_action_difference(actions, hit_actions))
+                        raise RuntimeError("retained Stage 2 replay changed action identity or output")
+                    warm_cache = _cache_records(backend.root)
+                    if warm_cache != cache:
+                        report("public_bootstrap_warm_cache_mismatch",
+                               cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))
+                        raise RuntimeError("retained Stage 2 replay changed the action cache")
+                except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
+                    warm["error"] = str(error)[-1024:]
+                else:
+                    warm.update(passed=True, retained_hits=len(hit_actions))
+                _check_stage_boundary(active, stage_identity[name], daemon, generation)
+                report("public_bootstrap_warm_build_passed" if warm["passed"]
+                       else "public_bootstrap_warm_build_failed", stage=name, **warm)
+            graphs = graph_capture(
+                run, repositories, configured, stage=name, report=report, typed=typed,
+            )
+            _check_stage_boundary(active, stage_identity[name], daemon, generation)
+            if number == 2:
+                for verb in GRAPH_VERBS:
+                    first = rows["stage1"]["graphs"].get(verb, {})
+                    second = graphs.get(verb, {})
+                    graph_matches[verb] = (
+                        "sha256" in first and first["sha256"] == second.get("sha256")
+                        and first["bytes"] == second.get("bytes")
+                    )
+                    if typed:
+                        before, after = first.get("typed", {}), second.get("typed", {})
+                        evidence = compare_graph_evidence(
+                            verb, (before.get("sections", {}), before.get("coverage", {})),
+                            (after.get("sections", {}), after.get("coverage", {})),
+                        )
+                        typed_matches[verb] = evidence["matches"]
+                        report("public_bootstrap_typed_graph_comparison", verb=verb, **evidence)
                     if not graph_matches[verb]:
                         report("public_bootstrap_graph_mismatch", verb=verb,
                                stage1_sha256=first.get("sha256"), stage2_sha256=second.get("sha256"))
@@ -478,40 +568,13 @@ def run_stages(custody, options):
                     report("public_bootstrap_cold_build_mismatch",
                            stage1=first_cold_digests, stage2=cold_digests,
                            matches=cold_matches, actions=_action_difference(first_actions, actions))
-                # Retained replay compares Stage 2 against its own cold receipt.
-                # It can collect independent evidence even when the cold pair differs.
-                if (identity(active.stat()) != stage_identity[name] or verified_elf(
-                    published, receipt["digest"],
-                )[0] != image):
-                    raise RuntimeError("Stage 2 publication changed before the retained replay")
-                report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
-                _clear_stage_publication(active, stage_identity[name], scratch)
-                (hit_actions, hit_receipt, hit_inventory, hit_producers), warm_seconds = build_and_read(warm=True)
-                _, hit_output = publication(active, hit_receipt, hit_inventory)
-                warm_digests = _build_digests(hit_actions, hit_output)
-                report("public_bootstrap_warm_build_observed", stage=name,
-                       actions=len(hit_actions), **warm_digests)
-                if daemon.sample() != generation:
-                    raise RuntimeError("installed daemon generation changed after the retained replay")
-                if (hit_actions != actions or hit_producers != producers
-                        or hit_inventory != inventory or hit_output != output):
-                    report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
-                           actions=_action_difference(actions, hit_actions))
-                    raise RuntimeError("retained Stage 2 replay changed action identity or output")
-                warm_cache = _cache_records(backend.root)
-                if warm_cache != cache:
-                    report("public_bootstrap_warm_cache_mismatch",
-                           cold_sha256=_json_digest(cache), warm_sha256=_json_digest(warm_cache))
-                    raise RuntimeError("retained Stage 2 replay changed the action cache")
-                report("public_bootstrap_warm_build_passed", stage=name,
-                       hits=len(hit_actions), seconds=warm_seconds)
             rows[name] = {
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
                 "cold_actions": len(actions), "output": output, "graphs": graphs,
                 "rustc_parameter": parameter,
                 "action_components": component_receipt,
-                "retained_hits": len(actions) if number == 2 else 0,
+                "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
             }
         if number == 1:
             parked = scratch / "stage1-outputs"
@@ -538,9 +601,12 @@ def run_stages(custody, options):
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
+        "typed_graph_matches": typed_matches,
         "action_component_comparison": action_component_comparison,
         "receipt_checks_passed": (
             all(cold_matches.values()) and all(graph_matches.values()) and action_components_verified
+            and rows["stage2"]["warm"]["passed"]
+            and (not typed or all(typed_matches.get(verb) is True for verb in GRAPH_VERBS))
         ),
     }
 
@@ -551,6 +617,8 @@ def main() -> int:
     parser.add_argument("--stage0-digest", required=True, help="reviewed SHA-256/size")
     parser.add_argument("--profile", type=Path, required=True, help="approved Stage 0 profile receipt")
     parser.add_argument("--nativelink", type=Path, required=True)
+    parser.add_argument("--typed-graphs", action="store_true",
+                        help="require complete matching typed evidence from each public graph command")
     parser.add_argument("--action-witness-harness", type=Path,
                         help="compiled slug_reapi_v2 test harness for verified Action CAS evidence")
     parser.add_argument("--repo-env", action="append", required=True, metavar="NAME=VALUE",

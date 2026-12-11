@@ -33,6 +33,32 @@ preflight = load_script("v2_test_preflight")
 
 
 class PublicBootstrapTest(unittest.TestCase):
+    def test_typed_receipt_requires_matching_complete_schema(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        verb = "cquery"
+        required = typed.REQUIRED_SECTIONS[verb]
+        self.assertEqual(len(required), typed.MAX_SECTIONS)
+        receipt = {"version": 1, "verb": verb, "rows": 1, "visits": 2,
+                   "encoded_bytes": 32, "sha256": "0" * 64}
+        counts = dict.fromkeys(typed.REQUIRED_COVERAGE[verb], 0)
+        records = [{"slug_graph_receipt": dict(receipt, section=section)} for section in required]
+        records.append({"slug_graph_coverage": dict(counts, version=1, verb=verb)})
+        stderr = b"\n".join(json.dumps(row, separators=(",", ":")).encode() for row in records)
+        evidence = typed.decode_sections(stderr, verb)
+        self.assertTrue(typed.compare_graph_evidence(verb, evidence, evidence)["matches"])
+
+        sections, _ = evidence
+        omitted = (sections, dict(counts, native_default_auxiliary_unprojected=1))
+        self.assertFalse(typed.compare_graph_evidence(verb, omitted, omitted)["matches"])
+        extra_count = (sections, dict(counts, unknown_field_unprojected=0))
+        self.assertFalse(typed.compare_graph_evidence(verb, extra_count, extra_count)["matches"])
+        changed = dict(sections, configurations=dict(sections["configurations"], sha256="1" * 64))
+        mismatch = typed.compare_graph_evidence(verb, evidence, (changed, counts))
+        self.assertTrue(mismatch["coverage_complete"])
+        self.assertFalse(mismatch["sections"]["configurations"])
+        self.assertFalse(mismatch["matches"])
+
     def test_action_component_capture_retires_input_and_output_on_invalid_receipt(self) -> None:
         from tools.v2_oracle import bootstrap_action_witness as witness
 
@@ -108,7 +134,21 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertNotEqual(original["action_membership_sha256"], different["action_membership_sha256"])
 
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
+        self._check_bootstrap_warm_retry("hit", cold_identical=False)
+
+    def test_warm_bootstrap_receipt_and_graph_failures_remain_independent(self) -> None:
+        for mode in ("miss", "refusal"):
+            with self.subTest(mode=mode):
+                self._check_bootstrap_warm_retry(mode)
+
+    def test_unfinished_bootstrap_writer_prevents_graphs(self) -> None:
+        for mode in ("timeout", "disconnect", "unsafe_reset"):
+            with self.subTest(mode=mode):
+                self._check_bootstrap_warm_retry(mode)
+
+    def _check_bootstrap_warm_retry(self, mode, *, cold_identical=True) -> None:
         from tools.v2_oracle import public_bootstrap
+        from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -124,16 +164,63 @@ class PublicBootstrapTest(unittest.TestCase):
             image = (7, 9)
             executable = Path(sys.executable)
             custody = SimpleNamespace(scratch=root, checkout=root)
+            sequence = []
+
+            def record(phase, **fields):
+                if phase == "public_bootstrap_action_components":
+                    sequence.append((fields["stage"], "components"))
+                elif phase == "public_bootstrap_rustc_parameter":
+                    sequence.append((fields["stage"], "parameters"))
+                elif phase == "public_bootstrap_action_component_comparison":
+                    sequence.append(("stage2", "component_comparison"))
+
             options = SimpleNamespace(
                 profile=root, repo_env=["PATH=/usr/bin"], stage0=executable,
                 stage0_digest="stage-zero", nativelink=executable, cas_retention_bytes=1,
-                disk_growth_bytes=1 << 30, timeout=1, report=mock.Mock(),
+                disk_growth_bytes=1 << 30, timeout=1, report=record,
+                action_witness_harness=executable,
+                verify_parameters=lambda *_: {"digest": "parameter"},
             )
-            output = {"producer": 1, "manifest_sha256": "manifest", "digest": "executable"}
-            cold, changed = ["first", "second"], ["second", "first"]
-            build = mock.Mock(side_effect=[(actions, output, (), None) for actions in (cold, changed, changed)])
+            output = {
+                "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
+                "path": "bazel-out/fixture/bin/app/slug_cli_v2/slug",
+            }
+            cold = ["first", "second"]
+            second = cold if cold_identical else list(reversed(cold))
+            results = iter((cold, second, second))
+            replay = subprocess.CompletedProcess([], 0, b"", b"")
+            if mode == "refusal":
+                replay = subprocess.CompletedProcess([], 2, b"", (
+                    b'{"error":"build_runtime_error","command":"build","message":"refused",'
+                    b'"runtime_mode":"daemon","invalidated_files":0}\n'
+                ))
+            elif mode == "disconnect":
+                replay = subprocess.CompletedProcess([], 2, b"", (
+                    b'{"error":"daemon_connect_error","command":"build","message":"connection closed",'
+                    b'"runtime_mode":"daemon"}\n'
+                ))
+            capture = mock.Mock(side_effect=[
+                subprocess.CompletedProcess([], 0, b"", b""),
+                subprocess.CompletedProcess([], 0, b"", b""),
+                subprocess.TimeoutExpired(["build"], 1) if mode == "timeout" else replay,
+            ])
+
+            def read_build(result, *, stage, warm, **_details):
+                sequence.append((stage, "warm_build" if warm else "cold_build"))
+                if warm and (mode == "miss" or result.returncode):
+                    raise RuntimeError("warm command did not yield all cache hits")
+                return next(results), output, (), None
+
+            def read_graphs(_run, _repositories, _configured, *, stage, **_details):
+                sequence.append((stage, "graphs"))
+                rows = {verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")}
+                if stage == "stage2" and mode in ("miss", "refusal"):
+                    rows["cquery"] = {"exit": 2}
+                return rows
+
             records = {"first": "checked", "second": "checked"}
-            reset = mock.Mock()
+            reset = mock.Mock(side_effect=RuntimeError("output custody changed")
+                              if mode == "unsafe_reset" else None)
             with mock.patch.multiple(
                 public_bootstrap,
                 profile_flags=mock.Mock(return_value=([], "profile", "worker")),
@@ -145,20 +232,41 @@ class PublicBootstrapTest(unittest.TestCase):
                 InstalledDaemon=mock.Mock(return_value=nullcontext(
                     SimpleNamespace(binary=image, sample=lambda: 1)
                 )),
-                capture=mock.Mock(),
-                build_receipt=build,
+                capture=capture,
+                capture_components=mock.Mock(return_value=bytes(2 * ROW_BYTES)),
+                build_receipt=read_build,
                 publication=lambda active, *_: ((active / "slug", image), output),
-                graph_capture=mock.Mock(return_value={
-                    verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")
-                }),
+                graph_capture=read_graphs,
                 _clear_stage_publication=reset,
             ):
-                report = public_bootstrap.run_stages(custody, options)
-            self.assertFalse(report["cold_matches"]["action_order"])
-            self.assertFalse(report["receipt_checks_passed"])
-            self.assertEqual(report["stages"]["stage2"]["retained_hits"], 2)
-            self.assertEqual([call.kwargs["warm"] for call in build.call_args_list],
-                             [False, False, True])
+                if mode == "timeout":
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        public_bootstrap.run_stages(custody, options)
+                elif mode in ("disconnect", "unsafe_reset"):
+                    with self.assertRaisesRegex(RuntimeError, "completed daemon|output custody"):
+                        public_bootstrap.run_stages(custody, options)
+                else:
+                    report = public_bootstrap.run_stages(custody, options)
+            expected = [
+                ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
+                ("stage1", "graphs"), ("stage2", "cold_build"), ("stage2", "components"),
+                ("stage2", "parameters"), ("stage2", "component_comparison"),
+            ]
+            if mode in ("hit", "miss", "refusal"):
+                self.assertEqual(sequence, [*expected, ("stage2", "warm_build"), ("stage2", "graphs")])
+                self.assertEqual(report["cold_matches"]["action_order"], cold_identical)
+                self.assertFalse(report["receipt_checks_passed"])
+                stage2 = report["stages"]["stage2"]
+                self.assertEqual(stage2["retained_hits"], 2 if mode == "hit" else 0)
+                self.assertEqual(stage2["warm"]["passed"], mode == "hit")
+                self.assertEqual(report["graph_matches"]["cquery"], mode == "hit")
+                self.assertTrue(report["graph_matches"]["aquery"])
+                self.assertTrue(report["graph_matches"]["rustc_parameter"])
+                self.assertEqual(report["stages"]["stage2"]["action_components"]["rows"], 2)
+                if mode != "hit":
+                    self.assertIn("cache hits", stage2["warm"]["error"])
+            else:
+                self.assertEqual(sequence, expected)
             reset.assert_called_once()
 
     def test_warm_bootstrap_reset_preserves_claims_and_never_follows_links(self) -> None:
