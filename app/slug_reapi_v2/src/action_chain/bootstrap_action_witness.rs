@@ -19,6 +19,8 @@ use tonic::transport::Endpoint;
 
 #[path = "bootstrap_directory_witness.rs"]
 mod directories;
+#[path = "bootstrap_parameter_witness.rs"]
+mod parameter;
 
 const MAX_ACTIONS: usize = 4096;
 const MAX_REQUEST_BYTES: usize = MAX_ACTIONS * 85;

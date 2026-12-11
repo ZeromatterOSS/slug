@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import stat
 import tempfile
@@ -23,6 +24,10 @@ DIRECTORY_COMPARISON_SELECTOR = (
     "nativelink_bootstrap_compare_directories"
 )
 ARCHIVE_LIMIT = (16 << 20) + (1 + 8192 + MAX_ACTIONS + 65536) * 41 + 13
+PARAMETER_SELECTOR = (
+    "action_chain::bootstrap_action_witness::parameter::nativelink_bootstrap_rustc_parameter_witness"
+)
+CAS_DIGEST = re.compile(r"[0-9a-f]{64}/(?:0|[1-9][0-9]{0,18})")
 
 
 def capture_components(harness, scratch, workspace, env, endpoint, actions):
@@ -96,16 +101,37 @@ class ActionDirectoryArchive:
         return _component_digest(_row(memoryview(self.components), ordinal)[1])
 
 
-def _directory_result(result, prefix):
+def _selector_result(result, prefix, witness):
     if result.returncode or b"1 passed; 0 failed; 0 ignored" not in result.stdout:
-        raise RuntimeError("Directory witness selector failed")
+        raise RuntimeError(f"{witness} selector failed, stderr tail {result.stderr[-512:]!r}")
     rows = [line[len(prefix):] for line in result.stdout.splitlines() if line.startswith(prefix)]
     if len(rows) != 1:
-        raise RuntimeError("Directory witness selector did not emit one receipt")
+        raise RuntimeError(f"{witness} selector did not emit one receipt")
     value = json.loads(rows[0])
     if not isinstance(value, dict):
-        raise RuntimeError("invalid Directory witness receipt")
+        raise RuntimeError(f"invalid {witness} receipt")
     return value
+
+
+def capture_rustc_parameter(harness, workspace, env, endpoint, action, primary):
+    result = capture(
+        [str(harness), "--exact", PARAMETER_SELECTOR, "--ignored", "--nocapture"],
+        cwd=workspace, env={
+            **env, "SLUG_V2_NATIVELINK_ENDPOINT": endpoint,
+            "SLUG_V2_BOOTSTRAP_RUSTC_ACTION": action,
+            "SLUG_V2_BOOTSTRAP_RUSTC_PRIMARY": primary,
+        },
+        timeout=25, max_bytes=8 << 10,
+    )
+    row = _selector_result(result, b"slug_rustc_parameter=", "Rustc parameter witness")
+    if (row.get("action") != action or row.get("primary") != primary
+            or any(not isinstance(row.get(key), str) or not CAS_DIGEST.fullmatch(row[key])
+                   for key in ("command", "input_root", "digest"))
+            or not 0 < int(row["digest"].split("/")[1]) <= 4 << 20
+            or type(row.get("argument")) is not int or row["argument"] < 0
+            or type(row.get("lines")) is not int or not 0 < row["lines"] <= 65_536):
+        raise RuntimeError("Rustc parameter witness could not bind the selected Action")
+    return row
 
 
 def _archive_sha256(path):
@@ -145,7 +171,7 @@ def capture_directory_witness(harness, scratch, workspace, env, endpoint, archiv
                     "SLUG_V2_BOOTSTRAP_DIRECTORY_WITNESS": str(archive.path),
                 },
             )
-        summary = _directory_result(result, b"slug_directory_witness=")
+        summary = _selector_result(result, b"slug_directory_witness=", "Directory witness")
         if summary.get("selected_root") != roots[0] or summary.get("roots") != len(roots):
             raise RuntimeError("Directory witness receipt root mismatch")
         return {**summary, "sha256": _archive_sha256(archive.path)}
@@ -193,7 +219,7 @@ def compare_directory_archives(harness, workspace, env, first, second, compariso
                     },
                     timeout=25, max_bytes=20 << 10,
                 )
-                result = _directory_result(result, b"slug_directory_comparison=")
+                result = _selector_result(result, b"slug_directory_comparison=", "Directory comparison")
                 if any(result.get(key) != value for key, value in roots.items()):
                     raise RuntimeError("Directory comparison receipt root mismatch")
             except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:

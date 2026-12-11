@@ -138,6 +138,30 @@ class PublicBootstrapTest(unittest.TestCase):
                                                       "loopback", archive, 1 << 20)
             self.assertEqual(list(scratch.iterdir()), [])
 
+    def test_rustc_parameter_capture_requires_the_selected_action_and_output(self) -> None:
+        from tools.v2_oracle import bootstrap_action_witness as witness
+
+        action, payload = f"{'a' * 64}/128", f"{'d' * 64}/12"
+        primary = "bazel-out/opt/bin/app/slug_cli_v2/slug"
+        row = {
+            "action": action, "primary": primary, "digest": payload, "lines": 3,
+            "command": f"{'b' * 64}/1024", "input_root": f"{'c' * 64}/331", "argument": 7,
+        }
+
+        def capture(argv, *, env, **_):
+            self.assertEqual(argv[2], witness.PARAMETER_SELECTOR)
+            self.assertEqual(env["SLUG_V2_BOOTSTRAP_RUSTC_ACTION"], action)
+            self.assertEqual(env["SLUG_V2_BOOTSTRAP_RUSTC_PRIMARY"], primary)
+            stdout = "slug_rustc_parameter=" + json.dumps(row) + "\n1 passed; 0 failed; 0 ignored\n"
+            return subprocess.CompletedProcess([], 0, stdout.encode(), b"")
+
+        args = (Path("harness"), Path("."), {}, "loopback", action, primary)
+        with mock.patch.object(witness, "capture", side_effect=capture):
+            self.assertEqual(witness.capture_rustc_parameter(*args)["digest"], payload)
+            row["action"] = f"{'e' * 64}/128"
+            with self.assertRaisesRegex(RuntimeError, "could not bind"):
+                witness.capture_rustc_parameter(*args)
+
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
 
@@ -241,7 +265,6 @@ class PublicBootstrapTest(unittest.TestCase):
                 stage0_digest="stage-zero", nativelink=executable, cas_retention_bytes=1,
                 disk_growth_bytes=1 << 30, timeout=1, report=record,
                 action_witness_harness=executable,
-                verify_parameters=lambda *_: {"digest": "parameter"},
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
@@ -296,6 +319,10 @@ class PublicBootstrapTest(unittest.TestCase):
                 )),
                 capture=capture,
                 capture_components=mock.Mock(return_value=bytes(2 * ROW_BYTES)),
+                capture_rustc_parameter=mock.Mock(side_effect=[
+                    {"digest": "parameter", "lines": 3, "input_root": "first"},
+                    {"digest": "parameter", "lines": 3, "input_root": "second"},
+                ]),
                 build_receipt=read_build,
                 publication=lambda active, *_: ((active / "slug", image), output),
                 graph_capture=read_graphs,

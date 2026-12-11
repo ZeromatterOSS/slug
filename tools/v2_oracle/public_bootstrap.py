@@ -29,7 +29,7 @@ from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
 from .bootstrap_action_witness import (
     MAX_ACTIONS, ActionDirectoryArchive, capture_components, capture_directory_witness,
-    compare_components, compare_directory_archives, summarize_components,
+    capture_rustc_parameter, compare_components, compare_directory_archives, summarize_components,
 )
 from .bootstrap_profile import RELEASE_FLAGS
 from .installed_daemon_witness import InstalledDaemon
@@ -403,7 +403,6 @@ def run_stages(custody, options):
     configured = [*repositories, *RELEASE_FLAGS, "--compilation_mode=opt",
                   "--@rules_rust//rust/toolchain/channel=nightly", *repo_env]
     report = getattr(options, "report", _report_checkpoint)
-    verify_parameters = getattr(options, "verify_parameters", None)
     action_harness = getattr(options, "action_witness_harness", None)
     directory_witness = getattr(options, "action_directory_witness", False)
     if directory_witness and action_harness is None:
@@ -509,10 +508,10 @@ def run_stages(custody, options):
                     archives[name] = replace(archive, archive_sha256=summary["sha256"])
                 report("public_bootstrap_directory_witness", stage=name, receipt=summary)
             parameter = None
-            if verify_parameters is not None:
+            if action_harness is not None:
                 try:
-                    parameter = verify_parameters(
-                        scratch, workspace, env, backend.endpoint,
+                    parameter = capture_rustc_parameter(
+                        action_harness, workspace, env, backend.endpoint,
                         actions[receipt["producer"]], receipt["path"],
                     )
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -626,10 +625,11 @@ def run_stages(custody, options):
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             directory_comparison = {"error": str(error)[-600:]}
         report("public_bootstrap_directory_comparison", receipt=directory_comparison)
-    if verify_parameters is not None:
-        first = rows["stage1"]["rustc_parameter"]
+    if action_harness is not None:
+        first, second = (rows[name]["rustc_parameter"] for name in ("stage1", "stage2"))
         graph_matches["rustc_parameter"] = (
-            isinstance(first, dict) and "digest" in first and first == rows["stage2"]["rustc_parameter"]
+            isinstance(first, dict) and isinstance(second, dict) and "digest" in first
+            and first["digest"] == second.get("digest") and first.get("lines") == second.get("lines")
         )
     action_components_verified = (
         action_harness is None
@@ -659,7 +659,7 @@ def main() -> int:
     parser.add_argument("--typed-graphs", action="store_true",
                         help="require complete matching typed evidence from each public graph command")
     parser.add_argument("--action-witness-harness", type=Path,
-                        help="compiled slug_reapi_v2 test harness for verified Action CAS evidence")
+                        help="compiled slug_reapi_v2 test harness for verified Action and Rustc parameter CAS evidence")
     parser.add_argument("--repo-env", action="append", required=True, metavar="NAME=VALUE",
                         help="reviewed repository environment override, repeated as needed")
     parser.add_argument("--scratch-parent", type=Path, required=True)
