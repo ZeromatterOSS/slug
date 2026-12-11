@@ -59,6 +59,7 @@ use slug_loading_v2::keys::PackageLoadKey;
 use slug_loading_v2::keys::WorkspaceDirectoryEntryKind;
 use slug_loading_v2::keys::WorkspaceDirectoryKey;
 use slug_loading_v2::keys::WorkspaceDirectoryValue;
+use slug_loading_v2::package::NativeToolchainTarget;
 use slug_loading_v2::package::StarlarkRuleImplementation;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
@@ -1152,6 +1153,21 @@ fn package_graph_from_loaded(
                     Vec::new(),
                 )
             }
+            PackageTargetKind::NativeToolchain(NativeToolchainTarget::ConstraintValue {
+                constraint_setting,
+            }) => {
+                let mut edges = visibility_edges;
+                edges.push(resolved_dependency_edge(
+                    constraint_setting,
+                    None,
+                    QueryEdgeKind::Ordinary,
+                ));
+                (
+                    QueryNodeKind::Rule(CompactString::new("constraint_value rule")),
+                    edges,
+                    Vec::new(),
+                )
+            }
             PackageTargetKind::NativeToolchain(native) => (
                 QueryNodeKind::Rule(CompactString::new(format!("{} rule", native.rule_class()))),
                 visibility_edges,
@@ -1656,6 +1672,17 @@ fn external_package_graph_from_targets<'a>(
                     Arc::from([]),
                 )
             }
+            PackageTargetKind::NativeToolchain(NativeToolchainTarget::ConstraintValue {
+                constraint_setting,
+            }) => (
+                QueryNodeKind::Rule(CompactString::new("constraint_value rule")),
+                Arc::from([resolved_dependency_edge(
+                    constraint_setting,
+                    Some((canonical_repo, apparent_repo)),
+                    QueryEdgeKind::Ordinary,
+                )]),
+                Arc::from([]),
+            ),
             PackageTargetKind::NativeToolchain(native) => (
                 QueryNodeKind::Rule(CompactString::new(format!("{} rule", native.rule_class()))),
                 Arc::from([]),
@@ -1927,33 +1954,35 @@ fn external_package_graph_from_targets<'a>(
         if !matches!(&node.kind, QueryNodeKind::Rule(rule) if rule == "alias rule") {
             continue;
         }
-        let actual = node
+        for actual in node
             .edges
             .iter()
-            .find(|edge| edge.kind == QueryEdgeKind::Ordinary)
+            .filter(|edge| edge.kind == QueryEdgeKind::Ordinary)
             .map(|edge| &edge.target)
-            .expect("external alias projection has an ordinary edge");
-        if actual.canonical.package().repo() != canonical_repo {
-            continue;
-        }
-        match &nodes
-            .get(actual)
-            .expect("same-package external alias actual is projected")
-            .kind
         {
-            QueryNodeKind::SourceFile => {}
-            QueryNodeKind::Rule(rule) if rule == "filegroup rule" => {}
-            QueryNodeKind::Rule(rule) if rule == "alias rule" => {
-                return Err(QueryError::evaluation(format!(
-                    "external repository alias chains are deferred: {}",
-                    node.label
-                )));
+            if actual.canonical.package().repo() != canonical_repo {
+                continue;
             }
-            _ => {
-                return Err(QueryError::evaluation(format!(
-                    "external repository alias actual destination is deferred: {}",
-                    node.label
-                )));
+            match &nodes
+                .get(actual)
+                .expect("same-package external alias actual is projected")
+                .kind
+            {
+                QueryNodeKind::SourceFile => {}
+                QueryNodeKind::Rule(rule)
+                    if rule == "filegroup rule" || rule == "constraint_value rule" => {}
+                QueryNodeKind::Rule(rule) if rule == "alias rule" => {
+                    return Err(QueryError::evaluation(format!(
+                        "external repository alias chains are deferred: {}",
+                        node.label
+                    )));
+                }
+                _ => {
+                    return Err(QueryError::evaluation(format!(
+                        "external repository alias actual destination is deferred: {}",
+                        node.label
+                    )));
+                }
             }
         }
     }
@@ -2499,18 +2528,23 @@ fn rule_toolchain_edge(
     label: &CanonicalLabel,
     owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
 ) -> QueryEdge {
-    // Loading resolved this label in the defining .bzl module. Only a
-    // requirement in the consuming repository can borrow its apparent route.
+    resolved_dependency_edge(label, owner, QueryEdgeKind::RuleToolchain)
+}
+
+fn resolved_dependency_edge(
+    label: &CanonicalLabel,
+    owner: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
+    kind: QueryEdgeKind,
+) -> QueryEdge {
+    // Loading resolved this label. Only a dependency in the consuming
+    // repository can borrow that repository's apparent route.
     let target = match owner {
         Some((repo, apparent)) if label.package().repo() == repo => {
             QueryLabel::from_canonical_for_external_owner(label.clone(), repo, apparent)
         }
         _ => QueryLabel::from_canonical_dependency(label.clone()),
     };
-    QueryEdge {
-        kind: QueryEdgeKind::RuleToolchain,
-        target,
-    }
+    QueryEdge { kind, target }
 }
 
 fn filegroup_selector_condition_edges(
@@ -4345,7 +4379,16 @@ subject = rule(implementation = lambda ctx: [], subrules = [probe], toolchains =
         let build_destination = project(vec![PackageTarget {
             name: "to_build".to_owned(),
             kind: PackageTargetKind::Alias {
-                actual: AliasActual::Visible(CoercedAttributeValue::label(source("BUILD.bazel"))),
+                actual: AliasActual::Visible(CoercedAttributeValue::Selector {
+                    no_match_error: None,
+                    branches: Arc::from([(
+                        source("condition"),
+                        Arc::new(CoercedAttributeValue::label(source("valid.txt"))),
+                    )]),
+                    default: Some(Arc::new(CoercedAttributeValue::label(source(
+                        "BUILD.bazel",
+                    )))),
+                }),
             },
             visibility: VisibilitySource::PackageDefault,
         }])

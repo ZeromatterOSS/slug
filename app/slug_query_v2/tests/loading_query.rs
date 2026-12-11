@@ -5646,11 +5646,17 @@ async fn native_toolchain_targets_project_root_and_external_declaration_graphs()
         result.as_ref().as_ref().unwrap().labels.as_ref(),
         ["//native:condition", "//native:flag", "//native:value"]
     );
+    let mut root_constraint = root_query_labels(&mut root, "deps(//native:value, 1)")
+        .await
+        .unwrap();
+    root_constraint.sort_unstable();
+    assert_eq!(root_constraint, ["//native:setting", "//native:value"]);
 
     let mut external_epoch = RootQueryEpochBuilder::external_package(81);
     external_epoch.file(
         "/workspace/dep/BUILD.bazel",
         concat!(
+            "alias(name = \"value_alias\", actual = \":value\")\n",
             "filegroup(name = \"ordinary_before\")\n",
             "toolchain_type(name = \"type\")\n",
             "constraint_setting(name = \"setting\")\n",
@@ -5701,6 +5707,20 @@ async fn native_toolchain_targets_project_root_and_external_declaration_graphs()
     assert_eq!(
         result.as_ref().as_ref().unwrap().labels.as_ref(),
         ["@dep//:condition", "@dep//:flag", "@dep//:value"]
+    );
+    assert_eq!(
+        root_query_labels(&mut external, "labels(actual, @dep//:value_alias)")
+            .await
+            .unwrap(),
+        ["@dep//:value"]
+    );
+    let mut closure = root_query_labels(&mut external, "deps(@dep//:value_alias, 2)")
+        .await
+        .unwrap();
+    closure.sort_unstable();
+    assert_eq!(
+        closure,
+        ["@dep//:setting", "@dep//:value", "@dep//:value_alias"]
     );
 }
 
