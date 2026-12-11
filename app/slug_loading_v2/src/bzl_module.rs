@@ -6645,6 +6645,7 @@ impl Key for RootPackageLoadObservationKey {
 fn loaded_external_target_kind(
     target: &crate::package::PackageTarget,
     targets: &[crate::package::PackageTarget],
+    projection: RepositoryPackageProjection,
 ) -> Option<&'static str> {
     match &target.kind {
         PackageTargetKind::ExportedFile
@@ -6658,7 +6659,11 @@ fn loaded_external_target_kind(
         PackageTargetKind::NativeToolchain(_) | PackageTargetKind::JavaPluginsFlagAlias => None,
         PackageTargetKind::Genrule(_) => None,
         PackageTargetKind::TestSuite { .. } => Some("test_suite"),
-        PackageTargetKind::PackageGroup { .. } => Some("package_group"),
+        // Ordinary external Query already validates and projects native
+        // group contents and includes regardless of BUILD load provenance.
+        PackageTargetKind::PackageGroup { .. } => (projection
+            != RepositoryPackageProjection::UnconfiguredQuery)
+            .then_some("package_group"),
         PackageTargetKind::GeneratedFile {
             generating_rule, ..
         } => (!targets.iter().any(|target| {
@@ -7451,7 +7456,7 @@ fn validate_loaded_repository_package(
         ));
     }
     if let Some((target, kind)) = loaded.targets.iter().find_map(|target| {
-        loaded_external_target_kind(target, &loaded.targets)
+        loaded_external_target_kind(target, &loaded.targets, key.projection)
             .map(|kind| (target.name.as_str(), kind))
     }) {
         return Err(RepositoryPackageLoadError::new(

@@ -5888,6 +5888,75 @@ async fn external_module_cycle_is_typed_for_graph_and_loading_file_provenance() 
 }
 
 #[tokio::test]
+async fn loaded_external_package_groups_keep_canonical_contents_and_include_policy() {
+    let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker::default());
+    let build = r#"
+load(":defs.bzl", "allowlist_packages")
+package_group(name = "leaf", packages = ["//viewer"])
+package_group(name = "function_transition_allowlist", packages = allowlist_packages, includes = [":leaf"])
+filegroup(name = "restricted", visibility = [":function_transition_allowlist"])
+"#;
+    for (variant, includes) in [(329, ":leaf"), (330, ":missing")] {
+        let build = build.replace("\":leaf\"", &format!("\"{includes}\""));
+        let mut builder =
+            RootQueryEpochBuilder::external_visibility_package(variant, "dep", &build);
+        builder.file(
+            "/workspace/dep/defs.bzl",
+            "allowlist_packages = ['//...']\n",
+            variant,
+        );
+        let mut transaction = root_query_transaction(&dice, builder.build(), tracker.clone()).await;
+        for observed in [false, true] {
+            if includes == ":missing" {
+                let result = external_wildcard_result(
+                    &mut transaction,
+                    "@dep//:restricted",
+                    observed,
+                    QueryOutputCompletion::Standard,
+                )
+                .await;
+                let error = result.as_ref().as_ref().unwrap_err().to_string();
+                assert!(
+                    error.contains("package_group missing include is deferred"),
+                    "{error}"
+                );
+                continue;
+            }
+            for (source, expected) in [
+                (
+                    "deps(@dep//:function_transition_allowlist)",
+                    &["@dep//:function_transition_allowlist", "@dep//:leaf"][..],
+                ),
+                (
+                    "visible(@dep//viewer:caller, @dep//:restricted)",
+                    &["@dep//:restricted"][..],
+                ),
+                ("visible(//viewer:caller, @dep//:restricted)", &[][..]),
+            ] {
+                let result = external_wildcard_result(
+                    &mut transaction,
+                    source,
+                    observed,
+                    QueryOutputCompletion::Standard,
+                )
+                .await;
+                let mut actual = result
+                    .as_ref()
+                    .as_ref()
+                    .unwrap()
+                    .labels
+                    .iter()
+                    .map(|label| label.as_str())
+                    .collect::<Vec<_>>();
+                actual.sort_unstable();
+                assert_eq!(actual, expected, "{source}, observed={observed}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn external_restricted_visibility_projects_every_enabled_consumer_and_caller() {
     let build = concat!(
         "package_group(name = \"leaf\", packages = [\"//viewer\"])\n",

@@ -38619,6 +38619,19 @@ async fn repository_package_inventory_retains_targets_rejected_by_loaded_policy(
             "probe",
             "attribute `out` contains a reachable label",
         ),
+        (
+            783,
+            vec![
+                (
+                    "BUILD.bazel",
+                    b"load(\":defs.bzl\", \"allowlist_packages\")\npackage_group(name = \"allowlist\", packages = allowlist_packages)\n"
+                        .as_slice(),
+                ),
+                ("defs.bzl", b"allowlist_packages = [\"//...\"]\n".as_slice()),
+            ],
+            "allowlist",
+            "produced unsupported target `allowlist` of kind package_group",
+        ),
     ] {
         let mut tx = transaction(
             &dice,
