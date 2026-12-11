@@ -216,6 +216,50 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
 }
 
 #[test]
+fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance() {
+    const BYTES: usize = 16 * 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, TEMP_BACKING).unwrap(),
+    )
+    .unwrap();
+    let initial = bank.snapshot().retained_bytes;
+    let source = control_bytes(RunMode::InitializeArchive);
+    let payload = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
+    assert_eq!(control_bytes(RunMode::FinalizeSourceArchive), source);
+    for mode in [
+        RunMode::FirstExecute,
+        RunMode::AttachSelectedWorkspace,
+        RunMode::PackArchiveReadGroup,
+    ] {
+        assert_eq!(control_bytes(mode), payload);
+    }
+    assert!(payload > source);
+    let held = bank.reserve(BYTES - initial - source, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(payload, CONTROL_FDS, TEMP_BACKING),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            ..
+        })
+    ));
+    let admitted = bank.reserve(source, CONTROL_FDS, TEMP_BACKING).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, BYTES);
+    assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
+    assert_eq!(bank.snapshot().backing_bytes, TEMP_BACKING);
+    drop(admitted);
+    let one = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(source, CONTROL_FDS, TEMP_BACKING),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            ..
+        })
+    ));
+    drop((one, held));
+    assert_eq!(bank.snapshot().retained_bytes, initial);
+}
+
+#[test]
 fn only_actual_normal_wait_status_with_echild_can_complete() {
     for code in [0, 1, 42, 127, 128, 255] {
         assert_eq!(
@@ -244,27 +288,27 @@ fn unavailable_closefrom_has_no_unguarded_spawn_fallback() {
 fn borrowed_plan_forecast_checks_exact_cap_plus_one_and_overflow() {
     // Length arithmetic operates on borrowed input lengths; no huge CString or
     // encoded allocation is needed to refuse an oversized semantic request.
-    let mut exact = PlanForecast::new();
+    let mut exact = PlanForecast::new(wire::MAX_PLAN);
     exact.item(wire::MAX_PLAN - 58 - 4).unwrap();
     assert_eq!(exact.bytes, wire::MAX_PLAN);
     assert!(matches!(exact.raw(1), Err(PhysicalRootError::Resource)));
-    let mut plus_one = PlanForecast::new();
+    let mut plus_one = PlanForecast::new(wire::MAX_PLAN);
     assert!(matches!(
         plus_one.item(wire::MAX_PLAN - 58 - 3),
         Err(PhysicalRootError::Resource)
     ));
-    let mut overflow = PlanForecast::new();
+    let mut overflow = PlanForecast::new(wire::MAX_PLAN);
     assert!(matches!(
         overflow.item(usize::MAX),
         Err(PhysicalRootError::Resource)
     ));
     // Mirror scalar bytes are raw24, not a length-prefixed item.
-    let mut mirror = PlanForecast::new();
+    let mut mirror = PlanForecast::new(wire::MAX_PLAN);
     mirror.item(3).unwrap();
     mirror.raw(24).unwrap();
     mirror.item(7).unwrap();
     assert_eq!(mirror.bytes, 58 + 4 + 3 + 24 + 4 + 7);
-    let mut view = PlanForecast::new();
+    let mut view = PlanForecast::new(wire::MAX_PLAN);
     view.item(9).unwrap();
     view.raw(32).unwrap();
     assert_eq!(view.bytes, 58 + 4 + 9 + 32);

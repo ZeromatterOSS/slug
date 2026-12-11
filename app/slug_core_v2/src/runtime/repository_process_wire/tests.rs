@@ -99,6 +99,26 @@ fn plan_roundtrip_preserves_literal_arguments_environment_and_mirror_identity() 
     assert_eq!(decoded.views[0].mount, 72);
 }
 #[test]
+fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
+    let mut p = plan();
+    p.mode = RunMode::InitializeArchive;
+    p.cwd = p.display.clone();
+    p.argv.clear();
+    p.env.clear();
+    p.views.clear();
+    p.index = 0;
+    let bytes = p.encode().unwrap();
+    assert_eq!(bytes.capacity(), METADATA_PLAN_WIRE_BYTES);
+    assert!(bytes.capacity() < MAX_PLAN);
+    assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
+    p.argv = vec![CString::new("payload").unwrap()];
+    assert!(p.encode().is_err());
+    p.argv.clear();
+    p.views = plan().views;
+    assert!(p.encode().is_err());
+}
+
+#[test]
 fn plan_refuses_truncation_trailing_bytes_version_and_forged_counts() {
     let encoded = plan().encode().unwrap();
     for length in 0..encoded.len() {

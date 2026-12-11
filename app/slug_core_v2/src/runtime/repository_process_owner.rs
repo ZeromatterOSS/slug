@@ -165,7 +165,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
 }
 
 const THREAD_STACK: usize = 256 * 1024;
-const CONTROL_BYTES: usize = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
+fn control_bytes(mode: RunMode) -> usize {
+    THREAD_STACK + mode.plan_retained_bytes() + 512 * 1024
+}
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered. Spawn can use the
 // stdin slot for descriptor cycles. Both inherited image copies fit here.
@@ -392,11 +394,17 @@ fn plan<L: ProcessLaunch>(
     if launch.mode().has_payload() != execute.is_some() {
         return Err(PhysicalRootError::Mode);
     }
+    let mode = launch.mode();
+    if mode.metadata_plan()
+        && !(launch.views().is_empty()
+            && launch.selected_overlays().is_empty()
+            && launch.selected_interpreters().is_empty())
+    {
+        return Err(PhysicalRootError::Mode);
+    }
     let cwd = execute.as_ref().map_or(display, |e| e.cwd().as_bytes());
-    // Forecast BEFORE cloning a single request string or making env="key=value".
-    // The codec header has42bytes, three item lengths, two array counts and one
-    // mirror count. Item/mirror payload arithmetic is checked against MAX_PLAN.
-    let mut forecast = PlanForecast::new();
+    // Forecast against the exact mode's wire limit before copying any fields.
+    let mut forecast = PlanForecast::new(mode.encoded_plan_limit());
     forecast.item(display.len())?;
     forecast.item(workspace.len())?;
     forecast.item(cwd.len())?;
@@ -624,10 +632,11 @@ pub(super) async fn run<L: ProcessLaunch>(
     };
     // A later admission failure drops the launch before the job, too.
     let admitted = (launch, job);
-    let credit = admitted
-        .0
-        .resources()
-        .reserve(CONTROL_BYTES, CONTROL_FDS, TEMP_BACKING)?;
+    let credit = admitted.0.resources().reserve(
+        control_bytes(admitted.0.mode()),
+        CONTROL_FDS,
+        TEMP_BACKING,
+    )?;
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Cancel(stop.clone());
     let (send, mut receive) = tokio::sync::oneshot::channel();
@@ -1213,16 +1222,20 @@ fn normal_status(words: [u64; 8]) -> Result<i32, PhysicalRootError> {
 
 struct PlanForecast {
     bytes: usize,
+    limit: usize,
 }
 impl PlanForecast {
-    fn new() -> Self {
-        Self { bytes: 58 }
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: wire::PLAN_FIXED_BYTES,
+            limit,
+        }
     }
     fn raw(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
         self.bytes = self
             .bytes
             .checked_add(bytes)
-            .filter(|n| *n <= wire::MAX_PLAN)
+            .filter(|n| *n <= self.limit)
             .ok_or(PhysicalRootError::Resource)?;
         Ok(())
     }

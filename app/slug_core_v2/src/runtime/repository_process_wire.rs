@@ -26,6 +26,19 @@ pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
 // Native callers must reserve this allowance before invoking the codec/worker.
 pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
+// Header, three framed paths, argv/env/mirror/view counts, and mirror rows.
+pub(super) const PLAN_FIXED_BYTES: usize = 42 + 4 * 4;
+const MAX_PLAN_PATH_BYTES: usize = 4096;
+const METADATA_PLAN_WIRE_BYTES: usize = PLAN_FIXED_BYTES
+    + 3 * (4 + MAX_PLAN_PATH_BYTES)
+    + MAX_MIRROR_TEXT
+    + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
+// The parent and helper can overlap encoded and decoded plans. 1 MiB
+// covers four wire-sized copies, the bounded mirror tables and the spawn
+// argument projection. The separate control allowance covers other setup.
+const METADATA_PLAN_RETAINED_BYTES: usize = 1024 * 1024;
+const _: () =
+    assert!(4 * METADATA_PLAN_WIRE_BYTES + 8 * MAX_MIRRORS * 512 <= METADATA_PLAN_RETAINED_BYTES);
 const PLAN_MAGIC: &[u8; 8] = b"SLUG425P";
 const PLAN_VERSION: u8 = 2;
 const MIRROR_BIND: u8 = 1;
@@ -84,6 +97,23 @@ impl RunMode {
                 | Self::FirstExecuteLayered
                 | Self::ContinueExecuteLayered
         ) || self.selected_execution()
+    }
+    pub(super) fn metadata_plan(self) -> bool {
+        !self.has_payload() && !self.selected_workspace() && self != Self::PackArchiveReadGroup
+    }
+    pub(super) fn encoded_plan_limit(self) -> usize {
+        if self.metadata_plan() {
+            METADATA_PLAN_WIRE_BYTES
+        } else {
+            MAX_PLAN
+        }
+    }
+    pub(super) fn plan_retained_bytes(self) -> usize {
+        if self.metadata_plan() {
+            METADATA_PLAN_RETAINED_BYTES
+        } else {
+            PLAN_RETAINED_BYTES
+        }
     }
     pub fn selected_execution(self) -> bool {
         matches!(
@@ -237,7 +267,7 @@ pub(super) struct RunPlan {
 }
 fn absolute(value: &[u8]) -> bool {
     value.starts_with(b"/")
-        && value.len() <= 4096
+        && value.len() <= MAX_PLAN_PATH_BYTES
         && (value == b"/"
             || value[1..]
                 .split(|b| *b == b'/')
@@ -448,20 +478,24 @@ impl RunPlan {
     }
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
+        let limit = self.mode.encoded_plan_limit();
         let mut bytes = Vec::new();
-        bytes.try_reserve_exact(MAX_PLAN).map_err(|_| invalid())?;
+        bytes.try_reserve_exact(limit).map_err(|_| invalid())?;
+        if bytes.capacity() != limit {
+            return Err(invalid());
+        }
         bytes.extend_from_slice(PLAN_MAGIC);
         bytes.push(PLAN_VERSION);
         bytes.push(self.mode as u8);
         bytes.extend_from_slice(&self.nonce);
         bytes.extend_from_slice(&self.index.to_le_bytes());
         bytes.extend_from_slice(&self.timeout_millis.to_le_bytes());
-        fn item(out: &mut Vec<u8>, value: &[u8]) -> io::Result<()> {
+        let item = |out: &mut Vec<u8>, value: &[u8]| -> io::Result<()> {
             let end = out
                 .len()
                 .checked_add(4)
                 .and_then(|n| n.checked_add(value.len()))
-                .filter(|n| *n <= MAX_PLAN)
+                .filter(|n| *n <= limit)
                 .ok_or_else(invalid)?;
             out.extend_from_slice(
                 &u32::try_from(value.len())
@@ -471,12 +505,12 @@ impl RunPlan {
             out.extend_from_slice(value);
             debug_assert_eq!(out.len(), end);
             Ok(())
-        }
+        };
         for value in [&self.display, &self.workspace, &self.cwd] {
             item(&mut bytes, value.as_bytes())?;
         }
         for values in [&self.argv, &self.env] {
-            if bytes.len() > MAX_PLAN - 4 {
+            if bytes.len() > limit - 4 {
                 return Err(invalid());
             }
             bytes.extend_from_slice(&(values.len() as u32).to_le_bytes());
@@ -484,7 +518,7 @@ impl RunPlan {
                 item(&mut bytes, value.as_bytes())?;
             }
         }
-        if bytes.len() > MAX_PLAN - 4 {
+        if bytes.len() > limit - 4 {
             return Err(invalid());
         }
         bytes.extend_from_slice(&(self.mirrors.len() as u32).to_le_bytes());
@@ -497,7 +531,7 @@ impl RunPlan {
                     mode,
                     ..
                 } => {
-                    if bytes.len() > MAX_PLAN - MIRROR_BIND_BYTES {
+                    if bytes.len() > limit - MIRROR_BIND_BYTES {
                         return Err(invalid());
                     }
                     bytes.push(MIRROR_BIND);
@@ -506,7 +540,7 @@ impl RunPlan {
                     bytes.extend_from_slice(&mode.to_le_bytes());
                 }
                 MirrorSource::Symlink(target) => {
-                    if bytes.len() >= MAX_PLAN {
+                    if bytes.len() >= limit {
                         return Err(invalid());
                     }
                     bytes.push(MIRROR_SYMLINK);
@@ -514,13 +548,13 @@ impl RunPlan {
                 }
             }
         }
-        if bytes.len() > MAX_PLAN - 4 {
+        if bytes.len() > limit - 4 {
             return Err(invalid());
         }
         bytes.extend_from_slice(&(self.views.len() as u32).to_le_bytes());
         for row in &self.views {
             item(&mut bytes, row.display.as_bytes())?;
-            if bytes.len() > MAX_PLAN - 32 {
+            if bytes.len() > limit - 32 {
                 return Err(invalid());
             }
             for number in [row.instance, row.device, row.inode, row.mount] {
@@ -529,7 +563,7 @@ impl RunPlan {
         }
         if self.mode.selected_workspace() {
             for paths in [&self.selected_overlays, &self.selected_interpreters] {
-                if bytes.len() > MAX_PLAN - 4 {
+                if bytes.len() > limit - 4 {
                     return Err(invalid());
                 }
                 bytes.extend_from_slice(&(paths.len() as u32).to_le_bytes());
@@ -579,6 +613,9 @@ impl RunPlan {
             return Err(invalid());
         }
         let mode = RunMode::try_from(c.take(1)?[0])?;
+        if bytes.len() > mode.encoded_plan_limit() {
+            return Err(invalid());
+        }
         let nonce = c.take(16)?.try_into().unwrap();
         let index = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
         let timeout_millis = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
