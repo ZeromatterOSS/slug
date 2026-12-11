@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 from io import BytesIO
+import json
 import re
 
 MAX_DOT_BYTES = 64 << 20
@@ -11,6 +12,8 @@ MAX_DOT_BYTES = 64 << 20
 # 19 per retained edge. Ordinary DOT projects unique endpoint pairs.
 MAX_DOT_NODES = 2_000_000 // 35
 MAX_DOT_EDGES = 2_000_000 // 19
+# Includes the quotes and escaping of one displayed endpoint.
+MAX_ENDPOINT_JSON_BYTES = 192
 _HEADER = b"digraph mygraph {\n  node [shape=box];\n"
 _ROOT = b"//app/slug_cli_v2:slug"
 _ROW = re.compile(rb'  "([^"\\\x00-\x1f\x7f]+)"(?: -> "([^"\\\x00-\x1f\x7f]+)")?\n')
@@ -85,13 +88,50 @@ def parse_release_query_topology(data: bytes) -> ReleaseQueryTopology:
     raise ValueError("missing release Query DOT trailer")
 
 
+def _missing(expected, actual):
+    count = 0
+    first = None
+    for row in expected:
+        if row not in actual:
+            count += 1
+            if first is None or row < first:
+                first = row
+    return count, first
+
+
+def _endpoint(label):
+    if len(label) <= MAX_ENDPOINT_JSON_BYTES:
+        display = label.decode("utf-8")
+        if len(json.dumps(display, ensure_ascii=True)) <= MAX_ENDPOINT_JSON_BYTES:
+            return display
+    return {"bytes": len(label), "sha256": hashlib.sha256(label).hexdigest()}
+
+
+def _first_example(node, edge):
+    if edge is not None:
+        return {"edge": [_endpoint(edge[0]), _endpoint(edge[1])]}
+    if node is not None:
+        return {"node": _endpoint(node)}
+    return None
+
+
 def compare_release_query_topology(bazel: ReleaseQueryTopology, slug_dot: bytes):
     slug = parse_release_query_topology(slug_dot)
-    difference = {
-        "missing_nodes": sum(label not in slug.nodes for label in bazel.nodes),
-        "extra_nodes": sum(label not in bazel.nodes for label in slug.nodes),
-        "missing_edges": sum(edge not in slug.edges for edge in bazel.edges),
-        "extra_edges": sum(edge not in bazel.edges for edge in slug.edges),
+    missing_nodes, missing_node = _missing(bazel.nodes, slug.nodes)
+    extra_nodes, extra_node = _missing(slug.nodes, bazel.nodes)
+    missing_edges, missing_edge = _missing(bazel.edges, slug.edges)
+    extra_edges, extra_edge = _missing(slug.edges, bazel.edges)
+    result = {
+        "matched": not (missing_nodes or extra_nodes or missing_edges or extra_edges),
+        "bazel": bazel.inventory(),
+        "slug": slug.inventory(),
+        "missing_nodes": missing_nodes,
+        "extra_nodes": extra_nodes,
+        "missing_edges": missing_edges,
+        "extra_edges": extra_edges,
     }
-    return {"matched": not any(difference.values()), "bazel": bazel.inventory(),
-            "slug": slug.inventory(), **difference}
+    if (missing := _first_example(missing_node, missing_edge)) is not None:
+        result["first_missing"] = missing
+    if (extra := _first_example(extra_node, extra_edge)) is not None:
+        result["first_extra"] = extra
+    return result

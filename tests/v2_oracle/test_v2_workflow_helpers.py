@@ -746,6 +746,37 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertFalse(report["matched"])
         self.assertEqual((report["missing_edges"], report["extra_edges"]), (1, 1))
 
+        extra_edge = edge.replace(b":leaf", b":isolated")
+        rows = [root, edge, extra_edge, leaf, isolated]
+        bazel_multiple = topology.parse_release_query_topology(header + b"".join(rows) + b"}\n")
+        other = lambda records: (header + b"".join(records) + b"}\n").replace(b"@@dep+", b"@@other+")
+        reported = topology.compare_release_query_topology(bazel_multiple, other(rows))
+        reordered = topology.compare_release_query_topology(
+            topology.parse_release_query_topology(header + b"".join(reversed(rows)) + b"}\n"),
+            other(reversed(rows)),
+        )
+        self.assertEqual((reported["missing_edges"], reported["extra_edges"]), (2, 2))
+        self.assertEqual(reported["first_missing"], {"edge": ["//app/slug_cli_v2:slug", "@@dep+//pkg:isolated"]})
+        self.assertEqual(reported["first_extra"], {"edge": ["//app/slug_cli_v2:slug", "@@other+//pkg:isolated"]})
+        for key in ("first_missing", "first_extra"):
+            self.assertEqual(reported[key], reordered[key])
+
+        no_isolated = topology.compare_release_query_topology(bazel, ordinary.replace(isolated, b""))
+        self.assertEqual(no_isolated["first_missing"], {"node": "@@dep+//pkg:isolated"})
+        self.assertNotIn("first_extra", no_isolated)
+
+        # This endpoint fits the raw input bound but its JSON escapes exceed
+        # the display bound. Its digest still identifies every exact byte.
+        long_endpoint = b"@@dep+//pkg:" + "é".encode() * 64
+        long_dot = ordinary.replace(b"@@dep+//pkg:leaf", long_endpoint)
+        long_report = topology.compare_release_query_topology(bazel, long_dot)
+        self.assertEqual(long_report["first_extra"]["edge"][1], {
+            "sha256": hashlib.sha256(long_endpoint).hexdigest(), "bytes": len(long_endpoint),
+        })
+        for key in ("first_missing", "first_extra"):
+            self.assertLessEqual(len(json.dumps(long_report[key])),
+                                 2 * topology.MAX_ENDPOINT_JSON_BYTES + 32)
+
         result = subprocess.CompletedProcess([], 0, ordinary[:-2], b"")
         evidence = public_bootstrap.graph_capture(
             mock.Mock(return_value=result), [], [], stage="stage1", report=mock.Mock(),
