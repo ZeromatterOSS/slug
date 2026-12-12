@@ -38,13 +38,20 @@ impl OperationSelection {
         self,
         actor: &RepositoryMaterializer,
         token: RepositorySessionToken,
+        declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<SelectedProcessSources, PhysicalRootError> {
-        let mut snapshot =
-            actor.selected_process_sources(token, &self.requests, &self.epoch, &[], scope, active)?;
+        let mut snapshot = actor.selected_process_sources(
+            token,
+            &self.requests,
+            &self.epoch,
+            declared_sources,
+            scope,
+            active,
+        )?;
         // The actor snapshot owns and charges its selected roots and rows.
-        // Retire the no-longer-read input copies before admitting Source links.
+        // Retire the no-longer-read input copies before the next phase.
         drop(self);
         if snapshot.entries.capacity() == 0
             && snapshot.rows.capacity() == 0
@@ -60,6 +67,14 @@ impl OperationSelection {
         }
         Ok(snapshot)
     }
+}
+
+enum ExecuteSelection<'a> {
+    Borrowed(
+        &'a [Arc<RepositoryMaterializationRequest>],
+        &'a RepositoryMaterializationResultEpoch,
+    ),
+    Owned(OperationSelection),
 }
 
 pub(in crate::runtime) struct SelectedProcessSources {
@@ -385,8 +400,7 @@ impl RepositoryMaterializer {
             token,
             command,
             request,
-            selected,
-            results,
+            ExecuteSelection::Borrowed(selected, results),
             &[],
             None,
             scope,
@@ -412,8 +426,7 @@ impl RepositoryMaterializer {
             token,
             command,
             request,
-            selected,
-            results,
+            ExecuteSelection::Borrowed(selected, results),
             &[],
             None,
             scope,
@@ -438,8 +451,7 @@ impl RepositoryMaterializer {
             token,
             command,
             request,
-            selected,
-            results,
+            ExecuteSelection::Borrowed(selected, results),
             declared_sources,
             None,
             scope,
@@ -456,8 +468,7 @@ impl RepositoryMaterializer {
         token: RepositorySessionToken,
         command: RepositoryWorkspaceCommand,
         request: RepositoryWorkspaceRequest,
-        selected: &[Arc<RepositoryMaterializationRequest>],
-        results: &RepositoryMaterializationResultEpoch,
+        selection: OperationSelection,
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         source_epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
         readers: &Arc<crate::runtime::native_source_access::NativeReaderResources>,
@@ -468,8 +479,7 @@ impl RepositoryMaterializer {
             token,
             command,
             request,
-            selected,
-            results,
+            ExecuteSelection::Owned(selection),
             declared_sources,
             Some((source_epoch, readers)),
             scope,
@@ -498,8 +508,7 @@ impl RepositoryMaterializer {
             token,
             command,
             request,
-            selected,
-            results,
+            ExecuteSelection::Borrowed(selected, results),
             declared_sources,
             Some((source_epoch, readers)),
             scope,
@@ -533,7 +542,7 @@ impl RepositoryMaterializer {
         // Filesystem links use exact, guarded Source data from this request.
         // Execute still selects its separate current-writer mount handles.
         let mut snapshot = selection
-            .into_workspace_snapshot(self, token, scope, active)
+            .into_workspace_snapshot(self, token, &[], scope, active)
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SelectedSources)
             })?;
@@ -670,8 +679,7 @@ impl RepositoryMaterializer {
         token: RepositorySessionToken,
         command: RepositoryWorkspaceCommand,
         request: RepositoryWorkspaceRequest,
-        selected: &[Arc<RepositoryMaterializationRequest>],
-        results: &RepositoryMaterializationResultEpoch,
+        selection: ExecuteSelection<'_>,
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         current_sources: Option<(
             &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
@@ -695,14 +703,21 @@ impl RepositoryMaterializer {
                     .map_err(|_| PhysicalRootError::Reservation)
             })
             .transpose()?;
-        let mut snapshot = self.selected_process_sources(
-            token,
-            selected,
-            results,
-            declared_sources,
-            scope,
-            active,
-        )?;
+        let mut snapshot = match selection {
+            ExecuteSelection::Borrowed(selected, results) => {
+                self.selected_process_sources(
+                    token,
+                    selected,
+                    results,
+                    declared_sources,
+                    scope,
+                    active,
+                )?
+            }
+            ExecuteSelection::Owned(selection) => {
+                selection.into_workspace_snapshot(self, token, declared_sources, scope, active)?
+            }
+        };
         snapshot.validate_manifest(
             execute.read_views(),
             request.reservation(),

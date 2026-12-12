@@ -218,7 +218,7 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
 #[test]
 fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance() {
     const BYTES: usize = 16 * 1024 * 1024;
-    let source_mode = RunMode::InitializeArchive;
+    let source_mode = RunMode::InitializeSelectedRuntime;
     let payload_mode = RunMode::FirstExecute;
     let bank = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, payload_mode.temporary_backing())
@@ -228,7 +228,11 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
     let initial = bank.snapshot().retained_bytes;
     let source = control_bytes(source_mode);
     let payload = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
+    assert_eq!(source_mode.plan_retained_bytes(), 851_968);
+    assert_eq!(source, 1_638_400);
     for mode in [
+        RunMode::InitializeArchive,
+        RunMode::FinalizeSelectedRuntime,
         RunMode::FinalizeSourceArchive,
         RunMode::InitializeCompactSourceArchive,
         RunMode::FinalizeCompactSourceArchive,

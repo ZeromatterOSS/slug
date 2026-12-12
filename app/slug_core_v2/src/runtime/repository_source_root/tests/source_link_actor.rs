@@ -557,12 +557,13 @@ fn native_source_link_selected_general_view_requires_its_source_independently_in
         let observer = command.retirement_observer();
         let before = resources.snapshot();
         let counters = scope.snapshot();
+        let selection_credit = resources.reserve(4096, 0, 0).unwrap();
+        let selection = OperationSelection::new(selected.into(), results, selection_credit);
         let result = runtime.block_on(actor.execute_workspace_with_current_sources(
             token,
             command,
             request,
-            &selected,
-            &results,
+            selection,
             &declared,
             &epoch,
             &readers,
@@ -604,8 +605,6 @@ fn native_source_link_selected_general_view_requires_its_source_independently_in
         }
         assert!(observer.wait_until(Instant::now() + Duration::from_secs(1)));
         drop(observer);
-        drop(results);
-        drop(selected);
         drop(g_request);
         drop(declared);
         drop(epoch);

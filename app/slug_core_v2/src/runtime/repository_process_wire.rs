@@ -34,12 +34,13 @@ const METADATA_PLAN_WIRE_BYTES: usize = PLAN_FIXED_BYTES
     + 3 * (4 + MAX_PLAN_PATH_BYTES)
     + MAX_MIRROR_TEXT
     + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
-// The parent and helper can overlap encoded and decoded plans. 1 MiB
-// covers four wire-sized copies, the bounded mirror tables and the spawn
-// argument projection. The separate control allowance covers other setup.
-const METADATA_PLAN_RETAINED_BYTES: usize = 1024 * 1024;
-const _: () =
-    assert!(4 * METADATA_PLAN_WIRE_BYTES + 8 * MAX_MIRRORS * 512 <= METADATA_PLAN_RETAINED_BYTES);
+// Closed plans have no payload or view tables. Bound the parent plan,
+// encoding or decoding bytes, helper plan, and projected spawn text by
+// four wire-sized copies. The per-mirror allowance covers the collection,
+// decoded and spawn tables and the framing overhead. Other setup uses
+// the separate process control allowance.
+const METADATA_PLAN_RETAINED_BYTES: usize =
+    (4 * METADATA_PLAN_WIRE_BYTES + 8 * MAX_MIRRORS * 512).next_multiple_of(4096);
 // Packing carries only the ordinary closed metadata and up to 32 framed
 // archive mount coordinates. Account for both processes' plan/codec buffers,
 // including the launch/decoder view and mirror tables and CString storage.
@@ -688,7 +689,7 @@ impl RunPlan {
         let workspace = c.string()?;
         let cwd = c.string()?;
         let pack = mode == RunMode::PackArchiveReadGroup;
-        let max_items = if pack { 0 } else { MAX_ITEMS };
+        let max_items = if mode.has_payload() { MAX_ITEMS } else { 0 };
         let argv = c.array(max_items)?;
         let env = c.array(max_items)?;
         let count = c.number()?;
@@ -717,7 +718,8 @@ impl RunPlan {
             mirrors.push(MirrorEntry { name, source });
         }
         let count = c.number()?;
-        if count > MAX_VIEWS
+        let max_views = if mode.metadata_plan() { 0 } else { MAX_VIEWS };
+        if count > max_views
             || count > c.0.len() / 36
             || (pack && !(2..=MAX_ARCHIVE_READ_GROUP_MEMBERS).contains(&count))
         {

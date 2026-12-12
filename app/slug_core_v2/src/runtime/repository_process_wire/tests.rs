@@ -100,22 +100,47 @@ fn plan_roundtrip_preserves_literal_arguments_environment_and_mirror_identity() 
 }
 #[test]
 fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
-    let mut p = plan();
-    p.mode = RunMode::InitializeArchive;
-    p.cwd = p.display.clone();
-    p.argv.clear();
-    p.env.clear();
-    p.views.clear();
-    p.index = 0;
-    let bytes = p.encode().unwrap();
-    assert_eq!(bytes.capacity(), METADATA_PLAN_WIRE_BYTES);
-    assert!(bytes.capacity() < MAX_PLAN);
-    assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
-    p.argv = vec![CString::new("payload").unwrap()];
-    assert!(p.encode().is_err());
-    p.argv.clear();
-    p.views = plan().views;
-    assert!(p.encode().is_err());
+    for mode in [
+        RunMode::InitializeArchive,
+        RunMode::InitializeSelectedRuntime,
+    ] {
+        let mut p = plan();
+        p.mode = mode;
+        if let Some(display) = mode.selected_root() {
+            p.display = CString::new(display).unwrap();
+        }
+        p.cwd = p.display.clone();
+        p.argv.clear();
+        p.env.clear();
+        p.views.clear();
+        p.index = 0;
+        let bytes = p.encode().unwrap();
+        assert_eq!(bytes.capacity(), METADATA_PLAN_WIRE_BYTES);
+        assert!(bytes.capacity() < MAX_PLAN);
+        assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
+
+        // Valid closed header and paths followed by a forbidden payload row.
+        let argv = PLAN_FIXED_BYTES - 16
+            + [&p.display, &p.workspace, &p.cwd]
+                .iter()
+                .map(|path| 4 + path.as_bytes().len())
+                .sum::<usize>();
+        let mut forged = bytes.clone();
+        drop(forged.splice(argv..argv + 4, [1, 0, 0, 0, 1, 0, 0, 0, b'x']));
+        assert!(RunPlan::decode(&forged).is_err());
+
+        // An unexpected view count is also refused in a closed mode.
+        let mut forged = bytes.clone();
+        forged[bytes.len() - 4] = 1;
+        forged.extend_from_slice(&[0; 36]);
+        assert!(RunPlan::decode(&forged).is_err());
+
+        p.argv = vec![c"payload".into()];
+        assert!(p.encode().is_err());
+        p.argv.clear();
+        p.views = plan().views;
+        assert!(p.encode().is_err());
+    }
 }
 
 #[test]

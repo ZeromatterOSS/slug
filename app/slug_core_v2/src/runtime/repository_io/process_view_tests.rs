@@ -972,7 +972,7 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
     };
     let foreign = selection(NormalizedAbsolutePath::new("/foreign-selection").unwrap());
     assert!(matches!(
-        foreign.into_workspace_snapshot(&actor, token, &scope, &|| true),
+        foreign.into_workspace_snapshot(&actor, token, &[], &scope, &|| true),
         Err(PhysicalRootError::Reservation)
     ));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
@@ -996,7 +996,7 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
     drop(borrowed);
 
     let snapshot = selected
-        .into_workspace_snapshot(&actor, token, &scope, &|| true)
+        .into_workspace_snapshot(&actor, token, &[], &scope, &|| true)
         .unwrap();
     let retained = bank.snapshot().retained_bytes;
     assert_eq!(retained, baseline + snapshot_bytes);
