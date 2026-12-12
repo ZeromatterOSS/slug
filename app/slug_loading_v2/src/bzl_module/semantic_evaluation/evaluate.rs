@@ -108,8 +108,7 @@ fn evaluate_module(
         modules: inputs
             .children
             .iter()
-            .map(|child| (child.raw.as_ref(), child.module.module.dupe()))
-            .collect(),
+            .map(|child| (child.raw.as_ref(), &child.module.module)),
     };
     {
         let mut evaluator = Evaluator::new(&module);

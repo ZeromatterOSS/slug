@@ -957,8 +957,7 @@ fn evaluate_parsed_host_package_attempt(
         modules: input
             .loaded_modules
             .iter()
-            .map(|(load, module)| (load.as_str(), module.module.dupe()))
-            .collect(),
+            .map(|(load, module)| (load.as_str(), &module.module)),
     };
     let globals = build_file_loading_globals();
     let evaluation = {
@@ -3230,6 +3229,114 @@ fn successful_host_bzl_module(carrier: &HostBzlModuleCarrier) -> &FrozenBzlModul
 mod root_bzl_mapping;
 pub(crate) mod semantic_evaluation;
 
+struct HostBzlChildBreak(HostBzlModuleDriverOutcome);
+
+impl crate::path_need_lookahead::PathNeedBreak for HostBzlChildBreak {
+    fn into_need(self) -> Result<SourcePreparationNeeds, Self> {
+        match self.0 {
+            SourcePreparationOutcome::Need(need) => Ok(need),
+            other => Err(Self(other)),
+        }
+    }
+
+    fn from_need(need: SourcePreparationNeeds) -> Self {
+        Self(SourcePreparationOutcome::Need(need))
+    }
+}
+
+async fn compute_host_bzl_direct_load(
+    ctx: &mut DiceComputations<'_>,
+    workspace: &NormalizedAbsolutePath,
+    label: &HostRootBzlLabel,
+    context: BzlModuleContext,
+    mode: HostBzlModuleMode,
+    load: &str,
+    observations: &mut PathObservationEpoch,
+) -> Result<HostBzlModuleCarrier, HostBzlChildBreak> {
+    let child_label = resolve_host_load_label(&label.package, load).map_err(|error| {
+        HostBzlChildBreak(host_bzl_complete(
+            Err(HostBzlModuleError::LoadLabel {
+                source: label.clone(),
+                error,
+            }),
+            observations.dupe(),
+        ))
+    })?;
+    let guard = host_dice_invariant(ctx.cycle_guard::<HostBzlLoadCycleGuard>())
+        .expect("Host bzl loading requires the request cycle detector");
+    let child = match mode {
+        HostBzlModuleMode::Legacy => {
+            let child =
+                HostBzlModuleEvalKey::with_context(workspace.dupe(), child_label.clone(), context);
+            match guard.guard_this(ctx.compute(&child)).await {
+                Ok(result) => host_dice_invariant(result)
+                    .map(|value| Ok((value, PathObservationEpoch::empty()))),
+                Err(cycle) => {
+                    let _unused = ctx.compute(&BzlLoadCyclePoisonKey).await;
+                    return Err(HostBzlChildBreak(host_bzl_complete(
+                        Err(HostBzlModuleError::Cycle(cycle)),
+                        observations.dupe(),
+                    )));
+                }
+            }
+        }
+        HostBzlModuleMode::Observed => {
+            let child = HostBzlModuleObservationKey::with_context(
+                workspace.dupe(),
+                child_label.clone(),
+                context,
+            );
+            match guard.guard_this(ctx.compute(&child)).await {
+                Ok(result) => host_dice_invariant(result).map(|observed| {
+                    observed.map(|value| (value.result.dupe(), value.observations().dupe()))
+                }),
+                Err(cycle) => {
+                    let outcome = complete_observed_host_bzl_cycle(
+                        ctx,
+                        &HostBzlCycleIdentity {
+                            workspace: workspace.dupe(),
+                            label: label.clone(),
+                            context,
+                        },
+                        &cycle,
+                        observations.dupe(),
+                    )
+                    .await;
+                    return Err(HostBzlChildBreak(outcome));
+                }
+            }
+        }
+    };
+    let (child, incoming) = match child {
+        SourcePreparationOutcome::Need(need) => {
+            return Err(HostBzlChildBreak(SourcePreparationOutcome::Need(need)));
+        }
+        SourcePreparationOutcome::Complete(Err(error)) => {
+            return Err(HostBzlChildBreak(SourcePreparationOutcome::Complete(Err(error))));
+        }
+        SourcePreparationOutcome::Complete(Ok(value)) => value,
+    };
+    match mode {
+        HostBzlModuleMode::Legacy => debug_assert!(incoming.observations().is_empty()),
+        HostBzlModuleMode::Observed => {
+            *observations = union_host_observations(observations, &incoming)
+                .map_err(|error| HostBzlChildBreak(SourcePreparationOutcome::Complete(Err(error))))?;
+        }
+    }
+    if let Err(error) = child.as_ref() {
+        return Err(HostBzlChildBreak(host_bzl_complete(
+            Err(HostBzlModuleError::Child {
+                load: Arc::from(load),
+                label: child_label,
+                error: Arc::new(error.clone()),
+            }),
+            observations.dupe(),
+        )));
+    }
+    // Only checked successful immutable carriers enter evaluation scratch.
+    Ok(child)
+}
+
 async fn compute_host_bzl_module(
     ctx: &mut DiceComputations<'_>,
     workspace: &NormalizedAbsolutePath,
@@ -3320,110 +3427,31 @@ async fn compute_host_bzl_module(
         .collect::<Vec<_>>();
     let mut loaded_modules = Vec::with_capacity(loads.len());
     let mut observations = observations;
+    let mut lookahead = (matches!(mode, HostBzlModuleMode::Observed) && capture_events)
+        .then(crate::path_need_lookahead::HomogeneousPathLookahead::new);
     for load in &loads {
-        let child_label = match resolve_host_load_label(&label.package, load) {
-            Ok(label) => label,
-            Err(error) => {
-                return host_bzl_complete(
-                    Err(HostBzlModuleError::LoadLabel {
-                        source: label.clone(),
-                        error,
-                    }),
-                    observations,
-                );
-            }
-        };
-        let guard = host_dice_invariant(ctx.cycle_guard::<HostBzlLoadCycleGuard>())
-            .expect("Host bzl loading requires the request cycle detector");
-        let child = match mode {
-            HostBzlModuleMode::Legacy => {
-                let child = HostBzlModuleEvalKey::with_context(
-                    workspace.dupe(),
-                    child_label.clone(),
-                    context,
-                );
-                match guard.guard_this(ctx.compute(&child)).await {
-                    Ok(result) => host_dice_invariant(result)
-                        .map(|value| Ok((value, PathObservationEpoch::empty()))),
-                    Err(cycle) => {
-                        let _unused = ctx.compute(&BzlLoadCyclePoisonKey).await;
-                        return host_bzl_complete(
-                            Err(HostBzlModuleError::Cycle(cycle)),
-                            observations,
-                        );
-                    }
-                }
-            }
-            HostBzlModuleMode::Observed => {
-                let child = HostBzlModuleObservationKey::with_context(
-                    workspace.dupe(),
-                    child_label.clone(),
-                    context,
-                );
-                match guard.guard_this(ctx.compute(&child)).await {
-                    Ok(result) => match host_dice_invariant(result) {
-                        SourcePreparationOutcome::Need(need) => {
-                            SourcePreparationOutcome::Need(need)
-                        }
-                        SourcePreparationOutcome::Complete(Err(error)) => {
-                            SourcePreparationOutcome::Complete(Err(error))
-                        }
-                        SourcePreparationOutcome::Complete(Ok(value)) => {
-                            SourcePreparationOutcome::Complete(Ok((
-                                value.result.dupe(),
-                                value.observations().dupe(),
-                            )))
-                        }
-                    },
-                    Err(cycle) => {
-                        return complete_observed_host_bzl_cycle(
-                            ctx,
-                            &HostBzlCycleIdentity {
-                                workspace: workspace.dupe(),
-                                label: label.clone(),
-                                context,
-                            },
-                            &cycle,
-                            observations,
-                        )
-                        .await;
-                    }
-                }
-            }
-        };
-        let (child, incoming) = match child {
-            SourcePreparationOutcome::Need(need) => {
-                return SourcePreparationOutcome::Need(need);
-            }
-            SourcePreparationOutcome::Complete(Err(error)) => {
-                return SourcePreparationOutcome::Complete(Err(error));
-            }
-            SourcePreparationOutcome::Complete(Ok(value)) => value,
-        };
-        observations = match mode {
-            HostBzlModuleMode::Legacy => {
-                debug_assert!(incoming.observations().is_empty());
-                observations
-            }
-            HostBzlModuleMode::Observed => {
-                match union_host_observations(&observations, &incoming) {
-                    Ok(observations) => observations,
-                    Err(error) => return SourcePreparationOutcome::Complete(Err(error)),
-                }
-            }
-        };
-        if let Err(error) = child.as_ref() {
-            return host_bzl_complete(
-                Err(HostBzlModuleError::Child {
-                    load: Arc::from(load.as_str()),
-                    label: child_label,
-                    error: Arc::new(error.clone()),
-                }),
-                observations,
-            );
+        if lookahead.as_ref().is_some_and(|window| !window.can_inspect_next()) {
+            break;
         }
-        // Only checked successful immutable carriers enter evaluation scratch.
-        loaded_modules.push((load.as_str(), child));
+        let result =
+            compute_host_bzl_direct_load(ctx, workspace, label, context, mode, load, &mut observations)
+                .await
+                .map(|child| loaded_modules.push((load.as_str(), child)));
+        if let Some(window) = &mut lookahead {
+            let observation = window.observe(ctx, result);
+            #[cfg(test)]
+            crate::path_need_lookahead::assert_observer_layout(&observation);
+            if let ControlFlow::Break(HostBzlChildBreak(outcome)) = observation.await {
+                return outcome;
+            }
+        } else if let Err(HostBzlChildBreak(outcome)) = result {
+            return outcome;
+        }
+    }
+    if let Some(window) = lookahead
+        && let Err(HostBzlChildBreak(outcome)) = window.finish::<HostBzlChildBreak>()
+    {
+        return outcome;
     }
 
     // Build-context functions retain the same tracked root mapping as BUILD
@@ -8170,8 +8198,7 @@ impl Key for BzlModuleEvalKey {
                 let loader = LocalBzlLoader {
                     modules: loaded_modules
                         .iter()
-                        .map(|(load, module)| (load.as_str(), module.module.dupe()))
-                        .collect(),
+                        .map(|(load, module)| (load.as_str(), &module.module)),
                 };
                 let environment = crate::bzl_environment::PreparedBzlEnvironment::uninjected(
                     crate::bzl_environment::BzlEnvironmentMode::BzlmodBootstrap,
@@ -8361,8 +8388,7 @@ impl Key for PackageLoadKey {
                 let loader = LocalBzlLoader {
                     modules: loaded_modules
                         .iter()
-                        .map(|(load, module)| (load.as_str(), module.module.dupe()))
-                        .collect(),
+                        .map(|(load, module)| (load.as_str(), &module.module)),
                 };
                 let globals = build_file_loading_globals();
                 {
@@ -8453,14 +8479,17 @@ async fn legacy_package_preflight(
     Ok((listing, build_file, source))
 }
 
-struct LocalBzlLoader<'a> {
-    modules: Vec<(&'a str, FrozenModule)>,
+struct LocalBzlLoader<I> {
+    modules: I,
 }
 
-impl starlark::eval::FileLoader for LocalBzlLoader<'_> {
+impl<'a, I> starlark::eval::FileLoader for LocalBzlLoader<I>
+where
+    I: Clone + Iterator<Item = (&'a str, &'a FrozenModule)>,
+{
     fn load(&self, path: &str) -> starlark::Result<FrozenModule> {
         self.modules
-            .iter()
+            .clone()
             .find(|(load, _)| *load == path)
             .map(|(_, module)| module.dupe())
             .ok_or_else(|| {

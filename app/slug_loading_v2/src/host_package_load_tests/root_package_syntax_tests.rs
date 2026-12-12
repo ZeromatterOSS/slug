@@ -4,6 +4,7 @@ use std::sync::Weak;
 use slug_bzlmod_v2::RootPackageSourceObservationKey;
 
 use super::super::ExternalBzlModuleError;
+use super::super::HostBzlModuleObservationKey;
 use super::super::HostRootBzlLabel;
 use super::super::RootPackageBzlTarget;
 use super::super::RootPackageLoadDiagnostic;
@@ -351,6 +352,115 @@ async fn observed_root_build_siblings_join_path_needs_and_keep_authored_order() 
             .filter(|events| !events.is_empty())
             .collect::<Vec<_>>(),
         [vec!["Z"], vec!["A"], vec!["M"], vec!["BUILD"]]
+    );
+}
+
+#[tokio::test]
+async fn observed_host_bzl_siblings_join_earlier_needs_and_stop_at_later_error() {
+    const PARENT: &str = concat!(
+        "load(':z.bzl', 'Z')\n",
+        "load(':a.bzl', 'A')\n",
+        "load(':m.bzl', 'M')\n",
+        "load(':unused.bzl', 'U')\n",
+        "print('PARENT')\n",
+        "RESULT = Z + A + M + U\n",
+    );
+    let label = |name| {
+        HostRootBzlLabel::new(
+            PackagePath::parse("pkg").unwrap(),
+            RootPackageBzlTarget::parse(name).unwrap(),
+        )
+    };
+    let key = HostBzlModuleObservationKey::new(workspace(), label("parent.bzl"));
+    let unused = HostBzlModuleObservationKey::new(workspace(), label("unused.bzl")).to_string();
+    let bytes = |name| {
+        EpochBuilder::demand(
+            &format!("/workspace/pkg/{name}"),
+            PathObservationOperation::FileBytes,
+        )
+    };
+    let z = bytes("z.bzl");
+    let a = bytes("a.bzl");
+    let u = bytes("unused.bzl");
+    let epoch = |middle, missing: &[&PathObservationDemand]| {
+        let mut epoch = EpochBuilder::workspace_sources(
+            "",
+            "",
+            &[
+                ("parent.bzl", PARENT),
+                ("z.bzl", "Z = 'z'\n"),
+                ("a.bzl", "A = 'a'\n"),
+                ("m.bzl", middle),
+                ("unused.bzl", "U = 'u'\n"),
+            ],
+            952,
+        );
+        for demand in missing {
+            assert!(epoch.entries.shift_remove(*demand).is_some());
+        }
+        epoch.build()
+    };
+    let cold = epoch("M =\n", &[&z, &a, &u]);
+    let passive_dice = host_fixture_dice();
+    let mut passive = transaction(&passive_dice, cold.dupe(), false, None).await;
+    let passive_need = passive.compute(&key).await.unwrap();
+    assert!(matches!(
+        passive_need,
+        LoadingPreparationOutcome::Need(need)
+            if need.only_path_observations().unwrap().demands() == std::slice::from_ref(&z)
+    ));
+    drop(passive);
+
+    let dice = host_fixture_dice();
+    let tracker = Arc::new(EventTracker::default());
+    let mut tx = transaction(&dice, cold, true, Some(tracker.dupe())).await;
+    let expected = slug_workspace_v2::NeedPathObservations::try_from_iter([z, a]).unwrap();
+    let outcome = tx.compute(&key).await.unwrap();
+    assert!(matches!(
+        outcome,
+        LoadingPreparationOutcome::Need(need)
+            if need.only_path_observations().unwrap().demands() == expected.demands()
+    ));
+    assert!(tracker.take().iter().all(|row| row.key != unused));
+    drop(tx);
+
+    let mut tx = transaction(&dice, epoch("M =\n", &[&u]), true, Some(tracker.dupe())).await;
+    let outcome = tx.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(observed)) = outcome else {
+        panic!("the repaired prefix should expose the next authored failure: {outcome:?}");
+    };
+    assert!(matches!(
+        observed.result(),
+        Err(HostBzlModuleError::Child { load, error, .. })
+            if load.as_ref() == ":m.bzl" && matches!(error.as_ref(), HostBzlModuleError::Parse { .. })
+    ));
+    assert!(tracker.take().iter().all(|row| row.key != unused));
+    drop(tx);
+
+    let full = epoch("M = 'm'\n", &[]);
+    let mut tx = transaction(&dice, full.dupe(), true, Some(tracker.dupe())).await;
+    let outcome = tx.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(observed)) = outcome else {
+        panic!("all authored sources should now settle: {outcome:?}");
+    };
+    let module = observed.result().as_ref().unwrap();
+    assert_eq!(
+        module.module.get("RESULT").unwrap().value().unpack_str(),
+        Some("zamu"),
+    );
+    for name in ["z.bzl", "a.bzl", "m.bzl", "unused.bzl"] {
+        let demand = bytes(name);
+        assert_eq!(observed.observations().get(&demand), full.get(&demand));
+    }
+    assert_eq!(
+        tracker
+            .take()
+            .iter()
+            .filter(|row| row.key == key.to_string())
+            .filter_map(|row| row.batch.as_ref())
+            .map(event_texts)
+            .collect::<Vec<_>>(),
+        [vec!["PARENT"]],
     );
 }
 

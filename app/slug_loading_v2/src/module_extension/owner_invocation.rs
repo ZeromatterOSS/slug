@@ -36,28 +36,31 @@ pub(super) async fn prepare_owner_invocation(
         Ok(value) => Arc::new(value.clone()),
         Err(error) => return Err(owner_complete(Err(HostSelectedExtensionOwnerPureError::Inputs(error.clone())), observations)),
     };
-    let first_module = match owner_bzl(ctx, key, &inputs, None, observations, mode).await { Ok(value) => value, Err(outcome) => return Err(outcome) };
-    let first = match owner_projection(&first_module.0, inputs.request()) {
+    let (first, observations) = owner_bzl(ctx, key, &inputs, None, observations, mode, |module| {
+        owner_projection(module, inputs.request())
+    }).await?;
+    let first = match first {
         Ok(value) => Arc::new(value),
-        Err(error) => return Err(owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), first_module.1)),
+        Err(error) => return Err(owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
     };
-    drop(first_module.0);
     let host = match observe_selected_host(ctx, &key.workspace, &first.definition.environment).await {
         SourcePreparationOutcome::Need(need) => return Err(SourcePreparationOutcome::Need(need)),
-        SourcePreparationOutcome::Complete(Err(error)) => return Err(owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), first_module.1)),
+        SourcePreparationOutcome::Complete(Err(error)) => return Err(owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations)),
         SourcePreparationOutcome::Complete(Ok(host)) => host,
     };
     let factors = Arc::new(SelectedExtensionEvalFactors::from_host(&first.definition, &host));
     let owner = Arc::new(());
     let modules = match owner_invocation_modules(&inputs, &first, &owner, MAX_INVOCATION_TAGS_PER_MODULE) {
         Ok(value) => value,
-        Err(error) => return Err(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), first_module.1))),
+        Err(error) => return Err(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
     };
     let ready = match selected_download_preflight(ctx, key).await {
         Ok(ready) => ready,
-        Err(error) => return Err(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), first_module.1))),
+        Err(error) => return Err(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),
     };
-    let (module, mut observations) = match owner_bzl(ctx, key, &inputs, Some(&first), first_module.1, mode).await { Ok(value) => value, Err(outcome) => return Err(factor_owner_terminal(&factors, outcome)) };
+    let (module, observations) = owner_bzl(ctx, key, &inputs, Some(&first), observations, mode, FrozenBzlModule::clone)
+        .await
+        .map_err(|outcome| factor_owner_terminal(&factors, outcome))?;
     let second = match owner_projection(&module, inputs.request()) {
         Ok(value) => value,
         Err(error) => return Err(factor_owner_terminal(&factors, owner_complete(Err(owner_after(&inputs, Arc::from([]), error)), observations))),

@@ -1573,6 +1573,9 @@ impl QualificationGraphProgress {
 
     fn start_root(&mut self) {
         self.set_phase(QualificationGraphPhase::Root);
+        if let Some(work) = &self.loading_query_work {
+            work.start_attempt();
+        }
         self.roots = self.roots.saturating_add(1);
     }
 

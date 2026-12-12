@@ -22004,10 +22004,7 @@ fn eval_bzl_with_loaded_children(
     let prepared = super::test_source::prepare(&module, &ast, owner, &child_manifests)?;
     let context = prepared.context();
     let loader = LocalBzlLoader {
-        modules: children
-            .iter()
-            .map(|(load, _, module)| (*load, module.dupe()))
-            .collect(),
+        modules: children.iter().map(|(load, _, module)| (*load, module)),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(context);
@@ -31362,7 +31359,7 @@ RUN = RunEnvironmentInfo
     .unwrap();
     let context = prepared.context();
     let loader = LocalBzlLoader {
-        modules: vec![("//rust/private:lint_test.bzl", child.dupe())],
+        modules: [("//rust/private:lint_test.bzl", &child)].into_iter(),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(context);
@@ -35025,7 +35022,7 @@ fn recursive_bzl_label_uses_top_level_and_imported_function_owners() {
     .unwrap();
     let context = prepared.context();
     let loader = LocalBzlLoader {
-        modules: vec![("//owner:support.bzl", support)],
+        modules: [("//owner:support.bzl", &support)].into_iter(),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(context);
@@ -35470,7 +35467,7 @@ fn package_label_original_module_context_is_independent_of_runtime_source_lookup
                 .with_bzl_call_sources(sources);
         let count = recorder.bzl_call_source_count_for_test();
         let loader = LocalBzlLoader {
-            modules: vec![(":defs.bzl", defs.dupe())],
+            modules: [(":defs.bzl", &defs)].into_iter(),
         };
         let mut evaluator = Evaluator::new(&module);
         evaluator.extra = Some(&recorder);
@@ -35562,7 +35559,7 @@ fn symbolic_macro_build_attempt(defs: &str, build: &str) -> (Result<(), String>,
     let module = Module::new();
     let recorder = PackageRecorder::new(PackageListing::new(vec![], vec![], vec![], vec![]), "");
     let loader = LocalBzlLoader {
-        modules: vec![(":defs.bzl", defs)],
+        modules: [(":defs.bzl", &defs)].into_iter(),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(&recorder);
@@ -36229,7 +36226,7 @@ outer = macro(implementation = _outer_impl, attrs = {
     let module = Module::new();
     let recorder = PackageRecorder::new(PackageListing::new(vec![], vec![], vec![], vec![]), "");
     let loader = LocalBzlLoader {
-        modules: vec![(":defs.bzl", defs)],
+        modules: [(":defs.bzl", &defs)].into_iter(),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(&recorder);
@@ -36661,7 +36658,7 @@ fn symbolic_macro_visibility_separates_call_site_and_definition_packages() {
         Arc::new(RunfilesRepositoryMapping::empty()),
     );
     let loader = LocalBzlLoader {
-        modules: vec![("//macros:defs.bzl", defs)],
+        modules: [("//macros:defs.bzl", &defs)].into_iter(),
     };
     let mut evaluator = Evaluator::new(&module);
     evaluator.extra = Some(&recorder);
@@ -36840,8 +36837,9 @@ probe = rule(implementation = _impl, attrs = {"dep": attr.label(cfg = step)})
         )),
         repository_mapping: Arc::from([]),
     };
+    let defs = eval_bzl_with_identity(defs, identity).unwrap();
     let loader = LocalBzlLoader {
-        modules: vec![(":defs.bzl", eval_bzl_with_identity(defs, identity).unwrap())],
+        modules: [(":defs.bzl", &defs)].into_iter(),
     };
     let load = |package: &str| {
         let module = Module::new();

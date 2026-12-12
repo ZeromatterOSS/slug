@@ -51,6 +51,8 @@ pub struct LoadingQueryWork {
     elapsed_ns: [AtomicU64; PHASES],
     leading_needs: [AtomicU64; NEED_PHASES],
     successful_visits: AtomicU64,
+    attempt_visit_start: AtomicU64,
+    longest_completed_attempt: AtomicU64,
     memo_misses: [AtomicU64; 3],
     memo_saturations: [AtomicU64; 3],
     fifo_retry: Mutex<FifoRetry>,
@@ -169,6 +171,14 @@ impl LoadingQueryWork {
         }
     }
 
+    /// Called after the preceding root and its cancelled workers have retired.
+    pub fn start_attempt(&self) {
+        let visits = self.successful_visits.load(Ordering::Relaxed);
+        let previous = self.attempt_visit_start.swap(visits, Ordering::Relaxed);
+        self.longest_completed_attempt
+            .fetch_max(visits.saturating_sub(previous), Ordering::Relaxed);
+    }
+
     pub fn successful_visit(&self) {
         self.successful_visits.fetch_add(1, Ordering::Relaxed);
     }
@@ -222,13 +232,17 @@ impl LoadingQueryWork {
             .each_ref()
             .map(|counter| counter.load(Ordering::Relaxed));
         let visits = self.successful_visits.load(Ordering::Relaxed);
+        let attempt_visits = visits.saturating_sub(self.attempt_visit_start.load(Ordering::Relaxed));
+        let peak_attempt_visits =
+            attempt_visits.max(self.longest_completed_attempt.load(Ordering::Relaxed));
         let fifo_counts = self.fifo_retry.lock().expect("query FIFO metric").counts;
         format!(
             concat!(
                 ", build_step_ms(sync/glob)={:?}, ",
                 "query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
-                "query_visits={}, query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
+                "query_visits={}, query_attempt_visits(current/peak)={:?}, ",
+                "query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}",
             ),
@@ -236,6 +250,7 @@ impl LoadingQueryWork {
             &elapsed[..LoadingQueryPhase::RootSource as usize],
             &elapsed[LoadingQueryPhase::RootSource as usize..LoadingQueryPhase::PackageStep as usize],
             visits,
+            [attempt_visits, peak_attempt_visits],
             leading,
             self.memo_misses
                 .each_ref()
@@ -246,6 +261,23 @@ impl LoadingQueryWork {
             fifo_counts,
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn query_attempt_reports_current_and_longest_prefix_with_partial_final_root() {
+    let work = LoadingQueryWork::default();
+    work.start_attempt();
+    for _ in 0..3 {
+        work.successful_visit();
+    }
+    work.start_attempt();
+    work.successful_visit();
+    assert!(work.summary().contains("query_visits=4, query_attempt_visits(current/peak)=[1, 3]"));
+    for _ in 0..3 {
+        work.successful_visit();
+    }
+    assert!(work.summary().contains("query_visits=7, query_attempt_visits(current/peak)=[4, 4]"));
 }
 
 #[cfg(test)]

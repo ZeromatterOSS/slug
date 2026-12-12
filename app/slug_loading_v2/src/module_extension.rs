@@ -1050,39 +1050,56 @@ fn owner_invocation_modules(inputs: &HostSelectedExtensionOwnerInputs, projectio
 }
 
 #[rustfmt::skip]
-async fn owner_bzl(ctx: &mut DiceComputations<'_>, key: &HostSelectedExtensionOwnerPureKey, inputs: &Arc<HostSelectedExtensionOwnerInputs>, first: Option<&Arc<OwnerProjection>>, observations: PathObservationEpoch, mode: PureInvocationsMode) -> Result<(FrozenBzlModule, PathObservationEpoch), OwnerPureDriver> {
+async fn owner_bzl<T>(
+    ctx: &mut DiceComputations<'_>, key: &HostSelectedExtensionOwnerPureKey,
+    inputs: &Arc<HostSelectedExtensionOwnerInputs>, first: Option<&Arc<OwnerProjection>>,
+    observations: PathObservationEpoch, mode: PureInvocationsMode,
+    use_module: impl FnOnce(&FrozenBzlModule) -> T + Send,
+) -> Result<(T, PathObservationEpoch), OwnerPureDriver> {
     let request = inputs.request();
     let target = RootPackageBzlTarget::parse(request.parts().0.target().as_str()).map_err(|error| owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations.dupe()))?;
     let label = HostRootBzlLabel::new(request.parts().0.package().package().clone(), target.dupe());
     let selected = selected_extension_definition_route(key.workspace.dupe(), request.source()).map_err(|message| owner_complete(Err(owner_after(inputs, Arc::from([]), message)), observations.dupe()))?;
-    let child = match (mode, selected) {
+    // Keep the result of the guarded child alive only while using its module.
+    // The caller gets its owned projection or clone, never the child carrier.
+    let complete = |module: Result<&FrozenBzlModule, String>, observations: PathObservationEpoch, incoming: &PathObservationEpoch| {
+        let observations = union_pure_observations(&observations, incoming).map_err(|error| SourcePreparationOutcome::Complete(Err(HostSelectedExtensionOwnerPureObservationError::Merge { inputs: inputs.clone(), first: first.cloned(), error })))?;
+        match module {
+            Ok(module) => Ok((use_module(module), observations)),
+            Err(message) => Err(owner_complete(Err(owner_after(inputs, Arc::from([]), message)), observations)),
+        }
+    };
+    match (mode, selected) {
         (PureInvocationsMode::Legacy, None) => match compute_guarded(ctx, &HostBzlModuleEvalKey::new_bzlmod(key.workspace.dupe(), label.clone())).await {
             Ok(SourcePreparationOutcome::Need(need)) => return Err(SourcePreparationOutcome::Need(need)),
-            Ok(SourcePreparationOutcome::Complete(result)) => (result.as_ref().clone().map_err(|error| error.to_string()), PathObservationEpoch::empty()),
+            Ok(SourcePreparationOutcome::Complete(result)) => complete(
+                result.as_ref().as_ref().map_err(ToString::to_string), observations, &PathObservationEpoch::empty(),
+            ),
             Err(error) => return Err(owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations)),
         },
         (PureInvocationsMode::Observed, None) => match compute_guarded(ctx, &HostBzlModuleObservationKey::new_bzlmod(key.workspace.dupe(), label.clone())).await {
             Ok(SourcePreparationOutcome::Need(need)) => return Err(SourcePreparationOutcome::Need(need)),
             Ok(SourcePreparationOutcome::Complete(Err(error))) => return Err(SourcePreparationOutcome::Complete(Err(HostSelectedExtensionOwnerPureObservationError::HostBzl { inputs: inputs.clone(), first: first.cloned(), error }))),
-            Ok(SourcePreparationOutcome::Complete(Ok(value))) => (value.result().clone().map_err(|error| error.to_string()), value.observations().dupe()),
+            Ok(SourcePreparationOutcome::Complete(Ok(value))) => complete(
+                value.result().as_ref().map_err(ToString::to_string), observations, value.observations(),
+            ),
             Err(error) => return Err(owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations)),
         },
         (PureInvocationsMode::Legacy, Some(route)) => match compute_guarded(ctx, &ExternalBzlModuleEvalKey::new_bzlmod(route, RepositoryBzlLabel::new(request.parts().0.package().package().clone(), target.dupe()).expect("selected target was parsed"))).await {
             Ok(SourcePreparationOutcome::Need(need)) => return Err(SourcePreparationOutcome::Need(need)),
-            Ok(SourcePreparationOutcome::Complete(result)) => (result.as_ref().clone().map_err(|error| error.to_string()), PathObservationEpoch::empty()),
+            Ok(SourcePreparationOutcome::Complete(result)) => complete(
+                result.as_ref().as_ref().map_err(ToString::to_string), observations, &PathObservationEpoch::empty(),
+            ),
             Err(error) => return Err(owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations)),
         },
         (PureInvocationsMode::Observed, Some(route)) => match compute_guarded(ctx, &ExternalBzlModuleObservationKey::new_bzlmod(route, RepositoryBzlLabel::new(request.parts().0.package().package().clone(), target).expect("selected target was parsed"))).await {
             Ok(SourcePreparationOutcome::Need(need)) => return Err(SourcePreparationOutcome::Need(need)),
             Ok(SourcePreparationOutcome::Complete(Err(error))) => return Err(SourcePreparationOutcome::Complete(Err(HostSelectedExtensionOwnerPureObservationError::HostBzl { inputs: inputs.clone(), first: first.cloned(), error }))),
-            Ok(SourcePreparationOutcome::Complete(Ok(value))) => (value.result().as_ref().clone().map_err(|error| error.to_string()), value.observations().dupe()),
+            Ok(SourcePreparationOutcome::Complete(Ok(value))) => complete(
+                value.result().as_ref().as_ref().map_err(ToString::to_string), observations, value.observations(),
+            ),
             Err(error) => return Err(owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations)),
         },
-    };
-    let observations = union_pure_observations(&observations, &child.1).map_err(|error| SourcePreparationOutcome::Complete(Err(HostSelectedExtensionOwnerPureObservationError::Merge { inputs: inputs.clone(), first: first.cloned(), error })))?;
-    match child.0 {
-        Ok(module) => Ok((module, observations)),
-        Err(error) => Err(owner_complete(Err(owner_after(inputs, Arc::from([]), error.to_string())), observations)),
     }
 }
 

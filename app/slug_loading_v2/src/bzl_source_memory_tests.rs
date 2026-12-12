@@ -149,10 +149,11 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
     // Distinct genuinely evaluated child heaps discriminate first-match order.
     for (first, second, expected) in [(leaf, other, "leaf"), (other, leaf, "other")] {
         let loader = LocalBzlLoader {
-            modules: vec![
-                (":duplicate.bzl", first.module.dupe()),
-                (":duplicate.bzl", second.module.dupe()),
-            ],
+            modules: [
+                (":duplicate.bzl", &first.module),
+                (":duplicate.bzl", &second.module),
+            ]
+            .into_iter(),
         };
         assert_eq!(
             loader
