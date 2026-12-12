@@ -4293,9 +4293,9 @@ A sealed immutable2MiB plan on FD4 contains actual argv, complete effective env,
 cwd, setup role, nonce/index and pinned mirror facts. Parent forecasts the plan
 from borrowed semantic data before CString allocation, prepays8MiB encoded/
 decoded/table overlap plus separate2MiB memfd storage and FD peaks. Control uses
-FD3; payload semantic output uses independent prepaid1MiB streams. Typed fixed
-frames have exact ancillary counts and correlation, never a semantic digest
-substitute. Initialized Archive setup has no fabricated Execute request/result.
+FD3. The parent prepays two independent 1MiB anonymous backing streams. After EOF and
+verified reap, retired plan credit covers readback and immutable stream allocation.
+Typed fixed frames carry exact ancillary counts and correlation. Initialized Archive setup has no fabricated Execute request/result.
 First Execute uses the current quota admission; later Execute consumes the
 accepted rolling token. After successor+quota verification/ACK, rooted cwd
 creation precedes payload and enters the actual next snapshot.

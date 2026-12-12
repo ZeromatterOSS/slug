@@ -798,7 +798,9 @@ fn drive<L: ProcessLaunch>(
     if owner.mode() != mode {
         return Err(PhysicalRootError::Mode);
     }
-    let captures = capture::Captures::new(owner.resources(), mode)?;
+    let captures = capture::Captures::new(owner.resources(), mode).map_err(|error| {
+        error.at_workspace_allocation(owner.scope(), WorkspaceAllocationPhase::ProcessCapture(mode))
+    })?;
     driver.captures = Some(captures);
     #[cfg(all(test, feature = "native-probe-observer"))]
     let mirror_interval =
@@ -873,7 +875,7 @@ fn drive<L: ProcessLaunch>(
         captures.drain(child.stdout.as_fd(), false)?;
         captures.drain(child.stderr.as_fd(), true)?;
         #[cfg(test)]
-        if !captures.stdout.is_empty() {
+        if captures.stream_len(false) != 0 {
             if let Some(stage) = &platform.observer {
                 stage.store(3, Ordering::Release);
             }

@@ -85,7 +85,7 @@ fn bank() -> Arc<RepositoryRootResources> {
 #[test]
 fn capture_exact_and_plus_one_caps_apply_independently_to_each_stream() {
     let bank = bank();
-    let baseline = bank.snapshot().retained_bytes;
+    let baseline = bank.snapshot();
     {
         let mut captures = capture::Captures::new(&bank, RunMode::FirstExecute).unwrap();
         for stderr in [false, true] {
@@ -98,9 +98,8 @@ fn capture_exact_and_plus_one_caps_apply_independently_to_each_stream() {
                     .unwrap();
             }
         }
-        assert_eq!(captures.stdout.len(), 1024 * 1024);
-        assert_eq!(captures.stderr.len(), 1024 * 1024);
-        assert!(captures.stdout.iter().all(|v| *v == 0xff));
+        assert_eq!(captures.stream_len(false), capture::STREAM_LIMIT);
+        assert_eq!(captures.stream_len(true), capture::STREAM_LIMIT);
         for stderr in [false, true] {
             let e = captures
                 .drain_with(stderr, |bytes| {
@@ -109,9 +108,20 @@ fn capture_exact_and_plus_one_caps_apply_independently_to_each_stream() {
                 })
                 .unwrap_err();
             assert_eq!(e.kind(), io::ErrorKind::FileTooLarge);
+            assert_eq!(
+                e.to_string(),
+                if stderr {
+                    "repository process stderr output limit"
+                } else {
+                    "repository process stdout output limit"
+                },
+            );
         }
     }
-    assert_eq!(bank.snapshot().retained_bytes, baseline);
+    let after = bank.snapshot();
+    assert_eq!(after.retained_bytes, baseline.retained_bytes);
+    assert_eq!(after.backing_bytes, baseline.backing_bytes);
+    assert_eq!(after.native_fds, baseline.native_fds);
 }
 #[test]
 fn capture_handles_eintr_eagain_eof_and_bounded_turn_fairness() {
@@ -131,7 +141,7 @@ fn capture_handles_eintr_eagain_eof_and_bounded_turn_fairness() {
             }
         })
         .unwrap();
-    assert_eq!(captures.stdout, [0, 0xff, b'x']);
+    assert_eq!(captures.stream_len(false), 3);
     assert!(!captures.out_eof);
     captures.drain_with(false, |_| Ok(0)).unwrap();
     assert!(captures.out_eof);
@@ -147,7 +157,7 @@ fn capture_handles_eintr_eagain_eof_and_bounded_turn_fairness() {
         })
         .unwrap();
     assert_eq!(reads, 16);
-    assert_eq!(captures.stderr.len(), 16);
+    assert_eq!(captures.stream_len(true), 16);
     assert!(!captures.err_eof);
 }
 #[test]
@@ -181,9 +191,11 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
         let mut captures = capture::Captures::new(&resources, RunMode::FinalizeProcess).unwrap();
         assert_eq!(resources.snapshot().retained_bytes, BANK);
         assert_eq!(
-            (captures.stdout.capacity(), captures.stderr.capacity()),
+            (captures.stream_len(false), captures.stream_len(true)),
             (0, 0)
         );
+        assert_eq!(resources.snapshot().native_fds, 0);
+        assert_eq!(resources.snapshot().backing_bytes, 0);
         captures
             .drain_with(false, |_| Err(io::ErrorKind::WouldBlock.into()))
             .unwrap();
@@ -198,7 +210,7 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
             })
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(captures.stdout.is_empty() && !captures.out_eof);
+        assert!(captures.stream_len(false) == 0 && !captures.out_eof);
     }
     for mode in [
         RunMode::InitializeArchive,
