@@ -1248,6 +1248,13 @@ impl AnalysisDepset {
         })
     }
 
+    /// Whether the canonical row uses a dense interval of direct leaf slots.
+    /// Other store layouts may also contain direct-only rows.
+    #[doc(hidden)]
+    pub fn has_implicit_direct_successors(&self) -> bool {
+        self.0.has_implicit_direct_successors()
+    }
+
     pub fn depth(&self) -> usize {
         self.0.depth()
     }

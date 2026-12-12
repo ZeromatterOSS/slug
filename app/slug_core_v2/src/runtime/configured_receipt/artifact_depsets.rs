@@ -21,6 +21,7 @@ use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::CqueryReceiptFailure;
+use super::CqueryReceiptProgress;
 use super::CqueryReceiptSection;
 use super::ReceiptConfigurations;
 use super::ReceiptResult;
@@ -55,7 +56,8 @@ struct Proof {
     occurrence: u32,
     // Zero means this node is being scanned; successful heights are 1..=128.
     height: u8,
-    native_leaves: bool,
+    // None is possible only for an ordinary, wide direct-only row.
+    native_leaves: Option<bool>,
     definition: Definition,
 }
 
@@ -102,6 +104,8 @@ pub(super) struct ArtifactDepsets {
     occurrences: Occurrences,
     max_nodes: usize,
     work: usize,
+    // At most MAX_WORK rows, each with a dense u32 successor count.
+    bypassed_direct_slots: u64,
     refusal: Option<GraphReceiptError>,
 }
 
@@ -126,15 +130,25 @@ impl ArtifactDepsets {
             occurrences: Occurrences::with_capacity(max_nodes),
             max_nodes,
             work: MAX_WORK,
+            bypassed_direct_slots: 0,
             refusal: None,
         })
     }
 
     pub(super) fn register(&mut self, depset: &AnalysisDepset) -> Result<u32, GraphReceiptError> {
+        self.register_with_native_check(depset, false)
+            .map(|(id, _)| id)
+    }
+
+    fn register_with_native_check(
+        &mut self,
+        depset: &AnalysisDepset,
+        require_native: bool,
+    ) -> Result<(u32, Proof), GraphReceiptError> {
         if let Some(error) = self.refusal {
             return Err(error);
         }
-        let result = self.visit(depset, 1).map(|(id, _)| id);
+        let result = self.visit(depset, 1, require_native);
         if let Err(error) = result {
             self.refusal = Some(error);
         }
@@ -175,12 +189,8 @@ impl ArtifactDepsets {
             let Some(root) = root else {
                 continue;
             };
-            let id = self.register(root)?;
-            let (_, proof) = self
-                .nodes
-                .get_index(id as usize)
-                .expect("registered File root");
-            if !proof.native_leaves {
+            let (id, proof) = self.register_with_native_check(root, true)?;
+            if proof.native_leaves != Some(true) {
                 while self.nodes.len() > original_nodes {
                     let _ = self.nodes.pop();
                 }
@@ -198,7 +208,8 @@ impl ArtifactDepsets {
         &mut self,
         depset: &AnalysisDepset,
         depth: usize,
-    ) -> Result<(u32, usize), GraphReceiptError> {
+        require_native: bool,
+    ) -> Result<(u32, Proof), GraphReceiptError> {
         debit(&mut self.work, 1)?;
         if depth > MAX_HEIGHT {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Depth));
@@ -212,7 +223,7 @@ impl ArtifactDepsets {
             ));
         }
         let key = depset.node_identity();
-        if let Some((id, _, proof)) = self.nodes.get_full(&key) {
+        let (id, occurrence, deferred) = if let Some((id, _, proof)) = self.nodes.get_full(&key) {
             let height = usize::from(proof.height);
             if height == 0 {
                 return Err(GraphReceiptError::Unsupported("provider depset cycle"));
@@ -220,34 +231,55 @@ impl ArtifactDepsets {
             if depth - 1 + height > MAX_HEIGHT {
                 return Err(GraphReceiptError::Limit(GraphReceiptLimit::Depth));
             }
-            return Ok((id as u32, height));
-        }
-        let id = self.nodes.len();
-        if id == self.max_nodes {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
-        }
-        let occurrence = depset.occurrence();
-        let occurrence_id = match self.occurrences.get_index_of(&occurrence) {
-            Some(id) => id,
-            None => {
-                let id = self.occurrences.len();
-                prepare_append(&mut self.occurrences, &mut self.work)?;
-                self.occurrences.insert(occurrence, ());
-                id
+            if !require_native || proof.native_leaves.is_some() {
+                return Ok((id as u32, *proof));
             }
+            (id, proof.occurrence, true)
+        } else {
+            let id = self.nodes.len();
+            if id == self.max_nodes {
+                return Err(GraphReceiptError::Limit(GraphReceiptLimit::Rows));
+            }
+            let occurrence = depset.occurrence();
+            let occurrence = match self.occurrences.get_index_of(&occurrence) {
+                Some(id) => id,
+                None => {
+                    let id = self.occurrences.len();
+                    prepare_append(&mut self.occurrences, &mut self.work)?;
+                    self.occurrences.insert(occurrence, ());
+                    id
+                }
+            } as u32;
+            prepare_append(&mut self.nodes, &mut self.work)?;
+            self.nodes.insert(
+                key.clone(),
+                Proof {
+                    occurrence,
+                    height: 0,
+                    native_leaves: None,
+                    definition: Definition::Structural,
+                },
+            );
+            (id, occurrence, false)
         };
-        prepare_append(&mut self.nodes, &mut self.work)?;
-        self.nodes.insert(
-            key.clone(),
-            Proof {
-                occurrence: occurrence_id as u32,
-                height: 0,
-                native_leaves: false,
-                definition: Definition::Structural,
-            },
-        );
         let successors = depset.successors();
+        if !require_native && successors.len() > 1 && depset.has_implicit_direct_successors() {
+            // No child definitions to register. The definition writer
+            // consumes the exact ordered leaves for ordinary-only roots.
+            let proof = Proof {
+                occurrence,
+                height: 1,
+                native_leaves: None,
+                definition: Definition::Structural,
+            };
+            *self.nodes.get_mut(&key).expect("registered depset") = proof;
+            self.bypassed_direct_slots += successors.len() as u64;
+            return Ok((id as u32, proof));
+        }
         debit(&mut self.work, successors.len())?;
+        if deferred {
+            self.bypassed_direct_slots -= successors.len() as u64;
+        }
         let mut height = 1;
         let mut native_leaves = true;
         let singleton = successors.len() == 1;
@@ -277,21 +309,22 @@ impl ArtifactDepsets {
                     }
                 }
                 AnalysisDepsetSuccessor::Transitive(child) => {
-                    let (child_id, child_height) = self.visit(&child, depth + 1)?;
-                    height = height.max(child_height + 1);
-                    let (_, proof) = self
-                        .nodes
-                        .get_index(child_id as usize)
-                        .expect("scanned child");
-                    native_leaves &= proof.native_leaves;
+                    // Prove every child while walking this structure. A
+                    // later native request need never rescan a mixed row.
+                    let (_, proof) = self.visit(&child, depth + 1, true)?;
+                    height = height.max(usize::from(proof.height) + 1);
+                    native_leaves &= proof.native_leaves.expect("checked native provenance");
                 }
             }
         }
-        let proof = self.nodes.get_mut(&key).expect("registered depset");
-        proof.height = u8::try_from(height).expect("bounded depset height");
-        proof.native_leaves = native_leaves;
-        proof.definition = definition;
-        Ok((id as u32, height))
+        let proof = Proof {
+            occurrence,
+            height: u8::try_from(height).expect("bounded depset height"),
+            native_leaves: Some(native_leaves),
+            definition,
+        };
+        *self.nodes.get_mut(&key).expect("registered depset") = proof;
+        Ok((id as u32, proof))
     }
 
     // The root bindings are emitted by the provider record. This flat table
@@ -318,8 +351,14 @@ impl ArtifactDepsets {
             let depset = key.depset();
             let successors = depset.successors();
             debit(&mut self.work, 1 + successors.len()).map_err(|cause| {
-                CqueryReceiptFailure::section(SECTION, cause)
-                    .with_visits("definition work", (MAX_WORK - self.work, MAX_WORK))
+                let mut failure = CqueryReceiptFailure::section(SECTION, cause)
+                    .with_visits("definition work", (MAX_WORK - self.work, MAX_WORK));
+                failure.progress = Some(CqueryReceiptProgress::ArtifactDefinitions {
+                    rows: (index, self.nodes.len()),
+                    bypassed_direct_slots: self.bypassed_direct_slots,
+                    writer_bytes: writer.writer.encoded_byte_usage(),
+                });
+                failure
             })?;
             let coordinates = [index as u32, proof.occurrence].map(u32::to_be_bytes);
             let order = [order_tag(depset.order())];
@@ -634,6 +673,17 @@ fn admitted_native_roots_reuse_ordered_ids_at_exact_definition_budget() {
         failure.visits,
         Some(("definition work", MAX_WORK - 1, MAX_WORK))
     );
+    let Some(CqueryReceiptProgress::ArtifactDefinitions {
+        rows,
+        bypassed_direct_slots,
+        writer_bytes,
+    }) = failure.progress
+    else {
+        panic!("expected artifact definition progress");
+    };
+    assert_eq!(rows, (1, 2));
+    assert_eq!(bypassed_direct_slots, 0);
+    assert_eq!(writer_bytes.1, MAX_ENCODED_BYTES);
 }
 
 #[test]
@@ -724,7 +774,10 @@ fn registry_capacity_is_backed_and_attributes_the_first_missing_row() {
         failure.cause,
         GraphReceiptError::Limit(GraphReceiptLimit::Rows)
     );
-    assert_eq!(failure.registration_rows, Some((2, 2)));
+    assert!(matches!(
+        failure.progress,
+        Some(CqueryReceiptProgress::RegistrationRows(2, 2))
+    ));
 }
 
 #[test]
@@ -996,4 +1049,122 @@ fn compact_structural_definitions_meter_mixed_and_repeated_successor_slots() {
         ordered.sha256,
         digest(vec![Direct(source("@@//:own")), Transitive(child)]).sha256,
     );
+}
+
+#[test]
+fn ordinary_wide_direct_depset_registers_without_rescanning_its_definition() {
+    use slug_build_api_v2::AnalysisDepsetInput::Direct;
+    use slug_build_api_v2::AnalysisValue;
+
+    const LEAVES: usize = 406;
+    let label = CanonicalLabel::parse("@@//:file").unwrap();
+    let root = AnalysisDepset::from_canonical_successors(
+        AnalysisDepsetOccurrence::new(),
+        DepsetOrder::Default,
+        1,
+        vec![Direct(AnalysisValue::artifact(AnalysisArtifact::Source(label))); LEAVES],
+    )
+    .unwrap();
+    assert!(root.has_implicit_direct_successors());
+    assert_eq!(root.successors().len(), LEAVES);
+
+    let mut eager = ArtifactDepsets::with_limit(1).unwrap();
+    assert_eq!(
+        eager.admit_native_roots([Some(&root)]).unwrap(),
+        Some([Some(0)])
+    );
+    let eager_work = eager.work;
+    let expected = eager.finish(&mut ReceiptConfigurations::default()).unwrap();
+
+    let seal = |definition_work| {
+        let mut registry = ArtifactDepsets::with_limit(1).unwrap();
+        assert_eq!(registry.register(&root).unwrap(), 0);
+        assert_eq!(registry.work - eager_work, LEAVES);
+        registry.work = definition_work;
+        registry.finish(&mut ReceiptConfigurations::default())
+    };
+    assert_eq!(seal(LEAVES + 1).unwrap(), expected);
+    let failure = seal(LEAVES).unwrap_err();
+    assert_eq!(
+        failure.cause,
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits)
+    );
+    assert_eq!(
+        failure.visits,
+        Some(("definition work", MAX_WORK - LEAVES, MAX_WORK))
+    );
+    assert!(
+        failure
+            .to_string()
+            .contains("definition rows 0/1, bypassed direct slots 406")
+    );
+}
+
+#[test]
+fn late_native_depset_admission_proves_previously_registered_direct_children() {
+    use slug_build_api_v2::AnalysisValue;
+    use slug_build_api_v2::WorkspaceStatusArtifacts;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    let source = |name| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse(name).unwrap(),
+        ))
+    };
+    let wide = |leaf| {
+        AnalysisDepset::new(DepsetOrder::Default, vec![source("@@//:a"), leaf], vec![]).unwrap()
+    };
+    let mixed = |child| {
+        AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![source("@@//:parent")],
+            vec![child],
+        )
+        .unwrap()
+    };
+    let status = WorkspaceStatusArtifacts::new(
+        NormalizedAbsolutePath::new(std::env::current_dir().unwrap()).unwrap(),
+    );
+    let good_child = wide(source("@@//:b"));
+    let bad_child = wide(AnalysisValue::artifact(AnalysisArtifact::WorkspaceStatus(
+        status.stable().clone(),
+    )));
+    assert!(good_child.has_implicit_direct_successors());
+    assert!(bad_child.has_implicit_direct_successors());
+    let good = mixed(good_child.clone());
+    let bad = mixed(bad_child.clone());
+    let other = wide(source("@@//:other"));
+
+    let mut registry = ArtifactDepsets::with_limit(5).unwrap();
+    assert_eq!(registry.register(&good_child).unwrap(), 0);
+    assert_eq!(registry.register(&bad_child).unwrap(), 1);
+    assert_eq!(registry.bypassed_direct_slots, 4);
+    for row in [&good_child, &bad_child] {
+        let proof = registry.nodes.get(&row.node_identity()).unwrap();
+        assert_eq!(proof.native_leaves, None);
+    }
+
+    assert_eq!(registry.register(&good).unwrap(), 2);
+    assert_eq!(registry.bypassed_direct_slots, 2);
+    let work = registry.work;
+    assert_eq!(
+        registry
+            .admit_native_roots([Some(&good), Some(&good_child)])
+            .unwrap(),
+        Some([Some(2), Some(0)])
+    );
+    assert_eq!(registry.work, work - 2);
+
+    assert_eq!(
+        registry
+            .admit_native_roots([Some(&other), Some(&bad)])
+            .unwrap(),
+        None
+    );
+    assert_eq!(registry.nodes.len(), 3);
+    assert_eq!(registry.occurrences.len(), 3);
+    let bad_proof = registry.nodes.get(&bad_child.node_identity()).unwrap();
+    assert_eq!(bad_proof.native_leaves, Some(false));
+    assert_eq!(registry.bypassed_direct_slots, 0);
+    assert_eq!(registry.register(&other).unwrap(), 3);
 }

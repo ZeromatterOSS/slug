@@ -77,11 +77,21 @@ type Written = Result<WrittenGraphValue, GraphReceiptError>;
 type ReceiptResult<T> = Result<T, CqueryReceiptFailure>;
 
 #[derive(Debug)]
+enum CqueryReceiptProgress {
+    RegistrationRows(usize, usize),
+    ArtifactDefinitions {
+        rows: (usize, usize),
+        bypassed_direct_slots: u64,
+        writer_bytes: (usize, usize),
+    },
+}
+
+#[derive(Debug)]
 pub(super) struct CqueryReceiptFailure {
     section: &'static str,
     cause: GraphReceiptError,
     visits: Option<(&'static str, usize, usize)>,
-    registration_rows: Option<(usize, usize)>,
+    progress: Option<CqueryReceiptProgress>,
 }
 
 impl CqueryReceiptFailure {
@@ -90,7 +100,7 @@ impl CqueryReceiptFailure {
             section,
             cause,
             visits: None,
-            registration_rows: None,
+            progress: None,
         }
     }
 
@@ -100,7 +110,7 @@ impl CqueryReceiptFailure {
     }
 
     fn with_registration_rows(mut self, used: usize, limit: usize) -> Self {
-        self.registration_rows = Some((used, limit));
+        self.progress = Some(CqueryReceiptProgress::RegistrationRows(used, limit));
         self
     }
 }
@@ -111,8 +121,21 @@ impl std::fmt::Display for CqueryReceiptFailure {
         if let Some((meter, used, limit)) = self.visits {
             write!(f, " ({meter} visits {used}/{limit})")?;
         }
-        if let Some((used, limit)) = self.registration_rows {
-            write!(f, " (registration rows {used}/{limit})")?;
+        match self.progress {
+            Some(CqueryReceiptProgress::RegistrationRows(used, limit)) => {
+                write!(f, " (registration rows {used}/{limit})")?;
+            }
+            Some(CqueryReceiptProgress::ArtifactDefinitions {
+                rows: (rows, total_rows),
+                bypassed_direct_slots,
+                writer_bytes: (bytes, byte_limit),
+            }) => {
+                write!(
+                    f,
+                    " (definition rows {rows}/{total_rows}, bypassed direct slots {bypassed_direct_slots}, writer bytes {bytes}/{byte_limit})",
+                )?;
+            }
+            None => {}
         }
         Ok(())
     }

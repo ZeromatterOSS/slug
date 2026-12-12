@@ -802,6 +802,11 @@ impl<T, M> Depset<T, M> {
         }
     }
 
+    pub(crate) fn has_implicit_direct_successors(&self) -> bool {
+        let (owner, _) = self.canonical_row();
+        matches!(owner.successors(), DenseSuccessors::Leaves(_))
+    }
+
     pub fn depth(&self) -> usize {
         self.node().depth
     }
