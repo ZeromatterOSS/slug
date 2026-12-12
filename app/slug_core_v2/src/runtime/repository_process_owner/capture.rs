@@ -92,7 +92,15 @@ fn stream_arc_bytes(len: usize) -> Result<usize, PhysicalRootError> {
 }
 
 pub(super) fn payload_copy_allowance() -> Result<usize, PhysicalRootError> {
-    add(2 * STREAM_LIMIT, 2 * stream_arc_bytes(STREAM_LIMIT)?)
+    output_copy_peak(STREAM_LIMIT, STREAM_LIMIT)
+}
+
+fn output_copy_peak(stdout: usize, stderr: usize) -> Result<usize, PhysicalRootError> {
+    let stdout_arc = stream_arc_bytes(stdout)?;
+    let stderr_arc = stream_arc_bytes(stderr)?;
+    // into_result consumes the stdout Vec before allocating the stderr Arc.
+    // Each conversion overlaps its own Vec and Arc and the other live stream.
+    Ok(add(add(stdout, stderr)?, stdout_arc)?.max(add(add(stdout_arc, stderr)?, stderr_arc)?))
 }
 
 pub(super) struct Captures {
@@ -204,14 +212,8 @@ impl Captures {
         &mut self,
         control: &mut resources::ResourceCredit,
     ) -> Result<(), PhysicalRootError> {
-        // Both exact Vecs and their eventual Arc layouts fit this allowance.
-        // It moves from the now-dead RunPlan, before either readback allocates.
-        let stdout = self.stdout.len;
-        let stderr = self.stderr.len;
-        let output_bytes = add(
-            add(stdout, stderr)?,
-            add(stream_arc_bytes(stdout)?, stream_arc_bytes(stderr)?)?,
-        )?;
+        // Transfer the peak from the dead RunPlan before either readback.
+        let output_bytes = output_copy_peak(self.stdout.len, self.stderr.len)?;
         let available = control
             .bytes
             .charged_bytes()
@@ -325,6 +327,7 @@ impl ReapedCapture {
                 stream_arc_bytes(self.stderr.len())?,
             )?,
         )?;
+        // Keep this order in sync with output_copy_peak.
         let stdout: Arc<[u8]> = std::mem::take(&mut self.stdout).into();
         let stderr: Arc<[u8]> = std::mem::take(&mut self.stderr).into();
         // Both mutable stream allocations have retired. Keep the exact Arc
@@ -343,7 +346,20 @@ impl ReapedCapture {
 #[test]
 fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
     const BANK: usize = 16 * 1024 * 1024;
-    const SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
+    const SNAPSHOT_BYTES: usize = STREAM_LIMIT;
+    let header = stream_arc_bytes(0).unwrap();
+    assert_eq!(
+        payload_copy_allowance().unwrap(),
+        3 * STREAM_LIMIT + 2 * header
+    );
+    assert_eq!(
+        output_copy_peak(STREAM_LIMIT, 0).unwrap(),
+        2 * STREAM_LIMIT + header
+    );
+    assert_eq!(
+        output_copy_peak(0, STREAM_LIMIT).unwrap(),
+        2 * STREAM_LIMIT + 2 * header
+    );
     let backing = payload_backing_bytes().unwrap();
     let resources =
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 2, backing).unwrap())

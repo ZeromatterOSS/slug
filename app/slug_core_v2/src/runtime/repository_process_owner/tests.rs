@@ -293,7 +293,7 @@ fn ordinary_process_quote_fits_at_exact_headroom_and_precharges_all_banks() {
     let allowance = plan_allowance(80 * 1024, 24, 56, 3, 2048, 16).unwrap();
     assert_eq!(allowance, capture::payload_copy_allowance().unwrap());
     let requested = POST_REAP_CONTROL_BYTES + allowance;
-    assert!(requested < 5 * 1024 * 1024);
+    assert!(requested < 4 * 1024 * 1024);
     assert!(requested < control_bytes(mode));
     let expanded = plan_allowance(1024 * 1024, 8192, 8192, 3, 2 * 1024 * 1024, 16).unwrap();
     assert!(expanded > allowance);
