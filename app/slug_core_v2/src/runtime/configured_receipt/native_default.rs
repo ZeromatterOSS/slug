@@ -3,6 +3,7 @@
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::DefaultInfo;
 use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::RetainedRunfiles;
@@ -94,17 +95,6 @@ pub(super) fn capture(
                 omissions.record(node, slot, identity, reason);
                 continue;
             }
-            let native_roots = default
-                .into_iter()
-                .flat_map(|info| {
-                    [
-                        info.files(),
-                        &info.default_runfiles().files,
-                        &info.data_runfiles().files,
-                    ]
-                })
-                .chain(std::iter::once(files.files()))
-                .chain(files.support.iter().map(|support| &support.runfiles.files));
             let mut direct_artifacts =
                 files
                     .executable()
@@ -119,23 +109,27 @@ pub(super) fn capture(
                         .into_iter()
                         .flatten()
                     }));
-            let artifact_omission = if direct_artifacts
+            let roots = if direct_artifacts
                 .any(|artifact| matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)))
             {
-                Some("native_default_workspace_status_artifact")
-            } else if !artifacts.admit_native_roots(native_roots).map_err(|cause| {
-                artifacts.registration_failure(CqueryReceiptFailure::section(SECTION, cause))
-            })? {
-                Some("native_default_depset_artifact_provenance")
+                Err("native_default_workspace_status_artifact")
             } else {
-                None
+                NativeRoots::admit(artifacts, default, files)
+                    .map_err(|cause| {
+                        artifacts
+                            .registration_failure(CqueryReceiptFailure::section(SECTION, cause))
+                    })?
+                    .ok_or("native_default_depset_artifact_provenance")
             };
-            if let Some(reason) = artifact_omission {
-                auxiliary.rollback(checkpoint);
-                artifact_provenance_unprojected += 1;
-                omissions.record(node, slot, identity, reason);
-                continue;
-            }
+            let roots = match roots {
+                Ok(roots) => roots,
+                Err(reason) => {
+                    auxiliary.rollback(checkpoint);
+                    artifact_provenance_unprojected += 1;
+                    omissions.record(node, slot, identity, reason);
+                    continue;
+                }
+            };
             let native_identity = if default.is_some() {
                 "DefaultInfo"
             } else {
@@ -154,20 +148,20 @@ pub(super) fn capture(
                 let slot = u32::try_from(slot)
                     .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
                 if let Some(executable) = compact {
-                    let files = artifacts.register(files.files())?;
                     let default = default
                         .map(|info| {
+                            let [files, default_runfiles, data_runfiles] = roots.default_files();
                             Ok::<_, GraphReceiptError>((
-                                artifacts.register(info.files())?,
+                                files,
                                 [
                                     runfiles_frame(
                                         info.default_runfiles(),
-                                        artifacts,
+                                        default_runfiles,
                                         &auxiliary,
                                     )?,
                                     runfiles_frame(
                                         info.data_runfiles(),
-                                        artifacts,
+                                        data_runfiles,
                                         &auxiliary,
                                     )?,
                                 ],
@@ -175,7 +169,13 @@ pub(super) fn capture(
                         })
                         .transpose()?;
                     return row.field(1, |value| {
-                        write_scalar_provider(value, [node, slot], files, executable, default)
+                        write_scalar_provider(
+                            value,
+                            [node, slot],
+                            roots.files_to_run,
+                            executable,
+                            default,
+                        )
                     });
                 }
                 row.field(1, |value| {
@@ -186,14 +186,15 @@ pub(super) fn capture(
                     let Some(info) = default else {
                         return value.absent();
                     };
+                    let [files, default_runfiles, data_runfiles] = roots.default_files();
                     value.present(|value| {
                         value.record(1, |row| {
-                            row.field(1, |value| artifacts.write_root(value, info.files()))?;
+                            row.field(1, |value| value.u32(files))?;
                             row.field(2, |value| {
                                 write_runfiles(
                                     value,
                                     info.default_runfiles(),
-                                    artifacts,
+                                    default_runfiles,
                                     &auxiliary,
                                 )
                             })?;
@@ -201,7 +202,7 @@ pub(super) fn capture(
                                 write_runfiles(
                                     value,
                                     info.data_runfiles(),
-                                    artifacts,
+                                    data_runfiles,
                                     &auxiliary,
                                 )
                             })
@@ -209,12 +210,10 @@ pub(super) fn capture(
                     })
                 })?;
                 row.field(4, |value| {
-                    write_files_to_run(value, files, configurations, artifacts, &auxiliary)
+                    write_files_to_run(value, files, configurations, &roots, &auxiliary)
                 })
             });
-            written.map_err(|failure| {
-                artifacts.registration_failure(writer_phase(failure, "provider writer"))
-            })?;
+            written.map_err(|failure| writer_phase(failure, "provider writer"))?;
             projected += 1;
         }
     }
@@ -228,6 +227,50 @@ pub(super) fn capture(
         artifact_provenance_unprojected,
         wrappers_unprojected,
     })
+}
+
+/// Local coordinates for the exact provider row whose roots were admitted.
+struct NativeRoots {
+    default: [Option<u32>; 3],
+    files_to_run: u32,
+    support: Option<u32>,
+}
+
+impl NativeRoots {
+    fn admit(
+        artifacts: &mut ArtifactDepsets,
+        default: Option<&DefaultInfo>,
+        files: &FilesToRunProvider,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        let roots = artifacts.admit_native_roots([
+            default.map(DefaultInfo::files),
+            default.map(|info| &info.default_runfiles().files),
+            default.map(|info| &info.data_runfiles().files),
+            Some(files.files()),
+            files
+                .support
+                .as_ref()
+                .map(|support| &support.runfiles.files),
+        ])?;
+        Ok(roots.map(
+            |[
+                files,
+                default_runfiles,
+                data_runfiles,
+                files_to_run,
+                support,
+            ]| Self {
+                default: [files, default_runfiles, data_runfiles],
+                files_to_run: files_to_run.expect("admitted FilesToRun files"),
+                support,
+            },
+        ))
+    }
+
+    fn default_files(&self) -> [u32; 3] {
+        self.default
+            .map(|id| id.expect("admitted DefaultInfo root"))
+    }
 }
 
 fn writer_phase(failure: CqueryReceiptFailure, phase: &'static str) -> CqueryReceiptFailure {
@@ -259,12 +302,12 @@ type RunfilesFrame<'a> = ([u32; 4], RunfilesConflictPolicy, &'a str);
 
 fn runfiles_frame<'a>(
     runfiles: &'a RetainedRunfiles,
-    artifacts: &mut ArtifactDepsets,
+    files: u32,
     auxiliary: &RunfilesAuxiliary,
 ) -> Result<RunfilesFrame<'a>, GraphReceiptError> {
     Ok((
         [
-            artifacts.register(&runfiles.files)?,
+            files,
             auxiliary.symlink_id(&runfiles.symlinks)?,
             auxiliary.symlink_id(&runfiles.root_symlinks)?,
             auxiliary.empty_name_id(&runfiles.empty_filenames)?,
@@ -329,10 +372,10 @@ fn write_scalar_provider(
 fn write_runfiles(
     value: GraphReceiptValue<'_>,
     runfiles: &RetainedRunfiles,
-    artifacts: &mut ArtifactDepsets,
+    files: u32,
     auxiliary: &RunfilesAuxiliary,
 ) -> Written {
-    let (roots, policy, repository_prefix) = runfiles_frame(runfiles, artifacts, auxiliary)?;
+    let (roots, policy, repository_prefix) = runfiles_frame(runfiles, files, auxiliary)?;
     write_runfiles_frame(value, roots, policy, repository_prefix)
 }
 
@@ -385,11 +428,11 @@ fn write_files_to_run(
     value: GraphReceiptValue<'_>,
     files: &FilesToRunProvider,
     configurations: &mut ReceiptConfigurations,
-    artifacts: &mut ArtifactDepsets,
+    roots: &NativeRoots,
     auxiliary: &RunfilesAuxiliary,
 ) -> Written {
     value.record(1, |row| {
-        row.field(1, |value| artifacts.write_root(value, files.files()))?;
+        row.field(1, |value| value.u32(roots.files_to_run))?;
         row.field(2, |value| {
             write_optional_artifact(value, files.executable(), configurations)
         })?;
@@ -400,7 +443,12 @@ fn write_files_to_run(
             value.present(|value| {
                 value.record(1, |row| {
                     row.field(1, |value| {
-                        write_runfiles(value, &support.runfiles, artifacts, auxiliary)
+                        write_runfiles(
+                            value,
+                            &support.runfiles,
+                            roots.support.expect("admitted runfiles support root"),
+                            auxiliary,
+                        )
                     })?;
                     row.field(2, |value| {
                         write_native_artifact(value, &support.tree, configurations)

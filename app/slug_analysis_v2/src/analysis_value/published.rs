@@ -1066,6 +1066,14 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
         )
     }
 
+    fn occurrence_decode_peak_bytes(&self) -> Option<usize> {
+        // The dense replay cells can overlap the final identity cells during conversion.
+        self.root_count.checked_mul(
+            std::mem::size_of::<Option<FrozenValue>>()
+                + std::mem::size_of::<Option<NonZeroUsize>>(),
+        )
+    }
+
     fn decode_occurrences(
         &self,
         arena: &PublishedValueArena,

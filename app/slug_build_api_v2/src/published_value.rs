@@ -69,6 +69,10 @@ use edge_backing::ArenaEdges;
 pub use edge_backing::PackedEdgeStorage;
 pub use edge_backing::PublishedEdges;
 pub(crate) use equality::OriginalComparison;
+#[doc(hidden)]
+pub use equality::SealedOccurrenceOrdinal;
+#[doc(hidden)]
+pub use equality::SealedOccurrenceResolver;
 pub use ids::*;
 pub use leaf::PublishedLeaf;
 pub use leaf::PublishedScalar;
@@ -221,6 +225,13 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
 
     /// An exact process-local occurrence, guarded by this binding.
     fn anchored_occurrence(&self, _slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+        None
+    }
+
+    /// Peak temporary plus output bytes for one dense occurrence decode.
+    /// A binding without a forecast may still provide anchored occurrences.
+    #[doc(hidden)]
+    fn occurrence_decode_peak_bytes(&self) -> Option<usize> {
         None
     }
 

@@ -654,6 +654,16 @@ impl PublishedTargetIdentityRef<'_> {
 }
 
 impl PublishedFileTarget {
+    /// Borrow the complete native files model of a compact Null source target.
+    /// This layout has the same sole executable, no support and empty runfiles.
+    #[doc(hidden)]
+    pub fn compact_source_files(&self) -> Option<&crate::AnalysisDepset> {
+        match &self.default {
+            FileTargetDefault::Source(files) if self.identity.is_none() => Some(files.value()),
+            _ => None,
+        }
+    }
+
     pub fn default_view(&self) -> Option<PublishedFileDefault> {
         match self.default {
             FileTargetDefault::View(default) => Some(default),

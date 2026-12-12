@@ -150,14 +150,20 @@ impl ArtifactDepsets {
         }
     }
 
-    /// Admit exact native File roots without leaving definitions for a refused row.
-    pub(super) fn admit_native_roots<'a>(
+    /// Admit an ordered frame of native File roots, returning those same
+    /// coordinates only when every present slot passes the provenance check.
+    pub(super) fn admit_native_roots<const N: usize>(
         &mut self,
-        roots: impl IntoIterator<Item = &'a AnalysisDepset>,
-    ) -> Result<bool, GraphReceiptError> {
+        roots: [Option<&AnalysisDepset>; N],
+    ) -> Result<Option<[Option<u32>; N]>, GraphReceiptError> {
+        const { assert!(N <= 5) };
         let original_nodes = self.nodes.len();
         let original_occurrences = self.occurrences.len();
-        for root in roots {
+        let mut ids = [None; N];
+        for (slot, root) in ids.iter_mut().zip(roots) {
+            let Some(root) = root else {
+                continue;
+            };
             let id = self.register(root)?;
             let (_, proof) = self
                 .nodes
@@ -170,10 +176,11 @@ impl ArtifactDepsets {
                 while self.occurrences.len() > original_occurrences {
                     let _ = self.occurrences.pop();
                 }
-                return Ok(false);
+                return Ok(None);
             }
+            *slot = Some(id);
         }
-        Ok(true)
+        Ok(Some(ids))
     }
 
     fn visit(
@@ -431,15 +438,61 @@ fn refused_native_roots_discard_only_their_definitions_and_keep_work_charged() {
     assert_eq!(graph.register(&original).unwrap(), 0);
     let work = graph.work;
     assert!(
-        !graph
-            .admit_native_roots([&unrelated, &unsupported])
+        graph
+            .admit_native_roots([Some(&unrelated), Some(&original), Some(&unsupported)])
             .unwrap()
+            .is_none()
     );
     assert!(graph.work < work);
     assert_eq!(graph.nodes.len(), 1);
     assert_eq!(graph.occurrences.len(), 1);
     assert_eq!(graph.register(&unrelated).unwrap(), 1);
     assert!(graph.finish(&mut ReceiptConfigurations::default()).is_ok());
+}
+
+#[test]
+fn admitted_native_roots_reuse_ordered_ids_at_exact_definition_budget() {
+    use slug_build_api_v2::AnalysisValue;
+
+    let singleton = || {
+        AnalysisDepset::new(
+            DepsetOrder::Default,
+            vec![AnalysisValue::artifact(AnalysisArtifact::Source(
+                CanonicalLabel::parse("@@//pkg:file").unwrap(),
+            ))],
+            Vec::new(),
+        )
+        .unwrap()
+    };
+    let first = singleton();
+    let equal_but_distinct = singleton();
+    let seal = |reprobe: bool| {
+        let mut graph = ArtifactDepsets::with_limit(8).unwrap();
+        assert_eq!(
+            graph
+                .admit_native_roots([Some(&first), None, Some(&equal_but_distinct), Some(&first),])
+                .unwrap(),
+            Some([Some(0), None, Some(1), Some(0)])
+        );
+        // Two retained nodes with one successor each. Writing the returned
+        // IDs requires no more registry visits; a second probe still does.
+        graph.work = 4;
+        if reprobe {
+            assert_eq!(graph.register(&first).unwrap(), 0);
+        }
+        graph.finish(&mut ReceiptConfigurations::default())
+    };
+    let receipt = seal(false).unwrap();
+    assert_eq!(receipt.rows, 2);
+    let failure = seal(true).unwrap_err();
+    assert_eq!(
+        failure.cause,
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits)
+    );
+    assert_eq!(
+        failure.visits,
+        Some(("definition work", MAX_WORK - 1, MAX_WORK))
+    );
 }
 
 #[test]

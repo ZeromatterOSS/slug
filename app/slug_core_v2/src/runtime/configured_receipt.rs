@@ -50,6 +50,8 @@ use crate::error::json_escape;
 
 mod artifact_depsets;
 mod native_default;
+mod native_payloads;
+mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
 
 const CONFIGURATIONS: usize = 512;
@@ -1005,6 +1007,7 @@ fn write_crate_info_fields<'a>(
     artifact_depsets: &mut ArtifactDepsets,
     collections: &mut CrateCollections,
     schemas: &mut CrateSchemas<'a>,
+    originals: &mut sealed_crate_fields::SealedCrateFields,
 ) -> Written {
     let fields = provider.fields();
     if fields.len() > u64::BITS as usize {
@@ -1046,7 +1049,11 @@ fn write_crate_info_fields<'a>(
             remaining |= 1 << slot;
         }
     }
-    let schema = CrateFieldSchema { fields, remaining };
+    let exact_originals = originals.capture(provider)?;
+    let schema = CrateFieldSchema {
+        fields,
+        remaining: remaining & !exact_originals.covered(),
+    };
     value.record(2, |row| {
         row.field(1, |value| write_crate_field_schema(value, schema, schemas))?;
         let covered = fields.len() - remaining.count_ones() as usize;
@@ -1092,7 +1099,11 @@ fn write_crate_info_fields<'a>(
                 }
                 Ok(())
             })
-        })
+        })?;
+        if exact_originals.has_evidence() {
+            row.field(3, |value| exact_originals.write(value))?;
+        }
+        Ok(())
     })
 }
 
@@ -1100,7 +1111,8 @@ fn write_crate_info_fields<'a>(
 /// including implicit edges and endpoints outside the selected result set.
 /// CrateInfo has partial field coverage. Effective native OutputGroupInfo
 /// receives full coverage when all named roots have exact native artifact DAGs.
-/// Frozen carrier payloads remain outside this projection.
+/// Exact original shells and admitted fields are supplemental evidence.
+/// CrateInfo remains incomplete at the provider boundary.
 #[derive(Debug)]
 pub(super) struct CqueryGraphReceipt {
     pub(super) configurations: GraphReceiptDigest,
@@ -1318,14 +1330,16 @@ fn write_output_group_roots(
             let groups = provider.groups();
             value.sequence(groups.len(), |items| {
                 for (name, root) in groups {
-                    let admitted = artifacts.admit_native_roots(std::iter::once(root))?;
-                    complete &= admitted;
+                    let admitted = artifacts
+                        .admit_native_roots([Some(root)])?
+                        .map(|[root]| root.expect("admitted output group root"));
+                    complete &= admitted.is_some();
                     items.item(|value| {
                         value.record(1, |group| {
                             group.field(1, |value| value.text(name))?;
                             group.field(2, |value| {
-                                if admitted {
-                                    value.present(|value| artifacts.write_root(value, root))
+                                if let Some(root) = admitted {
+                                    value.present(|value| value.u32(root))
                                 } else {
                                     value.absent()
                                 }
@@ -1418,7 +1432,9 @@ fn cquery_receipt(
         .map_err(|cause| CqueryReceiptFailure::section(CRATE_INFO_FIELD_SECTION, cause))?;
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
+    let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
     let mut provider_omissions = ProviderOmissions::default();
+    let mut native_payloads = native_payloads::NativePayloads::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
         let index = u32::try_from(index).map_err(|_| {
             CqueryReceiptFailure::section(
@@ -1479,6 +1495,12 @@ fn cquery_receipt(
                 unprojected -= 1;
                 continue;
             }
+            if provider_identities
+                .write(|writer| native_payloads.write(writer, index, ordinal, provider))?
+            {
+                unprojected -= 1;
+                continue;
+            }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
                 let complete = output_group_roots
                     .write(|writer| {
@@ -1507,6 +1529,9 @@ fn cquery_receipt(
                         Some("published_provider_codec_unavailable")
                     }
                     ProviderValue::Occurrence(_) => Some("provider_occurrence_codec_unavailable"),
+                    ProviderValue::PackageSpecificationInfo(_) => {
+                        Some("package_specification_dag_unprojected")
+                    }
                     _ => Some("native_provider_codec_unavailable"),
                 };
                 if let Some(reason) = reason {
@@ -1545,6 +1570,7 @@ fn cquery_receipt(
                             &mut artifact_depsets,
                             &mut crate_collections,
                             &mut crate_schemas,
+                            &mut sealed_crate_fields,
                         )
                     })
                 })
@@ -2157,6 +2183,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
         let mut configurations = ReceiptConfigurations::default();
         let mut artifact_depsets = ArtifactDepsets::new().unwrap();
         let (mut crate_collections, mut crate_schemas) = crate_receipt_memos().unwrap();
+        let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Cquery,
             "crate_info_test",
@@ -2173,6 +2200,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
                         &mut artifact_depsets,
                         &mut crate_collections,
                         &mut crate_schemas,
+                        &mut sealed_crate_fields,
                     )
                 })
             })

@@ -3,6 +3,7 @@ use std::num::NonZeroUsize;
 
 use fxhash::FxHashMap;
 use fxhash::FxHashSet;
+use starlark_map::small_map::SmallMap;
 
 use super::*;
 
@@ -22,6 +23,195 @@ enum OccurrenceSlots {
     Synthetic,
 }
 
+impl OccurrenceSlots {
+    fn key(
+        &self,
+        value: &PublishedValueRef,
+        slot: PublishedRootSlot,
+    ) -> Result<Option<OccurrenceKey>, PublishedValueError> {
+        let key = match self {
+            Self::Anchors => {
+                return Ok(value
+                    .arena()
+                    .originals()
+                    .anchored_occurrence(slot)
+                    .map(OccurrenceKey::Frozen));
+            }
+            Self::Decoded(values) => {
+                OccurrenceKey::Frozen(values.get(slot.index()).copied().flatten().ok_or(
+                    PublishedValueError::Invalid("missing original occurrence slot"),
+                )?)
+            }
+            Self::Synthetic => OccurrenceKey::Synthetic(value.key()),
+        };
+        Ok(Some(key))
+    }
+
+    fn decode(
+        arena: &PublishedValueArena,
+        charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Self, PublishedValueError> {
+        let original = arena.originals();
+        match original.decode_occurrences(arena, charge_work)? {
+            Some(decoded) if decoded.len() == original.root_count() => Ok(Self::Decoded(decoded)),
+            Some(_) => Err(PublishedValueError::Invalid(
+                "original occurrence slot count",
+            )),
+            None => Ok(Self::Synthetic),
+        }
+    }
+}
+
+/// A first-encounter number in one receipt-local resolver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SealedOccurrenceOrdinal(u32);
+
+impl SealedOccurrenceOrdinal {
+    pub fn ordinal(self) -> u32 {
+        self.0
+    }
+}
+
+/// Resolves frozen alias identity independently from descriptor body proof.
+/// Keep one instance for all covered roots of an accepted command receipt.
+/// Only first-encounter ordinals leave this table.
+pub struct SealedOccurrenceResolver {
+    arenas: SmallMap<PublishedArenaIdentity, OccurrenceSlots>,
+    ordinals: SmallMap<NonZeroUsize, ()>,
+    slots: usize,
+    entries: usize,
+    remaining_work: usize,
+    remaining_bytes: usize,
+}
+
+fn spend_receipt_work(remaining: &mut usize, work: usize) -> Result<(), PublishedValueError> {
+    *remaining = remaining
+        .checked_sub(work)
+        .ok_or(PublishedValueError::Limit(
+            "receipt original occurrence work",
+        ))?;
+    Ok(())
+}
+
+impl SealedOccurrenceResolver {
+    /// `entries` bounds both the guarded arenas and distinct frozen identities.
+    /// `work` covers lookup, slot initialization, and original decoder visits.
+    /// `bytes` covers both fixed indexes and overlapping decode storage.
+    pub fn new(entries: usize, work: usize, bytes: usize) -> Result<Self, PublishedValueError> {
+        if entries > RETAINED_FACT_LIMIT {
+            return Err(PublishedValueError::Limit(
+                "receipt original occurrence entries",
+            ));
+        }
+        let remaining_bytes =
+            SmallMap::<PublishedArenaIdentity, OccurrenceSlots>::storage_bytes_for_capacity(
+                entries,
+            )
+            .zip(SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(
+                entries,
+            ))
+            .and_then(|(arenas, ordinals)| arenas.checked_add(ordinals))
+            .and_then(|bytes_used| bytes.checked_sub(bytes_used))
+            .ok_or(PublishedValueError::Limit(
+                "receipt original occurrence bytes",
+            ))?;
+        Ok(Self {
+            arenas: SmallMap::with_capacity(entries),
+            ordinals: SmallMap::with_capacity(entries),
+            slots: 0,
+            entries,
+            remaining_work: work,
+            remaining_bytes,
+        })
+    }
+
+    /// An absent result indicates that no frozen occurrence is proved by this binding.
+    /// A shared ordinal does not admit or equate the stored descriptions.
+    pub fn identify(
+        &mut self,
+        value: &PublishedValueRef,
+    ) -> Result<Option<SealedOccurrenceOrdinal>, PublishedValueError> {
+        spend_receipt_work(&mut self.remaining_work, 1)?;
+        let Some(slot) = value.original_slot() else {
+            return Ok(None);
+        };
+        let arena = value.arena();
+        let identity = arena.identity();
+        if !self.arenas.contains_key(&identity) {
+            if self.arenas.len() == self.entries {
+                return Err(PublishedValueError::Limit(
+                    "receipt original occurrence arenas",
+                ));
+            }
+            self.arenas
+                .insert(identity.clone(), OccurrenceSlots::Anchors);
+        }
+        let slots = self
+            .arenas
+            .get_mut(&identity)
+            .expect("guarded occurrence arena");
+        let mut key = slots.key(value, slot)?;
+        if key.is_none() {
+            let original = arena.originals();
+            let count = original.root_count();
+            let next = self
+                .slots
+                .checked_add(count)
+                .filter(|&n| n <= RETAINED_FACT_LIMIT)
+                .ok_or(PublishedValueError::Limit(
+                    "receipt original occurrence slots",
+                ))?;
+            let Some(peak) = original.occurrence_decode_peak_bytes() else {
+                return Ok(None);
+            };
+            let retained = count
+                .checked_mul(std::mem::size_of::<Option<NonZeroUsize>>())
+                .filter(|&bytes| bytes <= peak && peak <= self.remaining_bytes)
+                .ok_or(PublishedValueError::Limit(
+                    "receipt original occurrence bytes",
+                ))?;
+            let initial_work =
+                arena
+                    .local_nodes()
+                    .len()
+                    .checked_add(count)
+                    .ok_or(PublishedValueError::Limit(
+                        "receipt original occurrence work",
+                    ))?;
+            spend_receipt_work(&mut self.remaining_work, initial_work)?;
+            let OccurrenceSlots::Decoded(decoded) = OccurrenceSlots::decode(arena, &mut |work| {
+                spend_receipt_work(&mut self.remaining_work, work)
+            })?
+            else {
+                return Err(PublishedValueError::Invalid(
+                    "forecast original occurrence decode unavailable",
+                ));
+            };
+            *slots = OccurrenceSlots::Decoded(decoded);
+            self.slots = next;
+            self.remaining_bytes -= retained;
+            key = slots.key(value, slot)?;
+        }
+        let Some(OccurrenceKey::Frozen(key)) = key else {
+            return Ok(None);
+        };
+        let ordinal = match self.ordinals.get_index_of(&key) {
+            Some(index) => index,
+            None => {
+                let index = self.ordinals.len();
+                if index == self.entries {
+                    return Err(PublishedValueError::Limit(
+                        "receipt original occurrence entries",
+                    ));
+                }
+                self.ordinals.insert(key, ());
+                index
+            }
+        };
+        Ok(Some(SealedOccurrenceOrdinal(ordinal as u32)))
+    }
+}
+
 #[derive(Default)]
 struct Occurrences {
     // Owning arena keys keep the addresses valid across all roots in this comparison.
@@ -38,51 +228,34 @@ impl Occurrences {
         let arena = value.arena();
         let original = arena.originals();
         let slots = self.arenas.entry(arena.identity()).or_default();
-        if matches!(slots, OccurrenceSlots::Anchors) {
-            if let Some(key) = original.anchored_occurrence(slot) {
-                return Ok(OccurrenceKey::Frozen(key));
-            }
-            let next = self
-                .decoded_slots
-                .checked_add(original.root_count())
-                .ok_or(())?;
-            if next > RETAINED_FACT_LIMIT {
-                return Err(());
-            }
-            let spend = |work: &mut usize, amount| {
-                *work = work
-                    .checked_add(amount)
-                    .filter(|total| *total <= 8 * RETAINED_FACT_LIMIT)
-                    .ok_or(PublishedValueError::Limit("compared original occurrences"))?;
-                Ok(())
-            };
-            spend(
-                &mut self.decode_work,
-                arena.local_nodes().len() + original.root_count(),
-            )
+        if let Some(key) = slots.key(value, slot).map_err(|_| ())? {
+            return Ok(key);
+        }
+        let next = self
+            .decoded_slots
+            .checked_add(original.root_count())
+            .ok_or(())?;
+        if next > RETAINED_FACT_LIMIT {
+            return Err(());
+        }
+        let spend = |work: &mut usize, amount: usize| {
+            *work = work
+                .checked_add(amount)
+                .filter(|total| *total <= 8 * RETAINED_FACT_LIMIT)
+                .ok_or(PublishedValueError::Limit("compared original occurrences"))?;
+            Ok(())
+        };
+        spend(
+            &mut self.decode_work,
+            arena.local_nodes().len() + original.root_count(),
+        )
+        .map_err(|_| ())?;
+        *slots = OccurrenceSlots::decode(arena, &mut |amount| spend(&mut self.decode_work, amount))
             .map_err(|_| ())?;
-            *slots = match original
-                .decode_occurrences(arena, &mut |amount| spend(&mut self.decode_work, amount))
-                .map_err(|_| ())?
-            {
-                Some(decoded) if decoded.len() == original.root_count() => {
-                    self.decoded_slots = next;
-                    OccurrenceSlots::Decoded(decoded)
-                }
-                Some(_) => return Err(()),
-                None => OccurrenceSlots::Synthetic,
-            };
+        if matches!(slots, OccurrenceSlots::Decoded(_)) {
+            self.decoded_slots = next;
         }
-        match slots {
-            OccurrenceSlots::Anchors => unreachable!(),
-            OccurrenceSlots::Decoded(values) => values
-                .get(slot.index())
-                .copied()
-                .flatten()
-                .map(OccurrenceKey::Frozen)
-                .ok_or(()),
-            OccurrenceSlots::Synthetic => Ok(OccurrenceKey::Synthetic(value.key())),
-        }
+        slots.key(value, slot).map_err(|_| ())?.ok_or(())
     }
 }
 
@@ -222,6 +395,35 @@ mod tests {
         seal(draft, if split { &[4, 5, 3] } else { &[4, 3] })
             .value(root)
             .unwrap()
+    }
+
+    #[test]
+    fn sealed_occurrence_ordinals_share_exact_imported_aliases() {
+        let root = mixed(7);
+        let PublishedNode::List(edges) = root.node() else {
+            panic!("expected list");
+        };
+        let edges = root.arena().edges(*edges).unwrap();
+        let local = root.arena().resolve(edges.get(0).unwrap()).unwrap();
+        let imported = root.arena().resolve(edges.get(1).unwrap()).unwrap();
+        assert!(!local.same_original(&imported));
+
+        let bytes =
+            SmallMap::<PublishedArenaIdentity, OccurrenceSlots>::storage_bytes_for_capacity(2)
+                .unwrap()
+                + SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(2).unwrap();
+        assert!(SealedOccurrenceResolver::new(2, 3, bytes - 1).is_err());
+        let mut occurrences = SealedOccurrenceResolver::new(2, 3, bytes).unwrap();
+        let first = occurrences.identify(&local).unwrap().unwrap();
+        assert_eq!(first.ordinal(), 0);
+        assert_eq!(occurrences.identify(&imported).unwrap(), Some(first));
+        assert_eq!(occurrences.identify(&root).unwrap().unwrap().ordinal(), 1);
+        assert!(matches!(
+            occurrences.identify(&local),
+            Err(PublishedValueError::Limit(
+                "receipt original occurrence work"
+            ))
+        ));
     }
 
     #[test]

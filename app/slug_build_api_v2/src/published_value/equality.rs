@@ -3,6 +3,8 @@ use crate::analysis_value::PublicationEqState;
 
 mod occurrences;
 pub(crate) use occurrences::OriginalComparison;
+pub use occurrences::SealedOccurrenceOrdinal;
+pub use occurrences::SealedOccurrenceResolver;
 
 pub(super) fn equal(
     left: &PublishedValueRef,
