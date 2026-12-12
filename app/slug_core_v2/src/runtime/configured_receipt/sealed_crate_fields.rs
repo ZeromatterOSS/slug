@@ -15,6 +15,7 @@ use slug_build_api_v2::published_value::SealedOccurrenceResolver;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptWriter;
 use starlark_map::small_map::SmallMap;
 
 use super::PENDING_CRATE_FIELDS;
@@ -136,6 +137,38 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
+    pub(super) fn write_selected_build_info(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        node: u32,
+        ordinal: usize,
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Result<bool, GraphReceiptError> {
+        use super::build_info_shapes::PROVIDERS_SOURCE;
+        if !provider.identity().user_id().is_some_and(|id| {
+            id.source_label() == PROVIDERS_SOURCE && id.exported_name() == "BuildInfo"
+        }) {
+            return Ok(false);
+        }
+        let Some(origin) = provider.original_origin() else {
+            return Ok(false);
+        };
+        // ProviderOccurrence authenticates its original. The body codec
+        // validates the exact declaration, schema and every retained field.
+        if self.0.is_none() {
+            self.0 = Some(Originals::new()?);
+        }
+        let originals = self.0.as_mut().expect("original proof bank admitted");
+        let Some(body) = build_info::BuildInfoBody::capture(originals, origin)? else {
+            return Ok(false);
+        };
+        super::native_payloads::write_slot(writer, 11, node, ordinal, |value| {
+            body.write(value, configurations, None)
+        })?;
+        Ok(true)
+    }
+
     pub(super) fn capture_allocator_archive(
         &mut self,
         provider: &ProviderOccurrence,
@@ -690,6 +723,7 @@ mod tests {
         use slug_build_api_v2::ActionOutput;
         use slug_build_api_v2::ActionOutputKind;
         use slug_build_api_v2::AnalysisConfiguredTargetKey;
+        use slug_build_api_v2::AnalysisDepsetInput;
         use slug_build_api_v2::DerivedArtifactRoot;
         use slug_build_api_v2::ProviderId;
         use slug_build_api_v2::ProviderIdentity;
@@ -742,9 +776,9 @@ mod tests {
         let input = AnalysisValue::artifact(AnalysisArtifact::Source(
             CanonicalLabel::parse("@@//pkg:input").unwrap(),
         ));
-        let digest = |anchors, reverse, native, foreign_arm, out_kind| {
+        let digest = |anchors, reverse, native, foreign_arm, out_kind, body_only| {
             let mut builder = PublishedValueArenaBuilder::new();
-            let [deps, variant, build, compile, none, first, second, out] =
+            let [deps, variant, build, compile, none, first, second, out, nested_build] =
                 std::array::from_fn(|_| builder.reserve().unwrap());
             let none_value = builder.none_leaf().unwrap();
             builder.set_node(none, none_value).unwrap();
@@ -769,10 +803,15 @@ mod tests {
             } else {
                 ([first, second, out], [&input, &input, &directory])
             };
-            let files = AnalysisDepset::new(
+            let files = AnalysisDepset::from_canonical_successors(
+                AnalysisDepsetOccurrence::new(),
                 DepsetOrder::Postorder,
-                values.into_iter().cloned().collect(),
-                Vec::new(),
+                2,
+                values
+                    .into_iter()
+                    .cloned()
+                    .map(AnalysisDepsetInput::Direct)
+                    .collect(),
             )
             .unwrap();
             if native {
@@ -790,19 +829,27 @@ mod tests {
                     )
                     .unwrap();
             }
-            provider(
-                &mut builder,
-                build,
-                "BuildInfo",
-                super::super::build_info_shapes::BUILD_INFO_FIELDS,
-                [compile, none, none, none, none, out, none],
-            );
+            for body in [build, nested_build] {
+                provider(
+                    &mut builder,
+                    body,
+                    "BuildInfo",
+                    super::super::build_info_shapes::BUILD_INFO_FIELDS,
+                    [compile, none, none, none, none, out, none],
+                );
+            }
             provider(
                 &mut builder,
                 variant,
                 "DepVariantInfo",
                 ["build_info", "cc_info", "crate_group_info", "crate_info", "dep_info"],
-                [build, if foreign_arm { first } else { none }, none, none, none],
+                [
+                    nested_build,
+                    if foreign_arm { first } else { none },
+                    none,
+                    none,
+                    none,
+                ],
             );
             builder
                 .set_depset(
@@ -814,41 +861,116 @@ mod tests {
                     &[PublishedDepsetInput::direct(PublishedEdge::Local(variant))],
                 )
                 .unwrap();
-            for node in [deps, variant, build, compile, none, first, second, out] {
+            for node in [deps, variant, build, compile, none, first, second, out, nested_build] {
                 builder
                     .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
                     .unwrap();
             }
             let arena = builder.seal(Arc::new(Anchors(anchors))).unwrap();
-            let evidence = build_info::BuildInfoDeps::capture(
-                &mut Originals::new().unwrap(),
-                &arena.value(deps).unwrap(),
-            )
-            .unwrap()?;
+            let mut shared = SealedCrateFields::default();
             let mut writer = GraphReceiptWriter::new(
                 GraphReceiptVerb::Cquery,
                 "build_info_test",
-                GraphReceiptLimits::new(1, 128, 4096, 12),
+                GraphReceiptLimits::new(2, 128, 4096, 12),
             )
             .unwrap();
             let mut configurations = ReceiptConfigurations::default();
-            writer
-                .record(1, |row| {
-                    row.field(1, |value| evidence.write(value, &mut configurations))
-                })
-                .unwrap();
-            Some(writer.finish().unwrap().sha256)
+            if body_only {
+                let mut file_set = AnalysisValue::depset(files);
+                if !native {
+                    file_set = AnalysisValue::with_original_origin(
+                        file_set,
+                        arena.value(compile).unwrap(),
+                    )
+                    .unwrap();
+                }
+                let fields = super::super::build_info_shapes::BUILD_INFO_FIELDS
+                    .into_iter()
+                    .zip([
+                        file_set,
+                        AnalysisValue::none(),
+                        AnalysisValue::none(),
+                        AnalysisValue::none(),
+                        AnalysisValue::none(),
+                        directory,
+                        AnalysisValue::none(),
+                    ]);
+                let provider = arena.value(build).unwrap().project_provider(fields).unwrap();
+                if !shared
+                    .write_selected_build_info(&mut writer, 7, 3, &provider, &mut configurations)
+                    .unwrap()
+                {
+                    return None;
+                }
+            }
+            if shared.0.is_none() {
+                shared.0 = Some(Originals::new().unwrap());
+            }
+            let nested = build_info::BuildInfoDeps::capture(
+                shared.0.as_mut().unwrap(),
+                &arena.value(deps).unwrap(),
+            )
+            .unwrap();
+            if let Some(evidence) = nested {
+                writer
+                    .record(1, |row| {
+                        row.field(1, |value| evidence.write(value, &mut configurations))
+                    })
+                    .unwrap();
+            } else if !body_only {
+                return None;
+            }
+            Some(writer.finish().unwrap())
         };
-        let anchors = [1, 2, 3, 4, 5, 6, 6, 8];
+        let anchors = [1, 2, 3, 4, 5, 6, 6, 8, 3];
         let tree = ActionOutputKind::Directory;
-        let valid = digest(anchors, false, false, false, tree);
-        assert!(valid.is_some());
-        assert_eq!(valid, digest([11, 12, 13, 14, 15, 16, 16, 18], false, false, false, tree));
-        assert_ne!(valid, digest([1, 2, 3, 4, 5, 6, 7, 8], false, false, false, tree));
-        assert_ne!(valid, digest(anchors, true, false, false, tree));
-        assert!(digest(anchors, false, true, false, tree).is_some());
-        assert!(digest(anchors, false, false, true, tree).is_none());
-        assert!(digest(anchors, false, false, false, ActionOutputKind::File).is_none());
+        let renamed = [11, 12, 13, 14, 15, 16, 16, 18, 13];
+        let split = [1, 2, 3, 4, 5, 6, 7, 8, 3];
+        for body_only in [false, true] {
+            let valid = digest(anchors, false, false, false, tree, body_only);
+            assert!(valid.is_some());
+            assert_eq!(valid, digest(renamed, false, false, false, tree, body_only));
+            assert_ne!(valid, digest(split, false, false, false, tree, body_only));
+            assert_ne!(valid, digest(anchors, true, false, false, tree, body_only));
+            assert!(digest(anchors, false, true, false, tree, body_only).is_some());
+            assert_eq!(
+                digest(anchors, false, false, true, tree, body_only).is_some(),
+                body_only
+            );
+            assert!(
+                digest(anchors, false, false, false, ActionOutputKind::File, body_only)
+                    .is_none()
+            );
+        }
+        let wrapped = digest(anchors, false, false, false, tree, false).unwrap();
+        let both = digest(anchors, false, false, false, tree, true).unwrap();
+        let selected = digest(anchors, false, false, true, tree, true).unwrap();
+        assert_eq!((wrapped.rows, selected.rows, both.rows), (1, 1, 2));
+        let split_across_uses = [1, 2, 3, 4, 5, 6, 6, 8, 9];
+        assert_eq!(Some(wrapped), digest(split_across_uses, false, false, false, tree, false));
+        assert_eq!(Some(selected), digest(split_across_uses, false, false, true, tree, true));
+        assert_ne!(Some(both), digest(split_across_uses, false, false, false, tree, true));
+
+        let provider = ProviderOccurrence::empty(ProviderIdentity::user(
+            ProviderId::new(super::super::build_info_shapes::PROVIDERS_SOURCE, "BuildInfo")
+                .unwrap(),
+        ));
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "build_info_test",
+            GraphReceiptLimits::new(1, 128, 4096, 12),
+        )
+        .unwrap();
+        assert!(!SealedCrateFields::default()
+            .write_selected_build_info(
+                &mut writer,
+                7,
+                3,
+                &provider,
+                &mut ReceiptConfigurations::default(),
+            )
+            .unwrap());
+        assert_eq!(writer.finish().unwrap().rows, 0);
     }
 
     #[test]

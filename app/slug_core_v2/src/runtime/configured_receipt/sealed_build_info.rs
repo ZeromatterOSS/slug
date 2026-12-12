@@ -1,4 +1,4 @@
-//! Exact direct BuildInfo-only Rust dependency occurrences.
+//! Exact sealed BuildInfo bodies and their direct Rust dependency wrapper.
 
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
@@ -36,6 +36,7 @@ const VARIANT_FIELDS: [&str; 5] = [
     "dep_info",
 ];
 type Aliases = SmallMap<PublishedValueIdentity, ()>;
+const PROVIDER_FRAME_PROBES: usize = 16;
 
 pub(super) struct Budget {
     probes: usize,
@@ -54,6 +55,10 @@ impl Budget {
         Aliases::storage_bytes_for_capacity(MAX_SYNTHETIC)?
             .checked_add(MAX_MEMBERS * std::mem::size_of::<File>())?
             .checked_add(std::mem::size_of::<BuildInfoDeps>())
+    }
+
+    fn admit_provider_frame(&mut self) -> bool {
+        self.probe(PROVIDER_FRAME_PROBES)
     }
 
     fn probe(&mut self, slots: usize) -> bool {
@@ -86,13 +91,21 @@ impl File {
     }
 }
 
+// A refused optional shape leaves the caller's coverage bit unclaimed.
+macro_rules! admit {
+    ($value:expr) => {
+        match $value {
+            Some(value) => value,
+            None => return Ok(None),
+        }
+    };
+}
+
 pub(super) struct BuildInfoDeps {
-    // Outer depset, variant, absent arms, BuildInfo, compile_data coordinates.
-    identities: [u32; 16],
+    // Outer depset, variant identity and four explicitly absent arms.
+    identities: [u32; 9],
     variant_order: [u8; 5],
-    build_order: [u8; 7],
-    optional: [File; 6],
-    members: Vec<File>,
+    body: BuildInfoBody,
 }
 
 impl BuildInfoDeps {
@@ -100,14 +113,6 @@ impl BuildInfoDeps {
         originals: &mut Originals,
         origin: &PublishedValueRef,
     ) -> Result<Option<Self>, GraphReceiptError> {
-        macro_rules! admit {
-            ($value:expr) => {
-                match $value {
-                    Some(value) => value,
-                    None => return Ok(None),
-                }
-            };
-        }
         let PublishedNode::Depset(deps) = origin.node() else {
             return Ok(None);
         };
@@ -116,13 +121,13 @@ impl BuildInfoDeps {
         }
         let inputs = origin.arena().depset_inputs(deps).map_err(descriptor_error)?;
         let input = admit!(inputs.get(0).filter(|edge| inputs.len() == 1 && !edge.is_transitive()));
-        if !originals.build_info.probe(16) {
+        if !originals.build_info.admit_provider_frame() {
             return Ok(None);
         }
         let variant = origin.arena().resolve(input.edge()).map_err(descriptor_error)?;
         let (variant_order, [build, absent @ ..]) =
             admit!(provider_fields(&variant, "DepVariantInfo", VARIANT_FIELDS)?);
-        let mut identities = [0; 16];
+        let mut identities = [0; 9];
         identities[..5].copy_from_slice(&[
             admit!(original_ordinal(originals, origin)?),
             admit!(originals.depset_ordinal(&deps.occurrence)),
@@ -138,11 +143,58 @@ impl BuildInfoDeps {
             identities[5 + slot] = admit!(original_ordinal(originals, &node)?);
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
+        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build)?);
+        Ok(Some(Self {
+            identities,
+            variant_order,
+            body,
+        }))
+    }
+
+    pub(super) fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configs: &mut ReceiptConfigurations,
+    ) -> Written {
+        self.body
+            .write(value, configs, Some((&self.identities, &self.variant_order)))
+    }
+}
+
+/// Complete body for the admitted BuildInfo declaration with a direct
+/// compile_data root. A surrounding Rust provider can preserve its own
+/// descriptor DAG and pass each exact BuildInfo edge here.
+pub(super) struct BuildInfoBody {
+    // Provider, compile_data, representation, occurrence, order, depth, node.
+    identities: [u32; 7],
+    build_order: [u8; 7],
+    optional: [File; 6],
+    members: Vec<File>,
+}
+
+impl BuildInfoBody {
+    /// Admit one selected body using the same bank as nested BuildInfo.
+    pub(super) fn capture(
+        originals: &mut Originals,
+        build: &PublishedValueRef,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        if !originals.build_info.admit_provider_frame() {
+            return Ok(None);
+        }
+        Self::capture_prepaid(originals, build)
+    }
+
+    // The nested wrapper already prepays its provider frame.
+    fn capture_prepaid(
+        originals: &mut Originals,
+        build: &PublishedValueRef,
+    ) -> Result<Option<Self>, GraphReceiptError> {
         let (build_order, [compile_data, optional_edges @ ..]) =
-            admit!(provider_fields(&build, "BuildInfo", BUILD_INFO_FIELDS)?);
-        identities[9] = admit!(original_ordinal(originals, &build)?);
+            admit!(provider_fields(build, "BuildInfo", BUILD_INFO_FIELDS)?);
+        let mut identities = [0; 7];
+        identities[0] = admit!(original_ordinal(originals, build)?);
         let root = build.arena().resolve(compile_data).map_err(descriptor_error)?;
-        identities[10] = admit!(original_ordinal(originals, &root)?);
+        identities[1] = admit!(original_ordinal(originals, &root)?);
         let mut members = Vec::new();
         match root.node() {
             PublishedNode::Depset(files) => {
@@ -150,7 +202,7 @@ impl BuildInfoDeps {
                 if !admit_members(originals, &mut members, inputs.len(), files.element_type)? {
                     return Ok(None);
                 }
-                identities[11..].copy_from_slice(&[
+                identities[2..].copy_from_slice(&[
                     1,
                     admit!(originals.depset_ordinal(&files.occurrence)),
                     order_tag(files.order),
@@ -173,7 +225,7 @@ impl BuildInfoDeps {
                 if !admit_members(originals, &mut members, inputs.len(), files.element_type())? {
                     return Ok(None);
                 }
-                identities[11..].copy_from_slice(&[
+                identities[2..].copy_from_slice(&[
                     2,
                     admit!(originals.depset_ordinal(&files.occurrence())),
                     order_tag(files.order()),
@@ -205,18 +257,33 @@ impl BuildInfoDeps {
         }
         Ok(Some(Self {
             identities,
-            variant_order,
             build_order,
             optional: optional.map(|file| file.expect("all six typed fields")),
             members,
         }))
     }
 
-    pub(super) fn write(&self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
+    pub(super) fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configs: &mut ReceiptConfigurations,
+        variant: Option<(&[u32; 9], &[u8; 5])>,
+    ) -> Written {
         value.record(1, |row| {
             let identities = self.identities.map(u32::to_be_bytes);
             row.field(1, |value| {
-                value.bytes_parts([identities.as_flattened(), &self.variant_order, &self.build_order])
+                if let Some((outer, order)) = variant {
+                    let outer = outer.map(u32::to_be_bytes);
+                    // Retain the existing BuildInfoDeps byte preimage.
+                    value.bytes_parts([
+                        outer.as_flattened(),
+                        identities.as_flattened(),
+                        order,
+                        &self.build_order,
+                    ])
+                } else {
+                    value.bytes_parts([identities.as_flattened(), &self.build_order])
+                }
             })?;
             row.field(2, |value| {
                 value.sequence(self.optional.len(), |items| {

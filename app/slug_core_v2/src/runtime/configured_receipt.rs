@@ -1772,14 +1772,24 @@ fn cquery_receipt(
             }
             if provider_identities
                 .write(|writer| {
-                    if let ProviderValue::Occurrence(provider) = provider
-                        && let Some(archive) =
+                    if let ProviderValue::Occurrence(provider) = provider {
+                        if sealed_crate_fields.write_selected_build_info(
+                            writer,
+                            index,
+                            ordinal,
+                            provider,
+                            &mut configurations,
+                        )? {
+                            return Ok(true);
+                        }
+                        if let Some(archive) =
                             sealed_crate_fields.capture_allocator_archive(provider)?
-                    {
-                        native_payloads::write_slot(writer, 10, index, ordinal, |value| {
-                            archive.write(value, &mut configurations)
-                        })?;
-                        return Ok(true);
+                        {
+                            native_payloads::write_slot(writer, 10, index, ordinal, |value| {
+                                archive.write(value, &mut configurations)
+                            })?;
+                            return Ok(true);
+                        }
                     }
                     if native_payloads.write(writer, index, ordinal, provider)? {
                         return Ok(true);
