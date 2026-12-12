@@ -42,11 +42,14 @@ async fn observed_append_transfers_the_table_and_stages_only_new_cells() {
     ledger.inject_attempt(&mut update, &desired).unwrap();
     let mut historical = update.commit().await;
     ledger.confirm_attempt(&desired);
+    assert!(!ledger.has_exact_append(&desired));
 
     let batch = epoch(existing.clone(), b"old")
         .try_union(&epoch(added.clone(), b"new"))
         .unwrap();
     ledger.append_observations(&mut desired, &batch).unwrap();
+    assert!(ledger.has_exact_append(&desired));
+    assert!(!ledger.has_exact_append(&batch));
     assert_eq!(std::ptr::from_ref(desired.observations()), original_table);
     let mut discarded = dice.updater();
     ledger.inject_attempt(&mut discarded, &desired).unwrap();

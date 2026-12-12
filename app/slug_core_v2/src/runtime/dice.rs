@@ -8329,6 +8329,14 @@ impl WorkspaceRuntime {
                 let aborted = with_terminal_source_permit(permit, || guard.abort(error));
                 return terminal_handoff.report_failure(aborted);
             }
+            if !matches!(&attempt, CommandAttemptResult::Retry(_))
+                && let Some(work) = guard
+                    .qualification_graph
+                    .as_ref()
+                    .and_then(|graph| graph.loading_query_work.as_ref())
+            {
+                work.finish_fifo_lookup_retry(false);
+            }
             match attempt {
                 CommandAttemptResult::ClaimExtension(observed) => {
                     #[cfg(all(
@@ -8422,6 +8430,20 @@ impl WorkspaceRuntime {
                         }
                         Ok(progress)
                     });
+                    if let Some(work) = guard
+                        .qualification_graph
+                        .as_ref()
+                        .and_then(|graph| graph.loading_query_work.as_ref())
+                    {
+                        let command = guard.command();
+                        let appended = (!keeps_writer_scope || refreshes_replayed_sources)
+                            && needs.only_path_observations().is_some()
+                            && matches!(&progress, Ok(NativeDemandProgress::Paths))
+                            && command
+                                .path_input_ledger
+                                .has_exact_append(&command.path_observations);
+                        work.finish_fifo_lookup_retry(appended);
+                    }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, Some(&progress));
                     #[cfg(all(

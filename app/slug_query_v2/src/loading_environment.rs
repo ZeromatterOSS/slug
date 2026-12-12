@@ -908,7 +908,25 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             return Ok(Vec::new());
         };
-        let (graph, slot) = self.lookup_single_row(&label).await?;
+        let (graph, slot) = match self.lookup_single_row(&label).await {
+            Ok(row) => row,
+            Err(error) => {
+                if record
+                    && self.observation_mode == QueryObservationMode::Observed
+                    && self.loading_receipt.is_some()
+                    && error.is_preparation_restart()
+                    && let Some(work) = &self.query_work
+                    && let Some(paths) = self
+                        .preparation_needs
+                        .as_ref()
+                        .and_then(LoadingPreparationNeeds::only_path_observations)
+                {
+                    let (canonical, routing, apparent) = label.receipt_routing();
+                    work.note_fifo_lookup_need(canonical, routing, apparent, paths);
+                }
+                return Err(error);
+            }
+        };
         let (_, node) = graph.nodes.get_index(slot).expect("resolved package row");
         if record {
             self.record_resolved_node(&label, node);

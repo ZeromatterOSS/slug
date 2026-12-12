@@ -134,6 +134,15 @@ impl NativePathInputLedger {
         result
     }
 
+    pub(super) fn has_exact_append(&self, desired: &PathObservationEpoch) -> bool {
+        let state = self.state.lock().expect("path input ledger poisoned");
+        matches!(
+            &state.attempt,
+            AttemptInputs::Appended { target, added }
+                if target.shares_observations(desired) && !added.is_empty()
+        )
+    }
+
     /// Called by the exclusive native command after the attempt updater commits.
     pub(super) fn confirm_attempt(&self, desired: &PathObservationEpoch) {
         self.state

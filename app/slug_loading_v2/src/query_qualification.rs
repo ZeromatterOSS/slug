@@ -10,11 +10,15 @@
 
 use std::future::Future;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use dice::DiceComputations;
+use slug_identity_v2::CanonicalLabel;
+use slug_workspace_v2::NeedPathObservations;
+use slug_workspace_v2::PathObservationOperation;
 
 /// Scalar, command-private observation of actually polled Query phases.
 #[doc(hidden)]
@@ -47,6 +51,71 @@ pub struct LoadingQueryWork {
     successful_visits: AtomicU64,
     memo_misses: [AtomicU64; 3],
     memo_saturations: [AtomicU64; 3],
+    fifo_retry: Mutex<FifoRetry>,
+}
+
+#[derive(Default)]
+struct FifoRetry {
+    pending: Option<FifoHead>,
+    prior: Option<FifoHead>,
+    counts: [u64; 3],
+}
+
+impl FifoRetry {
+    fn finish(&mut self, appended: bool) {
+        let current = self.pending.take().filter(|_| appended);
+        if let Some(head) = &current {
+            self.counts[0] += 1;
+            if let Some(prior) = &self.prior
+                && prior.label == head.label
+            {
+                self.counts[1] += 1;
+                self.counts[2] += u64::from(prior.operation != head.operation);
+            }
+        }
+        self.prior = current;
+    }
+}
+
+struct FifoHead {
+    // Exact routed label, length-framed, with no retained source or label owner.
+    label: [u8; 512],
+    operation: std::mem::Discriminant<PathObservationOperation>,
+}
+
+impl FifoHead {
+    fn new(
+        canonical: &CanonicalLabel,
+        routing: u32,
+        apparent: Option<&str>,
+        operation: &PathObservationOperation,
+    ) -> Option<Self> {
+        let package = canonical.package();
+        let mut label = [0; 512];
+        label[..4].copy_from_slice(&routing.to_be_bytes());
+        let mut remaining = &mut label[4..];
+        for text in [
+            Some(package.repo().as_str()),
+            Some(package.package().as_str()),
+            Some(canonical.target().as_str()),
+            canonical.mapping_id().map(|id| id.as_str()),
+            apparent,
+        ] {
+            let len = match text {
+                Some(text) => u16::try_from(text.len()).ok().filter(|n| *n < u16::MAX)?,
+                None => u16::MAX,
+            };
+            let bytes = text.unwrap_or("").as_bytes();
+            let (field, rest) = remaining.split_at_mut_checked(2 + bytes.len())?;
+            field[..2].copy_from_slice(&len.to_be_bytes());
+            field[2..].copy_from_slice(bytes);
+            remaining = rest;
+        }
+        Some(Self {
+            label,
+            operation: std::mem::discriminant(operation),
+        })
+    }
 }
 
 #[doc(hidden)]
@@ -118,6 +187,29 @@ impl LoadingQueryWork {
         bank[index].fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Stage the actual first FIFO lookup failure for Core to resolve after progress.
+    pub fn note_fifo_lookup_need(
+        &self,
+        canonical: &CanonicalLabel,
+        routing: u32,
+        apparent: Option<&str>,
+        paths: &NeedPathObservations,
+    ) {
+        let head = paths
+            .demands()
+            .first()
+            .and_then(|demand| FifoHead::new(canonical, routing, apparent, &demand.operation()));
+        self.fifo_retry.lock().expect("query FIFO metric").pending = head;
+    }
+
+    /// Commit only a proven nonempty append to the last confirmed path epoch.
+    pub fn finish_fifo_lookup_retry(&self, appended: bool) {
+        self.fifo_retry
+            .lock()
+            .expect("query FIFO metric")
+            .finish(appended);
+    }
+
     pub fn summary(&self) -> String {
         let elapsed = self
             .elapsed_ns
@@ -128,12 +220,14 @@ impl LoadingQueryWork {
             .each_ref()
             .map(|counter| counter.load(Ordering::Relaxed));
         let visits = self.successful_visits.load(Ordering::Relaxed);
+        let fifo_counts = self.fifo_retry.lock().expect("query FIFO metric").counts;
         format!(
             concat!(
                 ", query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
                 "query_visits={}, query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
-                "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}",
+                "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
+                "query_fifo_head(appended/same/first_op_changed)={:?}",
             ),
             &elapsed[..LoadingQueryPhase::RootSource as usize],
             &elapsed[LoadingQueryPhase::RootSource as usize..],
@@ -145,6 +239,28 @@ impl LoadingQueryWork {
             self.memo_saturations
                 .each_ref()
                 .map(|count| count.load(Ordering::Relaxed)),
+            fifo_counts,
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fifo_retry_counts_only_contiguous_exact_routed_heads() {
+    let label = CanonicalLabel::parse("@@dep+//pkg:one").unwrap();
+    let mut retry = FifoRetry::default();
+    for (role, apparent, op, appended) in [
+        (2, Some("dep"), PathObservationOperation::Lstat, true),
+        (2, Some("dep"), PathObservationOperation::FileBytes, true),
+        (2, Some("alias"), PathObservationOperation::FileBytes, true),
+        (3, None, PathObservationOperation::FileBytes, true),
+        (3, None, PathObservationOperation::ReadLink, false),
+        (3, None, PathObservationOperation::ReadLink, true),
+    ] {
+        retry.pending = FifoHead::new(&label, role, apparent, &op);
+        retry.finish(appended);
+    }
+    assert_eq!(retry.counts, [5, 1, 1]);
+    retry.finish(true);
+    assert!(retry.prior.is_none());
 }
