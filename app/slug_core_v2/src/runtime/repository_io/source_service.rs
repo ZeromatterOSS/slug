@@ -43,6 +43,10 @@ pub(in crate::runtime) fn charge(
     })
 }
 
+#[cfg_attr(
+    all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"),
+    track_caller
+)]
 pub(in crate::runtime) fn buffer(
     scope: Option<&Arc<SourceServiceScope>>,
     bytes: usize,
@@ -50,14 +54,22 @@ pub(in crate::runtime) fn buffer(
     buffer_at(scope, bytes, SourceBufferSite::SharedIoBuffer)
 }
 
+#[cfg_attr(
+    all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"),
+    track_caller
+)]
 pub(in crate::runtime) fn buffer_at(
     scope: Option<&Arc<SourceServiceScope>>,
     bytes: usize,
     site: SourceBufferSite,
 ) -> Result<Option<SourceBufferReservation>, String> {
-    scope
-        .map(|s| s.reserve_buffer_at(bytes, site).map_err(|e| e.to_string()))
-        .transpose()
+    match scope {
+        Some(scope) => scope
+            .reserve_buffer_at(bytes, site)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+        None => Ok(None),
+    }
 }
 
 /// Reserve codec allocation before constructing a decoder. The token owns the

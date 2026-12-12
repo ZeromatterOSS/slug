@@ -30,7 +30,7 @@ code_enum!(SourceBufferSite {
     target_pointer_width = "64"
 ))]
 impl SourceBufferSite {
-    pub(super) fn archive_tar_parser(self) -> Option<&'static str> {
+    pub(in crate::runtime) fn archive_tar_parser(self) -> Option<&'static str> {
         match self {
             Self::GeneratedTarParser => Some("generated-tar-parser"),
             Self::BcrTarParser => Some("bcr-tar-parser"),

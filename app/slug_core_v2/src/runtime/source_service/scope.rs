@@ -248,7 +248,7 @@ struct ScopeState {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    retained_archive_buffer_site: Option<SourceBufferSite>,
+    retained_buffer_site: Option<(SourceBufferSite, &'static std::panic::Location<'static>)>,
     closed: bool,
     #[cfg(all(test, target_os = "linux"))]
     timeout: SourceTimeoutState,
@@ -920,15 +920,15 @@ impl SourceServiceScope {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(in crate::runtime) fn retained_archive_buffer_site(
+    pub(in crate::runtime) fn retained_buffer_site(
         &self,
         terminal: &SourceServiceError,
-    ) -> Option<&'static str> {
+    ) -> Option<(SourceBufferSite, &'static std::panic::Location<'static>)> {
         let state = self.state();
         if state.first.as_ref() != Some(terminal) {
             return None;
         }
-        state.retained_archive_buffer_site?.archive_tar_parser()
+        state.retained_buffer_site
     }
 
     pub(in crate::runtime) fn check_network(&self) -> Result<(), SourceServiceError> {
@@ -1552,12 +1552,20 @@ impl SourceServiceScope {
         self.check_locked(&mut state, false)?;
         Ok(self.counter_limit(counter) - *state.counters.slot(counter))
     }
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"),
+        track_caller
+    )]
     pub(in crate::runtime) fn reserve_buffer(
         self: &Arc<Self>,
         bytes: usize,
     ) -> Result<SourceBufferReservation, SourceServiceError> {
         self.reserve_buffer_at(bytes, SourceBufferSite::Unattributed)
     }
+    #[cfg_attr(
+        all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"),
+        track_caller
+    )]
     pub(in crate::runtime) fn reserve_buffer_at(
         self: &Arc<Self>,
         bytes: usize,
@@ -1603,10 +1611,9 @@ impl SourceServiceScope {
             Err(error) => {
                 // check_locked established that this reservation owns the first refusal.
                 if matches!(error, SourceServiceError::RetainedBytes { .. })
-                    && _site.archive_tar_parser().is_some()
                     && self.reports_qualification_graph()
                 {
-                    state.retained_archive_buffer_site = Some(_site);
+                    state.retained_buffer_site = Some((_site, std::panic::Location::caller()));
                 }
                 let first =
                     Self::poison_locked(&mut state, error, SourceTimeoutOrigin::unattributed());

@@ -28,6 +28,7 @@ use crate::runtime::dice::source_service::read_open_regular_file_after_attempt;
 use crate::runtime::repository_physical_root::PendingArchiveDigestReceipts;
 use crate::runtime::repository_physical_root::SealedGeneralObservation;
 use crate::runtime::repository_physical_root::source::SealedSourceObservation;
+use crate::runtime::repository_root_io::FILE_READ_BUFFER_BYTES;
 use crate::runtime::repository_root_io::RootIo;
 use crate::runtime::repository_root_io::RootedFrame;
 use crate::runtime::repository_root_io::unchanged;
@@ -40,15 +41,13 @@ const MAX_PATH_STORAGE: usize = 4 * 1024 * 1024;
 const MAX_DIRECTORY_ENTRIES: usize = 131_072;
 const MAX_DIRECTORY_NAMES: usize = 4 * 1024 * 1024;
 const PATH_LIMIT: usize = 4096;
-// RootIo component/syscall scratch, directory scratch or digest scratch are
-// conservatively prepaid together; the shared FileBytes kernel pays its own
-// capture and chunk buffer in addition to this fixed native allowance.
-const NATIVE_CREDIT: usize = 64 * 1024
-    + 8192
+// Path/component/stat control includes the 8192-byte directory syscall slab.
+const NATIVE_CONTROL_CREDIT: usize = 8192
     + 3 * PATH_LIMIT
     + 1024
     + 3 * std::mem::size_of::<File>()
     + 3 * std::mem::size_of::<libc::stat>();
+const NATIVE_CREDIT: usize = NATIVE_CONTROL_CREDIT + FILE_READ_BUFFER_BYTES;
 
 #[derive(Debug)]
 pub(in crate::runtime) enum RootedObservationError {
@@ -303,7 +302,6 @@ fn observe_batch(
         )?,
     )?;
     let _batch_credit = reserve(scope, batch)?;
-    let _native_credit = reserve(scope, NATIVE_CREDIT)?;
     let mut order = vector::<usize>(demands.len())?;
     order.extend(0..demands.len());
     order.sort_unstable_by(|a, b| demands[*a].cmp(&demands[*b]));
@@ -317,6 +315,7 @@ fn observe_batch(
     // close before their modeled live-bank credits can be reused elsewhere.
     let mut credits = vector(demands.len())?;
     let mut observations = vector(demands.len())?;
+    let mut native_credit: Option<(usize, SourceBufferReservation)> = None;
     for index in order {
         check(scope, active)?;
         let demand = &demands[index];
@@ -331,6 +330,25 @@ fn observe_batch(
         let canonical = content
             .then(|| owner.and_then(|owner| owner.file(path)))
             .flatten();
+        // Only this FileBytes fallback enters the shared regular-file kernel
+        // that prepays its own chunk. Keep the full native scratch for owned
+        // verification, Source certificates and the other RootIo operations.
+        let native_bytes = if demand.operation() == PathObservationOperation::FileBytes
+            && canonical.is_none()
+            && source.is_none()
+        {
+            NATIVE_CONTROL_CREDIT
+        } else {
+            NATIVE_CREDIT
+        };
+        if native_credit
+            .as_ref()
+            .is_none_or(|(held, _)| *held != native_bytes)
+        {
+            // No native operation from the previous slot is still alive.
+            drop(native_credit.take());
+            native_credit = Some((native_bytes, reserve(scope, native_bytes)?));
+        }
         let result = if let Some((entry, body, mode)) = canonical {
             let previous = tracking
                 .as_ref()
@@ -395,6 +413,7 @@ fn observe_batch(
         check(scope, active)?;
         observations.push((demand.clone(), result));
     }
+    drop(native_credit);
     check(scope, active)?;
     let epoch = PathObservationEpoch::new(observations).map_err(RootedObservationError::Epoch)?;
     check(scope, active)?;

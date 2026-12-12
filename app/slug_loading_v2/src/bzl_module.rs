@@ -792,7 +792,7 @@ struct HostPackageAttemptTerminal {
 }
 
 struct HostPackageAttemptCompletion {
-    terminal: Arc<HostPackageAttemptTerminal>,
+    terminal: HostPackageAttemptTerminal,
     observations: PathObservationEpoch,
     events: package_events::PackageEvents,
 }
@@ -941,6 +941,8 @@ fn evaluate_parsed_host_package_attempt(
     let print_capture = input
         .capture_events
         .then(|| Rc::new(LoadingPrintCapture::default()));
+    let call_sources =
+        call_sources.get_or_insert_with(|| package_bzl_call_sources(input.loaded_modules));
     let recorder = PackageRecorder::new_host(
         prepared,
         input.package_identifier.clone(),
@@ -948,11 +950,7 @@ fn evaluate_parsed_host_package_attempt(
     )
     .with_associated_module_metadata(input.associated_module_metadata.clone())
     .with_repository_features(input.repository_features.dupe())
-    .with_bzl_call_sources(
-        call_sources
-            .get_or_insert_with(|| package_bzl_call_sources(input.loaded_modules))
-            .dupe(),
-    )
+    .with_bzl_call_sources(call_sources.dupe())
     .with_print_capture(print_capture.clone());
     let module = Module::new();
     let loader = LocalBzlLoader {
@@ -981,8 +979,13 @@ fn evaluate_parsed_host_package_attempt(
     match (evaluation, control) {
         (Ok(()), None) => {
             let direct_load_roots = first_seen_direct_roots(input.loaded_modules);
-            let reachable_loads = package_load_provenance(input.loaded_modules)
-                .map(|source| source.identity.clone())
+            // The call-source table already contains the first-seen
+            // provenance in manifest order.
+            let reachable_loads = call_sources
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|(_, source)| source.identity.clone())
                 .collect();
             let retained_bzl_modules = flattened_lifetime_closure(input.loaded_modules);
             let load_fingerprint = package_load_fingerprint(input.loaded_modules);
@@ -1166,7 +1169,7 @@ fn complete_host_package_attempt(
         None
     };
     SourcePreparationOutcome::Complete(Ok(HostPackageAttemptCompletion {
-        terminal: Arc::new(terminal),
+        terminal,
         observations,
         events,
     }))
@@ -1196,7 +1199,7 @@ async fn evaluate_host_package_attempts(
                 ..
             })) => {
                 debug_assert!(observations.observations().is_empty());
-                SourcePreparationOutcome::Complete(terminal)
+                SourcePreparationOutcome::Complete(Arc::new(terminal))
             }
             SourcePreparationOutcome::Complete(Err(error)) => {
                 panic!("legacy Host package attempt produced frontier error: {error}")
@@ -6613,7 +6616,6 @@ async fn compute_root_package(
     Ok(root_package_driver_complete(
         terminal
             .result
-            .clone()
             .map_err(|error| RootPackageLoadError::new(RootPackageLoadErrorInner::Attempt(error))),
         observations,
     ))
@@ -7516,7 +7518,7 @@ async fn evaluate_repository_package(
         Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
     *event_batch = events;
-    let result = terminal.result.clone().map_err(|error| {
+    let result = terminal.result.map_err(|error| {
         RepositoryPackageLoadError::new(RepositoryPackageLoadErrorInner::Attempt(error))
     });
     Ok(repository_package_driver_complete(result, observations))

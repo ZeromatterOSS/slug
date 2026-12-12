@@ -591,6 +591,66 @@ fn rooted_content_attempts_share_exact_64_boundary_and_refuse_65_before_lstat() 
 }
 
 #[test]
+fn rooted_fallback_file_bytes_and_digest_share_one_native_scratch_phase() {
+    let fixture = tempfile::tempdir().unwrap();
+    fs::write(fixture.path().join("a"), b"body").unwrap();
+    fs::write(fixture.path().join("b"), b"body").unwrap();
+    let descriptor = File::open(fixture.path()).unwrap();
+    let root = RootIo::new(&descriptor, limits()).unwrap();
+    let selected = anchor(fixture.path(), 1);
+    let bytes = demand(&selected, "a", PathObservationOperation::FileBytes);
+    let digest = demand(&selected, "b", PathObservationOperation::FileDigest);
+    let read = |resources: &Arc<SourceServiceScope>| {
+        observe_rooted(
+            &root,
+            &selected,
+            &[bytes.clone(), digest.clone()],
+            resources,
+            &|| true,
+        )
+    };
+
+    // This pays both operations and the two-row batch, but cannot fund
+    // simultaneous native and regular-file scratch for the first read.
+    let roomy = scope(SourceServiceLimits {
+        live_buffer_bytes: NATIVE_CREDIT + 16 * 1024,
+        ..SourceServiceLimits::default()
+    });
+    let epoch = read(&roomy).unwrap();
+    assert_eq!(
+        value(&epoch, &bytes),
+        &PathObservationResult::FileBytes(PathOperationResult::Present(Arc::from(&b"body"[..])))
+    );
+    assert!(matches!(
+        value(&epoch, &digest),
+        PathObservationResult::FileDigest(PathOperationResult::Present(digest))
+            if digest.size_bytes() == 4
+    ));
+    let stats = roomy.snapshot();
+    assert_eq!(stats.source_attempts, 2);
+    assert_eq!(stats.decoded_bytes, 8);
+    assert_eq!(stats.live_buffer_bytes, 0);
+
+    for shortage in [0, 1] {
+        let bounded = scope(SourceServiceLimits {
+            live_buffer_bytes: stats.peak_buffer_bytes - shortage,
+            ..SourceServiceLimits::default()
+        });
+        if shortage == 0 {
+            assert_eq!(read(&bounded).unwrap(), epoch);
+        } else {
+            assert!(matches!(
+                read(&bounded),
+                Err(RootedObservationError::SourceService(
+                    SourceServiceError::BufferLimit
+                ))
+            ));
+        }
+        assert_eq!(bounded.snapshot().live_buffer_bytes, 0);
+    }
+}
+
+#[test]
 fn rooted_observation_scope_attempt_decoded_and_native_buffer_refusals_release_credits() {
     let fixture = tempfile::tempdir().unwrap();
     fs::write(fixture.path().join("file"), b"body").unwrap();
@@ -625,7 +685,7 @@ fn rooted_observation_scope_attempt_decoded_and_native_buffer_refusals_release_c
     assert_eq!(decoded.snapshot().decoded_bytes, 0);
     assert_eq!(decoded.snapshot().live_buffer_bytes, 0);
     let small = scope(SourceServiceLimits {
-        live_buffer_bytes: NATIVE_CREDIT - 1,
+        live_buffer_bytes: NATIVE_CONTROL_CREDIT - 1,
         ..SourceServiceLimits::default()
     });
     assert!(observe_rooted(&root, &selected, &[file.clone()], &small, &|| true).is_err());

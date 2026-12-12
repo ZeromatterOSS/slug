@@ -45,6 +45,17 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     use PathObservationOperation::FileBytes;
     use PathObservationOperation::Lstat;
     use PathObservationOperation::ReadLink;
+    use RepositoryMaterializationPathPolicy::GenerationRoot;
+    use RepositoryMaterializationPathPolicy::LegacyUnbounded;
+    use slug_bzlmod_v2::RepoRuleId;
+    use slug_bzlmod_v2::RepoSpec;
+    use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
+    use slug_bzlmod_v2::RepositoryMaterializationRequest;
+    use slug_bzlmod_v2::RepositoryMaterializationRequestId;
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_identity_v2::CanonicalRepoName;
 
     let key = route("/repo/link");
     let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
@@ -61,6 +72,54 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     let need = key.prepare_file_read(resolution);
     let request = need.file_read().unwrap();
     let base = PathObservationEpoch::new([(root, stat(Directory))]).unwrap();
+    let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+    let materialization = Arc::new(RepositoryMaterializationRequest {
+        id: RepositoryMaterializationRequestId {
+            workspace: workspace.clone(),
+            canonical_repo: CanonicalRepoName::new("archive+").unwrap(),
+        },
+        repo_spec: RepoSpec {
+            rule_id: RepoRuleId {
+                bzl_file: CanonicalLabel::parse("@@//:repo.bzl").unwrap(),
+                rule_name: "archive".into(),
+            },
+            attributes: Arc::default(),
+        },
+        kind: RepositoryMaterializationKind::Immutable,
+    });
+    let epoch = |generation_root: &str, instance, path_policy| {
+        RepositoryMaterializationResultEpoch::new(
+            workspace.clone(),
+            [RepositoryMaterializationEpochEntry {
+                request: materialization.clone(),
+                result: RepositoryMaterializationResult::Success(
+                    RepositoryMaterializationSuccess::Immutable {
+                        generation_root: generation_root.into(),
+                        observation_instance: PathObservationInstanceId::new(instance),
+                        source_identity: "archive".into(),
+                        path_policy,
+                    },
+                ),
+            }],
+        )
+        .unwrap()
+    };
+    let closed = epoch("/repo", 1, GenerationRoot);
+    // Root selection is still required before replaying the first exact fact.
+    let generation_root =
+        file_read_generation_root(&closed, &workspace, request, &base, None, None)
+            .expect("a closed immutable generation can continue its authored read");
+    for refused in [
+        epoch("/repo", 1, LegacyUnbounded),
+        epoch("/foreign", 1, GenerationRoot),
+        epoch("/repo", 2, GenerationRoot),
+    ] {
+        assert_eq!(
+            file_read_generation_root(&refused, &workspace, request, &base, None, None),
+            None
+        );
+    }
+
     let file = demand("/repo/actual", FileBytes);
     let bytes = Arc::new(PathObservationResult::FileBytes(
         PathOperationResult::Present(Arc::from(&b"abc"[..])),
@@ -79,7 +138,7 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     .into_iter();
     let extra = continue_read(
         request,
-        Path::new("/repo"),
+        generation_root,
         &PathObservationEpoch::empty(),
         &base,
         |next| {
@@ -375,7 +434,11 @@ fn late_general_file_read_uses_only_the_installed_publication_window() {
                             source_identity,
                             generation_root,
                             observation_instance,
-                            path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+                            path_policy: if number == LATE {
+                                RepositoryMaterializationPathPolicy::GenerationRoot
+                            } else {
+                                RepositoryMaterializationPathPolicy::LegacyUnbounded
+                            },
                         },
                     ),
                 }

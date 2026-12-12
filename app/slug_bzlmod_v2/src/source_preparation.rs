@@ -906,6 +906,7 @@ pub enum RepositoryMaterializationInstanceLookupError {
 pub struct RepositoryMaterializationInstanceView<'a> {
     request: &'a RepositoryMaterializationRequest,
     generation_root: &'a Path,
+    path_policy: RepositoryMaterializationPathPolicy,
 }
 
 impl<'a> RepositoryMaterializationInstanceView<'a> {
@@ -915,6 +916,10 @@ impl<'a> RepositoryMaterializationInstanceView<'a> {
 
     pub fn generation_root(&self) -> &'a Path {
         self.generation_root
+    }
+
+    pub fn path_policy(&self) -> RepositoryMaterializationPathPolicy {
+        self.path_policy
     }
 }
 
@@ -1102,6 +1107,7 @@ impl RepositoryMaterializationResultEpoch {
                 RepositoryMaterializationSuccess::Immutable {
                     observation_instance,
                     generation_root,
+                    path_policy,
                     ..
                 },
             ) = &entry.result
@@ -1113,6 +1119,7 @@ impl RepositoryMaterializationResultEpoch {
                     found = Some(RepositoryMaterializationInstanceView {
                         request: entry.request.as_ref(),
                         generation_root: generation_root.as_path(),
+                        path_policy: *path_policy,
                     });
                 }
             }

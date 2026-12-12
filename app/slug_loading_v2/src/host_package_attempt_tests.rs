@@ -1109,6 +1109,10 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
     assert_eq!(events(&terminal), ["attempt", "macro", "done"]);
     let package = terminal.result.as_ref().unwrap();
     assert_eq!(
+        package.reachable_loads.as_ref(),
+        &[modules[0].1.manifest.reachable[0].identity.clone()]
+    );
+    assert_eq!(
         package
             .targets
             .iter()

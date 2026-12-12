@@ -13,6 +13,7 @@
 use std::collections::VecDeque;
 use std::hash::Hash;
 use std::hash::Hasher;
+use std::num::NonZeroU32;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -258,6 +259,91 @@ impl<K, V, const LIMIT: usize> QueryLookupMemo<K, V, LIMIT> {
     }
 }
 
+/// Append-only graph for one loading attempt. A shared edge buffer replaces
+/// separately allocated children for each visited target.
+#[derive(Default)]
+struct RecordedQueryGraph {
+    labels: SmallSet<QueryLabel>,
+    outgoing: Vec<RecordedSuccessors>,
+    edges: Vec<RecordedEdge>,
+}
+
+#[derive(Default)]
+struct RecordedSuccessors {
+    first: Option<NonZeroU32>,
+    last: Option<NonZeroU32>,
+}
+
+struct RecordedEdge {
+    target: u32,
+    next: Option<NonZeroU32>,
+}
+
+impl RecordedQueryGraph {
+    fn add_node(&mut self, label: &QueryLabel) -> usize {
+        if let Some(index) = self.labels.get_index_of(label) {
+            return index;
+        }
+        let index = self.outgoing.len();
+        self.labels.insert(label.dupe());
+        self.outgoing.push(RecordedSuccessors::default());
+        index
+    }
+
+    fn contains(&self, label: &QueryLabel) -> bool {
+        self.labels.contains(label)
+    }
+
+    fn edge_slot(id: NonZeroU32) -> usize {
+        (id.get() - 1) as usize
+    }
+
+    fn record_edge(&mut self, from: &QueryLabel, to: &QueryLabel) {
+        let from = self.add_node(from);
+        let to = u32::try_from(self.add_node(to)).expect("query graph exceeds u32 node capacity");
+        let outgoing = &mut self.outgoing[from];
+        let mut current = outgoing.first;
+        while let Some(id) = current {
+            let edge = &self.edges[Self::edge_slot(id)];
+            if edge.target == to {
+                return;
+            }
+            current = edge.next;
+        }
+
+        let index = u32::try_from(self.edges.len()).expect("query graph exceeds u32 edge capacity");
+        let id = index
+            .checked_add(1)
+            .and_then(NonZeroU32::new)
+            .expect("query graph exceeds u32 edge capacity");
+        self.edges.push(RecordedEdge {
+            target: to,
+            next: None,
+        });
+        if let Some(previous) = outgoing.last.replace(id) {
+            self.edges[Self::edge_slot(previous)].next = Some(id);
+        } else {
+            outgoing.first = Some(id);
+        }
+    }
+
+    fn successors(&self, label: &QueryLabel) -> impl Iterator<Item = &QueryLabel> {
+        let mut next = self
+            .labels
+            .get_index_of(label)
+            .and_then(|index| self.outgoing[index].first);
+        std::iter::from_fn(move || {
+            let edge = &self.edges[Self::edge_slot(next?)];
+            next = edge.next;
+            Some(
+                self.labels
+                    .get_index(edge.target as usize)
+                    .expect("recorded query label"),
+            )
+        })
+    }
+}
+
 pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     ctx: &'a mut DiceComputations<'d>,
     workspace: PathBuf,
@@ -276,7 +362,7 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     policy: QueryPolicy,
     pub(crate) query_work: Option<Arc<Work>>,
     reported_query_need: bool,
-    evaluation_graph: ResolvedGraph<QueryLabel>,
+    evaluation_graph: RecordedQueryGraph,
     loading_receipt: Option<LoadingGraphReceiptCapture>,
     node_kinds: SmallMap<QueryLabel, CompactString>,
     generated_file_labels: SmallSet<QueryLabel>,
@@ -302,7 +388,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             policy,
             query_work: None,
             reported_query_need: false,
-            evaluation_graph: ResolvedGraph::new(),
+            evaluation_graph: RecordedQueryGraph::default(),
             loading_receipt: None,
             node_kinds: SmallMap::new(),
             generated_file_labels: SmallSet::new(),
@@ -328,7 +414,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             policy,
             query_work: None,
             reported_query_need: false,
-            evaluation_graph: ResolvedGraph::new(),
+            evaluation_graph: RecordedQueryGraph::default(),
             loading_receipt: None,
             node_kinds: SmallMap::new(),
             generated_file_labels: SmallSet::new(),
@@ -982,7 +1068,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             if record {
                 self.evaluation_graph
-                    .record_edge(label.dupe(), edge.target.dupe());
+                    .record_edge(&label, &edge.target);
                 dependencies.push(
                     self.candidates
                         .intern(QueryCandidate::real(edge.target.dupe())),
@@ -1004,7 +1090,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     fn record_node(&mut self, node: &QueryNode) {
         self.node_kinds
             .insert(node.label.clone(), selected_node_kind(node));
-        self.evaluation_graph.record_node(node.label.clone());
+        self.evaluation_graph.add_node(&node.label);
     }
 
     fn same_package_or_java(owner: &QueryPackageIdentity, target: &QueryLabel) -> bool {
@@ -1141,7 +1227,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     validate_external_alias_actual(node, destination)?;
                 }
                 self.evaluation_graph
-                    .record_edge(node.label.clone(), edge.target.clone());
+                    .record_edge(&node.label, &edge.target);
             }
         }
         Ok(())
@@ -1440,23 +1526,12 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             if !real {
                 continue;
             }
-            let Some(index) = self.evaluation_graph.target_to_index.get(label).copied() else {
-                continue;
-            };
-            for child in self.evaluation_graph.nodes[index as usize]
-                .children
-                .iter()
-                .copied()
-            {
-                let child = &self.evaluation_graph.nodes[child as usize].target;
+            for child in self.evaluation_graph.successors(label) {
                 if included.get(child).copied() == Some(true)
                     && let (Some(from), Some(to)) =
                         (target_to_index.get(label), target_to_index.get(child))
                 {
-                    let successors = &mut nodes[*from as usize].successors;
-                    if !successors.contains(to) {
-                        successors.push(*to);
-                    }
+                    nodes[*from as usize].successors.push(*to);
                 }
             }
         }
@@ -1510,15 +1585,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             if !real {
                 continue;
             }
-            let Some(index) = self.evaluation_graph.target_to_index.get(label).copied() else {
-                continue;
-            };
-            for child in self.evaluation_graph.nodes[index as usize]
-                .children
-                .iter()
-                .copied()
-            {
-                let child = &self.evaluation_graph.nodes[child as usize].target;
+            for child in self.evaluation_graph.successors(label) {
                 if included.get(child).copied() == Some(true) {
                     renderer.record_edge(label.clone(), child.clone());
                 }
@@ -1886,7 +1953,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                         continue;
                     }
                     self.evaluation_graph
-                        .record_edge(node.label.clone(), edge.target.clone());
+                        .record_edge(&node.label, &edge.target);
                 }
                 if node
                     .edges
@@ -2224,7 +2291,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
         let mut members = Vec::with_capacity(attribute.labels.len());
         for label in attribute.labels.iter().cloned() {
             self.evaluation_graph
-                .record_edge(suite_label.clone(), label.clone());
+                .record_edge(&suite_label, &label);
             self.resolve_single(label.clone()).await?;
             members.push(self.candidates.intern(QueryCandidate::real(label)));
         }
@@ -2276,6 +2343,46 @@ mod tests {
     use slug_workspace_v2::WorkspaceRawSnapshotKey;
 
     use super::*;
+
+    #[test]
+    fn recorded_query_graph_keeps_interleaved_successors_in_first_seen_order() {
+        use slug_identity_v2::ApparentLabel;
+        use slug_identity_v2::RepositoryMapping;
+        use slug_identity_v2::RepositoryMappingId;
+
+        let a = QueryLabel::parse_root("//pkg:a").unwrap();
+        let b = QueryLabel::parse_root("//pkg:b").unwrap();
+        let c = QueryLabel::parse_root("//pkg:c").unwrap();
+        let d = QueryLabel::parse_root("//pkg:d").unwrap();
+        let isolated = QueryLabel::parse_root("//pkg:isolated").unwrap();
+
+        let mut graph = RecordedQueryGraph::default();
+        graph.add_node(&isolated);
+        for (from, to) in [(&a, &b), (&c, &d), (&a, &d), (&a, &b), (&b, &a)] {
+            graph.record_edge(from, to);
+        }
+        assert!(graph.contains(&isolated));
+        assert_eq!(graph.successors(&isolated).count(), 0);
+        assert_eq!(graph.successors(&a).collect::<Vec<_>>(), [&b, &d]);
+        assert_eq!(graph.successors(&b).collect::<Vec<_>>(), [&a]);
+        assert_eq!(graph.successors(&c).collect::<Vec<_>>(), [&d]);
+        let mapped = |mapping| {
+            QueryLabel::from_canonical(ApparentLabel::parse("//pkg:node").unwrap().resolve(
+                &RepositoryMapping::new(RepositoryMappingId::new(mapping).unwrap()),
+            ))
+        };
+        let first = mapped("first");
+        let second = mapped("second");
+        graph.record_edge(&a, &first);
+        graph.record_edge(&a, &second);
+        graph.record_edge(&a, &first);
+        assert_ne!(first, second);
+        assert_eq!(first.output_label(), second.output_label());
+        assert_eq!(graph.successors(&a).collect::<Vec<_>>(), [&b, &d, &first, &second]);
+        assert_eq!(graph.edges.len(), 6);
+        assert_eq!(std::mem::size_of::<RecordedSuccessors>(), 8);
+        assert_eq!(std::mem::size_of::<RecordedEdge>(), 8);
+    }
 
     #[tokio::test]
     async fn loading_query_accumulates_exact_observations_and_rejects_conflicts_in_order() {

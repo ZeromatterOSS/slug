@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 
 use slug_bzlmod_v2::RepositoryMaterializationInstanceLookupError;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
+use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_workspace_v2::FileReadProgress;
 use slug_workspace_v2::NeedPathObservations;
@@ -395,6 +396,12 @@ fn file_read_generation_root<'a>(
     let root = current.generation_root();
     let eligible = match (anchor, &current.request().kind) {
         (Some(anchor), RepositoryMaterializationKind::GeneralWorkspace(_)) => {
+            root == anchor.root().as_path()
+        }
+        (Some(anchor), RepositoryMaterializationKind::Immutable)
+            if current.path_policy() == RepositoryMaterializationPathPolicy::GenerationRoot
+                && anchor.source_anchors().is_empty() =>
+        {
             root == anchor.root().as_path()
         }
         (None, RepositoryMaterializationKind::Immutable) => true,

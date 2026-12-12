@@ -1010,7 +1010,8 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     ))]
     RetainedSourceBufferAt {
         error: Box<NativeDemandSessionError>,
-        site: &'static str,
+        site: source_service::SourceBufferSite,
+        caller: &'static std::panic::Location<'static>,
     },
     TerminalBuildAt {
         error: Box<NativeDemandSessionError>,
@@ -1197,8 +1198,15 @@ impl fmt::Display for NativeDemandSessionError {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::RetainedSourceBufferAt { error, site } => {
-                write!(f, "{error} (retained source buffer: {site})")
+            Self::RetainedSourceBufferAt { error, site, caller } => {
+                write!(f, "{error} (retained source buffer: ")?;
+                if let Some(parser) = site.archive_tar_parser() {
+                    f.write_str(parser)?;
+                } else {
+                    write!(f, "{site:?}")?;
+                }
+                let file = caller.file().rsplit('/').next().unwrap_or_default();
+                write!(f, " at {file}:{})", caller.line())
             }
             Self::TerminalBuildAt { error, progress } => write!(f, "{error} ({progress})"),
             Self::MissingSelectedPath(_) => {
@@ -1257,13 +1265,14 @@ impl NativeDemandSessionError {
         self,
         scope: Option<&source_service::SourceServiceScope>,
     ) -> Self {
-        if let Some(site) = scope.and_then(|scope| {
+        if let Some((site, caller)) = scope.and_then(|scope| {
             self.source_service_cause()
-                .and_then(|error| scope.retained_archive_buffer_site(error))
+                .and_then(|error| scope.retained_buffer_site(error))
         }) {
             Self::RetainedSourceBufferAt {
                 error: Box::new(self),
                 site,
+                caller,
             }
         } else {
             self
@@ -17065,7 +17074,16 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
         use crate::runtime::repository_physical_root::RepositoryRootResources;
 
         const BANK: usize = 1024 * 1024;
-        for protected in [true, false] {
+        const REQUEST: usize = 64 * 1024;
+        let debit = REQUEST + std::mem::size_of::<SourceBufferReservation>();
+        for (protected, expected_site, label) in [
+            (true, SourceBufferSite::GeneratedTarParser, "generated-tar-parser"),
+            (true, SourceBufferSite::BcrTarParser, "bcr-tar-parser"),
+            (true, SourceBufferSite::RegistryAddress, "RegistryAddress"),
+            (true, SourceBufferSite::SharedIoBuffer, "SharedIoBuffer"),
+            (true, SourceBufferSite::Unattributed, "Unattributed"),
+            (false, SourceBufferSite::GeneratedTarParser, "generated-tar-parser"),
+        ] {
             let bank = RepositoryRootResources::new(
                 RepositoryRootResourceLimits::new(BANK, 1, 4096).unwrap(),
             )
@@ -17092,27 +17110,46 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             }
             .unwrap();
             let hold = bank
-                .reserve(BANK - bank.snapshot().retained_bytes, 0, 0)
+                .reserve(BANK - bank.snapshot().retained_bytes - debit, 0, 0)
                 .unwrap();
+            let exact = scope.reserve_buffer(REQUEST).unwrap();
+            assert_eq!(bank.snapshot().retained_bytes, BANK);
+            drop(exact);
+            let one = bank.reserve(1, 0, 0).unwrap();
             let first = SourceServiceError::RetainedBytes {
-                used: BANK as u64,
-                requested: (1 + std::mem::size_of::<SourceBufferReservation>()) as u64,
+                used: (BANK - debit + 1) as u64,
+                requested: debit as u64,
                 limit: BANK as u64,
             };
 
-            assert_eq!(scope.try_reserve_buffer(1).err(), Some(first));
+            assert_eq!(scope.try_reserve_buffer(REQUEST).err(), Some(first));
             assert_eq!(scope.first_error(), None);
-            assert_eq!(scope.retained_archive_buffer_site(&first), None);
+            assert_eq!(scope.retained_buffer_site(&first), None);
+            let line = match expected_site {
+                SourceBufferSite::SharedIoBuffer => {
+                    use super::super::repository_io::source_service::buffer;
+                    let line = line!() + 1;
+                    let failure = buffer(Some(&scope), REQUEST);
+                    assert_eq!(failure.err(), Some(first.to_string()));
+                    line
+                }
+                SourceBufferSite::Unattributed => {
+                    let line = line!() + 1;
+                    let failure = scope.reserve_buffer(REQUEST);
+                    assert_eq!(failure.err(), Some(first));
+                    line
+                }
+                site => {
+                    let line = line!() + 1;
+                    let failure = scope.reserve_buffer_at(REQUEST, site);
+                    assert_eq!(failure.err(), Some(first));
+                    line
+                }
+            };
+            drop((one, hold));
             assert_eq!(
                 scope
-                    .reserve_buffer_at(1, SourceBufferSite::GeneratedTarParser)
-                    .err(),
-                Some(first)
-            );
-            drop(hold);
-            assert_eq!(
-                scope
-                    .reserve_buffer_at(1, SourceBufferSite::BcrTarParser)
+                    .reserve_buffer_at(REQUEST, SourceBufferSite::SelectedScratch)
                     .err(),
                 Some(first)
             );
@@ -17130,11 +17167,17 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             .with_retained_source_buffer_site(Some(&scope));
             assert_eq!(terminal.source_service_cause(), Some(&first));
             if protected {
-                let NativeDemandSessionError::RetainedSourceBufferAt { ref error, site } = terminal
+                let NativeDemandSessionError::RetainedSourceBufferAt {
+                    ref error,
+                    site,
+                    caller,
+                } = terminal
                 else {
-                    panic!("missing protected parser reservation site");
+                    panic!("missing protected buffer reservation site");
                 };
-                assert_eq!(site, "generated-tar-parser");
+                assert_eq!(site, expected_site);
+                assert_eq!(caller.file(), file!());
+                assert_eq!(caller.line(), line);
                 assert!(matches!(
                     error.as_ref(),
                     NativeDemandSessionError::RepositoryWorkspace(PhysicalRootError::SourceService(actual))
@@ -17143,7 +17186,7 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 assert!(
                     terminal
                         .to_string()
-                        .ends_with("(retained source buffer: generated-tar-parser)")
+                        .ends_with(&format!("(retained source buffer: {label} at dice.rs:{line})"))
                 );
             } else {
                 assert!(matches!(
