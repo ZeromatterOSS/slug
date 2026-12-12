@@ -23,6 +23,9 @@ mod fixture;
 #[path = "aquery_inventory.rs"]
 mod inventory;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_repo_mapping_qualification.rs"]
+mod repo_mapping;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_slug_edges.rs"]
 mod slug_edges;
 

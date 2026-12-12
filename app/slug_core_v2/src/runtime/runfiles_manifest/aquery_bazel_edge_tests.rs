@@ -29,6 +29,8 @@ use super::edges::SourcePaths;
 use super::edges::SourceSymlink;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::inventory;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::repo_mapping;
 
 const MAX_GRAPH_BYTES: usize = 16 << 20;
 
@@ -564,14 +566,14 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens).map(|(graph, _)| graph)
+    collect_bazel_projection(bytes, false, configuration_tokens, None).map(|(graph, _)| graph)
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -579,10 +581,45 @@ pub(super) fn collect_bazel_cargo_fields(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_repo_mapping(
+    bytes: &[u8],
+) -> Result<(EdgeGraph, (usize, Vec<u8>)), String> {
+    let mut manifest = None;
+    let (graph, _) = collect_bazel_projection(bytes, false, None, Some(&mut manifest))?;
+    Ok((graph, manifest.ok_or("Bazel root repository mapping is absent")?))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn capture_repo_mapping(
+    raw: &Value,
+    action: usize,
+    artifacts: &Index<'_>,
+) -> Result<(usize, Vec<u8>), String> {
+    let [sole] = rows(raw, "outputIds")? else {
+        return Err("Bazel repository mapping requires a sole output".into());
+    };
+    let output = id(sole)?;
+    if optional_id(raw, "primaryOutputId")? != Some(output)
+        || flag(lookup(artifacts, output, "artifact")?, "isTreeArtifact")?
+        || raw.get("unresolvedSymlinkTarget").is_some()
+    {
+        return Err("Bazel repository mapping requires its exact primary file".into());
+    }
+    // An omitted proto3 bool is false. The first slice requires nonempty
+    // contents, so an omitted string never becomes a successful empty file.
+    if flag(raw, "isExecutable")? {
+        return Err("Bazel repository mapping executable mode differs".into());
+    }
+    let bytes = repo_mapping::latin1_bytes(text(raw, "fileContents")?)?;
+    Ok((action, bytes))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 fn collect_bazel_projection(
     bytes: &[u8],
     capture_cargo: bool,
     configuration_tokens: Option<&mut ConfigurationTokens>,
+    mut manifest: Option<&mut Option<(usize, Vec<u8>)>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -842,6 +879,14 @@ fn collect_bazel_projection(
         action.inputs = Some(inputs.into_boxed_slice());
         source_inputs.sort_unstable();
         action.source_inputs = source_inputs.into_boxed_slice();
+        if let Some(manifest) = manifest.as_deref_mut()
+            && repo_mapping::selects(action)
+        {
+            if manifest.is_some() {
+                return Err("Bazel root repository mapping is ambiguous".into());
+            }
+            *manifest = Some(capture_repo_mapping(raw, ordinal, &index.artifacts)?);
+        }
         if capture_cargo
             && action.owner == cargo_fields::OWNER
             && action.family == cargo_fields::FAMILY
@@ -1281,6 +1326,35 @@ pub(super) fn with_another_bazel_input_id(json: &[u8], relative_path: &str) -> V
     }
     assert!(replaced);
     serde_json::to_vec(&graph).unwrap()
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_repo_mapping_requires_the_raw_primary_and_explicit_contents() {
+    let file = serde_json::json!({});
+    let tree = serde_json::json!({"isTreeArtifact": true});
+    let artifacts = Index::from([(1, &file), (2, &file), (3, &tree)]);
+    let raw = serde_json::json!({
+        "primaryOutputId": 1, "outputIds": [1], "fileContents": "a,b,c\n"
+    });
+    assert!(capture_repo_mapping(&raw, 0, &artifacts).is_ok());
+    for (field, wrong) in [
+        ("primaryOutputId", serde_json::json!(2)),
+        ("outputIds", serde_json::json!([1, 2])),
+        ("isExecutable", serde_json::json!(true)),
+        ("isExecutable", serde_json::json!("false")),
+    ] {
+        let mut changed = raw.clone();
+        changed[field] = wrong;
+        assert!(capture_repo_mapping(&changed, 0, &artifacts).is_err());
+    }
+    let mut without_contents = raw.clone();
+    without_contents.as_object_mut().unwrap().remove("fileContents");
+    assert!(capture_repo_mapping(&without_contents, 0, &artifacts).is_err());
+    let mut directory = raw;
+    directory["primaryOutputId"] = serde_json::json!(3);
+    directory["outputIds"] = serde_json::json!([3]);
+    assert!(capture_repo_mapping(&directory, 0, &artifacts).is_err());
 }
 
 #[test]
