@@ -201,7 +201,12 @@ fn installed_production_generated_edges() {
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
     let fixture = fixture::manifest();
     let bootstrap = fixture::is_installed_bootstrap(&fixture);
-    let bazel_graph = bazel::collect_bazel_edges(&fixture::bazel_graph(&fixture)).unwrap();
+    let mut bazel_tokens = edges::ConfigurationTokens::default();
+    let bazel_graph = bazel::collect_bazel_edges_with_configurations(
+        &fixture::bazel_graph(&fixture),
+        bootstrap.then_some(&mut bazel_tokens),
+    )
+    .unwrap();
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
@@ -212,12 +217,24 @@ fn installed_production_generated_edges() {
         fixture::prepared_aquery_from_manifest(&fixture, TARGET)
     };
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
-    let slug_graph = slug_edges::collect_slug_edges(evaluation).unwrap();
+    let mut slug_tokens = edges::ConfigurationTokens::default();
+    let slug_graph =
+        slug_edges::collect_slug_edges(evaluation, bootstrap.then_some(&mut slug_tokens)).unwrap();
     assert!(
         slug_graph.has_owner(ROOT_OWNER),
         "Slug graph omits the production root"
     );
-    let (mut report, error) = match edges::compare_generated_edges(&bazel_graph, &slug_graph) {
+    let comparison = if bootstrap {
+        edges::compare_generated_edges_with_configurations(
+            &bazel_graph,
+            &slug_graph,
+            &bazel_tokens,
+            &slug_tokens,
+        )
+    } else {
+        edges::compare_generated_edges(&bazel_graph, &slug_graph)
+    };
+    let (mut report, error) = match comparison {
         Ok(report) => (report, None),
         Err(error) => (
             edges::declaration_pair_refusal_report(&bazel_graph, &slug_graph, &error),

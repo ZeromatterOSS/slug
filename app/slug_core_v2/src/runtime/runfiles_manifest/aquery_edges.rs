@@ -763,6 +763,81 @@ fn family_examples(families: &BTreeMap<&str, FamilyReport>) -> Vec<Value> {
         .collect()
 }
 
+// The locked release has four configurations. Bound the independent token
+// sidecars and keep the complete successful report within the 64 KiB envelope.
+const MAX_REPORTED_CONFIGURATIONS: usize = 256;
+
+#[derive(Default)]
+pub(super) struct ConfigurationTokens(BTreeMap<usize, [u8; 32]>);
+
+impl ConfigurationTokens {
+    pub(super) fn contains(&self, id: usize) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    pub(super) fn record(&mut self, id: usize, token: [u8; 32]) -> Result<(), String> {
+        if id == 0 || self.0.len() == MAX_REPORTED_CONFIGURATIONS || self.contains(id) {
+            return Err("invalid action configuration token registration".into());
+        }
+        self.0.insert(id, token);
+        Ok(())
+    }
+}
+
+pub(super) fn compare_generated_edges_with_configurations(
+    bazel: &EdgeGraph,
+    slug: &EdgeGraph,
+    bazel_tokens: &ConfigurationTokens,
+    slug_tokens: &ConfigurationTokens,
+) -> Result<Value, String> {
+    let (mut report, counterparts) = compare_generated_edges_and_pair(bazel, slug)?;
+    if report["edges_equal"].as_bool() != Some(true)
+        || report["source_exec_paths"]["edges_equal"].as_bool() != Some(true)
+    {
+        return Ok(report);
+    }
+
+    let mut ids = Pairing::default();
+    for (left, right) in bazel.actions.iter().zip(counterparts) {
+        let right = &slug.actions[right];
+        match (left.config_id, right.config_id) {
+            (0, 0) => (),
+            (left, right) if left != 0 && right != 0 && ids.bind(left, right) => (),
+            _ => return Err("non-bijective action configuration tokens".into()),
+        }
+    }
+    if ids.forward.len() != bazel_tokens.0.len() || ids.reverse.len() != slug_tokens.0.len() {
+        return Err("action configuration tokens lack exact coverage".into());
+    }
+    let mut pairs = BTreeMap::new();
+    let mut slug_seen = std::collections::BTreeSet::new();
+    for (left, right) in ids.forward {
+        let left = bazel_tokens
+            .0
+            .get(&left)
+            .ok_or("missing Bazel configuration token")?;
+        let right = slug_tokens
+            .0
+            .get(&right)
+            .ok_or("missing Slug configuration token")?;
+        if !slug_seen.insert(right) || pairs.insert(left, right).is_some() {
+            return Err("duplicate full action configuration token".into());
+        }
+    }
+    report["configuration_pairs"] = Value::Array(
+        pairs
+            .into_iter()
+            .map(|(bazel, slug)| {
+                json!([
+                    hex::encode(bazel),
+                    format!("slugcfg-v2:{}", hex::encode(slug))
+                ])
+            })
+            .collect(),
+    );
+    Ok(report)
+}
+
 pub(super) fn compare_generated_edges(
     bazel: &EdgeGraph,
     slug: &EdgeGraph,
@@ -1054,11 +1129,39 @@ mod tests {
         assert_eq!(report["paired_configurations"], 2);
         assert_eq!(report["edges_equal"], true);
 
+        let mut bazel_tokens = ConfigurationTokens::default();
+        bazel_tokens.record(11, [1; 32]).unwrap();
+        bazel_tokens.record(12, [2; 32]).unwrap();
+        let mut slug_tokens = ConfigurationTokens::default();
+        slug_tokens.record(24, [4; 32]).unwrap();
+        slug_tokens.record(81, [5; 32]).unwrap();
+        let compare_tokens = |slug: &EdgeGraph, slug_tokens: &ConfigurationTokens| {
+            compare_generated_edges_with_configurations(&bazel, slug, &bazel_tokens, slug_tokens)
+        };
+        assert_eq!(
+            compare_tokens(&slug, &slug_tokens).unwrap()["configuration_pairs"],
+            json!([
+                ["01".repeat(32), format!("slugcfg-v2:{}", "04".repeat(32))],
+                ["02".repeat(32), format!("slugcfg-v2:{}", "05".repeat(32))],
+            ]),
+        );
+        assert!(compare_tokens(&slug, &ConfigurationTokens::default()).is_err());
+        let mut duplicate_tokens = ConfigurationTokens::default();
+        duplicate_tokens.record(24, [4; 32]).unwrap();
+        duplicate_tokens.record(81, [4; 32]).unwrap();
+        assert!(compare_tokens(&slug, &duplicate_tokens).is_err());
+
         // Same declaration text and role. The other configuration's producer
         // must remain distinguishable after comparison pairs the declarations.
         slug.actions[2].inputs = Some(input(0));
         let report = compare_generated_edges(&bazel, &slug).unwrap();
         assert_eq!(report["differing_consumers"], 1);
+        assert!(
+            compare_tokens(&slug, &slug_tokens)
+                .unwrap()
+                .get("configuration_pairs")
+                .is_none()
+        );
 
         slug.actions[0].config_id = 24;
         assert_eq!(

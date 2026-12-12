@@ -32,22 +32,40 @@ class ReleaseQueryTopology:
                 "directed_edges": len(self.edges)}
 
 
-def parse_release_query_topology(data: bytes) -> ReleaseQueryTopology:
+def _unfactored_rows(data: bytes, subject: str, max_row: int = -1):
     if not 0 < len(data) <= MAX_DOT_BYTES:
-        raise ValueError("release Query DOT raw byte limit")
+        raise ValueError(f"{subject} DOT raw byte limit")
     stream = BytesIO(data)
     if stream.read(len(_HEADER)) != _HEADER:
-        raise ValueError("invalid release Query DOT header")
+        raise ValueError(f"invalid {subject} DOT header")
+    read_size = -1 if max_row < 0 else max_row + 1
+    while row := stream.readline(read_size):
+        if max_row >= 0 and len(row) > max_row:
+            raise ValueError(f"{subject} DOT row byte limit")
+        if row == b"}\n":
+            if stream.read(1):
+                raise ValueError(f"trailing {subject} DOT data")
+            return
+        match = _ROW.fullmatch(row)
+        if match is None:
+            raise ValueError(f"invalid {subject} DOT row")
+        yield match.groups()
+    raise ValueError(f"missing {subject} DOT trailer")
 
+
+def _canonical_label(label: bytes, subject: str) -> bytes:
+    if not _LABEL.fullmatch(label):
+        raise ValueError(f"{subject} DOT requires explicit canonical labels")
+    return label[2:] if label.startswith(b"@@//") else label
+
+
+def parse_release_query_topology(data: bytes) -> ReleaseQueryTopology:
     names: dict[bytes, bytes] = {}
     nodes: set[bytes] = set()
     edges: set[tuple[bytes, bytes]] = set()
 
     def intern(label: bytes) -> bytes:
-        if not _LABEL.fullmatch(label):
-            raise ValueError("release Query DOT requires explicit canonical labels")
-        if label.startswith(b"@@//"):
-            label = label[2:]
+        label = _canonical_label(label, "release Query")
         known = names.get(label)
         if known is not None:
             return known
@@ -60,18 +78,7 @@ def parse_release_query_topology(data: bytes) -> ReleaseQueryTopology:
         names[label] = label
         return label
 
-    for row in stream:
-        if row == b"}\n":
-            if stream.read(1):
-                raise ValueError("trailing release Query DOT data")
-            if _ROOT not in nodes or len(nodes) != len(names):
-                raise ValueError("release Query DOT lacks the root or an endpoint declaration")
-            return ReleaseQueryTopology(hashlib.sha256(data).hexdigest(), len(data),
-                                        frozenset(nodes), frozenset(edges))
-        match = _ROW.fullmatch(row)
-        if match is None:
-            raise ValueError("invalid release Query DOT row")
-        first, second = match.groups()
+    for first, second in _unfactored_rows(data, "release Query"):
         source = intern(first)
         if second is None:
             if source in nodes:
@@ -85,7 +92,10 @@ def parse_release_query_topology(data: bytes) -> ReleaseQueryTopology:
         if edge in edges or source == destination:
             raise ValueError("duplicate or reflexive release Query DOT edge")
         edges.add(edge)
-    raise ValueError("missing release Query DOT trailer")
+    if _ROOT not in nodes or len(nodes) != len(names):
+        raise ValueError("release Query DOT lacks the root or an endpoint declaration")
+    return ReleaseQueryTopology(hashlib.sha256(data).hexdigest(), len(data),
+                                frozenset(nodes), frozenset(edges))
 
 
 def _missing(expected, actual):

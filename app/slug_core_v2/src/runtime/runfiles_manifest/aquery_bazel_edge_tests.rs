@@ -10,6 +10,8 @@ use super::DeclaredEdge;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::cargo_build_script_fields as cargo_fields;
 #[cfg(feature = "installed-cquery-diagnostic")]
+use super::edges::ConfigurationTokens;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::EdgeAction;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::EdgeGraph;
@@ -554,14 +556,22 @@ fn repeated_source_symlink(
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_edges(bytes: &[u8]) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false).map(|(graph, _)| graph)
+    collect_bazel_edges_with_configurations(bytes, None)
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_edges_with_configurations(
+    bytes: &[u8],
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+) -> Result<EdgeGraph, String> {
+    collect_bazel_projection(bytes, false, configuration_tokens).map(|(graph, _)| graph)
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -572,6 +582,7 @@ pub(super) fn collect_bazel_cargo_fields(
 fn collect_bazel_projection(
     bytes: &[u8],
     capture_cargo: bool,
+    configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<
     (
         EdgeGraph,
@@ -703,6 +714,24 @@ fn collect_bazel_projection(
         });
     }
 
+    if let Some(tokens) = configuration_tokens {
+        for action in &actions {
+            if action.config_id == 0 || tokens.contains(action.config_id) {
+                continue;
+            }
+            let configuration = lookup(&index.configs, action.config_id as u32, "configuration")?;
+            // KnownConfigurations uses the BEP configuration ID, the same
+            // BuildOptions checksum Cquery uses for the configured target.
+            let checksum = text(configuration, "checksum")?;
+            let mut digest = [0; 32];
+            if checksum.bytes().any(|byte| byte.is_ascii_uppercase())
+                || hex::decode_to_slice(checksum, &mut digest).is_err()
+            {
+                return Err("invalid full Bazel action configuration checksum".into());
+            }
+            tokens.record(action.config_id, digest)?;
+        }
+    }
     let mut source_visits = 0;
     let mut source_paths = SourcePaths::default();
     let mut unproduced = HashMap::new();

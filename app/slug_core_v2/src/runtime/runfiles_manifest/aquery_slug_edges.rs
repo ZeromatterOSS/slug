@@ -18,6 +18,7 @@ use slug_identity_v2::PackageIdentifier;
 use slug_identity_v2::TargetName;
 
 use super::cargo_build_script_fields as cargo_fields;
+use super::edges::ConfigurationTokens;
 use super::edges::EdgeAction;
 use super::edges::EdgeGraph;
 use super::edges::InputRef;
@@ -38,20 +39,24 @@ use crate::runtime::aquery_text::text_mnemonic;
 use crate::runtime::spawn_query_inputs::visit_declared_artifacts;
 use crate::runtime::symlink_action_equivalence::admitted_artifact_symlink;
 
-pub(super) fn collect_slug_edges(evaluation: &BuildCommandEvaluation) -> Result<EdgeGraph, String> {
-    collect_slug_projection(evaluation, false).map(|(graph, _)| graph)
+pub(super) fn collect_slug_edges(
+    evaluation: &BuildCommandEvaluation,
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+) -> Result<EdgeGraph, String> {
+    collect_slug_projection(evaluation, false, configuration_tokens).map(|(graph, _)| graph)
 }
 
 pub(super) fn collect_slug_cargo_fields(
     evaluation: &BuildCommandEvaluation,
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_slug_projection(evaluation, true)?;
+    let (graph, capture) = collect_slug_projection(evaluation, true, None)?;
     Ok((graph, capture.expect("capture requested")))
 }
 
 fn collect_slug_projection(
     evaluation: &BuildCommandEvaluation,
     capture_cargo: bool,
+    configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<
     (
         EdgeGraph,
@@ -146,6 +151,14 @@ fn collect_slug_projection(
         }
     }
 
+    if let Some(tokens) = configuration_tokens {
+        for (key, id) in configs {
+            let configuration = key
+                .slug_configuration()
+                .expect("native configuration checked");
+            tokens.record(id, *configuration.projection().as_bytes())?;
+        }
+    }
     let mut input_work = 0;
     let mut membership_storage = MembershipStorage::default();
     let mut sources = SlugSources::default();
