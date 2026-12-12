@@ -1,5 +1,6 @@
 //! Exact frozen CrateInfo shells and edge-free fields from the sealed provider.
 
+use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
@@ -25,6 +26,7 @@ use super::write_crate_label;
 #[path = "sealed_build_info.rs"]
 mod build_info;
 
+const MAX_ALLOCATOR_ATTEMPTS: usize = 128;
 const MAX_ORIGINALS: usize = 8_192;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
@@ -49,6 +51,7 @@ struct Originals {
     source_members: usize,
     source_bytes: usize,
     build_info: build_info::Budget,
+    allocator_attempts: usize,
 }
 
 #[derive(Default)]
@@ -113,7 +116,101 @@ fn descriptor_error(_: PublishedValueError) -> GraphReceiptError {
     GraphReceiptError::Unsupported("invalid sealed CrateInfo descriptor")
 }
 
+pub(super) struct AllocatorArchive {
+    provider: u32,
+    file: u32,
+    artifact: AnalysisArtifact,
+}
+
+impl AllocatorArchive {
+    pub(super) fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Written {
+        value.record(1, |row| {
+            row.field(1, |value| value.u32(self.provider))?;
+            row.field(2, |value| {
+                super::write_crate_artifact(value, &self.artifact, configurations, Some(self.file))
+            })
+        })
+    }
+}
+
 impl SealedCrateFields {
+    pub(super) fn capture_allocator_archive(
+        &mut self,
+        provider: &ProviderOccurrence,
+    ) -> Result<Option<AllocatorArchive>, GraphReceiptError> {
+        use super::build_info_shapes::PROVIDERS_SOURCE;
+        const INVALID: GraphReceiptError =
+            GraphReceiptError::Unsupported("invalid sealed allocator descriptor");
+        if !provider.identity().user_id().is_some_and(|id| {
+            id.source_label() == PROVIDERS_SOURCE
+                && id.exported_name() == "AllocatorLibrariesImplInfo"
+        }) || !provider.has_schema()
+            || provider.fields().len() != 1
+            || provider.field("static_archive").is_none()
+        {
+            return Ok(None);
+        }
+        let Some(origin) = provider.original_origin() else {
+            return Ok(None);
+        };
+        let PublishedNode::Provider(row) = origin.node() else {
+            return Err(INVALID);
+        };
+        if !row.has_schema
+            || row.files_to_run.is_some()
+            || row.identity.as_ref() != provider.identity()
+            || !row
+                .names
+                .iter()
+                .map(|name| name.as_str())
+                .eq(["static_archive"])
+        {
+            return Ok(None);
+        }
+        let edges = origin.arena().edges(row.values).map_err(|_| INVALID)?;
+        if edges.len() != 1 {
+            return Err(INVALID);
+        }
+        let file = origin
+            .arena()
+            .resolve(edges.iter().next().ok_or(INVALID)?)
+            .map_err(|_| INVALID)?;
+        let PublishedNode::Native(atom) = file.node() else {
+            return Ok(None);
+        };
+        // rustc.bzl passes either the staticlib output or the .a artifact
+        // made by actions.declare_file, including its symlink producer.
+        let AnalysisValueKind::Artifact(artifact @ AnalysisArtifact::Derived { output, .. }) =
+            atom.value().kind()
+        else {
+            return Ok(None);
+        };
+        if output.kind() != ActionOutputKind::File || atom.value().original_origin().is_some() {
+            return Ok(None);
+        }
+        if self.0.is_none() {
+            self.0 = Some(Originals::new()?);
+        }
+        let originals = self.0.as_mut().expect("original proof bank admitted");
+        if originals.allocator_attempts == MAX_ALLOCATOR_ATTEMPTS {
+            return Ok(None);
+        }
+        originals.allocator_attempts += 1;
+        let Some((provider, file)) = originals.ordinal(origin)?.zip(originals.ordinal(&file)?)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(AllocatorArchive {
+            provider,
+            file,
+            artifact: artifact.clone(),
+        }))
+    }
+
     pub(super) fn capture(
         &mut self,
         provider: &ProviderOccurrence,
@@ -201,6 +298,7 @@ impl Originals {
             source_members: MAX_SOURCE_MEMBERS,
             source_bytes: MAX_SOURCE_ENCODED_BYTES,
             build_info: build_info::Budget::new(),
+            allocator_attempts: 0,
         })
     }
 
@@ -756,6 +854,138 @@ mod tests {
         assert!(digest(anchors, false, true, false, tree).is_some());
         assert!(digest(anchors, false, false, true, tree).is_none());
         assert!(digest(anchors, false, false, false, ActionOutputKind::File).is_none());
+    }
+
+    #[test]
+    fn allocator_archive_receipt_requires_exact_frozen_aliases_and_present_file() {
+        use slug_build_api_v2::ActionOutput;
+        use slug_build_api_v2::AnalysisConfiguredTargetKey;
+        use slug_build_api_v2::DerivedArtifactRoot;
+        use slug_build_api_v2::ProviderId;
+        use slug_build_api_v2::ProviderIdentity;
+        use slug_configuration_v2::HostPathFlavor;
+        use slug_configuration_v2::SlugConfiguration;
+        use slug_configuration_v2::native::host::AutoCpuToken;
+        use slug_configuration_v2::native::host::HostConversionInputs;
+        use slug_identity_v2::CanonicalLabel;
+
+        use super::super::build_info_shapes::PROVIDERS_SOURCE;
+
+        let host = HostConversionInputs::new(
+            Some(AutoCpuToken::K8),
+            Some(HostPathFlavor::Unix),
+            None,
+            Arc::from([]),
+            Arc::from([]),
+        )
+        .unwrap();
+        let config = SlugConfiguration::default_target(&host).unwrap();
+        let root = DerivedArtifactRoot::bin(config.clone()).unwrap();
+        let artifact = |name, kind| {
+            let owner = AnalysisConfiguredTargetKey::new(
+                CanonicalLabel::parse(name).unwrap(),
+                config.canonical_bytes_backing().clone(),
+            );
+            AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner,
+                output: ActionOutput::new(root.clone(), "pkg/libarchive.a", kind),
+            })
+        };
+        let provider = |source, anchors, payload: AnalysisValue| {
+            let mut builder = PublishedValueArenaBuilder::new();
+            let file = builder.reserve().unwrap();
+            let provider = builder.reserve().unwrap();
+            let leaf = if matches!(payload.kind(), AnalysisValueKind::None) {
+                builder.none_leaf().unwrap()
+            } else {
+                PublishedNode::Native(builder.native_atom(payload.clone()).unwrap())
+            };
+            builder.set_node(file, leaf).unwrap();
+            let values = builder.append_edges(&[PublishedEdge::Local(file)]).unwrap();
+            let identity = ProviderIdentity::user(
+                ProviderId::new(source, "AllocatorLibrariesImplInfo").unwrap(),
+            );
+            builder
+                .set_node(
+                    provider,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: identity.into(),
+                        has_schema: true,
+                        names: ["static_archive".into()].into(),
+                        values,
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+            for node in [file, provider] {
+                builder
+                    .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+                    .unwrap();
+            }
+            builder
+                .seal(Arc::new(Anchors(anchors)))
+                .unwrap()
+                .value(provider)
+                .unwrap()
+                .project_provider([("static_archive", payload)])
+                .unwrap()
+        };
+        let digest = |first, second, second_owner, second_kind| {
+            let mut originals = SealedCrateFields::default();
+            let mut configurations = ReceiptConfigurations::default();
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Cquery,
+                "allocator_archive_test",
+                GraphReceiptLimits::new(2, 64, 4096, 8),
+            )
+            .unwrap();
+            for provider in [
+                provider(
+                    PROVIDERS_SOURCE,
+                    first,
+                    artifact("@@//pkg:owner", ActionOutputKind::File),
+                ),
+                provider(
+                    PROVIDERS_SOURCE,
+                    second,
+                    artifact(second_owner, second_kind),
+                ),
+            ] {
+                let archive = originals.capture_allocator_archive(&provider).unwrap()?;
+                writer
+                    .record(10, |row| {
+                        row.field(1, |value| archive.write(value, &mut configurations))
+                    })
+                    .unwrap();
+            }
+            Some(writer.finish().unwrap())
+        };
+        let file = ActionOutputKind::File;
+        let owner = "@@//pkg:owner";
+        let shared = digest([1, 2], [1, 3], owner, file);
+        assert!(shared.is_some());
+        assert_eq!(shared, digest([21, 22], [21, 23], owner, file));
+        assert_ne!(shared, digest([1, 2], [4, 3], owner, file));
+        assert_ne!(shared, digest([1, 2], [1, 2], owner, file));
+        assert_ne!(shared, digest([1, 2], [1, 3], "@@//pkg:other", file));
+        assert!(digest([1, 2], [1, 3], owner, ActionOutputKind::Directory).is_none());
+
+        let mut originals = SealedCrateFields::default();
+        for unsupported in [
+            provider(
+                "@@other+//rust/private:providers.bzl",
+                [1, 2],
+                artifact(owner, file),
+            ),
+            provider(PROVIDERS_SOURCE, [1, 2], AnalysisValue::none()),
+        ] {
+            assert!(
+                originals
+                    .capture_allocator_archive(&unsupported)
+                    .unwrap()
+                    .is_none()
+            );
+        }
     }
 
     #[test]

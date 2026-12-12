@@ -7,6 +7,8 @@ import re
 
 DIGEST_PREFIX = b'{"slug_graph_receipt":'
 COVERAGE_PREFIX = b'{"slug_graph_coverage":'
+REFUSAL_PREFIX = b'{"slug_graph_receipt_refusal":'
+CQUERY_REFUSAL_COVERAGE = "configured_graph_receipt_unprojected"
 RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
 RUSTC_PARAMETER_COVERAGE_PREFIX = b'{"slug_rustc_parameter_coverage":'
 RUSTC_PARAMETER_REFUSALS = {
@@ -31,20 +33,39 @@ def _unique_object(pairs):
 
 
 def decode_sections(stderr, verb):
+    sections, coverage, _ = decode_graph_sidecar(stderr, verb)
+    return sections, coverage
+
+
+def decode_graph_sidecar(stderr, verb):
     if verb not in ("query", "cquery", "aquery"):
         raise ValueError("invalid graph receipt verb")
     receipts = {}
     coverage = None
+    refusal = None
     bytes_seen = 0
     encoded_bytes = 0
     for line in BytesIO(stderr):
-        if not line.startswith((DIGEST_PREFIX, COVERAGE_PREFIX)):
+        if not line.startswith((DIGEST_PREFIX, COVERAGE_PREFIX, REFUSAL_PREFIX)):
             continue
         bytes_seen += len(line)
         if (bytes_seen > MAX_RECEIPT_BYTES
                 or line.startswith(DIGEST_PREFIX) and len(receipts) == MAX_SECTIONS):
             raise ValueError("graph receipt exceeds the section or byte bound")
+        if line.startswith(REFUSAL_PREFIX) and len(line) > 1024:
+            raise ValueError("oversized graph receipt refusal")
         envelope = json.loads(line, object_pairs_hook=_unique_object)
+        if line.startswith(REFUSAL_PREFIX):
+            if (refusal is not None or verb != "cquery"
+                    or set(envelope) != {"slug_graph_receipt_refusal"}):
+                raise ValueError("duplicate or invalid graph receipt refusal")
+            refusal = envelope["slug_graph_receipt_refusal"]
+            if (not isinstance(refusal, dict) or set(refusal) != {"version", "verb", "message"}
+                    or type(refusal["version"]) is not int or refusal["version"] != 1
+                    or refusal["verb"] != verb or not isinstance(refusal["message"], str)
+                    or not refusal["message"]):
+                raise ValueError("invalid graph receipt refusal schema")
+            continue
         if line.startswith(COVERAGE_PREFIX):
             if coverage is not None or set(envelope) != {"slug_graph_coverage"}:
                 raise ValueError("duplicate or invalid graph coverage envelope")
@@ -83,7 +104,13 @@ def decode_sections(stderr, verb):
         receipts[section] = {name: receipt[name] for name in (
             "sha256", "rows", "visits", "encoded_bytes",
         )}
-    return receipts, coverage or {}
+    coverage = coverage or {}
+    if CQUERY_REFUSAL_COVERAGE in coverage:
+        if coverage[CQUERY_REFUSAL_COVERAGE] != 1 or refusal is None:
+            raise ValueError("configured receipt refusal is missing or inconsistent")
+    elif refusal is not None:
+        raise ValueError("configured receipt refusal lacks its incomplete coverage")
+    return receipts, coverage, refusal
 
 
 def decode_rustc_parameter_projection(stderr):

@@ -150,7 +150,7 @@ pub(super) fn write_empty_instrumented_files(
     Ok(true)
 }
 
-fn write_slot(
+pub(super) fn write_slot(
     writer: &mut GraphReceiptWriter,
     tag: u16,
     node: u32,

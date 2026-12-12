@@ -151,6 +151,30 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(refused["crate_info_shapes_after_refusal"], shape)
         self.assertNotIn("typed", refused)
         self.assertNotIn("sha256", refused)
+
+        coverage = json_line({"slug_graph_coverage": {
+            "version": 1, "verb": "cquery", "configured_graph_receipt_unprojected": 1,
+        }})
+        refusal = {"version": 1, "verb": "cquery", "message": "writer visits 1150000/1150000"}
+        receipt_refusal = json_line({"slug_graph_receipt_refusal": refusal})
+        dot = b"digraph result {}\n"
+        optional = public_bootstrap.graph_capture(
+            mock.Mock(return_value=subprocess.CompletedProcess(
+                [], 0, dot, valid + coverage + receipt_refusal,
+            )),
+            [], [], stage="stage1", report=mock.Mock(), typed=True, verbs=("cquery",),
+        )["cquery"]
+        partial = optional["typed"]
+        self.assertEqual(optional["sha256"], hashlib.sha256(dot).hexdigest())
+        self.assertEqual(optional["crate_info_shapes_after_refusal"], shape)
+        self.assertEqual(partial["refusal"], refusal)
+        self.assertEqual(partial["sections"], {})
+        observed = (partial["sections"], partial["coverage"])
+        self.assertFalse(typed.compare_graph_evidence("cquery", observed, observed)["matches"])
+        for inconsistent in (coverage, receipt_refusal, coverage + receipt_refusal * 2):
+            with self.assertRaises(ValueError):
+                typed.decode_sections(inconsistent, "cquery")
+
         too_many_carriers = census(dict(shape, original_carriers=32_768))
         with self.assertRaises(ValueError):
             typed.decode_crate_info_shapes(too_many_carriers, None, diagnostic_only=True)

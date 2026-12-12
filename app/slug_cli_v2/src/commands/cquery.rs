@@ -142,13 +142,11 @@ pub(super) fn run_with_startup(argv: Vec<String>, startup: RuntimeStartup) -> i3
                 format_cquery_starlark_file(evaluation, &name, &source)
             }
             CqueryOutput::Graph => {
-                let mut stderr = String::new();
-                if request.slug_graph_receipt
-                    && let Err(error) = evaluation.write_bootstrap_graph_receipt_stderr(&mut stderr)
-                {
-                    stderr.push_str(&cquery_error_json(&error, "one-shot"));
-                    return TerminalOutput::new(error.exit_code(), String::new(), stderr);
-                }
+                let stderr = if request.slug_graph_receipt {
+                    evaluation.bootstrap_graph_sidecar_stderr()
+                } else {
+                    String::new()
+                };
                 TerminalOutput::new(0, evaluation.graph_stdout(), stderr)
             }
         },

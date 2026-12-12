@@ -433,25 +433,42 @@ fn write_node_key(
     key: &ConfiguredNodeKey,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
-    value.record(1, |record| {
-        record.field(1, |value| write_label(value, key.label()))?;
-        record.field(2, |value| match key.configured_target() {
-            None => value.absent(),
-            Some(key) => value.present(|value| {
-                value.record(1, |record| {
-                    let id = register_node_configuration(key, configurations)?;
-                    record.field(1, |value| value.u32(id))?;
-                    record.field(2, |value| value.boolean(key.should_apply_rule_transition()))?;
-                    record.field(3, |value| {
-                        write_optional_label(
-                            value,
-                            key.toolchain_execution_platform().map(Arc::as_ref),
-                        )
-                    })
-                })
-            }),
+    let configured = key
+        .configured_target()
+        .map(|key| {
+            register_node_configuration(key, configurations).map(|id| {
+                (
+                    id,
+                    key.should_apply_rule_transition(),
+                    key.toolchain_execution_platform().map(Arc::as_ref),
+                )
+            })
         })
-    })
+        .transpose()?;
+    write_packed_node_key(value, key.label(), configured)
+}
+
+fn write_packed_node_key(
+    value: GraphReceiptValue<'_>,
+    label: &CanonicalLabel,
+    configured: Option<(u32, bool, Option<&CanonicalLabel>)>,
+) -> Written {
+    let Some((id, transition, platform)) = configured else {
+        return write_packed_label_prefixed(value, label, &[0]);
+    };
+    let mut prefix = [1, u8::from(transition), 0, 0, 0, 0];
+    prefix[2..].copy_from_slice(&id.to_be_bytes());
+    match platform {
+        None => write_packed_label_prefixed(value, label, &prefix),
+        // A record distinguishes the optional platform from the scalar
+        // no-platform key. Both labels retain all four independent parts.
+        Some(platform) => value.record(1, |row| {
+            row.field(1, |value| {
+                write_packed_label_prefixed(value, label, &prefix)
+            })?;
+            row.field(2, |value| write_packed_label_prefixed(value, platform, &[]))
+        }),
+    }
 }
 
 fn write_exec_group(value: GraphReceiptValue<'_>, group: &ConfiguredExecGroup) -> Written {
@@ -571,30 +588,116 @@ fn attribute_flags(edge: &ConfiguredEdge, hidden: bool) -> u8 {
     hidden | (origin << 1) | (u8::from(edge.implicit()) << 3)
 }
 
+fn write_selected_exec_attribute(
+    value: GraphReceiptValue<'_>,
+    endpoint: [u8; 4],
+    flags: u8,
+    index: u32,
+    attribute: &str,
+    group: &ConfiguredExecGroup,
+) -> Written {
+    // The attribute is followed by the selected group payload, so its length
+    // is explicit. The automatic group has the same four exact components as
+    // write_label, including absent versus present mapping provenance.
+    let attribute_len = u32::try_from(attribute.len())
+        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    let mut header = [0; 14];
+    header[..4].copy_from_slice(&endpoint);
+    header[4..6].copy_from_slice(&[16, flags]);
+    header[6..10].copy_from_slice(&index.to_be_bytes());
+    header[10..].copy_from_slice(&attribute_len.to_be_bytes());
+    let attribute = attribute.as_bytes();
+    match group {
+        ConfiguredExecGroup::Default => value.bytes_parts([&header, &[1], attribute]),
+        ConfiguredExecGroup::Named(name) => {
+            value.bytes_parts([&header, &[2], attribute, name.as_bytes()])
+        }
+        ConfiguredExecGroup::Automatic(label) => {
+            let ([repo, package, target], mapping) = label_components(label);
+            let lengths =
+                packed_crate_text_lengths([Some(repo), Some(package), Some(target), mapping])?;
+            value.bytes_parts([
+                &header,
+                &[3],
+                attribute,
+                lengths.as_flattened(),
+                repo.as_bytes(),
+                package.as_bytes(),
+                target.as_bytes(),
+                mapping.unwrap_or("").as_bytes(),
+            ])
+        }
+    }
+}
+
 fn write_edge(
     value: GraphReceiptValue<'_>,
     edge: &ConfiguredEdge,
     selected_endpoint: Option<u32>,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
-    if let (
-        Some(endpoint),
-        ConfiguredEdgeKind::Attribute {
-            attribute,
-            index,
-            hidden,
-            dependency: ConfiguredAttributeDependency::Target,
-        },
-    ) = (selected_endpoint, edge.kind())
-    {
-        // The byte frame distinguishes this compact selected Target attribute
-        // from a full edge record and bounds the exact trailing attribute name.
-        return value.bytes_parts([
-            &endpoint.to_be_bytes(),
-            &[1, attribute_flags(edge, *hidden)],
-            &index.to_be_bytes(),
-            attribute.as_bytes(),
-        ]);
+    if let Some(endpoint) = selected_endpoint {
+        use ConfiguredEdgeKind::*;
+        let endpoint = endpoint.to_be_bytes();
+        let simple = match edge.kind() {
+            Attribute {
+                attribute,
+                index,
+                hidden,
+                dependency,
+            } => match dependency {
+                ConfiguredAttributeDependency::Target => {
+                    // Keep the existing Target frame, whose trailing bytes are the name.
+                    return value.bytes_parts([
+                        &endpoint,
+                        &[1, attribute_flags(edge, *hidden)],
+                        &index.to_be_bytes(),
+                        attribute.as_bytes(),
+                    ]);
+                }
+                ConfiguredAttributeDependency::Exec(group) => {
+                    return write_selected_exec_attribute(
+                        value,
+                        endpoint,
+                        attribute_flags(edge, *hidden),
+                        *index,
+                        attribute,
+                        group,
+                    );
+                }
+                // Keep the counted sequence of exact output labels and optional group.
+                ConfiguredAttributeDependency::Starlark { .. } => None,
+            },
+            AliasActual { rule_class } => {
+                return value.bytes_parts([
+                    &endpoint,
+                    &[2, u8::from(rule_class.is_some())],
+                    rule_class.as_deref().unwrap_or("").as_bytes(),
+                ]);
+            }
+            GeneratedBy => Some((3, None)),
+            Source => Some((4, None)),
+            DeclaringVisibility => Some((5, None)),
+            PackageGroupInclude { index } => Some((6, Some(*index))),
+            ToolchainRequirement => Some((7, None)),
+            SelectedToolchainImplementation => Some((8, None)),
+            CandidateExecutionPlatform { index } => Some((9, Some(*index))),
+            HostPlatform => Some((10, None)),
+            PlatformConstraint { index } => Some((11, Some(*index))),
+            ConstraintSetting => Some((12, None)),
+            FunctionTransitionAllowlist => Some((13, None)),
+            SelectorCondition => Some((14, None)),
+            PackageDefaultVisibility => Some((15, None)),
+        };
+        if let Some((tag, index)) = simple {
+            // The distinct kind determines whether a fixed-width slot follows.
+            let index = index.map(u32::to_be_bytes);
+            return value.bytes_parts([
+                &endpoint,
+                &[tag],
+                index.as_ref().map_or(&[][..], |bytes| bytes.as_slice()),
+            ]);
+        }
     }
     value.record(1, |row| {
         // Each selected row already declares its complete key. Only endpoints
@@ -662,10 +765,10 @@ fn packed_crate_text_lengths<const N: usize>(
 }
 
 fn write_crate_label(value: GraphReceiptValue<'_>, label: &CanonicalLabel) -> Written {
-    write_crate_label_prefixed(value, label, &[])
+    write_packed_label_prefixed(value, label, &[])
 }
 
-fn write_crate_label_prefixed(
+fn write_packed_label_prefixed(
     value: GraphReceiptValue<'_>,
     label: &CanonicalLabel,
     prefix: &[u8],
@@ -701,9 +804,9 @@ fn write_crate_artifact(
             Some(occurrence) => {
                 let mut prefix = [1; 5];
                 prefix[1..].copy_from_slice(&occurrence.to_be_bytes());
-                write_crate_label_prefixed(value, label, &prefix)
+                write_packed_label_prefixed(value, label, &prefix)
             }
-            None => write_crate_label_prefixed(value, label, &[3]),
+            None => write_packed_label_prefixed(value, label, &[3]),
         },
         AnalysisArtifact::Derived { owner, output } => {
             let kind = match output.kind() {
@@ -1257,6 +1360,12 @@ impl CqueryCommandEvaluation {
         Ok(stderr)
     }
 
+    /// Render optional qualification evidence for an otherwise accepted graph.
+    #[doc(hidden)]
+    pub fn bootstrap_graph_sidecar_stderr(&self) -> String {
+        cquery_graph_sidecar(|stderr| self.write_bootstrap_graph_receipt_stderr(stderr))
+    }
+
     /// Append a completed graph receipt, or a completed shape census on error.
     /// The caller retains the original error and owns terminal rendering.
     #[doc(hidden)]
@@ -1266,6 +1375,33 @@ impl CqueryCommandEvaluation {
     ) -> Result<(), CqueryCommandError> {
         append_cquery_graph_receipt(stderr, |completed| cquery_receipt(self, completed))
     }
+}
+
+fn cquery_graph_sidecar(
+    project: impl FnOnce(&mut String) -> Result<(), CqueryCommandError>,
+) -> String {
+    let mut stderr = String::new();
+    if let Err(error) = project(&mut stderr) {
+        let message = json_escape(&error.to_string());
+        let message = if message.len() <= 768 {
+            message.as_str()
+        } else {
+            "configured graph receipt refused"
+        };
+        writeln!(
+            stderr,
+            r#"{{"slug_graph_coverage":{{"version":{},"verb":"cquery","configured_graph_receipt_unprojected":1}}}}"#,
+            GRAPH_RECEIPT_VERSION,
+        )
+        .unwrap();
+        writeln!(
+            stderr,
+            r#"{{"slug_graph_receipt_refusal":{{"version":{},"verb":"cquery","message":"{}"}}}}"#,
+            GRAPH_RECEIPT_VERSION, message,
+        )
+        .unwrap();
+    }
+    stderr
 }
 
 fn append_cquery_graph_receipt(
@@ -1620,6 +1756,15 @@ fn cquery_receipt(
             }
             if provider_identities
                 .write(|writer| {
+                    if let ProviderValue::Occurrence(provider) = provider
+                        && let Some(archive) =
+                            sealed_crate_fields.capture_allocator_archive(provider)?
+                    {
+                        native_payloads::write_slot(writer, 10, index, ordinal, |value| {
+                            archive.write(value, &mut configurations)
+                        })?;
+                        return Ok(true);
+                    }
                     if native_payloads.write(writer, index, ordinal, provider)? {
                         return Ok(true);
                     }
@@ -1832,6 +1977,35 @@ fn cquery_late_receipt_error_preserves_only_finished_crate_info_census() {
 }
 
 #[test]
+fn cquery_sidecar_reports_exact_visit_refusal_without_a_digest() {
+    let stderr = cquery_graph_sidecar(|stderr| {
+        append_cquery_graph_receipt(stderr, |_| {
+            let mut edges = CqueryReceiptSection::new(
+                RETAINED_EDGES_SECTION,
+                GraphReceiptLimits::new(1, 2, 1024, 4),
+            )?;
+            edges.record(1, |row| row.field(1, |value| value.u32(0)))?;
+            unreachable!("the scalar exceeds the writer visit allowance")
+        })
+    });
+    let rows = stderr
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0]["slug_graph_coverage"]["configured_graph_receipt_unprojected"],
+        1
+    );
+    assert_eq!(
+        rows[1]["slug_graph_receipt_refusal"]["message"],
+        format!(
+            "cquery receipt {RETAINED_EDGES_SECTION}: graph receipt limit exceeded (Visits) (writer visits 2/2)"
+        )
+    );
+}
+
+#[test]
 fn crate_info_shapes_distinguish_target_label_absent_and_empty_roots() {
     use slug_build_api_v2::AnalysisDepset;
     use slug_build_api_v2::AnalysisTargetIdentity;
@@ -2011,6 +2185,63 @@ fn cquery_filtered_receipt_binds_raw_slots_and_the_retained_topology() {
 }
 
 #[test]
+fn cquery_packed_node_key_preserves_full_identity_under_the_visit_cap() {
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let make_label = |spelling, mapping| {
+        ApparentLabel::parse(spelling)
+            .unwrap()
+            .resolve(&RepositoryMapping::new(
+                RepositoryMappingId::new(mapping).unwrap(),
+            ))
+    };
+    let target = make_label("//pkg:node", "target");
+    let platform = make_label("//platforms:exec", "one");
+    let other = make_label("//platforms:exec", "two");
+    let capture = |label: &CanonicalLabel, target, visits| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "packed_node_test",
+            GraphReceiptLimits::new(1, visits, 4096, 12),
+        )?;
+        writer.record(1, |row| {
+            row.field(1, |value| write_packed_node_key(value, label, target))
+        })?;
+        writer.finish()
+    };
+    let bare = capture(&target, Some((0, true, None)), 3).unwrap();
+    assert_eq!(bare.visits, 3);
+    for changed in [
+        capture(&target, None, 3),
+        capture(&target, Some((1, true, None)), 3),
+        capture(&target, Some((0, false, None)), 3),
+        capture(&make_label("//pkg:node", "other"), Some((0, true, None)), 3),
+        capture(
+            &make_label("//pkg:node2", "target"),
+            Some((0, true, None)),
+            3,
+        ),
+        capture(&target, Some((0, true, Some(&platform))), 7),
+    ] {
+        assert_ne!(changed.unwrap().sha256, bare.sha256);
+    }
+    assert_eq!(
+        capture(&target, Some((0, true, None)), 2).unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+    assert_ne!(
+        capture(&target, Some((0, true, Some(&platform))), 7)
+            .unwrap()
+            .sha256,
+        capture(&target, Some((0, true, Some(&other))), 7)
+            .unwrap()
+            .sha256,
+    );
+}
+
+#[test]
 fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
     let digest = |index, target, endpoint, attribute: &str, hidden| {
         let mut configurations = ReceiptConfigurations::default();
@@ -2051,6 +2282,122 @@ fn cquery_edge_receipt_distinguishes_a_repeated_attribute_slot() {
         assert_ne!(selected.sha256, changed.sha256);
     }
     assert_ne!(full.sha256, digest(1, "@@//:other", None, "deps", false).sha256);
+}
+
+#[test]
+fn cquery_selected_edge_kinds_pack_one_value_without_merging_typed_fields() {
+    use ConfiguredEdgeKind::*;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let capture = |kind, visits| {
+        let target = ConfiguredNodeKey::null(CanonicalLabel::parse("@@//:leaf").unwrap());
+        let edge = ConfiguredEdge::new(target, kind);
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "edge_test",
+            GraphReceiptLimits::new(1, visits, 4_096, 12),
+        )
+        .unwrap();
+        writer.record(1, |row| {
+            row.field(1, |value| {
+                write_edge(value, &edge, Some(0), &mut ReceiptConfigurations::default())
+            })
+        })?;
+        writer.finish()
+    };
+    let attribute = |name: &str, index, hidden, dependency| Attribute {
+        attribute: name.into(),
+        index,
+        hidden,
+        dependency,
+    };
+    let exec = |name, index, hidden, group| {
+        attribute(
+            name,
+            index,
+            hidden,
+            ConfiguredAttributeDependency::Exec(group),
+        )
+    };
+    let label = CanonicalLabel::parse("@@//pkg:tool").unwrap();
+    let mapped = ApparentLabel::parse("//pkg:tool")
+        .unwrap()
+        .resolve(&RepositoryMapping::new(
+            RepositoryMappingId::new("map").unwrap(),
+        ));
+    assert_eq!(label.to_string(), mapped.to_string());
+    let mut digests = std::collections::BTreeSet::new();
+    for kind in [
+        attribute("ab", 0, false, ConfiguredAttributeDependency::Target),
+        AliasActual { rule_class: None },
+        AliasActual {
+            rule_class: Some("".into()),
+        },
+        GeneratedBy,
+        Source,
+        DeclaringVisibility,
+        PackageDefaultVisibility,
+        PackageGroupInclude { index: 0 },
+        PackageGroupInclude { index: 1 },
+        ToolchainRequirement,
+        SelectedToolchainImplementation,
+        CandidateExecutionPlatform { index: 0 },
+        HostPlatform,
+        PlatformConstraint { index: 0 },
+        ConstraintSetting,
+        FunctionTransitionAllowlist,
+        SelectorCondition,
+        exec("ab", 0, false, ConfiguredExecGroup::Default),
+        exec("ab", 0, false, ConfiguredExecGroup::Named("".into())),
+        exec("ab", 0, false, ConfiguredExecGroup::Named("c".into())),
+        exec("a", 0, false, ConfiguredExecGroup::Named("bc".into())),
+        exec("ab", 1, false, ConfiguredExecGroup::Named("c".into())),
+        exec("ab", 0, true, ConfiguredExecGroup::Named("c".into())),
+        exec(
+            "ab",
+            0,
+            false,
+            ConfiguredExecGroup::automatic(label.clone()),
+        ),
+        exec(
+            "ab",
+            0,
+            false,
+            ConfiguredExecGroup::automatic(mapped.clone()),
+        ),
+    ] {
+        let digest = capture(kind, 3).unwrap();
+        assert_eq!(digest.visits, 3);
+        assert!(digests.insert(digest.sha256));
+    }
+    assert_eq!(
+        capture(Source, 2).unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+
+    let starlark = |outputs, exec_group| {
+        attribute(
+            "ab",
+            0,
+            false,
+            ConfiguredAttributeDependency::Starlark {
+                outputs,
+                exec_group,
+            },
+        )
+    };
+    let ordered = Arc::from([label.clone(), mapped.clone()]);
+    let retained = capture(starlark(Arc::clone(&ordered), None), 128).unwrap();
+    assert!(retained.visits > 3);
+    for kind in [
+        starlark(Arc::from([mapped, label.clone()]), None),
+        starlark(Arc::from([label.clone(), label]), None),
+        starlark(ordered, Some(ConfiguredExecGroup::Default)),
+    ] {
+        assert_ne!(retained.sha256, capture(kind, 128).unwrap().sha256);
+    }
 }
 
 #[test]

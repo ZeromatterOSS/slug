@@ -40,9 +40,8 @@ from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
     compare_graph_evidence, decode_crate_info_shapes, decode_native_default_auxiliary,
-    decode_omission_samples,
-    decode_rustc_parameter_projection,
-    decode_sections, rustc_parameter_matches,
+    decode_graph_sidecar, decode_omission_samples,
+    decode_rustc_parameter_projection, rustc_parameter_matches,
 )
 
 
@@ -515,8 +514,10 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                     row["bazel_endpoint_topology"] = topology
                 if typed:
                     try:
-                        sections, coverage = decode_sections(result.stderr, verb)
+                        sections, coverage, refusal = decode_graph_sidecar(result.stderr, verb)
                         row["typed"] = {"sections": sections, "coverage": coverage}
+                        if refusal is not None:
+                            row["typed"]["refusal"] = refusal
                     except ValueError as error:
                         row["typed"] = {"error": str(error)[-300:]}
                     if verb == "aquery":
@@ -543,7 +544,8 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                     else:
                         if auxiliary is not None:
                             row["native_default_auxiliary_diagnostics"] = auxiliary
-                refused = result.returncode != 0 and not result.stdout
+                refused = (row.get("typed", {}).get("refusal") is not None
+                           or result.returncode != 0 and not result.stdout)
                 if sections is not None or refused:
                     crate_rows = (sections or {}).get("selected_rules_rust_crate_fields", {}).get("rows")
                     try:
