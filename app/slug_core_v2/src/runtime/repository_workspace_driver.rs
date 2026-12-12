@@ -1224,6 +1224,7 @@ mod native {
     use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
 
     use super::*;
+    use crate::runtime::repository_io::process_views::OperationSelection;
     use crate::runtime::repository_io::reservations::ReservedRepositoryWorkspace;
     use crate::runtime::repository_io::reservations::WorkspaceAdmissionLimits;
     use crate::runtime::repository_physical_root::ArchiveReplay;
@@ -1342,11 +1343,6 @@ mod native {
         // Verified decoded bytes are owned by the request. Each writer still
         // verifies its current pinned input against its own acquisition scope.
         pub(super) command_archive_replay: Option<Arc<ArchiveReplay>>,
-        _credit: ResourceCredit,
-    }
-    struct OperationSelection {
-        requests: Vec<Arc<RepositoryMaterializationRequest>>,
-        epoch: RepositoryMaterializationResultEpoch,
         _credit: ResourceCredit,
     }
     fn physical(error: PhysicalRootError) -> NativeDemandSessionError {
@@ -1752,11 +1748,7 @@ mod native {
                 entries.iter().cloned(),
             )
             .map_err(|_| refusal("workspace selected epoch is invalid"))?;
-            Ok(OperationSelection {
-                requests,
-                epoch,
-                _credit: credit,
-            })
+            Ok(OperationSelection::new(requests, epoch, credit))
         }
         /// Validate the whole General/Source frontier. Only reservations this
         /// dispatch can issue use live root capacity in this stage.
@@ -2092,8 +2084,7 @@ mod native {
                                     token,
                                     command,
                                     request,
-                                    &selected.requests,
-                                    &selected.epoch,
+                                    selected,
                                     demand.declared_sources(),
                                     &self.source_epoch,
                                     &runtime.source_readers,

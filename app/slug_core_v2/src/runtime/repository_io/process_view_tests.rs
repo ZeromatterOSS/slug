@@ -935,6 +935,87 @@ fn native_writer_retirement_packs_archives_and_preserves_live_readers() {
 }
 
 #[test]
+fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
+    const BANK: usize = 16 * 1024 * 1024;
+    const SELECTION_BYTES: usize = 4096;
+    let workspace = NormalizedAbsolutePath::new("/operation-selection").unwrap();
+    let work = Instant::now() + Duration::from_secs(5);
+    let scope = SourceServiceScope::new_for_test(
+        workspace.clone(),
+        work,
+        work + Duration::from_secs(1),
+        SourceServiceLimits::default(),
+    )
+    .unwrap();
+    let bank =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 32, ARCHIVE).unwrap())
+            .unwrap();
+    let actor = RepositoryMaterializer::new_scoped(workspace.clone(), scope.clone()).unwrap();
+    let token = actor.begin().unwrap();
+    actor.preflight_native(token, []).unwrap();
+    actor
+        .begin_general_workspace(
+            token,
+            bank.clone(),
+            RepositoryWorkspaceRetentionLimits::new(128, 16 * 1024 * 1024, ARCHIVE).unwrap(),
+            &scope,
+        )
+        .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+
+    let selection = |workspace| {
+        OperationSelection::new(
+            Vec::new(),
+            RepositoryMaterializationResultEpoch::new(workspace, []).unwrap(),
+            bank.reserve(SELECTION_BYTES, 0, 0).unwrap(),
+        )
+    };
+    let foreign = selection(NormalizedAbsolutePath::new("/foreign-selection").unwrap());
+    assert!(matches!(
+        foreign.into_workspace_snapshot(&actor, token, &scope, &|| true),
+        Err(PhysicalRootError::Reservation)
+    ));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+
+    let selected = selection(workspace);
+    assert_eq!(bank.snapshot().retained_bytes, baseline + SELECTION_BYTES);
+    let snapshot_bytes = std::mem::size_of::<SelectedProcessSources>();
+    let borrowed = actor
+        .selected_process_sources(
+            token,
+            &selected.requests,
+            &selected.epoch,
+            &[],
+            &scope,
+            &|| true,
+        )
+        .unwrap();
+    let combined = bank.snapshot().retained_bytes;
+    assert_eq!(combined, baseline + SELECTION_BYTES + snapshot_bytes + 4096);
+    borrowed.recheck(&actor).unwrap();
+    drop(borrowed);
+
+    let snapshot = selected
+        .into_workspace_snapshot(&actor, token, &scope, &|| true)
+        .unwrap();
+    let retained = bank.snapshot().retained_bytes;
+    assert_eq!(retained, baseline + snapshot_bytes);
+    assert_eq!(combined - retained, SELECTION_BYTES + 4096);
+    let next = bank
+        .reserve(BANK - baseline - snapshot_bytes, 0, 0)
+        .unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, BANK);
+    assert!(matches!(
+        bank.reserve(1, 0, 0),
+        Err(PhysicalRootError::ResourceLimit { .. })
+    ));
+    snapshot.recheck(&actor).unwrap();
+    drop((next, snapshot));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+    actor.discard(token).unwrap();
+}
+
+#[test]
 #[ignore = "actual installed helper, layered source and registry-selected Execute"]
 fn native_selected_execute_renews_the_adopted_layered_read_view() {
     use std::io::Read;

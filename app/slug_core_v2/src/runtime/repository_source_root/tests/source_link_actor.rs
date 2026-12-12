@@ -1,5 +1,6 @@
 //! The actor authenticates the complete current epoch separately from the
 //! operation prefix. Available Sources never enlarge that prefix.
+use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_bzlmod_v2::RepositorySourceSnapshotEpoch;
 use slug_bzlmod_v2::RepositoryWorkspaceOperation as Op;
 use slug_bzlmod_v2::RepositoryWorkspaceReadView as View;
@@ -9,6 +10,15 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 
 use super::*;
 use crate::runtime::native_source_access::new_reader_resources;
+use crate::runtime::repository_io::process_views::OperationSelection;
+
+fn empty_operation_selection(
+    resources: &Arc<RepositoryRootResources>,
+    results: &RepositoryMaterializationResultEpoch,
+) -> OperationSelection {
+    let credit = resources.reserve(4096, 0, 0).unwrap();
+    OperationSelection::new(Vec::new(), results.clone(), credit)
+}
 
 #[test]
 #[ignore = "actual CLI + actor exact Source prefix and equal foreign predecessor; finite native supervisor required"]
@@ -91,8 +101,7 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
             token,
             command,
             request,
-            &[],
-            &results,
+            empty_operation_selection(&resources, &results),
             std::slice::from_ref(a.state()),
             &epoch,
             &readers,
@@ -136,8 +145,7 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
             token,
             command,
             request,
-            &[],
-            &results,
+            empty_operation_selection(&resources, &results),
             std::slice::from_ref(&foreign_source),
             &epoch,
             &readers,
@@ -187,8 +195,7 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
                 token,
                 command,
                 request,
-                &[],
-                &results,
+                empty_operation_selection(&resources, &results),
                 std::slice::from_ref(a.state()),
                 &epoch,
                 &readers,
@@ -443,8 +450,7 @@ fn native_source_link_selected_general_view_requires_its_source_independently_in
                 token,
                 command,
                 request,
-                &[],
-                &results,
+                empty_operation_selection(&resources, &results),
                 std::slice::from_ref(a.state()),
                 &epoch,
                 &readers,

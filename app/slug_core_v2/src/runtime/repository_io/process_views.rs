@@ -11,7 +11,56 @@ use crate::runtime::repository_physical_root::PhysicalRootError;
 use crate::runtime::repository_physical_root::RepositoryPhysicalRoot;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+use crate::runtime::repository_physical_root::ResourceCredit;
 use crate::runtime::repository_physical_root::WorkspaceAllocationPhase;
+
+/// Credited copies presented to the actor for exact association validation.
+pub(in crate::runtime) struct OperationSelection {
+    pub(in crate::runtime) requests: Vec<Arc<RepositoryMaterializationRequest>>,
+    pub(in crate::runtime) epoch: RepositoryMaterializationResultEpoch,
+    _credit: ResourceCredit,
+}
+
+impl OperationSelection {
+    pub(in crate::runtime) fn new(
+        requests: Vec<Arc<RepositoryMaterializationRequest>>,
+        epoch: RepositoryMaterializationResultEpoch,
+        credit: ResourceCredit,
+    ) -> Self {
+        Self {
+            requests,
+            epoch,
+            _credit: credit,
+        }
+    }
+
+    fn into_workspace_snapshot(
+        self,
+        actor: &RepositoryMaterializer,
+        token: RepositorySessionToken,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<SelectedProcessSources, PhysicalRootError> {
+        let mut snapshot =
+            actor.selected_process_sources(token, &self.requests, &self.epoch, &[], scope, active)?;
+        // The actor snapshot owns and charges its selected roots and rows.
+        // Retire the no-longer-read input copies before admitting Source links.
+        drop(self);
+        if snapshot.entries.capacity() == 0
+            && snapshot.rows.capacity() == 0
+            && snapshot.source_rows.capacity() == 0
+            && snapshot.current_sources.is_none()
+        {
+            // The epoch and comparison scratch have retired. Only the inline
+            // snapshot and shared guards remain, with any later Source snapshot
+            // carrying its own native reader credit.
+            snapshot
+                ._credit
+                .shrink_retained_to(std::mem::size_of::<SelectedProcessSources>())?;
+        }
+        Ok(snapshot)
+    }
+}
 
 pub(in crate::runtime) struct SelectedProcessSources {
     entries: Vec<RepositoryMaterializationEpochEntry>,
@@ -465,8 +514,7 @@ impl RepositoryMaterializer {
         token: RepositorySessionToken,
         command: RepositoryWorkspaceCommand,
         request: RepositoryWorkspaceRequest,
-        selected: &[Arc<RepositoryMaterializationRequest>],
-        results: &RepositoryMaterializationResultEpoch,
+        selection: OperationSelection,
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         source_epoch: &slug_bzlmod_v2::RepositorySourceSnapshotEpoch,
         readers: &Arc<crate::runtime::native_source_access::NativeReaderResources>,
@@ -484,8 +532,8 @@ impl RepositoryMaterializer {
         .map_err(|_| PhysicalRootError::Reservation)?;
         // Filesystem links use exact, guarded Source data from this request.
         // Execute still selects its separate current-writer mount handles.
-        let mut snapshot = self
-            .selected_process_sources(token, selected, results, &[], scope, active)
+        let mut snapshot = selection
+            .into_workspace_snapshot(self, token, scope, active)
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SelectedSources)
             })?;
