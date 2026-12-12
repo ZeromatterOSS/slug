@@ -151,7 +151,9 @@ pub(crate) mod tests {
         b"module(name='parent', version='1')\nbazel_dep(name='leaf', version='1', repo_name='leaf_from_parent')\n";
     const GENERATED_PARENT_MODULE: &[u8] = b"module(name='parent', version='1')\ne=use_extension('//:compatibility.bzl','compatibility')\nuse_repo(e, compatibility_repo='compatibility_repo')\n";
     const GENERATED_PARENT_EXTENSION: &[u8] = br#"
-repo=repository_rule(implementation=lambda ctx: None)
+def materialize(ctx):
+    ctx.file('symbols.bzl', "VALUE = 'generated'\n", executable=False)
+repo=repository_rule(implementation=materialize)
 def impl(ctx): repo(name='compatibility_repo')
 compatibility=module_extension(implementation=impl)
 "#;
@@ -1448,6 +1450,12 @@ compatibility=module_extension(implementation=impl)
                     "entry.bzl",
                     Some(b"load('@compatibility_repo//:symbols.bzl', 'VALUE')\nRESULT = VALUE\n"),
                 ),
+                (
+                    "BUILD.bazel",
+                    Some(b"load(':entry.bzl', 'RESULT')\nfilegroup(name = RESULT)\n"),
+                ),
+                ("REPO.bazel", None),
+                (".bazelignore", None),
             ],
         );
         let tracker = Arc::new(DependencyTrace::default());
@@ -1508,6 +1516,8 @@ compatibility=module_extension(implementation=impl)
         .await;
         let label = external_label("", "entry.bzl");
         let legacy_key = ExternalBzlModuleEvalKey::new(route.clone(), label.clone());
+        let package_key =
+            RepositoryPackageLoadObservationKey::new(route.clone(), PackagePath::root());
         let observed_key = ExternalBzlModuleObservationKey::new(route, label);
         let SourcePreparationOutcome::Complete(legacy) = tx.compute(&legacy_key).await.unwrap()
         else {
@@ -1559,6 +1569,142 @@ compatibility=module_extension(implementation=impl)
         assert_no_activation(
             &tracker,
             "observed-host-selected-extension-definition-load-requests:",
+        );
+
+        assert_generated_foreign_load_replay(tx, package_key, observed_key, observed_route).await;
+    }
+
+    async fn assert_generated_foreign_load_replay(
+        mut tx: dice::DiceTransaction,
+        package: RepositoryPackageLoadObservationKey,
+        module: ExternalBzlModuleObservationKey,
+        route: String,
+    ) {
+        use slug_bzlmod_v2::SelectedScratchPayloadBudget;
+        use slug_bzlmod_v2::SelectedScratchPolicy;
+        use slug_bzlmod_v2::SelectedScratchResources;
+        use slug_workspace_v2::ImageDescriptorBudget;
+
+        use crate::SelectedExtensionProcessInput;
+        use crate::SelectedExtensionProcessInputKey;
+        use crate::SelectedScratchPreparationDeadline;
+
+        struct Evaluated {
+            keys: [String; 4],
+            counts: Mutex<[usize; 4]>,
+        }
+        impl ActivationTracker for Evaluated {
+            fn key_activated(
+                &self,
+                key: &DynKey,
+                _: &mut dyn Iterator<Item = &DynKey>,
+                activation: ActivationData,
+            ) {
+                if matches!(activation, ActivationData::Evaluated(_)) {
+                    let key = key.to_string();
+                    if let Some(index) = self.keys.iter().position(|name| name == &key) {
+                        self.counts.lock().unwrap()[index] += 1;
+                    }
+                }
+            }
+        }
+
+        let tracker = Arc::new(Evaluated {
+            keys: [
+                route,
+                package.to_string(),
+                module.to_string(),
+                "semantic-bzl-evaluation:@@parent+//:entry.bzl".to_owned(),
+            ],
+            counts: Mutex::new([0; 4]),
+        });
+        let workspace = NormalizedAbsolutePath::new(WORKSPACE).unwrap();
+        let discovery =
+            SelectedExtensionProcessInput::discover(workspace.dupe(), SelectedScratchPolicy::plain());
+        let resources = SelectedScratchResources::new(
+            SelectedScratchPayloadBudget::new(256 << 20),
+            ImageDescriptorBudget::new(64 << 20),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let data = || {
+            let mut data = UserComputationData {
+                cycle_detector: Some(bzl_load_cycle_detector()),
+                activation_tracker: Some(tracker.clone()),
+                ..Default::default()
+            };
+            data.data.set(RepositoryHostInputTransaction::default());
+            data.data.set(slug_bzlmod_v2::SelectedExtensionDownloadTransaction::empty(
+                workspace.dupe(),
+            ));
+            data.data.set(resources.clone());
+            data.data.set(resources.descriptor_budget().clone());
+            data.data.set(SelectedScratchPreparationDeadline::new(deadline));
+            data.data.set(discovery.dupe());
+            data
+        };
+        let observations = tx.compute(&PathObservationEpochKey).await.unwrap();
+        let mut updater = tx.into_updater();
+        updater
+            .changed_to([(
+                SelectedExtensionProcessInputKey::new(workspace.dupe()),
+                Some(discovery.dupe()),
+            )])
+            .unwrap();
+        updater
+            .changed_to([(
+                slug_bzlmod_v2::RepositoryEnvironmentSnapshotKey::new(workspace.dupe()),
+                slug_bzlmod_v2::RepositoryEnvironmentSnapshot::empty(),
+            )])
+            .unwrap();
+        slug_workspace_v2::inject_path_observation_inputs(
+            &mut updater,
+            &observations,
+            std::iter::empty(),
+        )
+        .unwrap();
+        let mut tx = updater.commit_with_data(data()).await;
+        let SourcePreparationOutcome::Complete(Ok(first)) = tx.compute(&package).await.unwrap()
+        else {
+            panic!("generated foreign BUILD must complete under live discovery");
+        };
+        assert_eq!(
+            first.result().as_ref().as_ref().unwrap().targets[0].name.as_str(),
+            "generated",
+        );
+        let before = *tracker.counts.lock().unwrap();
+        assert!(before[..3].iter().all(|&count| count != 0), "{before:?}");
+
+        let unrelated = PathObservationDemand::new(
+            PathObservationNamespace::Host,
+            NormalizedAbsolutePath::new(format!("{WORKSPACE}/unrelated-build-input")).unwrap(),
+            PathObservationOperation::Lstat,
+        );
+        assert!(observations.get(&unrelated).is_none());
+        let added = PathObservationEpoch::new([(
+            unrelated.dupe(),
+            PathObservationResult::Lstat(PathOperationResult::Missing),
+        )])
+        .unwrap();
+        let version = tx.version();
+        let mut updater = tx.into_updater();
+        slug_workspace_v2::inject_added_path_observation_inputs(
+            &mut updater,
+            &merge_observations(&observations, &added),
+            &[unrelated],
+        )
+        .unwrap();
+        let mut tx = updater.commit_with_data(data()).await;
+        assert_ne!(tx.version(), version);
+        let SourcePreparationOutcome::Complete(Ok(second)) = tx.compute(&package).await.unwrap()
+        else {
+            panic!("generated foreign BUILD must complete after unrelated input append");
+        };
+        assert_eq!(first, second);
+        let after = *tracker.counts.lock().unwrap();
+        assert_eq!(
+            std::array::from_fn::<_, 4, _>(|index| after[index] - before[index]),
+            [1, 1, 1, 0],
+            "canonical route, BUILD loader, .bzl wrapper, semantic evaluator",
         );
     }
 
