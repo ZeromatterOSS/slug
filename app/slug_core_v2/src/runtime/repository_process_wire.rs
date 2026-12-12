@@ -30,9 +30,11 @@ pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 // Header and argv/env/mirror/view counts.
 pub(super) const PLAN_FIXED_BYTES: usize = 42 + 4 * 4;
 const MAX_PLAN_PATH_BYTES: usize = 4096;
+const MAX_METADATA_MIRROR_WIRE_BYTES: usize =
+    MAX_MIRROR_TEXT + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
 // All three path length fields and the largest admitted mirror table.
 const METADATA_PLAN_BASE_WIRE_BYTES: usize =
-    PLAN_FIXED_BYTES + 3 * 4 + MAX_MIRROR_TEXT + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
+    PLAN_FIXED_BYTES + 3 * 4 + MAX_METADATA_MIRROR_WIRE_BYTES;
 const METADATA_PLAN_WIRE_BYTES: usize = METADATA_PLAN_BASE_WIRE_BYTES + 3 * MAX_PLAN_PATH_BYTES;
 // Closed plans have no payload or view tables. Bound the parent plan,
 // encoding or decoding bytes, helper plan, and projected spawn text by
@@ -41,8 +43,10 @@ const METADATA_PLAN_WIRE_BYTES: usize = METADATA_PLAN_BASE_WIRE_BYTES + 3 * MAX_
 // the separate process control allowance.
 const METADATA_PLAN_RETAINED_BYTES: usize = metadata_retained_bytes(METADATA_PLAN_WIRE_BYTES);
 
+pub(super) const METADATA_MIRROR_TABLE_BYTES: usize = 8 * MAX_MIRRORS * 512;
+
 const fn metadata_retained_bytes(wire_bytes: usize) -> usize {
-    (4 * wire_bytes + 8 * MAX_MIRRORS * 512).next_multiple_of(4096)
+    (4 * wire_bytes + METADATA_MIRROR_TABLE_BYTES).next_multiple_of(4096)
 }
 // Packing carries only the ordinary closed metadata and up to 32 framed
 // archive mount coordinates. Account for both processes' plan/codec buffers,
@@ -448,6 +452,28 @@ fn metadata_wire_ceiling(paths: [&[u8]; 3]) -> Option<usize> {
         })
 }
 
+// Both callers either certified the mirror rows during acquisition or ran
+// RunPlan::validate. Keep the original path and aggregate wire ceilings.
+fn metadata_wire_len(paths: [&[u8]; 3], mirrors: &[MirrorEntry]) -> Option<usize> {
+    let ceiling = metadata_wire_ceiling(paths)?;
+    let mut bytes = ceiling.checked_sub(MAX_METADATA_MIRROR_WIRE_BYTES)?;
+    for row in mirrors {
+        let source_bytes = match &row.source {
+            MirrorSource::Bind { .. } => MIRROR_BIND_BYTES,
+            MirrorSource::Symlink(target) => 1 + 4 + target.as_bytes().len(),
+        };
+        bytes = bytes.checked_add(4 + row.name.as_bytes().len() + source_bytes)?;
+    }
+    (bytes <= ceiling).then_some(bytes)
+}
+
+pub(super) fn actual_metadata_plan_allowance(
+    paths: [&[u8]; 3],
+    mirrors: &[MirrorEntry],
+) -> Option<usize> {
+    metadata_wire_len(paths, mirrors).map(metadata_retained_bytes)
+}
+
 fn beneath(value: &[u8], parent: &[u8]) -> bool {
     value == parent
         || value
@@ -671,11 +697,14 @@ impl RunPlan {
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
         let limit = if self.mode.metadata_plan() {
-            metadata_wire_ceiling([
-                self.display.as_bytes(),
-                self.workspace.as_bytes(),
-                self.cwd.as_bytes(),
-            ])
+            metadata_wire_len(
+                [
+                    self.display.as_bytes(),
+                    self.workspace.as_bytes(),
+                    self.cwd.as_bytes(),
+                ],
+                &self.mirrors,
+            )
             .ok_or_else(invalid)?
         } else {
             self.mode.encoded_plan_limit()
@@ -772,6 +801,9 @@ impl RunPlan {
                     item(&mut bytes, path.as_bytes())?;
                 }
             }
+        }
+        if self.mode.metadata_plan() && bytes.len() != limit {
+            return Err(invalid());
         }
         Ok(bytes)
     }

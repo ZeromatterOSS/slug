@@ -170,23 +170,52 @@ fn control_bytes(mode: RunMode) -> usize {
     POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
 }
 
-fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
-    let plan = if mode.metadata_plan()
-        && launch.request().is_none()
-        && launch.selected_process().is_none()
-        && launch.views().is_empty()
-        && launch.selected_overlays().is_empty()
-        && launch.selected_interpreters().is_empty()
+const METADATA_COLLECTION_BYTES: usize =
+    POST_REAP_CONTROL_BYTES + wire::METADATA_MIRROR_TABLE_BYTES;
+
+fn closed_metadata_paths(launch: &impl ProcessLaunch, mode: RunMode) -> Option<[&[u8]; 3]> {
+    if !mode.metadata_plan()
+        || launch.request().is_some()
+        || launch.selected_process().is_some()
+        || !launch.views().is_empty()
+        || !launch.selected_overlays().is_empty()
+        || !launch.selected_interpreters().is_empty()
     {
-        mode.metadata_plan_allowance(
-            launch.display_root().as_path().as_os_str().as_bytes(),
-            launch.workspace().as_path().as_os_str().as_bytes(),
-        )
-    } else {
-        ordinary_plan_allowance(launch, mode, launcher)
-    };
-    plan.map(|bytes| POST_REAP_CONTROL_BYTES + bytes)
+        return None;
+    }
+    let display = launch.display_root().as_path().as_os_str().as_bytes();
+    let workspace = launch.workspace().as_path().as_os_str().as_bytes();
+    mode.metadata_plan_allowance(display, workspace)?;
+    Some([display, workspace, display])
+}
+
+fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
+    if closed_metadata_paths(launch, mode).is_some() {
+        return METADATA_COLLECTION_BYTES;
+    }
+    ordinary_plan_allowance(launch, mode, launcher)
+        .map(|bytes| POST_REAP_CONTROL_BYTES + bytes)
         .unwrap_or_else(|| control_bytes(mode))
+}
+
+fn fund_metadata_plan(
+    resources: &Arc<RepositoryRootResources>,
+    credit: &mut resources::ResourceCredit,
+    paths: [&[u8]; 3],
+    rows: &[wire::MirrorEntry],
+) -> Result<(), PhysicalRootError> {
+    let plan =
+        wire::actual_metadata_plan_allowance(paths, rows).ok_or(PhysicalRootError::Resource)?;
+    let additional = (POST_REAP_CONTROL_BYTES + plan).saturating_sub(credit.bytes.charged_bytes());
+    if additional != 0 {
+        // Use mandatory admission for its existing packed-encoder reclaim.
+        // Absorbing the admitted bytes keeps one Driver custody and debit.
+        credit
+            .bytes
+            .try_absorb(resources.reserve(additional, 0, 0)?.bytes)
+            .map_err(|_| PhysicalRootError::Resource)?;
+    }
+    Ok(())
 }
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered. Spawn can use the
@@ -953,6 +982,20 @@ fn drive<L: ProcessLaunch>(
     #[cfg(all(test, feature = "native-probe-observer"))]
     if let Some(interval) = mirror_interval {
         interval.finish();
+    }
+    if let Some(paths) = closed_metadata_paths(owner, mode) {
+        if stop.load(Ordering::Acquire) {
+            return Err(PhysicalRootError::Inactive);
+        }
+        owner.scope().check()?;
+        fund_metadata_plan(owner.resources(), &mut driver.credit, paths, &rows).map_err(
+            |error| {
+                error.at_workspace_allocation(
+                    owner.scope(),
+                    WorkspaceAllocationPhase::ProcessTemporary(mode),
+                )
+            },
+        )?;
     }
     driver.plan = Some(plan(owner, mode, rows, attempt_nonce)?);
     if stop.load(Ordering::Acquire) {

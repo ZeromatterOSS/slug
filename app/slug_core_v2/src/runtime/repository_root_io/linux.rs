@@ -147,17 +147,29 @@ pub(super) fn read_link(parent: &File, name: &Path, buffer: &mut [u8]) -> io::Re
 
 pub(super) fn read_directory(
     directory: &File,
-    mut visitor: impl FnMut(&CStr) -> io::Result<()>,
+    visitor: impl FnMut(&CStr) -> io::Result<()>,
 ) -> io::Result<()> {
     // Separate description avoids changing the caller's directory offset.
     let enumeration = self::directory(directory, c".")?;
+    visit_open_directory(&enumeration, || Ok(()), false, visitor)
+}
+
+/// Consume the cursor of an already-open directory. The caller must own the
+/// cursor and cover the fixed stack buffer and any storage retained by a visit.
+pub(in crate::runtime) fn visit_open_directory<E: From<io::Error>>(
+    enumeration: &File,
+    mut before_read: impl FnMut() -> Result<(), E>,
+    retry_interrupted: bool,
+    mut visitor: impl FnMut(&CStr) -> Result<(), E>,
+) -> Result<(), E> {
     // Fixed scratch avoids libc DIR's filesystem-sized allocation. Linux's
     // getdents64 ABI has u64 inode, i64 cookie, u16 reclen, u8 type, then a
     // terminated name. Decode lengths without unaligned struct references.
     let mut buffer = [0u8; 8192];
     loop {
+        before_read()?;
         // SAFETY: the directory FD is live and the complete fixed buffer is
-        // writable. EINTR is an error; there is no unbounded retry loop.
+        // writable. An interrupt can be retried only through before_read.
         let count = unsafe {
             libc::syscall(
                 libc::SYS_getdents64,
@@ -167,19 +179,25 @@ pub(super) fn read_directory(
             )
         };
         if count < 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            if retry_interrupted && error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error.into());
         }
         if count == 0 {
             return Ok(());
         }
-        let mut remaining = &buffer[..count as usize];
+        let mut remaining = buffer
+            .get(..count as usize)
+            .ok_or_else(|| super::invalid("oversized rooted directory read"))?;
         while !remaining.is_empty() {
             if remaining.len() < 20 {
-                return Err(super::invalid("truncated rooted directory record"));
+                return Err(super::invalid("truncated rooted directory record").into());
             }
             let size = u16::from_ne_bytes([remaining[16], remaining[17]]) as usize;
             if size < 20 || size > remaining.len() {
-                return Err(super::invalid("invalid rooted directory record length"));
+                return Err(super::invalid("invalid rooted directory record length").into());
             }
             let name = CStr::from_bytes_until_nul(&remaining[19..size])
                 .map_err(|_| super::invalid("unterminated rooted directory name"))?;

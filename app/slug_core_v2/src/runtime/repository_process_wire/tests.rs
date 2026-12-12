@@ -118,13 +118,20 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
         p.env.clear();
         p.views.clear();
         p.index = 0;
+        p.mirrors.push(MirrorEntry {
+            name: c"bin".into(),
+            source: MirrorSource::Symlink(c"usr/bin".into()),
+        });
         let bytes = p.encode().unwrap();
         let paths = p.display.as_bytes().len() * 2 + p.workspace.as_bytes().len();
-        assert_eq!(bytes.capacity(), METADATA_PLAN_BASE_WIRE_BYTES + paths);
+        let bind = 4 + 3 + MIRROR_BIND_BYTES;
+        let link = 4 + 3 + 1 + 4 + 7;
+        assert_eq!(
+            bytes.capacity(),
+            PLAN_FIXED_BYTES + 12 + paths + bind + link
+        );
+        assert_eq!(bytes.capacity(), bytes.len());
         assert!(bytes.capacity() < METADATA_PLAN_WIRE_BYTES);
-        if mode == RunMode::SealArchiveOverlay {
-            assert_eq!(bytes.capacity(), 69_039);
-        }
         assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
         let file = p.sealed_file().unwrap();
         assert_eq!(

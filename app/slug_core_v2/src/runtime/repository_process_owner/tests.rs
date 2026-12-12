@@ -316,6 +316,52 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
 }
 
 #[test]
+fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
+    const BYTES: usize = 4 * 1024 * 1024;
+    let mode = RunMode::InitializeSelectedRuntime;
+    let display = wire::SELECTED_RUNTIME_ROOT.as_bytes();
+    let paths = [display, b"/workspace", display];
+    let rows = [wire::MirrorEntry {
+        name: c"bin".into(),
+        source: wire::MirrorSource::Symlink(c"usr/bin".into()),
+    }];
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, mode.temporary_backing()).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot();
+    let retained = METADATA_COLLECTION_BYTES + 4096;
+    assert!(retained < control_bytes(mode));
+    let held = bank
+        .reserve(BYTES - baseline.retained_bytes - retained, 0, 0)
+        .unwrap();
+    let mut credit = bank
+        .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
+        .unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        fund_metadata_plan(&bank, &mut credit, paths, &rows),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            requested: 4096,
+            ..
+        })
+    ));
+    assert_eq!(credit.bytes.charged_bytes(), METADATA_COLLECTION_BYTES);
+    drop(extra);
+    fund_metadata_plan(&bank, &mut credit, paths, &rows).unwrap();
+    assert_eq!(credit.bytes.charged_bytes(), retained);
+    assert_eq!(bank.snapshot().retained_bytes, BYTES);
+    assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
+    assert_eq!(bank.snapshot().backing_bytes, mode.temporary_backing());
+    drop((credit, held));
+    let retired = bank.snapshot();
+    assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+    assert_eq!(retired.native_fds, baseline.native_fds);
+    assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+}
+
+#[test]
 fn ordinary_process_quote_fits_at_exact_headroom_and_precharges_all_banks() {
     const BYTES: usize = 16 * 1024 * 1024;
     let mode = RunMode::ContinueExecute;

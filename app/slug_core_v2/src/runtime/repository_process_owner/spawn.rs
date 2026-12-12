@@ -21,14 +21,26 @@ struct Row {
 pub(super) struct HostMirror {
     pins: Vec<Pin>,
 }
-struct Directory(*mut libc::DIR);
-impl Drop for Directory {
-    fn drop(&mut self) {
-        unsafe {
-            libc::closedir(self.0);
-        }
+// Collection keeps the staging table while moving its entries into the two
+// final tables. CString storage moves with each row and pays one NUL per item.
+const _: () = assert!(
+    wire::MAX_MIRROR_TEXT
+        + wire::MAX_MIRRORS
+            * (2 + size_of::<Row>() + size_of::<Pin>() + size_of::<wire::MirrorEntry>())
+        <= wire::METADATA_MIRROR_TABLE_BYTES
+);
+
+fn exact_table<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
+    let mut table = Vec::new();
+    table
+        .try_reserve_exact(count)
+        .map_err(|_| PhysicalRootError::Resource)?;
+    if table.capacity() != count {
+        return Err(PhysicalRootError::Resource);
     }
+    Ok(table)
 }
+
 pub(super) fn stat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
     let mut value = MaybeUninit::zeroed();
     if unsafe { libc::fstat(fd.as_raw_fd(), value.as_mut_ptr()) } != 0 {
@@ -67,46 +79,19 @@ impl HostMirror {
         }
         let root = unsafe { File::from_raw_fd(raw) };
         let before = stat(root.as_fd())?;
-        let duplicate = unsafe { libc::fcntl(raw, libc::F_DUPFD_CLOEXEC, 3) };
-        if duplicate < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
-        let directory = unsafe { libc::fdopendir(duplicate) };
-        if directory.is_null() {
-            unsafe {
-                libc::close(duplicate);
-            }
-            return Err(io::Error::last_os_error().into());
-        }
-        let directory = Directory(directory);
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(wire::MAX_MIRRORS)
-            .map_err(|_| PhysicalRootError::Resource)?;
+        let mut rows = exact_table(wire::MAX_MIRRORS)?;
         let mut text = 0usize;
         let mut seen = 0usize;
-        loop {
+        let active = || {
             if stop.load(Ordering::Acquire) {
                 return Err(PhysicalRootError::Inactive);
             }
             scope.check()?;
-            unsafe {
-                *libc::__errno_location() = 0;
-            }
-            let entry = unsafe { libc::readdir(directory.0) };
-            if entry.is_null() {
-                let errno = unsafe { *libc::__errno_location() };
-                if errno == libc::EINTR {
-                    continue;
-                }
-                if errno != 0 {
-                    return Err(io::Error::from_raw_os_error(errno).into());
-                }
-                break;
-            }
-            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-            if name == b"." || name == b".." {
-                continue;
-            }
+            Ok(())
+        };
+        let visit = |entry: &CStr| {
+            active()?;
+            let name = entry.to_bytes();
             seen += 1;
             if seen > wire::MAX_MIRRORS {
                 return Err(PhysicalRootError::Resource);
@@ -122,7 +107,7 @@ impl HostMirror {
                     .selected_root()
                     .is_some_and(|root| name == &root.as_bytes()[1..])
             {
-                continue;
+                return Ok(());
             }
             if name.is_empty() || name.len() > 255 || name.contains(&b'/') {
                 return Err(failure("invalid Host mirror name"));
@@ -131,12 +116,11 @@ impl HostMirror {
                 .checked_add(name.len())
                 .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                 .ok_or(PhysicalRootError::Resource)?;
-            let name = CString::new(name).map_err(|_| failure("invalid Host mirror name"))?;
             let credit = resources.reserve(std::mem::size_of::<Pin>(), 1, 0)?;
             let raw = unsafe {
                 libc::openat(
                     root.as_raw_fd(),
-                    name.as_ptr(),
+                    entry.as_ptr(),
                     libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
                 )
             };
@@ -173,8 +157,9 @@ impl HostMirror {
                     .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                     .ok_or(PhysicalRootError::Resource)?;
                 Some(
-                    CString::new(&scratch[..n as usize])
-                        .map_err(|_| failure("invalid Host link"))?,
+                    CStr::from_bytes_with_nul(&scratch[..=n as usize])
+                        .map_err(|_| failure("invalid Host link"))?
+                        .to_owned(),
                 )
             } else {
                 None
@@ -183,7 +168,7 @@ impl HostMirror {
             if unsafe {
                 libc::fstatat(
                     root.as_raw_fd(),
-                    name.as_ptr(),
+                    entry.as_ptr(),
                     named.as_mut_ptr(),
                     libc::AT_SYMLINK_NOFOLLOW,
                 )
@@ -209,21 +194,23 @@ impl HostMirror {
                 (source, Some(pin))
             };
             rows.push(Row {
-                row: wire::MirrorEntry { name, source },
+                row: wire::MirrorEntry {
+                    name: entry.to_owned(),
+                    source,
+                },
                 pin,
             });
-        }
+            Ok(())
+        };
+        // This FD was just opened and no other owner uses its directory
+        // cursor. Relative stat and pin acquisition do not change it.
+        super::super::super::repository_root_io::visit_open_directory(&root, &active, true, visit)?;
         if !same(&before, &stat(root.as_fd())?) {
             return Err(failure("unstable Host root"));
         }
         rows.sort_unstable_by(|a, b| a.row.name.as_bytes().cmp(b.row.name.as_bytes()));
-        let mut pins = Vec::new();
-        let mut mirrors = Vec::new();
-        pins.try_reserve_exact(rows.iter().filter(|row| row.pin.is_some()).count())
-            .map_err(|_| PhysicalRootError::Resource)?;
-        mirrors
-            .try_reserve_exact(rows.len())
-            .map_err(|_| PhysicalRootError::Resource)?;
+        let mut pins = exact_table(rows.iter().filter(|row| row.pin.is_some()).count())?;
+        let mut mirrors = exact_table(rows.len())?;
         for mut row in rows {
             if mirrors
                 .last()

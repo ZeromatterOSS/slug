@@ -25,6 +25,7 @@ use sha2::Digest;
 use sha2::Sha256;
 
 mod linux;
+pub(super) use linux::visit_open_directory;
 
 pub(super) const FILE_READ_BUFFER_BYTES: usize = 64 * 1024;
 
