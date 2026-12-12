@@ -86,13 +86,13 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-At `32b7fbcc5`, O3 Build has 2,571 cold misses and zero direct-local actions.
-Cleared-output warm Build evicts rustc XZ with 168,062,976 backing bytes still
-needed. The decoder then refuses 67,109,520 retained bytes. Scratch retires.
+At `0d1a098a6`, O3 Build has 2,571 cold misses and zero direct-local actions.
+CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
+Warm archive preparation is 81,268 retained bytes short. The scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-`b6b7f3fc2` Query times out at 5,787 Needs. Cquery hits a row limit after 1,133 CrateInfo carriers.
-Compact Source clears Aquery's backing refusal, then a symlink exceeds retained headroom.
+Query times out after 32.6M visits. Cquery exhausts the artifact definition work limit.
+Aquery's snapshot charge falls to 169,267 bytes, still 77,346 above retained headroom.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
