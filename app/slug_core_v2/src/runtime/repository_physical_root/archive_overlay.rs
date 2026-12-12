@@ -256,6 +256,7 @@ impl SealedArchiveLower {
             request, resources, runtime, distdirs, scope, active,
         )?;
         let replay = capture.replay_owner();
+        let capture = capture.for_first_projection()?;
         let mut projection = None;
         let mut base = runtime.block_on(seal_layer(
             domain.borrow_namespace(),

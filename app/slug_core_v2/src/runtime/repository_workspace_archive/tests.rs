@@ -298,6 +298,8 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
         let root = File::open(destination.path()).unwrap();
         let projected = acquire(scope)
             .unwrap()
+            .for_first_projection()
+            .unwrap()
             .project_first_archive(&root, Some(&replay), scope, &|| true)
             .unwrap();
         assert_eq!(
@@ -475,6 +477,94 @@ fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
         assert_eq!(after.native_fds, parked.native_fds);
         assert_eq!(after.backing_bytes, parked.backing_bytes);
         assert_eq!(scope.first_error(), None);
+    }
+
+    // Reproduce the observed initializer shortage while an authenticated
+    // packed replay is pinned. Only the later root seeding uses decode scratch.
+    const INITIALIZER: usize = 1_589_248;
+    const SHORTAGE: usize = 19_251;
+    let mode = crate::runtime::repository_process_wire::RunMode::InitializeSelectedRuntime;
+    let scratch = IO_SCRATCH + DECODE_CONTROL;
+    for refuse_seed in [true, false] {
+        let work = Instant::now() + Duration::from_secs(5);
+        let scope = SourceServiceScope::new_command(
+            request.reservation().workspace().clone(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+            bank.clone(),
+        )
+        .unwrap();
+        let baseline = bank.snapshot();
+        let input = acquire(&scope, &|| true).unwrap();
+        assert!(matches!(
+            &input.capture,
+            ArchiveInput::Replayed {
+                read: replay::ReplayReadAdmission::Packed { .. },
+                ..
+            }
+        ));
+        let reader_bytes = scope.snapshot().live_buffer_bytes;
+        let used = bank.snapshot().retained_bytes;
+        let pressure = bank
+            .reserve_optional(BANK - used - INITIALIZER + SHORTAGE, 0, 0)
+            .unwrap();
+        let held = bank.snapshot();
+        assert!(matches!(
+            bank.reserve_process_temporary(INITIALIZER, 0, mode),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+            }) if used + requested == limit + SHORTAGE as u64
+        ));
+
+        let input = input.for_first_projection().unwrap();
+        let prepared = bank.snapshot();
+        assert_eq!(prepared.retained_bytes + scratch, held.retained_bytes);
+        assert_eq!(prepared.native_fds + 4, held.native_fds);
+        assert_eq!(prepared.backing_bytes, held.backing_bytes);
+        assert_eq!(scope.snapshot().live_buffer_bytes, reader_bytes);
+        let initializer = bank
+            .reserve_process_temporary(INITIALIZER, 0, mode)
+            .unwrap();
+        drop(initializer);
+
+        let seed = bank.reserve(IO_SCRATCH, 3, 0).unwrap();
+        let projection_bytes = size_of::<FirstArchiveProjection>()
+            + first_pinned_archive(&request).unwrap().strip_prefix().len();
+        let seed_pressure = refuse_seed.then(|| {
+            bank.reserve_optional(
+                BANK - bank.snapshot().retained_bytes + 1 - scratch - projection_bytes,
+                0,
+                0,
+            )
+            .unwrap()
+        });
+        let destination = tempfile::tempdir().unwrap();
+        fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let root = File::open(destination.path()).unwrap();
+        let result = input.project_first_archive(&root, Some(&replay), &scope, &|| true);
+        if refuse_seed {
+            assert!(matches!(
+                result,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+                }) if requested == scratch as u64 && used + requested == limit + 1
+            ));
+            assert!(fs::read_dir(destination.path()).unwrap().next().is_none());
+        } else {
+            let projected = result.unwrap().finish();
+            assert_eq!(projected.outcome().sha256, digest);
+            assert_eq!(projected.outcome().decoded_bytes, tar.len() as u64);
+            assert_eq!(fs::read(destination.path().join("dir/body")).unwrap(), body);
+            assert_eq!(scope.snapshot().source_attempts, 1);
+        }
+        assert_eq!(scope.first_error(), None);
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        drop((seed_pressure, seed, pressure));
+        let retired = bank.snapshot();
+        assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+        assert_eq!(retired.native_fds, baseline.native_fds);
+        assert_eq!(retired.backing_bytes, baseline.backing_bytes);
     }
 }
 

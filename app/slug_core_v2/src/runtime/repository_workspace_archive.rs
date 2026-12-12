@@ -133,7 +133,7 @@ enum ArchiveInput {
         digest: [u8; 32],
         tar: Arc<replay::StoredDecodedTar>,
         watched: bool,
-        _decode: resources::ResourceCredit,
+        decode_credit: resources::ResourceCredit,
         read: replay::ReplayReadAdmission,
     },
 }
@@ -227,6 +227,11 @@ pub(super) fn first_pinned_archive(
     }
     Ok(archive)
 }
+
+/// A verified first Archive carried through initialization of an empty lower.
+/// The replay pin and reader permit remain valid while decode scratch is idle.
+#[repr(transparent)]
+pub(super) struct FirstArchiveCapture<'request>(VerifiedWorkspaceArchiveCapture<'request>);
 
 /// Result of writing a complete first Archive into a verified empty root.
 /// The physical owner must still seal the backing before authorizing reuse.
@@ -358,7 +363,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                         digest,
                         tar,
                         watched,
-                        _decode: decode,
+                        decode_credit: decode,
                         read,
                     },
                     request,
@@ -481,63 +486,30 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         Ok((result, receipt))
     }
 
+    fn reserve_decode_scratch(&self) -> Result<resources::ResourceCredit, PhysicalRootError> {
+        self.resources
+            .reserve(add(IO_SCRATCH, DECODE_CONTROL)?, 4, 0)
+    }
+
     fn reserve_decode(&self) -> Result<Option<resources::ResourceCredit>, PhysicalRootError> {
         match &self.capture {
-            ArchiveInput::Compressed(_) => Ok(Some(self.resources.reserve(
-                add(IO_SCRATCH, DECODE_CONTROL)?,
-                4,
-                0,
-            )?)),
+            ArchiveInput::Compressed(_) => self.reserve_decode_scratch().map(Some),
             ArchiveInput::Replayed { .. } => Ok(None),
         }
     }
 
-    pub(super) fn project_first_archive<'replay>(
-        self,
-        root: &File,
-        replay: Option<&'replay ArchiveReplay>,
-        scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
-    ) -> Result<PendingArchiveProjection<'replay>, PhysicalRootError> {
-        self.check_scope(scope, active)?;
-        if self.request.reservation().workspace() != scope.workspace() {
-            return Err(PhysicalRootError::Reservation);
+    pub(super) fn for_first_projection(
+        mut self,
+    ) -> Result<FirstArchiveCapture<'request>, PhysicalRootError> {
+        first_pinned_archive(self.request)?;
+        if let ArchiveInput::Replayed { decode_credit, .. } = &mut self.capture {
+            // This verified input carries no live TAR parser destinations or
+            // decode FDs. Its exact replay pin and separately paid reader
+            // permit survive while the native initializer prepares a root.
+            decode_credit.shrink_retained_to(std::mem::size_of::<Self>())?;
+            decode_credit.retain_descriptor_slots(0)?;
         }
-        let archive = first_pinned_archive(self.request)?;
-        let digest = self.capture.digest();
-        let credit = self.resources.reserve(
-            add(
-                std::mem::size_of::<FirstArchiveProjection>(),
-                archive.strip_prefix().len(),
-            )?,
-            0,
-            0,
-        )?;
-        let input = archive_emission::PinnedArchiveInput::new(archive, digest)
-            .ok_or(PhysicalRootError::Reservation)?;
-        let _decode = self.reserve_decode()?;
-        let io = RootIo::new(
-            root,
-            io_limits(RepositoryWorkspaceMode::Archive, self.request.reservation()),
-        )?;
-        seal::verify(&io, self.request.predecessor(), scope, active)?;
-        let mut decoded_bytes = 0;
-        let (_, recording) =
-            self.extract_at(&io, &mut decoded_bytes, scope, active, None, replay)?;
-        Ok(PendingArchiveProjection {
-            projection: FirstArchiveProjection {
-                input,
-                outcome: ArchiveProjectionOutcome {
-                    sha256: digest,
-                    decoded_bytes,
-                },
-                command_lease: self.request.reservation().lease(),
-                scope: scope.clone(),
-                resources: self.resources.clone(),
-                _credit: credit,
-            },
-            recording,
-        })
+        Ok(FirstArchiveCapture(self))
     }
 
     pub(super) fn replay_owner(&self) -> Option<Arc<ArchiveReplay>> {
@@ -690,6 +662,59 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             owner.record_hit(digest);
         }
         Ok((RepositoryWorkspaceResult::Archive(digest), writer))
+    }
+}
+
+impl FirstArchiveCapture<'_> {
+    pub(super) fn project_first_archive<'replay>(
+        self,
+        root: &File,
+        replay: Option<&'replay ArchiveReplay>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+    ) -> Result<PendingArchiveProjection<'replay>, PhysicalRootError> {
+        let Self(capture) = self;
+        capture.check_scope(scope, active)?;
+        if capture.request.reservation().workspace() != scope.workspace() {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let archive = first_pinned_archive(capture.request)?;
+        let digest = capture.capture.digest();
+        let credit = capture.resources.reserve(
+            add(
+                std::mem::size_of::<FirstArchiveProjection>(),
+                archive.strip_prefix().len(),
+            )?,
+            0,
+            0,
+        )?;
+        let input = archive_emission::PinnedArchiveInput::new(archive, digest)
+            .ok_or(PhysicalRootError::Reservation)?;
+        // The initializer has been reaped before its caller enters this
+        // seed. Admit normal extraction scratch before any rooted writes.
+        let _decode = capture.reserve_decode_scratch()?;
+        let io = RootIo::new(
+            root,
+            io_limits(RepositoryWorkspaceMode::Archive, capture.request.reservation()),
+        )?;
+        seal::verify(&io, capture.request.predecessor(), scope, active)?;
+        let mut decoded_bytes = 0;
+        let (_, recording) =
+            capture.extract_at(&io, &mut decoded_bytes, scope, active, None, replay)?;
+        Ok(PendingArchiveProjection {
+            projection: FirstArchiveProjection {
+                input,
+                outcome: ArchiveProjectionOutcome {
+                    sha256: digest,
+                    decoded_bytes,
+                },
+                command_lease: capture.request.reservation().lease(),
+                scope: scope.clone(),
+                resources: capture.resources.clone(),
+                _credit: credit,
+            },
+            recording,
+        })
     }
 }
 
