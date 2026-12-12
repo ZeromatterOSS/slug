@@ -4341,6 +4341,37 @@ struct RootAnchorTracker {
     forbidden: AtomicUsize,
     root_evaluated: AtomicUsize,
     root_reused: AtomicUsize,
+    checkpoint_computes: Option<QueryCheckpointComputes>,
+}
+
+#[derive(Default)]
+struct QueryCheckpointComputes {
+    root_graph: AtomicUsize,
+    external_graph: AtomicUsize,
+    root_loader: AtomicUsize,
+    external_loader: AtomicUsize,
+}
+
+impl QueryCheckpointComputes {
+    fn record(&self, key: &DynKey) {
+        let count = match key.key_type_name() {
+            "RootUnconfiguredPackageGraphObservationKey" => &self.root_graph,
+            "ExternalUnconfiguredPackageGraphObservationKey" => &self.external_graph,
+            "RootPackageLoadObservationKey" => &self.root_loader,
+            "RepositoryPackageLoadObservationKey" => &self.external_loader,
+            _ => return,
+        };
+        count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn snapshot(&self) -> [usize; 4] {
+        [
+            self.root_graph.load(Ordering::Relaxed),
+            self.external_graph.load(Ordering::Relaxed),
+            self.root_loader.load(Ordering::Relaxed),
+            self.external_loader.load(Ordering::Relaxed),
+        ]
+    }
 }
 
 impl ActivationTracker for RootAnchorTracker {
@@ -4349,6 +4380,11 @@ impl ActivationTracker for RootAnchorTracker {
     }
 
     fn key_activated_rich(&self, key: &DynKey, activation: RichActivation<'_>) {
+        if activation.kind() == DiceActivationKind::Evaluated
+            && let Some(computes) = &self.checkpoint_computes
+        {
+            computes.record(key);
+        }
         if key.downcast_ref::<RootQueryCommandKey>().is_some() {
             match activation.kind() {
                 DiceActivationKind::Evaluated => &self.root_evaluated,
@@ -5336,6 +5372,143 @@ async fn observed_root_receipt_routes_canonical_starlark_dependencies() {
                     .await
                     .unwrap(),
                 ["@@dep+//inputs:leaf.txt", "@@dep+//inputs:ordinary"]
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn observed_query_completed_checkpoint_survives_successor_path_retries() {
+    let dice = root_query_dice();
+    let tracker = Arc::new(RootAnchorTracker {
+        checkpoint_computes: Some(QueryCheckpointComputes::default()),
+        ..Default::default()
+    });
+    let computes = tracker.checkpoint_computes.as_ref().unwrap();
+    let query = |source| {
+        RootQueryCommandObservationKey::new(
+            root_query_workspace(),
+            source,
+            QueryOrder::Auto,
+            QueryPolicy::default(),
+            QueryOutputCompletion::Standard,
+        )
+        .unwrap()
+    };
+    // A complete ordinary observed result exercises the real root and external
+    // Query package graph keys without adding a test cache or a new DICE key.
+    let prefix_key = query("//early:head union deps(@dep//:head, 1)");
+    let successor_key = query("//later:leaf");
+    let early = "/workspace/early/BUILD.bazel";
+    let watched = "/workspace/dep/BUILD.bazel";
+    let later = "/workspace/later/BUILD.bazel";
+    let unrelated = "/workspace/unrelated";
+    let later_demand = RootQueryEpochBuilder::demand(later, PathObservationOperation::Lstat);
+    let unrelated_demand =
+        RootQueryEpochBuilder::demand(unrelated, PathObservationOperation::Lstat);
+    let watched_demand =
+        RootQueryEpochBuilder::demand(watched, PathObservationOperation::FileBytes);
+    let early_demand = RootQueryEpochBuilder::demand(early, PathObservationOperation::FileBytes);
+    let original = concat!(
+        "filegroup(name = 'head', srcs = [':old'])\n",
+        "filegroup(name = 'old')\nfilegroup(name = 'new')\n",
+    );
+    let edited = original.replace("':old'", "':new'");
+    assert_eq!(original.len(), edited.len());
+    let mut cold_prefix: Option<slug_query_v2::ObservedRootQueryCommand> = None;
+
+    for revision in 0..=3 {
+        let next_ready = revision >= 2;
+        let watched_edited = revision == 3;
+        let mut epoch = RootQueryEpochBuilder::external_package(270);
+        epoch.package("early", "filegroup(name = 'head')", 270);
+        epoch.package("later", "filegroup(name = 'leaf')", 270);
+        epoch.file(
+            watched,
+            if watched_edited { &edited } else { original },
+            270,
+        );
+        if !next_ready {
+            epoch.omit(later, PathObservationOperation::Lstat);
+        }
+        if revision > 0 {
+            epoch.directory(unrelated, 270);
+        }
+        let mut transaction = root_query_transaction(&dice, epoch.build(), tracker.clone()).await;
+        let before = computes.snapshot();
+        let value = transaction.compute(&prefix_key).await.unwrap();
+        let QueryPreparationOutcome::Complete(Ok(prefix)) = value else {
+            panic!("completed prefix returned {value:?} at revision {revision}");
+        };
+        let after = computes.snapshot();
+        let labels = &prefix.result().as_ref().as_ref().unwrap().labels;
+        let selected_child = if watched_edited {
+            "@dep//:new"
+        } else {
+            "@dep//:old"
+        };
+        assert_eq!(labels.len(), 3);
+        for expected in ["//early:head", "@dep//:head", selected_child] {
+            assert!(
+                labels.iter().any(|label| label.as_str() == expected),
+                "{labels:?}"
+            );
+        }
+        let observations = prefix.observations();
+        assert!(observations.get(&early_demand).is_some());
+        assert!(observations.get(&watched_demand).is_some());
+        assert!(observations.get(&unrelated_demand).is_none());
+        assert!(observations.get(&later_demand).is_none());
+        if revision == 0 {
+            assert!(
+                after.into_iter().zip(before).all(|(a, b)| a > b),
+                "{after:?}"
+            );
+            cold_prefix = Some(prefix);
+        } else {
+            let cold = cold_prefix.as_ref().unwrap();
+            if watched_edited {
+                assert!(
+                    after[1] > before[1] && after[3] > before[3],
+                    "{before:?} -> {after:?}"
+                );
+                assert!(!Arc::ptr_eq(cold.result(), prefix.result()));
+                assert_ne!(
+                    cold.observations().get(&watched_demand),
+                    observations.get(&watched_demand)
+                );
+            } else {
+                assert_eq!(
+                    after, before,
+                    "recomputed a completed package in revision {revision}"
+                );
+                assert!(Arc::ptr_eq(cold.result(), prefix.result()));
+                assert!(cold.observations().shares_observations(observations));
+            }
+        }
+
+        let next = transaction.compute(&successor_key).await.unwrap();
+        if next_ready {
+            let QueryPreparationOutcome::Complete(Ok(next)) = next else {
+                panic!("supplied successor observation returned {next:?}");
+            };
+            assert_eq!(
+                next.result().as_ref().as_ref().unwrap().labels.as_ref(),
+                ["//later:leaf"]
+            );
+            assert!(next.observations().get(&later_demand).is_some());
+            if revision == 2 {
+                let next_after = computes.snapshot();
+                assert!(next_after[0] > after[0] && next_after[2] > after[2]);
+                assert_eq!([next_after[1], next_after[3]], [after[1], after[3]]);
+            }
+        } else {
+            let QueryPreparationOutcome::Need(need) = next else {
+                panic!("unobserved successor did not request its path: {next:?}");
+            };
+            assert_eq!(
+                need.only_path_observations().unwrap().demands(),
+                std::slice::from_ref(&later_demand)
             );
         }
     }
