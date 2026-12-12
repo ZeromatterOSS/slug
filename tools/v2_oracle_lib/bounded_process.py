@@ -12,6 +12,15 @@ import subprocess
 import time
 
 
+class CaptureOutputLimit(RuntimeError):
+    """A fixture command exceeded its bound for one captured stream."""
+
+    def __init__(self, stream: str, limit: int) -> None:
+        self.stream = stream
+        self.limit = limit
+        super().__init__(f"fixture command {stream} exceeded {limit} bytes")
+
+
 class DiskGrowthExceeded(RuntimeError):
     """A monitored filesystem crossed its growth allowance."""
 
@@ -95,7 +104,7 @@ def capture(
                             reads.unregister(key.fileobj)
                         elif len(chunk) > available:
                             stream.extend(chunk[:available])
-                            raise RuntimeError(f"fixture command {key.data} exceeded {max_bytes} bytes")
+                            raise CaptureOutputLimit(key.data, max_bytes)
                         else:
                             stream.extend(chunk)
             stdout = bytes(output["stdout"])

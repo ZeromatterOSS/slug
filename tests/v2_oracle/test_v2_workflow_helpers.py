@@ -488,16 +488,19 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode)
 
-    def test_bootstrap_graph_timeout_retires_stage_before_independent_cold_build(self) -> None:
-        self._check_bootstrap_warm_retry("hit", graph_timeout=True)
+    def test_bootstrap_graph_cutoff_retires_stage_before_independent_cold_build(self) -> None:
+        for cutoff in ("timeout", "capture_limit"):
+            with self.subTest(cutoff=cutoff):
+                self._check_bootstrap_warm_retry("hit", graph_cutoff=cutoff)
 
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
-        witness_fault=None, graph_timeout=False,
+        witness_fault=None, graph_cutoff=None,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
+        from tools.v2_oracle_lib.bounded_process import CaptureOutputLimit
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -508,8 +511,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 active.mkdir()
                 try:
                     yield active, root / "native"
-                except public_bootstrap._GraphCaptureTimeout:
-                    sequence.append((name, "timeout_unwound"))
+                except public_bootstrap._GraphCaptureAbort as error:
+                    sequence.append((name, f"{error.kind}_unwound"))
                     raise
                 finally:
                     if name == "stage1":
@@ -578,16 +581,18 @@ class PublicBootstrapTest(unittest.TestCase):
             def read_graphs(_run, _repositories, _configured, *, stage, **_details):
                 sequence.append((stage, "graphs"))
                 rows = {verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")}
-                if graph_timeout:
+                if graph_cutoff:
                     if stage == "stage1":
-                        def timeout_after_query(args, _limit):
+                        def cutoff_after_query(args, limit):
                             sequence.append((stage, args[0]))
                             if args[0] == "cquery":
-                                raise subprocess.TimeoutExpired(args, 1)
+                                if graph_cutoff == "timeout":
+                                    raise subprocess.TimeoutExpired(args, 1)
+                                raise CaptureOutputLimit("stdout", limit)
                             return subprocess.CompletedProcess([], 0, b"query", b"")
 
                         return real_graph_capture(
-                            timeout_after_query, [], [], stage=stage, **_details,
+                            cutoff_after_query, [], [], stage=stage, **_details,
                         )
                     rows["query"] = {"sha256": hashlib.sha256(b"query").hexdigest(), "bytes": 5}
                 if retained_probe or options.typed_graphs:
@@ -712,16 +717,21 @@ class PublicBootstrapTest(unittest.TestCase):
                 ("stage1", "graphs"), ("stage2", "cold_build"), ("stage2", "components"),
                 ("stage2", "parameters"), ("stage2", "component_comparison"), ("stage2", "cold_comparison"),
             ]
-            if graph_timeout:
+            if graph_cutoff:
                 self.assertEqual(sequence, [
                     *expected[:4], ("stage1", "query"), ("stage1", "cquery"),
-                    ("stage1", "timeout_unwound"), *expected[4:],
+                    ("stage1", f"{graph_cutoff}_unwound"), *expected[4:],
                     ("stage2", "warm_build"), ("stage2", "graphs"),
                 ])
                 stage1 = report["stages"]["stage1"]
                 self.assertEqual(list(stage1["graphs"]), ["query", "cquery"])
-                self.assertEqual(stage1["graphs"]["cquery"], {"error": "TimeoutExpired"})
-                self.assertEqual(stage1["graph_timeout"], {
+                cutoff_evidence = (
+                    {"error": "TimeoutExpired"} if graph_cutoff == "timeout"
+                    else {"error": "CaptureOutputLimit", "stream": "stdout",
+                          "limit": public_bootstrap.MAX_GRAPH_LOG}
+                )
+                self.assertEqual(stage1["graphs"]["cquery"], cutoff_evidence)
+                self.assertEqual(stage1[f"graph_{graph_cutoff}"], {
                     "verb": "cquery", "omitted_verbs": ["aquery"],
                 })
                 self.assertEqual(report["graph_matches"], {

@@ -57,6 +57,8 @@ def _parse(data, *, side, prefixes, counterparts, root, endpoint_ids, catalog_no
     paired = set()
     configurations = set()
     unpaired_configurations = set()
+    unpaired_examples = []
+    boundary = {"incoming": [], "outgoing": []}
     edges = array("I")
     if edges.itemsize < 4:
         raise ValueError("configured edge storage needs 32-bit words")
@@ -109,6 +111,11 @@ def _parse(data, *, side, prefixes, counterparts, root, endpoint_ids, catalog_no
             endpoints.add(index)
         return index, label, token
 
+    def coordinate(label, token):
+        return {"label": _endpoint(label), "configuration": token.decode("ascii")}
+
+    # Samples follow this capture's DOT order. Pairing still comes entirely
+    # from the full-configuration action witness.
     # A node or arc carries at most two bounded labels, tokens and framing.
     for first, second in _unfactored_rows(data, "release Cquery", 2 * (MAX_LABEL_BYTES + 104)):
         source, label, token = intern(first)
@@ -118,13 +125,21 @@ def _parse(data, *, side, prefixes, counterparts, root, endpoint_ids, catalog_no
             if catalog_nodes is not None and (label, token) not in catalog_nodes:
                 raise ValueError("Bazel Cquery DOT node is absent from the catalog")
             declared.add(source)
+            if source not in paired and len(unpaired_examples) < MAX_MISMATCH_EXAMPLES:
+                unpaired_examples.append(coordinate(label, token))
             has_root |= label == root and token != _NULL
             continue
         if len(edges) == MAX_EDGES:
             raise ValueError("release Cquery DOT edge limit")
-        destination, _, _ = intern(second)
+        destination, destination_label, destination_token = intern(second)
         if source == destination:
             raise ValueError("reflexive release Cquery DOT edge")
+        if unpaired_configurations and (source in paired) != (destination in paired):
+            direction = "incoming" if source in paired else "outgoing"
+            sample = boundary[direction]
+            if len(sample) < MAX_MISMATCH_EXAMPLES:
+                sample.append([coordinate(label, token),
+                               coordinate(destination_label, destination_token)])
         # At most two disjoint 32,768-endpoint graphs in this comparison.
         edges.append((source << 16) | destination)
     if not has_root or endpoints != declared:
@@ -153,6 +168,11 @@ def _parse(data, *, side, prefixes, counterparts, root, endpoint_ids, catalog_no
         inventory["unpaired_configuration_examples"] = [
             token.decode("ascii") for token in sorted(unpaired_configurations)[:MAX_MISMATCH_EXAMPLES]
         ]
+        inventory["unpaired_node_examples"] = unpaired_examples
+        if any(boundary.values()):
+            inventory["unpaired_boundary_edge_examples"] = {
+                direction: sample for direction, sample in boundary.items() if sample
+            }
     return inventory, paired, known
 
 

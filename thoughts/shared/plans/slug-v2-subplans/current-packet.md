@@ -86,8 +86,8 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-`a062cf826` verifies 2,571 cold REAPI misses, zero direct-local actions, and all Action CAS components.
-Rustc verifies 319 lines at argv 191. Warm clears snapshot capture and is 1,085,213 bytes short at Execute 4.
+`25a181a0d` verifies 2,571 cold REAPI misses, zero direct-local actions, and all Action CAS components.
+Rustc verifies 319 lines at argv 191. Warm clears Execute 4 and is 3,517,997 retained bytes short at Execute 5.
 `a062cf826` pairs 4,027 actions across four configurations and 385,907 declared inputs.
 Its Cquery produces all eight sections with 6,135 provider and 486 native auxiliary omissions.
 Bazel has 36 unmatched paired nodes and 13 nodes in an unpaired configuration. Slug has 2,413 extra paired nodes.

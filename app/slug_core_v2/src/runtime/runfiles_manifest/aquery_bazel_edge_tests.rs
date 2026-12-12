@@ -581,12 +581,20 @@ pub(super) fn collect_bazel_cargo_fields(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) type RepoMappingCapture = Result<(usize, Vec<u8>), String>;
+
+#[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_repo_mapping(
     bytes: &[u8],
-) -> Result<(EdgeGraph, (usize, Vec<u8>)), String> {
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+) -> Result<(EdgeGraph, RepoMappingCapture), String> {
     let mut manifest = None;
-    let (graph, _) = collect_bazel_projection(bytes, false, None, Some(&mut manifest))?;
-    Ok((graph, manifest.ok_or("Bazel root repository mapping is absent")?))
+    let (graph, _) =
+        collect_bazel_projection(bytes, false, configuration_tokens, Some(&mut manifest))?;
+    Ok((
+        graph,
+        manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())),
+    ))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -619,7 +627,7 @@ fn collect_bazel_projection(
     bytes: &[u8],
     capture_cargo: bool,
     configuration_tokens: Option<&mut ConfigurationTokens>,
-    mut manifest: Option<&mut Option<(usize, Vec<u8>)>>,
+    mut manifest: Option<&mut Option<RepoMappingCapture>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -882,10 +890,11 @@ fn collect_bazel_projection(
         if let Some(manifest) = manifest.as_deref_mut()
             && repo_mapping::selects(action)
         {
-            if manifest.is_some() {
-                return Err("Bazel root repository mapping is ambiguous".into());
-            }
-            *manifest = Some(capture_repo_mapping(raw, ordinal, &index.artifacts)?);
+            *manifest = Some(if manifest.is_some() {
+                Err("Bazel root repository mapping is ambiguous".into())
+            } else {
+                capture_repo_mapping(raw, ordinal, &index.artifacts)
+            });
         }
         if capture_cargo
             && action.owner == cargo_fields::OWNER
@@ -1349,7 +1358,10 @@ fn bazel_repo_mapping_requires_the_raw_primary_and_explicit_contents() {
         assert!(capture_repo_mapping(&changed, 0, &artifacts).is_err());
     }
     let mut without_contents = raw.clone();
-    without_contents.as_object_mut().unwrap().remove("fileContents");
+    without_contents
+        .as_object_mut()
+        .unwrap()
+        .remove("fileContents");
     assert!(capture_repo_mapping(&without_contents, 0, &artifacts).is_err());
     let mut directory = raw;
     directory["primaryOutputId"] = serde_json::json!(3);

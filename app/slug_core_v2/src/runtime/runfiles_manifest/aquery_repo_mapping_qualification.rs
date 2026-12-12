@@ -1,3 +1,4 @@
+use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
@@ -5,6 +6,7 @@ use slug_analysis_v2::ConfiguredRunfilesSupportActionView;
 use slug_build_api_v2::RunfilesManifestError;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 
+use super::BuildCommandEvaluation;
 use super::bazel;
 use super::edges;
 use super::fixture;
@@ -77,9 +79,9 @@ fn consume_row(
 fn installed_bootstrap_root_repo_mapping_contents_match() {
     let manifest = fixture::manifest();
     assert!(fixture::is_installed_bootstrap(&manifest));
-    let (bazel_graph, (left, contents)) =
-        bazel::collect_bazel_repo_mapping(&fixture::bazel_graph(&manifest))
-            .expect("could not read the pinned Bazel repository mapping");
+    let (bazel_graph, captured) =
+        bazel::collect_bazel_repo_mapping(&fixture::bazel_graph(&manifest), None)
+            .expect("could not read the pinned Bazel graph");
     let accepted = fixture::prepared_bootstrap_aquery(&manifest);
     let evaluation = accepted.terminal().evaluation.as_ref().as_ref().unwrap();
     let slug_graph = slug_edges::collect_slug_edges(evaluation, None).unwrap();
@@ -90,7 +92,17 @@ fn installed_bootstrap_root_repo_mapping_contents_match() {
         report["source_exec_paths"]["edges_equal"].as_bool(),
         Some(true)
     );
+    let receipt = compare(evaluation, &slug_graph, &counterparts, &captured).unwrap();
+    println!("\nSLUG_REPO_MAPPING_FIELDS {receipt}");
+}
 
+pub(super) fn compare(
+    evaluation: &BuildCommandEvaluation,
+    slug_graph: &edges::EdgeGraph,
+    counterparts: &[usize],
+    captured: &bazel::RepoMappingCapture,
+) -> Result<Value, String> {
+    let (left, contents) = captured.as_ref().map_err(Clone::clone)?;
     let mut selected = slug_graph
         .actions
         .iter()
@@ -98,54 +110,55 @@ fn installed_bootstrap_root_repo_mapping_contents_match() {
         .filter(|(_, row)| selects(row));
     let (right, row) = selected
         .next()
-        .expect("Slug root repository mapping is absent");
-    assert!(
-        selected.next().is_none(),
-        "Slug root repository mapping is ambiguous"
-    );
-    assert_eq!(counterparts.get(left), Some(&right));
-    assert!(matches!(row.outputs.as_slice(), [OutputPath::Bin(_)]));
+        .ok_or("Slug root repository mapping is absent")?;
+    if selected.next().is_some()
+        || counterparts.get(*left) != Some(&right)
+        || !matches!(row.outputs.as_slice(), [OutputPath::Bin(_)])
+    {
+        return Err("Slug root repository mapping lacks a unique paired primary file".into());
+    }
     let requested = evaluation
-        .sole_requested_analysis()
-        .unwrap()
+        .sole_requested_analysis()?
         .configured_target_key()
-        .unwrap();
+        .ok_or("Slug requested repository mapping has no configured owner")?;
     let action = evaluation
         .analyses()
         .flat_map(|node| node.actions())
         .nth(right)
-        .unwrap();
+        .ok_or("Slug repository mapping lost its configured action")?;
     let [output] = action.outputs() else {
-        panic!("Slug repository mapping requires a sole output");
+        return Err("Slug repository mapping requires a sole output".into());
     };
-    let view = ConfiguredRunfilesSupportActionView::from_configured_action(action).unwrap();
-    assert_eq!(view.owner(), requested);
-    assert_eq!(view.output(), output);
+    let view = ConfiguredRunfilesSupportActionView::from_configured_action(action)?;
     let spec = view.spec();
-    assert!(matches!(
-        spec,
-        RunfilesSupportActionSpec::RepoMappingManifest { .. }
-    ));
+    if view.owner() != requested
+        || view.output() != output
+        || !matches!(spec, RunfilesSupportActionSpec::RepoMappingManifest { .. })
+    {
+        return Err("Slug repository mapping requires the requested owner's exact manifest".into());
+    }
 
     let mut remaining = contents.as_slice();
     spec.visit_repo_mapping_manifest_rows(|source, apparent, canonical| {
         consume_row(&mut remaining, source, apparent, canonical)
     })
-    .expect("could not match the ordered Slug repository mapping contents");
-    assert!(
-        remaining.is_empty(),
-        "Bazel repository mapping has trailing bytes"
-    );
-    let receipt = json!({
+    .map_err(|difference| match difference {
+        ManifestDifference::InvalidSlugManifest => "invalid Slug repository mapping recipe",
+        ManifestDifference::ChangedBytes => "repository mapping bytes differ",
+    })?;
+    if !remaining.is_empty() {
+        return Err("Bazel repository mapping has trailing bytes".into());
+    }
+    Ok(json!({
+        "matched": true,
         "owner": OWNER,
         "mnemonic": FAMILY,
         "paired_actions": counterparts.len(),
         "bytes": contents.len(),
-        "sha256": hex::encode(Sha256::digest(&contents)),
+        "sha256": hex::encode(Sha256::digest(contents)),
         "executable": false,
         "action_key_compared": false,
-    });
-    println!("\nSLUG_REPO_MAPPING_FIELDS {receipt}");
+    }))
 }
 
 #[test]

@@ -789,17 +789,17 @@ pub(super) fn compare_generated_edges_with_configurations(
     slug: &EdgeGraph,
     bazel_tokens: &ConfigurationTokens,
     slug_tokens: &ConfigurationTokens,
-) -> Result<Value, String> {
+) -> Result<(Value, Vec<usize>), String> {
     let (mut report, counterparts) = compare_generated_edges_and_pair(bazel, slug)?;
     if report["edges_equal"].as_bool() != Some(true)
         || report["source_exec_paths"]["edges_equal"].as_bool() != Some(true)
     {
-        return Ok(report);
+        return Ok((report, counterparts));
     }
 
     let mut ids = Pairing::default();
-    for (left, right) in bazel.actions.iter().zip(counterparts) {
-        let right = &slug.actions[right];
+    for (left, right) in bazel.actions.iter().zip(&counterparts) {
+        let right = &slug.actions[*right];
         match (left.config_id, right.config_id) {
             (0, 0) => (),
             (left, right) if left != 0 && right != 0 && ids.bind(left, right) => (),
@@ -835,7 +835,7 @@ pub(super) fn compare_generated_edges_with_configurations(
             })
             .collect(),
     );
-    Ok(report)
+    Ok((report, counterparts))
 }
 
 pub(super) fn compare_generated_edges(
@@ -1138,8 +1138,10 @@ mod tests {
         let compare_tokens = |slug: &EdgeGraph, slug_tokens: &ConfigurationTokens| {
             compare_generated_edges_with_configurations(&bazel, slug, &bazel_tokens, slug_tokens)
         };
+        let (full_report, full_counterparts) = compare_tokens(&slug, &slug_tokens).unwrap();
+        assert_eq!(full_counterparts, counterpart);
         assert_eq!(
-            compare_tokens(&slug, &slug_tokens).unwrap()["configuration_pairs"],
+            full_report["configuration_pairs"],
             json!([
                 ["01".repeat(32), format!("slugcfg-v2:{}", "04".repeat(32))],
                 ["02".repeat(32), format!("slugcfg-v2:{}", "05".repeat(32))],
@@ -1156,12 +1158,8 @@ mod tests {
         slug.actions[2].inputs = Some(input(0));
         let report = compare_generated_edges(&bazel, &slug).unwrap();
         assert_eq!(report["differing_consumers"], 1);
-        assert!(
-            compare_tokens(&slug, &slug_tokens)
-                .unwrap()
-                .get("configuration_pairs")
-                .is_none()
-        );
+        let (report, _) = compare_tokens(&slug, &slug_tokens).unwrap();
+        assert!(report.get("configuration_pairs").is_none());
 
         slug.actions[0].config_id = 24;
         assert_eq!(

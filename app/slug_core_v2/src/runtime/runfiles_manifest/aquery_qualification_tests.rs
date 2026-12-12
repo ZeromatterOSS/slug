@@ -204,12 +204,33 @@ fn installed_production_generated_edges() {
     const ROOT_OWNER: &str = "@@//app/slug_cli_v2:slug";
     let fixture = fixture::manifest();
     let bootstrap = fixture::is_installed_bootstrap(&fixture);
+    let compare_manifest = fixture
+        .get("compare_repo_mapping_manifest")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("compare_repo_mapping_manifest must be a boolean")
+        });
+    assert!(
+        !compare_manifest || bootstrap,
+        "repository mapping requires the bootstrap profile"
+    );
     let mut bazel_tokens = edges::ConfigurationTokens::default();
-    let bazel_graph = bazel::collect_bazel_edges_with_configurations(
-        &fixture::bazel_graph(&fixture),
-        bootstrap.then_some(&mut bazel_tokens),
-    )
-    .unwrap();
+    let (bazel_graph, manifest) = {
+        let bytes = fixture::bazel_graph(&fixture);
+        if compare_manifest {
+            let (graph, manifest) =
+                bazel::collect_bazel_repo_mapping(&bytes, Some(&mut bazel_tokens)).unwrap();
+            (graph, Some(manifest))
+        } else {
+            let graph = bazel::collect_bazel_edges_with_configurations(
+                &bytes,
+                bootstrap.then_some(&mut bazel_tokens),
+            )
+            .unwrap();
+            (graph, None)
+        }
+    };
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
@@ -235,17 +256,27 @@ fn installed_production_generated_edges() {
             &slug_tokens,
         )
     } else {
-        edges::compare_generated_edges(&bazel_graph, &slug_graph)
+        edges::compare_generated_edges_and_pair(&bazel_graph, &slug_graph)
     };
-    let (mut report, error) = match comparison {
-        Ok(report) => (report, None),
+    let (mut report, counterparts, error) = match comparison {
+        Ok((report, counterparts)) => (report, counterparts, None),
         Err(error) => (
             edges::declaration_pair_refusal_report(&bazel_graph, &slug_graph, &error),
+            Vec::new(),
             Some(error),
         ),
     };
     if bootstrap {
         report["production_edge_profile"] = serde_json::Value::from("installed_bootstrap");
+    }
+    if let Some(manifest) = manifest {
+        let verdict = if report["configuration_pairs"].is_array() {
+            repo_mapping::compare(evaluation, &slug_graph, &counterparts, &manifest)
+                .unwrap_or_else(|error| serde_json::json!({"matched": false, "error": error}))
+        } else {
+            serde_json::json!({"matched": false, "error": "edge pairing unavailable"})
+        };
+        report["repo_mapping_manifest"] = verdict;
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {

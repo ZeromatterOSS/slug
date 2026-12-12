@@ -128,6 +128,42 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         slug_token = next(slug for full, slug in self.pairs if full == transition)
         self.assertEqual(result["bazel"]["unpaired_configuration_examples"], [transition.decode()])
         self.assertEqual(result["slug"]["unpaired_configuration_examples"], [slug_token.decode()])
+        root_bazel, root_slug = next(pair for pair in self.pairs if pair[0] != transition)
+        for side, tool, root in (("bazel", transition, root_bazel),
+                                 ("slug", slug_token, root_slug)):
+            unpaired = {"label": "//:ordinary", "configuration": tool.decode()}
+            self.assertEqual(result[side]["unpaired_node_examples"], [unpaired])
+            self.assertEqual(result[side]["unpaired_boundary_edge_examples"], {
+                "incoming": [[{"label": "//:root", "configuration": root.decode()}, unpaired]]
+            })
+        self.assertEqual(result["missing_paired_edges"], 0)
+        self.assertEqual(result["extra_paired_edges"], 0)
+
+    def test_boundary_samples_are_bounded_and_exclude_internal_unpaired_arcs(self):
+        root_full, root_token = next(pair for pair in self.pairs
+                                     if (b"//:root", pair[0]) in self.selected)
+        full, slug_token = next(pair for pair in self.pairs if pair[0] != root_full)
+        first = b'"//:ordinary (' + slug_token + b')"'
+        source = b'"//:source.txt (null)"'
+        root = b'"//:root (' + root_token + b')"'
+        slug = self.slug.removesuffix(b"}\n")
+        added = topology.MAX_MISMATCH_EXAMPLES + 1
+        for index in range(added):
+            peer = first.replace(b":ordinary", f":extra{index}".encode())
+            slug += (b"  " + peer + b"\n"
+                     b"  " + root + b" -> " + peer + b"\n"
+                     b"  " + first + b" -> " + peer + b"\n"
+                     b"  " + peer + b" -> " + source + b"\n")
+        result = self.compare(slug=slug + b"}\n", pairs=[p for p in self.pairs if p[0] != full])
+        stats = result["slug"]
+        self.assertEqual(stats["unpaired_nodes"], 1 + added)
+        self.assertEqual(stats["unpaired_incident_edges"], 1 + 3 * added)
+        self.assertEqual(len(stats["unpaired_node_examples"]), topology.MAX_MISMATCH_EXAMPLES)
+        sample = stats["unpaired_boundary_edge_examples"]
+        self.assertEqual({key: len(rows) for key, rows in sample.items()},
+                         dict.fromkeys(("incoming", "outgoing"), topology.MAX_MISMATCH_EXAMPLES))
+        self.assertTrue(all(dst == {"label": "//:source.txt", "configuration": "null"}
+                            for _, dst in sample["outgoing"]))
         self.assertEqual(result["missing_paired_edges"], 0)
         self.assertEqual(result["extra_paired_edges"], 0)
 

@@ -22,7 +22,9 @@ import sys
 import tempfile
 import time
 
-from tools.v2_oracle_lib.bounded_process import DiskGrowthExceeded, DiskGrowthGuard, capture
+from tools.v2_oracle_lib.bounded_process import (
+    CaptureOutputLimit, DiskGrowthExceeded, DiskGrowthGuard, capture,
+)
 from tools.v2_oracle_lib.manifest import collect_manifest
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
@@ -463,15 +465,16 @@ def _clear_stage_publication(active, expected, scratch):
                 raise RuntimeError("stage output was not cleared under the same custody")
 
 
-class _GraphCaptureTimeout(Exception):
-    def __init__(self, verb, evidence):
+class _GraphCaptureAbort(Exception):
+    def __init__(self, verb, evidence, *, kind):
         super().__init__(verb)
         self.verb = verb
         self.evidence = evidence
+        self.kind = kind
 
 
 def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS,
-                  bazel_query_topology=None, stop_on_timeout=False, verify_result=None):
+                  bazel_query_topology=None, stop_on_incomplete=False, verify_result=None):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -484,14 +487,17 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
     evidence = {}
     for verb in verbs:
         flags = cases[verb]
-        timeout = None
+        aborted = None
         try:
             result = run([verb, *flags, *(["--slug_graph_receipt"] if typed else [])], MAX_GRAPH_LOG)
         except DiskGrowthExceeded:
             raise
         except subprocess.TimeoutExpired as error:
-            timeout = error
+            aborted = error, "timeout"
             row = {"error": "TimeoutExpired"}
+        except CaptureOutputLimit as error:
+            aborted = error, "capture_limit"
+            row = {"error": "CaptureOutputLimit", "stream": error.stream, "limit": error.limit}
         except RuntimeError as error:
             row = {"error": type(error).__name__}
         else:
@@ -550,8 +556,9 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                             row[field] = shapes
         evidence[verb] = row
         report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
-        if stop_on_timeout and timeout is not None:
-            raise _GraphCaptureTimeout(verb, evidence) from timeout
+        if stop_on_incomplete and aborted is not None:
+            error, kind = aborted
+            raise _GraphCaptureAbort(verb, evidence, kind=kind) from error
     return evidence
 
 
@@ -612,11 +619,11 @@ def run_stages(
     for number in (1,) if single_stage else (1, 2):
         name = f"stage{number}"
         launch_identity, launch_mode = verified_elf(binary, expected)
-        graph_timeout = None
-        # Daemon shutdown and supervised custody must observe the timeout
-        # before the loop may start another independent stage.
+        graph_abort = None
+        # The daemon may still own the remote request after the client dies.
+        # Retire it under custody before starting another independent stage.
         with (
-            suppress(_GraphCaptureTimeout),
+            suppress(_GraphCaptureAbort),
             _stage_with_native_store(custody, name) as (active, backend_root),
             ExitStack() as cleanup,
         ):
@@ -794,12 +801,12 @@ def run_stages(
             try:
                 graphs = graph_capture(
                     run, repositories, configured, stage=name, report=report, typed=typed,
-                    stop_on_timeout=True,
+                    stop_on_incomplete=True,
                     verify_result=lambda: _check_stage_boundary(active, stage_identity[name], daemon, generation),
                 )
-            except _GraphCaptureTimeout as error:
+            except _GraphCaptureAbort as error:
                 graphs = error.evidence
-                graph_timeout = error
+                graph_abort = error
             else:
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
             if number == 2:
@@ -828,14 +835,15 @@ def run_stages(
                 rows[name]["rustc_parameter_aquery"] = rustc_parameter_matches(
                     graphs.get("aquery", {}).get("rustc_parameter_projection"), parameter,
                 )
-            if graph_timeout is not None:
-                stage["graph_timeout"] = {
-                    "verb": graph_timeout.verb,
+            if graph_abort is not None:
+                stage[f"graph_{graph_abort.kind}"] = {
+                    "verb": graph_abort.verb,
                     "omitted_verbs": [verb for verb in GRAPH_VERBS if verb not in graphs],
                 }
-                raise graph_timeout
-        if graph_timeout is not None:
-            report("public_bootstrap_graph_timeout_retired", stage=name, **rows[name]["graph_timeout"])
+                raise graph_abort
+        if graph_abort is not None:
+            cutoff = f"graph_{graph_abort.kind}"
+            report(f"public_bootstrap_{cutoff}_retired", stage=name, **rows[name][cutoff])
         if retained_probe:
             coverage = {}
             for verb in GRAPH_VERBS:
