@@ -103,21 +103,34 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
     for mode in [
         RunMode::InitializeArchive,
         RunMode::InitializeSelectedRuntime,
+        RunMode::SealArchiveOverlay,
     ] {
         let mut p = plan();
         p.mode = mode;
         if let Some(display) = mode.selected_root() {
             p.display = CString::new(display).unwrap();
+        } else {
+            p.display = CString::new(format!("{RESERVED_PREFIX}/v1/{}", "a".repeat(64))).unwrap();
         }
+        p.workspace = CString::new(format!("/{}", "w".repeat(52))).unwrap();
         p.cwd = p.display.clone();
         p.argv.clear();
         p.env.clear();
         p.views.clear();
         p.index = 0;
         let bytes = p.encode().unwrap();
-        assert_eq!(bytes.capacity(), METADATA_PLAN_WIRE_BYTES);
-        assert!(bytes.capacity() < MAX_PLAN);
+        let paths = p.display.as_bytes().len() * 2 + p.workspace.as_bytes().len();
+        assert_eq!(bytes.capacity(), METADATA_PLAN_BASE_WIRE_BYTES + paths);
+        assert!(bytes.capacity() < METADATA_PLAN_WIRE_BYTES);
+        if mode == RunMode::SealArchiveOverlay {
+            assert_eq!(bytes.capacity(), 69_039);
+        }
         assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
+        let file = p.sealed_file().unwrap();
+        assert_eq!(
+            RunPlan::read_sealed(&file).unwrap().encode().unwrap(),
+            bytes
+        );
 
         // Valid closed header and paths followed by a forbidden payload row.
         let argv = PLAN_FIXED_BYTES - 16

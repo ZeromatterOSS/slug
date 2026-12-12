@@ -230,18 +230,38 @@ fn quiet_capture_admits_only_empty_streams_under_payload_refusal_pressure() {
 #[test]
 fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance() {
     const BYTES: usize = 16 * 1024 * 1024;
-    let source_mode = RunMode::InitializeSelectedRuntime;
+    let source_mode = RunMode::SealArchiveOverlay;
     let payload_mode = RunMode::FirstExecute;
+    let display = format!("{}/v1/{}", wire::RESERVED_PREFIX, "a".repeat(64));
+    let workspace = format!("/{}", "w".repeat(52));
     let bank = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, payload_mode.temporary_backing())
             .unwrap(),
     )
     .unwrap();
     let initial = bank.snapshot().retained_bytes;
-    let source = control_bytes(source_mode);
+    let source = POST_REAP_CONTROL_BYTES
+        + source_mode
+            .metadata_plan_allowance(display.as_bytes(), workspace.as_bytes())
+            .unwrap();
+    let fallback = control_bytes(source_mode);
     let payload = THREAD_STACK + wire::PLAN_RETAINED_BYTES + 512 * 1024;
     assert_eq!(source_mode.plan_retained_bytes(), 851_968);
-    assert_eq!(source, 1_638_400);
+    assert_eq!(fallback, 1_638_400);
+    assert_eq!(source, 1_589_248);
+    let component = "a".repeat(255);
+    let maximum = format!("/{}", [component.as_str(); 16].join("/"));
+    assert_eq!(
+        source_mode.metadata_plan_allowance(maximum.as_bytes(), maximum.as_bytes()),
+        Some(source_mode.plan_retained_bytes())
+    );
+    let oversized = format!("{maximum}/x");
+    for invalid in [b"relative".as_slice(), oversized.as_bytes(), b"/a\0"] {
+        assert_eq!(
+            source_mode.metadata_plan_allowance(display.as_bytes(), invalid),
+            None
+        );
+    }
     for mode in [
         RunMode::InitializeArchive,
         RunMode::FinalizeSelectedRuntime,
@@ -249,12 +269,21 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
         RunMode::InitializeCompactSourceArchive,
         RunMode::FinalizeCompactSourceArchive,
     ] {
-        assert_eq!(control_bytes(mode), source);
+        assert_eq!(control_bytes(mode), fallback);
         assert_eq!(mode.temporary_backing(), source_mode.temporary_backing());
     }
     for mode in [RunMode::FirstExecute, RunMode::AttachSelectedWorkspace] {
         assert_eq!(control_bytes(mode), payload);
+        assert_eq!(
+            mode.metadata_plan_allowance(display.as_bytes(), workspace.as_bytes()),
+            None
+        );
     }
+    assert_eq!(
+        RunMode::PackArchiveReadGroup
+            .metadata_plan_allowance(display.as_bytes(), workspace.as_bytes()),
+        None
+    );
     assert!(payload > source);
     let held = bank.reserve(BYTES - initial - source, 0, 0).unwrap();
     assert!(matches!(

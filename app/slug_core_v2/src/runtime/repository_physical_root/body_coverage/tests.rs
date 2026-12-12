@@ -357,3 +357,76 @@ fn packed_body_controls_and_block_allocations_remain_covered_until_last_data_own
     assert!(weak.upgrade().is_none());
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
+
+#[test]
+fn body_map_retires_predecessor_credit_after_each_paid_growth() {
+    const LIMIT: usize = 128 * 1024;
+    let bank = RepositoryRootResources::new(
+        resources::RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let empty = bank.snapshot().retained_bytes;
+    let ledger = make_ledger(&bank);
+    let mut candidates = ledger.candidates().unwrap();
+    let leases = (0..129)
+        .map(|_| {
+            // Equal bytes still represent independently owned allocations.
+            let body = RepositoryWorkspaceBody::from_arc(Arc::from(&b"body"[..]));
+            candidates.retain(&body, &|| true).unwrap()
+        })
+        .collect::<Vec<_>>();
+    let baseline = bank.snapshot().retained_bytes;
+    let mut map = BodyMap::new(&bank).unwrap();
+    let fixed = std::mem::size_of::<BodyMap>();
+    assert_eq!(bank.snapshot().retained_bytes, baseline + fixed);
+
+    for lease in &leases {
+        let len = map.bodies.len();
+        let capacity = map.bodies.capacity();
+        if len == capacity {
+            let next = (2 * capacity).max(4);
+            let requested = map_bound(next).unwrap();
+            let used = bank.snapshot().retained_bytes;
+            let mut held = bank
+                .reserve_body_bytes(LIMIT - used - requested + 1)
+                .unwrap();
+            assert!(matches!(
+                map.insert(lease.clone()),
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested: actual,
+                    limit,
+                }) if used == (LIMIT - requested + 1) as u64
+                    && actual == requested as u64
+                    && limit == LIMIT as u64
+            ));
+            assert_eq!(map.bodies.capacity(), capacity);
+            assert_eq!(map.bodies.len(), len);
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT - requested + 1);
+
+            held.shrink_to(held.charged_bytes() - 1).unwrap();
+            map.insert(lease.clone()).unwrap();
+            let retired = if capacity == 0 {
+                0
+            } else {
+                map_bound(capacity).unwrap()
+            };
+            assert_eq!(map.bodies.capacity(), next);
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT - retired);
+        } else {
+            map.insert(lease.clone()).unwrap();
+        }
+        let current = map_bound(map.bodies.capacity()).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, baseline + fixed + current);
+    }
+    assert_eq!(map.bodies.len(), leases.len());
+    for ((_, stored), expected) in map.bodies.iter().zip(&leases) {
+        assert!(stored.body().ptr_eq(expected.body()));
+    }
+
+    drop(map);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+    drop((leases, candidates, ledger));
+    assert_eq!(bank.snapshot().retained_bytes, empty);
+}

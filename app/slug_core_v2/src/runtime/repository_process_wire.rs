@@ -27,20 +27,23 @@ pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
 // Native callers must reserve this allowance before invoking the codec/worker.
 pub(super) const PLAN_RETAINED_BYTES: usize = 8 * 1024 * 1024;
-// Header, three framed paths, argv/env/mirror/view counts, and mirror rows.
+// Header and argv/env/mirror/view counts.
 pub(super) const PLAN_FIXED_BYTES: usize = 42 + 4 * 4;
 const MAX_PLAN_PATH_BYTES: usize = 4096;
-const METADATA_PLAN_WIRE_BYTES: usize = PLAN_FIXED_BYTES
-    + 3 * (4 + MAX_PLAN_PATH_BYTES)
-    + MAX_MIRROR_TEXT
-    + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
+// All three path length fields and the largest admitted mirror table.
+const METADATA_PLAN_BASE_WIRE_BYTES: usize =
+    PLAN_FIXED_BYTES + 3 * 4 + MAX_MIRROR_TEXT + MAX_MIRRORS * (4 + MIRROR_BIND_BYTES);
+const METADATA_PLAN_WIRE_BYTES: usize = METADATA_PLAN_BASE_WIRE_BYTES + 3 * MAX_PLAN_PATH_BYTES;
 // Closed plans have no payload or view tables. Bound the parent plan,
 // encoding or decoding bytes, helper plan, and projected spawn text by
 // four wire-sized copies. The per-mirror allowance covers the collection,
 // decoded and spawn tables and the framing overhead. Other setup uses
 // the separate process control allowance.
-const METADATA_PLAN_RETAINED_BYTES: usize =
-    (4 * METADATA_PLAN_WIRE_BYTES + 8 * MAX_MIRRORS * 512).next_multiple_of(4096);
+const METADATA_PLAN_RETAINED_BYTES: usize = metadata_retained_bytes(METADATA_PLAN_WIRE_BYTES);
+
+const fn metadata_retained_bytes(wire_bytes: usize) -> usize {
+    (4 * wire_bytes + 8 * MAX_MIRRORS * 512).next_multiple_of(4096)
+}
 // Packing carries only the ordinary closed metadata and up to 32 framed
 // archive mount coordinates. Account for both processes' plan/codec buffers,
 // including the launch/decoder view and mirror tables and CString storage.
@@ -156,6 +159,13 @@ impl RunMode {
             PLAN_RETAINED_BYTES
         }
     }
+    pub(super) fn metadata_plan_allowance(self, display: &[u8], workspace: &[u8]) -> Option<usize> {
+        if !self.metadata_plan() {
+            return None;
+        }
+        metadata_wire_ceiling([display, workspace, display]).map(metadata_retained_bytes)
+    }
+
     pub fn selected_execution(self) -> bool {
         matches!(
             self,
@@ -427,6 +437,17 @@ fn absolute(value: &[u8]) -> bool {
                 .split(|b| *b == b'/')
                 .all(|s| !s.is_empty() && s != b"." && s != b".." && s.len() <= 255))
 }
+fn metadata_wire_ceiling(paths: [&[u8]; 3]) -> Option<usize> {
+    paths
+        .into_iter()
+        .try_fold(METADATA_PLAN_BASE_WIRE_BYTES, |bytes, path| {
+            if !absolute(path) || path.contains(&0) {
+                return None;
+            }
+            bytes.checked_add(path.len())
+        })
+}
+
 fn beneath(value: &[u8], parent: &[u8]) -> bool {
     value == parent
         || value
@@ -649,7 +670,16 @@ impl RunPlan {
     }
     pub fn encode(&self) -> io::Result<Vec<u8>> {
         self.validate()?;
-        let limit = self.mode.encoded_plan_limit();
+        let limit = if self.mode.metadata_plan() {
+            metadata_wire_ceiling([
+                self.display.as_bytes(),
+                self.workspace.as_bytes(),
+                self.cwd.as_bytes(),
+            ])
+            .ok_or_else(invalid)?
+        } else {
+            self.mode.encoded_plan_limit()
+        };
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(limit).map_err(|_| invalid())?;
         if bytes.capacity() != limit {

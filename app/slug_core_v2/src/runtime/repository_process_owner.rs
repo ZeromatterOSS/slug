@@ -171,8 +171,21 @@ fn control_bytes(mode: RunMode) -> usize {
 }
 
 fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
-    ordinary_plan_allowance(launch, mode, launcher)
-        .map(|bytes| POST_REAP_CONTROL_BYTES + bytes)
+    let plan = if mode.metadata_plan()
+        && launch.request().is_none()
+        && launch.selected_process().is_none()
+        && launch.views().is_empty()
+        && launch.selected_overlays().is_empty()
+        && launch.selected_interpreters().is_empty()
+    {
+        mode.metadata_plan_allowance(
+            launch.display_root().as_path().as_os_str().as_bytes(),
+            launch.workspace().as_path().as_os_str().as_bytes(),
+        )
+    } else {
+        ordinary_plan_allowance(launch, mode, launcher)
+    };
+    plan.map(|bytes| POST_REAP_CONTROL_BYTES + bytes)
         .unwrap_or_else(|| control_bytes(mode))
 }
 // Control, stdio, image pins, directory cursor, PID1 and up to three

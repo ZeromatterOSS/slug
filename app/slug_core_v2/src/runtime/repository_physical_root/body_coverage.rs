@@ -108,22 +108,29 @@ impl BodyMap {
                 .ok_or(PhysicalRootError::Resource)?,
         );
         let bound = map_bound(next)?;
-        // Retain all prior table credits while Vec2/index resize. Geometric
-        // reservations sum to O(final capacity), with no version-table copies.
+        // Both allocations may coexist during Vec2/index growth.
         self.credit
             .try_grow_reported(bound)
             .map_err(PhysicalRootError::retained_budget_error)?;
         self.bodies.reserve(next - self.bodies.len());
-        if self.bodies.capacity() > next
-            || self
-                .bodies
-                .retained_storage_bytes_upper_bound()
-                .ok_or(PhysicalRootError::Resource)?
-                > bound
+        let capacity = self.bodies.capacity();
+        if capacity > next {
+            return Err(PhysicalRootError::Resource);
+        }
+        let current = map_bound(capacity)?;
+        if self
+            .bodies
+            .retained_storage_bytes_upper_bound()
+            .ok_or(PhysicalRootError::Resource)?
+            > current
         {
             return Err(PhysicalRootError::Resource);
         }
-        Ok(())
+        // The predecessor no longer has an allocation. Keep the complete
+        // capacity bound, including an index that an append may allocate.
+        self.credit
+            .shrink_to(add(std::mem::size_of::<Self>(), current)?)
+            .map_err(|_| PhysicalRootError::Resource)
     }
     fn insert(&mut self, lease: NativeBodyLease) -> Result<(), PhysicalRootError> {
         let k = key(lease.body());
