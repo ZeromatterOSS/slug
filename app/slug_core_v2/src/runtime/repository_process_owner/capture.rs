@@ -123,6 +123,17 @@ impl Captures {
         Ok(())
     }
 
+    fn retire_plan_credit(
+        &mut self,
+        mode: RunMode,
+        control: &mut resources::ResourceCredit,
+    ) -> Result<(), PhysicalRootError> {
+        if mode.has_payload() {
+            self.take_output_copy_credit(mode, control)?;
+        }
+        control.shrink_retained_to(super::POST_REAP_CONTROL_BYTES)
+    }
+
     pub(super) fn finish(
         mut self,
         code: i32,
@@ -134,12 +145,10 @@ impl Captures {
     ) -> Result<ReapedCapture, PhysicalRootError> {
         let (mode, nonce) = (plan.mode, plan.nonce);
         // Actual namespace and monitor reap retire helper copies. Drop the
-        // parent's plan before reusing part of the plan's retained allowance
-        // for immutable output copies, which cannot exist before this proof.
+        // parent's plan before transferring the output-copy allowance and
+        // returning the remaining plan credit to post-reap verification.
         drop(plan);
-        if mode.has_payload() {
-            self.take_output_copy_credit(mode, control)?;
-        }
+        self.retire_plan_credit(mode, control)?;
         Ok(ReapedCapture {
             stdout: self.stdout,
             stderr: self.stderr,
@@ -178,26 +187,36 @@ impl ReapedCapture {
         &self.stderr
     }
     pub(in crate::runtime::repository_physical_root) fn into_result(
-        self,
-    ) -> (
-        slug_bzlmod_v2::RepositoryExecuteResult,
-        ReapedBinding,
-        resources::ResourceCredit,
-    ) {
-        let Self {
-            stdout,
-            stderr,
-            code,
-            binding,
-            credit,
-        } = self;
-        let stdout: Arc<[u8]> = stdout.into();
-        let stderr: Arc<[u8]> = stderr.into();
+        mut self,
+    ) -> Result<
         (
-            slug_bzlmod_v2::RepositoryExecuteResult::new(code, stdout, stderr),
-            binding,
-            credit,
-        )
+            slug_bzlmod_v2::RepositoryExecuteResult,
+            ReapedBinding,
+            resources::ResourceCredit,
+        ),
+        PhysicalRootError,
+    > {
+        let stream_bytes = |bytes: &[u8]| -> Result<usize, PhysicalRootError> {
+            let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
+                .extend(std::alloc::Layout::for_value(bytes))
+                .map_err(|_| PhysicalRootError::Resource)?;
+            Ok(layout.pad_to_align().size())
+        };
+        let retained = add(
+            QUIET_CAPTURE_BYTES,
+            add(stream_bytes(&self.stdout)?, stream_bytes(&self.stderr)?)?,
+        )?;
+        let stdout: Arc<[u8]> = std::mem::take(&mut self.stdout).into();
+        let stderr: Arc<[u8]> = std::mem::take(&mut self.stderr).into();
+        // Both mutable stream allocations have retired. Keep the exact Arc
+        // layouts and fixed controls covered until the successor transcript
+        // admits these output owners.
+        self.credit.shrink_retained_to(retained)?;
+        Ok((
+            slug_bzlmod_v2::RepositoryExecuteResult::new(self.code, stdout, stderr),
+            self.binding,
+            self.credit,
+        ))
     }
 }
 
@@ -205,6 +224,7 @@ impl ReapedCapture {
 #[test]
 fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
     const BANK: usize = 16 * 1024 * 1024;
+    const SNAPSHOT_BYTES: usize = 2 * 1024 * 1024;
     let resources =
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 1).unwrap())
             .unwrap();
@@ -232,25 +252,49 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
     let mut captures = Captures::new(&resources, mode).unwrap();
     assert_eq!(resources.snapshot().retained_bytes, BANK);
     assert_eq!(captures.credit.bytes.charged_bytes(), STREAM_CAPTURE_BYTES);
-    captures
-        .take_output_copy_credit(mode, &mut control)
-        .unwrap();
-    assert_eq!(resources.snapshot().retained_bytes, BANK);
+    captures.retire_plan_credit(mode, &mut control).unwrap();
+
+    let released = mode.plan_retained_bytes() - OUTPUT_COPY_BYTES;
+    assert_eq!(released, 6 * 1024 * 1024);
+    assert_eq!(resources.snapshot().retained_bytes, BANK - released);
     assert_eq!(
         control.bytes.charged_bytes(),
-        control_bytes - OUTPUT_COPY_BYTES
+        super::POST_REAP_CONTROL_BYTES
     );
     assert_eq!(
         captures.credit.bytes.charged_bytes(),
-        STREAM_CAPTURE_BYTES + OUTPUT_COPY_BYTES
+        4 * 1024 * 1024 + QUIET_CAPTURE_BYTES,
     );
-    drop(control);
+
+    // The post-reap snapshot fits on the original bank while the worker
+    // control, stream buffers and immutable output allowance are all live.
+    let fill = resources.reserve(released - SNAPSHOT_BYTES, 0, 0).unwrap();
+    let snapshot = resources.reserve(SNAPSHOT_BYTES, 0, 0).unwrap();
+    assert!(matches!(
+        resources.reserve(1, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used, requested: 1, limit,
+        }) if used == BANK as u64 && limit == BANK as u64
+    ));
+    drop((snapshot, fill, control, captures, pressure));
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+
+    let mode = RunMode::FinalizeProjectedArchiveLower;
+    let mut control = resources.reserve(super::control_bytes(mode), 0, 0).unwrap();
+    let mut captures = Captures::new(&resources, mode).unwrap();
+    let initial = resources.snapshot().retained_bytes;
+    captures.retire_plan_credit(mode, &mut control).unwrap();
     assert_eq!(
         resources.snapshot().retained_bytes,
-        BANK - control_bytes + OUTPUT_COPY_BYTES
+        initial - mode.plan_retained_bytes()
     );
-    drop(captures);
-    drop(pressure);
+    assert_eq!(captures.credit.bytes.charged_bytes(), QUIET_CAPTURE_BYTES);
+    assert_eq!(
+        control.bytes.charged_bytes(),
+        super::POST_REAP_CONTROL_BYTES
+    );
+    drop((control, captures));
     assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 
@@ -347,4 +391,75 @@ impl ReapedBinding {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn reaped_result_retires_stream_buffers_at_exact_snapshot_capacity() {
+    const BANK: usize = 8 << 20;
+    // The streams are each full and aligned. Their four Arc reference
+    // counts and the fixed control are the only extra retained bytes.
+    const ARC_HEADERS: usize = std::mem::size_of::<[usize; 4]>();
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 1).unwrap())
+            .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    let pressure = resources
+        .reserve(
+            BANK - baseline - STREAM_CAPTURE_BYTES - OUTPUT_COPY_BYTES - ARC_HEADERS,
+            0,
+            0,
+        )
+        .unwrap();
+    let mode = RunMode::FirstExecute;
+    let mut captures = Captures::new(&resources, mode).unwrap();
+    captures.stdout.resize(STREAM_LIMIT, 0x9e);
+    captures.stderr.resize(STREAM_LIMIT, 0xb7);
+    let mut copy = resources.reserve(OUTPUT_COPY_BYTES, 0, 0).unwrap();
+    captures.take_output_copy_credit(mode, &mut copy).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, BANK - ARC_HEADERS);
+    let capture = ReapedCapture {
+        stdout: captures.stdout,
+        stderr: captures.stderr,
+        code: 7,
+        // This unit test covers the allocation handoff. Native completion
+        // independently checks the reaped request binding.
+        binding: ReapedBinding {
+            request: None,
+            root: RootIdentity {
+                device: 1,
+                inode: 2,
+                mount: 3,
+            },
+            mode,
+            nonce: [0; 16],
+        },
+        credit: captures.credit,
+    };
+    let (result, binding, credit) = capture.into_result().unwrap();
+    assert_eq!(
+        credit.bytes.charged_bytes(),
+        2 * STREAM_LIMIT + ARC_HEADERS + QUIET_CAPTURE_BYTES
+    );
+    assert_eq!(result.return_code(), 7);
+    assert_eq!(result.stdout().len(), STREAM_LIMIT);
+    assert_eq!(result.stderr().len(), STREAM_LIMIT);
+    assert!(result.stdout().iter().all(|&byte| byte == 0x9e));
+    assert!(result.stderr().iter().all(|&byte| byte == 0xb7));
+
+    assert!(matches!(
+        resources.reserve(OUTPUT_COPY_BYTES + 1, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        }) if used == (BANK - OUTPUT_COPY_BYTES) as u64
+            && requested == (OUTPUT_COPY_BYTES + 1) as u64
+            && limit == BANK as u64
+    ));
+    let scratch = resources.reserve(OUTPUT_COPY_BYTES, 0, 0).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, BANK);
+    drop((result, binding, credit, scratch, copy, pressure));
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
 }

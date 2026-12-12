@@ -2365,7 +2365,7 @@ impl NativeProcessAdmission {
         capture
             .binding()
             .verify(&self.request, self.selected.builder.identity)?;
-        let (result, reap_binding, output_credit) = capture.into_result();
+        let (result, reap_binding, output_credit) = capture.into_result()?;
         let progress = self.selected.complete_snapshot_covered(
             self.request.clone(),
             RepositoryWorkspaceResult::Execute(result),

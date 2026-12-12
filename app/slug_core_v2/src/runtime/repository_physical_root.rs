@@ -221,6 +221,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     CompletionScratch,
     MountPredecessor,
     WorkspacePublication,
+    ProcessTemporary(crate::runtime::repository_process_wire::RunMode),
 }
 
 #[derive(Debug)]

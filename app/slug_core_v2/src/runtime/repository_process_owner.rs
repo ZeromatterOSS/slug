@@ -165,8 +165,9 @@ pub(super) trait ProcessLaunch: Send + 'static {
 }
 
 const THREAD_STACK: usize = 256 * 1024;
+const POST_REAP_CONTROL_BYTES: usize = THREAD_STACK + 512 * 1024;
 fn control_bytes(mode: RunMode) -> usize {
-    THREAD_STACK + mode.plan_retained_bytes() + 512 * 1024
+    POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
 }
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered. Spawn can use the
@@ -626,11 +627,16 @@ pub(super) async fn run<L: ProcessLaunch>(
     // A later admission failure drops the launch before the job, too.
     let admitted = (launch, job);
     let mode = admitted.0.mode();
-    let credit = admitted.0.resources().reserve_process_temporary(
-        control_bytes(mode),
-        CONTROL_FDS,
-        mode,
-    )?;
+    let credit = admitted
+        .0
+        .resources()
+        .reserve_process_temporary(control_bytes(mode), CONTROL_FDS, mode)
+        .map_err(|error| {
+            error.at_workspace_allocation(
+                admitted.0.scope(),
+                WorkspaceAllocationPhase::ProcessTemporary(mode),
+            )
+        })?;
     let stop = Arc::new(AtomicBool::new(false));
     let cancel = Cancel(stop.clone());
     let (send, mut receive) = tokio::sync::oneshot::channel();

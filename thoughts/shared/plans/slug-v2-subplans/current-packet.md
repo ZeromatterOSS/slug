@@ -86,13 +86,13 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-At `873838fc0`, O3 Build has 2,571 cold misses and zero direct-local actions.
+At `55627595f`, O3 Build has 2,571 cold misses and zero direct-local actions.
 CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
-Warm clears rooted Delete and stops at Execute stream admission. Scratch retires.
+Warm clears Execute stream admission and stops at snapshot capture with zero hits.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-Query times out after 32.6M visits. Cquery reaches its 100,000-visit CrateInfo cap.
-At `5479682df`, Aquery clears archive packing and falls 12,529 bytes short at TAR parsing.
+Query times out after 33.7M visits. Cquery seals 1,133 CrateInfo rows and reaches the depset definition cap.
+Aquery clears TAR parsing and falls 2,819 bytes short of the next archive helper reservation.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
