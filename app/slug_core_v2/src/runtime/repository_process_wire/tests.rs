@@ -119,6 +119,69 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
 }
 
 #[test]
+fn archive_pack_closed_plan_fits_maximum_views_and_mirror_text() {
+    let mut p = plan();
+    p.mode = RunMode::PackArchiveReadGroup;
+    p.display = CString::new(ARCHIVE_READ_GROUP_ROOT).unwrap();
+    p.cwd = p.display.clone();
+    p.argv.clear();
+    p.env.clear();
+    p.index = 0;
+    p.workspace = CString::new(format!("/{}", "w".repeat(255)).repeat(16)).unwrap();
+    assert_eq!(p.workspace.as_bytes().len(), MAX_PLAN_PATH_BYTES);
+    p.mirrors = (0..MAX_MIRRORS)
+        .map(|index| {
+            let name = format!("m{index:03}");
+            let target = "x".repeat(MAX_MIRROR_TEXT / MAX_MIRRORS - name.len());
+            MirrorEntry {
+                name: CString::new(name).unwrap(),
+                source: MirrorSource::Symlink(CString::new(target).unwrap()),
+            }
+        })
+        .collect();
+    p.views = (0..MAX_ARCHIVE_READ_GROUP_MEMBERS)
+        .map(|index| {
+            let mut display = format!("{RESERVED_PREFIX}/{index:02}{}", "a".repeat(253));
+            // 30 * 16 + 2 * 15, plus the group root, fills the existing
+            // scaffold component allowance as well as the view count.
+            let components = if index < MAX_ARCHIVE_READ_GROUP_MEMBERS - 2 {
+                16
+            } else {
+                15
+            };
+            for _ in 1..components {
+                display.push('/');
+                display.extend(std::iter::repeat_n(
+                    'a',
+                    (MAX_PLAN_PATH_BYTES - display.len()).min(255),
+                ));
+            }
+            let id = index as u64 + 1;
+            ViewEntry {
+                display: CString::new(display).unwrap(),
+                instance: id,
+                device: 1,
+                inode: id,
+                mount: id,
+            }
+        })
+        .collect();
+    let bytes = p.encode().unwrap();
+    assert_eq!(bytes.capacity(), ARCHIVE_PACK_PLAN_WIRE_BYTES);
+    assert!(bytes.len() > METADATA_PLAN_WIRE_BYTES);
+    let decoded = RunPlan::read_sealed(&p.sealed_file().unwrap()).unwrap();
+    assert_eq!(decoded.encode().unwrap(), bytes);
+    let mut too_large = bytes;
+    too_large.resize(ARCHIVE_PACK_PLAN_WIRE_BYTES + 1, 0);
+    assert_eq!(
+        RunPlan::decode(&too_large).err().unwrap().kind(),
+        io::ErrorKind::InvalidData
+    );
+    p.argv.push(c"payload".into());
+    assert!(p.encode().is_err());
+}
+
+#[test]
 fn compact_source_modes_require_exact_source_slot_and_closed_plan() {
     for mode in [
         RunMode::InitializeCompactSourceArchive,

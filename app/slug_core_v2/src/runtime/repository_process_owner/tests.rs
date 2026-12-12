@@ -239,7 +239,6 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
     for mode in [
         RunMode::FirstExecute,
         RunMode::AttachSelectedWorkspace,
-        RunMode::PackArchiveReadGroup,
     ] {
         assert_eq!(control_bytes(mode), payload);
     }
@@ -264,6 +263,42 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
             bank: NativeResourceBank::RetainedBytes,
             ..
         })
+    ));
+    drop((one, held));
+    assert_eq!(bank.snapshot().retained_bytes, initial);
+}
+
+#[test]
+fn archive_pack_control_fits_exact_retained_headroom_below_payload_allowance() {
+    const BYTES: usize = 16 * 1024 * 1024;
+    let mode = RunMode::PackArchiveReadGroup;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(
+            BYTES,
+            CONTROL_FDS,
+            RunMode::FirstExecute.temporary_backing(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let initial = bank.snapshot().retained_bytes;
+    let packing = control_bytes(mode);
+    let full = control_bytes(RunMode::FirstExecute);
+    assert!(packing < full);
+    let held = bank.reserve(BYTES - initial - packing, 0, 0).unwrap();
+    let pack = bank
+        .reserve_process_temporary(packing, CONTROL_FDS, mode)
+        .unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, BYTES);
+    assert_eq!(bank.snapshot().backing_bytes, mode.temporary_backing());
+    drop(pack);
+    let one = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve_process_temporary(packing, CONTROL_FDS, mode),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used == (BYTES - packing + 1) as u64
+            && requested == packing as u64 && limit == BYTES as u64
     ));
     drop((one, held));
     assert_eq!(bank.snapshot().retained_bytes, initial);

@@ -40,7 +40,19 @@ const METADATA_PLAN_WIRE_BYTES: usize = PLAN_FIXED_BYTES
 const METADATA_PLAN_RETAINED_BYTES: usize = 1024 * 1024;
 const _: () =
     assert!(4 * METADATA_PLAN_WIRE_BYTES + 8 * MAX_MIRRORS * 512 <= METADATA_PLAN_RETAINED_BYTES);
+// Packing carries only the ordinary closed metadata and up to 32 framed
+// archive mount coordinates. Account for both processes' plan/codec buffers,
+// including the launch/decoder view and mirror tables and CString storage.
+const ARCHIVE_PACK_PLAN_WIRE_BYTES: usize =
+    METADATA_PLAN_WIRE_BYTES + MAX_ARCHIVE_READ_GROUP_MEMBERS * (4 + MAX_PLAN_PATH_BYTES + 4 * 8);
+const ARCHIVE_PACK_PLAN_RETAINED_BYTES: usize = 2 * 1024 * 1024;
+const _: () = assert!(ARCHIVE_PACK_PLAN_WIRE_BYTES <= MAX_PLAN);
+const _: () = assert!(
+    4 * ARCHIVE_PACK_PLAN_WIRE_BYTES + 8 * (MAX_MIRRORS + MAX_ARCHIVE_READ_GROUP_MEMBERS) * 512
+        <= ARCHIVE_PACK_PLAN_RETAINED_BYTES
+);
 const PLAN_MAGIC: &[u8; 8] = b"SLUG425P";
+const PLAN_PREFIX_BYTES: usize = PLAN_MAGIC.len() + 2;
 const PLAN_VERSION: u8 = 2;
 const MIRROR_BIND: u8 = 1;
 const MIRROR_SYMLINK: u8 = 2;
@@ -126,14 +138,18 @@ impl RunMode {
         !self.has_payload() && !self.selected_workspace() && self != Self::PackArchiveReadGroup
     }
     pub(super) fn encoded_plan_limit(self) -> usize {
-        if self.metadata_plan() {
+        if self == Self::PackArchiveReadGroup {
+            ARCHIVE_PACK_PLAN_WIRE_BYTES
+        } else if self.metadata_plan() {
             METADATA_PLAN_WIRE_BYTES
         } else {
             MAX_PLAN
         }
     }
     pub(super) fn plan_retained_bytes(self) -> usize {
-        if self.metadata_plan() {
+        if self == Self::PackArchiveReadGroup {
+            ARCHIVE_PACK_PLAN_RETAINED_BYTES
+        } else if self.metadata_plan() {
             METADATA_PLAN_RETAINED_BYTES
         } else {
             PLAN_RETAINED_BYTES
@@ -329,6 +345,14 @@ fn display_components(value: &[u8]) -> io::Result<usize> {
     }
     Ok(components)
 }
+fn plan_mode(bytes: &[u8]) -> io::Result<RunMode> {
+    let header = bytes.get(..PLAN_PREFIX_BYTES).ok_or_else(invalid)?;
+    if !header.starts_with(PLAN_MAGIC) || header[PLAN_MAGIC.len()] != PLAN_VERSION {
+        return Err(invalid());
+    }
+    RunMode::try_from(header[PLAN_PREFIX_BYTES - 1])
+}
+
 impl RunPlan {
     pub(super) fn mirror_bind_count(&self) -> usize {
         self.mirrors
@@ -652,22 +676,21 @@ impl RunPlan {
                 Ok(items)
             }
         }
-        let mut c = Cursor(bytes);
-        if c.take(8)? != PLAN_MAGIC || c.take(1)? != [PLAN_VERSION] {
-            return Err(invalid());
-        }
-        let mode = RunMode::try_from(c.take(1)?[0])?;
+        let mode = plan_mode(bytes)?;
         if bytes.len() > mode.encoded_plan_limit() {
             return Err(invalid());
         }
+        let mut c = Cursor(&bytes[PLAN_PREFIX_BYTES..]);
         let nonce = c.take(16)?.try_into().unwrap();
         let index = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
         let timeout_millis = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
         let display = c.string()?;
         let workspace = c.string()?;
         let cwd = c.string()?;
-        let argv = c.array(MAX_ITEMS)?;
-        let env = c.array(MAX_ITEMS)?;
+        let pack = mode == RunMode::PackArchiveReadGroup;
+        let max_items = if pack { 0 } else { MAX_ITEMS };
+        let argv = c.array(max_items)?;
+        let env = c.array(max_items)?;
         let count = c.number()?;
         if count > MAX_MIRRORS || count > c.0.len() / 9 {
             return Err(invalid());
@@ -694,7 +717,10 @@ impl RunPlan {
             mirrors.push(MirrorEntry { name, source });
         }
         let count = c.number()?;
-        if count > MAX_VIEWS || count > c.0.len() / 36 {
+        if count > MAX_VIEWS
+            || count > c.0.len() / 36
+            || (pack && !(2..=MAX_ARCHIVE_READ_GROUP_MEMBERS).contains(&count))
+        {
             return Err(invalid());
         }
         let mut views = Vec::new();
@@ -759,12 +785,19 @@ impl RunPlan {
         use std::os::unix::fs::FileExt;
         let metadata = file.metadata()?;
         if !metadata.is_file()
-            || metadata.len() > MAX_PLAN as u64
+            || !(PLAN_PREFIX_BYTES as u64..=MAX_PLAN as u64).contains(&metadata.len())
             || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GET_SEALS) } != SEALS
         {
             return Err(invalid());
         }
         let size = metadata.len() as usize;
+        // The memfd is sealed. Read its mode before allocating the wire
+        // buffer, including when a malformed plan exceeds a closed mode.
+        let mut prefix = [0; PLAN_PREFIX_BYTES];
+        file.read_exact_at(&mut prefix, 0)?;
+        if size > plan_mode(&prefix)?.encoded_plan_limit() {
+            return Err(invalid());
+        }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| invalid())?;
         bytes.resize(size, 0);
