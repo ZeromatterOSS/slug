@@ -2,6 +2,12 @@
 //! graph computation is introduced by this bank.
 use std::sync::Arc;
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+use super::RetainedSourceReservationSite;
 use super::SourceServiceError;
 use super::SourceServiceScope;
 use super::SourceTimeoutOrigin;
@@ -27,15 +33,72 @@ mod xz_decoder;
 ))]
 pub(in crate::runtime) use xz_decoder::SourceXzDecoder;
 
+enum DecoderReservationKind {
+    #[cfg(any(
+        test,
+        not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))
+    ))]
+    Generic,
+    Gzip,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    Xz,
+}
+
+// The checked-in Cargo and crate_universe graphs use flate2 1.1.9's
+// sole zlib-rs 0.6.8 backend (rust-allocator). Requalify this bound on
+// a backend or pin change. Its InflateAllocOffsets allocates one block:
+// a 64-byte-aligned State, a 32 KiB window with 64 bytes SIMD padding,
+// and 64 bytes alignment allowance. State's five arrays are 14,240 bytes;
+// the remaining fields and padding fit within the rest of 16 KiB.
+// Concatenated-member reset reuses the same block.
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+const GZIP_NATIVE_DECODER_BYTES: usize = 16 * 1024 + 32 * 1024 + 2 * 64;
+
 impl SourceServiceScope {
+    pub(in crate::runtime) const GZIP_DECODER_BYTES: usize = 64 * 1024;
+
+    #[cfg(any(
+        test,
+        not(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))
+    ))]
     pub(in crate::runtime) fn reserve_decoder(
         self: &Arc<Self>,
         bytes: usize,
     ) -> Result<SourceDecoderReservation, SourceServiceError> {
-        self.reserve_decoder_inner(bytes, true)
+        self.reserve_decoder_inner(bytes, DecoderReservationKind::Generic)
     }
 
-    // Only the closed XZ owner may replace the native allowance debit with
+    #[cfg_attr(
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ),
+        track_caller
+    )]
+    pub(in crate::runtime) fn reserve_gzip_decoder(
+        self: &Arc<Self>,
+    ) -> Result<SourceDecoderReservation, SourceServiceError> {
+        self.reserve_decoder_inner(Self::GZIP_DECODER_BYTES, DecoderReservationKind::Gzip)
+    }
+
+    // The closed XZ owner replaces the native allowance debit with
     // individually prepaid callback allocations. This is not a caller mode.
     #[cfg(all(
         target_os = "linux",
@@ -46,13 +109,21 @@ impl SourceServiceScope {
         self: &Arc<Self>,
         bytes: usize,
     ) -> Result<SourceDecoderReservation, SourceServiceError> {
-        self.reserve_decoder_inner(bytes, false)
+        self.reserve_decoder_inner(bytes, DecoderReservationKind::Xz)
     }
 
+    #[cfg_attr(
+        all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ),
+        track_caller
+    )]
     fn reserve_decoder_inner(
         self: &Arc<Self>,
         bytes: usize,
-        _native_payload: bool,
+        _kind: DecoderReservationKind,
     ) -> Result<SourceDecoderReservation, SourceServiceError> {
         let mut state = self.state();
         self.check_acquisition_locked(&mut state)?;
@@ -72,13 +143,34 @@ impl SourceServiceScope {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        let command_credit = match (if _native_payload { bytes } else { 0 })
+        let native_bytes = match _kind {
+            #[cfg(test)]
+            DecoderReservationKind::Generic => bytes,
+            DecoderReservationKind::Gzip => GZIP_NATIVE_DECODER_BYTES,
+            DecoderReservationKind::Xz => 0,
+        };
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        let command_credit = match native_bytes
             .checked_add(std::mem::size_of::<SourceDecoderReservation>())
             .ok_or(SourceServiceError::Allocation)
             .and_then(|bytes| self.reserve_command_bytes(bytes))
         {
             Ok(credit) => credit,
             Err(error) => {
+                // Acquisition checked the scope before this reservation ran.
+                if matches!(_kind, DecoderReservationKind::Gzip)
+                    && matches!(error, SourceServiceError::RetainedBytes { .. })
+                    && self.reports_qualification_graph()
+                {
+                    state.retained_reservation_site = Some((
+                        RetainedSourceReservationSite::GzipDecoder,
+                        std::panic::Location::caller(),
+                    ));
+                }
                 let first =
                     Self::poison_locked(&mut state, error, SourceTimeoutOrigin::unattributed());
                 drop(state);

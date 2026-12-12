@@ -323,7 +323,8 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         let archive = checked_archive(request)?;
         // Eight conservative acquisition slots include capture/source/control
         // peaks. The 128 MiB compressed file is charged to the backing bank.
-        let credit = resources.reserve(add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?, 8, 0)?;
+        let capture_bytes = add(std::mem::size_of::<Self>(), CAPTURE_SCRATCH)?;
+        let mut credit = resources.reserve(capture_bytes, 8, 0)?;
 
         if let Some(digest) = archive.expected_sha256()
             && let Some((tar, watched)) =
@@ -344,8 +345,9 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             if let Some(verification) = verification {
                 verification.finish();
             }
-            // Acquire packed transport and parser credit only after the
-            // ordinary source verification no longer needs its buffers.
+            // Verify-only returned without an open acquisition descriptor
+            // or scratch. The decode credit covers the replay owner itself.
+            drop(credit);
             if let Ok(read) = tar.admit_reader(resources, scope) {
                 #[cfg(all(test, feature = "native-probe-observer"))]
                 if let Some(capture_span) = capture_span {
@@ -364,6 +366,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
                     scope: scope.clone(),
                 });
             }
+            // Failed optional admission leaves no reader. Retire its decode
+            // credit and pin before the ordinary capture admits fresh I/O.
+            drop((decode, tar));
+            check(scope, active)?;
+            credit = resources.reserve(capture_bytes, 8, 0)?;
         }
         let storage_credit = resources.reserve(0, 0, CAPTURE_BYTES)?;
         let captured = {

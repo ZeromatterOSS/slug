@@ -237,6 +237,17 @@ impl SourceServiceCounters {
         }
     }
 }
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime) enum RetainedSourceReservationSite {
+    Buffer(SourceBufferSite),
+    GzipDecoder,
+}
+
 #[derive(Default)]
 struct ScopeState {
     #[cfg(all(test, target_os = "linux"))]
@@ -248,7 +259,10 @@ struct ScopeState {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    retained_buffer_site: Option<(SourceBufferSite, &'static std::panic::Location<'static>)>,
+    retained_reservation_site: Option<(
+        RetainedSourceReservationSite,
+        &'static std::panic::Location<'static>,
+    )>,
     closed: bool,
     #[cfg(all(test, target_os = "linux"))]
     timeout: SourceTimeoutState,
@@ -920,15 +934,18 @@ impl SourceServiceScope {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    pub(in crate::runtime) fn retained_buffer_site(
+    pub(in crate::runtime) fn retained_reservation_site(
         &self,
         terminal: &SourceServiceError,
-    ) -> Option<(SourceBufferSite, &'static std::panic::Location<'static>)> {
+    ) -> Option<(
+        RetainedSourceReservationSite,
+        &'static std::panic::Location<'static>,
+    )> {
         let state = self.state();
         if state.first.as_ref() != Some(terminal) {
             return None;
         }
-        state.retained_buffer_site
+        state.retained_reservation_site
     }
 
     pub(in crate::runtime) fn check_network(&self) -> Result<(), SourceServiceError> {
@@ -1613,7 +1630,10 @@ impl SourceServiceScope {
                 if matches!(error, SourceServiceError::RetainedBytes { .. })
                     && self.reports_qualification_graph()
                 {
-                    state.retained_buffer_site = Some((_site, std::panic::Location::caller()));
+                    state.retained_reservation_site = Some((
+                        RetainedSourceReservationSite::Buffer(_site),
+                        std::panic::Location::caller(),
+                    ));
                 }
                 let first =
                     Self::poison_locked(&mut state, error, SourceTimeoutOrigin::unattributed());

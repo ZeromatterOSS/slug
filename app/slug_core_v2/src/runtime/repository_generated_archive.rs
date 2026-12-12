@@ -57,18 +57,83 @@ const BLOCK: usize = 512;
 // Regular payload, skipped entries, and EOF padding use the same
 // bounded transfer buffer. GNU names have separate PATH_LIMIT storage.
 const TRANSFER_CHUNK_BYTES: usize = 32 * 1024;
-const PARSER_BUFFER_BYTES: usize = TRANSFER_CHUNK_BYTES + 2 * BLOCK;
+#[cfg(target_os = "linux")]
+const REDUCED_TRANSFER_CHUNK_BYTES: usize = 8 * 1024;
+#[cfg(target_os = "linux")]
+const MIN_TRANSFER_CHUNK_BYTES: usize = 2 * 1024;
 
-pub(super) struct ReplayTarParserPermit(SourceBufferReservation);
+const fn parser_buffer_bytes(transfer_bytes: usize) -> usize {
+    transfer_bytes + 2 * BLOCK
+}
+
+#[cfg(test)]
+const PARSER_BUFFER_BYTES: usize = parser_buffer_bytes(TRANSFER_CHUNK_BYTES);
+
+pub(super) struct ReplayTarParserPermit {
+    transfer_bytes: usize,
+    credit: SourceBufferReservation,
+}
 
 impl ReplayTarParserPermit {
+    #[cfg(target_os = "linux")]
+    fn try_preferred(
+        scope: &Arc<SourceServiceScope>,
+    ) -> Result<Option<Self>, source_service::SourceServiceError> {
+        use source_service::SourceServiceError;
+
+        for transfer_bytes in [TRANSFER_CHUNK_BYTES, REDUCED_TRANSFER_CHUNK_BYTES] {
+            match scope.try_reserve_buffer(parser_buffer_bytes(transfer_bytes)) {
+                Ok(credit) => {
+                    return Ok(Some(Self {
+                        transfer_bytes,
+                        credit,
+                    }));
+                }
+                Err(SourceServiceError::RetainedBytes { .. } | SourceServiceError::BufferLimit) => {
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
+    }
+
     #[cfg(target_os = "linux")]
     pub(super) fn try_reserve(
         scope: &Arc<SourceServiceScope>,
     ) -> Result<Self, source_service::SourceServiceError> {
-        scope.try_reserve_buffer(PARSER_BUFFER_BYTES).map(Self)
+        if let Some(permit) = Self::try_preferred(scope)? {
+            return Ok(permit);
+        }
+        let transfer_bytes = MIN_TRANSFER_CHUNK_BYTES;
+        let credit = scope.try_reserve_buffer(parser_buffer_bytes(transfer_bytes))?;
+        Ok(Self {
+            transfer_bytes,
+            credit,
+        })
+    }
+
+    fn reserve(
+        scope: &Arc<SourceServiceScope>,
+    ) -> Result<Self, source_service::SourceServiceError> {
+        #[cfg(target_os = "linux")]
+        if let Some(permit) = Self::try_preferred(scope)? {
+            return Ok(permit);
+        }
+        #[cfg(target_os = "linux")]
+        let transfer_bytes = MIN_TRANSFER_CHUNK_BYTES;
+        #[cfg(not(target_os = "linux"))]
+        let transfer_bytes = TRANSFER_CHUNK_BYTES;
+        let credit = scope.reserve_buffer_at(
+            parser_buffer_bytes(transfer_bytes),
+            source_service::SourceBufferSite::GeneratedTarParser,
+        )?;
+        Ok(Self {
+            transfer_bytes,
+            credit,
+        })
     }
 }
+
 pub(in crate::runtime) const CALL_DECODED_LIMIT: u64 = 512 * 1024 * 1024;
 pub(in crate::runtime) const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024;
@@ -394,22 +459,54 @@ fn extract_tar(
     scope: Option<&Arc<SourceServiceScope>>,
     parser: Option<&ReplayTarParserPermit>,
 ) -> Result<(), ArchiveMaterializationError> {
-    let _decoder_buffer_credit = match parser {
-        Some(parser) if scope.is_some_and(|scope| parser.0.same_scope(scope)) => None,
+    let local_parser = if parser.is_none() {
+        scope
+            .map(ReplayTarParserPermit::reserve)
+            .transpose()
+            .map_err(|error| materialization(error.to_string()))?
+    } else {
+        None
+    };
+    let transfer_bytes = match parser.or(local_parser.as_ref()) {
+        Some(parser) if scope.is_some_and(|scope| parser.credit.same_scope(scope)) => {
+            parser.transfer_bytes
+        }
         Some(_) => {
             return Err(materialization(
                 source_service::SourceServiceError::ForeignScope.to_string(),
             ));
         }
-        None => source_service::buffer_at(
-            scope,
-            PARSER_BUFFER_BYTES,
-            source_service::SourceBufferSite::GeneratedTarParser,
-        )
-        .map_err(materialization)?,
+        None => TRANSFER_CHUNK_BYTES,
     };
     let mut tar = BoundedTarReader::new(decoder, active, aggregate_decoded, limits, scope);
-    let mut payload_buffer = [0u8; TRANSFER_CHUNK_BYTES];
+    let mut parse = |buffer: &mut [u8]| parse_tar(&mut tar, root, strip_prefix, buffer);
+    match transfer_bytes {
+        TRANSFER_CHUNK_BYTES => with_tar_buffer::<TRANSFER_CHUNK_BYTES>(&mut parse),
+        #[cfg(target_os = "linux")]
+        REDUCED_TRANSFER_CHUNK_BYTES => with_tar_buffer::<REDUCED_TRANSFER_CHUNK_BYTES>(&mut parse),
+        #[cfg(target_os = "linux")]
+        MIN_TRANSFER_CHUNK_BYTES => with_tar_buffer::<MIN_TRANSFER_CHUNK_BYTES>(&mut parse),
+        _ => unreachable!("transfer capacity is selected by generated TAR admission"),
+    }
+}
+
+// Keep each transfer array in its own frame. The selected credit pays for
+// exactly this array plus the existing fixed TAR blocks.
+#[inline(never)]
+fn with_tar_buffer<const N: usize>(
+    parse: &mut dyn FnMut(&mut [u8]) -> Result<(), ArchiveMaterializationError>,
+) -> Result<(), ArchiveMaterializationError> {
+    let mut buffer = [0u8; N];
+    parse(&mut buffer)
+}
+
+fn parse_tar(
+    tar: &mut BoundedTarReader<'_, impl Read>,
+    root: &dyn ArchiveDestination,
+    strip_prefix: &str,
+    payload_buffer: &mut [u8],
+) -> Result<(), ArchiveMaterializationError> {
+    let active = tar.active;
     let mut physical_headers = 0usize;
     let mut pending_longname: Option<String> = None;
     let mut prefix_found = strip_prefix.is_empty();
@@ -424,7 +521,7 @@ fn extract_tar(
             if pending_longname.is_some() {
                 return Err(materialization("generated tar has an orphan GNU long name"));
             }
-            tar.finish_zero_padding(&mut payload_buffer)?;
+            tar.finish_zero_padding(payload_buffer)?;
             break;
         }
         physical_headers = physical_headers
@@ -542,7 +639,7 @@ fn extract_tar(
                 EntryKind::Regular => {
                     root.admit_file_size(size)?;
                     root.write_regular(path, active, &mut |output| {
-                        tar.read_payload(size, Some((output, path)), &mut payload_buffer)?;
+                        tar.read_payload(size, Some((output, path)), payload_buffer)?;
                         output.flush().map_err(|error| {
                             materialization(format!("flushing generated file {path}: {error}"))
                         })?;
@@ -552,7 +649,7 @@ fn extract_tar(
                 }
             }
         } else if kind == EntryKind::Regular {
-            tar.read_payload(size, None, &mut payload_buffer)?;
+            tar.read_payload(size, None, payload_buffer)?;
         }
         tar.padding(size)?;
     }
@@ -744,7 +841,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         &mut self,
         mut remaining: u64,
         mut destination: Option<(&mut File, &str)>,
-        buffer: &mut [u8; TRANSFER_CHUNK_BYTES],
+        buffer: &mut [u8],
     ) -> Result<(), ArchiveMaterializationError> {
         while remaining != 0 {
             let length = buffer.len().min(remaining as usize);
@@ -794,7 +891,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
 
     fn finish_zero_padding(
         &mut self,
-        buffer: &mut [u8; TRANSFER_CHUNK_BYTES],
+        buffer: &mut [u8],
     ) -> Result<(), ArchiveMaterializationError> {
         loop {
             let allowed = self.allowed(buffer.len())?;

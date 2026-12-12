@@ -1482,8 +1482,10 @@ mod tests {
         let (stored, _) = owner.get(&digest).unwrap();
 
         let deadline = Instant::now() + Duration::from_secs(10);
+        const FULL_PARSER_BYTES: usize = 33 << 10;
+        const MIN_PARSER_BYTES: usize = 3 << 10;
         let limits = SourceServiceLimits {
-            live_buffer_bytes: 65 << 10,
+            live_buffer_bytes: FULL_PARSER_BYTES,
             ..Default::default()
         };
         let scope = SourceServiceScope::new_command(
@@ -1502,21 +1504,36 @@ mod tests {
         assert!(total > packed::REPLAY_SCRATCH_BYTES + limits.live_buffer_bytes);
         drop(admission);
 
+        let minimum = total - FULL_PARSER_BYTES + MIN_PARSER_BYTES;
         let held_native = resources
-            .reserve_optional((1 << 20) - before - total + 1, 0, 0)
+            .reserve_optional((1 << 20) - before - minimum, 0, 0)
             .unwrap();
+        let admission = stored.admit_reader(&resources, &scope).unwrap();
+        assert_eq!(scope.snapshot().live_buffer_bytes, MIN_PARSER_BYTES);
+        assert_eq!(resources.snapshot().retained_bytes, 1 << 20);
+        let mut output = Vec::new();
+        stored
+            .reader(&admission)
+            .unwrap()
+            .read_to_end(&mut output)
+            .unwrap();
+        assert_eq!(output, b"sealed packed replay source");
+        drop(admission);
+
+        let one_more = resources.reserve_optional(1, 0, 0).unwrap();
         let held_bytes = resources.snapshot().retained_bytes;
         assert!(stored.admit_reader(&resources, &scope).is_err());
         assert_eq!(resources.snapshot().retained_bytes, held_bytes);
         assert_eq!(scope.snapshot().live_buffer_bytes, 0);
         assert_eq!(scope.first_error(), None);
-        drop(held_native);
+        drop((one_more, held_native));
 
-        let held_source = scope.reserve_buffer(1).unwrap();
+        let too_much_source = FULL_PARSER_BYTES - MIN_PARSER_BYTES + 1;
+        let held_source = scope.reserve_buffer(too_much_source).unwrap();
         let held_bytes = resources.snapshot().retained_bytes;
         assert!(stored.admit_reader(&resources, &scope).is_err());
         assert_eq!(resources.snapshot().retained_bytes, held_bytes);
-        assert_eq!(scope.snapshot().live_buffer_bytes, 1);
+        assert_eq!(scope.snapshot().live_buffer_bytes, too_much_source);
         assert_eq!(scope.first_error(), None);
         drop(held_source);
 

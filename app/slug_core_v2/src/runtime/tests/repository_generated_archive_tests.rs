@@ -514,6 +514,7 @@ fn scoped_generated_archives_count_ordered_replacements_and_all_decoded_bytes() 
 ))]
 #[test]
 fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
+    use std::cell::Cell;
     use std::mem::size_of;
     use std::time::Instant;
 
@@ -522,10 +523,13 @@ fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
     use slug_workspace_v2::NormalizedAbsolutePath;
 
     use super::GENERATED_DECODE_LIMITS;
+    use super::MIN_TRANSFER_CHUNK_BYTES;
     use super::PARSER_BUFFER_BYTES;
     use super::PathDestination;
+    use super::REDUCED_TRANSFER_CHUNK_BYTES;
     use super::TRANSFER_CHUNK_BYTES;
     use super::extract_tar;
+    use super::parser_buffer_bytes;
     use crate::runtime::dice::source_service::SourceBufferReservation;
     use crate::runtime::dice::source_service::SourceServiceError;
     use crate::runtime::dice::source_service::SourceServiceLimits;
@@ -537,15 +541,48 @@ fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
     let body = (0..3 * TRANSFER_CHUNK_BYTES + 19)
         .map(|offset| ((offset + offset / 251) % 253) as u8)
         .collect::<Vec<_>>();
-    let tar = tar_bytes(|builder| {
+    let mut tar = tar_bytes(|builder| {
         append_entry(builder, "skip/file", tar::EntryType::Regular, 0o644, &body);
         append_entry(builder, "root/file", tar::EntryType::Regular, 0o644, &body);
     });
-    let expected = Sha256::digest(&body);
-    let parser_credit = PARSER_BUFFER_BYTES + size_of::<SourceBufferReservation>();
-    assert!(parser_credit < 64 * 1024 + 1024 + size_of::<SourceBufferReservation>());
+    struct ObservedReader<'a> {
+        input: &'a [u8],
+        max_request: &'a Cell<usize>,
+        corrupt_trailer: bool,
+    }
 
-    for short in [0, 1] {
+    impl std::io::Read for ObservedReader<'_> {
+        fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+            self.max_request
+                .set(self.max_request.get().max(output.len()));
+            let count = std::io::Read::read(&mut self.input, output)?;
+            if self.corrupt_trailer && count != 0 && self.input.is_empty() {
+                output[count - 1] = 1;
+            }
+            Ok(count)
+        }
+    }
+
+    tar.resize(tar.len() + 3 * MIN_TRANSFER_CHUNK_BYTES, 0);
+    let expected = Sha256::digest(&body);
+    let token = size_of::<SourceBufferReservation>();
+    let minimum = parser_buffer_bytes(MIN_TRANSFER_CHUNK_BYTES) + token;
+    for (headroom, transfer, corrupt_trailer) in [
+        (
+            PARSER_BUFFER_BYTES + token,
+            Some(TRANSFER_CHUNK_BYTES),
+            false,
+        ),
+        (
+            PARSER_BUFFER_BYTES + token - 1,
+            Some(REDUCED_TRANSFER_CHUNK_BYTES),
+            false,
+        ),
+        (4_745, Some(MIN_TRANSFER_CHUNK_BYTES), false),
+        (minimum, Some(MIN_TRANSFER_CHUNK_BYTES), false),
+        (minimum, Some(MIN_TRANSFER_CHUNK_BYTES), true),
+        (minimum - 1, None, false),
+    ] {
         let bank =
             RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 4096).unwrap())
                 .unwrap();
@@ -558,14 +595,19 @@ fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
             bank.clone(),
         )
         .unwrap();
-        let used = BANK - parser_credit + short;
+        let used = BANK - headroom;
         let hold = bank
             .reserve(used - bank.snapshot().retained_bytes, 0, 0)
             .unwrap();
         let root = tempfile::tempdir().unwrap();
+        let max_request = Cell::new(0);
         let mut decoded = 0;
         let result = extract_tar(
-            tar.as_slice(),
+            ObservedReader {
+                input: &tar,
+                max_request: &max_request,
+                corrupt_trailer,
+            },
             &PathDestination(root.path()),
             "root",
             &|| true,
@@ -576,8 +618,18 @@ fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
         );
         assert_eq!(bank.snapshot().retained_bytes, used);
         assert_eq!(scope.snapshot().live_buffer_bytes, 0);
-        if short == 0 {
-            result.unwrap();
+        if let Some(transfer) = transfer {
+            if corrupt_trailer {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .message
+                        .contains("nonzero trailing data")
+                );
+            } else {
+                result.unwrap();
+            }
+            assert_eq!(max_request.get(), transfer);
             assert_eq!(
                 Sha256::digest(fs::read(root.path().join("file")).unwrap()),
                 expected
@@ -585,16 +637,20 @@ fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
             assert!(!root.path().join("skip").exists());
             assert_eq!(decoded, tar.len() as u64);
             assert_eq!(scope.snapshot().written_bytes, body.len() as u64);
-            assert_eq!(scope.snapshot().peak_buffer_bytes, PARSER_BUFFER_BYTES);
+            assert_eq!(
+                scope.snapshot().peak_buffer_bytes,
+                parser_buffer_bytes(transfer)
+            );
         } else {
             let error = SourceServiceError::RetainedBytes {
                 used: used as u64,
-                requested: parser_credit as u64,
+                requested: minimum as u64,
                 limit: BANK as u64,
             };
             assert!(result.is_err());
             assert_eq!(scope.first_error(), Some(error));
             assert_eq!(decoded, 0);
+            assert_eq!(max_request.get(), 0);
             assert!(!root.path().join("file").exists());
             drop(hold);
             assert_eq!(scope.check(), Err(error));

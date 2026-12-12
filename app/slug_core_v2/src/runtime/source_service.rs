@@ -105,6 +105,12 @@ pub(in crate::runtime) use regular_file::read_open_regular_file_after_attempt;
     target_pointer_width = "64"
 ))]
 pub(in crate::runtime) use scope::InstalledCommandClock;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use scope::RetainedSourceReservationSite;
 pub(in crate::runtime) use scope::SourceBufferReservation;
 pub(in crate::runtime) use scope::SourceCounter;
 pub(in crate::runtime) use scope::SourceDecoderReservation;

@@ -74,6 +74,11 @@ pub(in crate::runtime) fn buffer_at(
 
 /// Reserve codec allocation before constructing a decoder. The token owns the
 /// scope and stays live until the decoder has been dropped on every exit.
+#[cfg(not(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+)))]
 pub(in crate::runtime) fn decoder(
     scope: Option<&Arc<SourceServiceScope>>,
     bytes: usize,
@@ -127,17 +132,28 @@ impl Read for ArchiveCursor<'_> {
 // bytes each. Include Vec growth and the explicit compressed input buffer.
 const GZIP_INPUT_BYTES: usize = 8 * 1024;
 const GZIP_HEADER_BYTES: usize = 256 * 1024;
-// zlib-rs 0.6.8 allocates one aligned inflate state and 32 KiB history
-// window. Gzip member reset reuses that state.
-const GZIP_DECODER_BYTES: usize = 64 * 1024;
-
+#[cfg_attr(
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ),
+    track_caller
+)]
 pub(in crate::runtime) fn gzip_decoder<R: Read>(
     input: R,
     scope: Option<&Arc<SourceServiceScope>>,
 ) -> Result<impl Read + use<R>, String> {
     // The constructor can read and allocate while parsing the first header.
     let header = buffer(scope, GZIP_HEADER_BYTES)?;
-    let credit = decoder(scope, GZIP_DECODER_BYTES)?;
+    let credit = match scope {
+        Some(scope) => Some(
+            scope
+                .reserve_gzip_decoder()
+                .map_err(|error| error.to_string())?,
+        ),
+        None => None,
+    };
     Ok(ScopedGzipDecoder {
         stream: MultiGzDecoder::new(BufReader::with_capacity(GZIP_INPUT_BYTES, input)),
         _header: header,
@@ -168,6 +184,8 @@ mod gzip_tests {
 
     use super::*;
     use crate::runtime::dice::source_service::SourceServiceLimits;
+
+    const GZIP_DECODER_BYTES: usize = SourceServiceScope::GZIP_DECODER_BYTES;
 
     fn scope(buffer_bytes: usize, decoder_bytes: usize) -> Arc<SourceServiceScope> {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -214,6 +232,83 @@ mod gzip_tests {
         drop(decoder);
         assert_eq!(scope.snapshot().live_buffer_bytes, 0);
         assert_eq!(scope.snapshot().live_decoder_bytes, 0);
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn gzip_native_debit_and_site_respect_exact_bank() {
+        use crate::runtime::dice::source_service::InstalledCommandClock;
+        use crate::runtime::dice::source_service::RetainedSourceReservationSite;
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+        use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+        struct Unreadable;
+        impl Read for Unreadable {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                panic!("gzip header read before native admission");
+            }
+        }
+
+        const BANK: usize = 1024 * 1024;
+        const DECODER: usize = 49_280 + std::mem::size_of::<SourceDecoderReservation>();
+        const HEADER: usize = GZIP_HEADER_BYTES + std::mem::size_of::<SourceBufferReservation>();
+        for extra in [0, 1] {
+            let bank = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(BANK, 1, 4096).unwrap(),
+            )
+            .unwrap();
+            let limits = SourceServiceLimits::default();
+            let scope = SourceServiceScope::new_installed_command(
+                slug_workspace_v2::NormalizedAbsolutePath::new("/workspace").unwrap(),
+                limits,
+                limits.into(),
+                bank.clone(),
+                InstalledCommandClock::BootstrapConfiguredGraph,
+            )
+            .unwrap();
+            let baseline = bank.snapshot().retained_bytes;
+            let hold = bank
+                .reserve(BANK - baseline - HEADER - DECODER + extra, 0, 0)
+                .unwrap();
+            if extra == 0 {
+                let mut encoder = GzBuilder::new().write(Vec::new(), Compression::fast());
+                encoder.write_all(b"gzip").unwrap();
+                let input = encoder.finish().unwrap();
+                let mut decoder = gzip_decoder(input.as_slice(), Some(&scope)).unwrap();
+                assert_eq!(bank.snapshot().retained_bytes, BANK);
+                assert_eq!(scope.snapshot().live_decoder_bytes, GZIP_DECODER_BYTES);
+                let mut output = Vec::new();
+                decoder.read_to_end(&mut output).unwrap();
+                assert_eq!(output, b"gzip");
+                drop(decoder);
+                assert_eq!(scope.first_error(), None);
+            } else {
+                let caller = line!() + 1;
+                assert!(gzip_decoder(Unreadable, Some(&scope)).is_err());
+                let refusal = SourceServiceError::RetainedBytes {
+                    used: (BANK - DECODER + 1) as u64,
+                    requested: DECODER as u64,
+                    limit: BANK as u64,
+                };
+                assert_eq!(scope.first_error(), Some(refusal));
+                let (site, location) = scope.retained_reservation_site(&refusal).unwrap();
+                assert_eq!(site, RetainedSourceReservationSite::GzipDecoder);
+                assert_eq!(location.file(), file!());
+                assert_eq!(location.line(), caller);
+                assert_eq!(
+                    scope.retained_reservation_site(&SourceServiceError::Cancelled),
+                    None
+                );
+            }
+            assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+            assert_eq!(scope.snapshot().live_decoder_bytes, 0);
+            drop(hold);
+            assert_eq!(bank.snapshot().retained_bytes, baseline);
+        }
     }
 
     #[test]

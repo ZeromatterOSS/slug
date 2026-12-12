@@ -344,6 +344,140 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
     assert_eq!(bank.snapshot().native_fds, 0);
     assert_eq!(bank.snapshot().backing_bytes, 0);
 }
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
+    use std::cell::RefCell;
+
+    const BANK: usize = 8 * 1024 * 1024;
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.tar.xz");
+    let body = b"retained packed TAR";
+    let tar = archive_tar(body);
+    let mut xz = xz2::write::XzEncoder::new(Vec::new(), 1);
+    xz.write_all(&tar).unwrap();
+    let mut bytes = xz.finish().unwrap();
+    // Legal four-byte-aligned XZ stream padding supplies the real packed
+    // recording input threshold without a large decoded fixture.
+    bytes.resize(bytes.len() + 4 * 1024 * 1024, 0);
+    let digest = Sha256::digest(&bytes).into();
+    fs::write(&source, &bytes).unwrap();
+    let request = request_with_format(&source, digest, GeneratedRepositoryArchiveFormat::TarXz);
+    let runtime = runtime();
+    let bank = resources(16, 2 * CAPTURE_BYTES);
+    let replay = bank.enable_archive_replay(2).unwrap();
+    let acquire = |scope: &Arc<SourceServiceScope>, active: &dyn Fn() -> bool| {
+        VerifiedWorkspaceArchiveCapture::capture(
+            &request,
+            &bank,
+            &runtime,
+            &ArchiveDistdirPolicy::default(),
+            scope,
+            active,
+        )
+    };
+    let extract = |capture: &VerifiedWorkspaceArchiveCapture<'_>,
+                   scope: &Arc<SourceServiceScope>| {
+        let destination = tempfile::tempdir().unwrap();
+        let fd = File::open(destination.path()).unwrap();
+        let root = RootIo::new(
+            &fd,
+            io_limits(RepositoryWorkspaceMode::Archive, request.reservation()),
+        )
+        .unwrap();
+        let mut decoded = 0;
+        let (result, writer) = capture
+            .extract_at(&root, &mut decoded, scope, &|| true, None, Some(&replay))
+            .unwrap();
+        assert_eq!(result, RepositoryWorkspaceResult::Archive(digest));
+        assert_eq!(decoded, tar.len() as u64);
+        assert_eq!(fs::read(destination.path().join("dir/body")).unwrap(), body);
+        writer
+    };
+    let cold = scope();
+    let captured = acquire(&cold, &|| true).unwrap();
+    extract(&captured, &cold)
+        .expect("cold read records actual TAR")
+        .publish(digest);
+    drop(captured);
+    let parked = bank.snapshot();
+
+    for competing_reader in [false, true] {
+        let work = Instant::now() + Duration::from_secs(5);
+        let scope = SourceServiceScope::new_command(
+            request.reservation().workspace().clone(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+            bank.clone(),
+        )
+        .unwrap();
+        let baseline = bank.snapshot().retained_bytes;
+        let (stored, _) = replay.get(&digest).unwrap();
+        assert!(matches!(
+            stored.as_ref(),
+            replay::StoredDecodedTar::Packed(_)
+        ));
+        let probe = stored.admit_reader(&bank, &scope).unwrap();
+        let reader_bytes = bank.snapshot().retained_bytes - baseline;
+        drop((probe, stored));
+        let owner = size_of::<VerifiedWorkspaceArchiveCapture<'_>>();
+        let decode = IO_SCRATCH + DECODE_CONTROL + owner;
+        let occupied = BANK - baseline - decode - reader_bytes;
+
+        // Leave verification its entire quote. At the handoff its transport
+        // buffer has retired, while acquisition still owns its fixed credit.
+        let pressure = RefCell::new(None);
+        let active = || {
+            let source = scope.snapshot();
+            if source.transferred_bytes == bytes.len() as u64 && source.live_buffer_bytes == 0 {
+                let mut hold = pressure.borrow_mut();
+                if hold.is_none() {
+                    let competing = if competing_reader { 48 * 1024 } else { 0 };
+                    *hold = Some(bank.reserve(occupied + competing, 0, 0).unwrap());
+                }
+            }
+            true
+        };
+        let captured = acquire(&scope, &active).unwrap();
+        assert!(pressure.borrow().is_some());
+        let usage = bank.snapshot();
+        let source = scope.snapshot();
+        if competing_reader {
+            assert!(matches!(&captured.capture, ArchiveInput::Compressed(_)));
+            assert_eq!(source.source_attempts, 2);
+            assert_eq!(source.transferred_bytes, 2 * bytes.len() as u64);
+            assert_eq!(source.written_bytes, bytes.len() as u64);
+            assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+            assert_eq!(usage.native_fds, parked.native_fds + 1);
+            assert!(usage.backing_bytes > parked.backing_bytes);
+        } else {
+            assert!(matches!(
+                &captured.capture,
+                ArchiveInput::Replayed {
+                    read: replay::ReplayReadAdmission::Packed { .. },
+                    ..
+                }
+            ));
+            assert_eq!(source.source_attempts, 1);
+            assert_eq!(source.transferred_bytes, bytes.len() as u64);
+            assert_eq!(source.written_bytes, 0);
+            assert_eq!(usage.retained_bytes, BANK);
+            assert_eq!(usage.native_fds, parked.native_fds + 4);
+            assert_eq!(usage.backing_bytes, parked.backing_bytes);
+            assert!(extract(&captured, &scope).is_none());
+        }
+        assert_eq!(captured.capture.digest(), digest);
+        drop(captured);
+        drop(pressure);
+        let after = bank.snapshot();
+        assert_eq!(after.retained_bytes, baseline);
+        assert_eq!(after.native_fds, parked.native_fds);
+        assert_eq!(after.backing_bytes, parked.backing_bytes);
+        assert_eq!(scope.first_error(), None);
+    }
+}
+
 struct CaptureDescriptor {
     fd: i32,
     identity: (u64, u64),

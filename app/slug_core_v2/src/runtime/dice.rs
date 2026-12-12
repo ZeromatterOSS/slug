@@ -1008,9 +1008,9 @@ pub(in crate::runtime) enum NativeDemandSessionError {
         target_arch = "x86_64",
         target_pointer_width = "64"
     ))]
-    RetainedSourceBufferAt {
+    RetainedSourceReservationAt {
         error: Box<NativeDemandSessionError>,
-        site: source_service::SourceBufferSite,
+        site: source_service::RetainedSourceReservationSite,
         caller: &'static std::panic::Location<'static>,
     },
     TerminalBuildAt {
@@ -1198,12 +1198,20 @@ impl fmt::Display for NativeDemandSessionError {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::RetainedSourceBufferAt { error, site, caller } => {
-                write!(f, "{error} (retained source buffer: ")?;
-                if let Some(parser) = site.archive_tar_parser() {
-                    f.write_str(parser)?;
-                } else {
-                    write!(f, "{site:?}")?;
+            Self::RetainedSourceReservationAt { error, site, caller } => {
+                use source_service::RetainedSourceReservationSite;
+                match site {
+                    RetainedSourceReservationSite::Buffer(site) => {
+                        write!(f, "{error} (retained source buffer: ")?;
+                        if let Some(parser) = site.archive_tar_parser() {
+                            f.write_str(parser)?;
+                        } else {
+                            write!(f, "{site:?}")?;
+                        }
+                    }
+                    RetainedSourceReservationSite::GzipDecoder => {
+                        write!(f, "{error} (retained source decoder: gzip")?;
+                    }
                 }
                 let file = caller.file().rsplit('/').next().unwrap_or_default();
                 write!(f, " at {file}:{})", caller.line())
@@ -1248,7 +1256,7 @@ impl std::error::Error for NativeDemandSessionError {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::RetainedSourceBufferAt { error, .. } => Some(error.as_ref()),
+            Self::RetainedSourceReservationAt { error, .. } => Some(error.as_ref()),
             Self::Computation(error) => Some(error.as_ref()),
             _ => None,
         }
@@ -1261,15 +1269,15 @@ impl std::error::Error for NativeDemandSessionError {
     target_pointer_width = "64"
 ))]
 impl NativeDemandSessionError {
-    fn with_retained_source_buffer_site(
+    fn with_retained_source_reservation_site(
         self,
         scope: Option<&source_service::SourceServiceScope>,
     ) -> Self {
         if let Some((site, caller)) = scope.and_then(|scope| {
             self.source_service_cause()
-                .and_then(|error| scope.retained_buffer_site(error))
+                .and_then(|error| scope.retained_reservation_site(error))
         }) {
-            Self::RetainedSourceBufferAt {
+            Self::RetainedSourceReservationAt {
                 error: Box::new(self),
                 site,
                 caller,
@@ -1297,7 +1305,7 @@ impl NativeDemandSessionError {
                 error: PhysicalRootError::SourceService(error),
                 ..
             } => Some(error),
-            Self::RetainedSourceBufferAt { error, .. } => error.source_service_cause(),
+            Self::RetainedSourceReservationAt { error, .. } => error.source_service_cause(),
             Self::Computation(error) => error
                 .downcast_ref::<source_service::SourceServiceError>()
                 .or_else(|| {
@@ -11242,7 +11250,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
             );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {
-            original.with_retained_source_buffer_site(self.command().command_scope.as_deref())
+            original.with_retained_source_reservation_site(self.command().command_scope.as_deref())
         };
         let suppression = self.suppress_attempt();
         let restoration = self
@@ -17127,7 +17135,7 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
 
             assert_eq!(scope.try_reserve_buffer(REQUEST).err(), Some(first));
             assert_eq!(scope.first_error(), None);
-            assert_eq!(scope.retained_buffer_site(&first), None);
+            assert_eq!(scope.retained_reservation_site(&first), None);
             let line = match expected_site {
                 SourceBufferSite::SharedIoBuffer => {
                     use super::super::repository_io::source_service::buffer;
@@ -17158,7 +17166,7 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             );
 
             let unrelated = NativeDemandSessionError::SourceService(SourceServiceError::Cancelled)
-                .with_retained_source_buffer_site(Some(&scope));
+                .with_retained_source_reservation_site(Some(&scope));
             assert!(matches!(
                 unrelated,
                 NativeDemandSessionError::SourceService(SourceServiceError::Cancelled)
@@ -17167,10 +17175,10 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             let terminal = NativeDemandSessionError::RepositoryWorkspace(
                 PhysicalRootError::SourceService(first),
             )
-            .with_retained_source_buffer_site(Some(&scope));
+            .with_retained_source_reservation_site(Some(&scope));
             assert_eq!(terminal.source_service_cause(), Some(&first));
             if protected {
-                let NativeDemandSessionError::RetainedSourceBufferAt {
+                let NativeDemandSessionError::RetainedSourceReservationAt {
                     ref error,
                     site,
                     caller,
@@ -17178,7 +17186,10 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 else {
                     panic!("missing protected buffer reservation site");
                 };
-                assert_eq!(site, expected_site);
+                assert_eq!(
+                    site,
+                    source_service::RetainedSourceReservationSite::Buffer(expected_site)
+                );
                 assert_eq!(caller.file(), file!());
                 assert_eq!(caller.line(), line);
                 assert!(matches!(
