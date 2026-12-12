@@ -546,11 +546,12 @@ fn capture_at_with_sources<'prior>(
             0,
         )?,
     };
-    // Rows die before capture credit on every failure. Enumeration callbacks
-    // retain only bounded metadata; body IO starts after their DIR has closed.
+    // The frame table is temporary. Names and body payloads can move to
+    // entries, so their credit stays with the snapshot on every path.
+    let mut row_credit = resources.reserve(0, 0, 0)?;
     let mut rows = Vec::new();
     let root = io.root_stat()?;
-    grow::<Row>(&mut capture.credit, &mut rows, limits.entries)?;
+    grow(&mut row_credit, &mut rows, limits.entries)?;
     rows.push(Row {
         path: "".into(),
         frame: RootedFrame::from(&root),
@@ -605,7 +606,7 @@ fn capture_at_with_sources<'prior>(
                             return Err(PhysicalRootError::Snapshot);
                         }
                         let node = node(stat)?;
-                        grow::<Row>(&mut capture.credit, &mut rows, limits.entries)?;
+                        grow(&mut row_credit, &mut rows, limits.entries)?;
                         // CompactString's inline capacity is conservative here;
                         // heap allocation is exact/bounded and checked afterward.
                         capture.credit.grow_bytes(add(
@@ -757,6 +758,7 @@ fn capture_at_with_sources<'prior>(
                 .map_err(PhysicalRootError::Protocol)?,
         );
     }
+    drop(row_credit);
     capture
         .entries
         .sort_unstable_by(|a, b| a.path().cmp(b.path()));
@@ -769,9 +771,9 @@ pub(super) fn grow<T>(
     values: &mut Vec<T>,
     limit: usize,
 ) -> Result<(), PhysicalRootError> {
-    if values.len() == values.capacity() {
-        let capacity = values
-            .capacity()
+    let previous = values.capacity();
+    if values.len() == previous {
+        let capacity = previous
             .checked_mul(2)
             .ok_or(PhysicalRootError::Resource)?
             .max(4)
@@ -779,17 +781,23 @@ pub(super) fn grow<T>(
         if capacity <= values.len() {
             return Err(PhysicalRootError::Snapshot);
         }
-        credit.grow_bytes(
+        let table_bytes = |capacity: usize| {
             capacity
                 .checked_mul(std::mem::size_of::<T>())
                 .and_then(|n| n.checked_add(64))
-                .ok_or(PhysicalRootError::Resource)?,
-        )?;
+                .ok_or(PhysicalRootError::Resource)
+        };
+        // Admit both allocations through reallocation. The old table is
+        // gone after successful growth, even when its entries stay live.
+        credit.grow_bytes(table_bytes(capacity)?)?;
         values
             .try_reserve_exact(capacity - values.len())
             .map_err(|_| PhysicalRootError::Resource)?;
         if values.capacity() > capacity {
             return Err(PhysicalRootError::Resource);
+        }
+        if previous != 0 {
+            drop(credit.split_retained_bytes(table_bytes(previous)?)?);
         }
     }
     Ok(())

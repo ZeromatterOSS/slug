@@ -239,6 +239,51 @@ fn native_progress_closed_realization_keeps_canonical_owners_and_record_validati
 
 #[test]
 #[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
+fn native_symlink_snapshot_releases_mutation_comparison_credit() {
+    let fixture = tempfile::tempdir().unwrap();
+    let display = fixture.path().join("logical-root");
+    let selected = reservation(&display, 948);
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let scope = scope();
+    let builder = empty_builder(selected, bank.clone(), &scope);
+    let fd = builder.file.as_raw_fd();
+    let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
+    let progress = apply(progress, write("out", b"payload"), &scope);
+    let target = NormalizedAbsolutePath::new(display.join("out")).unwrap();
+    let request = progress
+        .transcript()
+        .request(RepositoryWorkspaceOperation::Symlink {
+            path: "link".into(),
+            target: target.clone(),
+            source: None,
+        })
+        .unwrap();
+
+    let decode = RepositoryWorkspaceBody::decode_scratch_bytes();
+    // Leave room for rooted capture and its small fixture, but less than
+    // replay and completion's combined pair of two-decoder allowances.
+    let room = 3 * decode + IO_SCRATCH + 64 * 1024;
+    assert!(room < 4 * decode);
+    let fill = bank
+        .reserve(8 * 1024 * 1024 - bank.snapshot().retained_bytes - room, 0, 0)
+        .unwrap();
+    let progress = progress.apply(request.clone(), &scope, &|| true).unwrap();
+    assert_eq!(progress.transcript().records().len(), 2);
+    assert!(matches!(
+        progress.transcript().current().entry("link").unwrap().node(),
+        RepositoryWorkspaceNode::Link(literal) if Path::new(literal.as_str()) == target.as_path()
+    ));
+    let progress = progress.apply(request, &scope, &|| true).unwrap();
+    assert_eq!(progress.transcript().records().len(), 2);
+
+    drop(progress);
+    drop(fill);
+    assert_released(&bank, baseline, fd);
+}
+
+#[test]
+#[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
 fn native_ordered_progress_samples_replays_and_seals_without_host_path() {
     let host = tempfile::tempdir().unwrap();
     let reference = host.path().join("reference-dir");

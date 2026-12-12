@@ -111,6 +111,45 @@ fn prepare(root: &Path) {
 }
 
 #[test]
+fn table_growth_admits_both_allocations_and_retires_only_the_previous_table() {
+    let other = 41;
+    let old_table = 4 * std::mem::size_of::<u64>() + 64;
+    let new_table = 8 * std::mem::size_of::<u64>() + 64;
+    let control = arc_bytes::<RepositoryRootResources>().unwrap() + 64;
+    for shortage in [0, 1] {
+        let limit = control + other + old_table + new_table - shortage;
+        let bank =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(limit, 1, 1).unwrap())
+                .unwrap();
+        let mut credit = bank.reserve(other, 0, 0).unwrap();
+        let mut rows = Vec::<u64>::new();
+        grow(&mut credit, &mut rows, 8).unwrap();
+        rows.extend([1, 2, 3, 4]);
+        let grown = grow(&mut credit, &mut rows, 8);
+        if shortage == 0 {
+            grown.unwrap();
+            assert_eq!(rows.capacity(), 8);
+            assert_eq!(credit.bytes.charged_bytes(), other + new_table);
+            assert_eq!(bank.snapshot().peak_retained_bytes, limit);
+        } else {
+            assert!(matches!(
+                grown,
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    ..
+                })
+            ));
+            assert_eq!(rows.capacity(), 4);
+            assert_eq!(credit.bytes.charged_bytes(), other + old_table);
+        }
+        assert_eq!(rows, [1, 2, 3, 4]);
+        drop(rows);
+        drop(credit);
+        assert_eq!(bank.snapshot().retained_bytes, control);
+    }
+}
+
+#[test]
 fn completed_snapshot_transfers_shared_history_only_after_validation() {
     let selected = reservation(Path::new("/absent/history-root"), 200);
     let mut entries = vec![root_entry()];
@@ -256,8 +295,26 @@ fn snapshot_samples_actual_changes_deletions_modes_links_and_reuses_only_observe
     assert!(
         matches!(captured.entries().iter().find(|e|e.path()=="link").unwrap().node(),RepositoryWorkspaceNode::Link(target) if target=="newdir/../keep")
     );
-    let captured_bytes = bank.snapshot().retained_bytes;
-    assert!(captured_bytes > baseline);
+    let entries = captured.entries();
+    let control = std::mem::size_of::<CapturedWorkspaceSnapshot<'_>>() + 1024;
+    let moved_paths = entries
+        .iter()
+        .filter(|entry| !entry.path().is_empty())
+        .map(|entry| 2 * entry.path().len() + 64)
+        .sum::<usize>();
+    let moved_nodes = entries
+        .iter()
+        .map(|entry| match entry.node() {
+            RepositoryWorkspaceNode::File(body) => body_bytes(body.len()).unwrap(),
+            RepositoryWorkspaceNode::Link(target) => 2 * target.len() + 64,
+            _ => 0,
+        })
+        .sum::<usize>();
+    let entry_table = entries.len() * std::mem::size_of::<RepositoryWorkspaceEntry>() + 64;
+    assert_eq!(
+        bank.snapshot().retained_bytes - baseline,
+        control + moved_paths + moved_nodes + entry_table
+    );
     let completed = captured
         .complete(
             &old,

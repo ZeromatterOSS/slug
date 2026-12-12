@@ -503,7 +503,7 @@ impl RepositoryWorkspaceProgress {
         }
         // Admit after the existing scope/origin/declared-source checks, but
         // before replay can compare independent operation/Read-result bodies.
-        let _semantic_working = self
+        let semantic_working = self
             .builder
             .resources
             .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
@@ -637,6 +637,9 @@ impl RepositoryWorkspaceProgress {
                 }
             }
         };
+        // Replay/mutation finished. Any captured Read owns its own credit,
+        // and snapshot capture and transcript completion admit their scratch.
+        drop(semantic_working);
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(operation) = operation {
             operation.finish();
