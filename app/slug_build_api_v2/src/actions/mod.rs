@@ -53,6 +53,10 @@ pub use solib_symlink::SolibSymlinkSpec;
 pub use spawn_command_line::ExpandedSpawnCommandLine;
 #[doc(hidden)]
 pub use spawn_command_line::ForcedMultilineParamCommitment;
+#[doc(hidden)]
+pub use spawn_command_line::ForcedParamPlacement;
+#[doc(hidden)]
+pub use spawn_command_line::ObservedSpawnArguments;
 pub use spawn_command_line::SpawnCommandLineError;
 pub use spawn_command_line::VirtualParamFile;
 pub use spec::ActionInput;

@@ -795,16 +795,19 @@ impl RetainedArgsRecipe {
     }
     pub(super) fn split_virtual_param_file(&self, argv: Vec<String>) -> (Vec<String>, Vec<String>) {
         if self.write_format == RetainedParamFileFormat::FlagPerLine {
-            argv.into_iter().partition(|arg| arg.starts_with("--"))
+            argv.into_iter().partition(|arg| self.param_file_word(arg))
         } else {
             (argv, Vec::new())
         }
+    }
+    pub(super) fn param_file_word(&self, word: &str) -> bool {
+        self.write_format != RetainedParamFileFormat::FlagPerLine || word.starts_with("--")
     }
     pub(super) fn measure_param_lines(
         &self,
         lines: &[String],
     ) -> Result<(usize, usize), ArgsExpansionError> {
-        param_lines_size(lines, self.write_format)
+        param_lines_size(lines.iter().map(String::as_str), self.write_format)
     }
     pub(super) fn serialize_param_lines(&self, lines: &[String], bytes: usize) -> String {
         let mut result = String::with_capacity(bytes);

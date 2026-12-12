@@ -10,6 +10,8 @@
 
 use std::error::Error;
 use std::fmt;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use sha2::Digest;
 use sha2::Sha256;
@@ -17,6 +19,7 @@ use sha2::Sha256;
 use super::args_expansion::ExpansionBudget;
 use super::args_expansion::FormatSize;
 use super::args_expansion::checked_add;
+use super::args_expansion::param_lines_size;
 use super::args_expansion::strings_size;
 use super::registry::validate_output;
 use super::spec::ActionOutputKind;
@@ -25,6 +28,7 @@ use super::spec::RetainedParamFileFormat;
 use super::spec::SpawnSpec;
 use super::spec::apply_validated_format_sized;
 use super::spec::visit_plain_param_line;
+use crate::AnalysisArtifact;
 use crate::args_mapper::ArgsDirectoryContext;
 use crate::args_mapper::ArgsExpansionError;
 use crate::args_mapper::UnsupportedTreeArgsDirectoryContext;
@@ -138,7 +142,150 @@ impl ForcedMultilineParamCommitment {
     }
 }
 
+/// A loan from one exact unspilled render, including its directory lookups.
+#[doc(hidden)]
+pub struct ObservedSpawnArguments<'a> {
+    spawn: &'a SpawnSpec,
+    argv: Vec<String>,
+    ends: Vec<usize>,
+    execution_directories: bool,
+}
+
+/// Coordinates of a single forced spill. Its file index and primary output
+/// slot are both zero, and its format and flag are retained by the Args segment.
+#[doc(hidden)]
+pub struct ForcedParamPlacement {
+    pub segment: u32,
+    pub argument: u32,
+    pub lines: u32,
+    pub bytes: u32,
+    pub positional_words: u32,
+}
+
+#[derive(Debug)]
+struct ObserveArgsDirectories<'a> {
+    inner: &'a dyn ArgsDirectoryContext,
+    equivalent: AtomicBool,
+}
+
+impl ArgsDirectoryContext for ObserveArgsDirectories<'_> {
+    fn is_cancelled(&self) -> bool {
+        self.inner.is_cancelled()
+    }
+
+    fn list(
+        &self,
+        artifact: &AnalysisArtifact,
+    ) -> Result<Vec<AnalysisArtifact>, ArgsExpansionError> {
+        let result = self.inner.list(artifact);
+        if !UnsupportedTreeArgsDirectoryContext::supports(artifact)
+            || !matches!(&result, Ok(children) if children.as_slice() == std::slice::from_ref(artifact))
+        {
+            self.equivalent.store(false, Ordering::Relaxed);
+        }
+        result
+    }
+}
+
+impl ObservedSpawnArguments<'_> {
+    pub fn argv(&self) -> &[String] {
+        &self.argv
+    }
+
+    pub fn segment_ends(&self) -> &[usize] {
+        &self.ends
+    }
+
+    /// Project only a single forced policy. The successful unspilled render
+    /// already paid the temporary render ledger's subset of words.
+    pub fn forced_param_placement(&self, spawn: &SpawnSpec) -> Option<ForcedParamPlacement> {
+        if !std::ptr::eq(self.spawn, spawn)
+            || !self.execution_directories
+            || self.spawn.outputs().len() > 32_768
+        {
+            return None;
+        }
+        let mut policies = self
+            .spawn
+            .command_line()
+            .segments()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, segment)| match segment {
+                RetainedCommandLineSegment::ArgsSnapshot(args) => args
+                    .param_file()
+                    .map(|policy| (index, args.recipe(), policy)),
+                RetainedCommandLineSegment::LiteralRun(_) => None,
+            });
+        let (segment, recipe, policy) = policies.next()?;
+        if !policy.use_always()
+            || policies.next().is_some()
+            || self.spawn.outputs().first()?.path().len() > 4096
+        {
+            return None;
+        }
+        let argument = self.ends[segment];
+        let end = self.ends[segment + 1];
+        let spill = &self.argv[argument..end];
+        let mut budget = ExpansionBudget::default();
+        let (words, bytes) = strings_size(self.argv[..argument].iter().map(String::as_str)).ok()?;
+        budget.charge(words, bytes).ok()?;
+        self.spawn
+            .prepare_param_destination(policy.flag_format(), 0, &mut budget)
+            .ok()?;
+        let shape = charge_param_payload(
+            recipe.write_format(),
+            spill
+                .iter()
+                .map(String::as_str)
+                .filter(|word| recipe.param_file_word(word)),
+            spill
+                .iter()
+                .map(String::as_str)
+                .filter(|word| !recipe.param_file_word(word)),
+            &mut budget,
+        )
+        .ok()?;
+        let (words, bytes) = strings_size(self.argv[end..].iter().map(String::as_str)).ok()?;
+        budget.charge(words, bytes).ok()?;
+        Some(ForcedParamPlacement {
+            segment: u32::try_from(segment).ok()?,
+            argument: u32::try_from(argument).ok()?,
+            lines: u32::try_from(shape.lines).ok()?,
+            bytes: u32::try_from(shape.file_bytes).ok()?,
+            positional_words: u32::try_from(shape.positional_words).ok()?,
+        })
+    }
+}
+
 impl SpawnSpec {
+    /// The caller prepays an offset slot for the prefix and each Args segment.
+    #[doc(hidden)]
+    pub fn observe_unspilled_argv(
+        &self,
+        context: &dyn ArgsDirectoryContext,
+        mut ends: Vec<usize>,
+    ) -> Result<ObservedSpawnArguments<'_>, ArgsExpansionError> {
+        let count = checked_add(self.command_line().segments().len(), 1)?;
+        if !ends.is_empty() || ends.capacity() < count || count > 4096 {
+            return Err(ArgsExpansionError::Limit(
+                "observed Spawn segment offsets".into(),
+            ));
+        }
+        let context = ObserveArgsDirectories {
+            inner: context,
+            equivalent: AtomicBool::new(true),
+        };
+        let argv =
+            self.render_argv_with_context_and_segment_ends(&context, |end| ends.push(end))?;
+        Ok(ObservedSpawnArguments {
+            spawn: self,
+            argv,
+            ends,
+            execution_directories: context.equivalent.into_inner(),
+        })
+    }
+
     /// Observe a forced multiline spill from the same render that supplied the
     /// unspilled argv and its segment ends. This does not execute Args again.
     #[doc(hidden)]
@@ -310,50 +457,26 @@ impl SpawnSpec {
                         }
                         Some(rendered)
                     };
-                    let primary = self
-                        .outputs()
-                        .first()
-                        .ok_or(SpawnCommandLineError::MissingPrimaryOutput)?;
-                    if validate_output(primary).is_err() {
-                        return Err(SpawnCommandLineError::InvalidPrimaryOutput {
-                            path: primary.path().to_owned(),
-                        });
-                    }
-                    let index = prepared_files.len();
-                    let index_digits = if index == 0 {
-                        1
-                    } else {
-                        index.ilog10() as usize + 1
-                    };
-                    let path_size =
-                        checked_add(primary.path().len(), checked_add(index_digits, 8)?)?;
-                    let flag_size = FormatSize::new(policy.flag_format())?.size(path_size)?;
-                    // The retained path and its argv spelling both belong to
-                    // the complete expanded consumer output.
-                    output_budget.charge(1, checked_add(path_size, flag_size)?)?;
-                    let path = virtual_param_path(primary.path(), index);
-                    for output in self.outputs() {
-                        if paths_conflict(&path, output.path()) {
-                            return Err(SpawnCommandLineError::OutputConflict {
-                                param_path: path,
-                                output_path: output.path().to_owned(),
-                            });
-                        }
-                    }
+                    let (path, flag_size) = self.prepare_param_destination(
+                        policy.flag_format(),
+                        prepared_files.len(),
+                        &mut output_budget,
+                    )?;
                     let rendered = match rendered {
                         Some(rendered) => rendered,
                         None => recipe.render_with_budget(context, &mut temporary_budget)?,
                     };
                     let (lines, positional) = recipe.split_virtual_param_file(rendered);
-                    let (words, file_bytes) = recipe.measure_param_lines(&lines)?;
-                    output_budget.charge(words, file_bytes)?;
-                    let (positional_words, positional_bytes) =
-                        strings_size(positional.iter().map(String::as_str))?;
-                    output_budget.charge(positional_words, positional_bytes)?;
+                    let shape = charge_param_payload(
+                        recipe.write_format(),
+                        lines.iter().map(String::as_str),
+                        positional.iter().map(String::as_str),
+                        &mut output_budget,
+                    )?;
                     command_length = checked_add(command_length, checked_add(flag_size, 1)?)?;
                     command_length = checked_add(
                         command_length,
-                        checked_add(positional_words, positional_bytes)?,
+                        checked_add(shape.positional_words, shape.positional_bytes)?,
                     )?;
                     argv.push(apply_validated_format_sized(
                         policy.flag_format(),
@@ -361,7 +484,7 @@ impl SpawnSpec {
                         flag_size,
                     ));
                     argv.extend(positional);
-                    prepared_files.push((path, recipe, lines, file_bytes));
+                    prepared_files.push((path, recipe, lines, shape.file_bytes));
                 }
             }
         }
@@ -374,6 +497,68 @@ impl SpawnSpec {
             .collect();
         Ok(ExpandedSpawnCommandLine { argv, param_files })
     }
+
+    fn prepare_param_destination(
+        &self,
+        flag_format: &str,
+        index: usize,
+        budget: &mut ExpansionBudget,
+    ) -> Result<(String, usize), SpawnCommandLineError> {
+        let primary = self
+            .outputs()
+            .first()
+            .ok_or(SpawnCommandLineError::MissingPrimaryOutput)?;
+        if validate_output(primary).is_err() {
+            return Err(SpawnCommandLineError::InvalidPrimaryOutput {
+                path: primary.path().to_owned(),
+            });
+        }
+        let index_digits = if index == 0 {
+            1
+        } else {
+            index.ilog10() as usize + 1
+        };
+        let path_size = checked_add(primary.path().len(), checked_add(index_digits, 8)?)?;
+        let flag_size = FormatSize::new(flag_format)?.size(path_size)?;
+        // The retained path and its argv spelling both belong to
+        // the complete expanded consumer output.
+        budget.charge(1, checked_add(path_size, flag_size)?)?;
+        let path = virtual_param_path(primary.path(), index);
+        for output in self.outputs() {
+            if paths_conflict(&path, output.path()) {
+                return Err(SpawnCommandLineError::OutputConflict {
+                    param_path: path,
+                    output_path: output.path().to_owned(),
+                });
+            }
+        }
+        Ok((path, flag_size))
+    }
+}
+
+struct ParamPayload {
+    lines: usize,
+    file_bytes: usize,
+    positional_words: usize,
+    positional_bytes: usize,
+}
+
+fn charge_param_payload<'a>(
+    format: RetainedParamFileFormat,
+    lines: impl IntoIterator<Item = &'a str>,
+    positional: impl IntoIterator<Item = &'a str>,
+    budget: &mut ExpansionBudget,
+) -> Result<ParamPayload, ArgsExpansionError> {
+    let (lines, file_bytes) = param_lines_size(lines, format)?;
+    budget.charge(lines, file_bytes)?;
+    let (positional_words, positional_bytes) = strings_size(positional)?;
+    budget.charge(positional_words, positional_bytes)?;
+    Ok(ParamPayload {
+        lines,
+        file_bytes,
+        positional_words,
+        positional_bytes,
+    })
 }
 
 fn virtual_param_path(primary: &str, index: usize) -> String {

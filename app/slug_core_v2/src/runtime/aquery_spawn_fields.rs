@@ -3,6 +3,7 @@
 use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_build_api_v2::RetainedParamFileFormat;
 use slug_build_api_v2::SpawnSpec;
+use slug_build_api_v2::actions::ForcedParamPlacement;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
@@ -14,7 +15,7 @@ pub(super) struct SpawnFieldOmissions {
     pub args_segment_boundaries: bool,
     /// At least one Args snapshot needs the supplemental authored receipt.
     pub has_authored_args: bool,
-    /// Whether a policy spilled and the worker's actual bytes require CAS evidence.
+    /// A declared policy lacks a proof of its local virtual input recipe.
     pub parameter_materialization: bool,
     pub conditional_threshold: bool,
     pub inherited_values: bool,
@@ -31,6 +32,7 @@ pub(super) fn write_spawn_fields(
     all_arguments: &[String],
     segment_ends: Option<&[usize]>,
     min_param_file_size: Option<i32>,
+    placement: impl FnOnce() -> Option<ForcedParamPlacement>,
 ) -> Result<SpawnFieldOmissions, GraphReceiptError> {
     let environment = spawn.environment();
     let segments = spawn.command_line().segments();
@@ -104,7 +106,24 @@ pub(super) fn write_spawn_fields(
                     Ok(())
                 })
             })
-        })
+        })?;
+        if omissions.parameter_materialization
+            && let Some(spill) = placement()
+        {
+            // Slot zero of the ordered declaration fixes the primary path.
+            // Fields 2, 7 and 10 fix the ordered words, policy and span.
+            row.field(11, |value| {
+                value.bytes_parts([
+                    &spill.segment.to_be_bytes(),
+                    &spill.argument.to_be_bytes(),
+                    &spill.lines.to_be_bytes(),
+                    &spill.bytes.to_be_bytes(),
+                    &spill.positional_words.to_be_bytes(),
+                ])
+            })?;
+            omissions.parameter_materialization = false;
+        }
+        Ok(())
     })?;
     Ok(omissions)
 }
@@ -273,7 +292,8 @@ mod tests {
             GraphReceiptLimits::new(1, 128, 2048, 16),
         )
         .unwrap();
-        let omitted = write_spawn_fields(&mut writer, 9, spawn, argv, ends, Some(1024)).unwrap();
+        let omitted =
+            write_spawn_fields(&mut writer, 9, spawn, argv, ends, Some(1024), || None).unwrap();
         (writer.finish().unwrap(), omitted)
     }
 

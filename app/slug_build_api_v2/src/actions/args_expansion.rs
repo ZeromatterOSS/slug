@@ -182,8 +182,8 @@ pub(super) fn gcc_needs_escape(ch: char) -> bool {
         '\'' | '"' | '\\' | ' ' | '\t' | '\r' | '\n' | '\u{c}' | '\u{b}'
     )
 }
-pub(super) fn param_lines_size(
-    lines: &[String],
+pub(super) fn param_lines_size<'a>(
+    lines: impl IntoIterator<Item = &'a str>,
     format: super::spec::RetainedParamFileFormat,
 ) -> Result<(usize, usize), ArgsExpansionError> {
     let mut budget = ExpansionBudget::default();
@@ -205,7 +205,7 @@ pub(super) fn param_lines_size(
         };
         budget.charge(1, checked_add(bytes, 1)?)?;
     }
-    Ok((lines.len(), budget.bytes()))
+    Ok((budget.words, budget.bytes()))
 }
 
 /// Size of one call's words before and after the optional FlagPerLine grouping.

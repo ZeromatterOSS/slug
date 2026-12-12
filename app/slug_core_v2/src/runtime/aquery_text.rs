@@ -443,16 +443,23 @@ fn append_spawn(
     // allArguments query expansion, not execution's spilled argv/virtual files.
     // Drop the complete rendered argv at the end of this action, not command.
     {
-        let mut segment_ends = fields
+        let offset_storage = fields
             .as_ref()
             .and_then(|fields| fields.spawn_segment_ends(spawn, selected_rustc));
-        let argv = match &mut segment_ends {
-            Some(ends) => spawn.render_argv_with_context_and_segment_ends(args_context, |end| {
-                ends.push(end);
-            }),
-            None => spawn.render_argv_with_context(args_context),
-        }
-        .map_err(|error| format!("{} {target}: {error}", spawn.mnemonic()))?;
+        let render_error = |error| format!("{} {target}: {error}", spawn.mnemonic());
+        let observed = offset_storage
+            .map(|ends| spawn.observe_unspilled_argv(args_context, ends))
+            .transpose()
+            .map_err(render_error)?;
+        let ordinary;
+        let argv = if let Some(observed) = &observed {
+            observed.argv()
+        } else {
+            ordinary = spawn
+                .render_argv_with_context(args_context)
+                .map_err(render_error)?;
+            &ordinary
+        };
         append_command_line(
             output,
             &configuration_token,
@@ -462,8 +469,8 @@ fn append_spawn(
         if let Some(fields) = fields {
             fields.spawn(
                 spawn,
-                &argv,
-                segment_ends.as_deref(),
+                argv,
+                observed.as_ref(),
                 configuration.min_param_file_size().ok(),
                 selected_rustc,
             );

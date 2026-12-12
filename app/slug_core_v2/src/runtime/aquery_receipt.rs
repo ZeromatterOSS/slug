@@ -23,6 +23,7 @@ use slug_build_api_v2::SpawnSpec;
 use slug_build_api_v2::SymlinkTarget;
 use slug_build_api_v2::WorkspaceStatusArtifactKind;
 use slug_build_api_v2::actions::ForcedMultilineParamCommitment;
+use slug_build_api_v2::actions::ObservedSpawnArguments;
 use slug_build_api_v2::actions::runfiles_support::RunfilesSupportInputRole;
 use slug_identity_v2::CanonicalLabel;
 use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
@@ -544,10 +545,12 @@ impl ActionFields<'_> {
         &mut self,
         spec: &SpawnSpec,
         argv: &[String],
-        segment_ends: Option<&[usize]>,
+        observed: Option<&ObservedSpawnArguments<'_>>,
         min_param_file_size: Option<i32>,
         selected_rustc: bool,
     ) {
+        let argv = observed.map_or(argv, ObservedSpawnArguments::argv);
+        let segment_ends = observed.map(ObservedSpawnArguments::segment_ends);
         if selected_rustc {
             self.rustc_parameter.observe(spec, argv, segment_ends);
         }
@@ -559,6 +562,11 @@ impl ActionFields<'_> {
                 argv,
                 segment_ends,
                 min_param_file_size,
+                || {
+                    // Configured execution resolves this option even when forced.
+                    min_param_file_size?;
+                    observed?.forced_param_placement(spec)
+                },
             )?;
             let incomplete = [
                 (missing.args_segment_boundaries, "segment_offsets"),
@@ -1964,11 +1972,38 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     assert!(fields.writer.is_none());
     assert!(fields.spawn_segment_ends(&spec, false).is_none());
 
-    let mut ends = fields.spawn_segment_ends(&spec, true).unwrap();
-    let argv = spec
-        .render_argv_with_context_and_segment_ends(&NoopArgsDirectoryContext, |end| ends.push(end))
+    let ends = fields.spawn_segment_ends(&spec, true).unwrap();
+    let observed = spec
+        .observe_unspilled_argv(&NoopArgsDirectoryContext, ends)
         .unwrap();
-    fields.spawn(&spec, &argv, Some(&ends), None, true);
+    let argv = observed.argv();
+    let ends = observed.segment_ends();
+    let write = |prove_placement| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            FIELD_SECTION,
+            GraphReceiptLimits::new(1, 128, 2048, 16),
+        )
+        .unwrap();
+        let missing = write_spawn_fields(&mut writer, 0, &spec, argv, Some(ends), Some(0), || {
+            if prove_placement {
+                observed.forced_param_placement(&spec)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+        assert!(missing.has_authored_args);
+        assert_eq!(missing.parameter_materialization, !prove_placement);
+        writer.finish().unwrap()
+    };
+    let placement = write(true);
+    let ordinary = write(false);
+    assert_eq!(placement.visits, ordinary.visits + 2);
+    assert_eq!(placement.encoded_bytes, ordinary.encoded_bytes + 32);
+    assert_ne!(placement.sha256, ordinary.sha256);
+
+    fields.spawn(&spec, argv, Some(&observed), None, true);
     let (digest, coverage, projection) = fields.finish(2);
     assert!(digest.is_none());
     assert_eq!(coverage.other, 2);
@@ -1990,8 +2025,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     );
 
     let mut duplicate = RustcParameterProjection::default();
-    duplicate.observe(&spec, &argv, Some(&ends));
-    duplicate.observe(&spec, &argv, None);
+    duplicate.observe(&spec, argv, Some(ends));
+    duplicate.observe(&spec, argv, None);
     assert!(matches!(
         duplicate,
         RustcParameterProjection::Refused("ambiguous_selected_rustc"),

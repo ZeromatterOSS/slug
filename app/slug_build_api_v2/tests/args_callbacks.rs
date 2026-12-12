@@ -18,6 +18,7 @@ enum Behavior {
     Echo,
     Fail,
     Oversized,
+    ExplicitDirectory,
 }
 
 #[derive(Debug)]
@@ -35,12 +36,23 @@ impl RuntimeMapper for MockRuntime {
     fn map_batch(
         &self,
         values: &[AnalysisValue],
-        _directory: &dyn ArgsDirectoryContext,
+        directory: &dyn ArgsDirectoryContext,
     ) -> Result<Vec<CompactString>, ArgsExpansionError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         match self.behavior {
             Behavior::Fail => Err(ArgsExpansionError::Callback("deliberate failure".into())),
             Behavior::Oversized => Ok(vec!["x".into(); 65_537]),
+            Behavior::ExplicitDirectory => {
+                let [value] = values else { unreachable!() };
+                let AnalysisValueKind::Artifact(artifact) = value.kind() else {
+                    unreachable!()
+                };
+                Ok(directory
+                    .list(artifact)?
+                    .iter()
+                    .map(|child| child.path().as_ref().into())
+                    .collect())
+            }
             Behavior::Echo => values
                 .iter()
                 .map(|value| match value.kind() {
@@ -375,6 +387,93 @@ fn conditional_param_file_invokes_deferred_callbacks_once_per_expansion() {
         .unwrap();
     assert_eq!(spilled.param_files()[0].bytes(), b"mapped\n");
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn forced_spill_observation_uses_the_single_render_and_its_directory_context() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let tree = AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//:owner").unwrap(),
+            b"configuration".as_slice(),
+        ),
+        output: ActionOutput::new(root_support::root(), "tree", ActionOutputKind::Directory),
+    };
+    for (input, behavior, expected) in [
+        (
+            AnalysisValue::string("a b"),
+            Behavior::Echo,
+            Some("'a b'\n"),
+        ),
+        (
+            AnalysisValue::artifact(tree.clone()),
+            Behavior::ExplicitDirectory,
+            None,
+        ),
+    ] {
+        let call = RetainedArgCall::AddAll(RetainedVectorArg::new(
+            source(
+                RetainedArgsInputs::Sequence(vec![input].into()),
+                mapper(
+                    AnalysisValue::none(),
+                    behavior,
+                    calls.clone(),
+                    Arc::default(),
+                ),
+            ),
+            RetainedVectorOptions {
+                expand_directories: false,
+                ..options()
+            },
+        ));
+        let spawn = quota_spawn(vec![RetainedCommandLineSegment::ArgsSnapshot(
+            RetainedSpawnArgsSnapshot::new(
+                RetainedArgsRecipe::new(vec![call], RetainedParamFileFormat::Shell),
+                Some(RetainedSpawnParamFilePolicy::new("--params=@%s", true)),
+            ),
+        )]);
+        let before = calls.load(Ordering::SeqCst);
+        let observed = spawn
+            .observe_unspilled_argv(&NoopArgsDirectoryContext, Vec::with_capacity(2))
+            .unwrap();
+        assert_eq!(observed.segment_ends(), &[1, 2]);
+        let placement = observed.forced_param_placement(&spawn);
+        assert_eq!(calls.load(Ordering::SeqCst), before + 1);
+        let execution =
+            spawn.expand_param_files_with_context(&UnsupportedTreeArgsDirectoryContext, 0);
+        match expected {
+            Some(expected) => {
+                let placement = placement.unwrap();
+                let execution = execution.unwrap();
+                let [file] = execution.param_files() else {
+                    panic!("one forced spill")
+                };
+                assert_eq!(
+                    (
+                        placement.segment,
+                        placement.argument,
+                        placement.lines,
+                        placement.positional_words
+                    ),
+                    (0, 1, 1, 0)
+                );
+                assert_eq!(execution.argv()[1], format!("--params=@{}", file.path()));
+                assert_eq!(file.bytes(), expected.as_bytes());
+                assert_eq!(placement.bytes as usize, file.bytes().len());
+            }
+            None => {
+                assert_eq!(observed.argv()[1], tree.path().as_ref());
+                assert!(placement.is_none());
+                assert!(
+                    execution
+                        .unwrap_err()
+                        .to_string()
+                        .contains("tracked tree metadata")
+                );
+            }
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), before + 2);
+    }
 }
 
 #[test]

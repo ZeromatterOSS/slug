@@ -67,13 +67,21 @@ impl ArgsDirectoryContext for NoopArgsDirectoryContext {
 /// Execution without tracked tree children is an explicit capability refusal.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UnsupportedTreeArgsDirectoryContext;
+
+impl UnsupportedTreeArgsDirectoryContext {
+    pub(crate) fn supports(artifact: &AnalysisArtifact) -> bool {
+        !matches!(artifact, AnalysisArtifact::Derived { output, .. }
+            if output.kind() != crate::ActionOutputKind::File
+                && output.kind() != crate::ActionOutputKind::Symlink)
+    }
+}
+
 impl ArgsDirectoryContext for UnsupportedTreeArgsDirectoryContext {
     fn list(
         &self,
         artifact: &AnalysisArtifact,
     ) -> Result<Vec<AnalysisArtifact>, ArgsExpansionError> {
-        if matches!(artifact, AnalysisArtifact::Derived { output, .. } if output.kind() != crate::ActionOutputKind::File && output.kind() != crate::ActionOutputKind::Symlink)
-        {
+        if !Self::supports(artifact) {
             return Err(ArgsExpansionError::Unsupported(
                 "execution directory expansion requires tracked tree metadata".into(),
             ));
