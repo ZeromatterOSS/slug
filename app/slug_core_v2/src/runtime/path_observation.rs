@@ -14,6 +14,12 @@
 mod directory_traversal;
 #[cfg(target_os = "linux")]
 pub(super) use directory_traversal::same_open_directory;
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+pub(in crate::runtime) use directory_traversal::observe_confined_checkout_file;
 mod file_digest;
 #[cfg(target_os = "linux")]
 pub(in crate::runtime) mod rooted;

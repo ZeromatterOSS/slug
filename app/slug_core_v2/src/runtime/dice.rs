@@ -10251,6 +10251,32 @@ impl NativeDemandCommand<'_> {
             finish_probe_phase!(need_phase);
             return Ok(None);
         }
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        if matches!(_round, PathObservationRound::Ordinary)
+            && let Some(paths) = needs.only_path_observations()
+            && let Some(pair) = anchored_file_reads::try_checkout_leaf(self, paths, &new_demands)
+        {
+            match self.publish_path_observations(&pair.observations) {
+                Ok(()) => {
+                    finish_probe_phase!(need_phase);
+                    return Ok(Some(NativeDemandProgress::Paths));
+                }
+                Err(NativeDemandSessionError::PathEpoch(
+                    slug_workspace_v2::PathObservationEpochError::ConflictingDemand(demand),
+                )) if demand.namespace() == slug_workspace_v2::PathObservationNamespace::Host
+                    && demand.operation() == slug_workspace_v2::PathObservationOperation::FileBytes
+                    && pair.observations.get(&demand).is_some() =>
+                {
+                    // ConflictingDemand leaves the epoch and ledger unchanged.
+                    // Retry just the issued demand after dropping the pair.
+                }
+                Err(error) => return Err(error),
+            }
+        }
         let observed = input_image_bridge::observe_command_paths(self, new_demands)?;
         #[cfg(all(
             target_os = "linux",

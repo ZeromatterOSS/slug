@@ -68,10 +68,13 @@ pub(super) fn observe(
 }
 
 fn witness(path: &Path) -> Option<DirectoryTraversalWitness> {
-    let directory = open_directory(path)?;
-    let before = identity(&directory)?;
-    let searchable = search_access(&directory)?;
-    if before != identity(&directory)? {
+    witness_open(&open_directory(path)?)
+}
+
+fn witness_open(directory: &OwnedFd) -> Option<DirectoryTraversalWitness> {
+    let before = identity(directory)?;
+    let searchable = search_access(directory)?;
+    if before != identity(directory)? {
         return None;
     }
     Some(before.with_search_access(searchable))
@@ -150,6 +153,11 @@ fn search_access(directory: &OwnedFd) -> Option<bool> {
         _ => None,
     }
 }
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+mod checkout;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub(in crate::runtime) use checkout::observe_confined_checkout_file;
 
 #[cfg(test)]
 mod tests {

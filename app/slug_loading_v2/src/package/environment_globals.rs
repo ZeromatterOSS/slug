@@ -1,4 +1,6 @@
 //! Fixed globals and source-export injection have distinct owners.
+use std::sync::LazyLock;
+
 use starlark::environment::GlobalsStatic;
 
 use super::*;
@@ -89,7 +91,11 @@ pub(crate) fn bzlmod_loading_globals_for_source(source: &CanonicalLabel) -> Glob
 }
 
 pub(crate) fn build_file_loading_globals() -> Globals {
-    complete_loading_globals(false, false, None)
+    // BUILD globals contain only fixed builtins. Package state comes from
+    // the current evaluator, and source-specific globals are built separately.
+    static GLOBALS: LazyLock<Globals> =
+        LazyLock::new(|| complete_loading_globals(false, false, None));
+    GLOBALS.dupe()
 }
 
 /// Only fixed native globals are populated here. The prepared semantic

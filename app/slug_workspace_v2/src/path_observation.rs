@@ -130,6 +130,7 @@ pub(crate) enum PathContinuationRead {
 #[derive(Debug, PartialEq, Eq, Allocative)]
 enum FileReadRoute {
     Anchored(AnchoredResolvedPathKey),
+    CheckoutFile(NormalizedAbsolutePath),
     Materialized {
         namespace: PathObservationNamespace,
         path: NormalizedAbsolutePath,
@@ -140,6 +141,7 @@ impl FileReadProgress {
     pub fn namespace(&self) -> PathObservationNamespace {
         match &self.route {
             FileReadRoute::Anchored(route) => route.anchor().namespace(),
+            FileReadRoute::CheckoutFile(_) => PathObservationNamespace::Host,
             FileReadRoute::Materialized { namespace, .. } => *namespace,
         }
     }
@@ -147,6 +149,7 @@ impl FileReadProgress {
     pub fn logical_path(&self) -> &NormalizedAbsolutePath {
         match &self.route {
             FileReadRoute::Anchored(route) => route.logical_path(),
+            FileReadRoute::CheckoutFile(_) => self.first_missing.path(),
             FileReadRoute::Materialized { path, .. } => path,
         }
     }
@@ -154,7 +157,15 @@ impl FileReadProgress {
     pub fn anchor(&self) -> Option<&MaterializationPathAnchor> {
         match &self.route {
             FileReadRoute::Anchored(route) => Some(route.anchor()),
-            FileReadRoute::Materialized { .. } => None,
+            FileReadRoute::CheckoutFile(_) | FileReadRoute::Materialized { .. } => None,
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn checkout_file_root(&self) -> Option<&NormalizedAbsolutePath> {
+        match &self.route {
+            FileReadRoute::CheckoutFile(workspace) => Some(workspace),
+            _ => None,
         }
     }
 
@@ -235,6 +246,30 @@ impl NeedPathObservations {
         )
     }
 
+    /// Preserve an already selected checkout source reader's exact pending
+    /// leaf. The intent alone grants no permission to open a Host path.
+    #[doc(hidden)]
+    pub fn with_checkout_file_read(
+        self,
+        workspace: &NormalizedAbsolutePath,
+        path: &NormalizedAbsolutePath,
+    ) -> Self {
+        let [demand] = self.demands() else {
+            return self;
+        };
+        if demand.operation() != PathObservationOperation::Lstat
+            || demand.path() != path
+            || workspace == path
+            || !path.as_path().starts_with(workspace.as_path())
+        {
+            return self;
+        }
+        self.with_read(
+            FileReadRoute::CheckoutFile(workspace.dupe()),
+            PathContinuationRead::FileBytes,
+        )
+    }
+
     fn with_read(mut self, route: FileReadRoute, terminal: PathContinuationRead) -> Self {
         // The immediate resolver frontier has one exact missing leaf or parent
         // operation. Routes with declared Source links use their separate owner.
@@ -257,9 +292,10 @@ impl NeedPathObservations {
             return self;
         }
         let storage_bytes = || {
-            let root_bytes = match read.anchor() {
-                Some(anchor) => anchor.root().retained_storage_bytes()?,
-                None => 0,
+            let root_bytes = match &read.route {
+                FileReadRoute::Anchored(route) => route.anchor().root().retained_storage_bytes()?,
+                FileReadRoute::CheckoutFile(workspace) => workspace.retained_storage_bytes()?,
+                FileReadRoute::Materialized { .. } => 0,
             };
             (std::mem::size_of::<FileReadProgress>() + 2 * std::mem::size_of::<usize>())
                 .checked_add(root_bytes)?

@@ -12,6 +12,7 @@ use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_workspace_v2::FileReadProgress;
+use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathNodeKind;
@@ -26,6 +27,7 @@ use slug_workspace_v2::ResolvedPathState;
 use super::NativeDemandCommand;
 use super::NativeDemandSessionError;
 use super::input_image_bridge::observe_command_paths;
+use super::source_service::SourceBufferReservation;
 use super::source_service::SourceServiceError;
 
 const MAX_FACTS: usize = 32;
@@ -54,7 +56,7 @@ enum QueryPathStat {
 }
 
 #[derive(Default)]
-pub(super) struct QueryPathCensus([AtomicU64; QueryPathStat::Bytes as usize + 1]);
+pub(super) struct QueryPathCensus([AtomicU64; QueryPathStat::Bytes as usize + 1], AtomicU64);
 
 impl QueryPathCensus {
     fn count(&self, stat: QueryPathStat) {
@@ -63,8 +65,9 @@ impl QueryPathCensus {
 
     pub(super) fn summary(&self) -> String {
         format!(
-            " path_resume(host/no_marker/kind/epoch/meta/no_term/term; added stat/link/dir/bytes)={:?}",
-            self.0.each_ref().map(|n| n.load(Ordering::Relaxed))
+            " path_resume(host/no_marker/kind/epoch/meta/no_term/term; added stat/link/dir/bytes)={:?} checkout_host_pairs_ready={}",
+            self.0.each_ref().map(|n| n.load(Ordering::Relaxed)),
+            self.1.load(Ordering::Relaxed),
         )
     }
 }
@@ -255,6 +258,74 @@ fn is_workspace_host_metadata(workspace: &Path, demand: &PathObservationDemand) 
         && demand.path().as_path().as_os_str().len() <= MAX_PATH
 }
 
+pub(super) struct PreparedCheckoutLeaf {
+    pub(super) observations: PathObservationEpoch,
+    _rows: ImageDescriptorReservation,
+    _body: SourceBufferReservation,
+}
+
+pub(super) fn try_checkout_leaf(
+    command: &NativeDemandCommand<'_>,
+    paths: &NeedPathObservations,
+    fresh: &[PathObservationDemand],
+) -> Option<PreparedCheckoutLeaf> {
+    let census = command.query_path_census.as_deref()?;
+    let [leaf] = paths.demands() else {
+        return None;
+    };
+    let scope = command.command_source_scope()?;
+    let request = paths.file_read()?;
+    let checkout = request.checkout_file_root()?;
+    if !command.owns_command_scope
+        || fresh != std::slice::from_ref(leaf)
+        || request.first_missing() != leaf
+        || leaf.namespace() != PathObservationNamespace::Host
+        || leaf.operation() != PathObservationOperation::Lstat
+        || command.runtime.source_scope().is_some()
+        || command.image_request.is_some()
+        || checkout != command.runtime.repository_materializer.workspace()
+        || checkout != scope.workspace()
+    {
+        return None;
+    }
+    let bytes_demand = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        leaf.path().clone(),
+        PathObservationOperation::FileBytes,
+    );
+    if command.path_observations.get(&bytes_demand).is_some() {
+        return None;
+    }
+    let demands = [leaf.clone(), bytes_demand];
+    let rows = super::input_image_bridge::image_batch_credit(command, &demands).ok()?;
+    let (stat, bytes, body) = crate::runtime::path_observation::observe_confined_checkout_file(
+        checkout,
+        leaf.path(),
+        &command.path_observations,
+        scope,
+        &|| command.check_source_scope().is_ok(),
+    )?;
+    let [leaf, bytes_demand] = demands;
+    let epoch = PathObservationEpoch::new([
+        (
+            leaf,
+            PathObservationResult::Lstat(PathOperationResult::Present(stat)),
+        ),
+        (
+            bytes_demand,
+            PathObservationResult::FileBytes(PathOperationResult::Present(bytes)),
+        ),
+    ])
+    .ok()?;
+    command.check_source_scope().ok()?;
+    census.1.fetch_add(1, Ordering::Relaxed);
+    Some(PreparedCheckoutLeaf {
+        observations: epoch,
+        _rows: rows,
+        _body: body,
+    })
+}
+
 pub(super) fn extend(
     command: &NativeDemandCommand<'_>,
     paths: &NeedPathObservations,
@@ -269,7 +340,10 @@ pub(super) fn extend(
         return Ok(observed);
     }
     let census = command.query_path_census.as_deref();
-    let Some(request) = paths.file_read() else {
+    let Some(request) = paths
+        .file_read()
+        .filter(|read| read.checkout_file_root().is_none())
+    else {
         if let Some(census) = census {
             census.count(if paths.demands().iter().all(|d| d.namespace() == PathObservationNamespace::Host) {
                 QueryPathStat::Host

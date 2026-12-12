@@ -2339,7 +2339,17 @@ async fn compute_root_package_source(
     let logical_path = NormalizedAbsolutePath::new(logical_path)
         .expect("selected package roots and validated target remain normalized absolute");
     let (source, next) = match source_file(ctx, logical_path.dupe(), mode).await? {
-        PathOutcome::Need(need) => return Ok(source_need(need)),
+        PathOutcome::Need(need) => {
+            let need = if matches!(mode, RootPackageSourceMode::Observed)
+                && matches!(request, RootPackageSourceRequest::Bzl { .. })
+                && selected.package_root() == workspace
+            {
+                need.with_checkout_file_read(workspace, &logical_path)
+            } else {
+                need
+            };
+            return Ok(source_need(need));
+        }
         PathOutcome::Complete(Err(error)) => {
             return Ok(SourcePreparationOutcome::Complete(Err(error)));
         }

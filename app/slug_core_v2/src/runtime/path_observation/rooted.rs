@@ -493,7 +493,7 @@ fn kind(stat: &libc::stat) -> PathNodeKind {
     }
 }
 
-fn lstat_value(stat: &libc::stat) -> PathLstat {
+pub(super) fn lstat_value(stat: &libc::stat) -> PathLstat {
     PathLstat::new(
         kind(stat),
         stat.st_size,

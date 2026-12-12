@@ -90,6 +90,80 @@ async fn observed_append_transfers_the_table_and_stages_only_new_cells() {
 }
 
 #[tokio::test]
+async fn conflicting_optional_file_bytes_leave_singleton_and_ledger_available() {
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let optional = demand("paired");
+    let actual = PathObservationDemand::new(
+        PathObservationNamespace::Host,
+        optional.path().clone(),
+        PathObservationOperation::Lstat,
+    );
+    let singleton = PathObservationEpoch::new([(
+        actual.clone(),
+        PathObservationResult::Lstat(PathOperationResult::Missing),
+    )])
+    .unwrap();
+    let prior = epoch(optional.clone(), b"retained");
+    let mut desired = prior.clone();
+    let ledger = NativePathInputLedger::new(&prior);
+    let mut initial = dice.updater();
+    ledger.inject_attempt(&mut initial, &desired).unwrap();
+    let mut historical = initial.commit().await;
+    ledger.confirm_attempt(&desired);
+    let pair = singleton
+        .try_union(&epoch(optional.clone(), b"new"))
+        .unwrap();
+
+    assert_eq!(
+        ledger.append_observations(&mut desired, &pair),
+        Err(PathObservationEpochError::ConflictingDemand(
+            optional.clone()
+        ))
+    );
+    assert!(desired.shares_observations(&prior));
+    assert!(desired.get(&actual).is_none());
+    {
+        let state = ledger.state.lock().unwrap();
+        assert_eq!(state.known.len(), 1);
+        assert!(state.known.contains(&optional));
+        assert!(matches!(
+            &state.attempt,
+            AttemptInputs::Confirmed(committed) if committed.shares_observations(&prior)
+        ));
+    }
+    assert!(
+        historical
+            .compute(&PathObservationInputKey::new(actual.clone()))
+            .await
+            .is_err()
+    );
+
+    ledger
+        .append_observations(&mut desired, &singleton)
+        .unwrap();
+    assert!(ledger.has_exact_append(&desired));
+    let mut update = dice.updater();
+    ledger.inject_attempt(&mut update, &desired).unwrap();
+    let mut current = update.commit().await;
+    assert_eq!(
+        current
+            .compute(&PathObservationInputKey::new(actual.clone()))
+            .await
+            .unwrap()
+            .as_ref(),
+        singleton.get(&actual)
+    );
+    assert_eq!(
+        current
+            .compute(&PathObservationInputKey::new(optional.clone()))
+            .await
+            .unwrap()
+            .as_ref(),
+        prior.get(&optional)
+    );
+}
+
+#[tokio::test]
 async fn discarded_selected_updater_keeps_union_for_abort_revocation_and_restoration() {
     let dice = Dice::builder().build(DetectCycles::Enabled);
     let original = demand("original");

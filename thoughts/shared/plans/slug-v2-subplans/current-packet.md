@@ -86,14 +86,14 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-`acbc959d6` passes O3 cold in 3,901.09 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
-Its 14-entry publication passes. Same-daemon warm clears the prior launcher refusal and is 29,111 bytes short at the generated TAR parser.
+`fc4a4ec1b` passes O3 cold in 3,921.59 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
+Its 14-entry publication passes. Same-daemon warm reaches selected-runtime setup and is 19,251 retained bytes short, before any cache hits.
 At `780c99cf6`, 4,027 actions, 385,911 inputs and the exact 12-byte root RepoMappingManifest match.
 O3 Cquery matches all 17,996 nodes and 68,875 directed edges across five configurations, including independently verified native NoConfig.
 Runfiles auxiliary omissions reach zero. The provider receipt retains 3,358 omissions. Query hits 1,200 s with 34.59M visits and a longest attempt of 14,849.
-Grouped Aquery clears gzip and is 31,837 retained bytes short at SealArchiveOverlay finalization. The tested closed plan quote saves 49,152 bytes.
-Isolated `e296709ab` accepts 4,027 action rows and projects 319 Rustc parameter lines at argv 191. Authored Args exceed its 64 MiB receipt.
-O3 controls pass for NoConfig, C++ fields, archive credit, sealed BuildInfo and foreign-load reuse across observed appends.
+At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
+It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
+O3 controls pass for exact Host file pairing and fallback, shared BUILD globals, forced parameter placement and sealed BuildInfo.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

@@ -352,6 +352,11 @@ impl crate::FileReadProgress {
         before_work: impl FnMut(usize) -> Result<(), E>,
         allocation_refused: impl FnOnce() -> E,
     ) -> Result<Option<ResolvedPath>, E> {
+        // Checkout observations can contain Host DirectoryTraversal witnesses.
+        // The materialization replay below does not interpret that route.
+        if self.checkout_file_root().is_some() {
+            return Ok(None);
+        }
         match work::resolve(
             self.namespace(),
             self.logical_path(),
