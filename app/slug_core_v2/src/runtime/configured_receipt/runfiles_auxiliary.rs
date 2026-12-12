@@ -1,5 +1,8 @@
 //! Typed auxiliary runfiles topology for the native DefaultInfo receipt.
 
+use std::hash::Hash;
+use std::hash::Hasher;
+
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::Depset;
 use slug_build_api_v2::DepsetOrder;
@@ -10,18 +13,69 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
+use starlark_map::Equivalent;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::super::ReceiptConfigurations;
 use super::super::Written;
 use super::super::write_artifact;
 
-pub(super) const MAX_NODES: usize = 4_096;
+// The existing shared provider/definition writer retains its fixed row allowance.
+pub(super) const WRITER_AUXILIARY_ROWS: usize = 4_096;
 const MAX_OCCURRENCES: usize = 8_192;
 const MAX_WORK: usize = 131_072;
 const MAX_SCRATCH: usize = 1 << 20;
 
-type Nodes<T> = SmallMap<(usize, u32), Depset<T>>;
+type Nodes<T> = SmallMap<GuardedNode<T>, ()>;
+type Occurrences = SmallMap<usize, ()>;
+
+// A Depset guard already carries the exact store address and root ordinal.
+// Reuse it as the indexed key and look up with a borrowed address/ordinal.
+struct GuardedNode<T>(Depset<T>);
+
+#[derive(Eq, Hash, PartialEq)]
+struct NodeKey((usize, u32));
+
+impl<T> PartialEq for GuardedNode<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.shares_node_with(&other.0)
+    }
+}
+
+impl<T> Eq for GuardedNode<T> {}
+
+impl<T> Hash for GuardedNode<T> {
+    fn hash<H: Hasher>(&self, hasher: &mut H) {
+        NodeKey(self.0.node_key()).hash(hasher);
+    }
+}
+
+impl<T> Equivalent<GuardedNode<T>> for NodeKey {
+    fn equivalent(&self, node: &GuardedNode<T>) -> bool {
+        self.0 == node.0.node_key()
+    }
+}
+
+fn registry_storage(nodes: usize) -> Option<usize> {
+    Nodes::<RunfilesSymlink>::storage_bytes_for_capacity(nodes)?
+        .checked_add(Nodes::<String>::storage_bytes_for_capacity(nodes)?)?
+        .checked_add(Occurrences::storage_bytes_for_capacity(MAX_OCCURRENCES)?)
+}
+
+fn registry_capacity() -> usize {
+    let mut accepted = 0;
+    let mut refused = MAX_WORK + 1;
+    while accepted + 1 < refused {
+        let count = accepted + (refused - accepted) / 2;
+        if registry_storage(count).is_some_and(|bytes| bytes <= MAX_SCRATCH) {
+            accepted = count;
+        } else {
+            refused = count;
+        }
+    }
+    accepted
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum AuxiliaryReason {
@@ -52,25 +106,25 @@ impl AuxiliaryReason {
 pub(super) struct RunfilesAuxiliary {
     links: Nodes<RunfilesSymlink>,
     empty_names: Nodes<String>,
-    occurrences: SmallMap<usize, ()>,
+    occurrences: Occurrences,
+    max_nodes: usize,
     work: usize,
 }
 
 impl RunfilesAuxiliary {
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
-        Nodes::<RunfilesSymlink>::storage_bytes_for_capacity(MAX_NODES)
-            .zip(Nodes::<String>::storage_bytes_for_capacity(MAX_NODES))
-            .and_then(|(links, names)| links.checked_add(names))
-            .zip(SmallMap::<usize, ()>::storage_bytes_for_capacity(
-                MAX_OCCURRENCES,
-            ))
-            .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
-            .filter(|&bytes| bytes <= MAX_SCRATCH)
+        Self::with_limit(registry_capacity())
+    }
+
+    fn with_limit(max_nodes: usize) -> Result<Self, GraphReceiptError> {
+        registry_storage(max_nodes)
+            .filter(|&bytes| bytes <= MAX_SCRATCH && max_nodes != 0)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
-            links: SmallMap::with_capacity(MAX_NODES),
-            empty_names: SmallMap::with_capacity(MAX_NODES),
+            links: SmallMap::with_capacity(max_nodes),
+            empty_names: SmallMap::with_capacity(max_nodes),
             occurrences: SmallMap::with_capacity(MAX_OCCURRENCES),
+            max_nodes,
             work: MAX_WORK,
         })
     }
@@ -113,9 +167,9 @@ impl RunfilesAuxiliary {
                 admit(
                     &mut self.links,
                     root,
-                    MAX_NODES - self.empty_names.len(),
+                    self.max_nodes - self.empty_names.len(),
                     &mut self.work,
-                    |entry| {
+                    |entry, work| {
                         if matches!(&entry.artifact, AnalysisArtifact::WorkspaceStatus(_)) {
                             return Err(AuxiliaryReason::WorkspaceStatus);
                         }
@@ -124,7 +178,8 @@ impl RunfilesAuxiliary {
                             if occurrences.len() == MAX_OCCURRENCES {
                                 return Err(AuxiliaryReason::Occurrences);
                             }
-                            occurrences.insert(key, ());
+                            prepare_append(occurrences, work, AuxiliaryReason::Occurrences)?;
+                            occurrences.insert_unique_unchecked(key, ());
                         }
                         Ok(())
                     },
@@ -134,9 +189,9 @@ impl RunfilesAuxiliary {
             admit(
                 &mut self.empty_names,
                 &runfiles.empty_filenames,
-                MAX_NODES - self.links.len(),
+                self.max_nodes - self.links.len(),
                 &mut self.work,
-                |_| Ok(()),
+                |_, _| Ok(()),
             )
             .map_err(|reason| (view, "empty_filenames", reason))?;
         }
@@ -178,43 +233,63 @@ impl RunfilesAuxiliary {
     }
 }
 
+fn debit_work(work: &mut usize, amount: usize) -> Result<(), AuxiliaryReason> {
+    let Some(remaining) = work.checked_sub(amount) else {
+        *work = 0;
+        return Err(AuxiliaryReason::Work);
+    };
+    *work = remaining;
+    Ok(())
+}
+
+fn prepare_append<K, V>(
+    map: &mut SmallMap<K, V>,
+    work: &mut usize,
+    limit: AuxiliaryReason,
+) -> Result<(), AuxiliaryReason> {
+    // Rollback can leave tombstones. Recover spare index capacity in place
+    // before appending, charging the bounded rebuild to the existing work bank.
+    map.prepare_reserved_append(|amount| debit_work(work, amount))
+        .map_err(|cause| match cause {
+            BoundedMapError::Operation(reason) => reason,
+            _ => limit,
+        })
+}
+
 // BFS keeps temporary stack storage independent of the retained DAG depth.
 fn admit<T>(
     nodes: &mut Nodes<T>,
     root: &Depset<T>,
     max_nodes: usize,
     work: &mut usize,
-    mut accept_leaf: impl FnMut(&T) -> Result<(), AuxiliaryReason>,
+    mut accept_leaf: impl FnMut(&T, &mut usize) -> Result<(), AuxiliaryReason>,
 ) -> Result<(), AuxiliaryReason> {
     fn register<T>(
         nodes: &mut Nodes<T>,
         root: &Depset<T>,
         max_nodes: usize,
+        work: &mut usize,
     ) -> Result<(), AuxiliaryReason> {
-        let key = root.node_key();
-        if nodes.contains_key(&key) {
+        if nodes.contains_key(&NodeKey(root.node_key())) {
             return Ok(());
         }
         if nodes.len() == max_nodes {
             return Err(AuxiliaryReason::Nodes);
         }
-        nodes.insert(key, root.clone());
+        prepare_append(nodes, work, AuxiliaryReason::Nodes)?;
+        nodes.insert_unique_unchecked(GuardedNode(root.clone()), ());
         Ok(())
     }
     let mut index = nodes.len();
-    register(nodes, root, max_nodes)?;
-    while let Some((_, node)) = nodes.get_index(index) {
+    register(nodes, root, max_nodes, work)?;
+    while let Some((GuardedNode(node), ())) = nodes.get_index(index) {
         let node: Depset<T> = node.clone();
         let children = node.successors();
-        let Some(remaining) = work.checked_sub(1 + children.len()) else {
-            *work = 0;
-            return Err(AuxiliaryReason::Work);
-        };
-        *work = remaining;
+        debit_work(work, 1 + children.len())?;
         for child in children {
             match child {
-                DepsetSuccessor::Direct(leaf) => accept_leaf(leaf)?,
-                DepsetSuccessor::Transitive(child) => register(nodes, &child, max_nodes)?,
+                DepsetSuccessor::Direct(leaf) => accept_leaf(leaf, work)?,
+                DepsetSuccessor::Transitive(child) => register(nodes, &child, max_nodes, work)?,
             }
         }
         index += 1;
@@ -224,7 +299,7 @@ fn admit<T>(
 
 fn node_id<T>(nodes: &Nodes<T>, node: &Depset<T>) -> Result<u32, GraphReceiptError> {
     nodes
-        .get_index_of(&node.node_key())
+        .get_index_of(&NodeKey(node.node_key()))
         .map(|id| id as u32)
         .ok_or(GraphReceiptError::Unsupported(
             "missing admitted auxiliary runfiles node",
@@ -237,7 +312,7 @@ fn write_nodes<T>(
     nodes: &Nodes<T>,
     mut write_leaf: impl FnMut(GraphReceiptValue<'_>, &T) -> Written,
 ) -> Result<(), GraphReceiptError> {
-    for (id, (_, node)) in nodes.iter().enumerate() {
+    for (id, (GuardedNode(node), ())) in nodes.iter().enumerate() {
         let successors = node.successors();
         writer.record(tag, |row| {
             row.field(1, |value| value.u32(id as u32))?;
@@ -337,4 +412,55 @@ fn auxiliary_refusal_reports_the_first_field_and_rolls_back_nodes() {
     auxiliary.rollback(checkpoint);
     assert_eq!(auxiliary.usage(), [2, 1, 0, 0]);
     auxiliary.admit([("default_runfiles", &admitted)]).unwrap();
+}
+
+#[test]
+fn auxiliary_compact_registry_preserves_distinct_empty_roots_under_the_scratch_bound() {
+    let mut auxiliary = RunfilesAuxiliary::new().unwrap();
+    assert!(registry_storage(auxiliary.max_nodes).unwrap() <= MAX_SCRATCH);
+    assert!(registry_storage(auxiliary.max_nodes + 1).unwrap() > MAX_SCRATCH);
+    let first = RetainedRunfiles::empty();
+    auxiliary.admit([("default_runfiles", &first)]).unwrap();
+    auxiliary.admit([("data_runfiles", &first)]).unwrap();
+    assert_eq!(auxiliary.usage(), [2, 1, 0, MAX_WORK - 3]);
+
+    // The live first denial had 4,096 distinct nodes and no successors.
+    // These independent empty stores go past that boundary without coalescing.
+    for ordinal in 1..1_367 {
+        let distinct = RetainedRunfiles {
+            symlinks: Depset::empty(),
+            root_symlinks: Depset::empty(),
+            empty_filenames: Depset::empty(),
+            ..first.clone()
+        };
+        auxiliary.admit([("default_runfiles", &distinct)]).unwrap();
+        assert_eq!(
+            auxiliary.symlink_id(&distinct.symlinks).unwrap(),
+            ordinal * 2
+        );
+        assert_eq!(
+            auxiliary.symlink_id(&distinct.root_symlinks).unwrap(),
+            ordinal * 2 + 1
+        );
+        assert_eq!(
+            auxiliary.empty_name_id(&distinct.empty_filenames).unwrap(),
+            ordinal
+        );
+    }
+    assert_eq!(auxiliary.usage(), [2_734, 1_367, 0, MAX_WORK - 4_101]);
+    assert_eq!(auxiliary.symlink_id(&first.symlinks).unwrap(), 0);
+    assert_eq!(auxiliary.empty_name_id(&first.empty_filenames).unwrap(), 0);
+
+    let mut full = RunfilesAuxiliary::with_limit(3).unwrap();
+    full.admit([("default_runfiles", &first)]).unwrap();
+    let next = RetainedRunfiles {
+        root_symlinks: Depset::empty(),
+        ..first.clone()
+    };
+    assert_eq!(
+        full.admit([("default_runfiles", &next)]),
+        Err(("default_runfiles", "root_symlinks", AuxiliaryReason::Nodes))
+    );
+    assert_eq!(full.usage(), [2, 1, 0, MAX_WORK - 3]);
+    assert_eq!(full.symlink_id(&first.root_symlinks).unwrap(), 1);
 }

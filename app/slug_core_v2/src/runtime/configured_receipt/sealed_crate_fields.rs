@@ -26,7 +26,6 @@ use super::write_crate_label;
 #[path = "sealed_build_info.rs"]
 mod build_info;
 
-const MAX_ALLOCATOR_ATTEMPTS: usize = 128;
 const MAX_ORIGINALS: usize = 8_192;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
@@ -51,7 +50,6 @@ struct Originals {
     source_members: usize,
     source_bytes: usize,
     build_info: build_info::Budget,
-    allocator_attempts: usize,
 }
 
 #[derive(Default)]
@@ -196,10 +194,8 @@ impl SealedCrateFields {
             self.0 = Some(Originals::new()?);
         }
         let originals = self.0.as_mut().expect("original proof bank admitted");
-        if originals.allocator_attempts == MAX_ALLOCATOR_ATTEMPTS {
-            return Ok(None);
-        }
-        originals.allocator_attempts += 1;
+        // Every candidate is already a retained provider row. Its original
+        // lookups share the receipt's bounded resolver with the other fields.
         let Some((provider, file)) = originals.ordinal(origin)?.zip(originals.ordinal(&file)?)
         else {
             return Ok(None);
@@ -298,7 +294,6 @@ impl Originals {
             source_members: MAX_SOURCE_MEMBERS,
             source_bytes: MAX_SOURCE_ENCODED_BYTES,
             build_info: build_info::Budget::new(),
-            allocator_attempts: 0,
         })
     }
 
@@ -970,7 +965,13 @@ mod tests {
         assert_ne!(shared, digest([1, 2], [1, 3], "@@//pkg:other", file));
         assert!(digest([1, 2], [1, 3], owner, ActionOutputKind::Directory).is_none());
 
+        // Repeated covered occurrences spend resolver work without reserving
+        // another identity for the same published provider and File.
         let mut originals = SealedCrateFields::default();
+        let repeated = provider(PROVIDERS_SOURCE, [1, 2], artifact(owner, file));
+        for _ in 0..256 {
+            assert!(originals.capture_allocator_archive(&repeated).unwrap().is_some());
+        }
         for unsupported in [
             provider(
                 "@@other+//rust/private:providers.bzl",

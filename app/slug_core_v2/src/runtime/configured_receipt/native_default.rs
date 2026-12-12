@@ -112,7 +112,7 @@ pub(super) fn capture(
     let mut writer = CqueryReceiptSection::new(
         SECTION,
         GraphReceiptLimits::new(
-            super::TOPOLOGY_NODES + auxiliary::MAX_NODES,
+            super::TOPOLOGY_NODES + auxiliary::WRITER_AUXILIARY_ROWS,
             visits,
             bytes,
             20,
