@@ -65,6 +65,53 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         self.assertFalse(self.compare(slug=self.slug.replace(
             b'//:source.txt (null)', b'//:source.txt (' + self.ordinary + b')'))["matched"])
 
+    def test_paired_difference_examples_bind_full_configurations_and_directed_edges(self):
+        full = next(left for left, right in self.pairs if right == self.ordinary)
+        old = b"//:ordinary (" + self.ordinary + b")"
+        replacement = b"//:only_slug (" + self.ordinary + b")"
+        slug = self.slug.replace(old, replacement)
+        result = self.compare(slug=slug)
+        self.assertFalse(result["matched"])
+        self.assertTrue(result["configuration_coverage_complete"])
+        self.assertEqual((result["missing_paired_nodes"], result["extra_paired_nodes"]), (1, 1))
+        examples = result["paired_difference_examples"]
+        configs = {"bazel_config": full.decode(), "slug_config": self.ordinary.decode()}
+        self.assertEqual(examples["missing_nodes"], [dict(label="//:ordinary", **configs)])
+        self.assertEqual(examples["extra_nodes"], [dict(label="//:only_slug", **configs)])
+        self.assertEqual(len(examples), 4)
+
+        def edge_line(edge, side):
+            def endpoint(row):
+                token = row[side + "_config"]
+                if side == "bazel" and token != "null":
+                    token = token[:7]
+                return f'"{row["label"]} ({token})"'
+            first, second = (endpoint(row) for row in edge)
+            return f"  {first} -> {second}\n".encode()
+
+        for edge in examples["missing_edges"]:
+            self.assertIn(edge_line(edge, "bazel"), self.bazel)
+            self.assertNotIn(edge_line(edge, "slug"), slug)
+        for edge in examples["extra_edges"]:
+            self.assertNotIn(edge_line(edge, "bazel"), self.bazel)
+            self.assertIn(edge_line(edge, "slug"), slug)
+        self.assertNotIn("paired_difference_examples", self.compare())
+
+        long_label = b"//:" + b"x" * (topology.MAX_LABEL_BYTES - 3)
+        bounded = self.compare(slug=slug.replace(b"//:only_slug", long_label))
+        extra = bounded["paired_difference_examples"]["extra_nodes"]
+        self.assertEqual(extra[0]["label"]["bytes"], len(long_label))
+
+        relabeled = re.sub(rb'(?<=")//:(?!root )([^" ]+)(?= \()', rb"//:only_slug_\1", self.slug)
+        many = self.compare(slug=relabeled)
+        self.assertTrue(all(count > topology.MAX_MISMATCH_EXAMPLES
+                            for count in (many["missing_paired_nodes"], many["extra_paired_nodes"],
+                                          many["missing_paired_edges"], many["extra_paired_edges"])))
+        samples = many["paired_difference_examples"]
+        self.assertEqual({key: len(rows) for key, rows in samples.items()},
+                         dict.fromkeys(examples, topology.MAX_MISMATCH_EXAMPLES))
+        self.assertLess(len(json.dumps(samples)), 8192)
+
     def test_unpaired_configurations_keep_exact_partial_counts(self):
         transition = next(full for full in self.catalog
                           if len(re.findall(rb'^  "[^"]+ \(' + full[:7] + rb'\)"$',
@@ -78,6 +125,9 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
                  ("unpaired_configurations", "unpaired_nodes", "unpaired_incident_edges")],
                 [1, 1, 1],
             )
+        slug_token = next(slug for full, slug in self.pairs if full == transition)
+        self.assertEqual(result["bazel"]["unpaired_configuration_examples"], [transition.decode()])
+        self.assertEqual(result["slug"]["unpaired_configuration_examples"], [slug_token.decode()])
         self.assertEqual(result["missing_paired_edges"], 0)
         self.assertEqual(result["extra_paired_edges"], 0)
 

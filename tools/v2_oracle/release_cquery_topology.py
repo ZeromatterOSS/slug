@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 from array import array
+from bisect import insort
 import hashlib
 import re
 
-from .release_query_topology import _ROOT, _canonical_label, _unfactored_rows
+from .release_query_topology import _ROOT, _canonical_label, _endpoint, _unfactored_rows
 
 # Same selected-node and traversal limits as the configured receipt. These
 # bound this independent ordinary-output check, even without typed receipts.
@@ -13,6 +14,7 @@ MAX_NODES = 32_768
 MAX_EDGES = 1_150_000
 MAX_CONFIGURATIONS = 512
 MAX_LABEL_BYTES = 4_096
+MAX_MISMATCH_EXAMPLES = 3
 _BAZEL_CHECKSUM = re.compile(rb"[0-9a-f]{64}")
 _SLUG_TOKEN = re.compile(rb"slugcfg-v2:[0-9a-f]{64}")
 _NULL = b"null"
@@ -147,18 +149,74 @@ def _parse(data, *, side, prefixes, counterparts, root, endpoint_ids, catalog_no
         "unpaired_nodes": len(declared) - len(paired),
         "unpaired_incident_edges": len(ordered) - len(known),
     }
+    if unpaired_configurations:
+        inventory["unpaired_configuration_examples"] = [
+            token.decode("ascii") for token in sorted(unpaired_configurations)[:MAX_MISMATCH_EXAMPLES]
+        ]
     return inventory, paired, known
 
 
-def _common_edges(left, right):
+def _different_nodes(left, right):
+    count = 0
+    examples = []
+    for node in left:
+        if node not in right:
+            count += 1
+            if len(examples) < MAX_MISMATCH_EXAMPLES or node < examples[-1]:
+                insort(examples, node)
+                del examples[MAX_MISMATCH_EXAMPLES:]
+    return count, examples
+
+
+def _compare_edges(left, right):
     right = iter(right)
     candidate = next(right, None)
     same = 0
+    missing, extra = [], []
     for edge in left:
         while candidate is not None and candidate < edge:
+            if len(extra) < MAX_MISMATCH_EXAMPLES:
+                extra.append(candidate)
             candidate = next(right, None)
-        same += candidate == edge
-    return same
+        if candidate == edge:
+            same += 1
+            candidate = next(right, None)
+        elif len(missing) < MAX_MISMATCH_EXAMPLES:
+            missing.append(edge)
+    while candidate is not None and len(extra) < MAX_MISMATCH_EXAMPLES:
+        extra.append(candidate)
+        candidate = next(right, None)
+    return same, missing, extra
+
+
+def _difference_examples(endpoint_ids, bazel, slug, nodes, edges):
+    # Rank samples by this capture's interned coordinates. Reverse only the
+    # selected slots, never the full endpoint table.
+    selected = {node for sample in nodes.values() for node in sample}
+    for sample in edges.values():
+        for edge in sample:
+            selected.update((edge >> 16, edge & 0xFFFF))
+    if not selected:
+        return {}
+    keys = {ordinal: key for key, ordinal in endpoint_ids.items() if ordinal in selected}
+    configurations = {paired for _, paired in keys.values()}
+    bazel_tokens = {paired: token.decode("ascii") for token, paired in bazel.items()
+                    if paired in configurations}
+    slug_tokens = {paired: token.decode("ascii") for token, paired in slug.items()
+                   if paired in configurations}
+
+    def endpoint(index):
+        label, paired = keys[index]
+        return {"label": _endpoint(label), "bazel_config": bazel_tokens[paired],
+                "slug_config": slug_tokens[paired]}
+
+    examples = {kind: [endpoint(node) for node in sample]
+                for kind, sample in nodes.items() if sample}
+    examples.update({
+        kind: [[endpoint(edge >> 16), endpoint(edge & 0xFFFF)] for edge in sample]
+        for kind, sample in edges.items() if sample
+    })
+    return examples
 
 
 def compare_release_cquery_topology(
@@ -184,15 +242,24 @@ def compare_release_cquery_topology(
     right, right_nodes, right_edges = _parse(
         slug_dot, side="slug", prefixes=prefixes, counterparts=slug,
         root=root, endpoint_ids=endpoint_ids)
-    same_nodes = sum(node in right_nodes for node in left_nodes)
-    same_edges = _common_edges(left_edges, right_edges)
+    missing_nodes, missing_node_examples = _different_nodes(left_nodes, right_nodes)
+    extra_nodes, extra_node_examples = _different_nodes(right_nodes, left_nodes)
+    same_edges, missing_edge_examples, extra_edge_examples = _compare_edges(left_edges, right_edges)
     difference = {
-        "missing_paired_nodes": len(left_nodes) - same_nodes,
-        "extra_paired_nodes": len(right_nodes) - same_nodes,
+        "missing_paired_nodes": missing_nodes,
+        "extra_paired_nodes": extra_nodes,
         "missing_paired_edges": len(left_edges) - same_edges,
         "extra_paired_edges": len(right_edges) - same_edges,
     }
     complete = left["unpaired_nodes"] == right["unpaired_nodes"] == 0
-    return {"matched": complete and not any(difference.values()),
-            "configuration_coverage_complete": complete,
-            "bazel": left, "slug": right, **difference}
+    result = {"matched": complete and not any(difference.values()),
+              "configuration_coverage_complete": complete,
+              "bazel": left, "slug": right, **difference}
+    examples = _difference_examples(
+        endpoint_ids, bazel, slug,
+        {"missing_nodes": missing_node_examples, "extra_nodes": extra_node_examples},
+        {"missing_edges": missing_edge_examples, "extra_edges": extra_edge_examples},
+    )
+    if examples:
+        result["paired_difference_examples"] = examples
+    return result
