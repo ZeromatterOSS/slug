@@ -629,7 +629,7 @@ fn write_crate_artifact(
                 prefix[1..].copy_from_slice(&occurrence.to_be_bytes());
                 write_crate_label_prefixed(value, label, &prefix)
             }
-            None => value.record(1, |row| row.field(1, |value| write_crate_label(value, label))),
+            None => write_crate_label_prefixed(value, label, &[3]),
         },
         AnalysisArtifact::Derived { owner, output } => {
             let kind = match output.kind() {
@@ -647,61 +647,45 @@ fn write_crate_artifact(
                 configurations.register(root.configuration().canonical_bytes_backing())?;
             let [root_path, relative] = [root.path(), output.root_relative_path()];
             let metadata = u8::from(output.metadata() == ActionOutputMetadata::Constant);
-            if let Some(occurrence) = occurrence {
-                // New occurrence-bearing members use one compact scalar unless
-                // an exact execution platform needs its own compact label.
-                let ([repo, package, target], mapping) = label_components(owner.label());
-                let lengths = packed_crate_text_lengths([
-                    Some(repo),
-                    Some(package),
-                    Some(target),
-                    mapping,
-                    Some(root_path),
-                    Some(relative),
-                ])?;
-                let mut header = [0; 15];
-                header[..3].copy_from_slice(&[2, kind, metadata]);
+            let ([repo, package, target], mapping) = label_components(owner.label());
+            let lengths = packed_crate_text_lengths([
+                Some(repo),
+                Some(package),
+                Some(target),
+                mapping,
+                Some(root_path),
+                Some(relative),
+            ])?;
+            let mut header = [0; 15];
+            // Preserve BuildInfo's occurrence-bearing tag and layout. A
+            // separate plain tag leaves every u32 available as an occurrence
+            // and omits the ordinal rather than reserving a sentinel.
+            let (tag, coordinates) = if let Some(occurrence) = occurrence {
                 header[3..7].copy_from_slice(&occurrence.to_be_bytes());
-                header[7..11].copy_from_slice(&owner_id.to_be_bytes());
-                header[11..].copy_from_slice(&root_id.to_be_bytes());
-                let parts = [
-                    header.as_slice(),
-                    lengths.as_flattened(),
-                    repo.as_bytes(),
-                    package.as_bytes(),
-                    target.as_bytes(),
-                    mapping.unwrap_or("").as_bytes(),
-                    root_path.as_bytes(),
-                    relative.as_bytes(),
-                ];
-                return match owner.toolchain_execution_platform() {
-                    Some(platform) => value.sequence(2, |items| {
-                        items.item(|value| value.bytes_parts(parts))?;
-                        items.item(|value| write_crate_label(value, platform))
-                    }),
-                    None => value.bytes_parts(parts),
-                };
+                (2, 7)
+            } else {
+                (4, 3)
+            };
+            header[..3].copy_from_slice(&[tag, kind, metadata]);
+            header[coordinates..coordinates + 4].copy_from_slice(&owner_id.to_be_bytes());
+            header[coordinates + 4..coordinates + 8].copy_from_slice(&root_id.to_be_bytes());
+            let parts = [
+                &header[..coordinates + 8],
+                lengths.as_flattened(),
+                repo.as_bytes(),
+                package.as_bytes(),
+                target.as_bytes(),
+                mapping.unwrap_or("").as_bytes(),
+                root_path.as_bytes(),
+                relative.as_bytes(),
+            ];
+            match owner.toolchain_execution_platform() {
+                Some(platform) => value.sequence(2, |items| {
+                    items.item(|value| value.bytes_parts(parts))?;
+                    items.item(|value| write_crate_label(value, platform))
+                }),
+                None => value.bytes_parts(parts),
             }
-            let lengths = packed_crate_text_lengths([Some(root_path), Some(relative)])?;
-            // Derived artifact: owner label, two config ordinals, metadata
-            // flag, both exact paths, and the optional execution platform.
-            value.record(2, |row| {
-                row.field(1, |value| write_crate_label(value, owner.label()))?;
-                row.field(2, |value| {
-                    value.bytes_parts([
-                        &owner_id.to_be_bytes(),
-                        &root_id.to_be_bytes(),
-                        &[metadata],
-                        lengths.as_flattened(),
-                        root_path.as_bytes(),
-                        relative.as_bytes(),
-                    ])
-                })?;
-                row.field(3, |value| match owner.toolchain_execution_platform() {
-                    Some(platform) => value.present(|value| write_crate_label(value, platform)),
-                    None => value.absent(),
-                })
-            })
         }
         AnalysisArtifact::WorkspaceStatus(_) => Err(GraphReceiptError::Unsupported(
             "workspace status artifact receipt",
@@ -1135,19 +1119,14 @@ fn write_crate_info_fields<'a>(
                     items.item(|value| match (name.as_str(), field.kind()) {
                         ("owner", AnalysisValueKind::Label(label)) => write_crate_label(value, label),
                         (
-                            "name" | "type" | "edition" | "root_path",
+                            "name" | "type" | "edition" | "root_path" | "wrapped_crate_type",
                             AnalysisValueKind::String(text),
                         ) => value.text(text),
-                        ("wrapped_crate_type", AnalysisValueKind::String(text)) => {
-                            value.present(|value| value.text(text))
-                        }
-                        ("root" | "output" | "std_dylib", AnalysisValueKind::Artifact(file)) => {
-                            write_crate_file(value, file, configurations)
-                        }
                         (
-                            "metadata" | "rustc_output" | "rustc_rmeta_output",
+                            "root" | "output" | "std_dylib" | "metadata" | "rustc_output"
+                            | "rustc_rmeta_output",
                             AnalysisValueKind::Artifact(file),
-                        ) => value.present(|value| write_crate_file(value, file, configurations)),
+                        ) => write_crate_file(value, file, configurations),
                         (
                             "metadata" | "rustc_output" | "rustc_rmeta_output"
                             | "wrapped_crate_type",
@@ -2176,6 +2155,100 @@ fn crate_receipt_shares_only_exact_ordered_schemas_and_collection_occurrences() 
     assert_eq!(write_schema(&reversed_fields, 0), definition);
     assert_eq!(write_schema(&first_fields, 1), definition);
     assert_eq!(schemas.len(), 3);
+}
+
+#[test]
+fn compact_crate_file_keeps_plain_and_original_roles_at_exact_visit_boundaries() {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let configuration = SlugConfiguration::default_target(&host).unwrap();
+    let root = DerivedArtifactRoot::bin(configuration.clone()).unwrap();
+    let owner = AnalysisConfiguredTargetKey::new(
+        CanonicalLabel::parse("@@//pkg:rule").unwrap(),
+        configuration.canonical_bytes_backing().clone(),
+    );
+    let make = |owner, kind| AnalysisArtifact::Derived {
+        owner,
+        output: ActionOutput::new(root.clone(), "pkg/out", kind),
+    };
+    let capture = |artifact, occurrence, visits| {
+        let mut configs = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "crate_file_test",
+            GraphReceiptLimits::new(1, visits, 4096, 12),
+        )?;
+        writer.record(1, |row| {
+            row.field(1, |value| {
+                write_crate_artifact(value, artifact, &mut configs, occurrence)
+            })
+        })?;
+        writer.finish()
+    };
+    let file = make(owner.clone(), ActionOutputKind::File);
+    let plain = capture(&file, None, 3).unwrap();
+    let original = capture(&file, Some(u32::MAX), 3).unwrap();
+    assert_eq!(plain.visits, 3);
+    assert_ne!(plain.sha256, original.sha256);
+    assert_eq!(
+        capture(&file, None, 2).unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+
+    let platform_file = |mapping| {
+        let mapping = RepositoryMapping::new(RepositoryMappingId::new(mapping).unwrap());
+        let platform = ApparentLabel::parse("//tools:platform")
+            .unwrap()
+            .resolve(&mapping);
+        make(
+            owner
+                .clone()
+                .with_toolchain_execution_platform(Arc::new(platform)),
+            ActionOutputKind::File,
+        )
+    };
+    let left = platform_file("left");
+    let right = platform_file("right");
+    let with_platform = capture(&left, None, 5).unwrap();
+    assert_eq!(with_platform.visits, 5);
+    assert_ne!(plain.sha256, with_platform.sha256);
+    assert_ne!(
+        with_platform.sha256,
+        capture(&right, None, 5).unwrap().sha256
+    );
+    assert_eq!(
+        capture(&left, None, 4).unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+
+    let src = AnalysisArtifact::Source(CanonicalLabel::parse("@@//pkg:out").unwrap());
+    assert_eq!(capture(&src, None, 3).unwrap().visits, 3);
+    assert_ne!(
+        capture(&src, None, 3).unwrap().sha256,
+        capture(&src, Some(u32::MAX), 3).unwrap().sha256,
+    );
+    let tree = make(owner, ActionOutputKind::Directory);
+    assert!(matches!(
+        capture(&tree, None, 3),
+        Err(GraphReceiptError::Unsupported(_))
+    ));
+    assert!(capture(&tree, Some(u32::MAX), 3).is_ok());
 }
 
 #[test]
