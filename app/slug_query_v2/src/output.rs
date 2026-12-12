@@ -135,13 +135,63 @@ impl QueryOutput {
 
 /// Render one unfactored DOT graph from stable labels and an authoritative
 /// successor cursor. The callback must be pure and return consecutive
-/// successors starting at cursor zero; formatting retains no adjacency copy.
+/// successors starting at cursor zero. Traversal and emission each scan the
+/// raw edges once, without copying the adjacency.
 pub fn render_unfactored_dot<L, F>(labels: &[L], successor: F) -> String
 where
     L: AsRef<str>,
     F: Fn(u32, usize) -> Option<u32>,
 {
+    render_dot(labels, successor, false)
+}
+
+/// Render unfactored DOT with successors ordered by their index in `labels`.
+/// The labels are already in the caller's chosen start order. Each raw row
+/// is consumed once and kept in one flat, sorted, duplicate-free adjacency.
+pub fn render_sorted_unfactored_dot<L, F, I>(labels: &[L], mut successors: F) -> String
+where
+    L: AsRef<str>,
+    F: FnMut(u32) -> I,
+    I: IntoIterator<Item = u32>,
+{
+    let mut offsets = Vec::with_capacity(labels.len() + 1);
+    let mut edges = Vec::new();
+    let mut seen_from = vec![usize::MAX; labels.len()];
+    for node in 0..labels.len() {
+        let start = edges.len();
+        offsets.push(start);
+        let parent = u32::try_from(node).expect("query graph exceeds u32 node capacity");
+        for child in successors(parent) {
+            assert!(
+                (child as usize) < labels.len(),
+                "query successor is in range"
+            );
+            if child != parent && seen_from[child as usize] != node {
+                seen_from[child as usize] = node;
+                edges.push(child);
+            }
+        }
+        edges[start..].sort_unstable();
+    }
+    offsets.push(edges.len());
+    drop(seen_from);
+    render_dot(
+        labels,
+        |node, cursor| {
+            let node = node as usize;
+            edges[offsets[node]..offsets[node + 1]].get(cursor).copied()
+        },
+        true,
+    )
+}
+
+fn render_dot<L, F>(labels: &[L], successor: F, unique_rows: bool) -> String
+where
+    L: AsRef<str>,
+    F: Fn(u32, usize) -> Option<u32>,
+{
     let order = callback_topological_order(labels.len(), &successor);
+    let mut seen_from = (!unique_rows).then(|| vec![usize::MAX; labels.len()]);
     let mut output = String::from("digraph mygraph {\n  node [shape=box];\n");
     for node in order {
         let label = labels[node as usize].as_ref();
@@ -149,7 +199,15 @@ where
         output.push_str(label);
         output.push_str("\"\n");
         let mut cursor = 0;
-        while let Some(child) = next_unique_successor(node, &mut cursor, labels.len(), &successor) {
+        while let Some(child) = successor(node, cursor) {
+            cursor += 1;
+            if let Some(seen_from) = &mut seen_from {
+                let mark = &mut seen_from[child as usize];
+                if child == node || *mark == node as usize {
+                    continue;
+                }
+                *mark = node as usize;
+            }
             output.push_str("  \"");
             output.push_str(label);
             output.push_str("\" -> \"");
@@ -167,6 +225,7 @@ where
 {
     let mut visited = vec![false; node_count];
     let mut postorder = Vec::with_capacity(node_count);
+    let mut stack = Vec::new();
     for start in 0..node_count {
         let start: u32 = start
             .try_into()
@@ -175,9 +234,13 @@ where
             continue;
         }
         visited[start as usize] = true;
-        let mut stack = vec![(start, 0_usize)];
+        stack.push((start, 0_usize));
         while let Some((node, cursor)) = stack.last_mut() {
-            if let Some(child) = next_unique_successor(*node, cursor, node_count, successor) {
+            if let Some(child) = successor(*node, *cursor) {
+                *cursor += 1;
+                assert!((child as usize) < node_count, "query successor is in range");
+                // A duplicate or self edge is already visited. A first edge
+                // reaches the same child in the original callback order.
                 if !visited[child as usize] {
                     visited[child as usize] = true;
                     stack.push((child, 0));
@@ -189,27 +252,6 @@ where
     }
     postorder.reverse();
     postorder
-}
-
-fn next_unique_successor<F>(
-    node: u32,
-    cursor: &mut usize,
-    node_count: usize,
-    successor: &F,
-) -> Option<u32>
-where
-    F: Fn(u32, usize) -> Option<u32>,
-{
-    while let Some(child) = successor(node, *cursor) {
-        let position = *cursor;
-        *cursor += 1;
-        assert!((child as usize) < node_count, "query successor is in range");
-        if child != node && !(0..position).any(|previous| successor(node, previous) == Some(child))
-        {
-            return Some(child);
-        }
-    }
-    None
 }
 
 /// Request-local selected graph. This is intentionally compact: labels are
@@ -233,16 +275,24 @@ impl SelectedQueryGraph {
 
     fn stdout(&self, factored: bool, sort_labels: bool) -> String {
         if !factored {
+            if !sort_labels {
+                let labels = self
+                    .nodes
+                    .iter()
+                    .map(|node| node.label.as_str())
+                    .collect::<Vec<_>>();
+                return render_unfactored_dot(&labels, |node, cursor| {
+                    self.nodes[node as usize].successors.get(cursor).copied()
+                });
+            }
             let mut full_order = (0..self.nodes.len())
                 .map(|index| u32::try_from(index).expect("query graph exceeds u32 node capacity"))
                 .collect::<Vec<_>>();
-            if sort_labels {
-                full_order.sort_unstable_by(|left, right| {
-                    self.nodes[*left as usize]
-                        .label
-                        .cmp(&self.nodes[*right as usize].label)
-                });
-            }
+            full_order.sort_unstable_by(|left, right| {
+                self.nodes[*left as usize]
+                    .label
+                    .cmp(&self.nodes[*right as usize].label)
+            });
             let mut reordered = vec![0_u32; full_order.len()];
             for (new, old) in full_order.iter().copied().enumerate() {
                 reordered[old as usize] =
@@ -252,24 +302,12 @@ impl SelectedQueryGraph {
                 .iter()
                 .map(|node| self.nodes[*node as usize].label.as_str())
                 .collect::<Vec<_>>();
-            return render_unfactored_dot(&labels, |node, cursor| {
+            return render_sorted_unfactored_dot(&labels, |node| {
                 let old = full_order[node as usize];
-                let successors = &self.nodes[old as usize].successors;
-                if !sort_labels {
-                    return successors
-                        .get(cursor)
-                        .map(|successor| reordered[*successor as usize]);
-                }
-                let mut selected = None;
-                for _ in 0..=cursor {
-                    selected = successors
-                        .iter()
-                        .map(|successor| reordered[*successor as usize])
-                        .filter(|candidate| selected.is_none_or(|current| *candidate > current))
-                        .min();
-                    selected?;
-                }
-                selected
+                self.nodes[old as usize]
+                    .successors
+                    .iter()
+                    .map(|successor| reordered[*successor as usize])
             });
         }
         let classes = self.factored_classes(sort_labels);
@@ -460,10 +498,13 @@ mod dot_class_label_memory_tests;
 
 #[cfg(test)]
 mod graph_output_tests {
+    use std::cell::Cell;
+
     use compact_str::CompactString;
 
     use super::SelectedQueryGraph;
     use super::SelectedQueryGraphNode;
+    use super::render_sorted_unfactored_dot;
     use super::render_unfactored_dot;
 
     fn graph(nodes: &[(&str, &[u32])]) -> SelectedQueryGraph {
@@ -537,6 +578,58 @@ mod graph_output_tests {
                 "}\n",
             )
         );
+    }
+
+    #[test]
+    fn sorted_unfactored_dot_keeps_exact_postorder_and_deduplicates_cycles() {
+        let labels = ["root", "left", "right", "isolated"];
+        let sorted: [&[u32]; 4] = [&[1, 2], &[0], &[], &[]];
+        let raw: [&[u32]; 4] = [&[2, 1, 0, 1], &[1, 0, 0], &[2], &[]];
+        assert_eq!(
+            render_sorted_unfactored_dot(&labels, |node| raw[node as usize].iter().copied()),
+            render_unfactored_dot(&labels, |node, cursor| sorted[node as usize]
+                .get(cursor)
+                .copied())
+        );
+        assert_eq!(
+            render_sorted_unfactored_dot::<&str, _, _>(&[], |_| -> std::iter::Empty<u32> {
+                unreachable!("empty graph must not ask for successors")
+            }),
+            "digraph mygraph {\n  node [shape=box];\n}\n"
+        );
+    }
+
+    #[test]
+    fn unfactored_render_work_is_linear_in_raw_edges() {
+        const NODES: usize = 257;
+        let labels = [""; NODES];
+        let row = (1..NODES as u32)
+            .rev()
+            .flat_map(|child| [child, child])
+            .chain([0])
+            .collect::<Vec<_>>();
+        let successors = |node| if node == 0 { row.as_slice() } else { &[] };
+
+        let cursor_calls = Cell::new(0);
+        let raw = render_unfactored_dot(&labels, |node, cursor| {
+            cursor_calls.set(cursor_calls.get() + 1);
+            successors(node).get(cursor).copied()
+        });
+        assert_eq!(cursor_calls.get(), 2 * (NODES + row.len()));
+        assert_eq!(raw.matches(" -> ").count(), NODES - 1);
+
+        let row_calls = Cell::new(0);
+        let items = Cell::new(0);
+        let sorted = render_sorted_unfactored_dot(&labels, |node| {
+            row_calls.set(row_calls.get() + 1);
+            successors(node)
+                .iter()
+                .copied()
+                .inspect(|_| items.set(items.get() + 1))
+        });
+        assert_eq!(row_calls.get(), NODES);
+        assert_eq!(items.get(), row.len());
+        assert_eq!(sorted.matches(" -> ").count(), NODES - 1);
     }
 
     #[test]

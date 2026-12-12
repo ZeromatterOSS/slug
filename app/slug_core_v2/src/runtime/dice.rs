@@ -199,7 +199,7 @@ use slug_query_v2::cquery_literals;
 use slug_query_v2::evaluate_cquery_query;
 use slug_query_v2::evaluate_loading_query_with_policy_and_output_completion;
 use slug_query_v2::preflight_cquery_query;
-use slug_query_v2::render_unfactored_dot;
+use slug_query_v2::render_sorted_unfactored_dot;
 use slug_query_v2::validate_cquery_query;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
@@ -4598,9 +4598,7 @@ impl CqueryCommandEvaluation {
             .collect()
     }
 
-    /// Render the selected configured targets through the shared unfactored
-    /// DOT writer. The writer asks for successors by cursor; this callback
-    /// scans the result-owned edge slice directly and retains no adjacency.
+    /// Render the selected configured graph with one scan of each raw edge row.
     pub fn graph_stdout(&self) -> String {
         let mut ordered = self
             .targets
@@ -4624,8 +4622,16 @@ impl CqueryCommandEvaluation {
             targets.push(target);
             labels.push(label);
         }
-        render_unfactored_dot(&labels, |node, cursor| {
-            cquery_graph_successor(&targets, &node_indices, node, cursor, self.include_tool)
+        let node_indices = &node_indices;
+        render_sorted_unfactored_dot(&labels, |node| {
+            let target = targets[node as usize];
+            cquery_graph_occurrences(
+                &target.key,
+                target.analysis.edges(),
+                self.include_tool,
+                move |key| node_indices.get(key).copied(),
+            )
+            .map(|(_, _, index)| index)
         })
     }
 
@@ -4700,28 +4706,6 @@ fn cquery_graph_occurrences<'a, T: 'a>(
         .enumerate()
         .filter(move |(_, edge)| cquery_edge_visible(parent, edge, include_tool))
         .filter_map(move |(ordinal, edge)| Some((ordinal, edge, member_index(edge.target())?)))
-}
-
-fn cquery_graph_successor(
-    targets: &[&CqueryResultTarget],
-    node_indices: &SmallMap<ConfiguredNodeKey, u32>,
-    node: u32,
-    cursor: usize,
-    include_tool: bool,
-) -> Option<u32> {
-    let target = targets.get(node as usize)?;
-    let mut previous = None;
-    for _ in 0..=cursor {
-        let next =
-            cquery_graph_occurrences(&target.key, target.analysis.edges(), include_tool, |key| {
-                node_indices.get(key).copied()
-            })
-            .map(|(_, _, index)| index)
-            .filter(|candidate| previous.is_none_or(|previous| *candidate > previous))
-            .min()?;
-        previous = Some(next);
-    }
-    previous
 }
 
 impl CqueryCommandError {
@@ -13582,6 +13566,88 @@ top = rule(implementation = _top, attrs = {"child": attr.label()})
             visible,
             [(0, &edges[0], 1), (3, &edges[3], 0), (4, &edges[4], 1)]
         );
+    }
+
+    #[test]
+    fn cquery_graph_orders_exact_equal_label_vertices_and_deduplicates_only_dot_edges() {
+        use slug_analysis_v2::ConfiguredEdgeKind;
+        use slug_build_api_v2::ProviderCollection;
+        use slug_build_api_v2::RunfilesPackageDepset;
+
+        let label = |name: &str| CanonicalLabel::parse(name).unwrap();
+        let config = build_test_configuration("base");
+        let key = |name| ConfiguredTargetKey::new(label(name), config.clone());
+        let root = key("@@//:root");
+        let leaf_a = key("@@//:a");
+        let leaf_b = key("@@//:b");
+        let twin_a = key("@@//:twin").with_toolchain_execution_platform(Arc::new(label("@@//:a")));
+        let twin_b = key("@@//:twin").with_toolchain_execution_platform(Arc::new(label("@@//:b")));
+        let source = |target: &ConfiguredTargetKey| {
+            ConfiguredEdge::new(target.clone().into(), ConfiguredEdgeKind::Source)
+        };
+        let root_edges = vec![
+            source(&twin_b),
+            source(&key("@@//:outside")),
+            source(&root),
+            source(&twin_a),
+            ConfiguredEdge::new(
+                leaf_a.clone().into(),
+                ConfiguredEdgeKind::ToolchainRequirement,
+            ),
+            source(&twin_a),
+        ];
+        let twin_a_edges = vec![source(&leaf_a)];
+        let twin_b_edges = vec![source(&leaf_b)];
+        let mut targets = TargetSet::default();
+        for (key, edges) in [
+            (twin_b, twin_b_edges),
+            (root.clone(), root_edges),
+            (leaf_b, Vec::new()),
+            (twin_a, twin_a_edges),
+            (leaf_a, Vec::new()),
+        ] {
+            let display = cquery_label_mode_label(&key.clone().into());
+            let analysis = ConfiguredNodeResult::new_rule(
+                key,
+                ProviderCollection::from_values(Vec::new(), false).unwrap(),
+                None,
+                RunfilesPackageDepset::empty(),
+            )
+            .with_edges(edges);
+            targets.insert(cquery_result_target(Arc::new(analysis), display).unwrap());
+        }
+        let evaluation = CqueryCommandEvaluation {
+            targets,
+            include_tool: true,
+        };
+        let projection = config.slug_configuration().unwrap().projection();
+        let dot = format!(
+            concat!(
+                "digraph mygraph {{\n",
+                "  node [shape=box];\n",
+                "  \"//:root ({0})\"\n",
+                "  \"//:root ({0})\" -> \"//:twin ({0})\"\n",
+                "  \"//:root ({0})\" -> \"//:twin ({0})\"\n",
+                "  \"//:twin ({0})\"\n",
+                "  \"//:twin ({0})\" -> \"//:b ({0})\"\n",
+                "  \"//:twin ({0})\"\n",
+                "  \"//:twin ({0})\" -> \"//:a ({0})\"\n",
+                "  \"//:b ({0})\"\n",
+                "  \"//:a ({0})\"\n",
+                "}}\n",
+            ),
+            projection,
+        );
+        assert_eq!(evaluation.graph_stdout(), dot);
+        let root = evaluation
+            .analyses()
+            .find(|node| node.configured_target_key() == Some(&root))
+            .unwrap();
+        let raw_ordinals = evaluation
+            .graph_occurrences(root)
+            .map(|(ordinal, _, _)| ordinal)
+            .collect::<Vec<_>>();
+        assert_eq!(raw_ordinals, [0, 2, 3, 5]);
     }
 
     #[test]

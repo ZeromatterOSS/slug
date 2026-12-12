@@ -91,8 +91,8 @@ CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
 Warm clears Execute stream admission and stops at snapshot capture with zero hits.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-Query times out after 33.7M visits. Cquery seals 1,133 CrateInfo rows and reaches the depset definition cap.
-Aquery clears TAR parsing and falls 2,819 bytes short of the next archive helper reservation.
+`5776fa1bf` Query reaches 34.0M visits with 3,934 same-row retries. An O3 stack locates the Cquery timeout in DOT rendering.
+At `55627595f`, Aquery clears TAR parsing and falls 2,819 bytes short at the next archive helper.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

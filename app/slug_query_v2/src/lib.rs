@@ -81,6 +81,7 @@ pub use graph::SubtreePackageSetKey;
 pub use graph::UnconfiguredPackageGraph;
 pub use graph::UnconfiguredPackageGraphKey;
 pub use loading_receipt::LoadingGraphReceipt;
+pub use output::render_sorted_unfactored_dot;
 pub use output::render_unfactored_dot;
 pub use slug_loading_v2::LoadingPreparationNeeds as QueryPreparationNeeds;
 pub use slug_loading_v2::LoadingPreparationOutcome as QueryPreparationOutcome;
