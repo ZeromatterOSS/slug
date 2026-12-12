@@ -456,7 +456,7 @@ impl ProcessQuotaTransition {
             Ok::<_, PhysicalRootError>((before, seed.clone))
         };
         #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-        let (before, mut clone) = if let Some(quota) = layered {
+        let (before, clone) = if let Some(quota) = layered {
             let root = admission.builder_mut();
             let RepositoryMount::ArchiveOverlay(pair) = &mut root.mount else {
                 return Err(PhysicalRootError::Mode);
@@ -468,18 +468,21 @@ impl ProcessQuotaTransition {
             plain_seed(&mut admission)?
         };
         #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
-        let (before, mut clone) = plain_seed(&mut admission)?;
-        clone
-            .credit
-            .grow_bytes(admission.request_cover().owned_bytes())?;
+        let (before, clone) = plain_seed(&mut admission)?;
+        let request = admission.request_cover();
+        // This seed exists only until the first Execute transfers it. Keep
+        // the existing covered-request bound for its Archive predecessor.
+        let predecessor_credit = clone.resources.reserve_body_bytes(request.owned_bytes())?;
         let lease = RepositoryMountLease {
             reservation: admission.request().reservation().clone(),
             root: admission.builder().identity,
             index: admission.request().index(),
-            predecessor: admission.request().predecessor().clone(),
+            predecessor: CreditedMountPredecessor {
+                state: request.request().predecessor().clone(),
+                credit: predecessor_credit,
+            },
             clone,
         };
-        let request = admission.request_cover();
         let attempt = lease
             .begin_covered(admission.builder(), request, admission.scope(), active)
             .map_err(PhysicalRootError::mount)?;

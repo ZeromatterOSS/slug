@@ -19,6 +19,7 @@ use slug_bzlmod_v2::RepositoryWorkspaceOperation;
 use slug_bzlmod_v2::RepositoryWorkspaceRecord;
 use slug_bzlmod_v2::RepositoryWorkspaceRequest;
 use slug_bzlmod_v2::RepositoryWorkspaceState;
+use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
 use crate::runtime::repository_process_wire as wire;
@@ -677,9 +678,61 @@ pub(super) struct RepositoryMountLease {
     reservation: Arc<RepositoryWorkspaceReservation>,
     root: RootIdentity,
     index: usize,
-    predecessor: Arc<RepositoryWorkspaceState>,
+    predecessor: CreditedMountPredecessor,
     clone: AttachedMountClone,
 }
+
+#[derive(Debug)]
+struct CreditedMountPredecessor {
+    state: Arc<RepositoryWorkspaceState>,
+    credit: ImageDescriptorReservation,
+}
+
+impl CreditedMountPredecessor {
+    fn new(
+        state: &Arc<RepositoryWorkspaceState>,
+        resources: &RepositoryRootResources,
+    ) -> Result<Self, PhysicalRootError> {
+        let credit = resources.reserve_body_bytes(
+            state
+                .retained_storage_bytes()
+                .map_err(|_| PhysicalRootError::Resource)?,
+        )?;
+        Ok(Self {
+            state: state.clone(),
+            credit,
+        })
+    }
+
+    fn advance(self, next: &Arc<RepositoryWorkspaceState>) -> Result<Self, PhysicalRootError> {
+        let next_bytes = next
+            .retained_storage_bytes()
+            .map_err(|_| PhysicalRootError::Resource)?;
+        let Self {
+            state: previous,
+            mut credit,
+        } = self;
+        // Progress retains the canonical history independently. The mount
+        // lease has only one extra predecessor, so retire its old alias before
+        // resizing the lease's credit and taking the new alias.
+        drop(previous);
+        let previous_bytes = credit.charged_bytes();
+        if next_bytes > previous_bytes {
+            credit
+                .try_grow_reported(next_bytes - previous_bytes)
+                .map_err(PhysicalRootError::retained_budget_error)?;
+        } else if next_bytes < previous_bytes {
+            credit
+                .shrink_to(next_bytes)
+                .map_err(|_| PhysicalRootError::Resource)?;
+        }
+        Ok(Self {
+            state: next.clone(),
+            credit,
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct RepositoryMountAttempt {
     request: Arc<CoveredWorkspaceRequest>,
@@ -702,6 +755,7 @@ pub(super) struct PendingMountLease {
     root: RootIdentity,
     request: Arc<CoveredWorkspaceRequest>,
     successor: AttachedMountClone,
+    credit: ImageDescriptorReservation,
 }
 
 /// Constructed only from a closed request/root-bound reap proof and actual
@@ -744,7 +798,7 @@ impl RepositoryMountLease {
         if self.reservation != root.reservation
             || progress.transcript().reservation() != &self.reservation
             || self.index != progress.transcript().records().len()
-            || &self.predecessor != progress.transcript().current()
+            || &self.predecessor.state != progress.transcript().current()
             || progress.transcript().current().mode() != RepositoryWorkspaceMode::Process
             || root.identity != self.root
             || !same_backing(self.clone.detached, self.root)
@@ -776,7 +830,7 @@ impl RepositoryMountLease {
             .ok_or(MountLeaseError::Completion)?;
         if record.request().reservation() != &self.reservation
             || record.request().index() != self.index
-            || record.request().predecessor() != &self.predecessor
+            || record.request().predecessor() != &self.predecessor.state
             || matches!(
                 record.request().operation(),
                 RepositoryWorkspaceOperation::Execute(_)
@@ -795,17 +849,13 @@ impl RepositoryMountLease {
         {
             return Err(MountLeaseError::Completion);
         }
-        self.clone.credit.grow_bytes(
-            record
-                .next()
-                .retained_storage_bytes()
-                .map_err(|_| PhysicalRootError::Resource)?,
-        )?;
         self.index = self
             .index
             .checked_add(1)
             .ok_or(MountLeaseError::Completion)?;
-        self.predecessor = record.next().clone();
+        self.predecessor = self.predecessor.advance(record.next()).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::MountPredecessor)
+        })?;
         Ok(self)
     }
     fn validate_request(
@@ -820,7 +870,7 @@ impl RepositoryMountLease {
         if request.reservation() != &self.reservation
             || request.reservation() != &root.reservation
             || request.index() != self.index
-            || request.predecessor() != &self.predecessor
+            || request.predecessor() != &self.predecessor.state
             || root.identity != self.root
             || !self
                 .clone
@@ -951,7 +1001,7 @@ impl MountInFlight {
             return Err(MountLeaseError::AttachedRoot);
         }
         successor.backing = Some(self.backing.clone());
-        successor.credit.grow_bytes(add(
+        let credit = successor.resources.reserve_body_bytes(add(
             std::mem::size_of::<PendingMountLease>(),
             self.request.owned_bytes(),
         )?)?;
@@ -960,6 +1010,7 @@ impl MountInFlight {
             reservation: self.reservation,
             root: self.root,
             request: self.request,
+            credit,
         })
     }
 }
@@ -997,18 +1048,19 @@ impl PendingMountLease {
             return Err(MountLeaseError::Request);
         }
         successor.backing = Some(root.backing.clone());
-        successor
-            .credit
-            .grow_bytes(add(std::mem::size_of::<Self>(), request.owned_bytes())?)?;
+        let credit = successor
+            .resources
+            .reserve_body_bytes(add(std::mem::size_of::<Self>(), request.owned_bytes())?)?;
         Ok(Self {
             reservation: root.reservation.clone(),
             root: root.identity,
             request,
             successor,
+            credit,
         })
     }
     pub(super) fn accept(
-        mut self,
+        self,
         completion: QuiescedMountCompletion<'_>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
@@ -1027,20 +1079,27 @@ impl PendingMountLease {
             .index()
             .checked_add(1)
             .ok_or(MountLeaseError::Completion)?;
-        self.successor.credit.grow_bytes(
-            completion
-                .record
-                .next()
-                .retained_storage_bytes()
-                .map_err(|_| PhysicalRootError::Resource)?,
-        )?;
-        let clone = self.successor;
+        let Self {
+            reservation,
+            root,
+            request,
+            successor,
+            credit,
+        } = self;
+        // The immutable record now carries the accepted history. The pending
+        // request is finished and its debit must not follow the live token.
+        drop(request);
+        drop(credit);
+        let predecessor = CreditedMountPredecessor::new(completion.record.next(), &successor.resources)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::MountPredecessor)
+            })?;
         Ok(RepositoryMountLease {
-            clone,
-            reservation: self.reservation,
-            root: self.root,
+            clone: successor,
+            reservation,
+            root,
             index,
-            predecessor: completion.record.next().clone(),
+            predecessor,
         })
     }
 }

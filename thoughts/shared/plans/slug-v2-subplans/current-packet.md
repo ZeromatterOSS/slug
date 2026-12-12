@@ -86,13 +86,13 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-At `0d1a098a6`, O3 Build has 2,571 cold misses and zero direct-local actions.
+At `873838fc0`, O3 Build has 2,571 cold misses and zero direct-local actions.
 CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
-Warm rooted Delete is 81,268 retained bytes short. The scratch retires.
+Warm clears rooted Delete and stops at Execute stream admission. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-Query times out after 32.6M visits. Cquery exhausts the artifact definition work limit.
-Aquery's snapshot charge falls to 169,267 bytes, still 77,346 above retained headroom.
+Query times out after 32.6M visits. Cquery reaches 220,000 artifact-writer visits.
+Aquery clears snapshot admission, then needs 3,055,142 bytes for its mount lease.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

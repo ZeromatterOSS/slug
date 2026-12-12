@@ -1,8 +1,68 @@
 use std::os::fd::AsRawFd;
 
+use super::super::native_tests::realization;
+use super::super::native_tests::reservation;
 use super::super::tests::resources;
 use super::super::tests::scope;
 use super::*;
+
+#[test]
+fn rolling_mount_predecessor_reuses_only_its_current_retained_credit() {
+    let bank = resources();
+    let limit = 8 * 1024 * 1024;
+    let baseline = bank.snapshot().retained_bytes;
+    let reservation = reservation(Path::new("/physical-root-test/rolling"), 41);
+    let state = |body: &[u8]| {
+        realization(reservation.clone(), RepositoryWorkspaceMode::Process, body)
+            .transcript()
+            .current()
+            .clone()
+    };
+    let first = state(&[0; 32]);
+    let second = state(&[1; 256]);
+    let oversized = state(&[2; 512]);
+    let first_bytes = first.retained_storage_bytes().unwrap();
+    let second_bytes = second.retained_storage_bytes().unwrap();
+    let oversized_bytes = oversized.retained_storage_bytes().unwrap();
+    assert!(first_bytes < second_bytes && second_bytes < oversized_bytes);
+    // Keep a separately charged history alive throughout the lease advances.
+    let history = bank
+        .reserve_body_bytes(first_bytes + second_bytes + oversized_bytes)
+        .unwrap();
+    let available = limit - bank.snapshot().retained_bytes;
+    let filler = bank.reserve_body_bytes(available - second_bytes).unwrap();
+    let without_lease = bank.snapshot().retained_bytes;
+    let predecessor = CreditedMountPredecessor::new(&first, &bank).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, without_lease + first_bytes);
+
+    let predecessor = predecessor.advance(&second).unwrap();
+    assert!(Arc::ptr_eq(&predecessor.state, &second));
+    assert_eq!(Arc::strong_count(&first), 1);
+    assert_eq!(bank.snapshot().retained_bytes, limit);
+    let predecessor = predecessor.advance(&first).unwrap();
+    assert_eq!(Arc::strong_count(&second), 1);
+    assert_eq!(bank.snapshot().retained_bytes, without_lease + first_bytes);
+    let predecessor = predecessor.advance(&second).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, limit);
+
+    assert!(matches!(
+        predecessor.advance(&oversized),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit: refused_limit,
+        }) if used == limit as u64
+            && requested == (oversized_bytes - second_bytes) as u64
+            && refused_limit == limit as u64
+    ));
+    assert_eq!(Arc::strong_count(&second), 1);
+    assert_eq!(Arc::strong_count(&oversized), 1);
+    assert_eq!(bank.snapshot().retained_bytes, without_lease);
+    drop((first, second, oversized));
+    drop((filler, history));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[test]

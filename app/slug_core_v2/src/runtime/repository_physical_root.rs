@@ -219,6 +219,7 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     CompletionWorking,
     SnapshotRetained,
     CompletionScratch,
+    MountPredecessor,
     WorkspacePublication,
 }
 

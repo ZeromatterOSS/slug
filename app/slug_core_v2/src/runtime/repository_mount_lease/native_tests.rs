@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::os::fd::AsRawFd;
 
 use slug_bzlmod_v2::HostRepositoryLabelPathValue;
@@ -167,6 +168,19 @@ fn native_three_launch_rolling_lease_handoff_waits_for_real_snapshot_and_record(
         assert!(
             matches!(record.next().entry("out").unwrap().node(),RepositoryWorkspaceNode::File(body)if body.equals_slice(native_fixture::BODIES[phase]))
         );
+        let request = pending.request.clone();
+        let pending_bytes = pending.credit.charged_bytes();
+        assert_eq!(
+            pending_bytes,
+            std::mem::size_of::<PendingMountLease>() + request.owned_bytes()
+        );
+        let next_bytes = record.next().retained_storage_bytes().unwrap();
+        let headroom = next_bytes.saturating_sub(pending_bytes);
+        let limit = 8 * 1024 * 1024;
+        let pressure = resources
+            .reserve_body_bytes(limit - resources.snapshot().retained_bytes - headroom)
+            .unwrap();
+        let retained_before = resources.snapshot().retained_bytes;
         let next = pending
             .accept(
                 QuiescedMountCompletion {
@@ -178,7 +192,14 @@ fn native_three_launch_rolling_lease_handoff_waits_for_real_snapshot_and_record(
             )
             .unwrap();
         assert_eq!(next.index, phase + 1);
-        assert_eq!(next.predecessor, record.next().clone());
+        assert!(Arc::ptr_eq(&next.predecessor.state, record.next()));
+        assert_eq!(Arc::strong_count(&request), 1);
+        assert_eq!(
+            resources.snapshot().retained_bytes,
+            retained_before - pending_bytes + next_bytes,
+        );
+        drop(pressure);
+        drop(request);
         if phase == 0 {
             // Same reservation/index, different complete predecessor: a digest
             // or path-only comparison must not authorize this branch.
@@ -334,6 +355,16 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
             .unwrap();
     let token = pending.successor.token.as_raw_fd();
     let namespace = pending.successor.owner.as_raw_fd();
+    // Make the actual captured state larger than the debit it replaces.
+    // The helper is already reaped and the fixture alone holds the root.
+    {
+        let _scratch = resources.reserve(IO_SCRATCH, 1, 0).unwrap();
+        let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation)).unwrap();
+        let mut file = io
+            .create_regular_with_parents(Path::new("pressure"), 0o755)
+            .unwrap();
+        file.write_all(&[0; 16 * 1024]).unwrap();
+    }
     let completed = capture(&builder, initial.transcript().current(), &scope, &|| true)
         .unwrap()
         .complete(initial.transcript(), request, result())
@@ -341,10 +372,14 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
     let record = completed.transcript().records().last().unwrap();
     drop(receipt_credit);
     drop(backing);
-    // The shared test bank has exactly8MiB. Admission must fail while Pending
-    // still owns its request/reservation and their last retained credit guard.
+    // Pin the separately credited request and leave a one-byte shortfall
+    // even after acceptance retires the pending-only debit.
+    let request = pending.request.clone();
+    let next_bytes = record.next().retained_storage_bytes().unwrap();
+    let headroom = next_bytes.checked_sub(pending.credit.charged_bytes() + 1).unwrap();
+    let limit = 8 * 1024 * 1024;
     let pressure = resources
-        .reserve(8 * 1024 * 1024 - resources.snapshot().retained_bytes, 0, 0)
+        .reserve_body_bytes(limit - resources.snapshot().retained_bytes - headroom)
         .unwrap();
     assert!(matches!(
         pending.accept(
@@ -355,8 +390,17 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
             &scope,
             &|| true
         ),
-        Err(MountLeaseError::Root(error)) if error.is_resource()
+        Err(MountLeaseError::Root(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit: refused_limit,
+        })) if used == (limit - next_bytes + 1) as u64
+            && requested == next_bytes as u64
+            && refused_limit == limit as u64
     ));
+    assert_eq!(Arc::strong_count(&request), 1);
+    drop(request);
     for fd in [token, namespace] {
         assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) }, -1);
         assert_eq!(io::Error::last_os_error().raw_os_error(), Some(libc::EBADF));
