@@ -588,9 +588,18 @@ fn packed_crate_text_lengths<const N: usize>(
 }
 
 fn write_crate_label(value: GraphReceiptValue<'_>, label: &CanonicalLabel) -> Written {
+    write_crate_label_prefixed(value, label, &[])
+}
+
+fn write_crate_label_prefixed(
+    value: GraphReceiptValue<'_>,
+    label: &CanonicalLabel,
+    prefix: &[u8],
+) -> Written {
     let ([repo, package, target], mapping) = label_components(label);
     let lengths = packed_crate_text_lengths([Some(repo), Some(package), Some(target), mapping])?;
     value.bytes_parts([
+        prefix,
         lengths.as_flattened(),
         repo.as_bytes(),
         package.as_bytes(),
@@ -604,23 +613,77 @@ fn write_crate_file(
     artifact: &AnalysisArtifact,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
+    write_crate_artifact(value, artifact, configurations, None)
+}
+
+fn write_crate_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    configurations: &mut ReceiptConfigurations,
+    occurrence: Option<u32>,
+) -> Written {
     match artifact {
-        AnalysisArtifact::Source(label) => {
-            value.record(1, |row| row.field(1, |value| write_crate_label(value, label)))
-        }
-        AnalysisArtifact::Derived { owner, output } => {
-            if output.kind() != ActionOutputKind::File {
-                return Err(GraphReceiptError::Unsupported(
-                    "CrateInfo requires a regular File",
-                ));
+        AnalysisArtifact::Source(label) => match occurrence {
+            Some(occurrence) => {
+                let mut prefix = [1; 5];
+                prefix[1..].copy_from_slice(&occurrence.to_be_bytes());
+                write_crate_label_prefixed(value, label, &prefix)
             }
+            None => value.record(1, |row| row.field(1, |value| write_crate_label(value, label))),
+        },
+        AnalysisArtifact::Derived { owner, output } => {
+            let kind = match output.kind() {
+                ActionOutputKind::File => 1,
+                ActionOutputKind::Directory if occurrence.is_some() => 2,
+                _ => {
+                    return Err(GraphReceiptError::Unsupported(
+                        "CrateInfo artifact output kind",
+                    ));
+                }
+            };
             let owner_id = configurations.register(owner.configuration_backing())?;
             let root = output.root();
             let root_id =
                 configurations.register(root.configuration().canonical_bytes_backing())?;
             let [root_path, relative] = [root.path(), output.root_relative_path()];
+            let metadata = u8::from(output.metadata() == ActionOutputMetadata::Constant);
+            if let Some(occurrence) = occurrence {
+                // New occurrence-bearing members use one compact scalar unless
+                // an exact execution platform needs its own compact label.
+                let ([repo, package, target], mapping) = label_components(owner.label());
+                let lengths = packed_crate_text_lengths([
+                    Some(repo),
+                    Some(package),
+                    Some(target),
+                    mapping,
+                    Some(root_path),
+                    Some(relative),
+                ])?;
+                let mut header = [0; 15];
+                header[..3].copy_from_slice(&[2, kind, metadata]);
+                header[3..7].copy_from_slice(&occurrence.to_be_bytes());
+                header[7..11].copy_from_slice(&owner_id.to_be_bytes());
+                header[11..].copy_from_slice(&root_id.to_be_bytes());
+                let parts = [
+                    header.as_slice(),
+                    lengths.as_flattened(),
+                    repo.as_bytes(),
+                    package.as_bytes(),
+                    target.as_bytes(),
+                    mapping.unwrap_or("").as_bytes(),
+                    root_path.as_bytes(),
+                    relative.as_bytes(),
+                ];
+                return match owner.toolchain_execution_platform() {
+                    Some(platform) => value.sequence(2, |items| {
+                        items.item(|value| value.bytes_parts(parts))?;
+                        items.item(|value| write_crate_label(value, platform))
+                    }),
+                    None => value.bytes_parts(parts),
+                };
+            }
             let lengths = packed_crate_text_lengths([Some(root_path), Some(relative)])?;
-            // Derived regular File: owner label, two config ordinals, metadata
+            // Derived artifact: owner label, two config ordinals, metadata
             // flag, both exact paths, and the optional execution platform.
             value.record(2, |row| {
                 row.field(1, |value| write_crate_label(value, owner.label()))?;
@@ -628,7 +691,7 @@ fn write_crate_file(
                     value.bytes_parts([
                         &owner_id.to_be_bytes(),
                         &root_id.to_be_bytes(),
-                        &[u8::from(output.metadata() == ActionOutputMetadata::Constant)],
+                        &[metadata],
                         lengths.as_flattened(),
                         root_path.as_bytes(),
                         relative.as_bytes(),
@@ -1107,7 +1170,7 @@ fn write_crate_info_fields<'a>(
             })
         })?;
         if exact_originals.has_evidence() {
-            row.field(3, |value| exact_originals.write(value))?;
+            row.field(3, |value| exact_originals.write(value, configurations))?;
         }
         Ok(())
     })

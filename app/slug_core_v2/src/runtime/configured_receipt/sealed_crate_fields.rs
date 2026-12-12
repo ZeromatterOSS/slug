@@ -17,9 +17,13 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use starlark_map::small_map::SmallMap;
 
 use super::PENDING_CRATE_FIELDS;
+use super::ReceiptConfigurations;
 use super::Written;
 use super::label_components;
 use super::write_crate_label;
+
+#[path = "sealed_build_info.rs"]
+mod build_info;
 
 const MAX_ORIGINALS: usize = 8_192;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
@@ -44,6 +48,7 @@ struct Originals {
     source_probes: usize,
     source_members: usize,
     source_bytes: usize,
+    build_info: build_info::Budget,
 }
 
 #[derive(Default)]
@@ -53,6 +58,7 @@ pub(super) struct CrateOriginalFrame {
     fields: [[u8; 10]; PENDING_CRATE_FIELDS.len()],
     count: usize,
     source_targets: Option<(usize, SourceTargets)>,
+    build_info_deps: Option<(usize, build_info::BuildInfoDeps)>,
 }
 
 impl CrateOriginalFrame {
@@ -64,7 +70,11 @@ impl CrateOriginalFrame {
         self.shell.is_some() || self.covered != 0
     }
 
-    pub(super) fn write(&self, value: GraphReceiptValue<'_>) -> Written {
+    pub(super) fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Written {
         let (shell, schema) = self.shell.unwrap_or((u32::MAX, false));
         // One optional shell and one ordered fixed-width row for each bit in
         // the supplemental mask. Dict rows have no typed depset ordinal.
@@ -72,22 +82,30 @@ impl CrateOriginalFrame {
             .source_targets
             .as_ref()
             .map_or(0, |(slot, _)| 1 << slot);
+        let build_info_bit = self.build_info_deps.as_ref().map_or(0, |(slot, _)| 1 << slot);
         let scalar_fields = |value: GraphReceiptValue<'_>| {
             value.bytes_parts([
                 &shell.to_be_bytes(),
                 &[u8::from(schema)],
-                &(self.covered & !source_bit).to_be_bytes(),
+                &(self.covered & !(source_bit | build_info_bit)).to_be_bytes(),
                 self.fields[..self.count].as_flattened(),
             ])
         };
-        match &self.source_targets {
-            None => scalar_fields(value),
-            Some((slot, targets)) => value.record(1, |row| {
-                row.field(1, scalar_fields)?;
-                row.field(2, |value| value.u32(*slot as u32))?;
-                row.field(3, |value| targets.write(value))
-            }),
+        if source_bit == 0 && build_info_bit == 0 {
+            return scalar_fields(value);
         }
+        value.record(1, |row| {
+            row.field(1, scalar_fields)?;
+            if let Some((slot, targets)) = &self.source_targets {
+                row.field(2, |value| value.u32(*slot as u32))?;
+                row.field(3, |value| targets.write(value))?;
+            }
+            if let Some((slot, build_info)) = &self.build_info_deps {
+                row.field(4, |value| value.u32(*slot as u32))?;
+                row.field(5, |value| build_info.write(value, configurations))?;
+            }
+            Ok(())
+        })
     }
 }
 
@@ -144,6 +162,13 @@ impl SealedCrateFields {
                 result.covered |= 1 << slot;
                 continue;
             }
+            if name == "deps"
+                && let Some(build_info) = build_info::BuildInfoDeps::capture(originals, &value)?
+            {
+                result.build_info_deps = Some((slot, build_info));
+                result.covered |= 1 << slot;
+                continue;
+            }
             if let Some(frame) = originals.empty_field(name, &value)? {
                 result.fields[result.count] = frame;
                 result.count += 1;
@@ -162,7 +187,8 @@ impl Originals {
                 MAX_SCRATCH
                     .checked_sub(depsets)?
                     .checked_sub(file_nodes)?
-                    .checked_sub(MAX_SOURCE_FRAME_BYTES)
+                    .checked_sub(MAX_SOURCE_FRAME_BYTES)?
+                    .checked_sub(build_info::Budget::scratch_bytes()?)
             })
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         let resolver = SealedOccurrenceResolver::new(MAX_ORIGINALS, MAX_REPLAY_WORK, bytes)
@@ -174,6 +200,7 @@ impl Originals {
             source_probes: MAX_SOURCE_PROBES,
             source_members: MAX_SOURCE_MEMBERS,
             source_bytes: MAX_SOURCE_ENCODED_BYTES,
+            build_info: build_info::Budget::new(),
         })
     }
 
@@ -249,6 +276,18 @@ impl Originals {
         Some(id as u32)
     }
 
+    fn file_node_ordinal(&mut self, key: AnalysisDepsetNodeIdentity) -> Option<u32> {
+        if let Some(id) = self.file_nodes.get_index_of(&key) {
+            return Some(id as u32);
+        }
+        let id = self.file_nodes.len();
+        if id == MAX_SOURCE_MEMBERS {
+            return None;
+        }
+        self.file_nodes.insert(key, ());
+        Some(id as u32)
+    }
+
     fn capture_source_targets(
         &mut self,
         root: &PublishedValueRef,
@@ -309,22 +348,13 @@ impl Originals {
             let Some(occurrence) = self.depset_ordinal(&files.occurrence()) else {
                 return Ok(None);
             };
-            let key = files.node_identity();
-            let node = match self.file_nodes.get_index_of(&key) {
-                Some(id) => id,
-                None => {
-                    let id = self.file_nodes.len();
-                    if id == MAX_SOURCE_MEMBERS {
-                        return Ok(None);
-                    }
-                    self.file_nodes.insert(key, ());
-                    id
-                }
+            let Some(node) = self.file_node_ordinal(files.node_identity()) else {
+                return Ok(None);
             };
             let coordinates = [
                 original,
                 occurrence,
-                node as u32,
+                node,
                 order_tag(files.order()),
                 files.depth() as u32,
             ];
@@ -563,6 +593,172 @@ mod tests {
     }
 
     #[test]
+    fn sealed_build_info_keeps_directory_kind_order_and_descriptor_aliases() {
+        use slug_build_api_v2::ActionOutput;
+        use slug_build_api_v2::ActionOutputKind;
+        use slug_build_api_v2::AnalysisConfiguredTargetKey;
+        use slug_build_api_v2::DerivedArtifactRoot;
+        use slug_build_api_v2::ProviderId;
+        use slug_build_api_v2::ProviderIdentity;
+        use slug_build_api_v2::published_value::PublishedDepsetInput;
+        use slug_build_api_v2::published_value::PublishedNodeId;
+        use slug_configuration_v2::HostPathFlavor;
+        use slug_configuration_v2::SlugConfiguration;
+        use slug_configuration_v2::native::host::AutoCpuToken;
+        use slug_configuration_v2::native::host::HostConversionInputs;
+        use slug_identity_v2::CanonicalLabel;
+
+        fn provider<const N: usize>(
+            builder: &mut PublishedValueArenaBuilder,
+            node: PublishedNodeId,
+            name: &str,
+            fields: [&str; N],
+            values: [PublishedNodeId; N],
+        ) {
+            let values = builder.append_edges(&values.map(PublishedEdge::Local)).unwrap();
+            let identity = ProviderIdentity::user(
+                ProviderId::new("@@rules_rust+//rust/private:providers.bzl", name).unwrap(),
+            );
+            builder
+                .set_node(
+                    node,
+                    PublishedNode::Provider(PublishedProvider {
+                        identity: identity.into(),
+                        has_schema: true,
+                        names: fields.map(|field| field.into()).into(),
+                        values,
+                        files_to_run: None,
+                    }),
+                )
+                .unwrap();
+        }
+
+        let host = HostConversionInputs::new(
+            Some(AutoCpuToken::K8),
+            Some(HostPathFlavor::Unix),
+            None,
+            Arc::from([]),
+            Arc::from([]),
+        )
+        .unwrap();
+        let cfg = SlugConfiguration::default_target(&host).unwrap();
+        let owner = AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//pkg:gen").unwrap(),
+            cfg.canonical_bytes_backing().clone(),
+        );
+        let input = AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse("@@//pkg:input").unwrap(),
+        ));
+        let digest = |anchors, reverse, native, foreign_arm, out_kind| {
+            let mut builder = PublishedValueArenaBuilder::new();
+            let [deps, variant, build, compile, none, first, second, out] =
+                std::array::from_fn(|_| builder.reserve().unwrap());
+            let none_value = builder.none_leaf().unwrap();
+            builder.set_node(none, none_value).unwrap();
+            let directory = AnalysisValue::artifact(AnalysisArtifact::Derived {
+                owner: owner.clone(),
+                output: ActionOutput::new(
+                    DerivedArtifactRoot::bin(cfg.clone()).unwrap(),
+                    "pkg/out",
+                    out_kind,
+                ),
+            });
+            for (node, artifact) in [
+                (first, &input),
+                (second, &input),
+                (out, &directory),
+            ] {
+                let atom = builder.native_atom(artifact.clone()).unwrap();
+                builder.set_node(node, PublishedNode::Native(atom)).unwrap();
+            }
+            let (members, values) = if reverse {
+                ([first, out, second], [&input, &directory, &input])
+            } else {
+                ([first, second, out], [&input, &input, &directory])
+            };
+            let files = AnalysisDepset::new(
+                DepsetOrder::Postorder,
+                values.into_iter().cloned().collect(),
+                Vec::new(),
+            )
+            .unwrap();
+            if native {
+                let atom = builder.depset_atom_borrowed(&files).unwrap();
+                builder.set_node(compile, PublishedNode::Native(atom)).unwrap();
+            } else {
+                builder
+                    .set_depset(
+                        compile,
+                        files.order(),
+                        files.element_type(),
+                        files.depth(),
+                        files.occurrence(),
+                        &members.map(|node| PublishedDepsetInput::direct(PublishedEdge::Local(node))),
+                    )
+                    .unwrap();
+            }
+            provider(
+                &mut builder,
+                build,
+                "BuildInfo",
+                super::super::build_info_shapes::BUILD_INFO_FIELDS,
+                [compile, none, none, none, none, out, none],
+            );
+            provider(
+                &mut builder,
+                variant,
+                "DepVariantInfo",
+                ["build_info", "cc_info", "crate_group_info", "crate_info", "dep_info"],
+                [build, if foreign_arm { first } else { none }, none, none, none],
+            );
+            builder
+                .set_depset(
+                    deps,
+                    DepsetOrder::Default,
+                    AnalysisValueType::Struct,
+                    0,
+                    AnalysisDepset::empty(DepsetOrder::Default).occurrence(),
+                    &[PublishedDepsetInput::direct(PublishedEdge::Local(variant))],
+                )
+                .unwrap();
+            for node in [deps, variant, build, compile, none, first, second, out] {
+                builder
+                    .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
+                    .unwrap();
+            }
+            let arena = builder.seal(Arc::new(Anchors(anchors))).unwrap();
+            let evidence = build_info::BuildInfoDeps::capture(
+                &mut Originals::new().unwrap(),
+                &arena.value(deps).unwrap(),
+            )
+            .unwrap()?;
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Cquery,
+                "build_info_test",
+                GraphReceiptLimits::new(1, 128, 4096, 12),
+            )
+            .unwrap();
+            let mut configurations = ReceiptConfigurations::default();
+            writer
+                .record(1, |row| {
+                    row.field(1, |value| evidence.write(value, &mut configurations))
+                })
+                .unwrap();
+            Some(writer.finish().unwrap().sha256)
+        };
+        let anchors = [1, 2, 3, 4, 5, 6, 6, 8];
+        let tree = ActionOutputKind::Directory;
+        let valid = digest(anchors, false, false, false, tree);
+        assert!(valid.is_some());
+        assert_eq!(valid, digest([11, 12, 13, 14, 15, 16, 16, 18], false, false, false, tree));
+        assert_ne!(valid, digest([1, 2, 3, 4, 5, 6, 7, 8], false, false, false, tree));
+        assert_ne!(valid, digest(anchors, true, false, false, tree));
+        assert!(digest(anchors, false, true, false, tree).is_some());
+        assert!(digest(anchors, false, false, true, tree).is_none());
+        assert!(digest(anchors, false, false, false, ActionOutputKind::File).is_none());
+    }
+
+    #[test]
     fn sealed_crate_empty_fields_preserve_aliases_and_unproved_masks() {
         let capture = |anchors, order, schema| {
             let mut builder = PublishedValueArenaBuilder::new();
@@ -635,8 +831,11 @@ mod tests {
                 GraphReceiptLimits::new(1, 3, 1024, 4),
             )
             .unwrap();
+            let mut configurations = ReceiptConfigurations::default();
             writer
-                .record(1, |row| row.field(1, |value| evidence.write(value)))
+                .record(1, |row| {
+                    row.field(1, |value| evidence.write(value, &mut configurations))
+                })
                 .unwrap();
             (evidence.covered(), writer.finish().unwrap().sha256)
         };

@@ -1,0 +1,363 @@
+//! Exact direct BuildInfo-only Rust dependency occurrences.
+
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisDepsetSuccessor;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::published_value::PublishedEdge;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedValueIdentity;
+use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_query_v2::receipt::GraphReceiptValue;
+use starlark_map::small_map::SmallMap;
+
+use super::Originals;
+use super::ReceiptConfigurations;
+use super::Written;
+use super::descriptor_error;
+use super::order_tag;
+use super::super::write_crate_artifact;
+use super::super::build_info_shapes::BUILD_INFO_FIELDS;
+use super::super::build_info_shapes::PROVIDERS_SOURCE;
+use super::super::GraphReceiptError;
+use super::super::GraphReceiptLimit;
+
+const MAX_MEMBERS: usize = 512;
+const MAX_MEMBER_PROBES: usize = 8192;
+const MAX_SYNTHETIC: usize = 4096;
+const NATIVE_LEAF: u32 = u32::MAX;
+const VARIANT_FIELDS: [&str; 5] = [
+    "build_info",
+    "cc_info",
+    "crate_group_info",
+    "crate_info",
+    "dep_info",
+];
+type Aliases = SmallMap<PublishedValueIdentity, ()>;
+
+pub(super) struct Budget {
+    probes: usize,
+    synthetic: Aliases,
+}
+
+impl Budget {
+    pub(super) fn new() -> Self {
+        Self {
+            probes: MAX_MEMBER_PROBES,
+            synthetic: Aliases::with_capacity(MAX_SYNTHETIC),
+        }
+    }
+
+    pub(super) fn scratch_bytes() -> Option<usize> {
+        Aliases::storage_bytes_for_capacity(MAX_SYNTHETIC)?
+            .checked_add(MAX_MEMBERS * std::mem::size_of::<File>())?
+            .checked_add(std::mem::size_of::<BuildInfoDeps>())
+    }
+
+    fn probe(&mut self, slots: usize) -> bool {
+        let Some(remaining) = self.probes.checked_sub(slots) else {
+            return false;
+        };
+        self.probes = remaining;
+        true
+    }
+}
+
+struct File {
+    occurrence: u32,
+    artifact: Option<AnalysisArtifact>,
+}
+
+#[derive(Clone, Copy)]
+enum ArtifactRole {
+    File,
+    OutDir,
+    CompileData,
+}
+
+impl File {
+    fn write(&self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
+        match &self.artifact {
+            Some(artifact) => write_crate_artifact(value, artifact, configs, Some(self.occurrence)),
+            None => value.u32(self.occurrence),
+        }
+    }
+}
+
+pub(super) struct BuildInfoDeps {
+    // Outer depset, variant, absent arms, BuildInfo, compile_data coordinates.
+    identities: [u32; 16],
+    variant_order: [u8; 5],
+    build_order: [u8; 7],
+    optional: [File; 6],
+    members: Vec<File>,
+}
+
+impl BuildInfoDeps {
+    pub(super) fn capture(
+        originals: &mut Originals,
+        origin: &PublishedValueRef,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        macro_rules! admit {
+            ($value:expr) => {
+                match $value {
+                    Some(value) => value,
+                    None => return Ok(None),
+                }
+            };
+        }
+        let PublishedNode::Depset(deps) = origin.node() else {
+            return Ok(None);
+        };
+        if deps.element_type != AnalysisValueType::Struct {
+            return Ok(None);
+        }
+        let inputs = origin.arena().depset_inputs(deps).map_err(descriptor_error)?;
+        let input = admit!(inputs.get(0).filter(|edge| inputs.len() == 1 && !edge.is_transitive()));
+        if !originals.build_info.probe(16) {
+            return Ok(None);
+        }
+        let variant = origin.arena().resolve(input.edge()).map_err(descriptor_error)?;
+        let (variant_order, [build, absent @ ..]) =
+            admit!(provider_fields(&variant, "DepVariantInfo", VARIANT_FIELDS)?);
+        let mut identities = [0; 16];
+        identities[..5].copy_from_slice(&[
+            admit!(original_ordinal(originals, origin)?),
+            admit!(originals.depset_ordinal(&deps.occurrence)),
+            order_tag(deps.order),
+            u32::try_from(deps.depth).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?,
+            admit!(original_ordinal(originals, &variant)?),
+        ]);
+        for (slot, edge) in absent.into_iter().enumerate() {
+            let node = variant.arena().resolve(edge).map_err(descriptor_error)?;
+            if node.value_type() != AnalysisValueType::None {
+                return Ok(None);
+            }
+            identities[5 + slot] = admit!(original_ordinal(originals, &node)?);
+        }
+        let build = variant.arena().resolve(build).map_err(descriptor_error)?;
+        let (build_order, [compile_data, optional_edges @ ..]) =
+            admit!(provider_fields(&build, "BuildInfo", BUILD_INFO_FIELDS)?);
+        identities[9] = admit!(original_ordinal(originals, &build)?);
+        let root = build.arena().resolve(compile_data).map_err(descriptor_error)?;
+        identities[10] = admit!(original_ordinal(originals, &root)?);
+        let mut members = Vec::new();
+        match root.node() {
+            PublishedNode::Depset(files) => {
+                let inputs = root.arena().depset_inputs(files).map_err(descriptor_error)?;
+                if !admit_members(originals, &mut members, inputs.len(), files.element_type)? {
+                    return Ok(None);
+                }
+                identities[11..].copy_from_slice(&[
+                    1,
+                    admit!(originals.depset_ordinal(&files.occurrence)),
+                    order_tag(files.order),
+                    u32::try_from(files.depth).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?,
+                    NATIVE_LEAF,
+                ]);
+                for input in inputs.iter() {
+                    if input.is_transitive() {
+                        return Ok(None);
+                    }
+                    let leaf = root.arena().resolve(input.edge()).map_err(descriptor_error)?;
+                    members.push(admit!(read_file(originals, &leaf, ArtifactRole::CompileData, false)?));
+                }
+            }
+            PublishedNode::Native(value) if value.value().original_origin().is_none() => {
+                let AnalysisValueKind::Depset(files) = value.value().kind() else {
+                    return Ok(None);
+                };
+                let inputs = files.successors();
+                if !admit_members(originals, &mut members, inputs.len(), files.element_type())? {
+                    return Ok(None);
+                }
+                identities[11..].copy_from_slice(&[
+                    2,
+                    admit!(originals.depset_ordinal(&files.occurrence())),
+                    order_tag(files.order()),
+                    u32::try_from(files.depth()).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?,
+                    admit!(originals.file_node_ordinal(files.node_identity())),
+                ]);
+                for input in inputs {
+                    let AnalysisDepsetSuccessor::Direct(leaf) = input else {
+                        return Ok(None);
+                    };
+                    members.push(File {
+                        occurrence: NATIVE_LEAF,
+                        artifact: Some(admit!(artifact(leaf, ArtifactRole::CompileData))),
+                    });
+                }
+            }
+            _ => return Ok(None),
+        }
+        let mut optional = [const { None }; 6];
+        for (slot, edge) in optional_edges.into_iter().enumerate() {
+            let leaf = build.arena().resolve(edge).map_err(descriptor_error)?;
+            // The pinned out_dir field is the sole optional tree artifact.
+            let role = if BUILD_INFO_FIELDS[slot + 1] == "out_dir" {
+                ArtifactRole::OutDir
+            } else {
+                ArtifactRole::File
+            };
+            optional[slot] = Some(admit!(read_file(originals, &leaf, role, true)?));
+        }
+        Ok(Some(Self {
+            identities,
+            variant_order,
+            build_order,
+            optional: optional.map(|file| file.expect("all six typed fields")),
+            members,
+        }))
+    }
+
+    pub(super) fn write(&self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
+        value.record(1, |row| {
+            let identities = self.identities.map(u32::to_be_bytes);
+            row.field(1, |value| {
+                value.bytes_parts([identities.as_flattened(), &self.variant_order, &self.build_order])
+            })?;
+            row.field(2, |value| {
+                value.sequence(self.optional.len(), |items| {
+                    for file in &self.optional {
+                        items.item(|value| file.write(value, configs))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            row.field(3, |value| {
+                value.sequence(self.members.len(), |items| {
+                    for file in &self.members {
+                        items.item(|value| file.write(value, configs))?;
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
+}
+
+fn provider_fields<const N: usize>(
+    node: &PublishedValueRef,
+    name: &str,
+    expected: [&str; N],
+) -> Result<Option<([u8; N], [PublishedEdge; N])>, GraphReceiptError> {
+    let PublishedNode::Provider(row) = node.node() else {
+        return Ok(None);
+    };
+    let Some(id) = row.identity.as_ref().user_id() else {
+        return Ok(None);
+    };
+    if id.source_label() != PROVIDERS_SOURCE
+        || id.exported_name() != name
+        || !row.has_schema
+        || row.files_to_run.is_some()
+        || row.names.len() != N
+    {
+        return Ok(None);
+    }
+    let edges = node.arena().edges(row.values).map_err(descriptor_error)?;
+    if edges.len() != N {
+        return Err(GraphReceiptError::Unsupported("invalid sealed BuildInfo provider arity"));
+    }
+    let mut order = [0; N];
+    let mut fields = [None; N];
+    for (position, (field, edge)) in row.names.iter().zip(edges.iter()).enumerate() {
+        let Some(role) = expected.iter().position(|candidate| *candidate == field.as_str()) else {
+            return Ok(None);
+        };
+        if fields[role].replace(edge).is_some() {
+            return Ok(None);
+        }
+        order[position] = role as u8;
+    }
+    Ok(Some((order, fields.map(|field| field.expect("exact unique schema")))))
+}
+
+fn original_ordinal(
+    originals: &mut Originals,
+    node: &PublishedValueRef,
+) -> Result<Option<u32>, GraphReceiptError> {
+    if node.original_slot().is_some() {
+        return originals.ordinal(node);
+    }
+    let key = node.identity();
+    let synthetic = &mut originals.build_info.synthetic;
+    if let Some(index) = synthetic.get_index_of(&key) {
+        return Ok(Some((1 << 31) | index as u32));
+    }
+    if synthetic.len() == MAX_SYNTHETIC {
+        return Ok(None);
+    }
+    let index = synthetic.len();
+    synthetic.insert(key, ());
+    Ok(Some((1 << 31) | index as u32))
+}
+
+fn admit_members(
+    originals: &mut Originals,
+    members: &mut Vec<File>,
+    count: usize,
+    kind: AnalysisValueType,
+) -> Result<bool, GraphReceiptError> {
+    if count > MAX_MEMBERS
+        || kind != if count == 0 { AnalysisValueType::Empty } else { AnalysisValueType::Artifact }
+        || !originals.build_info.probe(count)
+    {
+        return Ok(false);
+    }
+    members
+        .try_reserve_exact(count)
+        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+    if members.capacity() > count {
+        return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+    }
+    Ok(true)
+}
+
+fn read_file(
+    originals: &mut Originals,
+    node: &PublishedValueRef,
+    role: ArtifactRole,
+    optional: bool,
+) -> Result<Option<File>, GraphReceiptError> {
+    let value = match node.node() {
+        PublishedNode::SourceArtifact(source) => {
+            Some(node.arena().source_artifact(source).map_err(descriptor_error)?)
+        }
+        PublishedNode::Native(value) => Some(value.value()),
+        _ => None,
+    };
+    let artifact = if optional && node.value_type() == AnalysisValueType::None {
+        None
+    } else {
+        let Some(value) = value else { return Ok(None) };
+        let Some(file) = artifact(value, role) else { return Ok(None) };
+        Some(file)
+    };
+    Ok(original_ordinal(originals, node)?.map(|occurrence| File { occurrence, artifact }))
+}
+
+fn artifact(value: &AnalysisValue, role: ArtifactRole) -> Option<AnalysisArtifact> {
+    if value.original_origin().is_some() {
+        return None;
+    }
+    let AnalysisValueKind::Artifact(artifact) = value.kind() else {
+        return None;
+    };
+    let supported = match (artifact, role) {
+        (AnalysisArtifact::Source(_), ArtifactRole::File | ArtifactRole::CompileData) => true,
+        (AnalysisArtifact::Derived { output, .. }, ArtifactRole::File) => {
+            output.kind() == ActionOutputKind::File
+        }
+        (AnalysisArtifact::Derived { output, .. }, ArtifactRole::OutDir) => {
+            output.kind() == ActionOutputKind::Directory
+        }
+        (AnalysisArtifact::Derived { output, .. }, ArtifactRole::CompileData) => {
+            matches!(output.kind(), ActionOutputKind::File | ActionOutputKind::Directory)
+        }
+        _ => false,
+    };
+    supported.then(|| artifact.clone())
+}

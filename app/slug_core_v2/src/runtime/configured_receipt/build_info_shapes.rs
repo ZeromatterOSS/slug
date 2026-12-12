@@ -10,9 +10,9 @@ use slug_build_api_v2::published_value::PublishedNode;
 
 const MAX_SAMPLE_ROOTS: usize = 128;
 const MAX_COMPILE_DATA_SLOTS: usize = 4096;
-const PROVIDERS_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
+pub(super) const PROVIDERS_SOURCE: &str = "@@rules_rust+//rust/private:providers.bzl";
 const OTHER_VARIANT_FIELDS: [&str; 4] = ["cc_info", "crate_group_info", "crate_info", "dep_info"];
-const BUILD_INFO_FIELDS: [&str; 7] = [
+pub(super) const BUILD_INFO_FIELDS: [&str; 7] = [
     "compile_data",
     "dep_env",
     "flags",

@@ -26,8 +26,10 @@ use super::ReceiptConfigurations;
 use super::ReceiptResult;
 use super::Written;
 use super::label_components;
-use super::packed_crate_text_lengths;
-use super::write_crate_label;
+#[path = "artifact_text_atoms.rs"]
+mod text_atoms;
+use text_atoms::TextAtoms;
+use text_atoms::TextFrame;
 
 pub(super) const SECTION: &str = "provider_artifact_depsets";
 const MAX_HEIGHT: usize = 128;
@@ -35,7 +37,11 @@ const MAX_SCRATCH: usize = 2 << 20;
 const MAX_WORK: usize = 262_144;
 pub(super) const MAX_ENCODED_VISITS: usize = 220_000;
 pub(super) const MAX_ENCODED_BYTES: usize = 6 << 20;
-const STRUCTURAL_FRAME: u16 = 4;
+// Tags 3 and 4 used literal lengths. Each new tag uses receipt-local atoms.
+const SINGLETON_SOURCE_FRAME: u16 = 5;
+const STRUCTURAL_FRAME: u16 = 6;
+const LABEL_PREFERENCE: [bool; 4] = [true, true, false, true];
+const DERIVED_PREFERENCE: [bool; 6] = [true, true, false, true, true, false];
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum Definition {
@@ -301,6 +307,13 @@ impl ArtifactDepsets {
             SECTION,
             GraphReceiptLimits::new(self.max_nodes, MAX_ENCODED_VISITS, MAX_ENCODED_BYTES, 12),
         )?;
+        // Every proof already owns its occurrence ordinal. Move the temporary
+        // occurrence index's bank into the definition pass without overlap.
+        drop(std::mem::take(&mut self.occurrences));
+        let text_bytes = Nodes::storage_bytes_for_capacity(self.max_nodes)
+            .and_then(|bytes| MAX_SCRATCH.checked_sub(bytes))
+            .expect("admitted artifact registry");
+        let mut texts = TextAtoms::new(text_bytes);
         for (index, (key, proof)) in self.nodes.iter().enumerate() {
             let depset = key.depset();
             let successors = depset.successors();
@@ -325,9 +338,9 @@ impl ArtifactDepsets {
                     else {
                         unreachable!("proved native source File");
                     };
-                    writer.record(3, |row| {
+                    writer.record(SINGLETON_SOURCE_FRAME, |row| {
                         row.field(1, |value| {
-                            write_source_definition(value, &coordinates, &order, label)
+                            write_source_definition(value, &coordinates, &order, label, &mut texts)
                         })
                     })?;
                     continue;
@@ -352,7 +365,12 @@ impl ArtifactDepsets {
                                             "non-artifact provider depset leaf",
                                         ));
                                     };
-                                    write_definition_artifact(value, artifact, configurations)
+                                    write_definition_artifact(
+                                        value,
+                                        artifact,
+                                        configurations,
+                                        &mut texts,
+                                    )
                                 }
                                 AnalysisDepsetSuccessor::Transitive(child) => {
                                     let id = self
@@ -384,32 +402,42 @@ impl ArtifactDepsets {
 // Within a structural successor list, a u32 is a transitive node ordinal.
 // A byte scalar begins with Source=1 or Derived=2. A two-element sequence
 // carries Derived followed by its exact execution-platform label.
-fn write_definition_artifact(
+fn write_definition_artifact<'a>(
     value: GraphReceiptValue<'_>,
-    artifact: &AnalysisArtifact,
+    artifact: &'a AnalysisArtifact,
     configurations: &mut ReceiptConfigurations,
+    texts: &mut TextAtoms<'a>,
 ) -> Written {
     match artifact {
         AnalysisArtifact::Source(label) => {
-            let ([repo, package, target], mapping) = label_components(label);
-            let lengths =
-                packed_crate_text_lengths([Some(repo), Some(package), Some(target), mapping])?;
+            let label = label_frame(label, texts)?;
+            let [repo, package, target, mapping] = label.payload;
             value.bytes_parts([
                 &[1],
-                lengths.as_flattened(),
-                repo.as_bytes(),
-                package.as_bytes(),
-                target.as_bytes(),
-                mapping.unwrap_or("").as_bytes(),
+                label.words.as_flattened(),
+                repo,
+                package,
+                target,
+                mapping,
             ])
         }
         AnalysisArtifact::Derived { owner, output } => {
-            let packed = DerivedFrame::new(owner, output, configurations)?;
+            let packed = DerivedFrame::new(owner, output, configurations, texts)?;
             match owner.toolchain_execution_platform() {
                 None => value.bytes_parts(packed.parts()),
                 Some(platform) => value.sequence(2, |items| {
                     items.item(|value| value.bytes_parts(packed.parts()))?;
-                    items.item(|value| write_crate_label(value, platform))
+                    items.item(|value| {
+                        let platform = label_frame(platform, texts)?;
+                        let [repo, package, target, mapping] = platform.payload;
+                        value.bytes_parts([
+                            platform.words.as_flattened(),
+                            repo,
+                            package,
+                            target,
+                            mapping,
+                        ])
+                    })
                 }),
             }
         }
@@ -421,8 +449,7 @@ fn write_definition_artifact(
 
 struct DerivedFrame<'a> {
     prefix: [u8; 11],
-    lengths: [[u8; 4]; 6],
-    text: [&'a str; 6],
+    text: TextFrame<'a, 6>,
 }
 
 impl<'a> DerivedFrame<'a> {
@@ -430,6 +457,7 @@ impl<'a> DerivedFrame<'a> {
         owner: &'a AnalysisConfiguredTargetKey,
         output: &'a ActionOutput,
         configurations: &mut ReceiptConfigurations,
+        texts: &mut TextAtoms<'a>,
     ) -> Result<Self, GraphReceiptError> {
         let owner_config = configurations.register(owner.configuration_backing())?;
         let root = output.root();
@@ -452,26 +480,25 @@ impl<'a> DerivedFrame<'a> {
 
         let ([repo, package, target], mapping) = label_components(owner.label());
         let [root, relative] = [root.path(), output.root_relative_path()];
-        let lengths = packed_crate_text_lengths([
-            Some(repo),
-            Some(package),
-            Some(target),
-            mapping,
-            Some(root),
-            Some(relative),
-        ])?;
-        Ok(Self {
-            prefix,
-            lengths,
-            text: [repo, package, target, mapping.unwrap_or(""), root, relative],
-        })
+        let text = texts.frame(
+            [
+                Some(repo),
+                Some(package),
+                Some(target),
+                mapping,
+                Some(root),
+                Some(relative),
+            ],
+            DERIVED_PREFERENCE,
+        )?;
+        Ok(Self { prefix, text })
     }
 
     fn parts(&self) -> [&[u8]; 8] {
-        let [repo, package, target, mapping, root, relative] = self.text.map(str::as_bytes);
+        let [repo, package, target, mapping, root, relative] = self.text.payload;
         [
             &self.prefix,
-            self.lengths.as_flattened(),
+            self.text.words.as_flattened(),
             repo,
             package,
             target,
@@ -491,25 +518,34 @@ fn order_tag(order: DepsetOrder) -> u8 {
     }
 }
 
-fn write_source_definition(
+fn label_frame<'a>(
+    label: &'a CanonicalLabel,
+    texts: &mut TextAtoms<'a>,
+) -> Result<TextFrame<'a, 4>, GraphReceiptError> {
+    let ([repo, package, target], mapping) = label_components(label);
+    texts.frame(
+        [Some(repo), Some(package), Some(target), mapping],
+        LABEL_PREFERENCE,
+    )
+}
+
+fn write_source_definition<'a>(
     value: GraphReceiptValue<'_>,
     coordinates: &[[u8; 4]; 2],
     order: &[u8; 1],
-    label: &CanonicalLabel,
+    label: &'a CanonicalLabel,
+    texts: &mut TextAtoms<'a>,
 ) -> Written {
-    let ([repository, package, target], mapping) = label_components(label);
-    let lengths =
-        packed_crate_text_lengths([Some(repository), Some(package), Some(target), mapping])?;
-    // Tag 3 implies Artifact with one direct Source successor. Label framing
-    // retains every canonical component and the optional repository mapping.
+    let label = label_frame(label, texts)?;
+    let [repo, package, target, mapping] = label.payload;
     value.bytes_parts([
         coordinates.as_flattened(),
         order,
-        lengths.as_flattened(),
-        repository.as_bytes(),
-        package.as_bytes(),
-        target.as_bytes(),
-        mapping.unwrap_or("").as_bytes(),
+        label.words.as_flattened(),
+        repo,
+        package,
+        target,
+        mapping,
     ])
 }
 
@@ -738,14 +774,14 @@ fn packed_artifact_depsets_preserve_mapping_order_and_distinct_occurrences() {
     let split = register(&first, &same_body);
     assert_eq!(split.0, [1, 2]);
     assert_ne!(register(&first, &new_occurrence).1.sha256, split.1.sha256);
-    assert_ne!(
-        register(
-            &first,
-            &source("other-map", DepsetOrder::Default, occurrence.clone())
-        )
-        .1
-        .sha256,
-        split.1.sha256,
+    let other_mapping = register(
+        &first,
+        &source("next-map", DepsetOrder::Default, occurrence.clone()),
+    );
+    assert_ne!(other_mapping.1.sha256, split.1.sha256);
+    assert_eq!(
+        other_mapping.1.encoded_bytes - split.1.encoded_bytes,
+        "next-map".len()
     );
     assert_ne!(
         register(
@@ -812,7 +848,7 @@ fn structural_artifact_frame_decodes_exact_owner_and_output_roles() {
     let platform = Arc::new(label("//platform:worker", "platform-map"));
     let tree = ActionOutput::new(root.clone(), "pkg/out", ActionOutputKind::RunfilesTree);
     let mut configurations = ReceiptConfigurations::default();
-    let scalar = DerivedFrame::new(&owner, &tree, &mut configurations)
+    let scalar = DerivedFrame::new(&owner, &tree, &mut configurations, &mut TextAtoms::new(0))
         .unwrap()
         .parts()
         .concat();
@@ -842,7 +878,12 @@ fn structural_artifact_frame_decodes_exact_owner_and_output_roles() {
         )?;
         writer.record(STRUCTURAL_FRAME, |row| {
             row.field(1, |value| {
-                write_definition_artifact(value, &artifact, &mut configurations)
+                write_definition_artifact(
+                    value,
+                    &artifact,
+                    &mut configurations,
+                    &mut TextAtoms::new(0),
+                )
             })
         })?;
         writer.finish()
