@@ -1363,7 +1363,23 @@ impl CqueryCommandEvaluation {
     /// Render optional qualification evidence for an otherwise accepted graph.
     #[doc(hidden)]
     pub fn bootstrap_graph_sidecar_stderr(&self) -> String {
-        cquery_graph_sidecar(|stderr| self.write_bootstrap_graph_receipt_stderr(stderr))
+        let mut stderr =
+            cquery_graph_sidecar(|stderr| self.write_bootstrap_graph_receipt_stderr(stderr));
+        let no_config = slug_configuration_v2::SlugConfiguration::no_config();
+        if self.analyses().any(|node| {
+            node.key()
+                .configured_target()
+                .and_then(|target| target.configuration().slug_configuration())
+                == Some(&no_config)
+        }) {
+            writeln!(
+                stderr,
+                r#"{{"slug_cquery_no_config":{{"version":{},"configuration":"{}"}}}}"#,
+                GRAPH_RECEIPT_VERSION, no_config.projection(),
+            )
+            .unwrap();
+        }
+        stderr
     }
 
     /// Append a completed graph receipt, or a completed shape census on error.

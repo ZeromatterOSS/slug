@@ -36,6 +36,9 @@ impl DerivedArtifactRoot {
             SlugConfigurationKind::HostLike => {
                 return Err("HostLike output roots are unsupported".into());
             }
+            SlugConfigurationKind::NoConfig => {
+                return Err("NoConfig targets cannot own output roots".into());
+            }
         };
         let path = format!(
             "bazel-out/{}{suffix}/bin",

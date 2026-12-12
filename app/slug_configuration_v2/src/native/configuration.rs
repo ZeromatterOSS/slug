@@ -10,6 +10,7 @@ use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -65,6 +66,7 @@ pub enum SlugConfigurationKind {
     Target,
     Exec,
     HostLike,
+    NoConfig,
 }
 
 impl SlugConfigurationKind {
@@ -73,6 +75,7 @@ impl SlugConfigurationKind {
             Self::Target => 0x0020,
             Self::Exec => 0x0021,
             Self::HostLike => 0x0022,
+            Self::NoConfig => 0x0023,
         }
     }
 
@@ -81,6 +84,7 @@ impl SlugConfigurationKind {
             Self::Target => "target",
             Self::Exec => "exec",
             Self::HostLike => "host-like",
+            Self::NoConfig => "no-config",
         }
     }
 }
@@ -528,6 +532,9 @@ impl SlugConfiguration {
         kind: SlugConfigurationKind,
         host: &HostConversionInputs,
     ) -> Result<Self, SlugConfigurationError> {
+        if kind == SlugConfigurationKind::NoConfig {
+            return Ok(Self::no_config());
+        }
         let auto_cpu = host
             .auto_cpu()
             .ok_or(SlugConfigurationError::MissingAutoCpu)?;
@@ -560,6 +567,20 @@ impl SlugConfiguration {
             StarlarkOptions::default(),
             host.action_environment_host().cloned(),
         ))
+    }
+
+    /// Structural identity for admitted actionless native rules that read no options.
+    #[doc(hidden)]
+    pub fn no_config() -> Self {
+        static CONFIGURATION: LazyLock<SlugConfiguration> = LazyLock::new(|| {
+            finish_configuration(
+                SlugConfigurationKind::NoConfig,
+                Arc::from([]),
+                StarlarkOptions::default(),
+                None,
+            )
+        });
+        CONFIGURATION.dupe()
     }
 
     pub fn default_target(host: &HostConversionInputs) -> Result<Self, SlugConfigurationError> {

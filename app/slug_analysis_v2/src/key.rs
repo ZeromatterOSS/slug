@@ -230,7 +230,7 @@ impl ConfigurationKey {
         };
         fn bytes(out: &mut Vec<u8>, value: &[u8]) { out.extend_from_slice(&(value.len() as u64).to_be_bytes()); out.extend_from_slice(value); }
         let mut out = b"slug-legacy-config\0\x01".to_vec();
-        out.push(match kind { ConfigurationKind::Target => 0, ConfigurationKind::Exec => 1, ConfigurationKind::HostLike => 2 });
+        out.push(match kind { ConfigurationKind::Target => 0, ConfigurationKind::Exec => 1, ConfigurationKind::HostLike => 2, ConfigurationKind::NoConfig => 3 });
         bytes(&mut out, checksum.as_str().as_bytes());
         out.extend_from_slice(&(starlark_options.iter().len() as u64).to_be_bytes());
         for option in starlark_options.iter() {

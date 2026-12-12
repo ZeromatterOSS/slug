@@ -8,6 +8,7 @@ import re
 DIGEST_PREFIX = b'{"slug_graph_receipt":'
 COVERAGE_PREFIX = b'{"slug_graph_coverage":'
 REFUSAL_PREFIX = b'{"slug_graph_receipt_refusal":'
+NO_CONFIG_PREFIX = b'{"slug_cquery_no_config":'
 CQUERY_REFUSAL_COVERAGE = "configured_graph_receipt_unprojected"
 RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
 RUSTC_PARAMETER_COVERAGE_PREFIX = b'{"slug_rustc_parameter_coverage":'
@@ -111,6 +112,27 @@ def decode_graph_sidecar(stderr, verb):
     elif refusal is not None:
         raise ValueError("configured receipt refusal lacks its incomplete coverage")
     return receipts, coverage, refusal
+
+
+def slug_cquery_no_config_witness(stderr):
+    """Read one full token reported by the selected native configuration."""
+    token = None
+    for line in BytesIO(stderr):
+        if not line.startswith(NO_CONFIG_PREFIX):
+            continue
+        if len(line) > 192 or token is not None:
+            raise ValueError("duplicate or oversized Slug NoConfig witness")
+        envelope = json.loads(line, object_pairs_hook=_unique_object)
+        if not isinstance(envelope, dict) or set(envelope) != {"slug_cquery_no_config"}:
+            raise ValueError("invalid Slug NoConfig witness envelope")
+        row = envelope["slug_cquery_no_config"]
+        if (not isinstance(row, dict) or set(row) != {"version", "configuration"}
+                or type(row["version"]) is not int or row["version"] != 1
+                or not isinstance(row["configuration"], str)
+                or re.fullmatch(r"slugcfg-v2:[0-9a-f]{64}", row["configuration"]) is None):
+            raise ValueError("invalid Slug NoConfig witness schema")
+        token = row["configuration"].encode("ascii")
+    return token
 
 
 def decode_rustc_parameter_projection(stderr):

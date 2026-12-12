@@ -78,6 +78,7 @@ configured = rule(implementation=_configured, attrs={{'dep':attr.label(cfg='exec
                     SlugConfigurationKind::Target => "target",
                     SlugConfigurationKind::Exec => "exec",
                     SlugConfigurationKind::HostLike => panic!("HostLike root is forbidden"),
+                    SlugConfigurationKind::NoConfig => panic!("NoConfig root is forbidden"),
                 };
                 roles.push(role);
                 let result = remote.results()[index].remote().unwrap();

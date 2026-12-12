@@ -6,6 +6,7 @@ import re
 import unittest
 
 from tools.v2_oracle import release_cquery_topology as topology
+from tools.v2_oracle.typed_graph_capture import slug_cquery_no_config_witness
 
 
 class ReleaseCqueryTopologyTest(unittest.TestCase):
@@ -34,15 +35,76 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         self.assertIsNotNone(match)
         self.ordinary = match.group(1)
 
-    def compare(self, *, bazel=None, slug=None, catalog=None, pairs=None, selected=None):
+    def compare(self, *, bazel=None, slug=None, catalog=None, pairs=None, selected=None,
+                no_config_pair=None):
         return topology.compare_release_cquery_topology(
             self.bazel if bazel is None else bazel,
             self.slug if slug is None else slug,
             bazel_configurations=self.catalog if catalog is None else catalog,
             bazel_selected_nodes=self.selected if selected is None else selected,
             action_configuration_pairs=self.pairs if pairs is None else pairs,
+            no_config_pair=no_config_pair,
             root=b"//:root",
         )
+
+    def test_bazel_no_config_witness_checks_native_classes_and_structural_options(self):
+        token = "0" * 64
+        fragments = [
+            {"name": topology._BAZEL_CORE_OPTIONS, "options": [
+                {"name": "compilation_mode", "value": "fastbuild"},
+                {"name": "experimental_exec_config", "value": "null"},
+            ]},
+            {"name": "user-defined"},
+        ]
+        configuration = dict(id=1, checksum=token, mnemonic="fastbuild-noconfig",
+                             fragmentOptions=fragments)
+        results = [
+            {"configurationId": 1, "configuration": {"checksum": token},
+             "target": {"type": "RULE", "rule": {
+                 "name": label, "ruleClass": kind, "ruleClassKey": kind,
+             }}}
+            for label, kind in topology.BAZEL_NO_CONFIG_RULES.items()
+        ]
+
+        def witness():
+            return topology.bazel_no_config_witness(
+                json.dumps(dict(configurations=[configuration], results=results)).encode()
+            )
+
+        self.assertEqual(witness(), (token.encode(), {
+            (label.encode(), token.encode()) for label in topology.BAZEL_NO_CONFIG_RULES
+        }))
+        original = results[0]["target"]["rule"]["ruleClassKey"]
+        results[0]["target"]["rule"]["ruleClassKey"] = "@@foreign//:defs.bzl%" + original
+        with self.assertRaisesRegex(ValueError, "native witness rule"):
+            witness()
+        results[0]["target"]["rule"]["ruleClassKey"] = original
+        fragments[1]["options"] = [{"name": "--define:fake", "value": "1"}]
+        with self.assertRaisesRegex(ValueError, "no user options"):
+            witness()
+        del fragments[1]["options"]
+        fragments[0]["options"][1]["value"] = "@@foreign//:defs.bzl%exec"
+        with self.assertRaisesRegex(ValueError, "CoreOptions differ"):
+            witness()
+        fragments[0]["options"][1]["value"] = "null"
+        results[0]["configuration"]["checksum"] = "1" * 64
+        with self.assertRaisesRegex(ValueError, "native witness rule"):
+            witness()
+
+    def test_slug_no_config_witness_is_a_single_full_token(self):
+        token = "slugcfg-v2:" + "9" * 64
+        row = json.dumps(
+            {"slug_cquery_no_config": {"version": 1, "configuration": token}},
+            separators=(",", ":"),
+        ).encode() + b"\n"
+        self.assertEqual(slug_cquery_no_config_witness(b"logs\n" + row), token.encode())
+        self.assertIsNone(slug_cquery_no_config_witness(b"ordinary stderr\n"))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            slug_cquery_no_config_witness(row + row)
+        with self.assertRaisesRegex(ValueError, "schema"):
+            slug_cquery_no_config_witness(row.replace(token.encode(), b"null"))
+        with self.assertRaisesRegex(ValueError, "schema"):
+            slug_cquery_no_config_witness(row.replace(b'"version":1', b'"version":true'))
 
     def test_matches_exact_visible_delegation_and_transition_endpoints(self):
         result = self.compare()
@@ -111,6 +173,20 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         self.assertEqual({key: len(rows) for key, rows in samples.items()},
                          dict.fromkeys(examples, topology.MAX_MISMATCH_EXAMPLES))
         self.assertLess(len(json.dumps(samples)), 8192)
+
+    def test_no_config_witness_is_separate_from_action_pairs_and_null(self):
+        ordinary = next(pair for pair in self.pairs if pair[1] == self.ordinary)
+        no_config = next(pair for pair in self.pairs if pair != ordinary)
+        self.assertFalse(self.compare(pairs=[ordinary])["matched"])
+        self.assertTrue(self.compare(pairs=[ordinary], no_config_pair=no_config)["matched"])
+        with self.assertRaisesRegex(ValueError, "overlaps action"):
+            self.compare(no_config_pair=no_config)
+        with self.assertRaisesRegex(ValueError, "overlaps action"):
+            self.compare(pairs=[ordinary], no_config_pair=(no_config[0], ordinary[1]))
+        with self.assertRaisesRegex(ValueError, "invalid full-token NoConfig"):
+            self.compare(pairs=[], no_config_pair=(b"null", no_config[1]))
+        with self.assertRaisesRegex(ValueError, "absent from the selected catalog"):
+            self.compare(pairs=[ordinary], catalog=[ordinary[0]], no_config_pair=no_config)
 
     def test_unpaired_configurations_keep_exact_partial_counts(self):
         transition = next(full for full in self.catalog

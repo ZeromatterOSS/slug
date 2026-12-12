@@ -93,6 +93,9 @@ fn collect_slug_projection(
             ConfigurationKind::Target => ConfigurationRole::Target,
             ConfigurationKind::Exec => ConfigurationRole::Exec,
             ConfigurationKind::HostLike => ConfigurationRole::HostLike,
+            ConfigurationKind::NoConfig => {
+                return Err("Slug edge graph has a NoConfig action".into());
+            }
         };
         let next_config = configs.len() + 1;
         let config_id = *configs.entry(configuration).or_insert(next_config);

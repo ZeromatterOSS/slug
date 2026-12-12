@@ -13763,6 +13763,197 @@ node(name = "leaf")
     }
 
     #[test]
+    fn cquery_deps_converges_native_constraints_without_changing_action_selection() {
+        use slug_analysis_v2::ConfiguredEdgeKind;
+
+        let fixture = CqueryDepsFixture::new();
+        let platforms = fixture.workspace.path().join(".slug_test_builtin/platforms");
+        for (relative, contents) in registered_builtin_fixture::PLATFORM_CONSTRAINT_SOURCES {
+            let path = platforms.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        fs::write(
+            platforms.join("BUILD.bazel"),
+            "package(default_visibility=['//visibility:public'])\n\
+             constraint_setting(name='incompatible_setting')\n\
+             constraint_value(name='incompatible', constraint_setting=':incompatible_setting')\n",
+        )
+        .unwrap();
+        fs::write(
+            platforms.join("host/BUILD.bazel"),
+            "exports_files(['constraints.bzl'])\nplatform(name='host', constraint_values=['@@//:value'])\n",
+        )
+        .unwrap();
+        let (module, mut defs, build) = resolved_write_sources(
+            &configured_test_module("module(name = \"no_config\")\n"),
+            "setting_a",
+            &[(
+                "constraint_value(name = \"value\", constraint_setting = \":setting_a\")",
+                "constraint_value(name = \"value\", constraint_setting = \":setting_a\", visibility = [\"//visibility:public\"])",
+            )],
+        );
+        defs.push_str(
+            r#"
+def _constraint_witness(ctx):
+    out = ctx.actions.declare_file("witness.txt")
+    ctx.actions.write(out, ctx.attr.marker)
+    return [DefaultInfo(files = depset([out]))]
+constraint_witness = rule(
+    implementation = _constraint_witness,
+    attrs = {
+        "value": attr.label(),
+        "tool_value": attr.label(cfg = "exec"),
+        "platform_dep": attr.label(),
+        "source": attr.label(allow_single_file = True),
+        "marker": attr.string(),
+    },
+    toolchains = ["//:type"],
+)
+"#,
+        );
+        let build = format!(
+            r#"load(":defs.bzl", "constraint_witness")
+{build}
+exports_files(["source.txt"])
+constraint_witness(name = "root", value = ":value", tool_value = ":value",
+    platform_dep = ":platform", source = ":source.txt",
+    marker = select({{":value": "selected", "//conditions:default": "fallback"}}))
+"#
+        );
+        for (name, content) in [
+            ("MODULE.bazel", module),
+            ("defs.bzl", defs),
+            ("BUILD.bazel", build),
+        ] {
+            fs::write(fixture.workspace.path().join(name), content).unwrap();
+        }
+        for include_tool in [true, false] {
+            let accepted = fixture.run("deps(//:root)", false, include_tool).unwrap();
+            let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+            let node = |name: &str| {
+                evaluation
+                    .analyses()
+                    .find(|node| node.key().label().target().as_str() == name)
+                    .unwrap()
+            };
+            let root = node("root");
+            let value = node("value");
+            let setting = node("setting_a");
+            for constraint in [value, setting] {
+                assert_eq!(
+                    constraint
+                        .configured_target_key()
+                        .unwrap()
+                        .configuration()
+                        .kind(),
+                    ConfigurationKind::NoConfig
+                );
+                assert!(constraint.actions().is_empty());
+                assert_eq!(
+                    evaluation
+                        .analyses()
+                        .filter(|node| node.key().label() == constraint.key().label())
+                        .count(),
+                    1
+                );
+            }
+            assert!(node("source.txt").configured_target_key().is_none());
+            let key = value.configured_target_key().unwrap();
+            let configuration = slug_configuration_v2::SlugConfiguration::no_config();
+            let witness = format!(
+                r#"{{"slug_cquery_no_config":{{"version":1,"configuration":"{}"}}}}"#,
+                configuration.projection(),
+            );
+            assert!(
+                evaluation
+                    .bootstrap_graph_sidecar_stderr()
+                    .lines()
+                    .filter(|line| line.starts_with(r#"{"slug_cquery_no_config":"#))
+                    .eq([witness.as_str()])
+            );
+            assert_eq!(
+                key.configuration().slug_configuration(),
+                Some(&configuration)
+            );
+            let decorated =
+                configuration.with_starlark_option(slug_configuration_v2::StarlarkOption::string(
+                    CanonicalLabel::parse("@@//:flag").unwrap(),
+                    "foreign",
+                    slug_configuration_v2::StarlarkOptionScope::Target,
+                ));
+            for invalid in [
+                key.clone().with_toolchain_execution_platform(Arc::new(
+                    CanonicalLabel::parse("@@//:platform").unwrap(),
+                )),
+                slug_analysis_v2::ConfiguredTargetKey::new(
+                    key.label().clone(),
+                    ConfigurationKey::from_slug(decorated),
+                ),
+            ] {
+                assert!(
+                    ConfiguredNodeAnalysisObservationKey::new(
+                        NormalizedAbsolutePath::new("/workspace").unwrap(),
+                        invalid,
+                    )
+                    .unwrap_err()
+                    .to_string()
+                    .contains("noncanonical NoConfig analysis key")
+                );
+            }
+            let incoming = evaluation
+                .graph_occurrences(root)
+                .filter(|(_, edge, _)| edge.target() == value.key())
+                .map(|(_, edge, _)| edge.kind())
+                .collect::<Vec<_>>();
+            assert!(matches!(
+                incoming.as_slice(),
+                [
+                    ConfiguredEdgeKind::Attribute { .. },
+                    ConfiguredEdgeKind::Attribute { .. },
+                    ConfiguredEdgeKind::SelectorCondition,
+                ]
+            ));
+            assert!(
+                evaluation
+                    .graph_occurrences(node("platform"))
+                    .any(|(_, edge, _)| edge.target() == value.key())
+            );
+            assert!(
+                evaluation
+                    .graph_occurrences(value)
+                    .any(|(_, edge, _)| edge.target() == setting.key())
+            );
+            let [action] = root.actions() else {
+                panic!("one witness action")
+            };
+            assert!(matches!(
+                action.kind(),
+                slug_build_api_v2::ActionKind::Write { content, .. } if content == "selected"
+            ));
+            let context = action.context();
+            let execution = context.execution_platform().unwrap();
+            assert_eq!(execution.configuration().kind(), ConfigurationKind::Exec);
+            let [constraint] = context.platform_constraints() else {
+                panic!("one selected constraint")
+            };
+            assert_eq!(constraint.constraint_value().label(), value.key().label());
+            assert_eq!(
+                constraint.constraint_setting().label(),
+                setting.key().label()
+            );
+            assert_eq!(
+                constraint.constraint_value().configuration(),
+                execution.configuration()
+            );
+            assert_eq!(
+                constraint.constraint_setting().configuration(),
+                execution.configuration()
+            );
+        }
+    }
+
+    #[test]
     fn cquery_deps_preflight_depth_null_and_identity() {
         let fixture = CqueryDepsFixture::new();
         let run = |expression: &str, include_implicit: bool, include_tool: bool| {

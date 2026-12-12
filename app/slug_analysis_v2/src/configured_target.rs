@@ -160,8 +160,6 @@ impl ConfiguredEdgeKind {
                 | Self::SelectedToolchainImplementation
                 | Self::CandidateExecutionPlatform { .. }
                 | Self::HostPlatform
-                | Self::PlatformConstraint { .. }
-                | Self::ConstraintSetting
                 | Self::FunctionTransitionAllowlist
         )
     }

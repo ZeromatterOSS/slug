@@ -522,15 +522,20 @@ impl ConfiguredNodeAnalysisKey {
         node: impl Into<ConfiguredNodeKey>,
     ) -> Result<Self, AnalysisError> {
         let node = node.into();
-        if let Some(configured_target) = node.configured_target()
-            && configured_target
-                .configuration()
-                .slug_configuration()
-                .is_none()
-        {
-            return Err(AnalysisError::message(
-                "production configured-node analysis requires a structural Slug configuration",
-            ));
+        if let Some(target) = node.configured_target() {
+            let configuration = target.configuration();
+            let Some(structural) = configuration.slug_configuration() else {
+                return Err(AnalysisError::message(
+                    "production configured-node analysis requires a structural Slug configuration",
+                ));
+            };
+            if configuration.kind() == ConfigurationKind::NoConfig
+                && (structural != &slug_configuration_v2::SlugConfiguration::no_config()
+                    || target.toolchain_execution_platform().is_some()
+                    || !target.should_apply_rule_transition())
+            {
+                return Err(AnalysisError::message("noncanonical NoConfig analysis key"));
+            }
         }
         Ok(Self { workspace, node })
     }
@@ -1074,8 +1079,15 @@ async fn compute_configured_condition(
         PackageTargetKind::NativeToolchain(NativeToolchainTarget::ConstraintValue { .. })
     ) {
         let requested = ConfiguredTargetKey::new(selected, key.target.configuration().clone());
-        let constraint =
-            semantic_value!(compute_configured_constraint(ctx, &key.workspace, &requested).await);
+        let constraint = semantic_value!(
+            compute_configured_constraint(
+                ctx,
+                &key.workspace,
+                &requested,
+                key.target.configuration()
+            )
+            .await
+        );
         let platform_key = ConfiguredTargetPlatformKey::new(
             key.workspace.dupe(),
             key.target.configuration().clone(),
@@ -1207,7 +1219,14 @@ async fn compute_configured_condition(
         for requested in declaration.constraint_values().value().iter() {
             let requested =
                 ConfiguredTargetKey::new(requested.clone(), key.target.configuration().clone());
-            match compute_configured_constraint(ctx, &key.workspace, &requested).await {
+            match compute_configured_constraint(
+                ctx,
+                &key.workspace,
+                &requested,
+                key.target.configuration(),
+            )
+            .await
+            {
                 LoadingPreparationOutcome::Need(need) => {
                     all_need = Some(all_need.map_or(need.clone(), |current| {
                         current
@@ -2595,8 +2614,13 @@ where
     }
     for selector in selector_packages {
         add_computed(selector)?;
+        let endpoint = computed
+            .get(selector)
+            .expect("admitted condition")
+            .result()
+            .key();
         edges.push(crate::ConfiguredEdge::new(
-            selector.clone(),
+            endpoint.clone(),
             crate::ConfiguredEdgeKind::SelectorCondition,
         ));
     }
@@ -2974,6 +2998,7 @@ async fn compute_configured_constraint(
     ctx: &mut DiceComputations<'_>,
     workspace: &NormalizedAbsolutePath,
     requested: &ConfiguredTargetKey,
+    selection: &ConfigurationKey,
 ) -> AnalysisSemanticOutcome<ConfiguredActionPlatformConstraint> {
     let value = analysis_value!(observed_configured_result(ctx, workspace, requested).await);
     let (actual_value, value) =
@@ -3002,9 +3027,11 @@ async fn compute_configured_constraint(
             "constraint value references a non-constraint setting",
         )));
     }
+    // Analysis stores the post-transition key. The action context carries
+    // the same canonical labels under the configuration that selected them.
     analysis_semantic_complete(Ok(ConfiguredActionPlatformConstraint::new(
-        actual_value,
-        actual_setting,
+        actual_value.reconfigure(selection.clone(), true),
+        actual_setting.reconfigure(selection.clone(), true),
     )
     .with_default_constraint_value(setting.constraint_setting_default().cloned())))
 }
@@ -3061,8 +3088,9 @@ async fn compute_configured_platform(
                 "configured platform constraint is not configured",
             )));
         };
-        let constraint =
-            analysis_value!(compute_configured_constraint(ctx, &key.0, &value_key).await);
+        let constraint = analysis_value!(
+            compute_configured_constraint(ctx, &key.0, &value_key, actual.configuration()).await
+        );
         if !settings.insert(constraint.constraint_setting().clone()) {
             return analysis_semantic_complete(Err(AnalysisError::message(
                 "configured platform has a duplicate actual constraint setting",
@@ -4366,8 +4394,9 @@ async fn prepared_toolchain_constraints(
     let mut resolved = SmallMap::with_capacity(labels.len());
     for label in labels {
         let requested = ConfiguredTargetKey::new(label.clone(), configuration.clone());
-        let value =
-            analysis_value!(compute_configured_constraint(ctx, workspace, &requested).await);
+        let value = analysis_value!(
+            compute_configured_constraint(ctx, workspace, &requested, configuration).await
+        );
         resolved.insert(label, value);
     }
     analysis_semantic_complete(Ok(resolved))
@@ -5557,7 +5586,47 @@ impl ConfiguredNodeAnalysisKey {
         if let Err(error) = require_supported_canonical_configured_target(node, target) {
             return root_analysis_driver_complete(Err(error));
         }
-        let implementation = match (&self.node, target.map(|target| &target.kind)) {
+        let target_kind = target.map(|target| &target.kind);
+        if let Some(requested) = node.configured_target() {
+            let constraint = matches!(
+                target_kind,
+                Some(PackageTargetKind::NativeToolchain(
+                    NativeToolchainTarget::ConstraintSetting { .. }
+                        | NativeToolchainTarget::ConstraintValue { .. }
+                ))
+            );
+            let kind = requested.configuration().kind();
+            if constraint && matches!(kind, ConfigurationKind::Target | ConfigurationKind::Exec) {
+                let configuration = ConfigurationKey::from_slug(
+                    slug_configuration_v2::SlugConfiguration::no_config(),
+                );
+                // These native rules never resolve an execution platform.
+                let actual = requested.reconfigure(configuration, true);
+                return compute_configured_node_child(
+                    ctx,
+                    mode,
+                    self.workspace.dupe(),
+                    actual.into(),
+                )
+                .await;
+            }
+            if kind == ConfigurationKind::NoConfig
+                && !constraint
+                && !matches!(
+                    target_kind,
+                    Some(PackageTargetKind::Alias {
+                        actual: slug_loading_v2::package::AliasActual::Visible(
+                            CoercedAttributeValue::Label(_)
+                        ),
+                    })
+                )
+            {
+                return root_analysis_driver_complete(Err(AnalysisError::message(format!(
+                    "no-config analysis requires a native constraint or a literal alias: {label}"
+                ))));
+            }
+        }
+        let implementation = match (&self.node, target_kind) {
             (ConfiguredNodeKey::Null(_), source_kind)
                 if matches!(source_kind, Some(PackageTargetKind::ExportedFile))
                     || (source_kind.is_none()
@@ -5816,11 +5885,7 @@ impl ConfiguredNodeAnalysisKey {
                         default_constraint_value,
                     },
                 )),
-            ) if matches!(
-                configured_target.configuration().kind(),
-                ConfigurationKind::Target | ConfigurationKind::Exec
-            ) =>
-            {
+            ) if configured_target.configuration().kind() == ConfigurationKind::NoConfig => {
                 if target_index
                     .and_then(|index| package.native_attributes_at(index))
                     .and_then(|attrs| attrs.get("refines_constraint_value"))
@@ -5870,11 +5935,7 @@ impl ConfiguredNodeAnalysisKey {
                 Some(PackageTargetKind::NativeToolchain(NativeToolchainTarget::ConstraintValue {
                     constraint_setting,
                 })),
-            ) if matches!(
-                configured_target.configuration().kind(),
-                ConfigurationKind::Target | ConfigurationKind::Exec
-            ) =>
-            {
+            ) if configured_target.configuration().kind() == ConfigurationKind::NoConfig => {
                 let child = root_value!(
                     compute_configured_child(
                         ctx,

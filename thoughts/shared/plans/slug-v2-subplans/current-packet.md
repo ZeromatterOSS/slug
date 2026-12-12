@@ -86,13 +86,14 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-`0701d593b` passes O3 cold in 3,904.89 s with 2,571 REAPI misses, zero hits or direct-local actions and the 319-line Rustc CAS witness.
-The 14-entry manifest and executable pass. Same-daemon warm reaches Execute 8 and is 101,581 retained bytes short.
-The paired release graph matches 4,027 actions, four configurations, 385,911 declared inputs and the exact 12-byte root RepoMappingManifest.
-Query reaches its 1,200 s deadline at 34.8M visits. The configured receipt reaches its 1.15M visit cap before DOT capture.
-`a062cf826` Cquery has eight sections and 6,135 provider and 486 native auxiliary omissions. Topology has 36 missing paired nodes, 13 unpaired Bazel nodes and 2,413 extra Slug paired nodes.
-Grouped Aquery refuses 14,897 retained bytes short. Isolated `e296709ab` accepts all 4,027 action rows.
-That 64 MiB receipt refuses authored Args and projects 319 Rustc parameter lines at argv 191.
+`acbc959d6` passes O3 cold in 3,901.09 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
+Its 14-entry publication passes. Same-daemon warm clears the prior launcher refusal and is 29,111 bytes short at the generated TAR parser.
+The release comparison matches 4,027 actions, four configurations, 385,911 declared inputs and the exact 12-byte root RepoMappingManifest.
+Whole O3 Cquery passes in 1,093.58 s with eight sections, 445,068 retained-edge visits and 4,003 provider omissions.
+Cquery has zero missing paired nodes or edges, 40 extra nodes and 77 extra edges. Bazel has 13 unpaired NoConfig nodes and 87 incident edges.
+Query reaches 1,200 s at 35.23M visits. Grouped Aquery refuses 14,398 retained bytes short after the authorized Execute 1.
+Isolated `e296709ab` accepts 4,027 action rows and projects 319 Rustc parameter lines at argv 191. Authored Args exceed its 64 MiB receipt.
+Thirty-four O3 checks cover native NoConfig, C++ field coverage and archive credit handoff.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
@@ -244,7 +245,6 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
-
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19

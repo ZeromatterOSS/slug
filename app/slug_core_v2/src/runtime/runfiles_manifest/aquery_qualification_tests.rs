@@ -164,6 +164,7 @@ fn installed_production_declaration_inventory() {
             ConfigurationKind::Target => ConfigurationRole::Target,
             ConfigurationKind::Exec => ConfigurationRole::Exec,
             ConfigurationKind::HostLike => ConfigurationRole::HostLike,
+            ConfigurationKind::NoConfig => panic!("NoConfig target unexpectedly owns an action"),
         };
         let outputs = action.outputs();
         assert!(outputs.len() <= inventory::MAX_OUTPUT_NAMES);
