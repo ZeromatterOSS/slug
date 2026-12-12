@@ -972,13 +972,15 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
 
     async fn visit_dependency_label(
         &mut self,
-        label: QueryLabel,
+        label: &QueryLabel,
         visit: DependencyVisit,
-    ) -> Result<QueryNode, QueryError> {
-        match visit {
-            DependencyVisit::Record => self.resolve_single(label).await,
-            DependencyVisit::Probe => self.lookup_single(label).await,
+    ) -> Result<(), QueryError> {
+        let (graph, slot) = self.lookup_single_row(label).await?;
+        if visit == DependencyVisit::Record {
+            let (_, node) = graph.nodes.get_index(slot).expect("resolved package row");
+            self.record_resolved_node(label, node);
         }
+        Ok(())
     }
 
     async fn visit_dependencies(
@@ -1035,15 +1037,16 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         let alias = matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "alias rule");
         for edge in node.edges.iter() {
             if is_external_alias_actual_edge(node, edge) {
-                let destination = self.lookup_single(edge.target.dupe()).await?;
-                validate_external_alias_actual(node, &destination)?;
+                let (destination, slot) = self.lookup_single_row(&edge.target).await?;
+                let (_, destination) = destination.nodes.get_index(slot).expect("resolved alias row");
+                validate_external_alias_actual(node, destination)?;
             } else if alias
                 && edge.kind == QueryEdgeKind::SelectorCondition
                 && node.label.crosses_external_package(&edge.target)
             {
                 // Loading follows selector keys and leaves condition-kind
                 // enforcement to configured analysis.
-                self.lookup_single(edge.target.dupe()).await?;
+                self.lookup_single_row(&edge.target).await?;
             }
             if matches!(
                 edge.kind,
@@ -1054,7 +1057,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     if (target_owner.canonical_repo, target_owner.package)
                         != (owner.canonical_repo, owner.package)
                     {
-                        self.visit_dependency_label(edge.target.dupe(), visit)
+                        self.visit_dependency_label(&edge.target, visit)
                             .await
                             .map_err(|error| {
                                 if error.is_preparation_restart() {

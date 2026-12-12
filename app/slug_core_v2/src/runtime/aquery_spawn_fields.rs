@@ -59,9 +59,18 @@ pub(super) fn write_spawn_fields(
         })?;
         row.field(7, |value| {
             value.sequence(segments.len(), |sequence| {
-                for segment in segments {
+                for (index, segment) in segments.iter().enumerate() {
+                    let argv_span = segment_ends.and_then(|ends| {
+                        all_arguments.get(*ends.get(index)?..*ends.get(index + 1)?)
+                    });
                     sequence.item(|value| {
-                        encode_segment(value, segment, min_param_file_size, &mut omissions)
+                        encode_segment(
+                            value,
+                            segment,
+                            argv_span,
+                            min_param_file_size,
+                            &mut omissions,
+                        )
                     })?;
                 }
                 Ok(())
@@ -103,10 +112,24 @@ pub(super) fn write_spawn_fields(
 fn encode_segment(
     value: GraphReceiptValue<'_>,
     segment: &RetainedCommandLineSegment,
+    argv_span: Option<&[String]>,
     min_param_file_size: Option<i32>,
     omissions: &mut SpawnFieldOmissions,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
     match segment {
+        RetainedCommandLineSegment::LiteralRun(words)
+            if argv_span.is_some_and(|span| {
+                words.len() == span.len()
+                    && words
+                        .iter()
+                        .map(|word| word.as_str())
+                        .eq(span.iter().map(String::as_str))
+            }) =>
+        {
+            // Field 2 already defines these bytes, and field 10 fixes this
+            // segment's exact contiguous range in the unspilled argv.
+            value.record(3, |_| Ok(()))
+        }
         RetainedCommandLineSegment::LiteralRun(words) => value.record(1, |row| {
             row.field(1, |value| {
                 texts(value, words.iter().map(|word| word.as_str()))
@@ -279,6 +302,45 @@ mod tests {
             assert_eq!(other.render_argv().unwrap(), argv);
             assert_ne!(digest.sha256, receipt(&other, &argv, None).0.sha256);
         }
+    }
+
+    #[test]
+    fn literal_segments_reuse_only_their_exact_argv_span() {
+        use slug_build_api_v2::NoopArgsDirectoryContext;
+
+        let env = [("A", "a"), ("B", "b")];
+        let spawn = spawn_segments(
+            env,
+            vec![RetainedCommandLineSegment::LiteralRun(
+                ["one".into(), "two".into(), "".into()].into(),
+            )],
+        );
+        let mut ends = Vec::new();
+        let argv = spawn
+            .render_argv_with_context_and_segment_ends(&NoopArgsDirectoryContext, |end| {
+                ends.push(end);
+            })
+            .unwrap();
+        assert_eq!(ends, [3, 6]);
+        let compact = receipt(&spawn, &argv, Some(&ends)).0;
+
+        // Same byte length, but the actual words disagree with the authored
+        // literal run. That run still has its complete, independently encoded body.
+        let mut mismatched = argv;
+        mismatched[4] = "TWO".into();
+        let literal = receipt(&spawn, &mismatched, Some(&ends)).0;
+        assert_eq!(
+            literal.encoded_bytes - compact.encoded_bytes,
+            12 + 3 * 9 + 6
+        );
+        assert_eq!(literal.visits - compact.visits, 2 + 3);
+        assert_ne!(literal.sha256, compact.sha256);
+
+        // Without its offsets the literal is encoded fully, even if the
+        // flattened argv contains the same consecutive words.
+        let no_span = receipt(&spawn, &spawn.render_argv().unwrap(), None);
+        assert!(no_span.1.args_segment_boundaries);
+        assert_ne!(no_span.0.sha256, compact.sha256);
     }
 
     #[test]
