@@ -52,7 +52,7 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         fragments = [
             {"name": topology._BAZEL_CORE_OPTIONS, "options": [
                 {"name": "compilation_mode", "value": "fastbuild"},
-                {"name": "experimental_exec_config", "value": "null"},
+                {"name": "experimental_exec_config", "value": topology._BAZEL_DEFAULT_EXEC_TRANSITION},
             ]},
             {"name": "user-defined"},
         ]
@@ -86,7 +86,7 @@ class ReleaseCqueryTopologyTest(unittest.TestCase):
         fragments[0]["options"][1]["value"] = "@@foreign//:defs.bzl%exec"
         with self.assertRaisesRegex(ValueError, "CoreOptions differ"):
             witness()
-        fragments[0]["options"][1]["value"] = "null"
+        fragments[0]["options"][1]["value"] = topology._BAZEL_DEFAULT_EXEC_TRANSITION
         results[0]["configuration"]["checksum"] = "1" * 64
         with self.assertRaisesRegex(ValueError, "native witness rule"):
             witness()

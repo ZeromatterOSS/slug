@@ -27,6 +27,7 @@ BAZEL_NO_CONFIG_RULES = {
     "@@platforms//os:os": "constraint_setting",
 }
 _BAZEL_CORE_OPTIONS = "com.google.devtools.build.lib.analysis.config.CoreOptions"
+_BAZEL_DEFAULT_EXEC_TRANSITION = "@_builtins//:common/builtin_exec_platforms.bzl%bazel_exec_transition"
 
 
 def bazel_no_config_witness(data: bytes):
@@ -67,8 +68,9 @@ def bazel_no_config_witness(data: bytes):
                 or not isinstance(option.get("value"), str) or option["name"] in checked):
             raise ValueError("invalid or duplicate Bazel NoConfig option")
         checked[option["name"]] = option["value"]
+    # The pinned Cquery JSON emits the built-in default for NoConfig.
     if (checked.get("compilation_mode") != "fastbuild"
-            or checked.get("experimental_exec_config") != "null"
+            or checked.get("experimental_exec_config") != _BAZEL_DEFAULT_EXEC_TRANSITION
             or "define" in checked):
         raise ValueError("Bazel NoConfig CoreOptions differ")
     found = set()

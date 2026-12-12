@@ -88,10 +88,10 @@ each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 `acbc959d6` passes O3 cold in 3,901.09 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
 Its 14-entry publication passes. Same-daemon warm clears the prior launcher refusal and is 29,111 bytes short at the generated TAR parser.
-The release comparison matches 4,027 actions, four configurations, 385,911 declared inputs and the exact 12-byte root RepoMappingManifest.
-Whole O3 Cquery passes in 1,093.58 s with eight sections, 445,068 retained-edge visits and 4,003 provider omissions.
-Cquery has zero missing paired nodes or edges, 40 extra nodes and 77 extra edges. Bazel has 13 unpaired NoConfig nodes and 87 incident edges.
-Query reaches 1,200 s at 35.23M visits. Grouped Aquery refuses 14,398 retained bytes short after the authorized Execute 1.
+At `35e4396ce`, 4,027 actions, four configurations, 385,911 inputs and the exact 12-byte root RepoMappingManifest match.
+Cquery passes O3 in 1,060.85 s with 17,996 nodes and 68,875 edges on each side. The four action-paired configurations have zero differences.
+Runfiles auxiliary omissions reach zero. The provider receipt retains 3,358 omissions. A separate Bazel probe identifies the fifth configuration as native NoConfig.
+Query reaches 1,200 s at 35.23M visits on `acbc959d6`. Grouped Aquery at `35e4396ce` is 15,975 retained bytes short at the gzip input and header reservation.
 Isolated `e296709ab` accepts 4,027 action rows and projects 319 Rustc parameter lines at argv 191. Authored Args exceed its 64 MiB receipt.
 Thirty-four O3 checks cover native NoConfig, C++ field coverage and archive credit handoff.
 
