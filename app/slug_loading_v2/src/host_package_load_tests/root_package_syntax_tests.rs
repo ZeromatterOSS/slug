@@ -237,6 +237,124 @@ fn names(value: &ObservedHostPackageOutcome) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn observed_root_build_siblings_join_path_needs_and_keep_authored_order() {
+    const BUILD: &str = concat!(
+        "load(':z.bzl', 'Z')\n",
+        "load(':a.bzl', 'A')\n",
+        "load(':m.bzl', 'M')\n",
+        "print('BUILD')\n",
+        "filegroup(name=Z)\n",
+        "filegroup(name=A)\n",
+        "filegroup(name=M)\n",
+    );
+    const CHILDREN: [(&str, &str); 3] = [
+        ("z.bzl", "print('Z')\nZ='zed'\n"),
+        ("a.bzl", "print('A')\nA='alpha'\n"),
+        ("m.bzl", "print('M')\nM='middle'\n"),
+    ];
+
+    let dice = host_fixture_dice();
+    let tracker = Arc::new(EventTracker::default());
+    let key = observed_package_key();
+    let demands = CHILDREN.map(|(name, _)| {
+        EpochBuilder::demand(
+            &format!("/workspace/pkg/{name}"),
+            PathObservationOperation::FileBytes,
+        )
+    });
+    let full = EpochBuilder::workspace_sources("", BUILD, &CHILDREN, 945).build();
+    let cold = |mut builder: EpochBuilder, missing: &[PathObservationDemand]| {
+        for demand in missing {
+            assert!(builder.entries.shift_remove(demand).is_some());
+        }
+        builder.build()
+    };
+    let cold_state = cold(
+        EpochBuilder::workspace_sources("", BUILD, &CHILDREN, 945),
+        &demands,
+    );
+    // Use a separate engine to exercise passive loading without cached siblings.
+    let passive_dice = host_fixture_dice();
+    let mut passive = transaction(&passive_dice, cold_state.dupe(), false, None).await;
+    let outcome = passive.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Need(need) = outcome else {
+        panic!("passive root BUILD must defer on the first missing sibling: {outcome:?}");
+    };
+    assert_eq!(
+        need.only_path_observations().unwrap().demands(),
+        &demands[..1]
+    );
+    drop(passive);
+
+    let mut tx = transaction(&dice, cold_state, true, Some(tracker.dupe())).await;
+    let need = tx.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Need(need) = need else {
+        panic!("missing sibling bytes must defer the root BUILD");
+    };
+    let expected = slug_workspace_v2::NeedPathObservations::try_from_iter(demands.clone()).unwrap();
+    assert_eq!(
+        need.only_path_observations().unwrap().demands(),
+        expected.demands()
+    );
+    assert!(
+        tracker
+            .take()
+            .iter()
+            .all(|row| row.batch.is_none() || row.key != key.to_string())
+    );
+    drop(tx);
+
+    let mut broken = CHILDREN;
+    broken[2].1 = "M =\n";
+    let state = cold(
+        EpochBuilder::workspace_sources("", BUILD, &broken, 946),
+        &demands[..2],
+    );
+    let mut tx = transaction(&dice, state, true, Some(tracker.dupe())).await;
+    let outcome = tx.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Need(need) = outcome else {
+        panic!("later bad load must wait behind earlier byte Needs: {outcome:?}");
+    };
+    let expected =
+        slug_workspace_v2::NeedPathObservations::try_from_iter(demands[..2].iter().cloned())
+            .unwrap();
+    assert_eq!(
+        need.only_path_observations().unwrap().demands(),
+        expected.demands()
+    );
+    drop(tx);
+    tracker.take();
+
+    let mut tx = transaction(&dice, full.dupe(), true, Some(tracker.dupe())).await;
+    let outcome = tx.compute(&key).await.unwrap();
+    let observed = observed_package(&outcome);
+    assert_eq!(names(&outcome), ["zed", "alpha", "middle"]);
+    for (demand, result) in observed.observations().observations() {
+        assert_eq!(result, full.get(demand).unwrap());
+    }
+    // Earlier versions can share equal metadata. These sibling bytes are
+    // newly admitted inputs for the completed package.
+    for demand in &demands {
+        assert!(Arc::ptr_eq(
+            observed.observations().get(demand).unwrap(),
+            full.get(demand).unwrap()
+        ));
+    }
+    assert_eq!(
+        tracker
+            .take()
+            .iter()
+            .filter(|row| row.key == key.to_string()
+                || row.key.starts_with("observed-host-bzl-module:"))
+            .filter_map(|row| row.batch.as_ref())
+            .map(event_texts)
+            .filter(|events| !events.is_empty())
+            .collect::<Vec<_>>(),
+        [vec!["Z"], vec!["A"], vec!["M"], vec!["BUILD"]]
+    );
+}
+
+#[tokio::test]
 async fn observed_root_package_syntax_reuses_across_child_need_and_source_revisions() {
     let dice = host_fixture_dice();
     let tracker = Arc::new(SyntaxTracker::default());

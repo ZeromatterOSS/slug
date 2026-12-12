@@ -5987,6 +5987,21 @@ fn merge_root_package_observations(
 
 type RootPackageModuleOutcome = Result<FrozenBzlModule, RootPackageLoadDriverOutcome>;
 
+struct RootPackageChildBreak(RootPackageLoadDriverOutcome);
+
+impl crate::path_need_lookahead::PathNeedBreak for RootPackageChildBreak {
+    fn into_need(self) -> Result<SourcePreparationNeeds, Self> {
+        match self.0 {
+            SourcePreparationOutcome::Need(need) => Ok(need),
+            other => Err(Self(other)),
+        }
+    }
+
+    fn from_need(need: SourcePreparationNeeds) -> Self {
+        Self(SourcePreparationOutcome::Need(need))
+    }
+}
+
 fn root_package_load_terminal(
     error: RootPackageLoadErrorInner,
     observations: &PathObservationEpoch,
@@ -6459,61 +6474,78 @@ async fn compute_root_package(
     let loads_timer = Work::timer(work.as_ref(), Phase::RootLoads);
     let mut loaded_modules = Vec::new();
     let mut build_origin = None;
+    // Passive loading presents child prints directly. Speculative siblings
+    // require captured events so only the settled closure presents them.
+    let mut lookahead = (mode == HostPackageLoadMode::Observed && capture_events)
+        .then(crate::path_need_lookahead::HomogeneousPathLookahead::new);
     for load in loads.iter().map(String::as_str) {
-        let resolved = match resolve_root_package_direct_load(&key.package, &load) {
-            Ok(label) => label,
-            Err(error) => {
-                return Ok(root_package_driver_complete(
-                    Err(RootPackageLoadError::new(
-                        RootPackageLoadErrorInner::LoadLabel {
-                            package: key.package.clone(),
-                            error,
-                        },
-                    )),
-                    observations,
-                ));
-            }
-        };
-        let origin =
-            root_package_load_origin(&mut build_origin, &key.package, source.relative_path());
-        let module = match resolved {
-            RootPackageDirectLoad::Root(label) => {
-                load_root_package_host_bzl(key, ctx, mode, label, origin, &load, &mut observations)
-                    .await
-            }
-            RootPackageDirectLoad::External {
-                apparent_repo,
-                label,
-            } => match load_root_package_external_route(
-                key,
-                ctx,
-                mode,
-                &apparent_repo,
-                &load,
-                &mut observations,
-            )
-            .await
-            {
-                Ok(route) => {
-                    load_root_package_external_bzl(
-                        ctx,
-                        mode,
-                        route,
-                        label,
-                        origin,
-                        &load,
-                        &mut observations,
-                    )
-                    .await
+        if lookahead.as_ref().is_some_and(|window| !window.can_inspect_next()) {
+            break;
+        }
+        let result = async {
+            let resolved = resolve_root_package_direct_load(&key.package, load).map_err(|error| {
+                root_package_load_terminal(
+                    RootPackageLoadErrorInner::LoadLabel {
+                        package: key.package.clone(),
+                        error,
+                    },
+                    &observations,
+                )
+            })?;
+            let origin =
+                root_package_load_origin(&mut build_origin, &key.package, source.relative_path());
+            let module = match resolved {
+                RootPackageDirectLoad::Root(label) => {
+                    load_root_package_host_bzl(key, ctx, mode, label, origin, load, &mut observations)
+                        .await
                 }
-                Err(outcome) => Err(outcome),
-            },
-        };
-        let module = match module {
-            Ok(module) => module,
-            Err(outcome) => return Ok(outcome),
-        };
-        loaded_modules.push((load, module));
+                RootPackageDirectLoad::External {
+                    apparent_repo,
+                    label,
+                } => match load_root_package_external_route(
+                    key,
+                    ctx,
+                    mode,
+                    &apparent_repo,
+                    load,
+                    &mut observations,
+                )
+                .await
+                {
+                    Ok(route) => {
+                        load_root_package_external_bzl(
+                            ctx,
+                            mode,
+                            route,
+                            label,
+                            origin,
+                            load,
+                            &mut observations,
+                        )
+                        .await
+                    }
+                    Err(outcome) => Err(outcome),
+                },
+            }?;
+            loaded_modules.push((load, module));
+            Ok(())
+        }
+        .await;
+        if let Some(window) = &mut lookahead {
+            let observation = window.observe(ctx, result.map_err(RootPackageChildBreak));
+            #[cfg(test)]
+            crate::path_need_lookahead::assert_observer_layout(&observation);
+            if let ControlFlow::Break(RootPackageChildBreak(outcome)) = observation.await {
+                return Ok(outcome);
+            }
+        } else if let Err(outcome) = result {
+            return Ok(outcome);
+        }
+    }
+    if let Some(window) = lookahead
+        && let Err(RootPackageChildBreak(outcome)) = window.finish::<RootPackageChildBreak>()
+    {
+        return Ok(outcome);
     }
     drop(loads_timer);
     let _eval_timer = Work::timer(work.as_ref(), Phase::RootEvaluation);
