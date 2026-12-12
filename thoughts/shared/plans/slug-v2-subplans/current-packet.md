@@ -88,7 +88,7 @@ each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 At `0d1a098a6`, O3 Build has 2,571 cold misses and zero direct-local actions.
 CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
-Warm archive preparation is 81,268 retained bytes short. The scratch retires.
+Warm rooted Delete is 81,268 retained bytes short. The scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
 Query times out after 32.6M visits. Cquery exhausts the artifact definition work limit.

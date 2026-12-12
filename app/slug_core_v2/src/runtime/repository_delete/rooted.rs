@@ -4,6 +4,7 @@
 use std::io;
 
 use super::*;
+use crate::runtime::dice::source_service::SourceBufferReservation;
 use crate::runtime::repository_root_io::RootIo;
 
 #[derive(Clone, Copy)]
@@ -23,19 +24,41 @@ struct Row {
     inode: u64,
 }
 
-// Unlike the legacy live DFS frontier, this plan retains all paths and rows
-// until complete discovery succeeds. Prepay both old/new allocation peaks when
-// either Vec grows, plus fixed rooted directory/path/syscall scratch. This is
-// positive modeled buffer credit, not allocator/kernel overhead or an RSS claim.
-// On 64-bit Linux Row is24 bytes and this bound is14MiB+64KiB, below the existing
-// 16MiB source buffer bank. No source-service limit is raised by this consumer.
-const ROOTED_FRONTIER_CREDIT: usize =
-    2 * (MAX_ENTRIES * std::mem::size_of::<Row>() + MAX_PATH_BYTES) + 64 * 1024;
+// Rooted path/syscall and directory scratch. Each owned plan buffer
+// precharges its actual capacity separately, including reallocation overlap.
+const ROOTED_SCRATCH: usize = 64 * 1024;
 
 #[derive(Default)]
 struct Plan {
     rows: Vec<Row>,
     paths: Vec<u8>,
+    rows_credit: Option<SourceBufferReservation>,
+    paths_credit: Option<SourceBufferReservation>,
+}
+
+fn grow<T>(
+    values: &mut Vec<T>,
+    credit: &mut Option<SourceBufferReservation>,
+    capacity: usize,
+    scope: Option<&Arc<SourceServiceScope>>,
+) -> Result<(), ArchiveMaterializationError> {
+    let bytes = capacity
+        .checked_mul(std::mem::size_of::<T>())
+        .ok_or_else(|| spec("rooted deletion plan size overflow"))?;
+    // Keep the old allocation charged until reserve_exact has released it.
+    let next = source_service::buffer(scope, bytes)
+        .map_err(ArchiveMaterializationError::materialization)?;
+    values
+        .try_reserve_exact(capacity - values.len())
+        .map_err(io_error)?;
+    if values.capacity() > capacity {
+        // On this refusal both tables' reservations are still live. Retire
+        // the unexpected allocation before either reservation can drop.
+        *values = Vec::new();
+        return Err(io_error("rooted deletion plan capacity exceeds admission"));
+    }
+    *credit = next;
+    Ok(())
 }
 
 impl Plan {
@@ -46,6 +69,7 @@ impl Plan {
         parent: &str,
         name: Option<&str>,
         metadata: &libc::stat,
+        scope: Option<&Arc<SourceServiceScope>>,
     ) -> Result<(), ArchiveMaterializationError> {
         let kind = admitted_kind(metadata)?;
         let length = parent
@@ -72,9 +96,7 @@ impl Plan {
                 .saturating_mul(2)
                 .max(4)
                 .min(MAX_ENTRIES);
-            self.rows
-                .try_reserve_exact(capacity - self.rows.len())
-                .map_err(io_error)?;
+            grow(&mut self.rows, &mut self.rows_credit, capacity, scope)?;
         }
         if next_bytes > self.paths.capacity() {
             let capacity = self
@@ -84,9 +106,7 @@ impl Plan {
                 .max(next_bytes)
                 .max(256)
                 .min(MAX_PATH_BYTES);
-            self.paths
-                .try_reserve_exact(capacity - self.paths.len())
-                .map_err(io_error)?;
+            grow(&mut self.paths, &mut self.paths_credit, capacity, scope)?;
         }
         let offset = self.paths.len() as u32;
         self.paths.extend_from_slice(parent.as_bytes());
@@ -153,8 +173,7 @@ pub(super) fn delete_at(
 ) -> Result<bool, ArchiveMaterializationError> {
     validate_relative(relative)?;
     check(active, scope)?;
-    // Reserve before constructing either retained Vec or invoking rooted IO.
-    let _frontier_credit = source_service::buffer(scope, ROOTED_FRONTIER_CREDIT)
+    let _scratch = source_service::buffer(scope, ROOTED_SCRATCH)
         .map_err(ArchiveMaterializationError::materialization)?;
     for (index, byte) in relative.bytes().enumerate() {
         if byte != b'/' {
@@ -183,7 +202,7 @@ pub(super) fn delete_at(
         Err(error) => return Err(io_error(error)),
     };
     let mut plan = Plan::default();
-    plan.push(relative, None, &metadata)?;
+    plan.push(relative, None, &metadata, scope)?;
     let mut cursor = 0usize;
     let mut path_scratch = [0u8; 4096];
     while cursor < plan.rows.len() {
@@ -218,7 +237,7 @@ pub(super) fn delete_at(
                 // Charge every discovered descendant before retaining its path
                 // or row, including leaves and nodes later found unsupported.
                 work.visit(length)?;
-                plan.push(parent, Some(name), metadata)
+                plan.push(parent, Some(name), metadata, scope)
             })();
             match result {
                 Ok(()) => Ok(()),

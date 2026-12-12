@@ -264,7 +264,8 @@ fn rooted_delete_frontier_credits_release_on_success_refusal_and_cancellation() 
     let fixture = tempfile::tempdir().unwrap();
     let descriptor = File::open(fixture.path()).unwrap();
     let root = RootIo::new(&descriptor, limits()).unwrap();
-    let resources = scope(fixture.path(), None);
+    let small_plan = ROOTED_SCRATCH + 4 * std::mem::size_of::<Row>() + 256;
+    let resources = scope(fixture.path(), Some(small_plan));
     fs::create_dir_all(fixture.path().join("tree/child")).unwrap();
     fs::write(fixture.path().join("tree/child/file"), b"body").unwrap();
     assert!(
@@ -278,10 +279,7 @@ fn rooted_delete_frontier_credits_release_on_success_refusal_and_cancellation() 
         .unwrap()
     );
     assert_eq!(resources.snapshot().live_buffer_bytes, 0);
-    assert_eq!(
-        resources.snapshot().peak_buffer_bytes,
-        ROOTED_FRONTIER_CREDIT
-    );
+    assert_eq!(resources.snapshot().peak_buffer_bytes, small_plan);
     fs::create_dir_all(fixture.path().join("tree/child")).unwrap();
     fs::write(fixture.path().join("tree/child/file"), b"body").unwrap();
     let calls = Cell::new(0usize);
@@ -305,7 +303,7 @@ fn rooted_delete_frontier_credits_release_on_success_refusal_and_cancellation() 
         fs::read(fixture.path().join("tree/child/file")).unwrap(),
         b"body"
     );
-    let refused = scope(fixture.path(), Some(ROOTED_FRONTIER_CREDIT - 1));
+    let refused = scope(fixture.path(), Some(small_plan - 1));
     assert!(
         delete_at(
             &root,
@@ -317,7 +315,10 @@ fn rooted_delete_frontier_credits_release_on_success_refusal_and_cancellation() 
         .is_err()
     );
     assert_eq!(refused.snapshot().live_buffer_bytes, 0);
-    assert_eq!(refused.snapshot().peak_buffer_bytes, 0);
+    assert_eq!(
+        refused.snapshot().peak_buffer_bytes,
+        ROOTED_SCRATCH + 4 * std::mem::size_of::<Row>()
+    );
     assert_eq!(
         fs::read(fixture.path().join("tree/child/file")).unwrap(),
         b"body"
@@ -334,4 +335,71 @@ fn rooted_delete_frontier_credits_release_on_success_refusal_and_cancellation() 
         .is_err()
     );
     assert_eq!(resources.snapshot().live_buffer_bytes, 0);
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[test]
+fn rooted_delete_admits_small_plan_and_refuses_growth_before_unlink() {
+    use crate::runtime::dice::source_service::InstalledCommandClock;
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceWorkBudget;
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let descriptor = File::open(fixture.path()).unwrap();
+    let root = RootIo::new(&descriptor, limits()).unwrap();
+    let limit = 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(limit, 8, 1024 * 1024).unwrap(),
+    )
+    .unwrap();
+    let scope = SourceServiceScope::new_installed_command(
+        slug_workspace_v2::NormalizedAbsolutePath::new(fixture.path()).unwrap(),
+        SourceServiceLimits::default(),
+        SourceWorkBudget::staged_cquery_qualification(),
+        bank.clone(),
+        InstalledCommandClock::BootstrapConfiguredGraph,
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let guard = std::mem::size_of::<SourceBufferReservation>();
+    let small_plan = ROOTED_SCRATCH + 4 * std::mem::size_of::<Row>() + 256 + 3 * guard;
+    let growth = 8 * std::mem::size_of::<Row>() + guard;
+    let fill = bank.reserve(limit - small_plan - growth + 1 - baseline, 0, 0).unwrap();
+    let filled = bank.snapshot().retained_bytes;
+
+    fs::write(fixture.path().join("small"), b"leaf").unwrap();
+    assert!(
+        delete_at(&root, "small", &mut DeleteWork::default(), &|| true, Some(&scope)).unwrap()
+    );
+    assert!(!fixture.path().join("small").exists());
+    assert_eq!(bank.snapshot().retained_bytes, filled);
+
+    fs::create_dir(fixture.path().join("whole")).unwrap();
+    for name in ["a", "b", "c", "d"] {
+        fs::write(fixture.path().join("whole").join(name), name).unwrap();
+    }
+    assert!(
+        delete_at(&root, "whole", &mut DeleteWork::default(), &|| true, Some(&scope)).is_err()
+    );
+    assert_eq!(
+        scope.first_error(),
+        Some(SourceServiceError::RetainedBytes {
+            used: (limit - growth + 1) as u64,
+            requested: growth as u64,
+            limit: limit as u64,
+        })
+    );
+    for name in ["a", "b", "c", "d"] {
+        assert_eq!(
+            fs::read(fixture.path().join("whole").join(name)).unwrap(),
+            name.as_bytes()
+        );
+    }
+    assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+    assert_eq!(bank.snapshot().retained_bytes, filled);
+    drop(fill);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
