@@ -2,6 +2,8 @@
 //! Definition ordinals preserve aliases across the roots and actions. Native
 //! guards stay local to the receipt and their addresses never enter its bytes.
 
+use std::mem::size_of;
+
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -91,10 +93,136 @@ impl std::fmt::Display for CppOmissionSite {
 
 const INPUT_ROLES: [&str; 5] = ["mandatory", "cache_key", "declared", "builtin", "prunable"];
 
+const ACTION: usize = MAX_NODES;
+const NO_LINK: u16 = u16::MAX;
+const MISSING: u8 = 1;
+const PRIOR: u8 = 2;
+const UNKNOWN: u8 = 4;
+
+struct CoverageNode {
+    mask: u8,
+    incoming: u16,
+}
+
+impl Default for CoverageNode {
+    fn default() -> Self {
+        Self {
+            mask: 0,
+            incoming: NO_LINK,
+        }
+    }
+}
+
+struct CoverageLink {
+    parent: u16,
+    next: u16,
+}
+
+/// Writer-side product over the exact descriptor references. Completed earlier
+/// definitions are closed, so only fresh references need temporary links.
+struct RecipeCoverage {
+    nodes: Vec<CoverageNode>,
+    links: Vec<CoverageLink>,
+    pending: Vec<(u16, u8)>,
+    first: usize,
+    parent: usize,
+    exhausted: bool,
+}
+
+impl RecipeCoverage {
+    fn fixed_bytes() -> usize {
+        (MAX_NODES + 1) * (size_of::<CoverageNode>() + 3 * size_of::<(u16, u8)>())
+            + size_of::<Self>()
+    }
+
+    fn new(bytes: usize) -> Option<Self> {
+        fn reserve<T>(count: usize) -> Option<Vec<T>> {
+            let mut rows = Vec::new();
+            rows.try_reserve_exact(count).ok()?;
+            (rows.capacity() == count).then_some(rows)
+        }
+        let links = bytes.checked_sub(Self::fixed_bytes())? / size_of::<CoverageLink>();
+        // A u16 index is sufficient for every definition and link. The
+        // largest index is reserved for a missing link.
+        let links = reserve(links.min(NO_LINK as usize))?;
+        let mut nodes = reserve(MAX_NODES + 1)?;
+        nodes.resize_with(MAX_NODES + 1, CoverageNode::default);
+        Some(Self {
+            nodes,
+            links,
+            pending: reserve(3 * (MAX_NODES + 1))?,
+            first: 0,
+            parent: ACTION,
+            exhausted: false,
+        })
+    }
+
+    fn begin(&mut self, first: usize) {
+        self.first = first;
+        self.parent = ACTION;
+        self.nodes[ACTION] = CoverageNode::default();
+        self.links.clear();
+        self.pending.clear();
+        self.exhausted = false;
+    }
+
+    fn reference(&mut self, child: usize) {
+        if child < self.first {
+            let child = self.nodes[child].mask;
+            if child != 0 {
+                self.nodes[self.parent].mask |= child | PRIOR;
+            }
+        } else if self.links.len() == self.links.capacity() {
+            self.exhausted = true;
+        } else {
+            let node = &mut self.nodes[child];
+            self.links.push(CoverageLink {
+                parent: self.parent as u16,
+                next: node.incoming,
+            });
+            node.incoming = (self.links.len() - 1) as u16;
+        }
+    }
+
+    fn finish(&mut self, end: usize) {
+        if self.exhausted {
+            for node in &mut self.nodes[self.first..end] {
+                node.mask = UNKNOWN;
+            }
+            self.nodes[ACTION].mask = UNKNOWN;
+            return;
+        }
+        for id in self.first..end {
+            let mask = self.nodes[id].mask;
+            if mask != 0 {
+                self.pending.push((id as u16, mask));
+            }
+        }
+        // Each bit changes at most once per node. Propagation tolerates
+        // arbitrary ordinal order and needs no recursive re-walk.
+        let mut cursor = 0;
+        while let Some(&(id, bits)) = self.pending.get(cursor) {
+            cursor += 1;
+            let mut link = self.nodes[id as usize].incoming;
+            while link != NO_LINK {
+                let edge = &self.links[link as usize];
+                let node = &mut self.nodes[edge.parent as usize];
+                let added = bits & !node.mask;
+                if added != 0 {
+                    node.mask |= added;
+                    self.pending.push((edge.parent, added));
+                }
+                link = edge.next;
+            }
+        }
+    }
+}
+
 pub(super) struct CppValues {
     nodes: SmallMap<Key, Node>,
     depset_occurrences: SmallMap<AnalysisDepsetOccurrence, ()>,
     written: usize,
+    coverage: Option<RecipeCoverage>,
     original: Option<CppOmissionSite>,
     native: Option<CppOmissionSite>,
     files_to_run: Option<CppOmissionSite>,
@@ -102,7 +230,7 @@ pub(super) struct CppValues {
 
 impl CppValues {
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
-        SmallMap::<Key, Node>::storage_bytes_for_capacity(MAX_NODES)
+        let table_bytes = SmallMap::<Key, Node>::storage_bytes_for_capacity(MAX_NODES)
             .zip(SmallMap::<AnalysisDepsetOccurrence, ()>::storage_bytes_for_capacity(MAX_NODES))
             .and_then(|(nodes, occurrences)| nodes.checked_add(occurrences))
             .filter(|&bytes| bytes <= MAX_SCRATCH)
@@ -111,10 +239,33 @@ impl CppValues {
             nodes: SmallMap::with_capacity(MAX_NODES),
             depset_occurrences: SmallMap::with_capacity(MAX_NODES),
             written: 0,
+            coverage: RecipeCoverage::new(MAX_SCRATCH - table_bytes),
             original: None,
             native: None,
             files_to_run: None,
         })
+    }
+
+    pub(super) fn recipe_omission(&self) -> Option<&'static str> {
+        let mask = self
+            .coverage
+            .as_ref()
+            .map_or(UNKNOWN, |proof| proof.nodes[ACTION].mask);
+        if mask & UNKNOWN != 0 {
+            Some("cpp_compile_recipe_proof_unavailable")
+        } else if mask & PRIOR != 0 {
+            Some("cpp_compile_prior_descriptor")
+        } else if mask != 0 {
+            Some("cpp_compile_retained_recipe")
+        } else {
+            None
+        }
+    }
+
+    fn mark_omission(&mut self) {
+        if let Some(proof) = &mut self.coverage {
+            proof.nodes[proof.parent].mask |= MISSING;
+        }
     }
 
     pub(super) fn take_omission_sites(&mut self) -> impl Iterator<Item = CppOmissionSite> {
@@ -134,7 +285,10 @@ impl CppValues {
         context: &AnalysisValue,
         input_roles: [&ArtifactInputs; 5],
     ) -> Written {
-        value.record(1, |row| {
+        if let Some(proof) = &mut self.coverage {
+            proof.begin(self.written);
+        }
+        let result = value.record(1, |row| {
             row.field(1, |value| self.variable_ref(value, variables))?;
             row.field(2, |value| self.value(value, context))?;
             row.field(3, |value| {
@@ -152,6 +306,9 @@ impl CppValues {
                 value.record(1, |definitions| {
                     while let Some((_, node)) = self.nodes.get_index(self.written) {
                         let node = node.clone();
+                        if let Some(proof) = &mut self.coverage {
+                            proof.parent = self.written;
+                        }
                         definitions.field(self.written as u16 + 1, |value| {
                             self.definition(value, &node)
                         })?;
@@ -160,7 +317,13 @@ impl CppValues {
                     Ok(())
                 })
             })
-        })
+        });
+        if result.is_ok()
+            && let Some(proof) = &mut self.coverage
+        {
+            proof.finish(self.written);
+        }
+        result
     }
 
     fn input_sources(
@@ -183,6 +346,7 @@ impl CppValues {
                     // Preserve the file DAG even for synthetic provider
                     // roles. Launch/support semantics remain unprojected.
                     ArtifactInputSource::FilesToRun(provider) => {
+                        self.mark_omission();
                         let support = provider.support.is_some();
                         self.files_to_run.get_or_insert_with(|| {
                             let launch = match (provider.executable().is_some(), support) {
@@ -230,6 +394,9 @@ impl CppValues {
                 id
             }
         };
+        if let Some(proof) = &mut self.coverage {
+            proof.reference(id);
+        }
         value.record(1, |row| row.field(1, |value| value.u32(id as u32)))
     }
 
@@ -326,6 +493,7 @@ impl CppValues {
                     _ => value_type,
                 };
                 self.native.get_or_insert(CppOmissionSite::Native(site));
+                self.mark_omission();
                 value.record(7, |row| row.field(1, |value| value.text(value_type)))
             }
         }
@@ -346,6 +514,7 @@ impl CppValues {
                     _ => value_type,
                 };
                 self.original.get_or_insert(CppOmissionSite::Original(site));
+                self.mark_omission();
                 value.record(8, |row| row.field(1, |value| value.text(value_type)))
             }
         }
@@ -613,43 +782,111 @@ fn cpp_value_omissions_record_first_sites_during_existing_definition_walk() {
     let input = ArtifactInputs::new(vec![ArtifactInputSource::FilesToRun(
         FilesToRunProvider::single_executable_without_support(AnalysisArtifact::Source(executable)),
     )]);
-    let mut writer = GraphReceiptWriter::new(
-        GraphReceiptVerb::Aquery,
-        "cpp_omission_sites_test",
-        GraphReceiptLimits::new(2, 1024, 8192, 16),
-    )
-    .unwrap();
-    let mut values = CppValues::new().unwrap();
-    let files_to_run = CppOmissionSite::FilesToRun {
-        role: "cache_key",
-        launch: "executable",
-    };
-    for (ordinal, expected) in [
-        (
-            1,
-            &[
-                CppOmissionSite::Original("list"),
-                CppOmissionSite::Native("root"),
-                files_to_run,
-            ][..],
-        ),
-        (2, &[files_to_run][..]),
-    ] {
-        writer
-            .record(ordinal, |row| {
-                row.field(1, |value| {
-                    values.write(
-                        value,
-                        &vars,
-                        &context,
-                        [&empty, &input, &empty, &empty, &empty],
-                    )
+    let fresh_parent = AnalysisValue::tuple(vec![context.clone()]);
+    let complete = AnalysisValue::tuple(vec![AnalysisValue::boolean(true)]);
+    let capture = |with_proof: bool| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "cpp_omission_sites_test",
+            GraphReceiptLimits::new(4, 1024, 8192, 16),
+        )
+        .unwrap();
+        let mut values = CppValues::new().unwrap();
+        if !with_proof {
+            values.coverage = None;
+        }
+        let files_to_run = CppOmissionSite::FilesToRun {
+            role: "cache_key",
+            launch: "executable",
+        };
+        for (ordinal, context, cache_key, expected_sites, omission) in [
+            (
+                1,
+                &context,
+                &input,
+                &[
+                    CppOmissionSite::Original("list"),
+                    CppOmissionSite::Native("root"),
+                    files_to_run,
+                ][..],
+                Some("cpp_compile_retained_recipe"),
+            ),
+            (
+                2,
+                &context,
+                &empty,
+                &[][..],
+                Some("cpp_compile_prior_descriptor"),
+            ),
+            (
+                3,
+                &fresh_parent,
+                &empty,
+                &[][..],
+                Some("cpp_compile_prior_descriptor"),
+            ),
+            (4, &complete, &empty, &[][..], None),
+        ] {
+            writer
+                .record(ordinal, |row| {
+                    row.field(1, |value| {
+                        values.write(
+                            value,
+                            &vars,
+                            context,
+                            [&empty, cache_key, &empty, &empty, &empty],
+                        )
+                    })
                 })
-            })
-            .unwrap();
-        assert_eq!(values.take_omission_sites().collect::<Vec<_>>(), expected);
-    }
-    assert_eq!(writer.finish().unwrap().rows, 2);
+                .unwrap();
+            assert_eq!(
+                values.take_omission_sites().collect::<Vec<_>>(),
+                expected_sites
+            );
+            assert_eq!(
+                values.recipe_omission(),
+                if with_proof {
+                    omission
+                } else {
+                    Some("cpp_compile_recipe_proof_unavailable")
+                }
+            );
+        }
+        writer.finish().unwrap()
+    };
+    assert_eq!(capture(true), capture(false));
+}
+
+#[test]
+fn cpp_recipe_coverage_link_boundary_preserves_existing_proofs() {
+    let bytes = RecipeCoverage::fixed_bytes() + size_of::<CoverageLink>();
+    assert!(RecipeCoverage::new(RecipeCoverage::fixed_bytes() - 1).is_none());
+    let mut proof = RecipeCoverage::new(bytes).unwrap();
+    proof.begin(0);
+    proof.reference(0);
+    proof.nodes[0].mask = MISSING;
+    proof.finish(1);
+    assert_eq!(proof.nodes[ACTION].mask, MISSING);
+    assert_eq!(proof.links.len(), 1);
+
+    // The additional edge makes only this proof unavailable. The existing
+    // definition remains known and is checked on a later independent row.
+    proof.begin(1);
+    proof.reference(1);
+    proof.reference(2);
+    proof.finish(3);
+    assert_eq!(proof.nodes[ACTION].mask, UNKNOWN);
+    assert_eq!(proof.nodes[1].mask, UNKNOWN);
+    assert_eq!(proof.nodes[0].mask, MISSING);
+
+    proof.begin(3);
+    proof.reference(0);
+    proof.finish(3);
+    assert_eq!(proof.nodes[ACTION].mask, MISSING | PRIOR);
+    proof.begin(3);
+    proof.reference(1);
+    proof.finish(3);
+    assert_eq!(proof.nodes[ACTION].mask, UNKNOWN | PRIOR);
 }
 
 #[test]

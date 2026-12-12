@@ -753,8 +753,8 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
     let owner = cpp_owner(evaluation);
     let data = owner.actions()[1].cpp_compile_spec().unwrap().data();
     let member = ArtifactInputs::new(vec![ArtifactInputSource::Direct(data.source.clone())]);
-    let project = |data: CppCompileData| {
-        let changed = cpp_replaced(evaluation, cpp_node(owner, vec![cpp_spec(data)], true));
+    let project = |node, omission: Option<&str>| {
+        let changed = cpp_replaced(evaluation, node);
         let declarations = declarations(&changed).unwrap();
         let mut fields = declarations.action_fields();
         let text = render_aquery_text_with_fields(
@@ -769,8 +769,12 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
         assert_eq!(text, cpp_text(&changed, AqueryScope::Deps));
         let terminal = declarations.terminal_json(fields, &changed).unwrap();
         assert!(terminal.contains(r#""extra_cpp_input_sources_unprojected":0"#));
-        assert!(terminal.contains(r#""other_action_fields_unprojected":1"#));
-        assert!(terminal.contains(r#""reason":"cpp_compile_retained_recipe""#));
+        if let Some(reason) = omission {
+            assert!(terminal.contains(r#""other_action_fields_unprojected":1"#));
+            assert!(terminal.contains(&format!(r#""reason":"{reason}""#)));
+        } else {
+            assert!(terminal.contains(r#""other_action_fields_unprojected":0"#));
+        }
         let digest = |section| {
             terminal
                 .lines()
@@ -789,14 +793,15 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
             digest("aquery_action_fields"),
         )
     };
+    let closed = |data| project(cpp_node(owner, vec![cpp_spec(data)], true), None);
     let mut builtin = data.clone();
     builtin.construction.builtin_inputs = member.clone();
     builtin.construction.additional_prunable_inputs = ArtifactInputs::new(Vec::new());
     let mut prunable = data.clone();
     prunable.construction.builtin_inputs = ArtifactInputs::new(Vec::new());
     prunable.construction.additional_prunable_inputs = member;
-    let (builtin_text, builtin_declarations, builtin_fields) = project(builtin);
-    let (prunable_text, prunable_declarations, prunable_fields) = project(prunable);
+    let (builtin_text, builtin_declarations, builtin_fields) = closed(builtin);
+    let (prunable_text, prunable_declarations, prunable_fields) = closed(prunable);
     assert_eq!(builtin_text, prunable_text);
     assert_ne!(builtin_declarations, prunable_declarations);
     assert_ne!(builtin_fields, prunable_fields);
@@ -837,11 +842,40 @@ async fn cpp_compile_aquery_receipt_preserves_auxiliary_input_roles() {
     split.construction.declared_headers = ArtifactInputs::new(vec![ArtifactInputSource::Depset(
         RetainedArtifactInputs::new(separate).unwrap(),
     )]);
-    let (shared_text, shared_declarations, shared_fields) = project(data.clone());
-    let (split_text, split_declarations, split_fields) = project(split);
+    let shared = cpp_node(owner, vec![cpp_spec(data.clone())], true);
+    let context = shared.actions()[0].context();
+    let adjusted = ConfiguredActionOwnerContext::new(
+        context.owner().clone(),
+        ConfiguredExecGroup::Default,
+        context.execution_platform().unwrap().clone(),
+        PlatformSemanticFact {
+            exec_properties: Arc::from([
+                ("owner-only".into(), "a b".into()),
+                ("shared".into(), "different-raw-value".into()),
+            ]),
+            missing_toolchain_error: None,
+        },
+        &std::collections::BTreeMap::from([("shared".to_owned(), "owner-value".to_owned())]),
+        &Default::default(),
+        Vec::new(),
+        None,
+        ConfiguredActionAspectProvenance::Absent,
+    )
+    .unwrap();
+    assert_ne!(context.raw_platform_fact(), adjusted.raw_platform_fact());
+    assert_eq!(context.platform_fact(), adjusted.platform_fact());
+    let adjusted = cpp_node_with_context(owner, vec![cpp_spec(data.clone())], adjusted);
+
+    let (shared_text, shared_declarations, shared_fields) = project(shared, None);
+    let (split_text, split_declarations, split_fields) = closed(split);
     assert_eq!(shared_text, split_text);
     assert_eq!(shared_declarations, split_declarations);
     assert_ne!(shared_fields, split_fields);
+
+    let (adjusted_text, adjusted_declarations, _) =
+        project(adjusted, Some("cpp_compile_owner_context"));
+    assert_eq!(shared_text, adjusted_text);
+    assert_eq!(shared_declarations, adjusted_declarations);
 }
 
 #[tokio::test]

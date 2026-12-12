@@ -14,6 +14,8 @@ use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
+use slug_build_api_v2::CppCompileConstruction;
+use slug_build_api_v2::CppCompileData;
 use slug_build_api_v2::RetainedCppFragment;
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
@@ -604,19 +606,39 @@ impl ActionFields<'_> {
             if cpp_values.is_none() {
                 cpp_values = Some(cpp_values::CppValues::new()?);
             }
-            let data = view.data();
-            let environment = &data.environment;
-            let platform = view
-                .context()
-                .platform_fact()
-                .expect("checked effective platform");
+            let CppCompileData {
+                construction:
+                    CppCompileConstruction {
+                        // The joined declaration row encodes these four values.
+                        source: _,
+                        outputs: _,
+                        feature_configuration: _,
+                        toolchain_cpp: _,
+                        action_name,
+                        mandatory_spawn_inputs,
+                        cache_key_inputs,
+                        declared_headers,
+                        builtin_inputs,
+                        additional_prunable_inputs,
+                        environment,
+                        execution_requirements,
+                        selected_tool,
+                        builtin_include_directories,
+                        use_pic,
+                        needs_include_validation,
+                    },
+                variables,
+                compilation_context,
+            } = view.data();
+            let context = view.context();
+            let platform = context.platform_fact().expect("checked effective platform");
             let cpp_values = cpp_values.as_mut().expect("admitted C++ values");
             writer.record(9, |row| {
                 row.field(1, |value| value.u32(ordinal))?;
-                row.field(2, |value| value.text(&data.action_name))?;
+                row.field(2, |value| value.text(action_name))?;
                 row.field(3, |value| {
                     value.sequence(options.len() + 1, |args| {
-                        args.item(|value| value.text(&data.selected_tool))?;
+                        args.item(|value| value.text(selected_tool))?;
                         for option in options {
                             args.item(|value| value.text(option))?;
                         }
@@ -626,7 +648,7 @@ impl ActionFields<'_> {
                 row.field(4, |value| pairs(value, environment.declared_fixed()))?;
                 row.field(5, |value| pairs(value, environment.fixed().iter()))?;
                 row.field(6, |value| texts(value, environment.inherited().iter()))?;
-                row.field(7, |value| pairs(value, data.execution_requirements.iter()))?;
+                row.field(7, |value| pairs(value, execution_requirements.iter()))?;
                 // The renderer takes C++ requirements over platform properties
                 // on equal keys. Retain both inputs to that exact merge.
                 row.field(8, |value| {
@@ -641,36 +663,58 @@ impl ActionFields<'_> {
                 row.field(9, |value| {
                     texts(
                         value,
-                        data.builtin_include_directories.iter().map(|p| p.as_str()),
+                        builtin_include_directories.iter().map(|p| p.as_str()),
                     )
                 })?;
-                row.field(10, |value| value.boolean(data.use_pic))?;
-                row.field(11, |value| value.boolean(data.needs_include_validation))?;
+                row.field(10, |value| value.boolean(*use_pic))?;
+                row.field(11, |value| value.boolean(*needs_include_validation))?;
                 row.field(12, |value| {
                     cpp_values.write(
                         value,
-                        &data.variables,
-                        &data.compilation_context,
+                        variables,
+                        compilation_context,
                         [
-                            &data.mandatory_spawn_inputs,
-                            &data.cache_key_inputs,
-                            &data.declared_headers,
-                            &data.builtin_inputs,
-                            &data.additional_prunable_inputs,
+                            mandatory_spawn_inputs,
+                            cache_key_inputs,
+                            declared_headers,
+                            builtin_inputs,
+                            additional_prunable_inputs,
                         ],
                     )
+                })?;
+                // The declaration's artifact-owner projection does not carry
+                // these two configured target identity bits.
+                row.field(13, |value| {
+                    value.bytes(&[
+                        u8::from(context.owner().should_apply_rule_transition()),
+                        u8::from(view.execution_platform().should_apply_rule_transition()),
+                    ])
                 })
             })?;
             for site in cpp_values.take_omission_sites() {
                 coverage.samples.note_cpp(ordinal, site);
             }
-            // Site diagnostics do not establish complete retained recipe coverage.
-            coverage.other += 1;
-            coverage.samples.note(
-                Omission::Other,
-                Some(ordinal),
-                "cpp_compile_retained_recipe",
-            );
+            // A valid row commits the scalar recipe and input-role declarations.
+            // The descriptor proof covers every definition referenced by the row.
+            let omission = cpp_values.recipe_omission().or_else(|| {
+                if view.action().exec_group().is_some() {
+                    Some("cpp_compile_exec_group")
+                } else if context.toolchain().is_some()
+                    || !context.platform_constraints().is_empty()
+                    || context.raw_platform_fact() != Some(platform)
+                    || platform.missing_toolchain_error.is_some()
+                {
+                    Some("cpp_compile_owner_context")
+                } else {
+                    None
+                }
+            });
+            if let Some(reason) = omission {
+                coverage.other += 1;
+                coverage
+                    .samples
+                    .note(Omission::Other, Some(ordinal), reason);
+            }
             if environment.inherited().iter().len() != 0 {
                 coverage.inherited += 1;
                 coverage
