@@ -182,6 +182,7 @@ impl CqueryReceiptSection {
 }
 
 const MAX_OMISSION_SAMPLES: usize = 6;
+const MAX_OMISSION_COUNT_KINDS: usize = 32;
 const MAX_OMISSION_IDENTITY_BYTES: usize = 160;
 
 #[derive(Debug)]
@@ -194,7 +195,9 @@ struct OmissionSample {
 #[derive(Debug, Default)]
 struct ProviderOmissions {
     samples: Vec<OmissionSample>,
-    oversize_identity_skipped: bool,
+    counts: SmallMap<ProviderIdentity, usize>,
+    outside_count_slots: usize,
+    oversize_identities: usize,
 }
 
 impl ProviderOmissions {
@@ -205,8 +208,16 @@ impl ProviderOmissions {
             ProviderIdentity::User(id) => id.source_label().len().saturating_add(id.exported_name().len()),
         };
         if identity_bytes > MAX_OMISSION_IDENTITY_BYTES {
-            self.oversize_identity_skipped = true;
+            self.oversize_identities += 1;
             return;
+        }
+        if let Some(count) = self.counts.get_mut(identity) {
+            *count += 1;
+        } else if self.counts.len() < MAX_OMISSION_COUNT_KINDS {
+            // ProviderIdentity owns only the identity strings, never the value.
+            self.counts.insert(identity.clone(), 1);
+        } else {
+            self.outside_count_slots += 1;
         }
         if self.samples.len() == MAX_OMISSION_SAMPLES
             && self.samples.last().is_some_and(|sample| sample.coordinate <= coordinate)
@@ -229,7 +240,7 @@ impl ProviderOmissions {
     }
 
     fn write_stderr(&self, stderr: &mut String) {
-        if self.samples.is_empty() && !self.oversize_identity_skipped {
+        if self.samples.is_empty() && self.oversize_identities == 0 {
             return;
         }
         let start = stderr.len();
@@ -241,20 +252,36 @@ impl ProviderOmissions {
             }
             let (node, slot) = sample.coordinate;
             write!(stderr, r#"{{"node":{node},"slot":{slot},"reason":"{}","#, sample.reason).unwrap();
-            match &sample.identity {
-                ProviderIdentity::Builtin(name) => {
-                    write!(stderr, r#""kind":"builtin","name":"{}"}}"#, json_escape(name)).unwrap();
-                }
-                ProviderIdentity::User(id) => {
-                    write!(stderr, r#""kind":"user","name":"{}","source":"{}"}}"#,
-                           json_escape(id.exported_name()), json_escape(id.source_label())).unwrap();
-                }
+            Self::write_identity(stderr, &sample.identity);
+            stderr.push('}');
+        }
+        write!(stderr, r#"],"oversize_identity_skipped":{},"counts":{{"rows":["#,
+               self.oversize_identities != 0).unwrap();
+        for (index, (identity, count)) in self.counts.iter().enumerate() {
+            if index != 0 {
+                stderr.push(',');
+            }
+            stderr.push('{');
+            Self::write_identity(stderr, identity);
+            write!(stderr, r#","count":{count}}}"#).unwrap();
+        }
+        writeln!(stderr, r#"],"outside_slots":{},"oversize":{}}}}}}}"#,
+                 self.outside_count_slots, self.oversize_identities).unwrap();
+        // The sample envelope stays below 8 KiB. The identity in each of the
+        // 32 count rows has at most 160 bytes, with at most 6x JSON escaping.
+        debug_assert!(stderr.len() - start <= 48 << 10);
+    }
+
+    fn write_identity(stderr: &mut String, identity: &ProviderIdentity) {
+        match identity {
+            ProviderIdentity::Builtin(name) => {
+                write!(stderr, r#""kind":"builtin","name":"{}""#, json_escape(name)).unwrap();
+            }
+            ProviderIdentity::User(id) => {
+                write!(stderr, r#""kind":"user","name":"{}","source":"{}""#,
+                       json_escape(id.exported_name()), json_escape(id.source_label())).unwrap();
             }
         }
-        writeln!(stderr, r#"],"oversize_identity_skipped":{}}}}}"#,
-                 self.oversize_identity_skipped).unwrap();
-        // Six source/name pairs of at most 160 bytes, with at most 6x JSON escaping.
-        debug_assert!(stderr.len() - start <= 8 << 10);
     }
 }
 
@@ -1289,6 +1316,7 @@ impl CqueryGraphReceipt {
         )
         .unwrap();
         self.provider_omissions.write_stderr(&mut stderr);
+        self.native_default.write_auxiliary_omissions(&mut stderr);
         Ok(stderr)
     }
 }
@@ -1867,6 +1895,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(3, 0, &first, "native_wrapper");
     let oversized = "x".repeat(MAX_OMISSION_IDENTITY_BYTES + 1);
     samples.record(0, 0, &ProviderIdentity::builtin(oversized.as_str()), "oversize");
+    for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
+        samples.record(1_000 + index, 0, &ProviderIdentity::builtin(format!("filler{index}")), "late");
+    }
+    samples.record(2_000, 0, &ProviderIdentity::builtin("overflow"), "late");
+    let structurally_equal = ProviderIdentity::user(ProviderId::new("@@//:a.bzl", "Same").unwrap());
+    samples.record(2_001, 0, &structurally_equal, "late");
     let mut stderr = String::new();
     samples.write_stderr(&mut stderr);
     let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
@@ -1878,6 +1912,13 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     assert_eq!(rows[1]["source"], "@@//:b.bzl");
     assert_eq!(rows[2]["reason"], "native_wrapper");
     assert_eq!(diagnostic["oversize_identity_skipped"], true);
+    let counts = &diagnostic["counts"];
+    assert_eq!(counts["outside_slots"], 1);
+    assert_eq!(counts["oversize"], 1);
+    let counted = counts["rows"].as_array().unwrap();
+    assert_eq!(counted.len(), MAX_OMISSION_COUNT_KINDS);
+    assert_eq!(counted.iter().find(|row| row["source"] == "@@//:a.bzl").unwrap()["count"], 4);
+    assert_eq!(counted.iter().find(|row| row["source"] == "@@//:b.bzl").unwrap()["count"], 1);
 }
 
 #[test]

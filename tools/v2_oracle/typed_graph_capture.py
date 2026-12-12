@@ -192,7 +192,8 @@ def decode_omission_samples(stderr, verb):
     for line in BytesIO(stderr):
         if not line.startswith(b'{"slug_graph_omissions":'):
             continue
-        if record is not None or len(line) > 8 << 10:
+        max_bytes = (48 if verb == "cquery" else 8) << 10
+        if record is not None or len(line) > max_bytes:
             raise ValueError("duplicate or oversized graph omission diagnostics")
         envelope = json.loads(line, object_pairs_hook=_unique_object)
         if not isinstance(envelope, dict) or set(envelope) != {"slug_graph_omissions"}:
@@ -201,6 +202,8 @@ def decode_omission_samples(stderr, verb):
         keys = {"version", "verb", "samples"}
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
+            if isinstance(record, dict) and "counts" in record:
+                keys.add("counts")
         if (not isinstance(record, dict) or set(record) != keys
                 or type(record.get("version")) is not int or record["version"] != 1
                 or record.get("verb") != verb or verb not in ("cquery", "aquery")):
@@ -209,8 +212,13 @@ def decode_omission_samples(stderr, verb):
         if (not isinstance(samples, list) or len(samples) > (6 if verb == "cquery" else 10)
                 or any(not isinstance(sample, dict) for sample in samples)):
             raise ValueError("invalid graph omission sample count")
-        if verb == "cquery" and type(record["oversize_identity_skipped"]) is not bool:
-            raise ValueError("invalid configured omission bound")
+        if verb == "cquery":
+            if type(record["oversize_identity_skipped"]) is not bool:
+                raise ValueError("invalid configured omission bound")
+            if "counts" in record:
+                _validate_provider_omission_counts(record["counts"], record["oversize_identity_skipped"])
+            elif len(line) > 8 << 10:
+                raise ValueError("oversized legacy graph omission diagnostics")
         for row in samples:
             if (not isinstance(row.get("reason"), str)
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
@@ -314,6 +322,79 @@ def decode_crate_info_shapes(stderr, expected_rows, *, diagnostic_only=False):
                     and frontier["inspected_immediate_slots"] != 4_096)):
             raise ValueError("invalid BuildInfo frontier census")
     return record
+
+
+def decode_native_default_auxiliary(stderr, expected_total):
+    key = "slug_graph_native_default_auxiliary"
+    prefix = b'{"slug_graph_native_default_auxiliary":'
+    start = 0 if stderr.startswith(prefix) else stderr.find(b"\n" + prefix) + 1
+    if not stderr.startswith(prefix, start):
+        return None
+    end = stderr.find(b"\n", start, start + 1024)
+    if end < 0 or stderr.find(b"\n" + prefix, end) != -1:
+        raise ValueError("duplicate or oversized native DefaultInfo auxiliary census")
+    envelope = json.loads(stderr[start:end], object_pairs_hook=_unique_object)
+    row = envelope.get(key)
+    if (set(envelope) != {key} or not isinstance(row, dict)
+            or set(row) != {"version", "verb", "reasons"} or type(row["version"]) is not int
+            or row["version"] != 1 or row["verb"] != "cquery"):
+        raise ValueError("invalid native DefaultInfo auxiliary census")
+    reasons = row["reasons"]
+    allowed = ("runfiles_auxiliary_workspace_status_artifact",
+               "runfiles_auxiliary_occurrence_limit", "runfiles_auxiliary_node_limit",
+               "runfiles_auxiliary_work_limit")
+    if not isinstance(reasons, dict) or not reasons or set(reasons).difference(allowed):
+        raise ValueError("invalid native DefaultInfo auxiliary reason")
+    for reason, sample in reasons.items():
+        if (not isinstance(sample, dict)
+                or set(sample) != {"count", "node", "slot", "view", "field", "usage"}
+                or type(sample["count"]) is not int or not 1 <= sample["count"] <= 2_000_000
+                or type(sample["node"]) is not int or not 0 <= sample["node"] < 32_768
+                or type(sample["slot"]) is not int or not 0 <= sample["slot"] < 440_000
+                or sample["view"] not in ("default_runfiles", "data_runfiles", "support")
+                or sample["field"] not in ("symlinks", "root_symlinks", "empty_filenames")):
+            raise ValueError("invalid native DefaultInfo auxiliary coordinate")
+        usage = sample["usage"]
+        if (not isinstance(usage, list) or len(usage) != 4
+                or any(type(count) is not int or not 0 <= count <= cap
+                       for count, cap in zip(usage, (4096, 4096, 8192, 131072)))
+                or usage[0] + usage[1] > 4096
+                or reason == allowed[1] and usage[2] != 8192
+                or reason == allowed[2] and usage[0] + usage[1] != 4096
+                or reason == allowed[3] and usage[3] != 0
+                or reason in allowed[:2] and sample["field"] == "empty_filenames"):
+            raise ValueError("invalid native DefaultInfo auxiliary usage")
+    if sum(sample["count"] for sample in reasons.values()) != expected_total:
+        raise ValueError("native DefaultInfo auxiliary census disagrees with coverage")
+    return reasons
+
+
+def _validate_provider_omission_counts(counts, skipped):
+    if (not isinstance(counts, dict) or set(counts) != {"rows", "outside_slots", "oversize"}
+            or not isinstance(counts["rows"], list) or len(counts["rows"]) > 32
+            or any(type(counts[key]) is not int or not 0 <= counts[key] <= 2_000_000
+                   for key in ("outside_slots", "oversize"))
+            or skipped != (counts["oversize"] != 0)
+            or counts["outside_slots"] and len(counts["rows"]) != 32):
+        raise ValueError("invalid configured provider count bounds")
+    seen = set()
+    total = counts["outside_slots"] + counts["oversize"]
+    for row in counts["rows"]:
+        if not isinstance(row, dict) or row.get("kind") not in ("builtin", "user"):
+            raise ValueError("invalid configured provider count identity")
+        names = ("name", "source") if row["kind"] == "user" else ("name",)
+        if (set(row) != {"kind", "count", *names}
+                or any(not isinstance(row[key], str) for key in names)
+                or sum(len(row[key].encode()) for key in names) > 160
+                or type(row["count"]) is not int or not 1 <= row["count"] <= 2_000_000):
+            raise ValueError("invalid configured provider count row")
+        identity = (row["kind"], *(row[key] for key in names))
+        if identity in seen:
+            raise ValueError("duplicate configured provider count identity")
+        seen.add(identity)
+        total += row["count"]
+    if not 1 <= total <= 2_000_000:
+        raise ValueError("invalid configured provider count total")
 
 
 def _validate_provider_omission(row):

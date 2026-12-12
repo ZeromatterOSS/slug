@@ -86,13 +86,13 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-At `55627595f`, O3 Build has 2,571 cold misses and zero direct-local actions.
-CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
-Warm clears Execute stream admission and stops at snapshot capture with zero hits.
-Release pairs 4,027 actions across four configurations and all 385,895 inputs.
+`a062cf826` verifies 2,571 cold REAPI misses, zero direct-local actions, and all Action CAS components.
+Rustc verifies 319 lines at argv 191. Warm clears snapshot capture and is 1,085,213 bytes short at Execute 4.
+`a062cf826` pairs 4,027 actions across four configurations and 385,907 declared inputs.
+Its Cquery produces all eight sections with 6,135 provider and 486 native auxiliary omissions.
+Bazel has 36 unmatched paired nodes and 13 nodes in an unpaired configuration. Slug has 2,413 extra paired nodes.
+Query reaches its deadline after 34.9M visits. Aquery is 37,233 bytes short at selected runtime initialization.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-`5776fa1bf` Query reaches 34.0M visits with 3,934 same-row retries. An O3 stack locates the Cquery timeout in DOT rendering.
-At `55627595f`, Aquery clears TAR parsing and falls 2,819 bytes short at the next archive helper.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

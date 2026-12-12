@@ -44,6 +44,19 @@ class PublicBootstrapTest(unittest.TestCase):
                     "source": "@@//foo\u200b:bar.bzl", "reason": "unadmitted"}
         cquery = envelope("cquery", [provider], oversize_identity_skipped=False)
         self.assertEqual(typed.decode_omission_samples(cquery, "cquery")["samples"], [provider])
+        identity = {key: provider[key] for key in ("kind", "name", "source")}
+        counts = {"rows": [dict(identity, count=23)], "outside_slots": 0, "oversize": 1}
+        counted = envelope("cquery", [provider], oversize_identity_skipped=True, counts=counts)
+        self.assertEqual(typed.decode_omission_samples(counted, "cquery")["counts"], counts)
+        self.assertEqual(typed.decode_sections(counted, "cquery"), ({}, {}))
+        for invalid in (
+            dict(counts, rows=[*counts["rows"], *counts["rows"]]),
+            dict(counts, rows=[dict(identity, count=True)]),
+            dict(counts, outside_slots=1),
+        ):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True, counts=invalid)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "cquery")
         self.assertEqual(typed.decode_sections(cquery, "cquery"), ({}, {}))
         self.assertFalse(typed.compare_graph_evidence("cquery", ({}, {}), ({}, {}))["matches"])
         action = {"ordinal": 17, "family": "Rustc", "reason": "parameter_materialization",
@@ -61,6 +74,33 @@ class PublicBootstrapTest(unittest.TestCase):
         ):
             with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, verb)
+
+    def test_native_default_auxiliary_census_requires_exact_reason_and_total(self) -> None:
+        from tools.v2_oracle import typed_graph_capture as typed
+
+        reason = "runfiles_auxiliary_node_limit"
+        sample = {"count": 486, "node": 12, "slot": 2, "view": "support",
+                  "field": "empty_filenames", "usage": [2000, 2096, 20, 100]}
+
+        def census(selected, entry):
+            body = {"version": 1, "verb": "cquery", "reasons": {selected: entry}}
+            return json.dumps({"slug_graph_native_default_auxiliary": body},
+                              separators=(",", ":")).encode() + b"\n"
+
+        line = census(reason, sample)
+        self.assertEqual(typed.decode_native_default_auxiliary(line, 486), {reason: sample})
+        self.assertEqual(typed.decode_sections(line, "cquery"), ({}, {}))
+        self.assertIsNone(typed.decode_native_default_auxiliary(b"ordinary stderr", 486))
+        for invalid, expected in (
+            (line, 485),
+            (line * 2, 486),
+            (census("unknown", sample), 486),
+            (census(reason, dict(sample, usage=[2000, 2095, 20, 100])), 486),
+            (census("runfiles_auxiliary_occurrence_limit",
+                    dict(sample, usage=[2000, 2096, 8192, 100])), 486),
+        ):
+            with self.assertRaises(ValueError):
+                typed.decode_native_default_auxiliary(invalid, expected)
 
     def test_crate_info_shape_census_is_bounded_and_separate_from_typed_receipts(self) -> None:
         from tools.v2_oracle import public_bootstrap, typed_graph_capture as typed

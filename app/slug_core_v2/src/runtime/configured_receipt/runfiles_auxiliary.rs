@@ -23,6 +23,32 @@ const MAX_SCRATCH: usize = 1 << 20;
 
 type Nodes<T> = SmallMap<(usize, u32), Depset<T>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AuxiliaryReason {
+    WorkspaceStatus,
+    Occurrences,
+    Nodes,
+    Work,
+}
+
+impl AuxiliaryReason {
+    pub(super) const ALL: [Self; 4] = [
+        Self::WorkspaceStatus,
+        Self::Occurrences,
+        Self::Nodes,
+        Self::Work,
+    ];
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::WorkspaceStatus => "runfiles_auxiliary_workspace_status_artifact",
+            Self::Occurrences => "runfiles_auxiliary_occurrence_limit",
+            Self::Nodes => "runfiles_auxiliary_node_limit",
+            Self::Work => "runfiles_auxiliary_work_limit",
+        }
+    }
+}
+
 pub(super) struct RunfilesAuxiliary {
     links: Nodes<RunfilesSymlink>,
     empty_names: Nodes<String>,
@@ -69,13 +95,21 @@ impl RunfilesAuxiliary {
         }
     }
 
+    pub(super) fn usage(&self) -> [usize; 4] {
+        let (links, empty_names, occurrences) = self.checkpoint();
+        [links, empty_names, occurrences, self.work]
+    }
+
     pub(super) fn admit<'a>(
         &mut self,
-        runfiles: impl IntoIterator<Item = &'a RetainedRunfiles>,
-    ) -> Result<(), &'static str> {
+        runfiles: impl IntoIterator<Item = (&'static str, &'a RetainedRunfiles)>,
+    ) -> Result<(), (&'static str, &'static str, AuxiliaryReason)> {
         let occurrences = &mut self.occurrences;
-        for runfiles in runfiles {
-            for root in [&runfiles.symlinks, &runfiles.root_symlinks] {
+        for (view, runfiles) in runfiles {
+            for (field, root) in [
+                ("symlinks", &runfiles.symlinks),
+                ("root_symlinks", &runfiles.root_symlinks),
+            ] {
                 admit(
                     &mut self.links,
                     root,
@@ -83,18 +117,19 @@ impl RunfilesAuxiliary {
                     &mut self.work,
                     |entry| {
                         if matches!(&entry.artifact, AnalysisArtifact::WorkspaceStatus(_)) {
-                            return Err("runfiles_auxiliary_workspace_status_artifact");
+                            return Err(AuxiliaryReason::WorkspaceStatus);
                         }
                         let key = entry.occurrence_key();
                         if !occurrences.contains_key(&key) {
                             if occurrences.len() == MAX_OCCURRENCES {
-                                return Err("runfiles_auxiliary_occurrence_limit");
+                                return Err(AuxiliaryReason::Occurrences);
                             }
                             occurrences.insert(key, ());
                         }
                         Ok(())
                     },
-                )?;
+                )
+                .map_err(|reason| (view, field, reason))?;
             }
             admit(
                 &mut self.empty_names,
@@ -102,7 +137,8 @@ impl RunfilesAuxiliary {
                 MAX_NODES - self.links.len(),
                 &mut self.work,
                 |_| Ok(()),
-            )?;
+            )
+            .map_err(|reason| (view, "empty_filenames", reason))?;
         }
         Ok(())
     }
@@ -148,15 +184,19 @@ fn admit<T>(
     root: &Depset<T>,
     max_nodes: usize,
     work: &mut usize,
-    mut accept_leaf: impl FnMut(&T) -> Result<(), &'static str>,
-) -> Result<(), &'static str> {
-    fn register<T>(nodes: &mut Nodes<T>, root: &Depset<T>, max_nodes: usize) -> Result<(), &'static str> {
+    mut accept_leaf: impl FnMut(&T) -> Result<(), AuxiliaryReason>,
+) -> Result<(), AuxiliaryReason> {
+    fn register<T>(
+        nodes: &mut Nodes<T>,
+        root: &Depset<T>,
+        max_nodes: usize,
+    ) -> Result<(), AuxiliaryReason> {
         let key = root.node_key();
         if nodes.contains_key(&key) {
             return Ok(());
         }
         if nodes.len() == max_nodes {
-            return Err("runfiles_auxiliary_node_limit");
+            return Err(AuxiliaryReason::Nodes);
         }
         nodes.insert(key, root.clone());
         Ok(())
@@ -168,7 +208,7 @@ fn admit<T>(
         let children = node.successors();
         let Some(remaining) = work.checked_sub(1 + children.len()) else {
             *work = 0;
-            return Err("runfiles_auxiliary_work_limit");
+            return Err(AuxiliaryReason::Work);
         };
         *work = remaining;
         for child in children {
@@ -258,7 +298,7 @@ fn auxiliary_runfiles_digest_distinguishes_shared_symlink_occurrence() {
         )
         .unwrap();
         let mut auxiliary = RunfilesAuxiliary::new().unwrap();
-        assert!(auxiliary.admit([&runfiles]).is_ok());
+        assert!(auxiliary.admit([("default_runfiles", &runfiles)]).is_ok());
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Cquery,
             "auxiliary_test",
@@ -272,4 +312,29 @@ fn auxiliary_runfiles_digest_distinguishes_shared_symlink_occurrence() {
     };
     assert_eq!(digest(true), digest(true));
     assert_ne!(digest(true), digest(false));
+}
+
+#[test]
+fn auxiliary_refusal_reports_the_first_field_and_rolls_back_nodes() {
+    let mut auxiliary = RunfilesAuxiliary::new().unwrap();
+    let admitted = RetainedRunfiles::empty();
+    auxiliary.admit([("default_runfiles", &admitted)]).unwrap();
+    let checkpoint = auxiliary.checkpoint();
+    let candidate = RetainedRunfiles {
+        symlinks: Depset::empty(),
+        root_symlinks: Depset::empty(),
+        empty_filenames: Depset::empty(),
+        ..admitted.clone()
+    };
+    // The new symlink roots fit, but the subsequent name root would spend
+    // one more unit. Old roots remain readable even after the work refusal.
+    auxiliary.work = 2;
+    assert_eq!(
+        auxiliary.admit([("support", &candidate)]),
+        Err(("support", "empty_filenames", AuxiliaryReason::Work))
+    );
+    assert_eq!(auxiliary.usage(), [4, 2, 0, 0]);
+    auxiliary.rollback(checkpoint);
+    assert_eq!(auxiliary.usage(), [2, 1, 0, 0]);
+    auxiliary.admit([("default_runfiles", &admitted)]).unwrap();
 }

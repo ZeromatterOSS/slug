@@ -37,7 +37,8 @@ from .release_query_topology import compare_release_query_topology
 from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
-    compare_graph_evidence, decode_crate_info_shapes, decode_omission_samples,
+    compare_graph_evidence, decode_crate_info_shapes, decode_native_default_auxiliary,
+    decode_omission_samples,
     decode_rustc_parameter_projection,
     decode_sections, rustc_parameter_matches,
 )
@@ -527,6 +528,15 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                             row["omission_diagnostics"] = omissions
             if typed and verb == "cquery":
                 sections = row.get("typed", {}).get("sections")
+                if sections is not None:
+                    total = row["typed"]["coverage"].get("native_default_auxiliary_unprojected")
+                    try:
+                        auxiliary = decode_native_default_auxiliary(result.stderr, total)
+                    except ValueError:
+                        row["native_default_auxiliary_diagnostics_error"] = True
+                    else:
+                        if auxiliary is not None:
+                            row["native_default_auxiliary_diagnostics"] = auxiliary
                 refused = result.returncode != 0 and not result.stdout
                 if sections is not None or refused:
                     crate_rows = (sections or {}).get("selected_rules_rust_crate_fields", {}).get("rows")

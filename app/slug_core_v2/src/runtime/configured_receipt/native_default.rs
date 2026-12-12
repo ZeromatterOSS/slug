@@ -1,5 +1,7 @@
 //! Typed native DefaultInfo and FilesToRun payloads, including retained runfiles DAGs.
 
+use std::fmt::Write as _;
+
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisValueKind;
@@ -8,6 +10,7 @@ use slug_build_api_v2::FilesToRunProvider;
 use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::RetainedRunfiles;
 use slug_build_api_v2::RunfilesConflictPolicy;
+use slug_query_v2::receipt::GRAPH_RECEIPT_VERSION;
 use slug_query_v2::receipt::GraphReceiptDigest;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
@@ -17,9 +20,9 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use super::CqueryCommandEvaluation;
 use super::CqueryReceiptFailure;
 use super::CqueryReceiptSection;
-use super::ReceiptResult;
 use super::ProviderOmissions;
 use super::ReceiptConfigurations;
+use super::ReceiptResult;
 use super::Written;
 use super::artifact_depsets::ArtifactDepsets;
 use super::write_artifact;
@@ -33,6 +36,7 @@ const PROVIDER_ROW: u16 = 4;
 const SCALAR_PROVIDER_ROW: u16 = 5;
 #[path = "runfiles_auxiliary.rs"]
 mod auxiliary;
+use auxiliary::AuxiliaryReason;
 use auxiliary::RunfilesAuxiliary;
 
 #[derive(Debug)]
@@ -42,6 +46,59 @@ pub(super) struct NativeDefaultReceipt {
     pub(super) auxiliary_unprojected: usize,
     pub(super) artifact_provenance_unprojected: usize,
     pub(super) wrappers_unprojected: usize,
+    auxiliary_omissions: AuxiliaryOmissions,
+}
+
+#[derive(Debug)]
+struct AuxiliaryOmission {
+    count: usize,
+    node: usize,
+    slot: usize,
+    view: &'static str,
+    field: &'static str,
+    usage: [usize; 4],
+}
+
+#[derive(Debug, Default)]
+struct AuxiliaryOmissions([Option<AuxiliaryOmission>; AuxiliaryReason::ALL.len()]);
+
+impl NativeDefaultReceipt {
+    pub(super) fn write_auxiliary_omissions(&self, stderr: &mut String) {
+        if self.auxiliary_unprojected == 0 {
+            return;
+        }
+        let start = stderr.len();
+        write!(
+            stderr,
+            r#"{{"slug_graph_native_default_auxiliary":{{"version":{GRAPH_RECEIPT_VERSION},"verb":"cquery","reasons":{{"#,
+        )
+        .unwrap();
+        let mut separator = "";
+        for (reason, first) in AuxiliaryReason::ALL
+            .into_iter()
+            .zip(&self.auxiliary_omissions.0)
+        {
+            let Some(first) = first else { continue };
+            let AuxiliaryOmission {
+                count,
+                node,
+                slot,
+                view,
+                field,
+                usage,
+            } = first;
+            let reason = reason.name();
+            let [links, empty_names, occurrences, work_remaining] = *usage;
+            write!(
+                stderr,
+                r#"{separator}"{reason}":{{"count":{count},"node":{node},"slot":{slot},"view":"{view}","field":"{field}","usage":[{links},{empty_names},{occurrences},{work_remaining}]}}"#,
+            )
+            .unwrap();
+            separator = ",";
+        }
+        writeln!(stderr, "}}}}}}").unwrap();
+        debug_assert!(stderr.len() - start <= 1024);
+    }
 }
 
 pub(super) fn capture(
@@ -61,10 +118,11 @@ pub(super) fn capture(
             20,
         ),
     )?;
-    let mut auxiliary = RunfilesAuxiliary::new()
-        .map_err(|cause| CqueryReceiptFailure::section(SECTION, cause))?;
+    let mut auxiliary =
+        RunfilesAuxiliary::new().map_err(|cause| CqueryReceiptFailure::section(SECTION, cause))?;
     let mut projected = 0;
     let mut auxiliary_unprojected = 0;
+    let mut auxiliary_omissions = AuxiliaryOmissions::default();
     let mut artifact_provenance_unprojected = 0;
     let mut wrappers_unprojected = 0;
     for (node, analysis) in evaluation.analyses().enumerate() {
@@ -87,12 +145,32 @@ pub(super) fn capture(
             let checkpoint = auxiliary.checkpoint();
             let runfiles = default
                 .into_iter()
-                .flat_map(|info| [info.default_runfiles(), info.data_runfiles()])
-                .chain(files.support.iter().map(|support| &support.runfiles));
-            if let Err(reason) = auxiliary.admit(runfiles) {
+                .flat_map(|info| {
+                    [
+                        ("default_runfiles", info.default_runfiles()),
+                        ("data_runfiles", info.data_runfiles()),
+                    ]
+                })
+                .chain(
+                    files
+                        .support
+                        .iter()
+                        .map(|support| ("support", &support.runfiles)),
+                );
+            if let Err((view, field, reason)) = auxiliary.admit(runfiles) {
+                let first =
+                    auxiliary_omissions.0[reason as usize].get_or_insert(AuxiliaryOmission {
+                        count: 0,
+                        node,
+                        slot,
+                        view,
+                        field,
+                        usage: auxiliary.usage(),
+                    });
+                first.count += 1;
                 auxiliary.rollback(checkpoint);
                 auxiliary_unprojected += 1;
-                omissions.record(node, slot, identity, reason);
+                omissions.record(node, slot, identity, reason.name());
                 continue;
             }
             let mut direct_artifacts =
@@ -226,6 +304,7 @@ pub(super) fn capture(
         auxiliary_unprojected,
         artifact_provenance_unprojected,
         wrappers_unprojected,
+        auxiliary_omissions,
     })
 }
 
