@@ -49,11 +49,6 @@ impl HostGlobLoadingRequest {
         Self { pattern, operation }
     }
 
-    /// Limit the copied pattern and its parsed fragment allocation independently.
-    pub(crate) fn fits_checkpoint(&self) -> bool {
-        self.pattern.raw().len() <= 512 && self.pattern.len() <= 32
-    }
-
     /// The checked fragments are derived from these immutable input facts.
     pub(crate) fn write_event_origin(&self, writer: &mut EventOriginWriter) {
         writer.text(self.pattern.raw());
