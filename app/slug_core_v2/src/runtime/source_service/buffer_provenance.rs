@@ -21,7 +21,23 @@ code_enum!(SourceBufferSite {
     HostCapture = 14, HostArc = 15, HostFileRead = 16,
     RegistryUrlLength = 20, HttpUrlLength = 21, ArchiveUrlLength = 22,
     RedirectLength = 23, DnsCardinality = 24, SelectedPayloadGrowth = 25,
+    GeneratedTarParser = 26, BcrTarParser = 27,
 });
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl SourceBufferSite {
+    pub(super) fn archive_tar_parser(self) -> Option<&'static str> {
+        match self {
+            Self::GeneratedTarParser => Some("generated-tar-parser"),
+            Self::BcrTarParser => Some("bcr-tar-parser"),
+            _ => None,
+        }
+    }
+}
 code_enum!(SourceBufferUnit { Unknown = 0, Bytes = 1, Entries = 2 });
 
 #[cfg(all(test, target_os = "linux"))]
@@ -77,6 +93,8 @@ impl SourceBufferOrigin {
                 | S::PatchCapture
                 | S::PatchTarget
                 | S::SharedIoBuffer
+                | S::GeneratedTarParser
+                | S::BcrTarParser
                 | S::AssociationRecorder
                 | S::HostCapture
                 | S::HostArc

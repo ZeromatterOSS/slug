@@ -507,6 +507,101 @@ fn scoped_generated_archives_count_ordered_replacements_and_all_decoded_bytes() 
     }
 }
 
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn generated_tar_streams_multiple_chunks_under_exact_retained_headroom() {
+    use std::mem::size_of;
+    use std::time::Instant;
+
+    use sha2::Digest;
+    use sha2::Sha256;
+    use slug_workspace_v2::NormalizedAbsolutePath;
+
+    use super::GENERATED_DECODE_LIMITS;
+    use super::PARSER_BUFFER_BYTES;
+    use super::PathDestination;
+    use super::TRANSFER_CHUNK_BYTES;
+    use super::extract_tar;
+    use crate::runtime::dice::source_service::SourceBufferReservation;
+    use crate::runtime::dice::source_service::SourceServiceError;
+    use crate::runtime::dice::source_service::SourceServiceLimits;
+    use crate::runtime::dice::source_service::SourceServiceScope;
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    const BANK: usize = 2 * 1024 * 1024;
+    let body = (0..3 * TRANSFER_CHUNK_BYTES + 19)
+        .map(|offset| ((offset + offset / 251) % 253) as u8)
+        .collect::<Vec<_>>();
+    let tar = tar_bytes(|builder| {
+        append_entry(builder, "skip/file", tar::EntryType::Regular, 0o644, &body);
+        append_entry(builder, "root/file", tar::EntryType::Regular, 0o644, &body);
+    });
+    let expected = Sha256::digest(&body);
+    let parser_credit = PARSER_BUFFER_BYTES + size_of::<SourceBufferReservation>();
+    assert!(parser_credit < 64 * 1024 + 1024 + size_of::<SourceBufferReservation>());
+
+    for short in [0, 1] {
+        let bank =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 4096).unwrap())
+                .unwrap();
+        let work = Instant::now() + Duration::from_secs(5);
+        let scope = SourceServiceScope::new_command(
+            NormalizedAbsolutePath::new("/workspace").unwrap(),
+            work,
+            work + Duration::from_secs(1),
+            SourceServiceLimits::default(),
+            bank.clone(),
+        )
+        .unwrap();
+        let used = BANK - parser_credit + short;
+        let hold = bank
+            .reserve(used - bank.snapshot().retained_bytes, 0, 0)
+            .unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let mut decoded = 0;
+        let result = extract_tar(
+            tar.as_slice(),
+            &PathDestination(root.path()),
+            "root",
+            &|| true,
+            &mut decoded,
+            GENERATED_DECODE_LIMITS,
+            Some(&scope),
+            None,
+        );
+        assert_eq!(bank.snapshot().retained_bytes, used);
+        assert_eq!(scope.snapshot().live_buffer_bytes, 0);
+        if short == 0 {
+            result.unwrap();
+            assert_eq!(
+                Sha256::digest(fs::read(root.path().join("file")).unwrap()),
+                expected
+            );
+            assert!(!root.path().join("skip").exists());
+            assert_eq!(decoded, tar.len() as u64);
+            assert_eq!(scope.snapshot().written_bytes, body.len() as u64);
+            assert_eq!(scope.snapshot().peak_buffer_bytes, PARSER_BUFFER_BYTES);
+        } else {
+            let error = SourceServiceError::RetainedBytes {
+                used: used as u64,
+                requested: parser_credit as u64,
+                limit: BANK as u64,
+            };
+            assert!(result.is_err());
+            assert_eq!(scope.first_error(), Some(error));
+            assert_eq!(decoded, 0);
+            assert!(!root.path().join("file").exists());
+            drop(hold);
+            assert_eq!(scope.check(), Err(error));
+        }
+    }
+}
+
 #[test]
 fn scoped_xz_reserves_before_decoding_and_retires_on_codec_failure_and_cancellation() {
     use std::time::Instant;
@@ -561,7 +656,11 @@ fn scoped_xz_reserves_before_decoding_and_retires_on_codec_failure_and_cancellat
         assert_eq!(scope.snapshot().live_buffer_bytes, 0);
         assert_eq!(
             scope.snapshot().peak_buffer_bytes,
-            if case == "tiny" { 0 } else { 64 * 1024 + 1024 }
+            if case == "tiny" {
+                0
+            } else {
+                super::PARSER_BUFFER_BYTES
+            }
         );
         assert_eq!(scope.limits().live_buffer_bytes, 16 << 20);
     }

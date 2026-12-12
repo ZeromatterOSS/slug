@@ -86,6 +86,12 @@ fn native_kind(error: &NativeDemandSessionError) -> &'static str {
         NativeDemandSessionError::ArchiveTranscript(_) => "filesystem_transcript",
         NativeDemandSessionError::RevisionInternalNonProgress => "revision_nonprogress",
         NativeDemandSessionError::Revision(_) => "revision",
+        #[cfg(all(
+            target_os = "linux",
+            target_arch = "x86_64",
+            target_pointer_width = "64"
+        ))]
+        NativeDemandSessionError::RetainedSourceBufferAt { error, .. } => native_kind(error),
         NativeDemandSessionError::TerminalBuildAt { error, .. } => native_kind(error),
         NativeDemandSessionError::AfterOutputPublication(_) => "after_output_publication",
         NativeDemandSessionError::OutputPublicationAbort { .. } => "output_publication_abort",

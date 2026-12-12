@@ -47,11 +47,16 @@ pub(in crate::runtime) fn buffer(
     scope: Option<&Arc<SourceServiceScope>>,
     bytes: usize,
 ) -> Result<Option<SourceBufferReservation>, String> {
+    buffer_at(scope, bytes, SourceBufferSite::SharedIoBuffer)
+}
+
+pub(in crate::runtime) fn buffer_at(
+    scope: Option<&Arc<SourceServiceScope>>,
+    bytes: usize,
+    site: SourceBufferSite,
+) -> Result<Option<SourceBufferReservation>, String> {
     scope
-        .map(|s| {
-            s.reserve_buffer_at(bytes, SourceBufferSite::SharedIoBuffer)
-                .map_err(|e| e.to_string())
-        })
+        .map(|s| s.reserve_buffer_at(bytes, site).map_err(|e| e.to_string()))
         .transpose()
 }
 

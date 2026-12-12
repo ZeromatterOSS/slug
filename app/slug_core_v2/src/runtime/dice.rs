@@ -1003,6 +1003,15 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     },
     RevisionInternalNonProgress,
     Revision(RequestRevisionError),
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    RetainedSourceBufferAt {
+        error: Box<NativeDemandSessionError>,
+        site: &'static str,
+    },
     TerminalBuildAt {
         error: Box<NativeDemandSessionError>,
         progress: String,
@@ -1183,6 +1192,14 @@ impl fmt::Display for NativeDemandSessionError {
                 f,
                 "{publication}; native abort also failed (outputs may have changed): {abort}"
             ),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::RetainedSourceBufferAt { error, site } => {
+                write!(f, "{error} (retained source buffer: {site})")
+            }
             Self::TerminalBuildAt { error, progress } => write!(f, "{error} ({progress})"),
             Self::MissingSelectedPath(_) => {
                 f.write_str("a selected path observation was not materialized")
@@ -1218,6 +1235,12 @@ impl std::error::Error for NativeDemandSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::SourceService(error) => Some(error),
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::RetainedSourceBufferAt { error, .. } => Some(error.as_ref()),
             Self::Computation(error) => Some(error.as_ref()),
             _ => None,
         }
@@ -1230,6 +1253,23 @@ impl std::error::Error for NativeDemandSessionError {
     target_pointer_width = "64"
 ))]
 impl NativeDemandSessionError {
+    fn with_retained_source_buffer_site(
+        self,
+        scope: Option<&source_service::SourceServiceScope>,
+    ) -> Self {
+        if let Some(site) = scope.and_then(|scope| {
+            self.source_service_cause()
+                .and_then(|error| scope.retained_archive_buffer_site(error))
+        }) {
+            Self::RetainedSourceBufferAt {
+                error: Box::new(self),
+                site,
+            }
+        } else {
+            self
+        }
+    }
+
     fn source_service_cause(&self) -> Option<&source_service::SourceServiceError> {
         use super::path_observation::PathObservationKernelError;
         use super::repository_io::RepositorySessionError;
@@ -1248,6 +1288,7 @@ impl NativeDemandSessionError {
                 error: PhysicalRootError::SourceService(error),
                 ..
             } => Some(error),
+            Self::RetainedSourceBufferAt { error, .. } => error.source_service_cause(),
             Self::Computation(error) => error
                 .downcast_ref::<source_service::SourceServiceError>()
                 .or_else(|| {
@@ -11172,7 +11213,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
             );
             NativeDemandSessionError::Computation(anyhow::Error::new(original).context(message))
         } else {
-            original
+            original.with_retained_source_buffer_site(self.command().command_scope.as_deref())
         };
         let suppression = self.suppress_attempt();
         let restoration = self
@@ -16904,6 +16945,114 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
             cleanup.source_service_cause(),
             Some(&SourceServiceError::CleanupDeadline)
         );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn qualification_archive_buffer_reports_only_the_winning_protected_site() {
+        use source_service::InstalledCommandClock;
+        use source_service::SourceBufferReservation;
+        use source_service::SourceBufferSite;
+        use source_service::SourceServiceError;
+        use source_service::SourceServiceLimits;
+        use source_service::SourceServiceScope;
+
+        use crate::runtime::repository_physical_root::PhysicalRootError;
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+        use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+        const BANK: usize = 1024 * 1024;
+        for protected in [true, false] {
+            let bank = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(BANK, 1, 4096).unwrap(),
+            )
+            .unwrap();
+            let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+            let limits = SourceServiceLimits::default();
+            let scope = if protected {
+                SourceServiceScope::new_installed_command(
+                    workspace,
+                    limits,
+                    limits.into(),
+                    Arc::clone(&bank),
+                    InstalledCommandClock::BootstrapConfiguredGraph,
+                )
+            } else {
+                let work = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                SourceServiceScope::new_command(
+                    workspace,
+                    work,
+                    work + std::time::Duration::from_secs(1),
+                    limits,
+                    Arc::clone(&bank),
+                )
+            }
+            .unwrap();
+            let hold = bank
+                .reserve(BANK - bank.snapshot().retained_bytes, 0, 0)
+                .unwrap();
+            let first = SourceServiceError::RetainedBytes {
+                used: BANK as u64,
+                requested: (1 + std::mem::size_of::<SourceBufferReservation>()) as u64,
+                limit: BANK as u64,
+            };
+
+            assert_eq!(scope.try_reserve_buffer(1).err(), Some(first));
+            assert_eq!(scope.first_error(), None);
+            assert_eq!(scope.retained_archive_buffer_site(&first), None);
+            assert_eq!(
+                scope
+                    .reserve_buffer_at(1, SourceBufferSite::GeneratedTarParser)
+                    .err(),
+                Some(first)
+            );
+            drop(hold);
+            assert_eq!(
+                scope
+                    .reserve_buffer_at(1, SourceBufferSite::BcrTarParser)
+                    .err(),
+                Some(first)
+            );
+
+            let unrelated = NativeDemandSessionError::SourceService(SourceServiceError::Cancelled)
+                .with_retained_source_buffer_site(Some(&scope));
+            assert!(matches!(
+                unrelated,
+                NativeDemandSessionError::SourceService(SourceServiceError::Cancelled)
+            ));
+
+            let terminal = NativeDemandSessionError::RepositoryWorkspace(
+                PhysicalRootError::SourceService(first),
+            )
+            .with_retained_source_buffer_site(Some(&scope));
+            assert_eq!(terminal.source_service_cause(), Some(&first));
+            if protected {
+                let NativeDemandSessionError::RetainedSourceBufferAt { ref error, site } = terminal
+                else {
+                    panic!("missing protected parser reservation site");
+                };
+                assert_eq!(site, "generated-tar-parser");
+                assert!(matches!(
+                    error.as_ref(),
+                    NativeDemandSessionError::RepositoryWorkspace(PhysicalRootError::SourceService(actual))
+                        if *actual == first
+                ));
+                assert!(
+                    terminal
+                        .to_string()
+                        .ends_with("(retained source buffer: generated-tar-parser)")
+                );
+            } else {
+                assert!(matches!(
+                    terminal,
+                    NativeDemandSessionError::RepositoryWorkspace(_)
+                ));
+            }
+        }
     }
 
     #[test]

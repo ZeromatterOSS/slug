@@ -54,8 +54,10 @@ pub(super) use destination::RootedArchiveWrites;
 use destination::RootedDestination;
 
 const BLOCK: usize = 512;
-const PAYLOAD_BUFFER_BYTES: usize = 64 * 1024;
-const PARSER_BUFFER_BYTES: usize = PAYLOAD_BUFFER_BYTES + 2 * BLOCK;
+// Regular payload, skipped entries, and EOF padding use the same
+// bounded transfer buffer. GNU names have separate PATH_LIMIT storage.
+const TRANSFER_CHUNK_BYTES: usize = 32 * 1024;
+const PARSER_BUFFER_BYTES: usize = TRANSFER_CHUNK_BYTES + 2 * BLOCK;
 
 pub(super) struct ReplayTarParserPermit(SourceBufferReservation);
 
@@ -399,10 +401,15 @@ fn extract_tar(
                 source_service::SourceServiceError::ForeignScope.to_string(),
             ));
         }
-        None => source_service::buffer(scope, PARSER_BUFFER_BYTES).map_err(materialization)?,
+        None => source_service::buffer_at(
+            scope,
+            PARSER_BUFFER_BYTES,
+            source_service::SourceBufferSite::GeneratedTarParser,
+        )
+        .map_err(materialization)?,
     };
     let mut tar = BoundedTarReader::new(decoder, active, aggregate_decoded, limits, scope);
-    let mut payload_buffer = [0u8; PAYLOAD_BUFFER_BYTES];
+    let mut payload_buffer = [0u8; TRANSFER_CHUNK_BYTES];
     let mut physical_headers = 0usize;
     let mut pending_longname: Option<String> = None;
     let mut prefix_found = strip_prefix.is_empty();
@@ -710,7 +717,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         operation: &str,
     ) -> Result<(), ArchiveMaterializationError> {
         while !bytes.is_empty() {
-            let allowed = self.allowed(bytes.len().min(PAYLOAD_BUFFER_BYTES))?;
+            let allowed = self.allowed(bytes.len().min(TRANSFER_CHUNK_BYTES))?;
             if allowed == 0 {
                 return Err(self.limit_error());
             }
@@ -737,7 +744,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
         &mut self,
         mut remaining: u64,
         mut destination: Option<(&mut File, &str)>,
-        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
+        buffer: &mut [u8; TRANSFER_CHUNK_BYTES],
     ) -> Result<(), ArchiveMaterializationError> {
         while remaining != 0 {
             let length = buffer.len().min(remaining as usize);
@@ -787,7 +794,7 @@ impl<'a, R: Read> BoundedTarReader<'a, R> {
 
     fn finish_zero_padding(
         &mut self,
-        buffer: &mut [u8; PAYLOAD_BUFFER_BYTES],
+        buffer: &mut [u8; TRANSFER_CHUNK_BYTES],
     ) -> Result<(), ArchiveMaterializationError> {
         loop {
             let allowed = self.allowed(buffer.len())?;

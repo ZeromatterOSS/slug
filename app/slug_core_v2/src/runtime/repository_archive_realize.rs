@@ -188,8 +188,12 @@ pub(super) fn open_bcr_decoder<'a>(
 ) -> Result<impl Read + use<'a>, ArchiveMaterializationError> {
     let capture =
         source_service::archive_reader(capture, "archive capture").map_err(materialization)?;
-    let parser_credit =
-        source_service::buffer(scope, PARSER_BUFFER_BYTES).map_err(materialization)?;
+    let parser_credit = source_service::buffer_at(
+        scope,
+        PARSER_BUFFER_BYTES,
+        source_service::SourceBufferSite::BcrTarParser,
+    )
+    .map_err(materialization)?;
     let decoder = source_service::gzip_decoder(capture, scope).map_err(materialization)?;
     Ok(BcrDecode {
         decoder,

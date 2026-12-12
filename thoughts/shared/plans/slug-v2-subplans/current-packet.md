@@ -91,8 +91,8 @@ CAS verifies all Action components and the 319-line Rustc parameter at argv 191.
 Warm clears rooted Delete and stops at Execute stream admission. Scratch retires.
 Release pairs 4,027 actions across four configurations and all 385,895 inputs.
 `37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
-Query times out after 32.6M visits. Cquery reaches its 6 MiB artifact receipt limit.
-Aquery clears the mount reservation and reaches the archive packing helper.
+Query times out after 32.6M visits. Cquery reaches its 100,000-visit CrateInfo cap.
+At `5479682df`, Aquery clears archive packing and falls 12,529 bytes short at TAR parsing.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

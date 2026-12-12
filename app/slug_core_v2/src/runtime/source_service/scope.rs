@@ -243,6 +243,12 @@ struct ScopeState {
     copy_counts: copy_counts::CopyCounts,
     counters: SourceServiceCounters,
     first: Option<SourceServiceError>,
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    retained_archive_buffer_site: Option<SourceBufferSite>,
     closed: bool,
     #[cfg(all(test, target_os = "linux"))]
     timeout: SourceTimeoutState,
@@ -909,6 +915,22 @@ impl SourceServiceScope {
     pub(in crate::runtime) fn first_error(&self) -> Option<SourceServiceError> {
         self.state().first
     }
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    pub(in crate::runtime) fn retained_archive_buffer_site(
+        &self,
+        terminal: &SourceServiceError,
+    ) -> Option<&'static str> {
+        let state = self.state();
+        if state.first.as_ref() != Some(terminal) {
+            return None;
+        }
+        state.retained_archive_buffer_site?.archive_tar_parser()
+    }
+
     pub(in crate::runtime) fn check_network(&self) -> Result<(), SourceServiceError> {
         self.check_acquisition()?;
         if self.limits.allow_network {
@@ -1579,6 +1601,13 @@ impl SourceServiceScope {
         {
             Ok(credit) => credit,
             Err(error) => {
+                // check_locked established that this reservation owns the first refusal.
+                if matches!(error, SourceServiceError::RetainedBytes { .. })
+                    && _site.archive_tar_parser().is_some()
+                    && self.reports_qualification_graph()
+                {
+                    state.retained_archive_buffer_site = Some(_site);
+                }
                 let first =
                     Self::poison_locked(&mut state, error, SourceTimeoutOrigin::unattributed());
                 drop(state);
