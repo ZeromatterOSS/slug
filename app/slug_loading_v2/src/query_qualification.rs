@@ -45,6 +45,12 @@ pub enum LoadingQueryPhase {
 const PHASES: usize = LoadingQueryPhase::PackageGlob as usize + 1;
 const NEED_PHASES: usize = LoadingQueryPhase::ExternalPackage as usize + 1;
 
+pub(crate) enum PackageAttemptDisposition {
+    PathNeed { already_prepared_globs: bool },
+    OtherNeed,
+    Complete,
+}
+
 #[doc(hidden)]
 #[derive(Default)]
 pub struct LoadingQueryWork {
@@ -55,6 +61,8 @@ pub struct LoadingQueryWork {
     longest_completed_attempt: AtomicU64,
     memo_misses: [AtomicU64; 3],
     memo_saturations: [AtomicU64; 3],
+    // Returns, synchronous steps, and elapsed time in those steps.
+    package_attempts: [[AtomicU64; 3]; 7],
     fifo_retry: Mutex<FifoRetry>,
 }
 
@@ -126,17 +134,27 @@ impl FifoHead {
 pub struct LoadingQueryTimer {
     work: Arc<LoadingQueryWork>,
     phase: LoadingQueryPhase,
-    started: Instant,
+    started: Option<Instant>,
 }
 
-impl Drop for LoadingQueryTimer {
-    fn drop(&mut self) {
-        let nanos = self.started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+impl LoadingQueryTimer {
+    pub(crate) fn finish(&mut self) -> u64 {
+        let Some(started) = self.started.take() else {
+            return 0;
+        };
+        let nanos = started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         let _ = self.work.elapsed_ns[self.phase as usize].fetch_update(
             Ordering::Relaxed,
             Ordering::Relaxed,
             |old| Some(old.saturating_add(nanos)),
         );
+        nanos
+    }
+}
+
+impl Drop for LoadingQueryTimer {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -152,7 +170,7 @@ impl LoadingQueryWork {
         work.map(|work| LoadingQueryTimer {
             work: work.clone(),
             phase,
-            started: Instant::now(),
+            started: Some(Instant::now()),
         })
     }
 
@@ -199,6 +217,27 @@ impl LoadingQueryWork {
         bank[index].fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn record_package_attempt(
+        &self,
+        external: bool,
+        disposition: PackageAttemptDisposition,
+        steps: u64,
+        elapsed_ns: u64,
+    ) {
+        let bucket = match disposition {
+            PackageAttemptDisposition::PathNeed {
+                already_prepared_globs,
+            } => 2 * usize::from(external) + usize::from(already_prepared_globs),
+            PackageAttemptDisposition::OtherNeed => 4,
+            PackageAttemptDisposition::Complete => 5 + usize::from(external),
+        };
+        for (counter, delta) in self.package_attempts[bucket].iter().zip([1, steps, elapsed_ns]) {
+            let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
+                Some(old.saturating_add(delta))
+            });
+        }
+    }
+
     /// Stage the actual first FIFO lookup failure for Core to resolve after progress.
     pub fn note_fifo_lookup_need(
         &self,
@@ -236,6 +275,11 @@ impl LoadingQueryWork {
         let peak_attempt_visits =
             attempt_visits.max(self.longest_completed_attempt.load(Ordering::Relaxed));
         let fifo_counts = self.fifo_retry.lock().expect("query FIFO metric").counts;
+        let package_attempts = self.package_attempts.each_ref().map(|bucket| {
+            let [returns, steps, elapsed_ns] =
+                bucket.each_ref().map(|counter| counter.load(Ordering::Relaxed));
+            [returns, steps, elapsed_ns / 1_000_000]
+        });
         format!(
             concat!(
                 ", build_step_ms(sync/glob)={:?}, ",
@@ -244,7 +288,10 @@ impl LoadingQueryWork {
                 "query_visits={}, query_attempt_visits(current/peak)={:?}, ",
                 "query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
-                "query_fifo_head(appended/same/first_op_changed)={:?}",
+                "query_fifo_head(appended/same/first_op_changed)={:?}, ",
+                "package_attempts(returns/steps/sync_ms;",
+                "root_first_path/root_later_path/external_first_path/external_later_path/",
+                "other_need/root_terminal/external_terminal)={:?}",
             ),
             &elapsed[LoadingQueryPhase::PackageStep as usize..],
             &elapsed[..LoadingQueryPhase::RootSource as usize],
@@ -259,6 +306,7 @@ impl LoadingQueryWork {
                 .each_ref()
                 .map(|count| count.load(Ordering::Relaxed)),
             fifo_counts,
+            package_attempts,
         )
     }
 }
@@ -278,6 +326,27 @@ fn query_attempt_reports_current_and_longest_prefix_with_partial_final_root() {
         work.successful_visit();
     }
     assert!(work.summary().contains("query_visits=7, query_attempt_visits(current/peak)=[4, 4]"));
+}
+
+#[cfg(test)]
+#[test]
+fn package_attempts_distinguish_discarded_steps_from_terminal_work() {
+    let work = LoadingQueryWork::default();
+    for (external, prepared, steps) in [(false, false, 1), (true, true, 3)] {
+        work.record_package_attempt(
+            external,
+            PackageAttemptDisposition::PathNeed {
+                already_prepared_globs: prepared,
+            },
+            steps,
+            steps * 2_000_000,
+        );
+    }
+    work.record_package_attempt(false, PackageAttemptDisposition::OtherNeed, 1, 3_000_000);
+    work.record_package_attempt(true, PackageAttemptDisposition::Complete, 2, 5_000_000);
+    assert!(work.summary().ends_with(
+        "[[1, 1, 2], [0, 0, 0], [0, 0, 0], [1, 3, 6], [1, 1, 3], [0, 0, 0], [1, 2, 5]]"
+    ));
 }
 
 #[cfg(test)]

@@ -225,6 +225,36 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     ProcessTemporary(crate::runtime::repository_process_wire::RunMode),
 }
 
+#[derive(Clone, Copy)]
+enum ArchiveInitializerFormat {
+    Compressed(slug_bzlmod_v2::GeneratedRepositoryArchiveFormat),
+    ReplayRaw,
+    ReplayPacked,
+}
+
+/// Authenticated input held while the projected archive initializer runs.
+#[derive(Clone, Copy)]
+pub(in crate::runtime) struct ArchiveInitializerInput {
+    format: ArchiveInitializerFormat,
+    sha256: [u8; 32],
+    ordinal: usize,
+}
+
+impl std::fmt::Debug for ArchiveInitializerInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.format {
+            ArchiveInitializerFormat::Compressed(format) => write!(f, "compressed_{format:?}")?,
+            ArchiveInitializerFormat::ReplayRaw => f.write_str("replay_raw")?,
+            ArchiveInitializerFormat::ReplayPacked => f.write_str("replay_packed")?,
+        }
+        write!(f, " archive_ordinal={} sha256=", self.ordinal)?;
+        for byte in self.sha256 {
+            write!(f, "{byte:02x}")?;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub(in crate::runtime) enum PhysicalRootError {
     Io(io::Error),
@@ -249,6 +279,7 @@ pub(in crate::runtime) enum PhysicalRootError {
         used: u64,
         requested: u64,
         limit: u64,
+        archive_initializer: Option<ArchiveInitializerInput>,
     },
     SourceService(SourceServiceError),
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -316,9 +347,24 @@ impl PhysicalRootError {
                 used,
                 requested,
                 limit,
+                archive_initializer: None,
             },
             other => other,
         }
+    }
+
+    pub(super) fn at_archive_initializer(mut self, input: ArchiveInitializerInput) -> Self {
+        use super::repository_process_wire::RunMode;
+
+        if let Self::ResourceLimitAt {
+            phase: WorkspaceAllocationPhase::ProcessTemporary(RunMode::InitializeSelectedRuntime),
+            archive_initializer: slot @ None,
+            ..
+        } = &mut self
+        {
+            *slot = Some(input);
+        }
+        self
     }
 
     fn retained_budget_error(error: slug_workspace_v2::ImageDescriptorBudgetRefusal) -> Self {

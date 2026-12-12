@@ -90,10 +90,10 @@ The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 Its 14-entry publication passes. Same-daemon warm reaches selected-runtime setup and is 19,251 retained bytes short, before any cache hits.
 At `780c99cf6`, 4,027 actions, 385,911 inputs and the exact 12-byte root RepoMappingManifest match.
 O3 Cquery matches all 17,996 nodes and 68,875 directed edges across five configurations, including independently verified native NoConfig.
-Runfiles auxiliary omissions reach zero. The provider receipt retains 3,358 omissions. Query hits 1,200 s with 34.59M visits and a longest attempt of 14,849.
+The provider receipt retains 3,358 omissions and runfiles auxiliary reaches zero. Query `81e5774e4` hits 1,200 s at 36.57M visits with two eligible checkout pairs.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-O3 controls pass for exact Host file pairing and fallback, shared BUILD globals, forced parameter placement and sealed BuildInfo.
+O3 checks cover phased Host mirror admission, layered Execute, archive initializer attribution and BUILD retry timing.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

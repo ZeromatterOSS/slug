@@ -1050,6 +1050,7 @@ async fn evaluate_host_package_attempts_driver(
 ) -> CancellableResult<HostPackageAttemptDriverOutcome> {
     use crate::query_qualification::LoadingQueryPhase as Phase;
     use crate::query_qualification::LoadingQueryWork as Work;
+    use crate::query_qualification::PackageAttemptDisposition;
 
     let work = Work::from_ctx(ctx);
     // One immutable input owns this finite table until its driver invocation drops.
@@ -1057,6 +1058,9 @@ async fn evaluate_host_package_attempts_driver(
     let mut prepared = Arc::new(SmallMap::new());
     let mut observations = PathObservationEpoch::empty();
     let source_text = input.source_text();
+    let external = !matches!(&boundary_scope, HostGlobBoundaryScope::Root);
+    let mut synchronous_steps = 0u64;
+    let mut synchronous_ns = 0u64;
     loop {
         // The synchronous attempt returns only compact terminal state or one
         // request, so no evaluator/module/recorder borrow can cross this await.
@@ -1077,9 +1081,18 @@ async fn evaluate_host_package_attempts_driver(
                 &mut call_sources,
             ),
         };
-        drop(step_timer);
+        if let Some(mut timer) = step_timer {
+            synchronous_steps += 1;
+            synchronous_ns = synchronous_ns.saturating_add(timer.finish());
+        }
+        let record = |disposition| {
+            if let Some(work) = &work {
+                work.record_package_attempt(external, disposition, synchronous_steps, synchronous_ns);
+            }
+        };
         match step {
             HostPackageAttemptStep::Terminal(terminal) => {
+                record(PackageAttemptDisposition::Complete);
                 return Ok(complete_host_package_attempt(
                     &input,
                     &repository_mapping,
@@ -1109,6 +1122,7 @@ async fn evaluate_host_package_attempts_driver(
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
                     Err(error) => {
+                        record(PackageAttemptDisposition::Complete);
                         return Ok(complete_host_package_attempt(
                             &input,
                             &repository_mapping,
@@ -1125,9 +1139,17 @@ async fn evaluate_host_package_attempts_driver(
                 };
                 match outcome {
                     SourcePreparationOutcome::Need(need) => {
+                        record(if need.only_path_observations().is_some() {
+                            PackageAttemptDisposition::PathNeed {
+                                already_prepared_globs: !prepared.is_empty(),
+                            }
+                        } else {
+                            PackageAttemptDisposition::OtherNeed
+                        });
                         return Ok(SourcePreparationOutcome::Need(need));
                     }
                     SourcePreparationOutcome::Complete(Err(error)) => {
+                        record(PackageAttemptDisposition::Complete);
                         return Ok(SourcePreparationOutcome::Complete(Err(error)));
                     }
                     SourcePreparationOutcome::Complete(Ok((value, incoming))) => {
@@ -1135,6 +1157,7 @@ async fn evaluate_host_package_attempts_driver(
                             match merge_root_package_observations(mode, observations, &incoming) {
                                 Ok(observations) => observations,
                                 Err(error) => {
+                                    record(PackageAttemptDisposition::Complete);
                                     return Ok(SourcePreparationOutcome::Complete(Err(error)));
                                 }
                             };

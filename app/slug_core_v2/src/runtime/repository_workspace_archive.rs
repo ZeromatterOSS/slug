@@ -666,6 +666,26 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
 }
 
 impl FirstArchiveCapture<'_> {
+    pub(super) fn initializer_input(&self) -> ArchiveInitializerInput {
+        let capture = &self.0;
+        let format = match &capture.capture {
+            ArchiveInput::Compressed(_) => {
+                ArchiveInitializerFormat::Compressed(capture.archive().format())
+            }
+            ArchiveInput::Replayed { read, .. } => match read {
+                replay::ReplayReadAdmission::Raw => ArchiveInitializerFormat::ReplayRaw,
+                replay::ReplayReadAdmission::Packed { .. } => {
+                    ArchiveInitializerFormat::ReplayPacked
+                }
+            },
+        };
+        ArchiveInitializerInput {
+            format,
+            sha256: capture.capture.digest(),
+            ordinal: capture.request.index(),
+        }
+    }
+
     pub(super) fn project_first_archive<'replay>(
         self,
         root: &File,

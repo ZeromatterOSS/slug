@@ -257,8 +257,9 @@ impl SealedArchiveLower {
         )?;
         let replay = capture.replay_owner();
         let capture = capture.for_first_projection()?;
+        let input = capture.initializer_input();
         let mut projection = None;
-        let mut base = runtime.block_on(seal_layer(
+        let initialized = runtime.block_on(seal_layer(
             domain.borrow_namespace(),
             resources::SelectedLayerRole::ProjectedArchiveLower,
             scope,
@@ -271,7 +272,8 @@ impl SealedArchiveLower {
                     Some(capture.project_first_archive(root, replay.as_deref(), scope, active)?);
                 Ok(())
             },
-        ))?;
+        ));
+        let mut base = initialized.map_err(|error| error.at_archive_initializer(input))?;
         domain
             .check_clone(&base.root.mount, scope, active)
             .map_err(PhysicalRootError::mount)?;
