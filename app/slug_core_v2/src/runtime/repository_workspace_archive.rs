@@ -396,7 +396,11 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             }
             Err(error) => return Err(error),
         };
-        let capture = capture.into_capture(active, credit, storage_credit)?;
+        // The acquisition scratch is gone. The sealed descriptor remains
+        // charged, and later frame checks and extraction own separate scratch.
+        let capture = capture
+            .into_capture(active, credit, storage_credit)?
+            .retain_control_bytes(std::mem::size_of::<Self>())?;
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(capture_span) = capture_span {
             capture_span.finish();

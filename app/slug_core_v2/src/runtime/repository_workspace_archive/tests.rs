@@ -170,6 +170,72 @@ fn pinned_candidates_hash_only_sealed_bytes_and_continue_after_checksum_misses()
 }
 
 #[test]
+fn generated_archive_capture_refunds_acquisition_scratch_before_native_handoff() {
+    use std::os::unix::fs::FileExt;
+
+    const BANK: usize = 2 * 1024 * 1024;
+    let runtime = runtime();
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("source.tar.gz");
+    let bytes = compressed(b"only the sealed capture is still live");
+    fs::write(&source, &bytes).unwrap();
+    let digest = Sha256::digest(&bytes).into();
+    let request = request(&source, digest);
+    let scope = scope();
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(BANK, 8, CAPTURE_BYTES).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let retained = std::mem::size_of::<VerifiedWorkspaceArchiveCapture<'_>>();
+    let other = bank
+        .reserve(BANK - baseline - retained - CAPTURE_SCRATCH, 0, 0)
+        .unwrap();
+
+    let captured = VerifiedWorkspaceArchiveCapture::capture(
+        &request,
+        &bank,
+        &runtime,
+        &ArchiveDistdirPolicy::default(),
+        &scope,
+        &|| true,
+    )
+    .unwrap();
+    let usage = bank.snapshot();
+    assert_eq!(usage.peak_retained_bytes, BANK);
+    assert_eq!(usage.retained_bytes, BANK - CAPTURE_SCRATCH);
+    assert_eq!(usage.native_fds, 1);
+    assert!(usage.backing_bytes > 0);
+
+    // Reuse exactly the released credit while the authenticated file stays
+    // live. One additional byte must still fail in the original bank.
+    let reused = bank.reserve(CAPTURE_SCRATCH, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(1, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested: 1,
+            limit,
+        }) if used == BANK as u64 && limit == BANK as u64
+    ));
+    assert_eq!(captured.capture.digest(), digest);
+    let file = captured.capture.verified_file(&scope, &|| true).unwrap();
+    let descriptor = CaptureDescriptor::of(file);
+    let mut read = vec![0; bytes.len()];
+    file.read_exact_at(&mut read, 0).unwrap();
+    assert_eq!(read, bytes);
+    drop(captured);
+    descriptor.assert_closed();
+    drop((reused, other));
+    let usage = bank.snapshot();
+    assert_eq!(
+        (usage.retained_bytes, usage.native_fds, usage.backing_bytes),
+        (baseline, 0, 0)
+    );
+}
+
+#[test]
 fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
     let fixture = tempfile::tempdir().unwrap();
     let source = fixture.path().join("source.tar.xz");

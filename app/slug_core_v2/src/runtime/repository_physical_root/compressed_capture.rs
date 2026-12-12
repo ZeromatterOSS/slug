@@ -185,6 +185,11 @@ impl CompressedCapture {
             .into_capture(active, control, storage)
     }
 
+    pub(super) fn retain_control_bytes(mut self, bytes: usize) -> Result<Self, PhysicalRootError> {
+        self.backing.control.shrink_retained_to(bytes)?;
+        Ok(self)
+    }
+
     pub(super) fn digest(&self) -> [u8; 32] {
         self.digest
     }
