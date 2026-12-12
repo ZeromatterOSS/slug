@@ -375,6 +375,7 @@ async fn evaluate_parsed_query(
     }
     let targets = evaluator.evaluate(&expression).await?;
     let _output_timer = Work::timer(evaluator.environment.query_work.as_ref(), Phase::Output);
+    evaluator.environment.complete_deferred_dependency_edges();
     if completion == QueryOutputCompletion::LabelKind {
         evaluator.environment.complete_label_kinds(&targets).await?;
     }

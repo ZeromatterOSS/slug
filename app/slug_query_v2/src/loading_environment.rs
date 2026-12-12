@@ -327,6 +327,12 @@ impl RecordedQueryGraph {
         }
     }
 
+    fn record_dependency_edges(&mut self, source: &QueryLabel, node: &QueryNode) {
+        for edge in node.edges.iter() {
+            self.record_edge(source, &edge.target);
+        }
+    }
+
     fn successors(&self, label: &QueryLabel) -> impl Iterator<Item = &QueryLabel> {
         let mut next = self
             .labels
@@ -989,10 +995,18 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         visit: DependencyVisit,
     ) -> Result<Vec<QueryCandidateId>, QueryError> {
         let record = visit == DependencyVisit::Record;
+        let defer_edges = record
+            && self
+                .loading_receipt
+                .as_ref()
+                .is_some_and(LoadingGraphReceiptCapture::defers_edges);
         let candidate = self.candidates.get(target).clone();
         let Some(label) = candidate.evaluation_graph_label().cloned() else {
-            if record && let Some(receipt) = &mut self.loading_receipt {
-                receipt.refuse(&self.candidates, "synthetic_query_candidate");
+            if record && self.loading_receipt.is_some() {
+                self.complete_deferred_dependency_edges();
+                if let Some(receipt) = &mut self.loading_receipt {
+                    receipt.refuse("synthetic_query_candidate");
+                }
             }
             return Ok(Vec::new());
         };
@@ -1070,8 +1084,9 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 }
             }
             if record {
-                self.evaluation_graph
-                    .record_edge(&label, &edge.target);
+                if !defer_edges {
+                    self.evaluation_graph.record_edge(&label, &edge.target);
+                }
                 dependencies.push(
                     self.candidates
                         .intern(QueryCandidate::real(edge.target.dupe())),
@@ -1084,7 +1099,12 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             if let Some(receipt) = &mut self.loading_receipt {
                 let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
-                receipt.record_row(&self.candidates, target, graph, slot);
+                let evaluation_graph = &mut self.evaluation_graph;
+                receipt.record_row(&self.candidates, target, graph, slot, |label, node| {
+                    if defer_edges {
+                        evaluation_graph.record_dependency_edges(label, node);
+                    }
+                });
             }
         }
         Ok(dependencies)
@@ -1461,6 +1481,16 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         self.loading_receipt = Some(LoadingGraphReceiptCapture::new(expression));
     }
 
+    pub(crate) fn complete_deferred_dependency_edges(&mut self) {
+        if let Some(receipt) = &mut self.loading_receipt {
+            let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
+            let evaluation_graph = &mut self.evaluation_graph;
+            receipt.flush(&self.candidates, |label, node| {
+                evaluation_graph.record_dependency_edges(label, node);
+            });
+        }
+    }
+
     pub(crate) fn finish_loading_graph_receipt(
         &mut self,
         graph_nodes: usize,
@@ -1469,7 +1499,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
         self.loading_receipt
             .take()
-            .map(|capture| Arc::new(capture.finish(&self.candidates, graph_nodes, labels)))
+            .map(|capture| Arc::new(capture.finish(graph_nodes, labels)))
     }
 
     pub(crate) fn selected_graph(

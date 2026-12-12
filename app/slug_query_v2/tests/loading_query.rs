@@ -5613,6 +5613,16 @@ async fn observed_receipt_deps_groups_fifo_paths_before_later_target_error() {
                         .loading_graph_receipt()
                         .is_some_and(|value| value.is_ok())
                 );
+                let QueryPreparationOutcome::Complete(Ok(ordinary)) =
+                    transaction.compute(&ordinary_key).await.unwrap()
+                else {
+                    panic!("ordinary Query should complete on the same observations");
+                };
+                let ordinary = ordinary.result().as_ref().as_ref().unwrap();
+                assert_eq!(
+                    output.graph_stdout(false, false),
+                    ordinary.graph_stdout(false, false),
+                );
             }
         }
     }

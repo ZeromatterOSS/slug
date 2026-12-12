@@ -72,14 +72,18 @@ impl LoadingGraphReceiptCapture {
             Err(GraphReceiptError::Unsupported("loading_query_expression"))
         };
         Self {
+            pending: writer.is_ok().then(Vec::new),
             writer,
-            pending: Some(Vec::new()),
         }
     }
 
-    pub(crate) fn refuse(&mut self, candidates: &QueryCandidateArena, reason: &'static str) {
-        // A prior row may already imply a distinct first refusal.
-        self.flush(candidates);
+    pub(crate) fn defers_edges(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn refuse(&mut self, reason: &'static str) {
+        // A prior flushed row may already own the first refusal.
+        debug_assert!(self.pending.is_none());
         if self.writer.is_ok() {
             self.writer = Err(GraphReceiptError::Unsupported(reason));
         }
@@ -91,8 +95,9 @@ impl LoadingGraphReceiptCapture {
         candidate: QueryCandidateId,
         graph: Arc<UnconfiguredPackageGraph>,
         slot: usize,
+        mut record_edges: impl FnMut(&QueryLabel, &QueryNode),
     ) {
-        if self.writer.is_err() {
+        if self.writer.is_err() && self.pending.is_none() {
             return;
         }
         if let Some(rows) = &mut self.pending
@@ -112,8 +117,8 @@ impl LoadingGraphReceiptCapture {
         }
         // Flush in original order and return to streaming at the first
         // capacity or allocation boundary.
-        self.flush(candidates);
-        self.write_row(candidates, candidate, &graph, slot);
+        self.flush(candidates, &mut record_edges);
+        self.write_row(candidates, candidate, &graph, slot, &mut record_edges);
     }
 
     fn write_row(
@@ -122,12 +127,14 @@ impl LoadingGraphReceiptCapture {
         candidate: QueryCandidateId,
         graph: &UnconfiguredPackageGraph,
         slot: usize,
+        record_edges: &mut impl FnMut(&QueryLabel, &QueryNode),
     ) {
         let label = candidates
             .get(candidate)
             .evaluation_graph_label()
             .expect("receipt row belongs to a real candidate");
         let (_, node) = graph.nodes.get_index(slot).expect("retained resolved row");
+        record_edges(label, node);
         if let Ok(writer) = &mut self.writer
             && let Err(error) = record_node(writer, label, node)
         {
@@ -135,24 +142,28 @@ impl LoadingGraphReceiptCapture {
         }
     }
 
-    fn flush(&mut self, candidates: &QueryCandidateArena) {
+    pub(crate) fn flush(
+        &mut self,
+        candidates: &QueryCandidateArena,
+        mut record_edges: impl FnMut(&QueryLabel, &QueryNode),
+    ) {
         if let Some(rows) = self.pending.take() {
             for row in rows {
-                self.write_row(candidates, row.candidate, &row.graph, row.slot as usize);
-                if self.writer.is_err() {
-                    break;
-                }
+                // Ordinary graph edges still have to be replayed if the
+                // independent typed receipt already refused a previous row.
+                self.write_row(
+                    candidates,
+                    row.candidate,
+                    &row.graph,
+                    row.slot as usize,
+                    &mut record_edges,
+                );
             }
         }
     }
 
-    pub(crate) fn finish(
-        mut self,
-        candidates: &QueryCandidateArena,
-        graph_nodes: usize,
-        labels: usize,
-    ) -> LoadingGraphReceipt {
-        self.flush(candidates);
+    pub(crate) fn finish(self, graph_nodes: usize, labels: usize) -> LoadingGraphReceipt {
+        debug_assert!(self.pending.is_none());
         let digest = self.writer?.finish()?;
         if digest.rows == 0 || digest.rows != graph_nodes || digest.rows != labels {
             return Err(GraphReceiptError::Unsupported("loading_query_membership"));
@@ -352,13 +363,14 @@ mod tests {
         let capture = |stream_after_first| {
             let mut receipt = LoadingGraphReceiptCapture::new(&expression);
             let baseline = receipt.writer.as_ref().unwrap().visit_usage();
-            receipt.record_row(&candidates, first_id, graph.clone(), 0);
+            receipt.record_row(&candidates, first_id, graph.clone(), 0, |_, _| {});
             assert_eq!(receipt.writer.as_ref().unwrap().visit_usage(), baseline);
             if stream_after_first {
-                receipt.flush(&candidates);
+                receipt.flush(&candidates, |_, _| {});
             }
-            receipt.record_row(&candidates, second_id, graph.clone(), 1);
-            receipt.finish(&candidates, 2, 2).unwrap()
+            receipt.record_row(&candidates, second_id, graph.clone(), 1, |_, _| {});
+            receipt.flush(&candidates, |_, _| {});
+            receipt.finish(2, 2).unwrap()
         };
         let expected = {
             let mut writer =
@@ -379,10 +391,20 @@ mod tests {
 
         let invalid = package(QueryNodeKind::Rule("filegroup rule".into()));
         let mut refusal = LoadingGraphReceiptCapture::new(&expression);
-        refusal.record_row(&candidates, first_id, invalid, 0);
-        refusal.refuse(&candidates, "synthetic_query_candidate");
+        refusal.record_row(&candidates, first_id, invalid, 0, |_, _| {});
+        refusal.record_row(&candidates, second_id, graph, 1, |_, _| {});
+        let mut ordinary = Vec::new();
+        refusal.flush(&candidates, |label, _| ordinary.push(label.clone()));
         assert_eq!(
-            refusal.finish(&candidates, 2, 2),
+            ordinary,
+            [
+                candidates.get(first_id).printed_label().clone(),
+                candidates.get(second_id).printed_label().clone(),
+            ]
+        );
+        refusal.refuse("synthetic_query_candidate");
+        assert_eq!(
+            refusal.finish(2, 2),
             Err(GraphReceiptError::Unsupported("loading_query_rule_class")),
         );
     }
@@ -463,13 +485,15 @@ mod tests {
     fn graph_receipt_refuses_partial_frontier() {
         let candidates = QueryCandidateArena::new();
         let parsed = crate::parse_query_expression("deps(//app/slug_cli_v2:slug)").unwrap();
+        let mut incomplete = LoadingGraphReceiptCapture::new(&parsed);
+        incomplete.flush(&candidates, |_, _| {});
         assert!(matches!(
-            LoadingGraphReceiptCapture::new(&parsed).finish(&candidates, 1, 1),
+            incomplete.finish(1, 1),
             Err(GraphReceiptError::Unsupported("loading_query_membership"))
         ));
         let parsed = crate::parse_query_expression("deps(//app/slug_cli_v2:slug, 1)").unwrap();
         assert!(matches!(
-            LoadingGraphReceiptCapture::new(&parsed).finish(&candidates, 1, 1),
+            LoadingGraphReceiptCapture::new(&parsed).finish(1, 1),
             Err(GraphReceiptError::Unsupported("loading_query_expression"))
         ));
     }
