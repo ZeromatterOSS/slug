@@ -366,8 +366,17 @@ class PublicBootstrapTest(unittest.TestCase):
             self.assertEqual(seen[f"{kind}_slots"], 1)
         self.assertEqual(seen["equal_action_component_conflicts"], 0)
         self.assertEqual(seen["first_difference"]["first"]["ordinal"], 1)
-        self.assertEqual(summarize_components(second, 1)["selected"]["input_root_digest"],
-                         f"{'0e' * 32}/328")
+        actions = ["same", "e", "f", "g", "h"]
+        self.assertEqual(summarize_components(second, actions, 1)["selected"], {
+            "action_ordinal": 1,
+            "action_digest": "e",
+            "command_digest": f"{'0b' * 32}/128",
+            "input_root_digest": f"{'0e' * 32}/328",
+        })
+        with self.assertRaisesRegex(ValueError, "selected ordinal"):
+            summarize_components(second, actions, len(actions))
+        with self.assertRaisesRegex(ValueError, "rows"):
+            summarize_components(second[:-1], actions, 1)
         moved = compare_components(
             ["action-a", "action-b"], ["changed-b", "action-a"],
             (command + root) * 2, (command + new_root) + (command + root),
@@ -413,6 +422,11 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode, warm_republish_only=True)
 
+    def test_warm_republish_reports_requested_cas_failure_independently(self) -> None:
+        for fault in ("components", "action", "command", "argument_hash"):
+            with self.subTest(fault=fault):
+                self._check_bootstrap_warm_retry("hit", warm_republish_only=True, witness_fault=fault)
+
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", cold_identical=False)
 
@@ -434,9 +448,13 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode)
 
+    def test_bootstrap_graph_timeout_retires_stage_before_independent_cold_build(self) -> None:
+        self._check_bootstrap_warm_retry("hit", graph_timeout=True)
+
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
+        witness_fault=None, graph_timeout=False,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -448,9 +466,14 @@ class PublicBootstrapTest(unittest.TestCase):
             def stage(_custody, name):
                 active = root / name
                 active.mkdir()
-                yield active, root / "native"
-                if name == "stage1":
-                    active.rename(root / "stage1-outputs")
+                try:
+                    yield active, root / "native"
+                except public_bootstrap._GraphCaptureTimeout:
+                    sequence.append((name, "timeout_unwound"))
+                    raise
+                finally:
+                    if name == "stage1":
+                        active.rename(root / "stage1-outputs")
 
             image = (7, 9)
             executable = Path(sys.executable)
@@ -510,9 +533,23 @@ class PublicBootstrapTest(unittest.TestCase):
                     raise RuntimeError("warm command did not yield all cache hits")
                 return next(results), output, (), ["a" * 64, "b" * 64]
 
+            real_graph_capture = public_bootstrap.graph_capture
+
             def read_graphs(_run, _repositories, _configured, *, stage, **_details):
                 sequence.append((stage, "graphs"))
                 rows = {verb: {"sha256": verb, "bytes": 1} for verb in ("query", "cquery", "aquery")}
+                if graph_timeout:
+                    if stage == "stage1":
+                        def timeout_after_query(args, _limit):
+                            sequence.append((stage, args[0]))
+                            if args[0] == "cquery":
+                                raise subprocess.TimeoutExpired(args, 1)
+                            return subprocess.CompletedProcess([], 0, b"query", b"")
+
+                        return real_graph_capture(
+                            timeout_after_query, [], [], stage=stage, **_details,
+                        )
+                    rows["query"] = {"sha256": hashlib.sha256(b"query").hexdigest(), "bytes": 5}
                 if retained_probe or options.typed_graphs:
                     from tools.v2_oracle import typed_graph_capture as typed
 
@@ -536,6 +573,21 @@ class PublicBootstrapTest(unittest.TestCase):
                 "is_executable": True, "argument": 3,
                 "primary": output["path"], "argv_sha256": "a" * 64,
             }
+            components = mock.Mock(return_value=bytes(2 * ROW_BYTES))
+            if witness_fault == "components":
+                components.side_effect = RuntimeError("Action CAS unavailable")
+            parameters = iter((parameter, dict(parameter, argument=3 if parameter_placement_identical else 4)))
+
+            def read_parameter(_harness, _workspace, _env, _endpoint, action, _primary, **_details):
+                row = dict(next(parameters), action=action)
+                if witness_fault == "action":
+                    row["action"] = "unrelated"
+                elif witness_fault == "command":
+                    row["command"] = f"{'1' * 64}/0"
+                elif witness_fault == "argument_hash":
+                    del row["argv_sha256"]
+                return row
+
             records = {"first": "checked", "second": "checked"}
             cache_records = mock.Mock(side_effect=[{}, records, records] if single_stage
                                       else [{}, records, {}, records, records])
@@ -564,12 +616,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     SimpleNamespace(binary=image, sample=lambda: 1)
                 )),
                 capture=capture,
-                capture_components=mock.Mock(return_value=bytes(2 * ROW_BYTES)),
+                capture_components=components,
                 capture_directory_witness=directory_capture,
                 compare_directory_archives=directory_compare,
-                capture_rustc_parameter=mock.Mock(side_effect=[
-                    parameter, dict(parameter, argument=3 if parameter_placement_identical else 4),
-                ]),
+                capture_rustc_parameter=read_parameter,
                 build_receipt=read_build,
                 publication=lambda active, *_: ((active / "slug", image), output),
                 graph_capture=read_graphs,
@@ -593,6 +643,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 ])
                 hit = mode == "hit"
                 self.assertEqual(report["warm_republish_passed"], hit)
+                self.assertEqual(report["action_cas_witness_passed"], witness_fault is None)
                 self.assertEqual(report["stage"]["retained_hits"], 2 if hit else 0)
                 self.assertNotIn("graphs", report["stage"])
                 self.assertNotIn("typed_graph_coverage", report)
@@ -621,6 +672,25 @@ class PublicBootstrapTest(unittest.TestCase):
                 ("stage1", "graphs"), ("stage2", "cold_build"), ("stage2", "components"),
                 ("stage2", "parameters"), ("stage2", "component_comparison"), ("stage2", "cold_comparison"),
             ]
+            if graph_timeout:
+                self.assertEqual(sequence, [
+                    *expected[:4], ("stage1", "query"), ("stage1", "cquery"),
+                    ("stage1", "timeout_unwound"), *expected[4:],
+                    ("stage2", "warm_build"), ("stage2", "graphs"),
+                ])
+                stage1 = report["stages"]["stage1"]
+                self.assertEqual(list(stage1["graphs"]), ["query", "cquery"])
+                self.assertEqual(stage1["graphs"]["cquery"], {"error": "TimeoutExpired"})
+                self.assertEqual(stage1["graph_timeout"], {
+                    "verb": "cquery", "omitted_verbs": ["aquery"],
+                })
+                self.assertEqual(report["graph_matches"], {
+                    "query": True, "cquery": False, "aquery": False,
+                    "rustc_parameter": True, "rustc_parameter_placement": True,
+                })
+                self.assertTrue(report["stages"]["stage2"]["warm"]["passed"])
+                self.assertFalse(report["receipt_checks_passed"])
+                return
             if mode in ("hit", "miss", "refusal"):
                 self.assertEqual(sequence, [*expected, ("stage2", "warm_build"), ("stage2", "graphs")])
                 self.assertEqual(report["cold_matches"]["action_order"], cold_identical)

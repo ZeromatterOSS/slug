@@ -246,11 +246,17 @@ def _describe_row(row):
     }
 
 
-def summarize_components(data, selected):
+def summarize_components(data, actions, selected):
+    if len(data) != len(actions) * ROW_BYTES or not 0 <= selected < len(actions):
+        raise ValueError("Action CAS rows or selected ordinal differ from the request")
     return {
-        "rows": len(data) // ROW_BYTES,
+        "rows": len(actions),
         "sha256": hashlib.sha256(data).hexdigest(),
-        "selected": _describe_row(_row(memoryview(data), selected)),
+        "selected": {
+            "action_ordinal": selected,
+            "action_digest": actions[selected],
+            **_describe_row(_row(memoryview(data), selected)),
+        },
     }
 
 

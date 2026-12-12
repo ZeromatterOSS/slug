@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import replace
 import hashlib
 from itertools import zip_longest
@@ -462,8 +462,15 @@ def _clear_stage_publication(active, expected, scratch):
                 raise RuntimeError("stage output was not cleared under the same custody")
 
 
+class _GraphCaptureTimeout(Exception):
+    def __init__(self, verb, evidence):
+        super().__init__(verb)
+        self.verb = verb
+        self.evidence = evidence
+
+
 def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS,
-                  bazel_query_topology=None):
+                  bazel_query_topology=None, stop_on_timeout=False, verify_result=None):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -476,13 +483,19 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
     evidence = {}
     for verb in verbs:
         flags = cases[verb]
+        timeout = None
         try:
             result = run([verb, *flags, *(["--slug_graph_receipt"] if typed else [])], MAX_GRAPH_LOG)
         except DiskGrowthExceeded:
             raise
-        except (RuntimeError, subprocess.TimeoutExpired) as error:
+        except subprocess.TimeoutExpired as error:
+            timeout = error
+            row = {"error": "TimeoutExpired"}
+        except RuntimeError as error:
             row = {"error": type(error).__name__}
         else:
+            if verify_result is not None:
+                verify_result()
             if result.returncode or not result.stdout:
                 row = {"exit": result.returncode, "stderr_tail": repr(result.stderr[-512:])}
             else:
@@ -527,6 +540,8 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                             row[field] = shapes
         evidence[verb] = row
         report("public_bootstrap_graph", stage=stage, verb=verb, evidence=row)
+        if stop_on_timeout and timeout is not None:
+            raise _GraphCaptureTimeout(verb, evidence) from timeout
     return evidence
 
 
@@ -587,7 +602,14 @@ def run_stages(
     for number in (1,) if single_stage else (1, 2):
         name = f"stage{number}"
         launch_identity, launch_mode = verified_elf(binary, expected)
-        with _stage_with_native_store(custody, name) as (active, backend_root), ExitStack() as cleanup:
+        graph_timeout = None
+        # Daemon shutdown and supervised custody must observe the timeout
+        # before the loop may start another independent stage.
+        with (
+            suppress(_GraphCaptureTimeout),
+            _stage_with_native_store(custody, name) as (active, backend_root),
+            ExitStack() as cleanup,
+        ):
             disk_growth.check()
             stage_identity[name] = identity(active.stat())
             if number == 2 and stage_identity["stage1"] == stage_identity["stage2"]:
@@ -633,11 +655,12 @@ def run_stages(
             components = component_receipt = None
             if action_harness is not None:
                 try:
-                    components = capture_components(
+                    captured = capture_components(
                         action_harness, scratch, workspace, env, backend.endpoint, actions,
                         disk_growth=disk_growth,
                     )
-                    component_receipt = summarize_components(components, receipt["producer"])
+                    component_receipt = summarize_components(captured, actions, receipt["producer"])
+                    components = captured
                 except DiskGrowthExceeded:
                     raise
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
@@ -669,7 +692,8 @@ def run_stages(
                     )
                     selected = (component_receipt or {}).get("selected")
                     if selected is not None and (
-                        parameter["command"] != selected["command_digest"]
+                        parameter.get("action") != selected["action_digest"]
+                        or parameter["command"] != selected["command_digest"]
                         or parameter["input_root"] != selected["input_root_digest"]
                     ):
                         raise RuntimeError("Rustc parameter witness differs from the verified Action components")
@@ -752,11 +776,22 @@ def run_stages(
                 return {
                     "profile_sha256": profile_digest, "worker_pin": worker, "stage": stage,
                     "warm_republish_passed": warm["passed"],
+                    "action_cas_witness_passed": None if action_harness is None else (
+                        components is not None and isinstance(parameter, dict)
+                        and "error" not in parameter and "argv_sha256" in parameter
+                    ),
                 }
-            graphs = graph_capture(
-                run, repositories, configured, stage=name, report=report, typed=typed,
-            )
-            _check_stage_boundary(active, stage_identity[name], daemon, generation)
+            try:
+                graphs = graph_capture(
+                    run, repositories, configured, stage=name, report=report, typed=typed,
+                    stop_on_timeout=True,
+                    verify_result=lambda: _check_stage_boundary(active, stage_identity[name], daemon, generation),
+                )
+            except _GraphCaptureTimeout as error:
+                graphs = error.evidence
+                graph_timeout = error
+            else:
+                _check_stage_boundary(active, stage_identity[name], daemon, generation)
             if number == 2:
                 for verb in GRAPH_VERBS:
                     first = rows["stage1"]["graphs"].get(verb, {})
@@ -781,8 +816,16 @@ def run_stages(
             rows[name] = stage
             if typed and action_harness is not None:
                 rows[name]["rustc_parameter_aquery"] = rustc_parameter_matches(
-                    graphs["aquery"].get("rustc_parameter_projection"), parameter,
+                    graphs.get("aquery", {}).get("rustc_parameter_projection"), parameter,
                 )
+            if graph_timeout is not None:
+                stage["graph_timeout"] = {
+                    "verb": graph_timeout.verb,
+                    "omitted_verbs": [verb for verb in GRAPH_VERBS if verb not in graphs],
+                }
+                raise graph_timeout
+        if graph_timeout is not None:
+            report("public_bootstrap_graph_timeout_retired", stage=name, **rows[name]["graph_timeout"])
         if retained_probe:
             coverage = {}
             for verb in GRAPH_VERBS:
@@ -898,7 +941,8 @@ def main() -> int:
         parser.exit(1, f"Public bootstrap failed: {error}\n")
     print(json.dumps(result, sort_keys=True))
     if options.warm_republish_only:
-        return 0 if result["warm_republish_passed"] else 2
+        passed = result["warm_republish_passed"] and result["action_cas_witness_passed"] is not False
+        return 0 if passed else 2
     passed = "retained_probe_passed" if options.retained_probe else "receipt_checks_passed"
     return 0 if result[passed] else 2
 
