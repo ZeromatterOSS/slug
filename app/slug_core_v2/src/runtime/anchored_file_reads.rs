@@ -1,4 +1,4 @@
-//! Continue an admitted file-source route within one path observation round.
+//! Continue one admitted path reader within a path observation round.
 
 use std::cell::Cell;
 use std::num::NonZeroUsize;
@@ -16,6 +16,7 @@ use slug_workspace_v2::PathObservationEpoch;
 use slug_workspace_v2::PathObservationNamespace;
 use slug_workspace_v2::PathObservationOperation;
 use slug_workspace_v2::PathObservationResult;
+use slug_workspace_v2::PathOperationResult;
 use slug_workspace_v2::ResolvedPathState;
 
 use super::NativeDemandCommand;
@@ -228,13 +229,18 @@ pub(super) fn extend(
         return Ok(observed);
     };
     // The driver has already selected this path turn. Extend at most one
-    // already-requested file route in the exact current generation.
+    // already-requested route in the exact current generation.
     if paths.demands().len() > MAX_FACTS {
         return Ok(observed);
     }
     let Some(request) = paths.file_read() else {
         return Ok(observed);
     };
+    if request.terminal_operation().is_none()
+        && (paths.demands().len() != 1 || metadata_leaf_is_conclusive(request, &observed))
+    {
+        return Ok(observed);
+    }
     let Some(root) = file_read_generation_root(
         &command.repository_results,
         scope.workspace(),
@@ -248,13 +254,15 @@ pub(super) fn extend(
     let Some(resources) = scope.command_resources() else {
         return Ok(observed);
     };
-    // Continuation scratch is optional. Avoid evicting an admitted archive or
-    // poisoning a valid one-round observation just to reserve work space.
-    let Ok(_scratch) = resources.reserve_optional(
-        MAX_FACT_BYTES + MAX_RESOLVER_BYTES + MAX_FILE_BYTES as usize,
-        0,
-        0,
-    ) else {
+    // Continuation scratch is optional. The directory observer prepays its
+    // variable name/entry storage separately, before constructing its result.
+    let content_bytes = match request.terminal_operation() {
+        Some(PathObservationOperation::FileBytes) => MAX_FILE_BYTES as usize,
+        _ => 0,
+    };
+    let Ok(_scratch) =
+        resources.reserve_optional(MAX_FACT_BYTES + MAX_RESOLVER_BYTES + content_bytes, 0, 0)
+    else {
         return Ok(observed);
     };
     let extra = continue_read(
@@ -278,6 +286,19 @@ pub(super) fn extend(
         .map_err(NativeDemandSessionError::PathEpoch)?;
     command.check_source_scope()?;
     Ok(observed)
+}
+
+fn metadata_leaf_is_conclusive(
+    request: &FileReadProgress,
+    observed: &PathObservationEpoch,
+) -> bool {
+    request.first_missing().path() == request.logical_path()
+        && matches!(
+            observed.get(request.first_missing()).map(Arc::as_ref),
+            Some(PathObservationResult::Lstat(result))
+                if !matches!(result, PathOperationResult::Present(stat)
+                    if stat.kind() == PathNodeKind::Symlink)
+        )
 }
 
 fn file_read_generation_root<'a>(
@@ -348,6 +369,11 @@ fn continue_read(
             || demand.path().as_path().as_os_str().len() > MAX_PATH
             || demand.namespace() != request.namespace()
             || !demand.path().as_path().starts_with(root)
+            || (request.terminal_operation().is_none()
+                && !matches!(
+                    demand.operation(),
+                    PathObservationOperation::Lstat | PathObservationOperation::ReadLink
+                ))
         {
             return Err(RouteStop::Boundary);
         }
@@ -374,14 +400,24 @@ fn continue_read(
     );
     match route {
         Ok(Some(resolved)) if reached_missing.get() => {
-            if matches!(resolved.state(), ResolvedPathState::Present(stat)
-                if stat.kind() == PathNodeKind::RegularFile
-                    && (0..=MAX_FILE_BYTES).contains(&stat.size()))
-            {
+            let Some(operation) = request.terminal_operation() else {
+                return Ok(extra);
+            };
+            let admitted = match (&operation, resolved.state()) {
+                (PathObservationOperation::FileBytes, ResolvedPathState::Present(stat)) => {
+                    stat.kind() == PathNodeKind::RegularFile
+                        && (0..=MAX_FILE_BYTES).contains(&stat.size())
+                }
+                (PathObservationOperation::DirectoryEntries, ResolvedPathState::Present(stat)) => {
+                    stat.kind() == PathNodeKind::Directory
+                }
+                _ => false,
+            };
+            if admitted {
                 let demand = PathObservationDemand::new(
                     resolved.content_origin().namespace(),
                     resolved.real_path().clone(),
-                    PathObservationOperation::FileBytes,
+                    operation,
                 );
                 if let Err(RouteStop::Refused(error)) = supply(&demand) {
                     return Err(error);

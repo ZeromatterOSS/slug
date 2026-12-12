@@ -109,14 +109,22 @@ pub struct NeedPathObservations {
     file_read: Option<Arc<FileReadProgress>>,
 }
 
-/// One file-source owner's pending route. This schedules work against
+/// One path reader's pending route. This schedules work against
 /// the existing path input cells and carries no filesystem authority.
 #[doc(hidden)]
 #[derive(Debug, PartialEq, Eq, Allocative)]
 pub struct FileReadProgress {
     route: FileReadRoute,
+    terminal: PathContinuationRead,
     first_missing: PathObservationDemand,
     storage_bytes: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Allocative)]
+pub(crate) enum PathContinuationRead {
+    Metadata,
+    FileBytes,
+    DirectoryEntries,
 }
 
 #[derive(Debug, PartialEq, Eq, Allocative)]
@@ -147,6 +155,16 @@ impl FileReadProgress {
         match &self.route {
             FileReadRoute::Anchored(route) => Some(route.anchor()),
             FileReadRoute::Materialized { .. } => None,
+        }
+    }
+
+    pub fn terminal_operation(&self) -> Option<PathObservationOperation> {
+        match self.terminal {
+            PathContinuationRead::Metadata => None,
+            PathContinuationRead::FileBytes => Some(PathObservationOperation::FileBytes),
+            PathContinuationRead::DirectoryEntries => {
+                Some(PathObservationOperation::DirectoryEntries)
+            }
         }
     }
 
@@ -182,17 +200,22 @@ impl NeedPathObservations {
         &self.demands
     }
 
-    pub(crate) fn with_anchored_file_read(self, route: &AnchoredResolvedPathKey) -> Self {
+    pub(crate) fn with_anchored_read(
+        self,
+        route: &AnchoredResolvedPathKey,
+        terminal: PathContinuationRead,
+    ) -> Self {
         let anchor = route.anchor();
         let [demand] = self.demands() else {
             return self;
         };
         if !anchor.source_anchors().is_empty()
             || !demand.path().as_path().starts_with(anchor.root().as_path())
+            || (terminal == PathContinuationRead::Metadata && route.logical_path() == anchor.root())
         {
             return self;
         }
-        self.with_file_read(FileReadRoute::Anchored(route.dupe()))
+        self.with_read(FileReadRoute::Anchored(route.dupe()), terminal)
     }
 
     pub(crate) fn with_materialized_file_read(
@@ -203,13 +226,16 @@ impl NeedPathObservations {
         if !matches!(namespace, PathObservationNamespace::Materialization(_)) {
             return self;
         }
-        self.with_file_read(FileReadRoute::Materialized {
-            namespace,
-            path: path.dupe(),
-        })
+        self.with_read(
+            FileReadRoute::Materialized {
+                namespace,
+                path: path.dupe(),
+            },
+            PathContinuationRead::FileBytes,
+        )
     }
 
-    fn with_file_read(mut self, route: FileReadRoute) -> Self {
+    fn with_read(mut self, route: FileReadRoute, terminal: PathContinuationRead) -> Self {
         // The immediate resolver frontier has one exact missing leaf or parent
         // operation. Routes with declared Source links use their separate owner.
         let [demand] = self.demands() else {
@@ -223,6 +249,7 @@ impl NeedPathObservations {
         }
         let mut read = FileReadProgress {
             route,
+            terminal,
             first_missing: demand.dupe(),
             storage_bytes: 0,
         };

@@ -110,6 +110,131 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     assert_eq!(observed, bytes);
 }
 
+#[tokio::test]
+async fn anchored_directory_continuation_preserves_exact_receipt_and_escape() {
+    use PathNodeKind::Directory;
+    use PathNodeKind::Symlink;
+    use PathObservationOperation::DirectoryEntries;
+    use PathObservationOperation::Lstat;
+    use PathObservationOperation::ReadLink;
+    use slug_workspace_v2::PathDirectoryEntries;
+    use slug_workspace_v2::PathDirectoryEntry;
+    use slug_workspace_v2::PathDirectoryEntryKind;
+    use slug_workspace_v2::PathDirectoryListing;
+    use slug_workspace_v2::PathDirectoryListingError;
+    use slug_workspace_v2::PathDirectoryListingObservationKey;
+    use slug_workspace_v2::PathDirectoryName;
+    use slug_workspace_v2::inject_path_observation_inputs;
+
+    let root = demand("/repo", Lstat);
+    let anchor = MaterializationPathAnchor::new(root.namespace(), root.path().clone()).unwrap();
+    let key = PathDirectoryListingObservationKey::new_anchored(anchor, "/repo/link").unwrap();
+    let base = PathObservationEpoch::new([(root.clone(), stat(Directory))]).unwrap();
+    let directory = demand("/repo/actual", DirectoryEntries);
+
+    for (target, kind) in [
+        ("actual", Some(Directory)),
+        ("actual", Some(PathNodeKind::RegularFile)),
+        ("/outside/actual", None),
+    ] {
+        let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
+        let mut updater = dice.updater();
+        inject_path_observation_inputs(
+            &mut updater,
+            &PathObservationEpoch::empty(),
+            std::iter::empty(),
+        )
+        .unwrap();
+        let mut tx = updater.commit().await;
+        let PathOutcome::Need(need) = tx.compute(&key).await.unwrap() else {
+            panic!("expected the authored listing's first raw need");
+        };
+        assert_eq!(need.demands(), std::slice::from_ref(&root));
+        let request = need.file_read().unwrap();
+        assert_eq!(request.terminal_operation(), Some(DirectoryEntries));
+        assert_eq!(request.first_missing(), &root);
+
+        let mut expected = vec![
+            (demand("/repo/link", Lstat), stat(Symlink)),
+            (
+                demand("/repo/link", ReadLink),
+                PathObservationResult::ReadLink(PathOperationResult::Present(Arc::new(
+                    PathBuf::from(target),
+                ))),
+            ),
+        ];
+        let entries = PathDirectoryEntries::new([
+            PathDirectoryEntry::new(
+                PathDirectoryName::new("z").unwrap(),
+                PathDirectoryEntryKind::File,
+            ),
+            PathDirectoryEntry::new(
+                PathDirectoryName::new("a").unwrap(),
+                PathDirectoryEntryKind::Directory,
+            ),
+        ]);
+        if let Some(kind) = kind {
+            expected.push((demand("/repo/actual", Lstat), stat(kind)));
+        }
+        if kind == Some(Directory) {
+            expected.push((
+                directory.clone(),
+                PathObservationResult::DirectoryEntries(PathOperationResult::Present(
+                    entries.clone(),
+                )),
+            ));
+        }
+        let mut expected = expected.into_iter();
+        let extra = continue_read(
+            request,
+            Path::new("/repo"),
+            &PathObservationEpoch::empty(),
+            &base,
+            |next| {
+                let (demand, result) = expected.next().expect("no foreign or redundant read");
+                assert_eq!(next, &demand);
+                Ok(Arc::new(result))
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(expected.next().is_none());
+        let incoming = base
+            .try_union(&PathObservationEpoch::from_shared(extra).unwrap())
+            .unwrap();
+        let mut updater = tx.into_updater();
+        inject_path_observation_inputs(&mut updater, &incoming, std::iter::empty()).unwrap();
+        let mut tx = updater.commit().await;
+        let PathOutcome::Complete(Ok(observed)) = tx.compute(&key).await.unwrap() else {
+            panic!("DICE did not consume the exact individual listing facts");
+        };
+        assert_eq!(observed.observations(), &incoming);
+        for (demand, result) in observed.observations().observations() {
+            assert!(Arc::ptr_eq(result, incoming.get(demand).unwrap()));
+        }
+        match kind {
+            Some(Directory) => {
+                assert_eq!(
+                    observed.result(),
+                    &Ok(PathDirectoryListing::Present(entries))
+                );
+            }
+            Some(_) => {
+                assert!(matches!(
+                    observed.result(),
+                    Err(PathDirectoryListingError::WrongKind { .. })
+                ));
+            }
+            None => {
+                assert!(matches!(
+                    observed.result(),
+                    Err(PathDirectoryListingError::EscapesAnchor { .. })
+                ));
+            }
+        }
+    }
+}
+
 #[test]
 fn missing_target_and_unreached_frontier_do_not_read_content() {
     use PathObservationOperation::Lstat;
@@ -413,4 +538,87 @@ async fn materialized_file_read_keeps_each_dice_fact_and_stops_at_generation_bou
     .unwrap();
     assert!(expected.next().is_none());
     assert_eq!(extra.len(), 2);
+}
+
+#[test]
+fn anchored_metadata_continuation_follows_only_the_exact_route() {
+    use PathNodeKind::Directory;
+    use PathNodeKind::RegularFile;
+    use PathNodeKind::Symlink;
+    use PathObservationOperation::Lstat;
+    use PathObservationOperation::ReadLink;
+    use slug_workspace_v2::PathIoErrorKind;
+    use slug_workspace_v2::PathObservationError;
+
+    let key = route("/repo/link/leaf");
+    let root = demand("/repo", Lstat);
+    let link = demand("/repo/link", Lstat);
+    let need = key.prepare_metadata_read(NeedPathObservations::singleton(root.clone()));
+    let request = need.file_read().unwrap();
+    assert_eq!(request.terminal_operation(), None);
+    let base = PathObservationEpoch::new([(root, stat(Directory))]).unwrap();
+    assert!(!metadata_leaf_is_conclusive(request, &base));
+
+    let leaf = demand("/repo/link/leaf", Lstat);
+    let leaf_need = key.prepare_metadata_read(NeedPathObservations::singleton(leaf.clone()));
+    let at_leaf = leaf_need.file_read().unwrap();
+    let observed_leaf = |kind| PathObservationEpoch::new([(leaf.clone(), stat(kind))]).unwrap();
+    assert!(metadata_leaf_is_conclusive(
+        at_leaf,
+        &observed_leaf(RegularFile)
+    ));
+    assert!(!metadata_leaf_is_conclusive(
+        at_leaf,
+        &observed_leaf(Symlink)
+    ));
+
+    let mut sequence = [
+        (link.clone(), stat(Symlink)),
+        (
+            demand("/repo/link", ReadLink),
+            PathObservationResult::ReadLink(PathOperationResult::Present(Arc::new(PathBuf::from(
+                "actual",
+            )))),
+        ),
+        (demand("/repo/actual", Lstat), stat(Directory)),
+        (demand("/repo/actual/leaf", Lstat), stat(RegularFile)),
+    ]
+    .into_iter();
+    let extra = continue_read(
+        request,
+        Path::new("/repo"),
+        &PathObservationEpoch::empty(),
+        &base,
+        |next| {
+            let (expected, result) = sequence.next().expect("only metadata in this route");
+            assert_eq!(next, &expected);
+            Ok(Arc::new(result))
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(extra.len(), 4);
+    assert!(sequence.next().is_none());
+
+    let mut calls = 0;
+    let extra = continue_read(
+        request,
+        Path::new("/repo"),
+        &PathObservationEpoch::empty(),
+        &base,
+        |next| {
+            assert_eq!(next, &link);
+            calls += 1;
+            Ok(Arc::new(PathObservationResult::Lstat(
+                PathOperationResult::Error(PathObservationError::Io {
+                    kind: PathIoErrorKind::PermissionDenied,
+                    raw_os_error: Some(libc::EACCES),
+                }),
+            )))
+        },
+        || Ok(()),
+    )
+    .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(extra.len(), 1);
 }

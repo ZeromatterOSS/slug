@@ -390,7 +390,20 @@ impl AnchoredResolvedPathObservationKey {
     /// The caller owns an actual pending file read after this exact route.
     #[doc(hidden)]
     pub fn prepare_file_read(&self, need: NeedPathObservations) -> NeedPathObservations {
-        need.with_anchored_file_read(&self.0)
+        need.with_anchored_read(&self.0, PathContinuationRead::FileBytes)
+    }
+
+    /// The caller needs resolved metadata without reading file or directory contents.
+    #[doc(hidden)]
+    pub fn prepare_metadata_read(&self, need: NeedPathObservations) -> NeedPathObservations {
+        need.with_anchored_read(&self.0, PathContinuationRead::Metadata)
+    }
+
+    pub(super) fn prepare_directory_listing(
+        &self,
+        need: NeedPathObservations,
+    ) -> NeedPathObservations {
+        need.with_anchored_read(&self.0, PathContinuationRead::DirectoryEntries)
     }
 }
 

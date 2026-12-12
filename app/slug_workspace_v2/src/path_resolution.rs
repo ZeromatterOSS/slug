@@ -47,6 +47,7 @@ use crate::PathObservationResult;
 use crate::PathOperationResult;
 use crate::PathOutcome;
 use crate::PathResult;
+use crate::path_observation::PathContinuationRead;
 use crate::path_observation::PathObservationInputModeProjectionKey;
 
 #[doc(hidden)]
@@ -1738,7 +1739,13 @@ async fn compute_directory_listing(
         let key = AnchoredResolvedPathObservationKey::new(anchor.dupe(), logical_path.as_path())
             .expect("anchored directory-listing constructor validates membership");
         match ctx.compute_cancellable(&key).await? {
-            PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+            PathOutcome::Need(need) => {
+                return Ok(PathOutcome::Need(if observed_mode {
+                    key.prepare_directory_listing(need)
+                } else {
+                    need
+                }));
+            }
             PathOutcome::Complete(Err(error)) => return Ok(PathOutcome::Complete(Err(error))),
             PathOutcome::Complete(Ok(observed)) => (
                 observed.result().clone().map_err(|error| match error {

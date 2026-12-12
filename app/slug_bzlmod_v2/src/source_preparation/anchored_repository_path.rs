@@ -38,6 +38,8 @@ pub(super) async fn resolve(
     match ctx.compute(&checked).await {
         Ok(PathOutcome::Need(need)) => SourcePreparationOutcome::path_need(if file_read {
             checked.prepare_file_read(need)
+        } else if mode == HostRepositoryObservationMode::Observed {
+            checked.prepare_metadata_read(need)
         } else {
             need
         }),

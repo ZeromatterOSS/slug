@@ -11110,7 +11110,9 @@ async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
         ExternalRepositoryPackageLookupObservationKey::new(route.clone(), package.clone()).unwrap(),
         |paths: &slug_workspace_v2::NeedPathObservations| {
             if paths.demands().contains(&build) {
-                assert!(paths.file_read().is_none());
+                let continuation = paths.file_read().expect("decisive BUILD metadata");
+                assert_eq!(continuation.terminal_operation(), None);
+                assert_eq!(continuation.first_missing(), &build);
                 boundary_markers += 1;
             }
         }
@@ -11133,6 +11135,10 @@ async fn immutable_archive_package_reads_and_listing_keep_generation_bound() {
                 let continuation = paths
                     .file_read()
                     .expect("decisive BUILD source continuation");
+                assert_eq!(
+                    continuation.terminal_operation(),
+                    Some(PathObservationOperation::FileBytes)
+                );
                 assert_eq!(continuation.first_missing(), &build);
                 assert_eq!(continuation.logical_path(), build.path());
                 assert_eq!(continuation.anchor().unwrap().root(), &root);
