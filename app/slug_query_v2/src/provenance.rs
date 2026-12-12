@@ -44,7 +44,38 @@ enum QueryPackageIdentityData {
     },
 }
 
+/// Complete lookup routing, borrowed without constructing a candidate owner.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct QueryPackageRef<'a> {
+    pub(crate) canonical_repo: Option<&'a CanonicalRepoName>,
+    pub(crate) apparent_repo: Option<&'a ApparentRepoName>,
+    pub(crate) package: &'a PackagePath,
+}
+
+impl QueryPackageRef<'_> {
+    pub(crate) fn identity(self) -> QueryPackageIdentity {
+        match self.canonical_repo {
+            None => QueryPackageIdentity::root(self.package.clone()),
+            Some(canonical_repo) => {
+                QueryPackageIdentity(Arc::new(QueryPackageIdentityData::External {
+                    canonical_repo: canonical_repo.clone(),
+                    apparent_repo: self.apparent_repo.cloned(),
+                    package: self.package.clone(),
+                }))
+            }
+        }
+    }
+}
+
 impl QueryPackageIdentity {
+    pub(crate) fn route_ref(&self) -> QueryPackageRef<'_> {
+        QueryPackageRef {
+            canonical_repo: self.canonical_repo(),
+            apparent_repo: self.apparent_repo(),
+            package: self.package(),
+        }
+    }
+
     pub(crate) fn root(package: PackagePath) -> Self {
         Self(Arc::new(QueryPackageIdentityData::Root { package }))
     }

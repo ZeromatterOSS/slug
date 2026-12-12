@@ -45,6 +45,8 @@ pub struct LoadingQueryWork {
     elapsed_ns: [AtomicU64; PHASES],
     leading_needs: [AtomicU64; NEED_PHASES],
     successful_visits: AtomicU64,
+    memo_misses: [AtomicU64; 3],
+    memo_saturations: [AtomicU64; 3],
 }
 
 #[doc(hidden)]
@@ -100,6 +102,22 @@ impl LoadingQueryWork {
         self.successful_visits.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Count cold lookups and successful lookups that could not be retained.
+    pub fn lookup_memo(&self, phase: LoadingQueryPhase, saturated: bool) {
+        let index = match phase {
+            LoadingQueryPhase::Route => 0,
+            LoadingQueryPhase::RootPackage => 1,
+            LoadingQueryPhase::ExternalPackage => 2,
+            _ => return,
+        };
+        let bank = if saturated {
+            &self.memo_saturations
+        } else {
+            &self.memo_misses
+        };
+        bank[index].fetch_add(1, Ordering::Relaxed);
+    }
+
     pub fn summary(&self) -> String {
         let elapsed = self
             .elapsed_ns
@@ -114,12 +132,19 @@ impl LoadingQueryWork {
             concat!(
                 ", query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
-                "query_visits={}, query_leading_needs(anchor/route/root_package/external_package)={:?}",
+                "query_visits={}, query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
+                "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}",
             ),
             &elapsed[..LoadingQueryPhase::RootSource as usize],
             &elapsed[LoadingQueryPhase::RootSource as usize..],
             visits,
             leading,
+            self.memo_misses
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
+            self.memo_saturations
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
         )
     }
 }

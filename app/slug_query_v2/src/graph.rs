@@ -69,6 +69,7 @@ use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
 use crate::provenance::QueryPackageIdentity;
+use crate::provenance::QueryPackageRef;
 
 #[derive(Debug, Clone, Allocative, Dupe)]
 pub struct QueryLabel {
@@ -186,20 +187,30 @@ impl QueryLabel {
     }
 
     pub(crate) fn owner_identity(&self) -> Result<QueryPackageIdentity, QueryError> {
+        self.owner_ref().map(QueryPackageRef::identity)
+    }
+
+    pub(crate) fn owner_ref(&self) -> Result<QueryPackageRef<'_>, QueryError> {
         let canonical_repo = self.canonical.package().repo();
         let package = self.canonical.package().package();
         match (canonical_repo.is_root(), &self.repository) {
-            (true, QueryRepository::Unrouted) => Ok(QueryPackageIdentity::root(package.clone())),
+            (true, QueryRepository::Unrouted) => Ok(QueryPackageRef {
+                canonical_repo: None,
+                apparent_repo: None,
+                package,
+            }),
             (false, QueryRepository::Apparent(apparent_repo)) if !apparent_repo.is_root() => {
-                QueryPackageIdentity::external(
-                    canonical_repo.clone(),
-                    apparent_repo.as_ref().clone(),
-                    package.clone(),
-                )
+                Ok(QueryPackageRef {
+                    canonical_repo: Some(canonical_repo),
+                    apparent_repo: Some(apparent_repo),
+                    package,
+                })
             }
-            (false, QueryRepository::Canonical) => {
-                QueryPackageIdentity::external(canonical_repo.clone(), None, package.clone())
-            }
+            (false, QueryRepository::Canonical) => Ok(QueryPackageRef {
+                canonical_repo: Some(canonical_repo),
+                apparent_repo: None,
+                package,
+            }),
             (true, _) => Err(QueryError::evaluation(format!(
                 "root query label unexpectedly retained an external repository route: {self}",
             ))),
@@ -444,6 +455,12 @@ impl ExternalQueryRoute {
 
     pub(crate) fn source(&self) -> &HostRepositorySourceRoute {
         &self.source
+    }
+
+    pub(crate) fn memo_name_bytes(&self) -> usize {
+        self.apparent_repo
+            .as_ref()
+            .map_or(0, ApparentRepoName::retained_capacity_bytes)
     }
 }
 

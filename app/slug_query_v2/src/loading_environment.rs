@@ -61,6 +61,7 @@ use slug_workspace_v2::PathOutcome;
 use slug_workspace_v2::ResolvedPathKey;
 use slug_workspace_v2::ResolvedPathObservationKey;
 use slug_workspace_v2::ResolvedPathState;
+use starlark_map::Equivalent;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
@@ -94,6 +95,7 @@ use crate::provenance::QueryCandidateArena;
 use crate::provenance::QueryCandidateBatches;
 use crate::provenance::QueryCandidateId;
 use crate::provenance::QueryPackageIdentity;
+use crate::provenance::QueryPackageRef;
 use crate::traversal::ResolvedGraph;
 
 fn map_external_load_error(error: &slug_loading_v2::RepositoryPackageLoadError) -> QueryError {
@@ -104,7 +106,11 @@ fn map_external_load_error(error: &slug_loading_v2::RepositoryPackageLoadError) 
     }
 }
 
-const MAX_QUERY_LOOKUP_MEMO_ENTRIES: usize = 128;
+// One parent keeps at most 256 KiB across both query-local lookup tables and
+// their retained key/name storage. The DICE values remain shared with their
+// authoritative owners and are never copied into a new graph body.
+const QUERY_REPOSITORY_MEMO_BYTES: usize = 96 << 10;
+const QUERY_PACKAGE_MEMO_BYTES: usize = 160 << 10;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DependencyVisit {
@@ -112,39 +118,143 @@ enum DependencyVisit {
     Probe,
 }
 
-// Candidate identity coalesces apparent spellings. Lookups must instead
-// distinguish every spelling from the canonical route and from other aliases.
-struct QueryRepositoryLookupKey(QueryPackageIdentity);
+// Candidate identity coalesces apparent spellings. Lookups use the exact
+// retained resolution role, including each verified apparent spelling.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct QueryRepositoryRef<'a>(Option<&'a CanonicalRepoName>, Option<&'a ApparentRepoName>);
+
+impl<'a> From<QueryPackageRef<'a>> for QueryRepositoryRef<'a> {
+    fn from(owner: QueryPackageRef<'a>) -> Self {
+        Self(owner.canonical_repo, owner.apparent_repo)
+    }
+}
+
+impl QueryRepositoryRef<'_> {
+    fn name_bytes(self) -> Option<usize> {
+        self.0
+            .map_or(0, CanonicalRepoName::retained_capacity_bytes)
+            .checked_add(self.1.map_or(0, ApparentRepoName::retained_capacity_bytes))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct QueryRepositoryLookupKey(CanonicalRepoName, Option<ApparentRepoName>);
 
 impl QueryRepositoryLookupKey {
-    fn repositories(&self) -> (Option<&CanonicalRepoName>, Option<&ApparentRepoName>) {
-        (self.0.canonical_repo(), self.0.apparent_repo())
+    fn new(reference: QueryRepositoryRef<'_>) -> Self {
+        Self(
+            reference.0.cloned().unwrap_or_else(CanonicalRepoName::root),
+            reference.1.cloned(),
+        )
+    }
+
+    fn reference(&self) -> QueryRepositoryRef<'_> {
+        QueryRepositoryRef((!self.0.is_root()).then_some(&self.0), self.1.as_ref())
     }
 }
-
-impl PartialEq for QueryRepositoryLookupKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.repositories() == other.repositories()
-    }
-}
-
-impl Eq for QueryRepositoryLookupKey {}
 
 impl Hash for QueryRepositoryLookupKey {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.repositories().hash(state);
+        self.reference().hash(state);
     }
 }
 
-#[derive(PartialEq, Eq, Hash)]
+impl Equivalent<QueryRepositoryLookupKey> for QueryRepositoryRef<'_> {
+    fn equivalent(&self, key: &QueryRepositoryLookupKey) -> bool {
+        *self == key.reference()
+    }
+}
+
+#[derive(PartialEq, Eq)]
 struct QueryPackageLookupKey(QueryRepositoryLookupKey, PackagePath);
 
 impl QueryPackageLookupKey {
-    fn new(owner: &QueryPackageIdentity) -> Self {
+    fn new(owner: QueryPackageRef<'_>) -> Self {
         Self(
-            QueryRepositoryLookupKey(owner.dupe()),
-            owner.package().clone(),
+            QueryRepositoryLookupKey::new(owner.into()),
+            owner.package.clone(),
         )
+    }
+
+    fn reference(&self) -> QueryPackageRef<'_> {
+        let QueryRepositoryRef(canonical_repo, apparent_repo) = self.0.reference();
+        QueryPackageRef {
+            canonical_repo,
+            apparent_repo,
+            package: &self.1,
+        }
+    }
+
+    fn name_bytes(owner: QueryPackageRef<'_>) -> Option<usize> {
+        QueryRepositoryRef::from(owner)
+            .name_bytes()?
+            .checked_add(owner.package.retained_capacity_bytes())
+    }
+}
+
+impl Hash for QueryPackageLookupKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.reference().hash(state);
+    }
+}
+
+impl Equivalent<QueryPackageLookupKey> for QueryPackageRef<'_> {
+    fn equivalent(&self, key: &QueryPackageLookupKey) -> bool {
+        *self == key.reference()
+    }
+}
+
+/// Reserve the fixed table before retaining new keys. Name bytes occupy the
+/// remainder. Saturation leaves existing hits and the normal DICE path intact.
+struct QueryLookupMemo<K, V, const LIMIT: usize> {
+    rows: SmallMap<K, V>,
+    max_rows: usize,
+    name_bytes: usize,
+}
+
+impl<K, V, const LIMIT: usize> Default for QueryLookupMemo<K, V, LIMIT> {
+    fn default() -> Self {
+        Self {
+            rows: SmallMap::new(),
+            max_rows: 0,
+            name_bytes: 0,
+        }
+    }
+}
+
+impl<K, V, const LIMIT: usize> QueryLookupMemo<K, V, LIMIT> {
+    fn admit(&mut self, names: Option<usize>) -> bool {
+        let Some(names) = names else { return false };
+        if self.max_rows == 0 {
+            let available = LIMIT.saturating_sub(std::mem::size_of::<Self>());
+            // Leave room for guarded strings beside the actual table.
+            let table_limit = available / 5 * 3;
+            let mut accepted = 0;
+            let mut refused = table_limit + 1;
+            while accepted + 1 < refused {
+                let candidate = accepted + (refused - accepted) / 2;
+                if SmallMap::<K, V>::storage_bytes_for_capacity(candidate)
+                    .is_some_and(|bytes| bytes <= table_limit)
+                {
+                    accepted = candidate;
+                } else {
+                    refused = candidate;
+                }
+            }
+            let table_bytes = SmallMap::<K, V>::storage_bytes_for_capacity(accepted)
+                .expect("bounded query memo fitting table");
+            if accepted == 0 || names > available - table_bytes {
+                return false;
+            }
+            self.rows = SmallMap::with_capacity(accepted);
+            self.max_rows = accepted;
+            self.name_bytes = available - table_bytes;
+        }
+        if self.rows.len() == self.max_rows || names > self.name_bytes {
+            return false;
+        }
+        self.name_bytes -= names;
+        true
     }
 }
 
@@ -156,8 +266,13 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     observation_outer: Option<ObservedPathFrontierError>,
     observations: PathObservationAccumulator,
     observation_mode: QueryObservationMode,
-    repository_memo: SmallMap<QueryRepositoryLookupKey, ExternalQueryRoute>,
-    package_memo: SmallMap<QueryPackageLookupKey, Arc<UnconfiguredPackageGraph>>,
+    repository_memo:
+        QueryLookupMemo<QueryRepositoryLookupKey, ExternalQueryRoute, QUERY_REPOSITORY_MEMO_BYTES>,
+    package_memo: QueryLookupMemo<
+        QueryPackageLookupKey,
+        Arc<UnconfiguredPackageGraph>,
+        QUERY_PACKAGE_MEMO_BYTES,
+    >,
     policy: QueryPolicy,
     pub(crate) query_work: Option<Arc<Work>>,
     reported_query_need: bool,
@@ -182,8 +297,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             observation_outer: None,
             observations: PathObservationAccumulator::default(),
             observation_mode: QueryObservationMode::Legacy,
-            repository_memo: SmallMap::new(),
-            package_memo: SmallMap::new(),
+            repository_memo: QueryLookupMemo::default(),
+            package_memo: QueryLookupMemo::default(),
             policy,
             query_work: None,
             reported_query_need: false,
@@ -208,8 +323,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             observation_outer: None,
             observations: PathObservationAccumulator::default(),
             observation_mode: QueryObservationMode::Legacy,
-            repository_memo: SmallMap::new(),
-            package_memo: SmallMap::new(),
+            repository_memo: QueryLookupMemo::default(),
+            package_memo: QueryLookupMemo::default(),
             policy,
             query_work: None,
             reported_query_need: false,
@@ -242,8 +357,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     pub(crate) fn take_observations(&mut self) -> PathObservationEpoch {
-        self.repository_memo.clear();
-        self.package_memo.clear();
+        self.repository_memo = QueryLookupMemo::default();
+        self.package_memo = QueryLookupMemo::default();
         std::mem::take(&mut self.observations).finish()
     }
 
@@ -402,16 +517,17 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
 
     async fn verified_repository_route(
         &mut self,
-        owner: &QueryPackageIdentity,
+        owner: QueryPackageRef<'_>,
     ) -> Result<ExternalQueryRoute, QueryError> {
-        let canonical_repo = owner.canonical_repo().ok_or_else(|| {
+        let canonical_repo = owner.canonical_repo.ok_or_else(|| {
             QueryError::evaluation("external package owner lost its canonical repository")
         })?;
-        let key = QueryRepositoryLookupKey(owner.dupe());
-        if let Some(route) = self.repository_memo.get(&key) {
+        let key = QueryRepositoryRef::from(owner);
+        if let Some(route) = self.repository_memo.rows.get(&key) {
             return Ok(route.clone());
         }
-        let route = if let Some(apparent_repo) = owner.apparent_repo() {
+        self.observe_memo_miss(Phase::Route, false);
+        let route = if let Some(apparent_repo) = owner.apparent_repo {
             let route = self.repository_route(apparent_repo).await?;
             if route.canonical_repo() != canonical_repo {
                 return Err(QueryError::evaluation(format!(
@@ -427,8 +543,15 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         };
         // The first lookup has already recorded the DICE dependency and merged
         // its observations into this evaluation's accumulator.
-        if self.repository_memo.len() < MAX_QUERY_LOOKUP_MEMO_ENTRIES {
-            self.repository_memo.insert(key, route.clone());
+        let names = key
+            .name_bytes()
+            .and_then(|bytes| bytes.checked_add(route.memo_name_bytes()));
+        if self.repository_memo.admit(names) {
+            self.repository_memo
+                .rows
+                .insert(QueryRepositoryLookupKey::new(key), route.clone());
+        } else {
+            self.observe_memo_miss(Phase::Route, true);
         }
         Ok(route)
     }
@@ -494,26 +617,47 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
 
     async fn package_graph_for_owner(
         &mut self,
-        owner: &QueryPackageIdentity,
+        owner: QueryPackageRef<'_>,
     ) -> Result<Arc<UnconfiguredPackageGraph>, QueryError> {
-        let key = QueryPackageLookupKey::new(owner);
-        if let Some(graph) = self.package_memo.get(&key) {
+        if let Some(graph) = self.package_memo.rows.get(&owner) {
             return Ok(graph.dupe());
         }
-        let graph = if owner.canonical_repo().is_none() {
-            self.package_graph(owner.package().as_str()).await
+        let root = owner.canonical_repo.is_none();
+        let phase = if root {
+            Phase::RootPackage
+        } else {
+            Phase::ExternalPackage
+        };
+        self.observe_memo_miss(phase, false);
+        let graph = if root {
+            self.package_graph(owner.package.as_str()).await
         } else {
             self.external_package_graph_for_owner(owner).await
         }?;
-        if self.package_memo.len() < MAX_QUERY_LOOKUP_MEMO_ENTRIES {
-            self.package_memo.insert(key, graph.dupe());
+        if self
+            .package_memo
+            .admit(QueryPackageLookupKey::name_bytes(owner))
+        {
+            self.package_memo
+                .rows
+                .insert(QueryPackageLookupKey::new(owner), graph.dupe());
+        } else {
+            self.observe_memo_miss(phase, true);
         }
         Ok(graph)
     }
 
+    fn observe_memo_miss(&self, phase: Phase, saturated: bool) {
+        if self.observation_mode == QueryObservationMode::Observed
+            && let Some(work) = &self.query_work
+        {
+            work.lookup_memo(phase, saturated);
+        }
+    }
+
     async fn external_package_graph_for_owner(
         &mut self,
-        owner: &QueryPackageIdentity,
+        owner: QueryPackageRef<'_>,
     ) -> Result<Arc<UnconfiguredPackageGraph>, QueryError> {
         let route = self.verified_repository_route(owner).await?;
         match self.observation_mode {
@@ -521,7 +665,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 .ctx
                 .compute(&ExternalUnconfiguredPackageGraphKey::new(
                     route,
-                    owner.package().clone(),
+                    owner.package.clone(),
                 ))
                 .await
                 .expect("external query graph DICE invariant")
@@ -535,7 +679,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 self.ctx
                     .compute(&ExternalUnconfiguredPackageGraphObservationKey::new(
                         route,
-                        owner.package().clone(),
+                        owner.package.clone(),
                     )),
             )
             .await
@@ -569,9 +713,9 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         &mut self,
         label: &QueryLabel,
     ) -> Result<(Arc<UnconfiguredPackageGraph>, usize), QueryError> {
-        let owner = label.owner_identity()?;
+        let owner = label.owner_ref()?;
         let graph = self
-            .package_graph_for_owner(&owner)
+            .package_graph_for_owner(owner)
             .await
             .map_err(|error| {
                 if label.is_root_repository() {
@@ -683,7 +827,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         if owner.canonical_repo().is_none() {
             return self.package_load_provenance(owner.package().as_str()).await;
         }
-        let route = self.verified_repository_route(owner).await?;
+        let route = self.verified_repository_route(owner.route_ref()).await?;
         match self.observation_mode {
             QueryObservationMode::Legacy => match self
                 .ctx
@@ -774,8 +918,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         }
         let external_filegroup_owner = if matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "filegroup rule")
         {
-            let owner = node.label.owner_identity()?;
-            owner.canonical_repo().is_some().then_some(owner)
+            let owner = node.label.owner_ref()?;
+            owner.canonical_repo.is_some().then_some(owner)
         } else {
             None
         };
@@ -802,8 +946,10 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 crate::QueryEdgeKind::Ordinary | crate::QueryEdgeKind::SelectorCondition
             ) {
                 if let Some(owner) = &external_filegroup_owner {
-                    let target_owner = edge.target.owner_identity()?;
-                    if &target_owner != owner {
+                    let target_owner = edge.target.owner_ref()?;
+                    if (target_owner.canonical_repo, target_owner.package)
+                        != (owner.canonical_repo, owner.package)
+                    {
                         self.visit_dependency_label(edge.target.dupe(), visit)
                             .await
                             .map_err(|error| {
@@ -1394,8 +1540,8 @@ fn deferred_external_filegroup_source_error(
     if !matches!(&node.kind, crate::QueryNodeKind::Rule(rule) if rule == "filegroup rule") {
         return Ok(None);
     }
-    let owner = node.label.owner_identity()?;
-    if owner.canonical_repo().is_none() {
+    let owner = node.label.owner_ref()?;
+    if owner.canonical_repo.is_none() {
         return Ok(None);
     }
     for edge in node
@@ -1407,7 +1553,7 @@ fn deferred_external_filegroup_source_error(
         // That destination is resolved through its independently loaded package
         // graph when selected. A different repository still lacks an admitted
         // source route for this native-filegroup slice.
-        if edge.target.owner_identity()?.canonical_repo() != owner.canonical_repo() {
+        if edge.target.owner_ref()?.canonical_repo != owner.canonical_repo {
             return Ok(Some(QueryError::unsupported_feature(format!(
                 "external repository foreign-repository filegroup source traversal is deferred: {} -> {}",
                 node.label, edge.target
@@ -1568,7 +1714,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                         repo,
                         package,
                     )?;
-                    let graph = self.package_graph_for_owner(&owner).await?;
+                    let graph = self.package_graph_for_owner(owner.route_ref()).await?;
                     // Bazel gives an explicit target named `all` precedence over
                     // this wildcard, even for files. Its warning is deferred.
                     if graph.nodes.keys().any(|label| label.target() == "all") {
@@ -1700,7 +1846,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
 
         let mut result = TargetSet::default();
         for (package, package_targets) in by_package {
-            let graph = self.package_graph_for_owner(&package).await?;
+            let graph = self.package_graph_for_owner(package.route_ref()).await?;
             for target in package_targets.iter() {
                 let node = graph.nodes.get(target).ok_or_else(|| {
                     QueryError::target_missing(format!("target not found: {target}"))
@@ -1743,7 +1889,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
         let packages = targets.sibling_packages(&self.candidates)?;
         let mut result = QueryCandidateBatches::empty();
         for package in packages.iter() {
-            let graph = self.package_graph_for_owner(package).await?;
+            let graph = self.package_graph_for_owner(package.route_ref()).await?;
             let mut labels = Vec::with_capacity(graph.nodes.len());
             for node in graph.nodes.values() {
                 self.record_node(node);
@@ -2703,20 +2849,47 @@ mod tests {
 
         let apparent_owner = environment.candidates.get(target).owner_identity().unwrap();
         let apparent_graph = environment
-            .package_graph_for_owner(&apparent_owner)
+            .package_graph_for_owner(apparent_owner.route_ref())
             .await
             .unwrap();
-        let apparent_key = QueryPackageLookupKey::new(&apparent_owner);
+        let apparent_key = environment
+            .candidates
+            .get(target)
+            .printed_label()
+            .owner_ref()
+            .unwrap();
+        assert!(apparent_key == apparent_owner.route_ref());
         assert!(Arc::ptr_eq(
             &apparent_graph,
-            environment.package_memo.get(&apparent_key).unwrap(),
+            environment.package_memo.rows.get(&apparent_key).unwrap(),
         ));
 
         let canonical_owner =
             QueryPackageIdentity::external(dep, None, apparent_owner.package().clone()).unwrap();
         assert_eq!(apparent_owner, canonical_owner);
-        let canonical_key = QueryPackageLookupKey::new(&canonical_owner);
-        assert!(environment.package_memo.get(&canonical_key).is_none());
+        let canonical_key = canonical_owner.route_ref();
+        assert!(environment.package_memo.rows.get(&canonical_key).is_none());
+        let other_alias = QueryPackageIdentity::external(
+            canonical_owner.canonical_repo().unwrap().clone(),
+            ApparentRepoName::new("other").unwrap(),
+            canonical_owner.package().clone(),
+        )
+        .unwrap();
+        assert!(
+            environment
+                .package_memo
+                .rows
+                .get(&other_alias.route_ref())
+                .is_none()
+        );
+        let root = QueryPackageIdentity::root(canonical_owner.package().clone());
+        assert!(
+            environment
+                .package_memo
+                .rows
+                .get(&root.route_ref())
+                .is_none()
+        );
 
         let wrong_owner = QueryPackageIdentity::external(
             identity::CanonicalRepoName::new("wrong+").unwrap(),
@@ -2725,20 +2898,72 @@ mod tests {
         )
         .unwrap();
         let error = environment
-            .verified_repository_route(&wrong_owner)
+            .verified_repository_route(wrong_owner.route_ref())
             .await
             .unwrap_err();
         assert!(error.to_string().contains("instead of retained '@@wrong+'"));
         assert!(
             environment
                 .repository_memo
-                .get(&QueryRepositoryLookupKey(wrong_owner))
+                .rows
+                .get(&QueryRepositoryRef::from(wrong_owner.route_ref()))
                 .is_none()
         );
 
         environment.take_observations();
-        assert!(environment.repository_memo.is_empty());
-        assert!(environment.package_memo.is_empty());
+        assert!(environment.repository_memo.rows.is_empty());
+        assert!(environment.package_memo.rows.is_empty());
+    }
+
+    #[test]
+    fn query_memo_charges_real_table_and_exact_key_boundary() {
+        type Memo = QueryLookupMemo<
+            QueryPackageLookupKey,
+            Arc<UnconfiguredPackageGraph>,
+            QUERY_PACKAGE_MEMO_BYTES,
+        >;
+        let mut memo = Memo::default();
+        let borrowed = QueryLabel::parse_root("//pkg:node").unwrap();
+        let owner = borrowed.owner_ref().unwrap();
+        let names = QueryPackageLookupKey::name_bytes(owner).unwrap();
+        assert!(memo.admit(Some(names)));
+        assert!(memo.max_rows > 128);
+        let table = SmallMap::<QueryPackageLookupKey, Arc<UnconfiguredPackageGraph>>
+            ::storage_bytes_for_capacity(memo.max_rows).unwrap();
+        assert_eq!(
+            std::mem::size_of::<Memo>() + table + names + memo.name_bytes,
+            QUERY_PACKAGE_MEMO_BYTES
+        );
+        let graph = Arc::new(UnconfiguredPackageGraph {
+            package: "pkg".into(),
+            nodes: SmallMap::new(),
+        });
+        memo.rows
+            .insert(QueryPackageLookupKey::new(owner), graph.clone());
+        let remaining = memo.name_bytes;
+        assert!(!memo.admit(Some(remaining + 1)));
+        assert_eq!(memo.name_bytes, remaining);
+        assert!(memo.admit(Some(remaining)));
+        assert!(!memo.admit(Some(1)));
+        assert!(Arc::ptr_eq(memo.rows.get(&owner).unwrap(), &graph));
+
+        let mut release = Memo::default();
+        for index in 0..512 {
+            let owner = QueryPackageIdentity::external(
+                CanonicalRepoName::new(format!(
+                    "rules_rust++crate+slug_crates__representative-{index}-1.0.0"
+                ))
+                .unwrap(),
+                None,
+                PackagePath::parse("src/library").unwrap(),
+            )
+            .unwrap();
+            assert!(release.admit(QueryPackageLookupKey::name_bytes(owner.route_ref())));
+            release
+                .rows
+                .insert(QueryPackageLookupKey::new(owner.route_ref()), graph.clone());
+        }
+        assert_eq!(release.rows.len(), 512);
     }
 
     #[tokio::test]
