@@ -1046,6 +1046,10 @@ async fn evaluate_host_package_attempts_driver(
     capture_origin: bool,
     mut first_ast: Option<AstModule>,
 ) -> CancellableResult<HostPackageAttemptDriverOutcome> {
+    use crate::query_qualification::LoadingQueryPhase as Phase;
+    use crate::query_qualification::LoadingQueryWork as Work;
+
+    let work = Work::from_ctx(ctx);
     // One immutable input owns this finite table until its driver invocation drops.
     let mut call_sources = None;
     let mut prepared = Arc::new(SmallMap::new());
@@ -1054,6 +1058,7 @@ async fn evaluate_host_package_attempts_driver(
     loop {
         // The synchronous attempt returns only compact terminal state or one
         // request, so no evaluator/module/recorder borrow can cross this await.
+        let step_timer = Work::timer(work.as_ref(), Phase::PackageStep);
         let step = match first_ast.take() {
             Some(ast) => evaluate_parsed_host_package_attempt(
                 &input,
@@ -1070,6 +1075,7 @@ async fn evaluate_host_package_attempts_driver(
                 &mut call_sources,
             ),
         };
+        drop(step_timer);
         match step {
             HostPackageAttemptStep::Terminal(terminal) => {
                 return Ok(complete_host_package_attempt(
@@ -1086,6 +1092,7 @@ async fn evaluate_host_package_attempts_driver(
                 request,
                 event_batch,
             } => {
+                let glob_timer = Work::timer(work.as_ref(), Phase::PackageGlob);
                 let outcome = compute_host_glob_request(
                     ctx,
                     input.workspace.dupe(),
@@ -1096,6 +1103,7 @@ async fn evaluate_host_package_attempts_driver(
                     matches!(mode, HostPackageLoadMode::Observed),
                 )
                 .await?;
+                drop(glob_timer);
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
                     Err(error) => {

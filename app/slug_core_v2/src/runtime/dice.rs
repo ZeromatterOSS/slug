@@ -1327,6 +1327,8 @@ struct NativeDemandCommand<'a> {
     runtime: &'a WorkspaceRuntime,
     command_scope: Option<Arc<source_service::SourceServiceScope>>,
     owns_command_scope: bool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    query_path_census: Option<Box<anchored_file_reads::QueryPathCensus>>,
     #[cfg(all(
         target_os = "linux",
         target_arch = "x86_64",
@@ -7559,11 +7561,18 @@ impl WorkspaceRuntime {
                 return Err(error);
             }
         };
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+        let query_path_census = command_scope
+            .as_ref()
+            .is_some_and(|scope| scope.reports_loading_query_work())
+            .then(Box::default);
         Ok(NativeDemandPreflight {
             command: NativeDemandCommand {
                 runtime: self,
                 command_scope,
                 owns_command_scope,
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+                query_path_census,
                 #[cfg(all(
                     target_os = "linux",
                     target_arch = "x86_64",
@@ -11193,8 +11202,10 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 .as_ref()
                 .map(|work| work.summary())
                 .unwrap_or_default();
+            let path_resume = self.command().query_path_census.as_ref()
+                .map(|census| census.summary()).unwrap_or_default();
             let message = format!(
-                "{original}{cause} after {stages} writer handoffs and {attempts} source attempts with \
+                "{original}{cause}{path_resume} after {stages} writer handoffs and {attempts} source attempts with \
                  {admitted}/{eligible} pure admissions, {pure_hits} pure reuses, \
                  {certificate_hits} certificate hits, {size_refused} size refusals and \
                  {reserve_refused} budget refusals, memo descriptor bytes used/peak={used}/{peak}, \

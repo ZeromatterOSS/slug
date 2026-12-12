@@ -38,9 +38,11 @@ pub enum LoadingQueryPhase {
     ExternalSource,
     ExternalLoads,
     ExternalEvaluation,
+    PackageStep,
+    PackageGlob,
 }
 
-const PHASES: usize = LoadingQueryPhase::ExternalEvaluation as usize + 1;
+const PHASES: usize = LoadingQueryPhase::PackageGlob as usize + 1;
 const NEED_PHASES: usize = LoadingQueryPhase::ExternalPackage as usize + 1;
 
 #[doc(hidden)]
@@ -223,14 +225,16 @@ impl LoadingQueryWork {
         let fifo_counts = self.fifo_retry.lock().expect("query FIFO metric").counts;
         format!(
             concat!(
-                ", query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
+                ", build_step_ms(sync/glob)={:?}, ",
+                "query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
                 "query_visits={}, query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}",
             ),
+            &elapsed[LoadingQueryPhase::PackageStep as usize..],
             &elapsed[..LoadingQueryPhase::RootSource as usize],
-            &elapsed[LoadingQueryPhase::RootSource as usize..],
+            &elapsed[LoadingQueryPhase::RootSource as usize..LoadingQueryPhase::PackageStep as usize],
             visits,
             leading,
             self.memo_misses

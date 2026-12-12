@@ -4,7 +4,10 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 
+use slug_bzlmod_v2::RepositoryMaterializationInstanceLookupError;
 use slug_bzlmod_v2::RepositoryMaterializationKind;
 use slug_bzlmod_v2::RepositoryMaterializationResultEpoch;
 use slug_workspace_v2::FileReadProgress;
@@ -33,6 +36,37 @@ const ORDINARY_PUBLICATION_LIMIT: usize = 128;
 const MAX_FACT_BYTES: usize = MAX_FACTS * (4 * MAX_PATH + 1024);
 
 type Fact = (PathObservationDemand, Arc<PathObservationResult>);
+
+#[derive(Clone, Copy)]
+enum QueryPathStat {
+    Host,
+    NoMarker,
+    Kind,
+    EpochLimit,
+    MetadataSkip,
+    NoTerminal,
+    Terminal,
+    Lstat,
+    Link,
+    Directory,
+    Bytes,
+}
+
+#[derive(Default)]
+pub(super) struct QueryPathCensus([AtomicU64; QueryPathStat::Bytes as usize + 1]);
+
+impl QueryPathCensus {
+    fn count(&self, stat: QueryPathStat) {
+        self.0[stat as usize].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn summary(&self) -> String {
+        format!(
+            " path_resume(host/no_marker/kind/epoch/meta/no_term/term; added stat/link/dir/bytes)={:?}",
+            self.0.each_ref().map(|n| n.load(Ordering::Relaxed))
+        )
+    }
+}
 
 enum RouteStop {
     Boundary,
@@ -233,12 +267,23 @@ pub(super) fn extend(
     if paths.demands().len() > MAX_FACTS {
         return Ok(observed);
     }
+    let census = command.query_path_census.as_deref();
     let Some(request) = paths.file_read() else {
+        if let Some(census) = census {
+            census.count(if paths.demands().iter().all(|d| d.namespace() == PathObservationNamespace::Host) {
+                QueryPathStat::Host
+            } else {
+                QueryPathStat::NoMarker
+            });
+        }
         return Ok(observed);
     };
     if request.terminal_operation().is_none()
         && (paths.demands().len() != 1 || metadata_leaf_is_conclusive(request, &observed))
     {
+        if let Some(census) = census {
+            census.count(QueryPathStat::MetadataSkip);
+        }
         return Ok(observed);
     }
     let Some(root) = file_read_generation_root(
@@ -247,6 +292,7 @@ pub(super) fn extend(
         request,
         &observed,
         command.installed_workspace_publication_limit(),
+        census,
     ) else {
         return Ok(observed);
     };
@@ -285,6 +331,25 @@ pub(super) fn extend(
         .try_union_assign(&extra)
         .map_err(NativeDemandSessionError::PathEpoch)?;
     command.check_source_scope()?;
+    if let Some(census) = census {
+        let mut terminal = false;
+        for (demand, _) in extra.observations() {
+            let operation = match demand.operation() {
+                PathObservationOperation::Lstat => QueryPathStat::Lstat,
+                PathObservationOperation::ReadLink => QueryPathStat::Link,
+                PathObservationOperation::DirectoryEntries => QueryPathStat::Directory,
+                PathObservationOperation::FileBytes => QueryPathStat::Bytes,
+                _ => continue,
+            };
+            terminal |= matches!(operation, QueryPathStat::Directory | QueryPathStat::Bytes);
+            census.count(operation);
+        }
+        census.count(if terminal {
+            QueryPathStat::Terminal
+        } else {
+            QueryPathStat::NoTerminal
+        });
+    }
     Ok(observed)
 }
 
@@ -307,6 +372,7 @@ fn file_read_generation_root<'a>(
     request: &FileReadProgress,
     observed: &PathObservationEpoch,
     installed_limit: Option<NonZeroUsize>,
+    census: Option<&QueryPathCensus>,
 ) -> Option<&'a Path> {
     let PathObservationNamespace::Materialization(instance) = request.namespace() else {
         return None;
@@ -319,16 +385,25 @@ fn file_read_generation_root<'a>(
     } else {
         ORDINARY_PUBLICATION_LIMIT
     };
-    let current = repositories
-        .borrowed_instance_for_namespace(workspace, instance, max_entries)
-        .ok()??;
+    let current = repositories.borrowed_instance_for_namespace(workspace, instance, max_entries);
+    if matches!(current, Err(RepositoryMaterializationInstanceLookupError::TooManyEntries))
+        && let Some(census) = census
+    {
+        census.count(QueryPathStat::EpochLimit);
+    }
+    let current = current.ok()??;
     let root = current.generation_root();
     let eligible = match (anchor, &current.request().kind) {
         (Some(anchor), RepositoryMaterializationKind::GeneralWorkspace(_)) => {
             root == anchor.root().as_path()
         }
         (None, RepositoryMaterializationKind::Immutable) => true,
-        _ => false,
+        _ => {
+            if let Some(census) = census {
+                census.count(QueryPathStat::Kind);
+            }
+            false
+        }
     };
     (eligible
         && request.logical_path().as_path().starts_with(root)

@@ -402,16 +402,17 @@ fn late_general_file_read_uses_only_the_installed_publication_window() {
     let request = need.file_read().unwrap();
     let wide = epoch(1);
     let limit = NonZeroUsize::new(LATE as usize);
+    let census = QueryPathCensus::default();
     assert_eq!(
-        file_read_generation_root(&wide, &workspace, request, &observed, limit),
+        file_read_generation_root(&wide, &workspace, request, &observed, limit, None),
         Some(generation.as_path())
     );
     assert_eq!(
-        file_read_generation_root(&wide, &workspace, request, &observed, None),
+        file_read_generation_root(&wide, &workspace, request, &observed, None, Some(&census)),
         None
     );
     assert_eq!(
-        file_read_generation_root(&epoch(2), &workspace, request, &observed, None),
+        file_read_generation_root(&epoch(2), &workspace, request, &observed, None, None),
         Some(generation.as_path())
     );
     assert_eq!(
@@ -420,7 +421,8 @@ fn late_general_file_read_uses_only_the_installed_publication_window() {
             &workspace,
             request,
             &PathObservationEpoch::empty(),
-            limit
+            limit,
+            None,
         ),
         None
     );
@@ -437,11 +439,14 @@ fn late_general_file_read_uses_only_the_installed_publication_window() {
                 &workspace,
                 foreign.file_read().unwrap(),
                 &observed,
-                limit
+                limit,
+                Some(&census),
             ),
             None
         );
     }
+    assert_eq!(census.0[QueryPathStat::EpochLimit as usize].load(Ordering::Relaxed), 1);
+    assert_eq!(census.0[QueryPathStat::Kind as usize].load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test]
