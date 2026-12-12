@@ -1131,10 +1131,19 @@ async fn selected_registry_visibility_transaction(
     instance: PathObservationInstanceId,
     tracker: Option<Arc<EventTracker>>,
 ) -> (DiceTransaction, RootRepositoryRoute) {
+    selected_registry_transaction_with_event_capture(epoch, instance, false, tracker).await
+}
+
+async fn selected_registry_transaction_with_event_capture(
+    epoch: PathObservationEpoch,
+    instance: PathObservationInstanceId,
+    capture_events: bool,
+    tracker: Option<Arc<EventTracker>>,
+) -> (DiceTransaction, RootRepositoryRoute) {
     let mut builder = Dice::builder();
     install_registry_io(&mut builder, Arc::new(SelectedRegistryIo));
     let dice = Arc::new(builder.build(DetectCycles::Enabled));
-    let transaction = transaction(&dice, epoch, false, tracker).await;
+    let transaction = transaction(&dice, epoch, capture_events, tracker).await;
     let mut updater = transaction.into_updater();
     inject_registry_request_inputs(
         &mut updater,
@@ -39809,6 +39818,59 @@ fn package_relative_materialized_epoch(
         variant,
     );
     (epoch.build(), instance)
+}
+
+#[tokio::test]
+async fn canonical_build_first_ast_keeps_diagnostic_and_event_prefix() {
+    use crate::bzl_module::HostPackageAttemptError;
+
+    let tracker = Arc::new(EventTracker::default());
+    let (epoch, instance) = package_relative_materialized_epoch(
+        "print('build prefix')\nfail('build error')\nprint('unreachable')\n",
+        "",
+        803,
+    );
+    let (mut tx, _) =
+        selected_registry_transaction_with_event_capture(epoch, instance, true, Some(tracker.dupe()))
+            .await;
+    let route = tx
+        .compute(&HostCanonicalRepositoryLoadRouteObservationKey::new(
+            workspace(),
+            CanonicalRepoName::new("dep+").unwrap(),
+        ))
+        .await
+        .unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(route)) = route else {
+        panic!("canonical external route must complete: {route:?}");
+    };
+    let input = route.result().as_ref().as_ref().unwrap().input().clone();
+    let key = RepositoryPackageInventoryObservationKey::new(
+        HostRepositorySourceRoute::canonical(input),
+        PackagePath::parse("consumer").unwrap(),
+    );
+    tracker.take();
+    let outcome = tx.compute(&key).await.unwrap();
+    let LoadingPreparationOutcome::Complete(Ok(inventory)) = outcome else {
+        panic!("expected terminal canonical BUILD failure: {outcome:?}");
+    };
+    let error = inventory.result().as_ref().as_ref().unwrap_err();
+    let RepositoryPackageLoadErrorInner::Attempt(HostPackageAttemptError::Loading(error)) =
+        &error.inner
+    else {
+        panic!("expected an ordinary evaluator failure: {error:?}");
+    };
+    assert!(error.message.contains("@@dep+//consumer:BUILD.bazel:2:"));
+    assert!(error.message.contains("build error"));
+    let batches = tracker.take();
+    assert_eq!(
+        batches
+            .iter()
+            .filter(|entry| entry.key == key.to_string())
+            .filter_map(|entry| entry.batch.as_ref())
+            .map(event_texts)
+            .collect::<Vec<_>>(),
+        [vec!["build prefix"]]
+    );
 }
 
 #[tokio::test]

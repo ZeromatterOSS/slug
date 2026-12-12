@@ -504,6 +504,7 @@ async fn identical_build_print_origin_tracks_consumed_glob_a_b_a() {
                 Arc::new(RunfilesRepositoryMapping::empty()),
                 HostGlobBoundaryScope::Root,
                 true,
+                None,
             )
             .await
         else {

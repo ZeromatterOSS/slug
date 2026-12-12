@@ -856,20 +856,19 @@ fn host_package_terminal(
     })
 }
 
-fn host_package_attempt_source_name(input: &HostPackageAttemptInput<'_>) -> String {
-    if input.package_identifier.repo().is_root() {
-        return input.build_file.display().to_string();
+fn host_package_attempt_source_name(
+    repo: &CanonicalRepoName,
+    package: &PackagePath,
+    build_file: &Path,
+) -> String {
+    if repo.is_root() {
+        return build_file.display().to_string();
     }
-    format!(
-        "{}//{}:{}",
-        input.package_identifier.repo(),
-        input.package,
-        input
-            .build_file
-            .file_name()
-            .expect("repository BUILD file has a basename")
-            .to_string_lossy()
-    )
+    let build_name = build_file
+        .file_name()
+        .expect("repository BUILD file has a basename")
+        .to_string_lossy();
+    format!("{repo}//{package}:{build_name}")
 }
 
 type PackageBzlCallSources = Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>>;
@@ -898,7 +897,11 @@ fn evaluate_host_package_attempt_with_call_sources(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     call_sources: &mut PackageBzlCallSourcesSlot,
 ) -> HostPackageAttemptStep {
-    let source_name = host_package_attempt_source_name(input);
+    let source_name = host_package_attempt_source_name(
+        input.package_identifier.repo(),
+        &input.package,
+        &input.build_file,
+    );
     let ast = match AstModule::parse_with_string_encoding(
         &source_name,
         source_text.to_owned(),
@@ -915,6 +918,16 @@ fn evaluate_host_package_attempt_with_call_sources(
             );
         }
     };
+    evaluate_parsed_host_package_attempt(input, ast, prepared, repository_mapping, call_sources)
+}
+
+fn evaluate_parsed_host_package_attempt(
+    input: &HostPackageAttemptInput<'_>,
+    ast: AstModule,
+    prepared: Arc<SmallMap<HostGlobLoadingRequest, HostGlobPrepared>>,
+    repository_mapping: Arc<RunfilesRepositoryMapping>,
+    call_sources: &mut PackageBzlCallSourcesSlot,
+) -> HostPackageAttemptStep {
     if let Err(error) =
         validate_direct_bzl_load_visibilities(&input.package_identifier, input.loaded_modules)
     {
@@ -1031,6 +1044,7 @@ async fn evaluate_host_package_attempts_driver(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     boundary_scope: HostGlobBoundaryScope,
     capture_origin: bool,
+    mut first_ast: Option<AstModule>,
 ) -> CancellableResult<HostPackageAttemptDriverOutcome> {
     // One immutable input owns this finite table until its driver invocation drops.
     let mut call_sources = None;
@@ -1040,13 +1054,23 @@ async fn evaluate_host_package_attempts_driver(
     loop {
         // The synchronous attempt returns only compact terminal state or one
         // request, so no evaluator/module/recorder borrow can cross this await.
-        match evaluate_host_package_attempt_with_call_sources(
-            &input,
-            source_text,
-            prepared.dupe(),
-            repository_mapping.dupe(),
-            &mut call_sources,
-        ) {
+        let step = match first_ast.take() {
+            Some(ast) => evaluate_parsed_host_package_attempt(
+                &input,
+                ast,
+                prepared.dupe(),
+                repository_mapping.dupe(),
+                &mut call_sources,
+            ),
+            None => evaluate_host_package_attempt_with_call_sources(
+                &input,
+                source_text,
+                prepared.dupe(),
+                repository_mapping.dupe(),
+                &mut call_sources,
+            ),
+        };
+        match step {
             HostPackageAttemptStep::Terminal(terminal) => {
                 return Ok(complete_host_package_attempt(
                     &input,
@@ -1153,6 +1177,7 @@ async fn evaluate_host_package_attempts(
             Arc::new(RunfilesRepositoryMapping::empty()),
             HostGlobBoundaryScope::Root,
             false,
+            None,
         )
         .await?
         {
@@ -6526,6 +6551,7 @@ async fn compute_root_package(
         repository_mapping,
         HostGlobBoundaryScope::Root,
         capture_events,
+        None,
     )
     .await?;
     let HostPackageAttemptCompletion {
@@ -7179,6 +7205,7 @@ struct PreparedRepositoryPackageEvaluation {
     child_loads: Vec<RepositoryPackageChildLoad>,
     build_origin: Arc<str>,
     observations: PathObservationEpoch,
+    first_ast: Option<AstModule>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -7270,12 +7297,22 @@ fn prepare_repository_package_evaluation(
         source.build_file_name()
     ))
     .expect("typed repository BUILD identity is canonical");
-    let source_name = match (&key.route, source.address()) {
-        (HostRepositorySourceRoute::Root(_), RepositoryPackageSourceAddress::Host(path)) => {
+    let (source_name, reuse_ast) = match (&key.route, source.address()) {
+        (HostRepositorySourceRoute::Root(_), RepositoryPackageSourceAddress::Host(path)) => (
             starlark_source_name(path.as_path())
-                .expect("accepted root repository source paths have parser names")
+                .expect("accepted root repository source paths have parser names"),
+            false,
+        ),
+        (HostRepositorySourceRoute::Canonical(_), _) if !key.route.canonical_repo().is_root() => {
+            let name = host_package_attempt_source_name(
+                key.route.canonical_repo(),
+                &key.package,
+                &logical_build_file,
+            );
+            debug_assert_eq!(name, build_label.to_string());
+            (name, true)
         }
-        (HostRepositorySourceRoute::Canonical(_), _) => build_label.to_string(),
+        (HostRepositorySourceRoute::Canonical(_), _) => (build_label.to_string(), false),
         _ => unreachable!("root repository sources retain Host addresses"),
     };
     let ast = AstModule::parse_with_string_encoding(
@@ -7321,6 +7358,7 @@ fn prepare_repository_package_evaluation(
         child_loads,
         build_origin,
         observations,
+        first_ast: reuse_ast.then_some(ast),
     })
 }
 
@@ -7419,6 +7457,7 @@ async fn evaluate_repository_package(
         external_runfiles_repository_mapping(&key.route),
         boundary_scope,
         capture_events,
+        prepared.first_ast,
     )
     .await?;
     let HostPackageAttemptCompletion {
@@ -7518,17 +7557,29 @@ impl RepositoryPackageInventoryKey {
         drop(source_timer);
         let loads_timer = Work::timer(work.as_ref(), Phase::ExternalLoads);
         let child_loads = std::mem::take(&mut prepared.child_loads);
-        let (loaded_modules, observations) = match compute_repository_package_children(
-            ctx,
-            self,
-            mode,
-            child_loads,
-            prepared.build_label.clone(),
-            &prepared.build_origin,
-            prepared.observations.dupe(),
-        )
-        .await
-        {
+        let children = {
+            let mut children = std::pin::pin!(compute_repository_package_children(
+                ctx,
+                self,
+                mode,
+                child_loads,
+                prepared.build_label.clone(),
+                &prepared.build_origin,
+                prepared.observations.dupe(),
+            ));
+            let first_ast = &mut prepared.first_ast;
+            std::future::poll_fn(|cx| {
+                let result = std::future::Future::poll(children.as_mut(), cx);
+                // The syntax tree is only an optimization for a ready child
+                // frontier. Never carry its uncharged storage across a wait.
+                if result.is_pending() {
+                    *first_ast = None;
+                }
+                result
+            })
+            .await
+        };
+        let (loaded_modules, observations) = match children {
             ControlFlow::Continue(value) => value,
             ControlFlow::Break(value) => return Ok(value),
         };
