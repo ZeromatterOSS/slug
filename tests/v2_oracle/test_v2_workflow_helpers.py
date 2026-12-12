@@ -76,7 +76,12 @@ class PublicBootstrapTest(unittest.TestCase):
         for counts in fields.values():
             counts["absent"] = 2
         fields["aliases"].update(absent=0, native_empty_dict=1, original_empty_dict=1, original_roots=1)
-        shape = dict(version=1, verb="cquery", original_carriers=1, native_carriers=1, fields=fields)
+        fields["deps"].update(absent=1, struct_projection_depset=1, original_roots=1)
+        frontier = dict(singleton_roots=1, sampled_roots=1, build_info_only=1, compile_data_roots=1,
+                        max_immediate_slots=780, inspected_immediate_slots=780, truncated_roots=0,
+                        sealed_children=500, native_children=250, unknown_children=0)
+        shape = dict(version=1, verb="cquery", original_carriers=1, native_carriers=1,
+                     fields=fields, build_info_frontier=frontier)
         evidence = json_line({"slug_graph_receipt": {
             "version": 1, "verb": "cquery", "section": "selected_rules_rust_crate_fields",
             "rows": 2, "visits": 2, "encoded_bytes": 32, "sha256": "0" * 64,
@@ -116,6 +121,9 @@ class PublicBootstrapTest(unittest.TestCase):
             (valid.replace(b'"version":1', b'"version":1,"version":1'), 2),
             (census(dict(shape, version=True)), 2),
             (census(dict(shape, native_carriers=0)), 2),
+            (census(dict(shape, build_info_frontier=dict(frontier, native_children=281))), 2),
+            (census(dict(shape, build_info_frontier=dict(frontier, sampled_roots=False))), 2),
+            (census(dict(shape, build_info_frontier=dict(frontier, truncated_roots=1))), 2),
             (census(dict(shape, fields={**fields, "unknown": {}})), 2),
             (census(dict(shape, fields=dict(fields, aliases=dict(fields["aliases"], absent=1)))), 2),
             (census(dict(shape, fields=dict(fields, aliases=dict(fields["aliases"], original_roots=0)))), 2),

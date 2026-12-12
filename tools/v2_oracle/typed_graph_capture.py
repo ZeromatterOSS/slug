@@ -259,7 +259,8 @@ def decode_crate_info_shapes(stderr, expected_rows, *, diagnostic_only=False):
         raise ValueError("invalid CrateInfo census envelope")
     record = envelope[_CRATE_SHAPE_KEY]
     carriers = ("original_carriers", "native_carriers")
-    if (not isinstance(record, dict) or set(record) != {"version", "verb", "fields", *carriers}
+    keys = {"version", "verb", "fields", *carriers}
+    if (not isinstance(record, dict) or set(record) not in (keys, keys | {"build_info_frontier"})
             or type(record["version"]) is not int or record["version"] != 1
             or record["verb"] != "cquery"):
         raise ValueError("invalid CrateInfo census schema")
@@ -286,6 +287,32 @@ def decode_crate_info_shapes(stderr, expected_rows, *, diagnostic_only=False):
         present = expected_rows - counts["absent"]
         if not original_empty <= counts["original_roots"] <= present - native_empty:
             raise ValueError("invalid CrateInfo census root provenance")
+    if "build_info_frontier" in record:
+        frontier = record["build_info_frontier"]
+        bounds = {
+            "singleton_roots": min(fields["deps"]["original_roots"], fields["deps"]["struct_projection_depset"]),
+            "sampled_roots": 128,
+            "build_info_only": 128,
+            "compile_data_roots": 128,
+            "max_immediate_slots": 524_288,
+            "inspected_immediate_slots": 4_096,
+            "truncated_roots": 128,
+            "sealed_children": 4_096,
+            "native_children": 4_096,
+            "unknown_children": 4_096,
+        }
+        if (not isinstance(frontier, dict) or set(frontier) != set(bounds)
+                or any(type(frontier[key]) is not int or not 0 <= frontier[key] <= maximum
+                       for key, maximum in bounds.items())
+                or frontier["sampled_roots"] != min(frontier["singleton_roots"], 128)
+                or not frontier["truncated_roots"] <= frontier["compile_data_roots"]
+                    <= frontier["build_info_only"] <= frontier["sampled_roots"]
+                or not sum(frontier[key] for key in ("sealed_children", "native_children", "unknown_children"))
+                    <= frontier["inspected_immediate_slots"]
+                    <= frontier["max_immediate_slots"] * frontier["compile_data_roots"]
+                or (frontier["truncated_roots"] != 0
+                    and frontier["inspected_immediate_slots"] != 4_096)):
+            raise ValueError("invalid BuildInfo frontier census")
     return record
 
 

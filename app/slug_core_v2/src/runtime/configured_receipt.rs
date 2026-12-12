@@ -49,6 +49,7 @@ use super::CqueryCommandEvaluation;
 use crate::error::json_escape;
 
 mod artifact_depsets;
+mod build_info_shapes;
 mod native_default;
 mod native_payloads;
 mod sealed_crate_fields;
@@ -890,6 +891,7 @@ struct CrateInfoShapes {
     original_carriers: u32,
     native_carriers: u32,
     fields: [CrateFieldShapes; PENDING_CRATE_FIELDS.len()],
+    build_info: build_info_shapes::BuildInfoShapes,
 }
 
 impl CrateInfoShapes {
@@ -908,8 +910,8 @@ impl CrateInfoShapes {
     }
 
     // The caller has already emitted one counted CrateInfo row. This census
-    // borrows at most five roots, does not walk edges or inspect any leaf value,
-    // and does not credit fields or claim original/Depset identity equality.
+    // records five root shapes and a bounded sample of immediate BuildInfo
+    // dependency slots. Diagnostic samples never affect receipt coverage.
     fn record(&mut self, provider: &ProviderOccurrence) {
         if provider.original_origin().is_some() {
             self.original_carriers += 1;
@@ -921,6 +923,9 @@ impl CrateInfoShapes {
                 counts.absent += 1;
                 continue;
             };
+            if name == "deps" {
+                self.build_info.record(field);
+            }
             let original = field.original_origin().is_some();
             counts.original_roots += u32::from(original);
             match field.kind() {
@@ -993,8 +998,9 @@ impl CrateInfoShapes {
             )
             .unwrap();
         }
-        // Five fixed rows. Each count is bounded by the CrateInfo receipt rows.
-        stderr.push_str("}}}\n");
+        stderr.push_str("},");
+        self.build_info.write_json(stderr);
+        stderr.push_str("}}\n");
     }
 }
 
@@ -1673,6 +1679,10 @@ fn cquery_late_receipt_error_preserves_only_finished_crate_info_census() {
     assert_eq!(error.exit_code(), 2);
     let record: serde_json::Value = serde_json::from_str(&stderr).unwrap();
     assert_eq!(record["slug_graph_crate_info_shapes"]["native_carriers"], 1);
+    assert_eq!(
+        record["slug_graph_crate_info_shapes"]["build_info_frontier"]["sampled_roots"],
+        0
+    );
     assert_eq!(stderr.lines().count(), 1);
 
     let mut stderr = String::new();

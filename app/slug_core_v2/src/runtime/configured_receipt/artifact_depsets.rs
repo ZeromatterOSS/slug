@@ -1,5 +1,9 @@
 //! Ordered artifact depset DAGs from the request's retained provider fields.
+use slug_build_api_v2::ActionOutput;
+use slug_build_api_v2::ActionOutputKind;
+use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisConfiguredTargetKey;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
 use slug_build_api_v2::AnalysisDepsetOccurrence;
@@ -23,7 +27,7 @@ use super::ReceiptResult;
 use super::Written;
 use super::label_components;
 use super::packed_crate_text_lengths;
-use super::write_artifact;
+use super::write_crate_label;
 
 pub(super) const SECTION: &str = "provider_artifact_depsets";
 const MAX_HEIGHT: usize = 128;
@@ -31,6 +35,7 @@ const MAX_SCRATCH: usize = 2 << 20;
 const MAX_WORK: usize = 262_144;
 pub(super) const MAX_ENCODED_VISITS: usize = 220_000;
 pub(super) const MAX_ENCODED_BYTES: usize = 6 << 20;
+const STRUCTURAL_FRAME: u16 = 4;
 #[derive(Clone, Copy)]
 #[repr(u8)]
 enum Definition {
@@ -329,12 +334,15 @@ impl ArtifactDepsets {
                 }
                 Definition::Structural => {}
             }
-            writer.record(1, |row| {
-                row.field(1, |value| value.u32(index as u32))?;
-                row.field(2, |value| value.u32(proof.occurrence))?;
-                row.field(3, |value| value.u32(u32::from(order[0])))?;
-                row.field(4, |value| value.boolean(depset.is_empty()))?;
-                row.field(5, |value| {
+            writer.record(STRUCTURAL_FRAME, |row| {
+                row.field(1, |value| {
+                    value.bytes_parts([
+                        coordinates.as_flattened(),
+                        &order,
+                        &[u8::from(depset.is_empty())],
+                    ])
+                })?;
+                row.field(2, |value| {
                     value.sequence(successors.len(), |items| {
                         for successor in successors {
                             items.item(|value| match successor {
@@ -344,11 +352,7 @@ impl ArtifactDepsets {
                                             "non-artifact provider depset leaf",
                                         ));
                                     };
-                                    value.record(1, |row| {
-                                        row.field(1, |value| {
-                                            write_artifact(value, artifact, configurations)
-                                        })
-                                    })
+                                    write_definition_artifact(value, artifact, configurations)
                                 }
                                 AnalysisDepsetSuccessor::Transitive(child) => {
                                     let id = self
@@ -356,7 +360,7 @@ impl ArtifactDepsets {
                                         .get_index_of(&child.node_identity())
                                         .expect("scanned exact depset successor")
                                         as u32;
-                                    value.record(2, |row| row.field(1, |value| value.u32(id)))
+                                    value.u32(id)
                                 }
                             })?;
                         }
@@ -374,6 +378,107 @@ impl ArtifactDepsets {
         root: &AnalysisDepset,
     ) -> Written {
         value.u32(self.register(root)?)
+    }
+}
+
+// Within a structural successor list, a u32 is a transitive node ordinal.
+// A byte scalar begins with Source=1 or Derived=2. A two-element sequence
+// carries Derived followed by its exact execution-platform label.
+fn write_definition_artifact(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    configurations: &mut ReceiptConfigurations,
+) -> Written {
+    match artifact {
+        AnalysisArtifact::Source(label) => {
+            let ([repo, package, target], mapping) = label_components(label);
+            let lengths =
+                packed_crate_text_lengths([Some(repo), Some(package), Some(target), mapping])?;
+            value.bytes_parts([
+                &[1],
+                lengths.as_flattened(),
+                repo.as_bytes(),
+                package.as_bytes(),
+                target.as_bytes(),
+                mapping.unwrap_or("").as_bytes(),
+            ])
+        }
+        AnalysisArtifact::Derived { owner, output } => {
+            let packed = DerivedFrame::new(owner, output, configurations)?;
+            match owner.toolchain_execution_platform() {
+                None => value.bytes_parts(packed.parts()),
+                Some(platform) => value.sequence(2, |items| {
+                    items.item(|value| value.bytes_parts(packed.parts()))?;
+                    items.item(|value| write_crate_label(value, platform))
+                }),
+            }
+        }
+        AnalysisArtifact::WorkspaceStatus(_) => Err(GraphReceiptError::Unsupported(
+            "workspace status artifact receipt",
+        )),
+    }
+}
+
+struct DerivedFrame<'a> {
+    prefix: [u8; 11],
+    lengths: [[u8; 4]; 6],
+    text: [&'a str; 6],
+}
+
+impl<'a> DerivedFrame<'a> {
+    fn new(
+        owner: &'a AnalysisConfiguredTargetKey,
+        output: &'a ActionOutput,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Result<Self, GraphReceiptError> {
+        let owner_config = configurations.register(owner.configuration_backing())?;
+        let root = output.root();
+        let root_config =
+            configurations.register(root.configuration().canonical_bytes_backing())?;
+        let kind = match output.kind() {
+            ActionOutputKind::File => 1,
+            ActionOutputKind::Directory => 2,
+            ActionOutputKind::Symlink => 3,
+            ActionOutputKind::RunfilesTree => 4,
+        };
+        let metadata = match output.metadata() {
+            ActionOutputMetadata::Ordinary => 0,
+            ActionOutputMetadata::Constant => 1,
+        };
+        let mut prefix = [0; 11];
+        prefix[..3].copy_from_slice(&[2, kind, metadata]);
+        prefix[3..7].copy_from_slice(&owner_config.to_be_bytes());
+        prefix[7..].copy_from_slice(&root_config.to_be_bytes());
+
+        let ([repo, package, target], mapping) = label_components(owner.label());
+        let [root, relative] = [root.path(), output.root_relative_path()];
+        let lengths = packed_crate_text_lengths([
+            Some(repo),
+            Some(package),
+            Some(target),
+            mapping,
+            Some(root),
+            Some(relative),
+        ])?;
+        Ok(Self {
+            prefix,
+            lengths,
+            text: [repo, package, target, mapping.unwrap_or(""), root, relative],
+        })
+    }
+
+    fn parts(&self) -> [&[u8]; 8] {
+        let [repo, package, target, mapping, root, relative] = self.text.map(str::as_bytes);
+        [
+            &self.prefix,
+            self.lengths.as_flattened(),
+            repo,
+            package,
+            target,
+            mapping,
+            root,
+            relative,
+        ]
     }
 }
 
@@ -650,5 +755,204 @@ fn packed_artifact_depsets_preserve_mapping_order_and_distinct_occurrences() {
         .1
         .sha256,
         split.1.sha256,
+    );
+}
+
+#[test]
+fn structural_artifact_frame_decodes_exact_owner_and_output_roles() {
+    use std::sync::Arc;
+
+    use slug_build_api_v2::DerivedArtifactRoot;
+    use slug_configuration_v2::HostPathFlavor;
+    use slug_configuration_v2::SlugConfiguration;
+    use slug_configuration_v2::native::host::AutoCpuToken;
+    use slug_configuration_v2::native::host::HostConversionInputs;
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+    use slug_query_v2::receipt::GraphReceiptWriter;
+
+    fn decode_text<const N: usize>(bytes: &[u8]) -> Option<[Option<&str>; N]> {
+        let (lengths, mut data) = bytes.split_at_checked(N * 4)?;
+        let mut fields = [None; N];
+        for (slot, length) in fields.iter_mut().zip(lengths.as_chunks::<4>().0) {
+            let length = u32::from_be_bytes(*length);
+            if length != u32::MAX {
+                let (text, remainder) = data.split_at_checked(length as usize)?;
+                *slot = Some(std::str::from_utf8(text).ok()?);
+                data = remainder;
+            }
+        }
+        data.is_empty().then_some(fields)
+    }
+
+    let host = HostConversionInputs::new(
+        Some(AutoCpuToken::K8),
+        Some(HostPathFlavor::Unix),
+        None,
+        Arc::from([]),
+        Arc::from([]),
+    )
+    .unwrap();
+    let owner_configuration = SlugConfiguration::default_exec(&host).unwrap();
+    let root_configuration = SlugConfiguration::default_target(&host).unwrap();
+    let root = DerivedArtifactRoot::bin(root_configuration.clone()).unwrap();
+    let label = |spelling, mapping| {
+        ApparentLabel::parse(spelling)
+            .unwrap()
+            .resolve(&RepositoryMapping::new(
+                RepositoryMappingId::new(mapping).unwrap(),
+            ))
+    };
+    let owner = AnalysisConfiguredTargetKey::new(
+        label("//pkg:owner", "owner-map"),
+        owner_configuration.canonical_bytes_backing().clone(),
+    );
+    let platform = Arc::new(label("//platform:worker", "platform-map"));
+    let tree = ActionOutput::new(root.clone(), "pkg/out", ActionOutputKind::RunfilesTree);
+    let mut configurations = ReceiptConfigurations::default();
+    let scalar = DerivedFrame::new(&owner, &tree, &mut configurations)
+        .unwrap()
+        .parts()
+        .concat();
+    assert_eq!(&scalar[..11], &[2, 4, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+    assert_eq!(
+        decode_text::<6>(&scalar[11..]),
+        Some([
+            Some(""),
+            Some("pkg"),
+            Some("owner"),
+            Some("owner-map"),
+            Some(root.path()),
+            Some("pkg/out")
+        ]),
+    );
+    assert!(decode_text::<6>(&scalar[11..scalar.len() - 1]).is_none());
+    let mut trailing = scalar.clone();
+    trailing.push(0);
+    assert!(decode_text::<6>(&trailing[11..]).is_none());
+
+    let receipt = |artifact: AnalysisArtifact, max_visits, max_bytes| {
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            SECTION,
+            GraphReceiptLimits::new(1, max_visits, max_bytes, 12),
+        )?;
+        writer.record(STRUCTURAL_FRAME, |row| {
+            row.field(1, |value| {
+                write_definition_artifact(value, &artifact, &mut configurations)
+            })
+        })?;
+        writer.finish()
+    };
+    let derived = |owner, output| AnalysisArtifact::Derived { owner, output };
+    let ordinary = receipt(derived(owner.clone(), tree.clone()), 3, MAX_ENCODED_BYTES).unwrap();
+    let platform_bound = receipt(
+        derived(
+            owner
+                .clone()
+                .with_toolchain_execution_platform(platform.clone()),
+            tree.clone(),
+        ),
+        5,
+        MAX_ENCODED_BYTES,
+    )
+    .unwrap();
+    assert_eq!(ordinary.visits, 3);
+    assert_eq!(platform_bound.visits, 5);
+    assert_ne!(ordinary.sha256, platform_bound.sha256);
+    assert_eq!(
+        receipt(
+            derived(owner.clone(), tree.clone()),
+            3,
+            ordinary.encoded_bytes - 1
+        )
+        .unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Bytes),
+    );
+    assert_eq!(
+        receipt(
+            derived(
+                owner.clone().with_toolchain_execution_platform(platform),
+                tree.clone()
+            ),
+            4,
+            MAX_ENCODED_BYTES
+        )
+        .unwrap_err(),
+        GraphReceiptError::Limit(GraphReceiptLimit::Visits),
+    );
+    for output in [
+        ActionOutput::new(root.clone(), "pkg/out", ActionOutputKind::File),
+        ActionOutput::new_constant(root.clone(), "pkg/out"),
+        ActionOutput::new(root.clone(), "pkg/other", ActionOutputKind::RunfilesTree),
+    ] {
+        assert_ne!(
+            ordinary.sha256,
+            receipt(derived(owner.clone(), output), 3, MAX_ENCODED_BYTES)
+                .unwrap()
+                .sha256
+        );
+    }
+    let file = ActionOutput::new(root.clone(), "pkg/out", ActionOutputKind::File);
+    let constant = ActionOutput::new_constant(root, "pkg/out");
+    assert_ne!(
+        receipt(derived(owner.clone(), file), 3, MAX_ENCODED_BYTES)
+            .unwrap()
+            .sha256,
+        receipt(derived(owner, constant), 3, MAX_ENCODED_BYTES)
+            .unwrap()
+            .sha256,
+    );
+}
+
+#[test]
+fn compact_structural_definitions_meter_mixed_and_repeated_successor_slots() {
+    use slug_build_api_v2::AnalysisDepsetInput::Direct;
+    use slug_build_api_v2::AnalysisDepsetInput::Transitive;
+    use slug_build_api_v2::AnalysisValue;
+
+    let source = |name| {
+        AnalysisValue::artifact(AnalysisArtifact::Source(
+            CanonicalLabel::parse(name).unwrap(),
+        ))
+    };
+    let child =
+        AnalysisDepset::new(DepsetOrder::Default, vec![source("@@//:child")], vec![]).unwrap();
+    let digest = |successors| {
+        let root = AnalysisDepset::from_canonical_successors(
+            AnalysisDepsetOccurrence::new(),
+            DepsetOrder::Default,
+            2,
+            successors,
+        )
+        .unwrap();
+        let mut arena = ArtifactDepsets::with_limit(2).unwrap();
+        arena.register(&root).unwrap();
+        arena.finish(&mut ReceiptConfigurations::default()).unwrap()
+    };
+    let ordered = digest(vec![
+        Direct(source("@@//:own")),
+        Transitive(child.clone()),
+        Transitive(child.clone()),
+    ]);
+    assert_eq!(ordered.rows, 2);
+    // Structural header + sequence (5), every ordered slot (3), and the
+    // natural singleton Source (3). Duplicate arcs consume member positions.
+    assert_eq!(ordered.visits, 11);
+    assert_ne!(
+        ordered.sha256,
+        digest(vec![
+            Transitive(child.clone()),
+            Direct(source("@@//:own")),
+            Transitive(child.clone())
+        ])
+        .sha256,
+    );
+    assert_ne!(
+        ordered.sha256,
+        digest(vec![Direct(source("@@//:own")), Transitive(child)]).sha256,
     );
 }
