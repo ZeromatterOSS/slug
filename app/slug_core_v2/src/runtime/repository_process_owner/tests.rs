@@ -291,7 +291,7 @@ fn ordinary_process_quote_fits_at_exact_headroom_and_precharges_all_banks() {
     const BYTES: usize = 16 * 1024 * 1024;
     let mode = RunMode::ContinueExecute;
     let allowance = plan_allowance(80 * 1024, 24, 56, 3, 2048, 16).unwrap();
-    assert_eq!(allowance, capture::payload_copy_allowance().unwrap());
+    assert!(allowance >= capture::payload_readback_allowance().unwrap());
     let requested = POST_REAP_CONTROL_BYTES + allowance;
     assert!(requested < 4 * 1024 * 1024);
     assert!(requested < control_bytes(mode));

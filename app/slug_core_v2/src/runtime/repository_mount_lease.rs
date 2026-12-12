@@ -736,7 +736,9 @@ impl CreditedMountPredecessor {
 #[derive(Debug)]
 pub(super) struct RepositoryMountAttempt {
     request: Arc<CoveredWorkspaceRequest>,
-    lease: RepositoryMountLease,
+    reservation: Arc<RepositoryWorkspaceReservation>,
+    root: RootIdentity,
+    clone: AttachedMountClone,
 }
 #[derive(Debug)]
 pub(super) struct MountInFlight {
@@ -888,6 +890,7 @@ impl RepositoryMountLease {
         }
         Ok(())
     }
+    #[cfg(test)]
     pub(super) fn begin(
         self,
         root: &RepositoryPhysicalRootBuilder,
@@ -898,18 +901,32 @@ impl RepositoryMountLease {
         let request = CoveredWorkspaceRequest::empty(request, &root.resources)?;
         self.begin_covered(root, request, scope, active)
     }
+
     pub(super) fn begin_covered(
-        mut self,
+        self,
         root: &RepositoryPhysicalRootBuilder,
         request: Arc<CoveredWorkspaceRequest>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<RepositoryMountAttempt, MountLeaseError> {
         self.validate_request(root, request.request(), scope, active)?;
-        self.clone.credit.grow_bytes(request.owned_bytes())?;
+        let Self {
+            reservation,
+            root,
+            clone: mut attached,
+            predecessor,
+            index: _,
+        } = self;
+        // The checked request is now the only transition authority. Keep the
+        // covered command history, and retire the consumed lease's predecessor
+        // alias before admitting the incoming request or launcher.
+        drop(predecessor);
+        attached.credit.grow_bytes(request.owned_bytes())?;
         Ok(RepositoryMountAttempt {
-            lease: self,
             request,
+            reservation,
+            root,
+            clone: attached,
         })
     }
 }
@@ -918,7 +935,7 @@ impl RepositoryMountAttempt {
     /// --userns argument. A source/root reader has no route to this type.
     pub(super) fn owning_user_namespace(&self) -> BorrowedFd<'_> {
         use std::os::fd::AsFd;
-        self.lease.clone.owner.as_fd()
+        self.clone.owner.as_fd()
     }
     /// Test/native transport consumes the token on success OR failure. No
     /// callback/reader is retained. The retained owner keeps exact setup context.
@@ -931,11 +948,10 @@ impl RepositoryMountAttempt {
         active: &dyn Fn() -> bool,
     ) -> Result<MountInFlight, MountLeaseError> {
         check(scope, active)?;
-        if root.identity != self.lease.root || root.reservation != self.lease.reservation {
+        if root.identity != self.root || root.reservation != self.reservation {
             return Err(MountLeaseError::Request);
         }
         let backing = self
-            .lease
             .clone
             .backing
             .as_ref()
@@ -944,8 +960,8 @@ impl RepositoryMountAttempt {
         send_incoming(
             socket,
             &root.file,
-            &self.lease.clone.token,
-            &self.lease.clone.owner,
+            &self.clone.token,
+            &self.clone.owner,
             nonce,
             self.request.request().index(),
         )?;
@@ -961,7 +977,7 @@ impl RepositoryMountAttempt {
             resources,
             backing: _prior_backing,
             credit,
-        } = self.lease.clone;
+        } = self.clone;
         drop(token);
         drop(resources);
         let _ = attached;
@@ -971,8 +987,8 @@ impl RepositoryMountAttempt {
             incoming: detached,
             backing,
             _credit: credit,
-            reservation: self.lease.reservation,
-            root: self.lease.root,
+            reservation: self.reservation,
+            root: self.root,
             request: self.request,
         })
     }

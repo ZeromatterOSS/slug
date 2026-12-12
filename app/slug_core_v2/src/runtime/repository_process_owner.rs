@@ -486,7 +486,7 @@ fn plan_allowance(
     .into_iter()
     .max()?;
     Some(
-        peak.max(capture::payload_copy_allowance().ok()?)
+        peak.max(capture::payload_readback_allowance().ok()?)
             .min(wire::PLAN_RETAINED_BYTES),
     )
 }

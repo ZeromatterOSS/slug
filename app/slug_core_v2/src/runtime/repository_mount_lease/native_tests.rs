@@ -82,9 +82,32 @@ fn native_three_launch_rolling_lease_handoff_waits_for_real_snapshot_and_record(
         let request = current.transcript().request(execute(&reservation)).unwrap();
         assert_eq!(request.index(), phase);
         let attempt = lease.take().map(|lease| {
-            lease
-                .begin(root.as_ref().unwrap(), request.clone(), &scope, &|| true)
-                .unwrap()
+            let covered = CoveredWorkspaceRequest::empty(request.clone(), &resources).unwrap();
+            let predecessor = current.transcript().current();
+            assert!(Arc::ptr_eq(predecessor, &lease.predecessor.state));
+            let strong = Arc::strong_count(predecessor);
+            let retired = lease.predecessor.credit.charged_bytes();
+            let growth = covered.owned_bytes();
+            // Under this exact limit, the incoming debit needs the consumed
+            // predecessor's credit. The covered current history stays live.
+            let headroom = growth.saturating_sub(retired);
+            let pressure = resources
+                .reserve_body_bytes(
+                    8 * 1024 * 1024 - resources.snapshot().retained_bytes - headroom,
+                )
+                .unwrap();
+            let before = resources.snapshot().retained_bytes;
+            assert!(before + growth > 8 * 1024 * 1024);
+            let attempt = lease
+                .begin_covered(root.as_ref().unwrap(), covered, &scope, &|| true)
+                .unwrap();
+            assert_eq!(Arc::strong_count(predecessor), strong - 1);
+            assert_eq!(
+                resources.snapshot().retained_bytes,
+                before - retired + growth
+            );
+            drop(pressure);
+            attempt
         });
         let (receipt, inflight) =
             native_fixture::launch(phase, &display, attempt, root.as_ref(), &resources, &scope)
@@ -376,7 +399,9 @@ fn native_pending_accept_credit_shortage_retires_successor_and_payload_owners() 
     // even after acceptance retires the pending-only debit.
     let request = pending.request.clone();
     let next_bytes = record.next().retained_storage_bytes().unwrap();
-    let headroom = next_bytes.checked_sub(pending.credit.charged_bytes() + 1).unwrap();
+    let headroom = next_bytes
+        .checked_sub(pending.credit.charged_bytes() + 1)
+        .unwrap();
     let limit = 8 * 1024 * 1024;
     let pressure = resources
         .reserve_body_bytes(limit - resources.snapshot().retained_bytes - headroom)

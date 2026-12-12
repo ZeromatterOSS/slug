@@ -59,9 +59,9 @@ impl Stream {
 
     // A private driver-only writer is consumed before any readback bytes
     // escape to the result owner. The caller has prepaid the destination.
-    fn read(self) -> Result<Vec<u8>, PhysicalRootError> {
+    fn read(self) -> Result<Option<Arc<[u8]>>, PhysicalRootError> {
         let Some(file) = self.file else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         // SAFETY: fcntl accesses the live owned memfd with supported seals.
         if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, STREAM_SEALS) } != 0 {
@@ -70,16 +70,17 @@ impl Stream {
         if file.metadata()?.len() != self.len as u64 {
             return Err(failure("repository stream backing length changed"));
         }
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(self.len)
-            .map_err(|_| PhysicalRootError::Resource)?;
-        if bytes.capacity() != self.len {
-            return Err(PhysicalRootError::Resource);
-        }
-        bytes.resize(self.len, 0);
-        file.read_exact_at(&mut bytes, 0)?;
-        Ok(bytes)
+        let mut slots = Arc::<[u8]>::new_uninit_slice(self.len);
+        Arc::get_mut(&mut slots)
+            .expect("unpublished stream has a unique owner")
+            .fill(std::mem::MaybeUninit::new(0));
+        // SAFETY: every u8 is initialized before read_exact_at borrows it.
+        let mut bytes = unsafe { slots.assume_init() };
+        file.read_exact_at(
+            Arc::get_mut(&mut bytes).expect("unpublished stream has a unique owner"),
+            0,
+        )?;
+        Ok(Some(bytes))
     }
 }
 
@@ -91,16 +92,12 @@ fn stream_arc_bytes(len: usize) -> Result<usize, PhysicalRootError> {
     Ok(layout.pad_to_align().size())
 }
 
-pub(super) fn payload_copy_allowance() -> Result<usize, PhysicalRootError> {
-    output_copy_peak(STREAM_LIMIT, STREAM_LIMIT)
+pub(super) fn payload_readback_allowance() -> Result<usize, PhysicalRootError> {
+    output_bytes(STREAM_LIMIT, STREAM_LIMIT)
 }
 
-fn output_copy_peak(stdout: usize, stderr: usize) -> Result<usize, PhysicalRootError> {
-    let stdout_arc = stream_arc_bytes(stdout)?;
-    let stderr_arc = stream_arc_bytes(stderr)?;
-    // into_result consumes the stdout Vec before allocating the stderr Arc.
-    // Each conversion overlaps its own Vec and Arc and the other live stream.
-    Ok(add(add(stdout, stderr)?, stdout_arc)?.max(add(add(stdout_arc, stderr)?, stderr_arc)?))
+fn output_bytes(stdout: usize, stderr: usize) -> Result<usize, PhysicalRootError> {
+    add(stream_arc_bytes(stdout)?, stream_arc_bytes(stderr)?)
 }
 
 pub(super) struct Captures {
@@ -208,12 +205,12 @@ impl Captures {
         }
         Ok(())
     }
-    fn take_output_copy_credit(
+    fn take_output_credit(
         &mut self,
         control: &mut resources::ResourceCredit,
     ) -> Result<(), PhysicalRootError> {
-        // Transfer the peak from the dead RunPlan before either readback.
-        let output_bytes = output_copy_peak(self.stdout.len, self.stderr.len)?;
+        // Transfer the exact Arc layouts from the dead RunPlan before readback.
+        let output_bytes = output_bytes(self.stdout.len, self.stderr.len)?;
         let available = control
             .bytes
             .charged_bytes()
@@ -239,14 +236,21 @@ impl Captures {
         control: &mut resources::ResourceCredit,
     ) -> Result<(), PhysicalRootError> {
         if mode.has_payload() {
-            self.take_output_copy_credit(control)?;
+            self.take_output_credit(control)?;
         }
         control.shrink_retained_to(super::POST_REAP_CONTROL_BYTES)
     }
 
     fn read_reaped(
         mut self,
-    ) -> Result<(Vec<u8>, Vec<u8>, resources::ResourceCredit), PhysicalRootError> {
+    ) -> Result<
+        (
+            Option<Arc<[u8]>>,
+            Option<Arc<[u8]>>,
+            resources::ResourceCredit,
+        ),
+        PhysicalRootError,
+    > {
         if !self.out_eof || !self.err_eof {
             return Err(failure("repository streams lack EOF"));
         }
@@ -268,7 +272,7 @@ impl Captures {
     ) -> Result<ReapedCapture, PhysicalRootError> {
         let (mode, nonce) = (plan.mode, plan.nonce);
         // Actual namespace and monitor reap retire helper copies. Drop the
-        // parent's plan before transferring the output-copy allowance and
+        // parent's plan before transferring the readback allowance and
         // returning the remaining plan credit to post-reap verification.
         drop(plan);
         self.retire_plan_credit(mode, control)?;
@@ -291,8 +295,8 @@ impl Captures {
 /// Constructed only by the owned native driver after actual all-child reap,
 /// PID1 death, monitor reap and stream EOF. No immutable result injection seam.
 pub(in crate::runtime::repository_physical_root) struct ReapedCapture {
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    stdout: Option<Arc<[u8]>>,
+    stderr: Option<Arc<[u8]>>,
     code: i32,
     binding: ReapedBinding,
     credit: resources::ResourceCredit,
@@ -305,13 +309,13 @@ impl ReapedCapture {
         self.code
     }
     pub(in crate::runtime::repository_physical_root) fn stdout(&self) -> &[u8] {
-        &self.stdout
+        self.stdout.as_deref().unwrap_or_default()
     }
     pub(in crate::runtime::repository_physical_root) fn stderr(&self) -> &[u8] {
-        &self.stderr
+        self.stderr.as_deref().unwrap_or_default()
     }
     pub(in crate::runtime::repository_physical_root) fn into_result(
-        mut self,
+        self,
     ) -> Result<
         (
             slug_bzlmod_v2::RepositoryExecuteResult,
@@ -320,20 +324,9 @@ impl ReapedCapture {
         ),
         PhysicalRootError,
     > {
-        let retained = add(
-            QUIET_CAPTURE_BYTES,
-            add(
-                stream_arc_bytes(self.stdout.len())?,
-                stream_arc_bytes(self.stderr.len())?,
-            )?,
-        )?;
-        // Keep this order in sync with output_copy_peak.
-        let stdout: Arc<[u8]> = std::mem::take(&mut self.stdout).into();
-        let stderr: Arc<[u8]> = std::mem::take(&mut self.stderr).into();
-        // Both mutable stream allocations have retired. Keep the exact Arc
-        // layouts and fixed controls covered until the successor transcript
-        // admits these output owners.
-        self.credit.shrink_retained_to(retained)?;
+        let (Some(stdout), Some(stderr)) = (self.stdout, self.stderr) else {
+            return Err(failure("missing reaped repository payload streams"));
+        };
         Ok((
             slug_bzlmod_v2::RepositoryExecuteResult::new(self.code, stdout, stderr),
             self.binding,
@@ -348,17 +341,11 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
     const BANK: usize = 16 * 1024 * 1024;
     const SNAPSHOT_BYTES: usize = STREAM_LIMIT;
     let header = stream_arc_bytes(0).unwrap();
+    let allowance = payload_readback_allowance().unwrap();
+    assert_eq!(allowance, 2 * STREAM_LIMIT + 2 * header);
     assert_eq!(
-        payload_copy_allowance().unwrap(),
-        3 * STREAM_LIMIT + 2 * header
-    );
-    assert_eq!(
-        output_copy_peak(STREAM_LIMIT, 0).unwrap(),
-        2 * STREAM_LIMIT + header
-    );
-    assert_eq!(
-        output_copy_peak(0, STREAM_LIMIT).unwrap(),
-        2 * STREAM_LIMIT + 2 * header
+        output_bytes(0, STREAM_LIMIT).unwrap(),
+        STREAM_LIMIT + 2 * header
     );
     let backing = payload_backing_bytes().unwrap();
     let resources =
@@ -366,7 +353,8 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
             .unwrap();
     let baseline = resources.snapshot();
     let mode = RunMode::ContinueExecute;
-    let control_bytes = super::POST_REAP_CONTROL_BYTES + payload_copy_allowance().unwrap();
+    // The launch plan can require more headroom than the result retains.
+    let control_bytes = super::POST_REAP_CONTROL_BYTES + allowance + SNAPSHOT_BYTES;
     let mut control = resources.reserve(control_bytes, 0, 0).unwrap();
     let pressure = resources
         .reserve(
@@ -433,7 +421,9 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
 
     captures.retire_plan_credit(mode, &mut control).unwrap();
     let (stdout, stderr, credit) = captures.read_reaped().unwrap();
-    assert_eq!(resources.snapshot().retained_bytes, BANK);
+    let stdout_ptr = stdout.as_deref().unwrap().as_ptr();
+    let stderr_ptr = stderr.as_deref().unwrap().as_ptr();
+    assert_eq!(resources.snapshot().retained_bytes, BANK - SNAPSHOT_BYTES);
     assert_eq!(resources.snapshot().native_fds, baseline.native_fds);
     assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
     assert_eq!(
@@ -464,6 +454,8 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
         credit.bytes.charged_bytes(),
         arc_bytes + QUIET_CAPTURE_BYTES
     );
+    assert_eq!(result.stdout().as_ptr(), stdout_ptr);
+    assert_eq!(result.stderr().as_ptr(), stderr_ptr);
     assert_eq!(result.return_code(), 7);
     assert_eq!(result.stdout().len(), STREAM_LIMIT);
     assert_eq!(result.stderr().len(), STREAM_LIMIT);
