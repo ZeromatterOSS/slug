@@ -4,7 +4,8 @@ pub(super) use slug_bzlmod_v2::REPOSITORY_EXECUTE_STREAM_BYTES as STREAM_LIMIT;
 
 use super::*;
 pub(super) const QUIET_CAPTURE_BYTES: usize = 512;
-const CAPTURE_BYTES: usize = 4 * STREAM_LIMIT + QUIET_CAPTURE_BYTES;
+const STREAM_CAPTURE_BYTES: usize = 2 * STREAM_LIMIT + QUIET_CAPTURE_BYTES;
+const OUTPUT_COPY_BYTES: usize = 2 * STREAM_LIMIT;
 pub(super) struct Captures {
     pub(super) stdout: Vec<u8>,
     pub(super) stderr: Vec<u8>,
@@ -21,7 +22,7 @@ impl Captures {
         // Setup and finalization have no payload streams. Their scratch read
         // uses the existing owner thread stack, and no stream Vec is allocated.
         let (stream_limit, capture_bytes) = if mode.has_payload() {
-            (STREAM_LIMIT, CAPTURE_BYTES)
+            (STREAM_LIMIT, STREAM_CAPTURE_BYTES)
         } else {
             (0, QUIET_CAPTURE_BYTES)
         };
@@ -103,16 +104,43 @@ impl Captures {
         }
         Ok(())
     }
-    pub(super) fn finish(
-        self,
-        code: i32,
+    fn take_output_copy_credit(
+        &mut self,
         mode: RunMode,
-        nonce: [u8; 16],
+        control: &mut resources::ResourceCredit,
+    ) -> Result<(), PhysicalRootError> {
+        if mode.plan_retained_bytes() < OUTPUT_COPY_BYTES {
+            return Err(PhysicalRootError::Resource);
+        }
+        let bytes = control.split_retained_bytes(OUTPUT_COPY_BYTES)?;
+        if let Err((_, bytes)) = self.credit.bytes.try_absorb(bytes) {
+            control
+                .bytes
+                .try_absorb(bytes)
+                .map_err(|_| PhysicalRootError::Resource)?;
+            return Err(PhysicalRootError::Resource);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        mut self,
+        code: i32,
+        plan: RunPlan,
         request: Option<Arc<CoveredWorkspaceRequest>>,
         root: RootIdentity,
         _proof: super::lifecycle::NamespaceReaped,
-    ) -> ReapedCapture {
-        ReapedCapture {
+        control: &mut resources::ResourceCredit,
+    ) -> Result<ReapedCapture, PhysicalRootError> {
+        let (mode, nonce) = (plan.mode, plan.nonce);
+        // Actual namespace and monitor reap retire helper copies. Drop the
+        // parent's plan before reusing part of the plan's retained allowance
+        // for immutable output copies, which cannot exist before this proof.
+        drop(plan);
+        if mode.has_payload() {
+            self.take_output_copy_credit(mode, control)?;
+        }
+        Ok(ReapedCapture {
             stdout: self.stdout,
             stderr: self.stderr,
             code,
@@ -123,7 +151,7 @@ impl Captures {
                 nonce,
             },
             credit: self.credit,
-        }
+        })
     }
 }
 
@@ -171,6 +199,59 @@ impl ReapedCapture {
             credit,
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
+    const BANK: usize = 16 * 1024 * 1024;
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 1, 1).unwrap())
+            .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    let mode = RunMode::FirstExecute;
+    let control_bytes = super::control_bytes(mode);
+    let mut control = resources.reserve(control_bytes, 0, 0).unwrap();
+    let pressure = resources
+        .reserve(BANK - baseline - control_bytes - STREAM_CAPTURE_BYTES, 0, 0)
+        .unwrap();
+    let extra = resources.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        Captures::new(&resources, mode),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested,
+            limit,
+        }) if used == (BANK - STREAM_CAPTURE_BYTES + 1) as u64
+            && requested == STREAM_CAPTURE_BYTES as u64
+            && limit == BANK as u64
+    ));
+    drop(extra);
+
+    let mut captures = Captures::new(&resources, mode).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, BANK);
+    assert_eq!(captures.credit.bytes.charged_bytes(), STREAM_CAPTURE_BYTES);
+    captures
+        .take_output_copy_credit(mode, &mut control)
+        .unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, BANK);
+    assert_eq!(
+        control.bytes.charged_bytes(),
+        control_bytes - OUTPUT_COPY_BYTES
+    );
+    assert_eq!(
+        captures.credit.bytes.charged_bytes(),
+        STREAM_CAPTURE_BYTES + OUTPUT_COPY_BYTES
+    );
+    drop(control);
+    assert_eq!(
+        resources.snapshot().retained_bytes,
+        BANK - control_bytes + OUTPUT_COPY_BYTES
+    );
+    drop(captures);
+    drop(pressure);
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
 }
 
 /// A full structural request and exact physical generation, coupled to real

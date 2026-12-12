@@ -1087,12 +1087,12 @@ fn drive<L: ProcessLaunch>(
                 .ok_or_else(|| failure("missing completed physical root"))?;
             let capture = driver.captures.take().unwrap().finish(
                 code.unwrap(),
-                owner.mode(),
-                driver.plan.as_ref().unwrap().nonce,
+                driver.plan.take().unwrap(),
                 owner.covered_request_owner(),
                 root,
                 proof,
-            );
+                &mut driver.credit,
+            )?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             let post_reap_span = probe.and_then(|probe| {
                 use crate::runtime::probe_observer::workspace_progress::Stage;
