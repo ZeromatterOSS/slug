@@ -101,40 +101,15 @@ fn install(code: &[libc::sock_filter]) -> io::Result<()> {
 }
 pub(super) fn candidates(plan: &RunPlan) -> Result<Vec<CString>> {
     let executable = plan.argv.first().ok_or_else(|| invalid(11))?;
-    if executable.as_bytes().contains(&b'/') {
-        return Ok(vec![executable.clone()]);
-    }
     // Effective environment, not execvpe's calling-process PATH. Empty PATH
     // components designate the selected cwd and argv[0] remains literal.
     let path = plan
         .env
         .iter()
-        .find_map(|row| row.as_bytes().strip_prefix(b"PATH="))
-        .unwrap_or(b"/bin:/usr/bin");
-    let mut result = Vec::new();
-    let mut retained = 0usize;
-    for directory in path.split(|b| *b == b':') {
-        if result.len() >= wire::MAX_ITEMS {
-            return Err(invalid(11));
-        }
-        let size = directory
-            .len()
-            .checked_add(executable.as_bytes().len())
-            .and_then(|n| n.checked_add(1))
-            .ok_or_else(|| invalid(11))?;
-        retained = retained.checked_add(size).ok_or_else(|| invalid(11))?;
-        if size > 4096 || retained > wire::MAX_PLAN {
-            return Err(invalid(11));
-        }
-        let mut bytes = Vec::with_capacity(size);
-        if !directory.is_empty() {
-            bytes.extend_from_slice(directory);
-            bytes.push(b'/');
-        }
-        bytes.extend_from_slice(executable.as_bytes());
-        result.push(CString::new(bytes).map_err(|_| invalid(11))?);
-    }
-    Ok(result)
+        .find_map(|row| row.as_bytes().strip_prefix(b"PATH="));
+    wire::ExecutableCandidates::forecast(executable.as_bytes(), path)
+        .and_then(wire::ExecutableCandidates::collect)
+        .map_err(|_| invalid(11))
 }
 fn child_error(stage: u64, errno: i32) -> ! {
     child_error_fd(3, stage, errno)

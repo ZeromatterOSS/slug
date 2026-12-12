@@ -10,7 +10,7 @@ pub(super) const QUIET_CAPTURE_BYTES: usize = 512;
 const STREAM_SEALS: libc::c_int =
     libc::F_SEAL_WRITE | libc::F_SEAL_GROW | libc::F_SEAL_SHRINK | libc::F_SEAL_SEAL;
 
-fn payload_backing_bytes() -> Result<u64, PhysicalRootError> {
+pub(super) fn payload_backing_bytes() -> Result<u64, PhysicalRootError> {
     // SAFETY: _SC_PAGESIZE is a read-only sysconf selector.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
     u64::try_from(page)
@@ -89,6 +89,10 @@ fn stream_arc_bytes(len: usize) -> Result<usize, PhysicalRootError> {
         .extend(data)
         .map_err(|_| PhysicalRootError::Resource)?;
     Ok(layout.pad_to_align().size())
+}
+
+pub(super) fn payload_copy_allowance() -> Result<usize, PhysicalRootError> {
+    add(2 * STREAM_LIMIT, 2 * stream_arc_bytes(STREAM_LIMIT)?)
 }
 
 pub(super) struct Captures {
@@ -198,7 +202,6 @@ impl Captures {
     }
     fn take_output_copy_credit(
         &mut self,
-        mode: RunMode,
         control: &mut resources::ResourceCredit,
     ) -> Result<(), PhysicalRootError> {
         // Both exact Vecs and their eventual Arc layouts fit this allowance.
@@ -209,7 +212,12 @@ impl Captures {
             add(stdout, stderr)?,
             add(stream_arc_bytes(stdout)?, stream_arc_bytes(stderr)?)?,
         )?;
-        if mode.plan_retained_bytes() < output_bytes {
+        let available = control
+            .bytes
+            .charged_bytes()
+            .checked_sub(super::POST_REAP_CONTROL_BYTES)
+            .ok_or(PhysicalRootError::Resource)?;
+        if output_bytes > available {
             return Err(PhysicalRootError::Resource);
         }
         let bytes = control.split_retained_bytes(output_bytes)?;
@@ -229,7 +237,7 @@ impl Captures {
         control: &mut resources::ResourceCredit,
     ) -> Result<(), PhysicalRootError> {
         if mode.has_payload() {
-            self.take_output_copy_credit(mode, control)?;
+            self.take_output_copy_credit(control)?;
         }
         control.shrink_retained_to(super::POST_REAP_CONTROL_BYTES)
     }
@@ -341,8 +349,8 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(BANK, 2, backing).unwrap())
             .unwrap();
     let baseline = resources.snapshot();
-    let mode = RunMode::FirstExecute;
-    let control_bytes = super::control_bytes(mode);
+    let mode = RunMode::ContinueExecute;
+    let control_bytes = super::POST_REAP_CONTROL_BYTES + payload_copy_allowance().unwrap();
     let mut control = resources.reserve(control_bytes, 0, 0).unwrap();
     let pressure = resources
         .reserve(
@@ -409,9 +417,7 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
 
     captures.retire_plan_credit(mode, &mut control).unwrap();
     let (stdout, stderr, credit) = captures.read_reaped().unwrap();
-    let released =
-        mode.plan_retained_bytes() - 2 * STREAM_LIMIT - 2 * stream_arc_bytes(STREAM_LIMIT).unwrap();
-    assert_eq!(resources.snapshot().retained_bytes, BANK - released);
+    assert_eq!(resources.snapshot().retained_bytes, BANK);
     assert_eq!(resources.snapshot().native_fds, baseline.native_fds);
     assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
     assert_eq!(
@@ -452,8 +458,6 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
         }
     }
 
-    let released = released + 2 * STREAM_LIMIT;
-    let fill = resources.reserve(released - SNAPSHOT_BYTES, 0, 0).unwrap();
     let snapshot = resources.reserve(SNAPSHOT_BYTES, 0, 0).unwrap();
     assert!(matches!(
         resources.reserve(1, 0, 0),
@@ -462,7 +466,7 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
             used, requested: 1, limit,
         }) if used == BANK as u64 && limit == BANK as u64
     ));
-    drop((result, binding, credit, snapshot, fill, control, pressure));
+    drop((result, binding, credit, snapshot, control, pressure));
     assert_eq!(resources.snapshot().retained_bytes, baseline.retained_bytes);
 
     let mode = RunMode::FinalizeProjectedArchiveLower;

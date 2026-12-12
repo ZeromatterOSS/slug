@@ -302,6 +302,108 @@ pub(super) enum MirrorSource {
     },
     Symlink(CString),
 }
+/// Borrowed executable search from the exact effective environment. This
+/// counts the candidate table and the complete NUL-terminated allocations.
+pub(super) struct ExecutableCandidates<'a> {
+    executable: &'a [u8],
+    // No PATH iteration for a spelling containing a slash.
+    search_path: Option<&'a [u8]>,
+    count: usize,
+    retained: usize,
+}
+
+impl<'a> ExecutableCandidates<'a> {
+    pub(super) fn forecast(
+        executable: &'a [u8],
+        effective_path: Option<&'a [u8]>,
+    ) -> io::Result<Self> {
+        let search_path = if executable.contains(&b'/') {
+            None
+        } else {
+            Some(effective_path.unwrap_or(b"/bin:/usr/bin"))
+        };
+        let mut policy_bytes = 0usize;
+        let mut retained = 0usize;
+        let mut count = 0usize;
+        for directory in candidate_directories(search_path) {
+            let (policy, allocation) = candidate_sizes(executable, directory)?;
+            count = count.checked_add(1).ok_or_else(invalid)?;
+            if search_path.is_some() {
+                policy_bytes = policy_bytes.checked_add(policy).ok_or_else(invalid)?;
+                if count > MAX_ITEMS || policy > 4096 || policy_bytes > MAX_PLAN {
+                    return Err(invalid());
+                }
+            }
+            retained = retained.checked_add(allocation).ok_or_else(invalid)?;
+        }
+        retained = retained
+            .checked_add(
+                count
+                    .checked_mul(std::mem::size_of::<CString>())
+                    .ok_or_else(invalid)?,
+            )
+            .ok_or_else(invalid)?;
+        Ok(Self {
+            executable,
+            search_path,
+            count,
+            retained,
+        })
+    }
+
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.retained
+    }
+
+    pub(super) fn collect(self) -> io::Result<Vec<CString>> {
+        let mut candidates = Vec::new();
+        candidates
+            .try_reserve_exact(self.count)
+            .map_err(|_| invalid())?;
+        if candidates.capacity() != self.count {
+            return Err(invalid());
+        }
+        for directory in candidate_directories(self.search_path) {
+            let (_, capacity) = candidate_sizes(self.executable, directory)?;
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(capacity).map_err(|_| invalid())?;
+            if bytes.capacity() != capacity {
+                return Err(invalid());
+            }
+            if !directory.is_empty() {
+                bytes.extend_from_slice(directory);
+                bytes.push(b'/');
+            }
+            bytes.extend_from_slice(self.executable);
+            bytes.push(0);
+            // Move the exact, full allocation into CString without a growth
+            // or trim copy. At worst it is the next live candidate's body.
+            debug_assert_eq!(bytes.len(), capacity);
+            candidates.push(CString::from_vec_with_nul(bytes).map_err(|_| invalid())?);
+        }
+        Ok(candidates)
+    }
+}
+
+fn candidate_directories(search_path: Option<&[u8]>) -> impl Iterator<Item = &[u8]> {
+    // Splitting the empty slice produces one cwd component. Literal paths
+    // use that same emission path while bypassing the historical search caps.
+    search_path.unwrap_or_default().split(|byte| *byte == b':')
+}
+
+fn candidate_sizes(executable: &[u8], directory: &[u8]) -> io::Result<(usize, usize)> {
+    // The search policy charges a separator even for an empty component.
+    let policy = executable
+        .len()
+        .checked_add(directory.len())
+        .and_then(|size| size.checked_add(1))
+        .ok_or_else(invalid)?;
+    let allocation = policy
+        .checked_add(usize::from(!directory.is_empty()))
+        .ok_or_else(invalid)?;
+    Ok((policy, allocation))
+}
+
 pub(super) struct RunPlan {
     pub mode: RunMode,
     pub display: CString,

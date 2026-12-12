@@ -46,7 +46,7 @@ fn plan(argv: &[&[u8]], env: &[&[u8]]) -> RunPlan {
 }
 #[test]
 fn executable_search_uses_complete_effective_path_preserving_literal_argv_and_cwd_segments() {
-    let actual = plan(&[b"tool", b""], &[b"PATH=/one::relative:/two", b"EMPTY="]);
+    let actual = plan(&[b"tool", b""], &[b"PATH=/one::relative:/two:", b"EMPTY="]);
     let found = supervisor::candidates(&actual).unwrap();
     assert_eq!(
         found.iter().map(|v| v.as_bytes()).collect::<Vec<_>>(),
@@ -54,7 +54,8 @@ fn executable_search_uses_complete_effective_path_preserving_literal_argv_and_cw
             b"/one/tool".as_slice(),
             b"tool",
             b"relative/tool",
-            b"/two/tool"
+            b"/two/tool",
+            b"tool",
         ]
     );
     assert_eq!(actual.argv[0].as_bytes(), b"tool");
@@ -85,6 +86,60 @@ fn executable_search_uses_complete_effective_path_preserving_literal_argv_and_cw
             .is_err()
     );
 }
+#[test]
+fn executable_candidate_forecast_matches_allocations_and_preserves_search_boundaries() {
+    use wire::ExecutableCandidates;
+
+    let assert_exact = |program: &[u8], path: Option<&[u8]>| {
+        let candidates = ExecutableCandidates::forecast(program, path).unwrap();
+        let expected = candidates.retained_bytes();
+        let owned = candidates.collect().unwrap();
+        assert_eq!(
+            expected,
+            owned.capacity() * std::mem::size_of::<CString>()
+                + owned
+                    .iter()
+                    .map(|candidate| candidate.as_bytes_with_nul().len())
+                    .sum::<usize>()
+        );
+        owned
+    };
+    assert_eq!(assert_exact(b"tool", Some(b"::")).len(), 3);
+    assert_eq!(assert_exact(b"tool", None).len(), 2);
+    let mut literal = vec![b'x'; 4097];
+    literal[0] = b'/';
+    assert_eq!(assert_exact(&literal, Some(b":"))[0].as_bytes(), literal);
+
+    let dir = vec![b'x'; 4094];
+    assert_eq!(
+        assert_exact(b"x", Some(&dir))[0].as_bytes_with_nul().len(),
+        4097
+    );
+    let longer_dir = vec![b'x'; 4095];
+    assert!(ExecutableCandidates::forecast(b"x", Some(&longer_dir)).is_err());
+
+    let count = vec![b':'; wire::MAX_ITEMS - 1];
+    assert_eq!(
+        ExecutableCandidates::forecast(b"x", Some(&count))
+            .unwrap()
+            .retained_bytes(),
+        wire::MAX_ITEMS * (2 + std::mem::size_of::<CString>())
+    );
+    let too_many = vec![b':'; wire::MAX_ITEMS];
+    assert!(ExecutableCandidates::forecast(b"x", Some(&too_many)).is_err());
+
+    let mut path = Vec::new();
+    for index in 0..wire::MAX_PLAN / 4096 {
+        if index != 0 {
+            path.push(b':');
+        }
+        path.extend_from_slice(&dir);
+    }
+    assert!(ExecutableCandidates::forecast(b"x", Some(&path)).is_ok());
+    path.push(b':');
+    assert!(ExecutableCandidates::forecast(b"x", Some(&path)).is_err());
+}
+
 fn evaluate(nr: i32, arch: u32, args: [u64; 6]) -> u32 {
     let code = supervisor::supervisor_policy();
     let mut input = [0u8; 64];

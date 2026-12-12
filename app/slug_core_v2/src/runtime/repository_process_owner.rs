@@ -169,6 +169,12 @@ const POST_REAP_CONTROL_BYTES: usize = THREAD_STACK + 512 * 1024;
 fn control_bytes(mode: RunMode) -> usize {
     POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
 }
+
+fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &Path) -> usize {
+    ordinary_plan_allowance(launch, mode, launcher)
+        .map(|bytes| POST_REAP_CONTROL_BYTES + bytes)
+        .unwrap_or_else(|| control_bytes(mode))
+}
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered. Spawn can use the
 // stdin slot for descriptor cycles. Both inherited image copies fit here.
@@ -179,6 +185,10 @@ const CONTROL_FDS: usize = 48 + 2;
 #[cfg(test)]
 pub(super) fn control_descriptors_for_test() -> usize {
     CONTROL_FDS
+}
+#[cfg(test)]
+pub(super) fn capture_backing_for_test() -> u64 {
+    capture::payload_backing_bytes().unwrap()
 }
 const TOTAL_TIME: Duration = Duration::from_secs(30);
 const CLEANUP_TIME: Duration = Duration::from_secs(3);
@@ -267,9 +277,9 @@ impl ProcessPlatform {
     }
 }
 
-fn environment(
-    execute: &slug_bzlmod_v2::RepositoryWorkspaceExecute,
-    mut visit: impl FnMut(&str, &str) -> Result<(), PhysicalRootError>,
+fn environment<'a>(
+    execute: &'a slug_bzlmod_v2::RepositoryWorkspaceExecute,
+    mut visit: impl FnMut(&'a str, &'a str) -> Result<(), PhysicalRootError>,
 ) -> Result<(), PhysicalRootError> {
     use slug_bzlmod_v2::RepositoryWorkspaceEnvironmentValue;
     for entry in execute.environment().iter() {
@@ -292,7 +302,7 @@ enum Payload<'a> {
     Selected(&'a SelectedScratchProcessCall),
 }
 
-impl Payload<'_> {
+impl<'a> Payload<'a> {
     fn cwd(&self) -> &str {
         match self {
             Self::General(e) => e.working_directory().path_str(),
@@ -311,7 +321,7 @@ impl Payload<'_> {
 
     fn args(
         &self,
-        mut visit: impl FnMut(&str) -> Result<(), PhysicalRootError>,
+        mut visit: impl FnMut(&'a str) -> Result<(), PhysicalRootError>,
     ) -> Result<(), PhysicalRootError> {
         match self {
             Self::General(e) => e.argv().iter().try_for_each(|arg| visit(arg.text())),
@@ -324,7 +334,7 @@ impl Payload<'_> {
 
     fn environment(
         &self,
-        mut visit: impl FnMut(&str, &str) -> Result<(), PhysicalRootError>,
+        mut visit: impl FnMut(&'a str, &'a str) -> Result<(), PhysicalRootError>,
     ) -> Result<(), PhysicalRootError> {
         match self {
             Self::General(e) => environment(e, visit),
@@ -348,6 +358,137 @@ impl Payload<'_> {
             }
         }
     }
+}
+
+#[derive(Default)]
+struct PayloadShape<'a> {
+    args: usize,
+    env: usize,
+    argv0: Option<&'a [u8]>,
+    path: Option<&'a [u8]>,
+}
+
+impl PlanForecast {
+    fn payload<'a>(
+        &mut self,
+        payload: &Payload<'a>,
+    ) -> Result<PayloadShape<'a>, PhysicalRootError> {
+        let mut shape = PayloadShape::default();
+        let next = |count: usize| {
+            count
+                .checked_add(1)
+                .filter(|&n| n <= wire::MAX_ITEMS)
+                .ok_or(PhysicalRootError::Resource)
+        };
+        payload.args(|arg| {
+            shape.args = next(shape.args)?;
+            shape.argv0.get_or_insert(arg.as_bytes());
+            self.item(arg.len())
+        })?;
+        payload.environment(|name, value| {
+            shape.env = next(shape.env)?;
+            if name == "PATH" {
+                shape.path.get_or_insert(value.as_bytes());
+            }
+            self.item(
+                name.len()
+                    .checked_add(1)
+                    .and_then(|n| n.checked_add(value.len()))
+                    .ok_or(PhysicalRootError::Resource)?,
+            )
+        })?;
+        Ok(shape)
+    }
+
+    fn views(&mut self, views: &[wire::ViewEntry]) -> Result<(), PhysicalRootError> {
+        if views.len() > wire::MAX_VIEWS {
+            return Err(PhysicalRootError::Resource);
+        }
+        for view in views {
+            self.item(view.display.as_bytes().len())?;
+            self.raw(32)?;
+        }
+        Ok(())
+    }
+}
+
+fn ordinary_plan_allowance(
+    launch: &impl ProcessLaunch,
+    mode: RunMode,
+    launcher: &Path,
+) -> Option<usize> {
+    // Selected and layered helpers have their own setup work and admission.
+    if !matches!(mode, RunMode::FirstExecute | RunMode::ContinueExecute) {
+        return None;
+    }
+    let RepositoryWorkspaceOperation::Execute(execute) = launch.request()?.operation() else {
+        return None;
+    };
+    let payload = Payload::General(execute);
+    let mut forecast = PlanForecast::new(mode.encoded_plan_limit());
+    for path in [
+        launch.display_root().as_path().as_os_str().as_bytes(),
+        launch.workspace().as_path().as_os_str().as_bytes(),
+        payload.cwd().as_bytes(),
+    ] {
+        forecast.item(path.len()).ok()?;
+    }
+    let shape = forecast.payload(&payload).ok()?;
+    let views = launch.views();
+    forecast.views(views).ok()?;
+    // Quote the complete HostMirror envelope without reading or pinning the
+    // mutable Host before process admission.
+    forecast
+        .raw(wire::MAX_MIRROR_TEXT + wire::MAX_MIRRORS * (4 + wire::MIRROR_BIND_BYTES))
+        .ok()?;
+    let candidates = wire::ExecutableCandidates::forecast(shape.argv0?, shape.path).ok()?;
+    plan_allowance(
+        forecast.bytes,
+        shape.args,
+        shape.env,
+        views.len(),
+        candidates.retained_bytes(),
+        launcher.as_os_str().as_bytes().len(),
+    )
+}
+
+fn plan_allowance(
+    encoded: usize,
+    args: usize,
+    env: usize,
+    views: usize,
+    candidates: usize,
+    launcher: usize,
+) -> Option<usize> {
+    // Each owned plan has its CString storage and exact row allocations.
+    let argc = args + env;
+    let owned = encoded
+        + argc * size_of::<CString>()
+        + views * size_of::<wire::ViewEntry>()
+        + wire::MAX_MIRRORS * size_of::<wire::MirrorEntry>();
+    let validation = env * size_of::<&[u8]>();
+    let exec_pointers = (argc + 2) * size_of::<*const libc::c_char>();
+    // Fixed bwrap prefix, three arguments per mirror, a pointer table,
+    // and the current mirror path. Payload PATH expansion is independent.
+    let spawn =
+        launcher.checked_add(wire::MAX_MIRROR_TEXT + 16 * 1024 + wire::MAX_MIRRORS * 256)?;
+    // Ordinary setup retains at most two mountinfo tables and their paths
+    // through proc mask verification. Setup follows HELLO acknowledgement,
+    // once parent spawn scratch has retired and before helper exec.
+    const SETUP_HEAP: usize = 2 * 1024 * 1024;
+    let peak = [
+        owned + encoded + validation,
+        owned + wire::MAX_PLAN + spawn,
+        2 * owned + encoded + validation + spawn,
+        2 * owned + SETUP_HEAP,
+        2 * owned + candidates + exec_pointers,
+    ]
+    .into_iter()
+    .max()?;
+    Some(
+        peak.max(capture::payload_copy_allowance().ok()?)
+            .min(wire::PLAN_RETAINED_BYTES),
+    )
 }
 
 fn source_work_millis(
@@ -400,29 +541,11 @@ fn plan<L: ProcessLaunch>(
     forecast.item(display.len())?;
     forecast.item(workspace.len())?;
     forecast.item(cwd.len())?;
-    let mut env_count = 0usize;
-    let mut arg_count = 0usize;
-    if let Some(e) = &execute {
-        e.args(|arg| {
-            arg_count = arg_count
-                .checked_add(1)
-                .filter(|n| *n <= wire::MAX_ITEMS)
-                .ok_or(PhysicalRootError::Resource)?;
-            forecast.item(arg.len())
-        })?;
-        e.environment(|name, value| {
-            env_count = env_count
-                .checked_add(1)
-                .filter(|n| *n <= wire::MAX_ITEMS)
-                .ok_or(PhysicalRootError::Resource)?;
-            forecast.item(
-                name.len()
-                    .checked_add(1)
-                    .and_then(|n| n.checked_add(value.len()))
-                    .ok_or(PhysicalRootError::Resource)?,
-            )
-        })?;
-    }
+    let shape = if let Some(execute) = &execute {
+        forecast.payload(execute)?
+    } else {
+        PayloadShape::default()
+    };
     for row in &mirrors {
         forecast.item(row.name.as_bytes().len())?;
         match &row.source {
@@ -433,13 +556,7 @@ fn plan<L: ProcessLaunch>(
             }
         }
     }
-    if launch.views().len() > wire::MAX_VIEWS {
-        return Err(PhysicalRootError::Resource);
-    }
-    for view in launch.views() {
-        forecast.item(view.display.as_bytes().len())?;
-        forecast.raw(32)?;
-    }
+    forecast.views(launch.views())?;
     if mode.selected_workspace() {
         forecast.raw(8)?;
         for path in launch
@@ -464,23 +581,27 @@ fn plan<L: ProcessLaunch>(
     let mut argv = Vec::new();
     let mut env = Vec::new();
     if let Some(e) = &execute {
-        argv.try_reserve_exact(arg_count)
+        argv.try_reserve_exact(shape.args)
             .map_err(|_| PhysicalRootError::Resource)?;
         e.args(|arg| {
             argv.push(cstring(arg.as_bytes())?);
             Ok(())
         })?;
-        env.try_reserve_exact(env_count)
+        env.try_reserve_exact(shape.env)
             .map_err(|_| PhysicalRootError::Resource)?;
         e.environment(|name, value| {
             let mut bytes = Vec::new();
             bytes
-                .try_reserve_exact(name.len() + 1 + value.len())
+                .try_reserve_exact(name.len() + 2 + value.len())
                 .map_err(|_| PhysicalRootError::Resource)?;
             bytes.extend_from_slice(name.as_bytes());
             bytes.push(b'=');
             bytes.extend_from_slice(value.as_bytes());
-            env.push(CString::new(bytes).map_err(|_| failure("invalid execution environment"))?);
+            bytes.push(0);
+            env.push(
+                CString::from_vec_with_nul(bytes)
+                    .map_err(|_| failure("invalid execution environment"))?,
+            );
             Ok(())
         })?;
     }
@@ -627,10 +748,11 @@ pub(super) async fn run<L: ProcessLaunch>(
     // A later admission failure drops the launch before the job, too.
     let admitted = (launch, job);
     let mode = admitted.0.mode();
+    let retained = launch_control_bytes(&admitted.0, mode, platform.launcher_path());
     let credit = admitted
         .0
         .resources()
-        .reserve_process_temporary(control_bytes(mode), CONTROL_FDS, mode)
+        .reserve_process_temporary(retained, CONTROL_FDS, mode)
         .map_err(|error| {
             error.at_workspace_allocation(
                 admitted.0.scope(),
@@ -798,8 +920,17 @@ fn drive<L: ProcessLaunch>(
     if owner.mode() != mode {
         return Err(PhysicalRootError::Mode);
     }
+    // Binding the command and its views to the nonce preserves their paid shape.
+    if launch_control_bytes(owner, mode, platform.launcher_path())
+        > driver.credit.bytes.charged_bytes()
+    {
+        return Err(PhysicalRootError::Resource);
+    }
     let captures = capture::Captures::new(owner.resources(), mode).map_err(|error| {
-        error.at_workspace_allocation(owner.scope(), WorkspaceAllocationPhase::ProcessCapture(mode))
+        error.at_workspace_allocation(
+            owner.scope(),
+            WorkspaceAllocationPhase::ProcessCapture(mode),
+        )
     })?;
     driver.captures = Some(captures);
     #[cfg(all(test, feature = "native-probe-observer"))]

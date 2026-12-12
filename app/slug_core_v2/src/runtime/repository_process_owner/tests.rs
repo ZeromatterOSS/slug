@@ -252,10 +252,7 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
         assert_eq!(control_bytes(mode), source);
         assert_eq!(mode.temporary_backing(), source_mode.temporary_backing());
     }
-    for mode in [
-        RunMode::FirstExecute,
-        RunMode::AttachSelectedWorkspace,
-    ] {
+    for mode in [RunMode::FirstExecute, RunMode::AttachSelectedWorkspace] {
         assert_eq!(control_bytes(mode), payload);
     }
     assert!(payload > source);
@@ -267,10 +264,15 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
             ..
         })
     ));
-    let admitted = bank.reserve_process_temporary(source, CONTROL_FDS, source_mode).unwrap();
+    let admitted = bank
+        .reserve_process_temporary(source, CONTROL_FDS, source_mode)
+        .unwrap();
     assert_eq!(bank.snapshot().retained_bytes, BYTES);
     assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
-    assert_eq!(bank.snapshot().backing_bytes, source_mode.temporary_backing());
+    assert_eq!(
+        bank.snapshot().backing_bytes,
+        source_mode.temporary_backing()
+    );
     drop(admitted);
     let one = bank.reserve(1, 0, 0).unwrap();
     assert!(matches!(
@@ -282,6 +284,54 @@ fn source_bootstrap_control_fits_exact_retained_headroom_below_payload_allowance
     ));
     drop((one, held));
     assert_eq!(bank.snapshot().retained_bytes, initial);
+}
+
+#[test]
+fn ordinary_process_quote_fits_at_exact_headroom_and_precharges_all_banks() {
+    const BYTES: usize = 16 * 1024 * 1024;
+    let mode = RunMode::ContinueExecute;
+    let allowance = plan_allowance(80 * 1024, 24, 56, 3, 2048, 16).unwrap();
+    assert_eq!(allowance, capture::payload_copy_allowance().unwrap());
+    let requested = POST_REAP_CONTROL_BYTES + allowance;
+    assert!(requested < 5 * 1024 * 1024);
+    assert!(requested < control_bytes(mode));
+    let expanded = plan_allowance(1024 * 1024, 8192, 8192, 3, 2 * 1024 * 1024, 16).unwrap();
+    assert!(expanded > allowance);
+    let full = plan_allowance(wire::MAX_PLAN, 8192, 8192, 128, 2 * 1024 * 1024, 16).unwrap();
+    assert!(full > expanded);
+    assert!(full <= wire::PLAN_RETAINED_BYTES);
+
+    let backing = mode.temporary_backing();
+    let resources = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, backing).unwrap(),
+    )
+    .unwrap();
+    let baseline = resources.snapshot();
+    let held = resources
+        .reserve(BYTES - baseline.retained_bytes - requested, 0, 0)
+        .unwrap();
+    let admitted = resources
+        .reserve_process_temporary(requested, CONTROL_FDS, mode)
+        .unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, BYTES);
+    assert_eq!(resources.snapshot().native_fds, CONTROL_FDS);
+    assert_eq!(resources.snapshot().backing_bytes, backing);
+    drop(admitted);
+
+    let extra = resources.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        resources.reserve_process_temporary(requested, CONTROL_FDS, mode),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested: refused,
+            limit,
+        }) if used == (BYTES - requested + 1) as u64 && refused == requested as u64 && limit == BYTES as u64
+    ));
+    assert_eq!(resources.snapshot().native_fds, baseline.native_fds);
+    assert_eq!(resources.snapshot().backing_bytes, baseline.backing_bytes);
+    drop((extra, held));
+    assert_eq!(resources.snapshot().retained_bytes, baseline.retained_bytes);
 }
 
 #[test]

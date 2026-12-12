@@ -772,7 +772,10 @@ fn native_readonly_transfer_cancellation_keeps_sole_source_backing_until_actual_
         }).await.unwrap();
         assert_eq!(
             bank.snapshot().backing_bytes,
-            FrozenArchiveQuota::MINIMUM.bytes() + PROCESS_BYTES + mode.temporary_backing(),
+            FrozenArchiveQuota::MINIMUM.bytes()
+                + PROCESS_BYTES
+                + mode.temporary_backing()
+                + process_owner::capture_backing_for_test(),
         );
         assert!(bank.snapshot().native_fds>0);
         drop(future);
