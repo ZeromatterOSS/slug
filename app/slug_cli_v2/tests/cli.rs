@@ -1820,6 +1820,72 @@ fn cquery_noimplicit_deps_matches_between_one_shot_and_daemon() {
 }
 
 #[test]
+fn cquery_tracks_authored_prerequisites_over_public_defaults() {
+    let scratch = scratch();
+    let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"deps\")\n");
+    write(
+        &workspace.join("defs.bzl"),
+        r#"def _impl(ctx):
+    return [DefaultInfo()]
+leaf = rule(implementation = _impl)
+node = rule(implementation = _impl, attrs = {
+    "fallback": attr.label(default = Label("//:child")),
+    "other": attr.label(),
+    "_private": attr.label(default = Label("//:private")),
+})
+"#,
+    );
+    let build = |authored| {
+        write(
+            &workspace.join("BUILD.bazel"),
+            &format!(
+                r#"load(":defs.bzl", "leaf", "node")
+leaf(name = "child")
+leaf(name = "private")
+node(name = "root"{authored})
+"#
+            ),
+        );
+    };
+    let output_base = scratch_dir(&scratch, "out");
+    let _cleanup = DaemonCleanup(output_base.clone());
+    let output_base = format!("--output_base={}", output_base.display());
+    let query = |lane: Option<&str>| {
+        let result = slug()
+            .current_dir(&workspace)
+            .args(lane)
+            .args([
+                "cquery",
+                "deps(//:root)",
+                "--noimplicit_deps",
+                "--output=graph",
+                "--nograph:factored",
+            ])
+            .arg(&registry)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    for (authored, visible) in [
+        ("", false),
+        (r#", fallback = ":child""#, true),
+        (r#", other = ":child""#, true),
+        ("", false),
+    ] {
+        build(authored);
+        let graph = query(Some(&output_base));
+        assert_eq!(graph, query(None));
+        assert_eq!(
+            graph.matches("\" -> \"//:child (slugcfg-v2:").count(),
+            usize::from(visible)
+        );
+        assert_eq!(graph.contains("\"//:child ("), visible);
+        assert!(!graph.contains("\"//:private ("));
+    }
+}
+
+#[test]
 fn cquery_noimplicit_unfactored_graph_matches_between_one_shot_and_daemon() {
     let scratch = scratch();
     let (workspace, registry) = offline_cquery_workspace(&scratch, "module(name = \"deps\")\n");

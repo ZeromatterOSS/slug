@@ -20,6 +20,7 @@ use slug_build_api_v2::ProviderIdentity;
 use slug_configuration_v2::HostPathFlavor;
 use slug_identity_v2::CanonicalLabel;
 use slug_loading_v2::AttributeKind;
+use slug_loading_v2::AttributeProvenance;
 use slug_loading_v2::ConfiguredDependencyDefault;
 use slug_loading_v2::FileAdmissibility;
 use slug_loading_v2::SubruleIdentity;
@@ -57,6 +58,7 @@ pub(crate) struct DeclaredDependencyKey {
     pub(crate) node: ConfiguredNodeKey,
     pub(crate) dependency: ConfiguredAttributeDependency,
     pub(crate) hidden: bool,
+    pub(crate) provenance: AttributeProvenance,
     pub(crate) source_admitted: bool,
     pub(crate) path_flavor: Option<HostPathFlavor>,
     pub(crate) validation: Option<ConfiguredDependencyValidation>,
@@ -109,6 +111,8 @@ impl ConfiguredDependencyRow {
                 node: make_node(label),
                 dependency: self.dependency.clone(),
                 hidden: self.hidden,
+                // These rows are private late-bound or lifted subrule defaults.
+                provenance: AttributeProvenance::Implicit,
                 source_admitted: validation.admits_file(),
                 path_flavor,
                 validation: Some(validation.clone()),
@@ -558,6 +562,7 @@ mod tests {
             node,
             dependency: ConfiguredAttributeDependency::Target,
             hidden: false,
+            provenance: AttributeProvenance::Explicit,
             source_admitted: false,
             path_flavor: None,
             validation: Some(ConfiguredDependencyValidation::new(

@@ -1,5 +1,103 @@
 use super::*;
 
+#[test]
+fn cquery_selector_conditions_are_visible_without_becoming_build_dependencies() {
+    let workspace = tempfile::tempdir().unwrap();
+    let command_policy = configured_test_command_policy(workspace.path());
+    let write = |name: &str, body: &str| fs::write(workspace.path().join(name), body).unwrap();
+    write(
+        "MODULE.bazel",
+        &configured_test_module("module(name = \"selector_edges\")\n"),
+    );
+    write(
+        "defs.bzl",
+        r#"def _impl(ctx):
+    return []
+string_setting = rule(implementation = _impl, build_setting = config.string(flag = True))
+consumer = rule(implementation = _impl, attrs = {"deps": attr.label_list()})
+"#,
+    );
+    write(
+        "BUILD.bazel",
+        r#"load(":defs.bzl", "consumer", "string_setting")
+string_setting(name = "flag", build_setting_default = "yes")
+config_setting(name = "active", flag_values = {":flag": "yes"})
+config_setting(name = "inactive", flag_values = {":flag": "no"})
+filegroup(name = "chosen")
+filegroup(name = "unchosen")
+filegroup(name = "fallback")
+consumer(name = "rule", deps = select({
+    ":active": [":chosen"],
+    ":inactive": [":unchosen"],
+    "//conditions:default": [":fallback"],
+}))
+filegroup(name = "group", srcs = select({
+    ":active": [":chosen"],
+    ":inactive": [":unchosen"],
+    "//conditions:default": [":fallback"],
+}))
+alias(name = "alias", actual = select({
+    ":active": ":chosen",
+    ":inactive": ":unchosen",
+    "//conditions:default": ":fallback",
+}))
+"#,
+    );
+    let runtime = test_runtime(workspace.path()).unwrap();
+    for owner in ["rule", "group", "alias"] {
+        let run = |depth| {
+            let result = runtime
+                .cquery_command_with_bzlmod_inputs(
+                    &format!("deps(//:{owner}, {depth})"),
+                    false,
+                    true,
+                    command_policy.clone(),
+                    BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                    LockfileMode::Update,
+                    &[],
+                    root_setting_overlay(None),
+                )
+                .unwrap();
+            result
+                .terminal_for_test()
+                .as_ref()
+                .as_ref()
+                .unwrap()
+                .clone()
+        };
+        let direct = run(1);
+        let graph = direct.graph_stdout();
+        for predicate in ["active", "inactive"] {
+            assert!(graph.lines().any(|line| {
+                line.contains(&format!("\"//:{owner} ("))
+                    && line.contains(&format!(" -> \"//:{predicate} ("))
+            }));
+        }
+        for excluded in ["flag", "unchosen", "fallback"] {
+            assert!(
+                direct
+                    .analyses()
+                    .all(|node| node.key().label().target().as_str() != excluded)
+            );
+        }
+        let parent = direct
+            .analyses()
+            .find(|node| node.key().label().target().as_str() == owner)
+            .unwrap();
+        let build_children = parent
+            .configured_dependencies()
+            .map(|node| node.label().target().as_str())
+            .collect::<Vec<_>>();
+        assert!(build_children.contains(&"chosen"));
+        assert!(!build_children.iter().any(|name| matches!(*name, "active" | "inactive" | "flag")));
+        assert!(
+            run(2)
+                .analyses()
+                .any(|node| node.key().label().target().as_str() == "flag")
+        );
+    }
+}
+
 struct CqueryExecutablesFixture {
     _workspace: tempfile::TempDir,
     command_policy: BzlmodCommandPolicyKey,
@@ -778,6 +876,74 @@ parent = rule(implementation = _parent, attrs = {"child": attr.label(cfg = left)
             workspace,
             command_policy,
         }
+    }
+}
+
+#[test]
+fn cquery_rule_visibility_distinguishes_declared_and_package_default_edges() {
+    let workspace = tempfile::tempdir().unwrap();
+    let command_policy = configured_test_command_policy(workspace.path());
+    let write = |name: &str, body: &str| fs::write(workspace.path().join(name), body).unwrap();
+    write(
+        "MODULE.bazel",
+        &configured_test_module("module(name = \"visibility_edges\")\n"),
+    );
+    write(
+        "defs.bzl",
+        "def _impl(ctx): return []\nconsumer = rule(implementation = _impl)\n",
+    );
+    write(
+        "BUILD.bazel",
+        r#"load(":defs.bzl", "consumer")
+package(default_visibility = [":policy"])
+package_group(name = "policy", includes = [":included"])
+package_group(name = "included", packages = ["//..."])
+consumer(name = "default_rule")
+consumer(name = "declared_rule", visibility = [":policy"])
+filegroup(name = "default_group")
+filegroup(name = "declared_group", visibility = [":policy"])
+"#,
+    );
+    let runtime = test_runtime(workspace.path()).unwrap();
+    for (name, explicit) in [
+        ("default_rule", false),
+        ("declared_rule", true),
+        ("default_group", false),
+        ("declared_group", true),
+    ] {
+        let result = runtime
+            .cquery_command_with_bzlmod_inputs(
+                &format!("deps(//:{name})"),
+                false,
+                true,
+                command_policy.clone(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Update,
+                &[],
+                root_setting_overlay(None),
+            )
+            .unwrap();
+        let evaluation = result.terminal_for_test().as_ref().as_ref().unwrap();
+        let owner = evaluation
+            .analyses()
+            .find(|node| node.key().label().target().as_str() == name)
+            .unwrap();
+        let visibility = owner
+            .edges()
+            .iter()
+            .find(|edge| edge.target().label().target().as_str() == "policy")
+            .unwrap();
+        assert_eq!(visibility.implicit(), !explicit);
+        assert!(visibility.target().configured_target().is_none());
+        let graph = evaluation.graph_stdout();
+        assert_eq!(
+            graph.lines().any(|line| {
+                line.contains(&format!("\"//:{name} ("))
+                    && line.contains(" -> \"//:policy (null)\"")
+            }),
+            explicit
+        );
+        assert!(!graph.contains("//:included"));
     }
 }
 

@@ -1098,6 +1098,9 @@ impl ConfiguredNodeResult {
     pub fn configured_dependencies(&self) -> impl Iterator<Item = &ConfiguredTargetKey> {
         self.edges
             .iter()
+            // Selector children already participate in analysis and
+            // runfiles. Only configured query traverses these edges.
+            .filter(|edge| !matches!(edge.kind(), ConfiguredEdgeKind::SelectorCondition))
             .filter_map(ConfiguredEdge::configured_target)
     }
 

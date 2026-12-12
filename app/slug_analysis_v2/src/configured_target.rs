@@ -13,6 +13,7 @@ use std::sync::Arc;
 use allocative::Allocative;
 use compact_str::CompactString;
 use slug_identity_v2::CanonicalLabel;
+use slug_loading_v2::AttributeProvenance;
 
 use crate::exec_group::ConfiguredExecGroup;
 use crate::key::ConfiguredNodeKey;
@@ -22,11 +23,39 @@ use crate::key::ConfiguredTargetKey;
 pub struct ConfiguredEdge {
     target: ConfiguredNodeKey,
     kind: ConfiguredEdgeKind,
+    attribute_visibility: Option<AttributeVisibility>,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+struct AttributeVisibility {
+    provenance: AttributeProvenance,
+    implicit: bool,
 }
 
 impl ConfiguredEdge {
     pub fn new(target: ConfiguredNodeKey, kind: ConfiguredEdgeKind) -> Self {
-        Self { target, kind }
+        Self {
+            target,
+            kind,
+            attribute_visibility: None,
+        }
+    }
+
+    pub(crate) fn with_attribute_visibility(
+        mut self,
+        provenance: AttributeProvenance,
+        implicit: bool,
+    ) -> Self {
+        debug_assert!(matches!(&self.kind, ConfiguredEdgeKind::Attribute { .. }));
+        self.attribute_visibility = Some(AttributeVisibility {
+            provenance,
+            implicit,
+        });
+        self
+    }
+
+    pub fn attribute_provenance(&self) -> Option<AttributeProvenance> {
+        self.attribute_visibility.map(|value| value.provenance)
     }
     pub fn target(&self) -> &ConfiguredNodeKey {
         &self.target
@@ -38,7 +67,8 @@ impl ConfiguredEdge {
         self.target.configured_target()
     }
     pub fn implicit(&self) -> bool {
-        self.kind.implicit()
+        self.attribute_visibility
+            .map_or_else(|| self.kind.implicit(), |value| value.implicit)
     }
     pub fn tool(&self) -> bool {
         self.kind.tool()
@@ -93,6 +123,7 @@ pub enum ConfiguredEdgeKind {
     GeneratedBy,
     Source,
     DeclaringVisibility,
+    PackageDefaultVisibility,
     PackageGroupInclude {
         index: u32,
     },
@@ -107,13 +138,23 @@ pub enum ConfiguredEdgeKind {
     },
     ConstraintSetting,
     FunctionTransitionAllowlist,
+    /// The configured target tested by a direct select() condition.
+    SelectorCondition,
 }
 
 impl ConfiguredEdgeKind {
+    pub(crate) fn rule_visibility(source: &slug_loading_v2::VisibilitySource) -> Self {
+        match source {
+            slug_loading_v2::VisibilitySource::PackageDefault => Self::PackageDefaultVisibility,
+            _ => Self::DeclaringVisibility,
+        }
+    }
+
     pub fn implicit(&self) -> bool {
         matches!(
             self,
             Self::Attribute { hidden: true, .. }
+                | Self::PackageDefaultVisibility
                 | Self::PackageGroupInclude { .. }
                 | Self::ToolchainRequirement
                 | Self::SelectedToolchainImplementation

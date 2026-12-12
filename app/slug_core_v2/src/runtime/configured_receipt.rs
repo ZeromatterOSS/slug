@@ -466,9 +466,9 @@ fn write_attribute_dependency(
     }
 }
 
-fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> Written {
+fn write_edge_kind(value: GraphReceiptValue<'_>, edge: &ConfiguredEdge) -> Written {
     use ConfiguredEdgeKind::*;
-    match kind {
+    match edge.kind() {
         Attribute {
             attribute,
             index,
@@ -476,9 +476,9 @@ fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> W
             dependency: ConfiguredAttributeDependency::Target,
         } => {
             // The byte frame bounds the trailing name. Its fixed prefix is
-            // the target-attribute kind, hidden bit and big-endian slot.
+            // the target-attribute kind, provenance flags and big-endian slot.
             value.bytes_parts([
-                &[1, u8::from(*hidden)],
+                &[1, attribute_flags(edge, *hidden)],
                 &index.to_be_bytes(),
                 attribute.as_bytes(),
             ])
@@ -491,7 +491,13 @@ fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> W
         } => value.record(1, |row| {
             row.field(1, |value| value.text(attribute))?;
             row.field(2, |value| value.u32(*index))?;
-            row.field(3, |value| value.boolean(*hidden))?;
+            row.field(3, |value| {
+                if edge.attribute_provenance().is_some() {
+                    value.u32(u32::from(attribute_flags(edge, *hidden)))
+                } else {
+                    value.boolean(*hidden)
+                }
+            })?;
             row.field(4, |value| write_attribute_dependency(value, dependency))
         }),
         AliasActual { rule_class } => value.record(2, |row| {
@@ -503,6 +509,7 @@ fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> W
         GeneratedBy => value.record(3, |_| Ok(())),
         Source => value.record(4, |_| Ok(())),
         DeclaringVisibility => value.record(5, |_| Ok(())),
+        PackageDefaultVisibility => value.record(15, |_| Ok(())),
         PackageGroupInclude { index } => {
             value.record(6, |row| row.field(1, |value| value.u32(*index)))
         }
@@ -517,7 +524,22 @@ fn write_edge_kind(value: GraphReceiptValue<'_>, kind: &ConfiguredEdgeKind) -> W
         }
         ConstraintSetting => value.record(12, |_| Ok(())),
         FunctionTransitionAllowlist => value.record(13, |_| Ok(())),
+        SelectorCondition => value.record(14, |_| Ok(())),
     }
+}
+
+fn attribute_flags(edge: &ConfiguredEdge, hidden: bool) -> u8 {
+    use slug_loading_v2::AttributeProvenance;
+    let hidden = u8::from(hidden);
+    // Bit 0 is the existing hidden marker, bits 1-2 encode occurrence
+    // provenance, and bit 3 is the effective configured query classification.
+    let origin = match edge.attribute_provenance() {
+        None => return hidden,
+        Some(AttributeProvenance::Explicit) => 1,
+        Some(AttributeProvenance::Default) => 2,
+        Some(AttributeProvenance::Implicit) => 3,
+    };
+    hidden | (origin << 1) | (u8::from(edge.implicit()) << 3)
 }
 
 fn write_edge(
@@ -540,7 +562,7 @@ fn write_edge(
         // from a full edge record and bounds the exact trailing attribute name.
         return value.bytes_parts([
             &endpoint.to_be_bytes(),
-            &[1, u8::from(*hidden)],
+            &[1, attribute_flags(edge, *hidden)],
             &index.to_be_bytes(),
             attribute.as_bytes(),
         ]);
@@ -552,7 +574,7 @@ fn write_edge(
             Some(index) => value.u32(index),
             None => write_node_key(value, edge.target(), configurations),
         })?;
-        row.field(2, |value| write_edge_kind(value, edge.kind()))
+        row.field(2, |value| write_edge_kind(value, edge))
     })
 }
 

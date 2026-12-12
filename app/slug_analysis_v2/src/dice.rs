@@ -43,6 +43,7 @@ use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::PackageIdentifier;
 use slug_identity_v2::TargetName;
 use slug_loading_v2::AttributeKind;
+use slug_loading_v2::AttributeProvenance;
 use slug_loading_v2::CoercedAttributeValue;
 use slug_loading_v2::CommandRegistrationExpansionKey;
 use slug_loading_v2::CommandRegistrationExpansionObservationKey;
@@ -1672,8 +1673,13 @@ async fn root_declared_dependency_keys(
         schema.len(),
         "ordinary configured attributes must align with the loaded schema"
     );
-    for (value, schema) in resolved_attributes.iter().zip(schema) {
+    for ((value, schema), loaded) in resolved_attributes
+        .iter()
+        .zip(schema)
+        .zip(implementation.values())
+    {
         debug_assert_eq!(value.declaration_name.as_str(), schema.declaration_name());
+        debug_assert_eq!(value.declaration_name, loaded.declaration_name);
         if !schema.ordinary_dependency() {
             continue;
         }
@@ -1789,6 +1795,7 @@ async fn root_declared_dependency_keys(
                 node,
                 dependency: dependency.clone(),
                 hidden: false,
+                provenance: loaded.provenance,
                 source_admitted: schema.file_admissibility().admits_direct_file(),
                 path_flavor,
                 validation: Some(ConfiguredDependencyValidation::new(
@@ -2432,6 +2439,10 @@ where
     }
     let mut dependencies = Vec::new();
     let mut edges = Vec::with_capacity(declared_dependency_keys.len() + visibility_labels.len());
+    // Bazel 9.2 Util.findImplicitDeps subtracts authored prerequisites
+    // after RuleContext filters them, using the resolved original target
+    // and configuration rather than an attribute spelling or position.
+    let mut explicit_endpoints = SmallMap::<&ConfiguredNodeKey, bool>::new();
     let dependency_dispositions = declared_dependency_keys
         .iter()
         .map(|dependency| {
@@ -2441,7 +2452,13 @@ where
                     dependency.node
                 ))
             })?;
-            validate_configured_dependency(dependency, result.result())
+            let result = result.result();
+            let disposition = validate_configured_dependency(dependency, result)?;
+            if disposition == ConfiguredDependencyDisposition::Visible {
+                *explicit_endpoints.entry(result.key()).or_insert(false) |=
+                    dependency.provenance == AttributeProvenance::Explicit;
+            }
+            Ok::<_, AnalysisError>(disposition)
         })
         .collect::<Result<Vec<_>, _>>()?;
     for (attribute, schema) in resolved_attributes.iter().zip(implementation.schema()) {
@@ -2500,15 +2517,20 @@ where
                 executable,
             });
         }
-        edges.push(crate::configured_target::ConfiguredEdge::new(
-            result.result().key().clone(),
-            kind,
-        ));
+        let endpoint = result.result().key();
+        // A solely silently filtered prerequisite is absent from both
+        // sets. It still has a raw edge in the configured query graph.
+        let implicit = explicit_endpoints.get(endpoint) == Some(&false);
+        edges.push(
+            crate::configured_target::ConfiguredEdge::new(endpoint.clone(), kind)
+                .with_attribute_visibility(dependency.provenance, implicit),
+        );
     }
+    drop(explicit_endpoints);
     edges.extend(visibility_labels.iter().cloned().map(|label| {
         crate::configured_target::ConfiguredEdge::new(
             ConfiguredNodeKey::null(label),
-            crate::configured_target::ConfiguredEdgeKind::DeclaringVisibility,
+            crate::ConfiguredEdgeKind::rule_visibility(&target.visibility),
         )
     }));
     let default_prepared = normalized_exec_groups
@@ -2573,6 +2595,10 @@ where
     }
     for selector in selector_packages {
         add_computed(selector)?;
+        edges.push(crate::ConfiguredEdge::new(
+            selector.clone(),
+            crate::ConfiguredEdgeKind::SelectorCondition,
+        ));
     }
     drop(add_computed);
     for group in &prepared_groups {
@@ -6124,6 +6150,10 @@ impl ConfiguredNodeAnalysisKey {
                         ));
                         children.push(child);
                     } else {
+                        edges.push(crate::ConfiguredEdge::new(
+                            child.key().clone(),
+                            crate::ConfiguredEdgeKind::SelectorCondition,
+                        ));
                         selector_rows.push(RunfilesPackageClosureRow::from_result(&child));
                     }
                 }
@@ -6298,12 +6328,18 @@ impl ConfiguredNodeAnalysisKey {
                     return root_analysis_driver_complete(Err(error));
                 }
                 let child = child.expect("selected native alias dependency completed");
-                let edges = vec![crate::configured_target::ConfiguredEdge::new(
+                let mut edges = vec![crate::configured_target::ConfiguredEdge::new(
                     child.key().clone(),
                     crate::configured_target::ConfiguredEdgeKind::AliasActual {
                         rule_class: child.prerequisite_rule_class().map(CompactString::new),
                     },
                 )];
+                edges.extend(selector_rows.iter().map(|selector| {
+                    crate::ConfiguredEdge::new(
+                        selector.owner_key().clone(),
+                        crate::ConfiguredEdgeKind::SelectorCondition,
+                    )
+                }));
                 return root_analysis_driver_complete(
                     native_configured_result(
                         package,

@@ -256,12 +256,16 @@ async fn prepare(
                             children.push((label, child.dupe(), false));
                         }
                         InputRole::Condition => {
+                            edges.push(crate::ConfiguredEdge::new(
+                                child.key().clone(),
+                                crate::ConfiguredEdgeKind::SelectorCondition,
+                            ));
                             extra_rows.push(RunfilesPackageClosureRow::from_result(child))
                         }
                         InputRole::Visibility => {
                             edges.push(crate::ConfiguredEdge::new(
                                 child.key().clone(),
-                                crate::ConfiguredEdgeKind::DeclaringVisibility,
+                                crate::ConfiguredEdgeKind::rule_visibility(&declaration.visibility),
                             ));
                             extra_rows.push(RunfilesPackageClosureRow::from_result(child));
                         }
