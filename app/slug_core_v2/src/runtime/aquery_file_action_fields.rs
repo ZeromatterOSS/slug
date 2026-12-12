@@ -313,7 +313,7 @@ pub(super) fn write_runfiles_layout(
                                 RunfilesLayoutTarget::Empty => value.absent(),
                                 RunfilesLayoutTarget::Artifact(artifact) => {
                                     value.present(|value| {
-                                        write_layout_artifact(value, artifact, coordinate)
+                                        write_field_artifact_reference(value, artifact, coordinate)
                                     })
                                 }
                             })
@@ -336,10 +336,10 @@ pub(super) fn write_runfiles_layout(
             Some(link) => value.present(|value| {
                 value.record(1, |row| {
                     row.field(1, |value| {
-                        write_layout_artifact(value, link.output(), coordinate)
+                        write_field_artifact_reference(value, link.output(), coordinate)
                     })?;
                     row.field(2, |value| {
-                        write_layout_artifact(value, link.target(), coordinate)
+                        write_field_artifact_reference(value, link.target(), coordinate)
                     })
                 })
             }),
@@ -357,7 +357,7 @@ fn write_layout_diagnostic(
         RunfilesLayoutDiagnostic::NestedRunfilesTree { path, artifact } => value.record(1, |row| {
             row.field(1, |value| value.text(path))?;
             row.field(2, |value| {
-                write_layout_artifact(value, artifact, coordinate)
+                write_field_artifact_reference(value, artifact, coordinate)
             })
         }),
         RunfilesLayoutDiagnostic::Obscured {
@@ -369,11 +369,11 @@ fn write_layout_diagnostic(
         } => value.record(2, |row| {
             row.field(1, |value| value.text(path))?;
             row.field(2, |value| {
-                write_layout_artifact(value, artifact, coordinate)
+                write_field_artifact_reference(value, artifact, coordinate)
             })?;
             row.field(3, |value| value.text(ancestor_path))?;
             row.field(4, |value| {
-                write_layout_artifact(value, ancestor, coordinate)
+                write_field_artifact_reference(value, ancestor, coordinate)
             })?;
             row.field(5, |value| {
                 value.u32(match policy {
@@ -385,7 +385,7 @@ fn write_layout_diagnostic(
     }
 }
 
-fn write_layout_artifact(
+pub(super) fn write_field_artifact_reference(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
@@ -637,7 +637,7 @@ mod tests {
             writer
                 .record(1, |row| {
                     row.field(1, |value| {
-                        write_layout_artifact(value, artifact, &|candidate| {
+                        write_field_artifact_reference(value, artifact, &|candidate| {
                             (candidate == &declared).then_some(reference).flatten()
                         })
                     })

@@ -33,6 +33,7 @@ use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
 use slug_workspace_v2::NormalizedAbsolutePath;
+use starlark_map::Hashed;
 use starlark_map::small_map::SmallMap;
 
 use super::BuildCommandEvaluation;
@@ -183,8 +184,14 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             );
             let mut completed = 0;
             let mut first_partial = None;
-            let authored =
-                authored_args::capture(evaluation, visits, bytes, |ordinal, omission| {
+            let coordinate =
+                |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
+            let authored = authored_args::capture(
+                evaluation,
+                visits,
+                bytes,
+                &coordinate,
+                |ordinal, omission| {
                     if coverage.pending_authored.contains(ordinal) {
                         if let Some(reason) = omission {
                             first_partial.get_or_insert((ordinal, reason));
@@ -192,7 +199,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             completed += 1;
                         }
                     }
-                });
+                },
+            );
             match authored {
                 Ok(authored) => {
                     output.push_str(
@@ -677,12 +685,8 @@ impl ActionFields<'_> {
     pub(super) fn file(&mut self, fields: FileActionFields<'_>) {
         let mut layout = std::mem::take(&mut self.manifest_layout);
         let producers = self.producers.clone();
-        let coordinate = |artifact: &AnalysisArtifact| match artifact {
-            AnalysisArtifact::Derived { owner, output } => {
-                declared_coordinate(&producers, owner, output)
-            }
-            _ => None,
-        };
+        let coordinate =
+            |artifact: &AnalysisArtifact| declared_artifact_coordinate(&producers, artifact);
         self.record(|writer, ordinal, coverage| {
             let result =
                 write_file_action_fields(writer, ordinal, fields, &mut layout, &coordinate);
@@ -848,6 +852,7 @@ pub(super) fn declarations(
         GraphReceiptLimits::new(MAX_DECLARATION_ROWS, MAX_VISITS, MAX_DECLARATION_BYTES, 16),
     )?;
     let mut members = 0;
+    let mut member_sources = MemberSources::with_limits(8_192, 2 << 20);
     let mut runfiles_dag = None;
     for (ordinal, action) in actions().enumerate() {
         let remaining_rows = MAX_DECLARATION_ROWS
@@ -935,7 +940,15 @@ pub(super) fn declarations(
                                     resolve_input(artifact, &producers, evaluation.workspace())
                                 })
                                 .transpose()?;
-                            write_member(value, ordinal as u32, slot, role, input, resolved)
+                            write_member(
+                                value,
+                                ordinal as u32,
+                                slot,
+                                role,
+                                input,
+                                resolved,
+                                &mut member_sources,
+                            )
                         });
                         match result {
                             Ok(()) => {
@@ -1045,6 +1058,16 @@ enum ResolvedInput<'a> {
     Source(&'a CanonicalLabel),
     Generated { action: u32, output: u32 },
     Status(WorkspaceStatusArtifactKind),
+}
+
+fn declared_artifact_coordinate(
+    producers: &Producers<'_>,
+    artifact: &AnalysisArtifact,
+) -> Option<(u32, u32)> {
+    match artifact {
+        AnalysisArtifact::Derived { owner, output } => declared_coordinate(producers, owner, output),
+        _ => None,
+    }
 }
 
 fn declared_coordinate(
@@ -1177,12 +1200,100 @@ enum ActionInputRole {
     CppPrimarySource = 20,
 }
 
+#[derive(Default)]
+struct MemberSources {
+    labels: SmallMap<CanonicalLabel, ()>,
+    limit: usize,
+    label_bytes_left: usize,
+}
+
+impl MemberSources {
+    fn with_limits(limit: usize, storage: usize) -> Self {
+        let Some(label_bytes_left) =
+            SmallMap::<CanonicalLabel, ()>::storage_bytes_for_capacity(limit)
+                .and_then(|table| storage.checked_sub(table))
+        else {
+            return Self::default();
+        };
+        Self {
+            labels: SmallMap::with_capacity(limit),
+            limit,
+            label_bytes_left,
+        }
+    }
+
+    fn write(
+        &mut self,
+        value: GraphReceiptValue<'_>,
+        mut header: [u8; 22],
+        label: &CanonicalLabel,
+    ) -> Result<WrittenGraphValue, GraphReceiptError> {
+        // Use one semantic ceiling independent of text sharing and storage
+        // layout. This covers three plain SharedText owners, a scoped target
+        // owner, and the shared scope Arc header including their alignment.
+        const OWNER_OVERHEAD: usize = 16 * size_of::<usize>();
+        const MAX_INTERNED_TEXT: usize = 512;
+
+        let ([repo, pkg, target], mapping) = label_components(label);
+        let parts = [Some(repo), Some(pkg), Some(target), mapping];
+        let mut definition = None;
+        if self.limit != 0
+            && let Some(text_bytes) = parts.into_iter().flatten().try_fold(0usize, |sum, part| {
+                sum.checked_add(part.len())
+                    .filter(|&bytes| bytes <= MAX_INTERNED_TEXT)
+            })
+        {
+            let key = Hashed::new(label);
+            if let Some(ordinal) = self.labels.get_index_of_hashed(key) {
+                header[21] = 6;
+                return value.bytes_parts([&header, &(ordinal as u32).to_be_bytes()]);
+            }
+            if self.labels.len() < self.limit
+                && let Some(left) = self
+                    .label_bytes_left
+                    .checked_sub(text_bytes + OWNER_OVERHEAD)
+            {
+                definition = Some((key, left));
+            }
+        }
+        // The nth definition introduces ordinal n, without a separate row.
+        // Unadmitted labels use the unchanged full literal encoding.
+        header[21] = if definition.is_some() { 5 } else { 1 };
+        let mut lengths = [0u8; 16];
+        for (output, part) in lengths.chunks_exact_mut(4).zip(parts) {
+            let len = match part {
+                None => u32::MAX,
+                Some(text) => u32::try_from(text.len())
+                    .ok()
+                    .filter(|len| *len != u32::MAX)
+                    .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
+            };
+            output.copy_from_slice(&len.to_be_bytes());
+        }
+        let written = value.bytes_parts([
+            &header,
+            &lengths,
+            repo.as_bytes(),
+            pkg.as_bytes(),
+            target.as_bytes(),
+            mapping.unwrap_or("").as_bytes(),
+        ])?;
+        if let Some((key, left)) = definition {
+            self.labels.insert_hashed_unique_unchecked(key.cloned(), ());
+            self.label_bytes_left = left;
+        }
+        Ok(written)
+    }
+}
+
 /// A member of Aquery declaration tag 5's per-action stream. Five
 /// big-endian u32 fields hold action, next
 /// artifact slot, role, source kind and source ordinal. Then come a flag byte
 /// (executable/tree) and an artifact-kind byte. Empty rows do not advance the
-/// next slot. Generation writes two u32 coordinates. Source writes four u32
-/// byte lengths followed by their text, with u32::MAX reserved for no mapping.
+/// next slot. Generation writes two u32 coordinates. A source literal (1)
+/// or dictionary definition (5) carries four u32 text lengths and their
+/// bytes, with u32::MAX for no mapping. A source reference (6) carries one
+/// previously defined ordinal.
 fn write_member(
     value: GraphReceiptValue<'_>,
     action: u32,
@@ -1190,6 +1301,7 @@ fn write_member(
     role: ActionInputRole,
     input: DeclaredInput<'_>,
     resolved: Option<ResolvedInput<'_>>,
+    sources: &mut MemberSources,
 ) -> Result<WrittenGraphValue, GraphReceiptError> {
     let ordinal = u32::try_from(input.source_ordinal)
         .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
@@ -1207,33 +1319,7 @@ fn write_member(
         u8::from(input.provider_executable) | (u8::from(input.provider_runfiles_tree) << 1);
     match resolved {
         None => value.bytes(&header),
-        Some(ResolvedInput::Source(label)) => {
-            header[21] = 1;
-            let ([repo, pkg, target], mapping) = label_components(label);
-            let mut lengths = [0u8; 16];
-            for (output, part) in
-                lengths
-                    .chunks_exact_mut(4)
-                    .zip([Some(repo), Some(pkg), Some(target), mapping])
-            {
-                let len = match part {
-                    None => u32::MAX,
-                    Some(text) => u32::try_from(text.len())
-                        .ok()
-                        .filter(|len| *len != u32::MAX)
-                        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?,
-                };
-                output.copy_from_slice(&len.to_be_bytes());
-            }
-            value.bytes_parts([
-                &header,
-                &lengths,
-                repo.as_bytes(),
-                pkg.as_bytes(),
-                target.as_bytes(),
-                mapping.unwrap_or("").as_bytes(),
-            ])
-        }
+        Some(ResolvedInput::Source(label)) => sources.write(value, header, label),
         Some(ResolvedInput::Generated { action, output }) => {
             header[21] = 2;
             value.bytes_parts([&header, &action.to_be_bytes(), &output.to_be_bytes()])
@@ -1514,7 +1600,15 @@ fn compact_aquery_member_distinguishes_fields_at_three_visits() {
         writer
             .record(5, |row| {
                 row.field(1, |value| {
-                    write_member(value, action, slot, role, input, resolved)
+                    write_member(
+                        value,
+                        action,
+                        slot,
+                        role,
+                        input,
+                        resolved,
+                        &mut MemberSources::default(),
+                    )
                 })
             })
             .unwrap();
@@ -1591,6 +1685,7 @@ fn aquery_action_member_stream_keeps_order_duplicates_and_empty_slots() {
             "aquery_declarations",
             GraphReceiptLimits::new(1, max_visits, 1024, 3),
         )?;
+        let mut sources = MemberSources::default();
         writer.record(5, |row| {
             row.field(1, |value| {
                 value.streaming_sequence(max_members, |items| {
@@ -1603,6 +1698,7 @@ fn aquery_action_member_stream_keeps_order_duplicates_and_empty_slots() {
                                 ActionInputRole::SpawnInput,
                                 input,
                                 present.then_some(ResolvedInput::Source(&source)),
+                                &mut sources,
                             )
                         })?;
                     }
@@ -1633,6 +1729,111 @@ fn aquery_action_member_stream_keeps_order_duplicates_and_empty_slots() {
         emit(slots, 3, 5),
         Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
     );
+}
+
+#[test]
+fn aquery_member_source_dictionary_keeps_mapping_identity_and_exact_fallback() {
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
+
+    let label = |mapping: &str| {
+        let mapping = RepositoryMapping::new(RepositoryMappingId::new(mapping).unwrap());
+        ApparentLabel::parse("//package:input")
+            .unwrap()
+            .resolve(&mapping)
+    };
+    let left = label("route-a");
+    let right = label("route-b");
+    assert_eq!(left.to_string(), right.to_string());
+    assert_ne!(left, right);
+    let input = DeclaredInput::new(DeclaredInputSource::Depset, 13, None);
+    let emit = |labels: &[&CanonicalLabel], mut sources: MemberSources, visits| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            "aquery_declarations",
+            GraphReceiptLimits::new(1, visits, 1024, 3),
+        )
+        .unwrap();
+        let result = writer.record(5, |row| {
+            row.field(1, |value| {
+                value.streaming_sequence(labels.len(), |items| {
+                    for (slot, label) in labels.iter().enumerate() {
+                        items.item(|value| {
+                            write_member(
+                                value,
+                                4,
+                                slot as u32,
+                                ActionInputRole::SpawnInput,
+                                input,
+                                Some(ResolvedInput::Source(label)),
+                                &mut sources,
+                            )
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+        });
+        (result.and_then(|()| writer.finish()), sources)
+    };
+    let labels = [&left, &right, &right, &left];
+    let (literal, _) = emit(&labels, MemberSources::default(), 7);
+    let table = SmallMap::<CanonicalLabel, ()>::storage_bytes_for_capacity(1).unwrap();
+    let (unpaid, _) = emit(&labels, MemberSources::with_limits(1, table), 7);
+    assert_eq!(unpaid, literal);
+
+    let dictionary = || MemberSources::with_limits(1, 1024);
+    let (compact, sources) = emit(&labels, dictionary(), 7);
+    assert_eq!(sources.labels.keys().collect::<Vec<_>>(), [&left]);
+    let compact = compact.unwrap();
+    let literal = literal.unwrap();
+    assert_eq!(
+        (compact.rows, compact.visits),
+        (literal.rows, literal.visits)
+    );
+    // Only the last occurrence is a back-reference. The full table cannot
+    // admit the two occurrences whose printable label has a different mapping.
+    assert_eq!(
+        literal.encoded_bytes - compact.encoded_bytes,
+        12 + "package".len() + "input".len() + "route-a".len(),
+    );
+    let same = label("route-a");
+    assert_eq!(
+        emit(&[&left, &right, &right, &same], dictionary(), 7).0,
+        Ok(compact)
+    );
+    assert_ne!(
+        emit(&[&left, &right, &right, &right], dictionary(), 7)
+            .0
+            .unwrap()
+            .sha256,
+        compact.sha256
+    );
+
+    let two_definitions = || MemberSources::with_limits(2, 1024);
+    let (first_reference, definitions) = emit(&[&left, &right, &left], two_definitions(), 6);
+    let (second_reference, _) = emit(&[&left, &right, &right], two_definitions(), 6);
+    assert_eq!(
+        definitions.labels.keys().collect::<Vec<_>>(),
+        [&left, &right]
+    );
+    assert_ne!(
+        first_reference.unwrap().sha256,
+        second_reference.unwrap().sha256
+    );
+
+    let oversized = label(&"mapping".repeat(80));
+    let (fallback, definitions) = emit(&[&oversized], dictionary(), 4);
+    assert_eq!(fallback, emit(&[&oversized], MemberSources::default(), 4).0);
+    assert!(definitions.labels.is_empty());
+
+    let (refused, sources) = emit(&[&left], dictionary(), 3);
+    assert_eq!(
+        refused,
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Visits))
+    );
+    assert!(sources.labels.is_empty());
 }
 
 #[test]

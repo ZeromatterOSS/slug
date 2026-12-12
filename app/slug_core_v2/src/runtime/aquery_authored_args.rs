@@ -15,7 +15,7 @@ use slug_query_v2::receipt::GraphReceiptVerb;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use slug_query_v2::receipt::WrittenGraphValue;
 
-use super::super::aquery_file_action_fields::write_field_artifact;
+use super::super::aquery_file_action_fields::write_field_artifact_reference;
 use super::BuildCommandEvaluation;
 use super::MAX_ACTIONS;
 
@@ -26,6 +26,7 @@ pub(super) fn capture(
     evaluation: &BuildCommandEvaluation,
     visits: usize,
     bytes: usize,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     mut observe: impl FnMut(u32, Option<&'static str>),
 ) -> Result<GraphReceiptDigest, (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
@@ -58,7 +59,7 @@ pub(super) fn capture(
                                     value.sequence(calls.len(), |items| {
                                         for call in calls {
                                             items.item(|value| {
-                                                write_call(value, call, &mut omission)
+                                                write_call(value, call, coordinate, &mut omission)
                                             })?;
                                         }
                                         Ok(())
@@ -73,7 +74,7 @@ pub(super) fn capture(
             row.field(3, |value| match spawn.unused_inputs_list() {
                 None => value.absent(),
                 Some(artifact) => {
-                    value.present(|value| write_artifact(value, artifact, &mut omission))
+                    value.present(|value| write_artifact(value, artifact, coordinate, &mut omission))
                 }
             })
         });
@@ -86,17 +87,18 @@ pub(super) fn capture(
 fn write_call(
     value: GraphReceiptValue<'_>,
     call: &RetainedArgCall,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut Option<&'static str>,
 ) -> Written {
     match call {
         RetainedArgCall::Scalar(arg) => value.record(1, |row| {
             let (name, atom, format) = arg.authored_parts();
             row.field(1, |value| optional_text(value, name))?;
-            row.field(2, |value| write_scalar(value, atom, omission))?;
+            row.field(2, |value| write_scalar(value, atom, coordinate, omission))?;
             row.field(3, |value| optional_text(value, format))
         }),
-        RetainedArgCall::AddAll(arg) => write_vector(value, 2, arg, omission),
-        RetainedArgCall::AddJoined(arg) => write_vector(value, 3, arg, omission),
+        RetainedArgCall::AddAll(arg) => write_vector(value, 2, arg, coordinate, omission),
+        RetainedArgCall::AddJoined(arg) => write_vector(value, 3, arg, coordinate, omission),
     }
 }
 
@@ -104,6 +106,7 @@ fn write_vector(
     value: GraphReceiptValue<'_>,
     tag: u16,
     arg: &RetainedVectorArg,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut Option<&'static str>,
 ) -> Written {
     let options = arg.options();
@@ -129,7 +132,7 @@ fn write_vector(
                 row.field(1, |value| {
                     value.sequence(values.len(), |items| {
                         for atom in values.iter() {
-                            items.item(|value| write_scalar(value, atom, omission))?;
+                            items.item(|value| write_scalar(value, atom, coordinate, omission))?;
                         }
                         Ok(())
                     })
@@ -160,6 +163,7 @@ fn write_vector(
 fn write_scalar(
     value: GraphReceiptValue<'_>,
     atom: &RetainedScalarValue,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut Option<&'static str>,
 ) -> Written {
     match atom {
@@ -170,7 +174,7 @@ fn write_scalar(
             value.record(2, |row| row.field(1, |value| value.text(text)))
         }
         RetainedScalarValue::Artifact(artifact) => value.record(3, |row| {
-            row.field(1, |value| write_artifact(value, artifact, omission))
+            row.field(1, |value| write_artifact(value, artifact, coordinate, omission))
         }),
     }
 }
@@ -178,6 +182,7 @@ fn write_scalar(
 fn write_artifact(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
+    coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
     omission: &mut Option<&'static str>,
 ) -> Written {
     if matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)) {
@@ -185,13 +190,78 @@ fn write_artifact(
         omission.get_or_insert("workspace_status_argument");
         return value.absent();
     }
-    value.present(|value| write_field_artifact(value, artifact))
+    value.present(|value| write_field_artifact_reference(value, artifact, coordinate))
 }
 
 fn optional_text(value: GraphReceiptValue<'_>, text: Option<&str>) -> Written {
     match text {
         Some(text) => value.present(|value| value.text(text)),
         None => value.absent(),
+    }
+}
+
+#[test]
+fn authored_artifact_uses_only_exact_declared_coordinates() {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+    use slug_build_api_v2::AnalysisConfiguredTargetKey;
+    use slug_identity_v2::CanonicalLabel;
+    use slug_query_v2::receipt::GraphReceiptLimit;
+
+    let root = crate::runtime::configured_output::test_root();
+    let derived = |label, kind| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            CanonicalLabel::parse(label).unwrap(),
+            root.configuration().canonical_bytes(),
+        ),
+        output: ActionOutput::new(root.clone(), "shared-path", kind),
+    };
+    let expected = derived("@@//:owner", ActionOutputKind::File);
+    let other_owner = derived("@@//:other", ActionOutputKind::File);
+    let other_kind = derived("@@//:owner", ActionOutputKind::Directory);
+    let full_budget = 2 * root.configuration().canonical_bytes().len() + 1024;
+    let emit = |artifact, reference, budget| {
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Aquery,
+            SECTION,
+            GraphReceiptLimits::new(1, 128, budget, 16),
+        )?;
+        let mut omission = None;
+        writer.record(1, |row| {
+            row.field(1, |value| {
+                write_artifact(
+                    value,
+                    artifact,
+                    &|candidate| (candidate == &expected).then_some(reference).flatten(),
+                    &mut omission,
+                )
+            })
+        })?;
+        assert!(omission.is_none());
+        writer.finish()
+    };
+
+    let coordinate = Some((7, 2));
+    let compact = emit(&expected, coordinate, full_budget).unwrap();
+    let full = emit(&expected, None, full_budget).unwrap();
+    assert!(compact.encoded_bytes < full.encoded_bytes);
+    assert_ne!(
+        compact.sha256,
+        emit(&expected, Some((7, 3)), full_budget).unwrap().sha256
+    );
+    assert_eq!(
+        emit(&expected, coordinate, compact.encoded_bytes).unwrap().sha256,
+        compact.sha256
+    );
+    assert!(matches!(
+        emit(&expected, coordinate, compact.encoded_bytes - 1),
+        Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+    ));
+    for artifact in [&other_owner, &other_kind] {
+        assert_eq!(
+            emit(artifact, coordinate, full_budget).unwrap().sha256,
+            emit(artifact, None, full_budget).unwrap().sha256
+        );
     }
 }
 
@@ -218,7 +288,7 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
         writer
             .record(1, |row| {
                 row.field(1, |value| {
-                    write_call(value, &recipe.calls()[0], &mut omission)
+                    write_call(value, &recipe.calls()[0], &|_| None, &mut omission)
                 })
             })
             .unwrap();

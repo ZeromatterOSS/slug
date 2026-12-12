@@ -91,8 +91,8 @@ Rustc verifies 319 lines at argv 191. Warm clears snapshot capture and is 1,085,
 `a062cf826` pairs 4,027 actions across four configurations and 385,907 declared inputs.
 Its Cquery produces all eight sections with 6,135 provider and 486 native auxiliary omissions.
 Bazel has 36 unmatched paired nodes and 13 nodes in an unpaired configuration. Slug has 2,413 extra paired nodes.
-Query reaches its deadline after 34.9M visits. Aquery is 37,233 bytes short at selected runtime initialization.
-`37db45534` Aquery seals 401,261 declarations and projects 319 Rustc parameter lines.
+Query reaches its deadline after 34.9M visits. `e296709ab` Aquery accepts 4,027 typed action rows.
+The 64 MiB receipt refuses authored Args. Aquery projects 319 Rustc parameter lines at argv 191.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
