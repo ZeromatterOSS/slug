@@ -8,6 +8,7 @@ use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use starlark_map::small_map::SmallMap;
 
+use super::ArtifactDepsets;
 use super::Written;
 use super::packed_crate_text_lengths;
 use super::write_crate_label;
@@ -21,6 +22,7 @@ pub(super) struct NativePayloads<'a> {
     // Borrowed values pin every exact occurrence through the selection.
     // Only first-encounter ordinals and complete ordered bodies are emitted.
     templates: Option<TemplateOccurrences<'a>>,
+    build_settings: super::build_setting::BuildSettings,
 }
 
 impl<'a> NativePayloads<'a> {
@@ -73,6 +75,12 @@ impl<'a> NativePayloads<'a> {
             ProviderValue::TemplateVariableInfo(info) => {
                 return self.write_template(writer, node, slot, info);
             }
+            ProviderValue::Occurrence(provider) => {
+                let Some(setting) = self.build_settings.capture(provider)? else {
+                    return Ok(false);
+                };
+                write_slot(writer, 9, node, slot, |value| setting.write(value))?;
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -118,6 +126,28 @@ impl<'a> NativePayloads<'a> {
         }
         Ok(true)
     }
+}
+
+pub(super) fn write_empty_instrumented_files(
+    writer: &mut GraphReceiptWriter,
+    node: u32,
+    slot: usize,
+    provider: &ProviderValue,
+    artifact_depsets: &mut ArtifactDepsets,
+) -> Result<bool, GraphReceiptError> {
+    let ProviderValue::Occurrence(provider) = provider else {
+        return Ok(false);
+    };
+    let Some([instrumented, metadata]) = provider.empty_instrumented_files_roots() else {
+        return Ok(false);
+    };
+    write_slot(writer, 8, node, slot, |value| {
+        value.sequence(2, |items| {
+            items.item(|value| artifact_depsets.write_root(value, instrumented))?;
+            items.item(|value| artifact_depsets.write_root(value, metadata))
+        })
+    })?;
+    Ok(true)
 }
 
 fn write_slot(
@@ -189,6 +219,65 @@ mod tests {
             })
             .collect();
         (writer.finish().unwrap(), admitted)
+    }
+
+    #[test]
+    fn empty_instrumented_files_require_exact_builtin_and_default_order_roots() {
+        use slug_build_api_v2::AnalysisDepset;
+        use slug_build_api_v2::AnalysisValue;
+        use slug_build_api_v2::DepsetOrder;
+        use slug_build_api_v2::ProviderId;
+        use slug_build_api_v2::ProviderIdentity;
+        use slug_build_api_v2::ProviderOccurrence;
+
+        let builtin = ProviderIdentity::builtin("InstrumentedFilesInfo");
+        let lookalike = ProviderIdentity::user(
+            ProviderId::new("@@//coverage:shim.bzl", "InstrumentedFilesInfo").unwrap(),
+        );
+        let coverage = |identity, metadata_order| {
+            ProviderValue::Occurrence(ProviderOccurrence::new(
+                identity,
+                [
+                    (
+                        "instrumented_files",
+                        AnalysisValue::depset(AnalysisDepset::empty(DepsetOrder::Default)),
+                    ),
+                    (
+                        "metadata_files",
+                        AnalysisValue::depset(AnalysisDepset::empty(metadata_order)),
+                    ),
+                ],
+            ))
+        };
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            super::super::PROVIDER_IDENTITY_SECTION,
+            GraphReceiptLimits::new(4, 32, 256, 6),
+        )
+        .unwrap();
+        let mut artifact_depsets = ArtifactDepsets::new().unwrap();
+        for provider in [
+            coverage(lookalike, DepsetOrder::Default),
+            coverage(builtin.clone(), DepsetOrder::Postorder),
+            ProviderValue::Occurrence(ProviderOccurrence::empty(builtin.clone())),
+        ] {
+            assert!(
+                !write_empty_instrumented_files(
+                    &mut writer,
+                    0,
+                    2,
+                    &provider,
+                    &mut artifact_depsets,
+                )
+                .unwrap()
+            );
+        }
+        let provider = coverage(builtin, DepsetOrder::Default);
+        assert!(
+            write_empty_instrumented_files(&mut writer, 0, 2, &provider, &mut artifact_depsets,)
+                .unwrap()
+        );
+        assert_eq!(writer.finish().unwrap().rows, 1);
     }
 
     #[test]

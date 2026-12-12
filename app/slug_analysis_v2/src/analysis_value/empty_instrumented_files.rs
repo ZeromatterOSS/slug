@@ -14,14 +14,7 @@ impl EmptyInstrumentedFiles {
     }
 
     pub(super) fn validate(occurrence: &ProviderOccurrence) -> Result<(), String> {
-        if occurrence.fields().len() == FIELDS.len()
-            && FIELDS.iter().all(|name| {
-                occurrence.fields().get(*name).is_some_and(|value| {
-                    matches!(value.kind(), AnalysisValueKind::Depset(files)
-                        if files.is_empty() && files.order() == slug_build_api_v2::DepsetOrder::Default)
-                })
-            })
-        {
+        if occurrence.empty_instrumented_files_roots().is_some() {
             Ok(())
         } else {
             Err("only native empty InstrumentedFilesInfo is supported".into())

@@ -55,6 +55,8 @@ mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
 
+mod build_setting;
+
 const CONFIGURATIONS: usize = 512;
 pub(super) const CONFIGURATION_BYTES: usize = 8 * 1024 * 1024;
 const CONFIGURATION_VISITS: usize = 10_000;
@@ -1589,7 +1591,19 @@ fn cquery_receipt(
                 continue;
             }
             if provider_identities
-                .write(|writer| native_payloads.write(writer, index, ordinal, provider))?
+                .write(|writer| {
+                    if native_payloads.write(writer, index, ordinal, provider)? {
+                        return Ok(true);
+                    }
+                    native_payloads::write_empty_instrumented_files(
+                        writer,
+                        index,
+                        ordinal,
+                        provider,
+                        &mut artifact_depsets,
+                    )
+                })
+                .map_err(|error| artifact_depsets.registration_failure(error))?
             {
                 unprojected -= 1;
                 continue;

@@ -707,6 +707,26 @@ impl ProviderOccurrence {
         self.fields.get(name)
     }
 
+    /// The coverage-disabled builtin exposes exactly two default-order empty roots.
+    #[doc(hidden)]
+    pub fn empty_instrumented_files_roots(&self) -> Option<[&AnalysisDepset; 2]> {
+        if !self.identity.is_builtin("InstrumentedFilesInfo") || self.fields.len() != 2 {
+            return None;
+        }
+        let empty_root = |name| match self.field(name)?.kind() {
+            AnalysisValueKind::Depset(root)
+                if root.is_empty() && root.order() == DepsetOrder::Default =>
+            {
+                Some(root)
+            }
+            _ => None,
+        };
+        Some([
+            empty_root("instrumented_files")?,
+            empty_root("metadata_files")?,
+        ])
+    }
+
     pub(crate) fn with_files_to_run(mut self, value: Arc<FilesToRunProvider>) -> Self {
         self.files_to_run = Some(value);
         self
