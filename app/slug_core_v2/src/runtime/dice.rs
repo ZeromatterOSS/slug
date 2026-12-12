@@ -10933,7 +10933,7 @@ impl<'a> NativeDemandAbortGuard<'a> {
             .as_ref()
             .and_then(|graph| graph.loading_query_work.as_ref())
         {
-            data.data.set(work.clone());
+            work.install(&mut data);
         }
         #[cfg(feature = "installed-cquery-diagnostic")]
         if let Some(graph) = &self.qualification_graph {

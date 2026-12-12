@@ -813,6 +813,7 @@ enum HostPackageLoadMode {
 #[cfg(test)]
 struct ForceRootPackageObservationOuter(ObservedPathFrontierError);
 
+#[derive(Clone)]
 #[allow(dead_code)]
 struct HostPackageAttemptInput<'a> {
     repository_features: Arc<[CompactString]>,
@@ -870,6 +871,121 @@ fn host_package_attempt_source_name(input: &HostPackageAttemptInput<'_>) -> Stri
             .expect("repository BUILD file has a basename")
             .to_string_lossy()
     )
+}
+
+struct PreparedHostPackageAttempt {
+    input: HostPackageAttemptInput<'static>,
+    loaded_modules: Vec<(String, FrozenBzlModule)>,
+    repository_mapping: Arc<RunfilesRepositoryMapping>,
+    boundary_scope: HostGlobBoundaryScope,
+}
+
+impl PreparedHostPackageAttempt {
+    fn input(&self, capture_events: bool) -> HostPackageAttemptInput<'_> {
+        HostPackageAttemptInput {
+            loaded_modules: &self.loaded_modules,
+            capture_events,
+            ..self.input.clone()
+        }
+    }
+}
+
+/// Memoize the first pure evaluation frontier by exact package route. This
+/// computation depends on the same completed source, mappings and ordered
+/// module loads as ordinary evaluation, but never asks for its pending glob.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+pub(crate) enum FirstHostPackageGlobKey {
+    Root(RootPackageLoadKey),
+    External(RepositoryPackageInventoryKey),
+}
+
+impl fmt::Display for FirstHostPackageGlobKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Root(key) => write!(f, "first-host-package-glob:{key}"),
+            Self::External(key) => write!(f, "first-host-package-glob:{key}"),
+        }
+    }
+}
+
+impl Key for FirstHostPackageGlobKey {
+    type Value = Option<HostGlobLoadingRequest>;
+
+    async fn compute_cancellable(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        _cancellations: &CancellationContext,
+    ) -> CancellableResult<Self::Value> {
+        let prepared = match self {
+            Self::Root(key) => {
+                match prepare_root_host_package(key, ctx, HostPackageLoadMode::Observed).await? {
+                    ControlFlow::Continue((prepared, _)) => prepared,
+                    ControlFlow::Break(_) => return Ok(None),
+                }
+            }
+            Self::External(key) => match key
+                .prepare_host_package(ctx, RepositoryPackageInventoryMode::Observed)
+                .await?
+            {
+                ControlFlow::Continue((prepared, _)) => prepared,
+                ControlFlow::Break(_) => return Ok(None),
+            },
+        };
+        Ok(
+            match evaluate_host_package_attempt_with_call_sources(
+                &prepared.input(true),
+                prepared.input.source_text(),
+                Arc::new(SmallMap::new()),
+                prepared.repository_mapping.dupe(),
+                &mut None,
+            ) {
+                HostPackageAttemptStep::Pending { request, .. } if request.fits_checkpoint() => {
+                    Some(request)
+                }
+                // The ordinary attempt owns events and observations, and
+                // also handles requests outside the memo's storage allowance.
+                _ => None,
+            },
+        )
+    }
+
+    fn equality(left: &Self::Value, right: &Self::Value) -> bool {
+        left == right
+    }
+}
+
+#[derive(Default)]
+struct FirstHostPackageGlob<'a> {
+    request: Option<HostGlobLoadingRequest>,
+    mark_on_need: Option<&'a crate::query_qualification::LoadingQueryWork>,
+}
+
+async fn first_host_package_glob<'a>(
+    ctx: &mut DiceComputations<'_>,
+    mode: HostPackageLoadMode,
+    capture_events: bool,
+    work: Option<&'a crate::query_qualification::LoadingQueryWork>,
+    package: &PackageIdentifier,
+    key: impl FnOnce() -> FirstHostPackageGlobKey,
+) -> CancellableResult<FirstHostPackageGlob<'a>> {
+    let Some(work) = work.filter(|_| mode == HostPackageLoadMode::Observed && capture_events)
+    else {
+        return Ok(FirstHostPackageGlob::default());
+    };
+    if !work.has_pending_glob(package) {
+        return Ok(FirstHostPackageGlob {
+            request: None,
+            mark_on_need: Some(work),
+        });
+    }
+    let request = ctx.compute_cancellable(&key()).await?;
+    if request.is_some() {
+        work.use_first_glob();
+    }
+    Ok(FirstHostPackageGlob {
+        request,
+        mark_on_need: None,
+    })
 }
 
 type PackageBzlCallSources = Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>>;
@@ -1032,82 +1148,140 @@ async fn evaluate_host_package_attempts_driver(
     boundary_scope: HostGlobBoundaryScope,
     capture_origin: bool,
 ) -> CancellableResult<HostPackageAttemptDriverOutcome> {
+    evaluate_host_package_attempts_from_first_glob(
+        ctx,
+        input,
+        mode,
+        repository_mapping,
+        boundary_scope,
+        capture_origin,
+        FirstHostPackageGlob::default(),
+    )
+    .await
+}
+
+async fn evaluate_host_package_attempts_from_first_glob(
+    ctx: &mut DiceComputations<'_>,
+    input: HostPackageAttemptInput<'_>,
+    mode: HostPackageLoadMode,
+    repository_mapping: Arc<RunfilesRepositoryMapping>,
+    boundary_scope: HostGlobBoundaryScope,
+    capture_origin: bool,
+    mut first_glob: FirstHostPackageGlob<'_>,
+) -> CancellableResult<HostPackageAttemptDriverOutcome> {
     // One immutable input owns this finite table until its driver invocation drops.
     let mut call_sources = None;
     let mut prepared = Arc::new(SmallMap::new());
     let mut observations = PathObservationEpoch::empty();
     let source_text = input.source_text();
     loop {
-        // The synchronous attempt returns only compact terminal state or one
-        // request, so no evaluator/module/recorder borrow can cross this await.
-        match evaluate_host_package_attempt_with_call_sources(
-            &input,
-            source_text,
-            prepared.dupe(),
-            repository_mapping.dupe(),
-            &mut call_sources,
-        ) {
-            HostPackageAttemptStep::Terminal(terminal) => {
+        // A memoized first request represents an already completed pure VM
+        // prefix. No evaluator or recorder crosses this or any subsequent wait.
+        let (request, event_batch) = match first_glob.request.take() {
+            Some(request) => (request, None),
+            None => match evaluate_host_package_attempt_with_call_sources(
+                &input,
+                source_text,
+                prepared.dupe(),
+                repository_mapping.dupe(),
+                &mut call_sources,
+            ) {
+                HostPackageAttemptStep::Terminal(terminal) => {
+                    return Ok(complete_host_package_attempt(
+                        &input,
+                        &repository_mapping,
+                        &prepared,
+                        terminal,
+                        observations,
+                        None,
+                        capture_origin,
+                    ));
+                }
+                HostPackageAttemptStep::Pending {
+                    request,
+                    event_batch,
+                } => (request, Some(event_batch)),
+            },
+        };
+        let outcome = compute_host_glob_request(
+            ctx,
+            input.workspace.dupe(),
+            boundary_scope.clone(),
+            input.logical_package_root.dupe(),
+            input.package.clone(),
+            request.dupe(),
+            matches!(mode, HostPackageLoadMode::Observed),
+        )
+        .await?;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let event_batch = match event_batch {
+                    Some(batch) => batch,
+                    None => match evaluate_host_package_attempt_with_call_sources(
+                        &input,
+                        source_text,
+                        prepared.dupe(),
+                        repository_mapping.dupe(),
+                        &mut call_sources,
+                    ) {
+                        HostPackageAttemptStep::Pending {
+                            request: replayed,
+                            event_batch,
+                        } if replayed == request => event_batch,
+                        _ => {
+                            return Ok(complete_host_package_attempt(
+                                &input,
+                                &repository_mapping,
+                                &prepared,
+                                HostPackageAttemptTerminal {
+                                    result: Err(HostPackageAttemptError::Invariant(
+                                        "first Host glob checkpoint changed",
+                                    )),
+                                    event_batch: EventBatch::empty(),
+                                },
+                                observations,
+                                None,
+                                capture_origin,
+                            ));
+                        }
+                    },
+                };
                 return Ok(complete_host_package_attempt(
                     &input,
                     &repository_mapping,
                     &prepared,
-                    terminal,
+                    HostPackageAttemptTerminal {
+                        result: Err(HostPackageAttemptError::Input(error.clone())),
+                        event_batch,
+                    },
                     observations,
-                    None,
+                    Some((&request, &error)),
                     capture_origin,
                 ));
             }
-            HostPackageAttemptStep::Pending {
-                request,
-                event_batch,
-            } => {
-                let outcome = compute_host_glob_request(
-                    ctx,
-                    input.workspace.dupe(),
-                    boundary_scope.clone(),
-                    input.logical_package_root.dupe(),
-                    input.package.clone(),
-                    request.dupe(),
-                    matches!(mode, HostPackageLoadMode::Observed),
-                )
-                .await?;
-                let outcome = match outcome {
-                    Ok(outcome) => outcome,
-                    Err(error) => {
-                        return Ok(complete_host_package_attempt(
-                            &input,
-                            &repository_mapping,
-                            &prepared,
-                            HostPackageAttemptTerminal {
-                                result: Err(HostPackageAttemptError::Input(error.clone())),
-                                event_batch,
-                            },
-                            observations,
-                            Some((&request, &error)),
-                            capture_origin,
-                        ));
-                    }
-                };
-                match outcome {
-                    SourcePreparationOutcome::Need(need) => {
-                        return Ok(SourcePreparationOutcome::Need(need));
-                    }
-                    SourcePreparationOutcome::Complete(Err(error)) => {
-                        return Ok(SourcePreparationOutcome::Complete(Err(error)));
-                    }
-                    SourcePreparationOutcome::Complete(Ok((value, incoming))) => {
-                        observations =
-                            match merge_root_package_observations(mode, observations, &incoming) {
-                                Ok(observations) => observations,
-                                Err(error) => {
-                                    return Ok(SourcePreparationOutcome::Complete(Err(error)));
-                                }
-                            };
-                        let replaced = Arc::make_mut(&mut prepared).insert(request, value);
-                        debug_assert!(replaced.is_none());
-                    }
+        };
+        match outcome {
+            SourcePreparationOutcome::Need(need) => {
+                if prepared.is_empty()
+                    && request.fits_checkpoint()
+                    && let Some(work) = first_glob.mark_on_need
+                {
+                    work.mark_pending_glob(&input.package_identifier);
                 }
+                return Ok(SourcePreparationOutcome::Need(need));
+            }
+            SourcePreparationOutcome::Complete(Err(error)) => {
+                return Ok(SourcePreparationOutcome::Complete(Err(error)));
+            }
+            SourcePreparationOutcome::Complete(Ok((value, incoming))) => {
+                observations = match merge_root_package_observations(mode, observations, &incoming)
+                {
+                    Ok(observations) => observations,
+                    Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
+                };
+                let replaced = Arc::make_mut(&mut prepared).insert(request, value);
+                debug_assert!(replaced.is_none());
             }
         }
     }
@@ -6308,13 +6482,13 @@ fn root_package_load_origin(
         .dupe()
 }
 
-async fn compute_root_package(
+async fn prepare_root_host_package(
     key: &RootPackageLoadKey,
     ctx: &mut DiceComputations<'_>,
     mode: HostPackageLoadMode,
-    capture_events: bool,
-    event_batch: &mut package_events::PackageEvents,
-) -> CancellableResult<RootPackageLoadDriverOutcome> {
+) -> CancellableResult<
+    ControlFlow<RootPackageLoadDriverOutcome, (PreparedHostPackageAttempt, PathObservationEpoch)>,
+> {
     use crate::query_qualification::LoadingQueryPhase as Phase;
     use crate::query_qualification::LoadingQueryWork as Work;
 
@@ -6335,21 +6509,25 @@ async fn compute_root_package(
             }),
     };
     let (anchor, mut observations) = match anchor {
-        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
+        SourcePreparationOutcome::Need(need) => {
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Need(need)));
+        }
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return Ok(SourcePreparationOutcome::Complete(Err(error)));
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Complete(Err(
+                error,
+            ))));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     let anchor = match anchor {
         Ok(anchor) => anchor,
         Err(error) => {
-            return Ok(root_package_driver_complete(
+            return Ok(ControlFlow::Break(root_package_driver_complete(
                 Err(RootPackageLoadError::new(
                     RootPackageLoadErrorInner::RootModule(error),
                 )),
                 observations,
-            ));
+            )));
         }
     };
     let (module_name, module_version) = anchor.associated_module_metadata();
@@ -6374,15 +6552,23 @@ async fn compute_root_package(
             }),
     };
     let (source, incoming) = match source {
-        SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
+        SourcePreparationOutcome::Need(need) => {
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Need(need)));
+        }
         SourcePreparationOutcome::Complete(Err(error)) => {
-            return Ok(SourcePreparationOutcome::Complete(Err(error)));
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Complete(Err(
+                error,
+            ))));
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
     observations = match merge_root_package_observations(mode, observations, &incoming) {
         Ok(observations) => observations,
-        Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
+        Err(error) => {
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Complete(Err(
+                error,
+            ))));
+        }
     };
     #[cfg(test)]
     if matches!(mode, HostPackageLoadMode::Observed) {
@@ -6391,18 +6577,20 @@ async fn compute_root_package(
             .data
             .get::<ForceRootPackageObservationOuter>()
         {
-            return Ok(SourcePreparationOutcome::Complete(Err(forced.0.clone())));
+            return Ok(ControlFlow::Break(SourcePreparationOutcome::Complete(Err(
+                forced.0.clone(),
+            ))));
         }
     }
     let source = match source {
         Ok(source) => source,
         Err(error) => {
-            return Ok(root_package_driver_complete(
+            return Ok(ControlFlow::Break(root_package_driver_complete(
                 Err(RootPackageLoadError::new(
                     RootPackageLoadErrorInner::Source(error),
                 )),
                 observations,
-            ));
+            )));
         }
     };
     let syntax = match ctx
@@ -6413,7 +6601,7 @@ async fn compute_root_package(
         .await?
     {
         Ok(syntax) => syntax,
-        Err(outcome) => return Ok(outcome),
+        Err(outcome) => return Ok(ControlFlow::Break(outcome)),
     };
     debug_assert!(
         Arc::ptr_eq(&syntax.bytes, source.bytes())
@@ -6424,10 +6612,10 @@ async fn compute_root_package(
     let loads = match &syntax.result {
         Ok(loads) => loads,
         Err(error) => {
-            return Ok(root_package_driver_complete(
+            return Ok(ControlFlow::Break(root_package_driver_complete(
                 Err(error.clone()),
                 observations,
-            ));
+            )));
         }
     };
     drop(source_timer);
@@ -6438,7 +6626,7 @@ async fn compute_root_package(
         let resolved = match resolve_root_package_direct_load(&key.package, &load) {
             Ok(label) => label,
             Err(error) => {
-                return Ok(root_package_driver_complete(
+                return Ok(ControlFlow::Break(root_package_driver_complete(
                     Err(RootPackageLoadError::new(
                         RootPackageLoadErrorInner::LoadLabel {
                             package: key.package.clone(),
@@ -6446,7 +6634,7 @@ async fn compute_root_package(
                         },
                     )),
                     observations,
-                ));
+                )));
             }
         };
         let origin =
@@ -6486,16 +6674,15 @@ async fn compute_root_package(
         };
         let module = match module {
             Ok(module) => module,
-            Err(outcome) => return Ok(outcome),
+            Err(outcome) => return Ok(ControlFlow::Break(outcome)),
         };
         loaded_modules.push((load, module));
     }
     drop(loads_timer);
-    let _eval_timer = Work::timer(work.as_ref(), Phase::RootEvaluation);
     let repository_mapping =
         match load_root_runfiles_repository_mapping(key, ctx, mode, &mut observations).await {
             Ok(mapping) => mapping,
-            Err(outcome) => return Ok(outcome),
+            Err(outcome) => return Ok(ControlFlow::Break(outcome)),
         };
     // Independently owned evaluator inputs are needed only after every frontier settles.
     let loaded_modules: Vec<_> = loaded_modules
@@ -6503,29 +6690,66 @@ async fn compute_root_package(
         .map(|(load, module)| (load.to_owned(), module))
         .collect();
     let package_dir = source.package_root().as_path().join(key.package.as_str());
-    let attempts = evaluate_host_package_attempts_driver(
-        ctx,
-        HostPackageAttemptInput {
-            repository_features: source.repository_features().dupe(),
-            associated_module_metadata,
-            workspace: key.workspace.dupe(),
-            logical_package_root: source.package_root().dupe(),
-            package: key.package.clone(),
-            package_identifier: PackageIdentifier::new(
-                CanonicalRepoName::root(),
-                key.package.clone(),
-            ),
-            package_dir,
-            build_file: source.logical_path().as_path().to_path_buf(),
-            source: source.bytes().dupe(),
-            package_label: CompactString::new(key.package.as_str()),
-            loaded_modules: &loaded_modules,
-            capture_events,
+    Ok(ControlFlow::Continue((
+        PreparedHostPackageAttempt {
+            input: HostPackageAttemptInput {
+                repository_features: source.repository_features().dupe(),
+                associated_module_metadata,
+                workspace: key.workspace.dupe(),
+                logical_package_root: source.package_root().dupe(),
+                package: key.package.clone(),
+                package_identifier: PackageIdentifier::new(
+                    CanonicalRepoName::root(),
+                    key.package.clone(),
+                ),
+                package_dir,
+                build_file: source.logical_path().as_path().to_path_buf(),
+                source: source.bytes().dupe(),
+                package_label: CompactString::new(key.package.as_str()),
+                loaded_modules: &[],
+                capture_events: false,
+            },
+            loaded_modules,
+            repository_mapping,
+            boundary_scope: HostGlobBoundaryScope::Root,
         },
+        observations,
+    )))
+}
+
+async fn compute_root_package(
+    key: &RootPackageLoadKey,
+    ctx: &mut DiceComputations<'_>,
+    mode: HostPackageLoadMode,
+    capture_events: bool,
+    event_batch: &mut package_events::PackageEvents,
+) -> CancellableResult<RootPackageLoadDriverOutcome> {
+    use crate::query_qualification::LoadingQueryPhase as Phase;
+    use crate::query_qualification::LoadingQueryWork as Work;
+
+    let (prepared, observations) = match prepare_root_host_package(key, ctx, mode).await? {
+        ControlFlow::Continue(value) => value,
+        ControlFlow::Break(outcome) => return Ok(outcome),
+    };
+    let work = Work::from_ctx(ctx);
+    let _eval_timer = Work::timer(work.as_ref(), Phase::RootEvaluation);
+    let first_glob = first_host_package_glob(
+        ctx,
         mode,
-        repository_mapping,
-        HostGlobBoundaryScope::Root,
         capture_events,
+        work.as_deref(),
+        &prepared.input.package_identifier,
+        || FirstHostPackageGlobKey::Root(key.clone()),
+    )
+    .await?;
+    let attempts = evaluate_host_package_attempts_from_first_glob(
+        ctx,
+        prepared.input(capture_events),
+        mode,
+        prepared.repository_mapping.dupe(),
+        prepared.boundary_scope.clone(),
+        capture_events,
+        first_glob,
     )
     .await?;
     let HostPackageAttemptCompletion {
@@ -6539,7 +6763,7 @@ async fn compute_root_package(
         }
         SourcePreparationOutcome::Complete(Ok(value)) => value,
     };
-    observations = match merge_root_package_observations(mode, observations, &incoming) {
+    let observations = match merge_root_package_observations(mode, observations, &incoming) {
         Ok(observations) => observations,
         Err(error) => return Ok(SourcePreparationOutcome::Complete(Err(error))),
     };
@@ -7365,16 +7589,11 @@ fn prepare_repository_package_child_loads(
         .collect()
 }
 
-async fn evaluate_repository_package(
-    ctx: &mut DiceComputations<'_>,
+fn prepare_repository_host_package_attempt(
     key: &RepositoryPackageInventoryKey,
     prepared: PreparedRepositoryPackageEvaluation,
-    loaded_modules: &[(String, FrozenBzlModule)],
-    mode: RepositoryPackageInventoryMode,
-    observations: PathObservationEpoch,
-    capture_events: bool,
-    event_batch: &mut package_events::PackageEvents,
-) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+    loaded_modules: Vec<(String, FrozenBzlModule)>,
+) -> PreparedHostPackageAttempt {
     let (logical_package_root, boundary_scope) = match &prepared.glob_source {
         RepositoryPackageGlobSource::Host(root) => (
             root.dupe(),
@@ -7405,20 +7624,48 @@ async fn evaluate_repository_package(
         build_file: prepared.logical_build_file,
         source: prepared.source,
         package_label: CompactString::new(key.package.as_str()),
-        loaded_modules,
-        capture_events,
+        loaded_modules: &[],
+        capture_events: false,
     };
+    PreparedHostPackageAttempt {
+        input,
+        loaded_modules,
+        boundary_scope,
+        repository_mapping: external_runfiles_repository_mapping(&key.route),
+    }
+}
+
+async fn evaluate_repository_package(
+    ctx: &mut DiceComputations<'_>,
+    key: &RepositoryPackageInventoryKey,
+    prepared: PreparedHostPackageAttempt,
+    mode: RepositoryPackageInventoryMode,
+    observations: PathObservationEpoch,
+    capture_events: bool,
+    event_batch: &mut package_events::PackageEvents,
+) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
     let host_mode = match mode {
         RepositoryPackageInventoryMode::Legacy => HostPackageLoadMode::Legacy,
         RepositoryPackageInventoryMode::Observed => HostPackageLoadMode::Observed,
     };
-    let attempts = evaluate_host_package_attempts_driver(
+    let work = crate::query_qualification::LoadingQueryWork::from_ctx(ctx);
+    let first_glob = first_host_package_glob(
         ctx,
-        input,
         host_mode,
-        external_runfiles_repository_mapping(&key.route),
-        boundary_scope,
         capture_events,
+        work.as_deref(),
+        &prepared.input.package_identifier,
+        || FirstHostPackageGlobKey::External(key.clone()),
+    )
+    .await?;
+    let attempts = evaluate_host_package_attempts_from_first_glob(
+        ctx,
+        prepared.input(capture_events),
+        host_mode,
+        prepared.repository_mapping.dupe(),
+        prepared.boundary_scope.clone(),
+        capture_events,
+        first_glob,
     )
     .await?;
     let HostPackageAttemptCompletion {
@@ -7494,13 +7741,16 @@ fn validate_loaded_repository_package(
 }
 
 impl RepositoryPackageInventoryKey {
-    async fn compute_mode(
+    async fn prepare_host_package(
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: RepositoryPackageInventoryMode,
-        capture_events: bool,
-        event_batch: &mut package_events::PackageEvents,
-    ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+    ) -> CancellableResult<
+        ControlFlow<
+            RepositoryPackageInventoryDriverOutcome,
+            (PreparedHostPackageAttempt, PathObservationEpoch),
+        >,
+    > {
         use crate::query_qualification::LoadingQueryPhase as Phase;
         use crate::query_qualification::LoadingQueryWork as Work;
 
@@ -7509,11 +7759,11 @@ impl RepositoryPackageInventoryKey {
         let (source, observations) = match compute_repository_package_source(ctx, self, mode).await
         {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return Ok(value),
+            ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
         };
         let mut prepared = match prepare_repository_package_evaluation(self, source, observations) {
             Ok(prepared) => prepared,
-            Err(outcome) => return Ok(outcome),
+            Err(outcome) => return Ok(ControlFlow::Break(outcome)),
         };
         drop(source_timer);
         let loads_timer = Work::timer(work.as_ref(), Phase::ExternalLoads);
@@ -7530,15 +7780,35 @@ impl RepositoryPackageInventoryKey {
         .await
         {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return Ok(value),
+            ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
         };
         drop(loads_timer);
+        Ok(ControlFlow::Continue((
+            prepare_repository_host_package_attempt(self, prepared, loaded_modules),
+            observations,
+        )))
+    }
+
+    async fn compute_mode(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        mode: RepositoryPackageInventoryMode,
+        capture_events: bool,
+        event_batch: &mut package_events::PackageEvents,
+    ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+        use crate::query_qualification::LoadingQueryPhase as Phase;
+        use crate::query_qualification::LoadingQueryWork as Work;
+
+        let (prepared, observations) = match self.prepare_host_package(ctx, mode).await? {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(outcome) => return Ok(outcome),
+        };
+        let work = Work::from_ctx(ctx);
         let _eval_timer = Work::timer(work.as_ref(), Phase::ExternalEvaluation);
         evaluate_repository_package(
             ctx,
             self,
             prepared,
-            &loaded_modules,
             mode,
             observations,
             capture_events,
