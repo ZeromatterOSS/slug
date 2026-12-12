@@ -21,7 +21,7 @@ code_enum!(SourceBufferSite {
     HostCapture = 14, HostArc = 15, HostFileRead = 16,
     RegistryUrlLength = 20, HttpUrlLength = 21, ArchiveUrlLength = 22,
     RedirectLength = 23, DnsCardinality = 24, SelectedPayloadGrowth = 25,
-    GeneratedTarParser = 26, BcrTarParser = 27,
+    GeneratedTarParser = 26, BcrTarParser = 27, GzipInput = 28,
 });
 
 #[cfg(all(
@@ -95,6 +95,7 @@ impl SourceBufferOrigin {
                 | S::SharedIoBuffer
                 | S::GeneratedTarParser
                 | S::BcrTarParser
+                | S::GzipInput
                 | S::AssociationRecorder
                 | S::HostCapture
                 | S::HostArc
