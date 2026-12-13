@@ -4,97 +4,38 @@ Packet: WP-7-425-m7a-general-repository-process
 
 Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled.
 
-## Current result
+## Current result and next checks
 
-The pinned O3 `sorted_vector_map` query matches Bazel 9.2 CrateInfo and
-artifact paths in 24.734 s. Four pinned Rust CrateInfo and action projections
-also pass on both CLI routes. Default O3 CLI checks cover Execute refusal,
-configured label restoration and daemon recovery. [Configured query][configured-frontier]
-[Protected checks][installed-sweep]
+The O3 candidate at `eaf9123fd` includes shared exact package Query graph
+backing from `98ba100f6`. For the same writer, an optional Query cursor
+rearms when current headroom fits the exact refused debit. Seven focused O3
+checks pass, and supervised scratch has retired.
 
-The whole protected O3 self-query exits 0 and returns exactly
-`@@//app/slug_cli_v2:slug` in 624.03 s at 4,643,056 KiB peak RSS. Retiring
-selection scratch before reobservation clears the retained-bank refusal under
-the existing 512 MiB limit. Six focused O3 checks pass on the final code.
+The installed O3 Cquery at `eaf9123fd` reproduces the stdout digest for
+18,006 nodes and 68,895 directed edges across five configurations independently
+matched to Bazel 9.2. The typed receipt has 3,025 provider omissions. The prior
+comparison pairs 4,027 actions and verifies input memberships. The full action
+fields and isolated REAPI fixed point remain open.
 
-Pinned Bazel 9.2 and protected Slug O3 agree on the cache leaf build-script
-owner, `SLUG_BAZEL_PROTOC` and its declared input. The LALRPOP pair confirms
-the grammar input and generated directory producer consumed by Rustc in
-361.95 s. It rejects a different artifact ID at the same path. An ordinary O3
-fixture matches declared generated-file argv, fixed environment and the
-multiline parameter recipe, with negative controls for IDs and literal bytes.
-Whole action fields and the isolated REAPI fixed point remain open.
+Retained O3 Aquery at `eaf9123fd` reaches archive sealing in 394.71 s after
+the authorized rules_rust process result. Its fixed launch reservation is
+11,475 bytes short under the retained bank. Fresh O3 Query reaches its
+1,200.48 s deadline before emitting a terminal graph. The cursor records five
+budget refusals and 108 suppressed rearms. The previous image reported 106
+refusals. The supervisor retires both lanes and restores the original output root.
 
-The protected O3 comparison pairs 2,143 actions across two configurations.
-All 43,788 generated and workspace-status memberships and all declared
-source execution-path memberships match. Six repeated Bazel 9.2 symlinks
-match typed source and platform. The CLI binary and runfiles reach 1,379
-declarations without C++ or workspace-status inputs.
+The protected O3 self-query returned the exact Slug CLI label. Scoped configured
+Rust comparisons passed on both CLI routes. Protected cold Build produced and
+published the requested Slug executable through REAPI. Cleared-output replay
+and whole action-field parity remain open.
+[Configured query][configured-frontier] [Protected checks][installed-sweep]
 
-Successful General repositories create Bazel's default empty `REPO.bazel`
-when no boundary exists. Three O3 model checks and native glob and lease
-checks pass. The pinned cache build-script argv and environment parse through
-the typed field grammar, including the authored Protoc execroot prefix.
-Slug retains declaration order beside its canonical execution map. The
-encoded Rust flags bind the sysroot through both exact configured compiler
-tools and preserve authored flag bytes. Twelve focused O3 controls pass.
-The 657.45 s paired run matches all 61 cache build-script fields and both
-whole-graph edge sets. Other action families remain open.
-
-The protected Build shares repository replay, source certification, action
-planning and publication. Both exact targets refuse without admission.
-Source staging batches up to 32 compatible paths. Carried roots preserve
-exact successor-scope authority. Frozen Archive and finalized Process
-certificates reuse exact demanded bytes after a fresh rooted frame check.
-Five O3 native controls cover Process finalization, layered roots, Archive
-replay, foreign scope and charged rereads on bare roots.
-
-The protected O3 LALRPOP Build verifies nonempty `syntax/grammar.rs`, its
-consumption by Rustc, and publication of the requested `.rlib`. The 1,030.95 s
-ordinary transport run has 562 REAPI results. The Bazel-built worker replay
-takes 1,114.21 s at 3,342,648 KiB peak RSS. All 823 planned actions have cold
-REAPI receipts, including 261 native support actions. Both runs give the same
-generation, compiler and Tree digests. Durable CAS retains about 1.12 GB under
-the 8 GiB scratch guard.
-
-The protected whole `:slug` O3 Build first reaches its 1,200 s source deadline
-with 2,960 graph needs. A repeated run spends 951 s computing roots, 218 s
-draining DICE work and 21 s advancing needs. Anchored reads use the writer's
-publication limit. Batching up to 32 compatible demands after writer progress
-reduces graph needs by 151. Eleven O3 controls cover inactive cycle edges,
-mixed-cycle detection and cancelled child replacement.
-
-The protected whole `:slug` O3 Build at `7e1b5dff8` passes in 2,419.34 s
-at 5,892,376 KiB peak RSS. All 1,373 planned actions have cold REAPI
-receipts, with 353 native support actions. The exact Slug Rustc result
-matches the published 193,648,960-byte executable by digest and executable
-mode. Its SHA-256 is
-`884536a06dc38fc5cefb05f92137d4c176a5351fef8ac49d9953d9523ad95e6b`.
-The 8 GiB growth guard retired an over-limit cold run and restored `bazel-out`.
-Bazel's expanded cache is scoped to Stage 0. Slug uses the verified seed.
-The driver checks cold identity before warm replay and rejects extra outputs.
-Packed Aquery rows preserve roles and order. The Rustc witness binds Aquery's
-parameter slot to executed bytes. All 52 workflow checks pass.
-
-The O3 release embeds the reviewed helper, worker, admission and worker pin.
-Bazel verifies three pruned Rustix trees and 319 executed Rustc parameter lines.
-Two independent O3 Rustix replays match all 195 ordered REAPI Action digests,
-the consumed tree and library. Both exclude the probe and match Bazel's cfg
-flags and empty environment. The single scratch retires. Quiet finalization
-reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
-
-Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
-each. Four input roots differ. The first traces to Protoc library worker paths.
-The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-`8a3bac4b6` passes O3 cold in 3,879.95 s with 2,571 REAPI misses, zero direct-local actions, the 14-entry publication and the 319-line Rustc CAS witness.
-Cleared-output replay and public Aquery return a repository-session error after rules_rust Execute 1, before warm cache hits. The scratch retires and restores the original output root.
-At `8a3bac4b6`, 4,027 action declarations, 385,925 input memberships and the exact 12-byte root RepoMappingManifest match.
-O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurations, including independently verified native NoConfig.
-`be088befa` preserves exact Cquery stdout with 3,040 provider omissions. Original replay uses 73,686 units before CcInfo and 109,182 total. CcInfo spends 65,536 shape visits with zero committed definitions.
-At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
-It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Retained Aquery clears adoption, Source selection and File mutation. On `e3c90ae61`, `SealArchiveOverlay` helper admission is 12,984 bytes short. Eleven O3 controls pass for sparse mirror charging, streamed proc verification, libc action peaks and actual overlay sealing. Installed retry remains open.
-O3 Cquery matches Bazel's 18,006 nodes and 68,895 edges in five configurations. The action check pairs 4,027 actions. Baseline priority restores 3,025 omissions. Two pinned O3 checks cover late transitive BuildInfo under the same budgets. Fresh Query handles 7,167 needs with 3,784 cursor appends and 14,723 graph hits before its 1,200.48 s deadline.
+The Stage 10 replay keeps the 8 GiB scratch guard and restores the original
+output root on retirement. Verify cold identity before warm replay and reject
+extra outputs. Preserve full CAS readback and rooted scope, frame and EOF
+checks. Source staging batches at most 32 compatible paths. Carried roots
+retain exact successor-scope authority. Frozen Archive and finalized Process
+certificates reuse demanded bytes after fresh rooted frame checks.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
@@ -129,10 +70,6 @@ Finish correctness before comparing performance. The user accepts up to
 10× Bazel time on each matched cold or retained lane. The ordinary installed
 command keeps its 27 s work deadline.
 
-Prior O3 retained Build at `23d37ad64` takes 5.24–5.25 s on first Build and
-2.58 s on repeat. Bazel 9.2 takes 2.88–3.08 s and 42–45 ms. Rooted Archive
-verification and CAS SHA-256 readback appear in the profiles. Keep full CAS
-readback before Execute and the rooted scope, frame and EOF checks.
 [Retained Build profiles][retained-build-history] [Query profiles][critical-profile]
 
 ## Outcome and compatibility
@@ -216,6 +153,10 @@ the configured correctness gate. See [bootstrap readiness][readiness].
 
 ## Evidence and history
 
+The [pre-update manifest][current-history] retains detailed configured and
+action comparisons, Build and REAPI receipts, Query and Aquery refusals and
+profiling evidence at `eaf9123fd`.
+
 The previous live packet preserves the original correctness receipts, resource
 refusals and retention measurements. Both histories keep their original links
 and ordering. [Recent history][previous-packet] [Prior physical refusal][physical-refusal]
@@ -246,5 +187,6 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [installed-quota]: wp1225-installed-lease-quota-sweep-2026-11-29.json
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
+[current-history]: https://github.com/ZeromatterOSS/slug/blob/eaf9123fd146dad8dc0061277d7d7a2808f10172/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L7-L136
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19
