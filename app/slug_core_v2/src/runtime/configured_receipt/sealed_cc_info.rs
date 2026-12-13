@@ -510,11 +510,20 @@ struct Frame {
     fresh: Range<usize>,
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::runtime::configured_receipt) struct LateIndexWork {
+    pub(in crate::runtime::configured_receipt) rebuilt: usize,
+    pub(in crate::runtime::configured_receipt) charged: usize,
+    pub(in crate::runtime::configured_receipt) refused: usize,
+    pub(in crate::runtime::configured_receipt) first_refusal: Option<[usize; 2]>,
+}
+
 pub(super) struct CcInfos {
     nodes: Definitions,
     definition_limit: usize,
     work: usize,
     rust_shape_reserved: usize,
+    late_index: LateIndexWork,
     writer_refusal: Option<&'static str>,
 }
 
@@ -543,6 +552,11 @@ fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
 impl CcInfos {
     pub(super) fn proof_work(&self) -> [usize; 2] {
         [MAX_WORK - self.work - self.rust_shape_reserved, self.nodes.len()]
+    }
+
+    pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
+        self.admits_extended_rust_shapes()
+            .then(|| (self.proof_work(), self.late_index))
     }
 
     // Both admitted families use the same definition/alias tables. Reserve
@@ -591,6 +605,7 @@ impl CcInfos {
             definition_limit: initial,
             work: MAX_WORK,
             rust_shape_reserved: 0,
+            late_index: LateIndexWork::default(),
             writer_refusal: None,
         })
     }
@@ -606,8 +621,21 @@ impl CcInfos {
             return Err(DEFINITION_LIMIT);
         }
         // Rollback can leave tombstones. Keep the prepaid index allocation.
+        let late = self.admits_extended_rust_shapes();
         self.nodes
-            .prepare_reserved_append(|work| take_work(&mut self.work, work))
+            .prepare_reserved_append(|quote| {
+                let result = take_work(&mut self.work, quote);
+                if late {
+                    if result.is_ok() {
+                        self.late_index.rebuilt += 1;
+                        self.late_index.charged += quote;
+                    } else {
+                        self.late_index.refused += 1;
+                        self.late_index.first_refusal.get_or_insert([quote, self.work]);
+                    }
+                }
+                result
+            })
             .map_err(|error| match error {
                 BoundedMapError::Operation(reason) => reason,
                 _ => DEFINITION_LIMIT,

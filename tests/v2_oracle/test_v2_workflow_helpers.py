@@ -80,6 +80,22 @@ class PublicBootstrapTest(unittest.TestCase):
             wire = envelope("cquery", [provider], oversize_identity_skipped=False, proof_work=invalid)
             with self.assertRaises(ValueError):
                 typed.decode_omission_samples(wire, "cquery")
+        late_start = dict(proof, after_source_targets=[134_676, 34_694, 4_096])
+        late = dict(work=55_000, definitions=4_097, rebuilt=1, rebuild_work=19_000,
+                    rebuild_refusals=800, first_refusal=[19_000, 11_000])
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                        proof_work=late_start, late_rust_shape=late)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], late)
+        self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+        for invalid in (
+            dict(late, rebuilt=True), dict(late, definitions=6_145),
+            dict(late, rebuild_work=25_000), dict(late, first_refusal=[9_000, 11_000]),
+            dict(late, first_refusal=[19_000, 10_000]), dict(late, rebuild_refusals=0),
+        ):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                            proof_work=late_start, late_rust_shape=invalid)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "cquery")
         for invalid in (
             dict(counts, rows=[*counts["rows"], *counts["rows"]]),
             dict(counts, rows=[dict(identity, count=True)]),

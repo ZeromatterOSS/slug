@@ -259,7 +259,7 @@ def decode_omission_samples(stderr, verb):
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):
-                keys |= {"proof_work", "dep_info_refusals"} & record.keys()
+                keys |= {"proof_work", "late_rust_shape", "dep_info_refusals"} & record.keys()
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
         if (not isinstance(record, dict) or set(record) != keys
@@ -290,6 +290,8 @@ def decode_omission_samples(stderr, verb):
                 _validate_provider_omission_counts(record["counts"], record["oversize_identity_skipped"])
             elif len(line) > 8 << 10:
                 raise ValueError("oversized legacy graph omission diagnostics")
+            if "late_rust_shape" in record:
+                _validate_late_rust_shape(record["late_rust_shape"], record.get("proof_work"))
             if "dep_info_refusals" in record:
                 _validate_dep_info_refusals(record["dep_info_refusals"], record.get("counts"))
         for row in samples:
@@ -502,6 +504,31 @@ def _validate_provider_omission_counts(counts, skipped):
         total += row["count"]
     if not 1 <= total <= 2_000_000:
         raise ValueError("invalid configured provider count total")
+
+
+def _validate_late_rust_shape(shape, proof):
+    caps = {"work": 65_536, "definitions": 6_144, "rebuilt": 65_536,
+            "rebuild_work": 65_536, "rebuild_refusals": 65_536}
+    if (proof is None or not isinstance(shape, dict) or set(shape) != {*caps, "first_refusal"}
+            or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
+                   for key, maximum in caps.items())):
+        raise ValueError("invalid late Rust shape census")
+    _, start_work, start_definitions = proof["after_source_targets"]
+    spent = shape["work"] - start_work
+    if (shape["definitions"] < start_definitions
+            or not shape["rebuilt"] <= shape["rebuild_work"] <= spent
+            or shape["rebuilt"] + shape["rebuild_refusals"] > spent
+            or (shape["rebuilt"] == 0) != (shape["rebuild_work"] == 0)):
+        raise ValueError("invalid late Rust shape work")
+    first = shape["first_refusal"]
+    if shape["rebuild_refusals"] == 0:
+        if first is not None:
+            raise ValueError("unexpected late Rust rebuild refusal")
+    elif (not isinstance(first, list) or len(first) != 2
+            or any(type(count) is not int for count in first)
+            or not 65_536 - shape["work"] <= first[1] < first[0] <= 65_536
+            or first[1] >= 65_536 - start_work):
+        raise ValueError("invalid late Rust rebuild refusal")
 
 
 def _validate_dep_info_refusals(refusals, counts):

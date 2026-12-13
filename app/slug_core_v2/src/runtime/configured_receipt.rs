@@ -215,6 +215,7 @@ struct ProviderOmissions {
     outside_count_slots: usize,
     oversize_identities: usize,
     proof_work: Option<[[usize; 3]; 3]>,
+    late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
 }
 
@@ -307,6 +308,23 @@ impl ProviderOmissions {
                     stderr.push(',');
                 }
                 write!(stderr, r#""{phase}":[{original},{shape},{definitions}]"#).unwrap();
+            }
+            stderr.push('}');
+        }
+        if let Some(([work, definitions], index)) = self.late_rust_shape {
+            write!(
+                stderr,
+                concat!(
+                    r#","late_rust_shape":{{"work":{},"definitions":{},"rebuilt":{},"#,
+                    r#""rebuild_work":{},"rebuild_refusals":{},"first_refusal":"#,
+                ),
+                work, definitions, index.rebuilt, index.charged, index.refused,
+            )
+            .unwrap();
+            if let Some([quote, available]) = index.first_refusal {
+                write!(stderr, "[{quote},{available}]").unwrap();
+            } else {
+                stderr.push_str("null");
             }
             stderr.push('}');
         }
@@ -2342,6 +2360,7 @@ fn cquery_receipt(
             }
         }
     }
+    provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     if build_info_pending.iter().any(|&word| word != 0) {
         let mut limit = source_writer_exhausted || sealed_crate_fields.optional_writer_exhausted();
         for (node, analysis) in evaluation.analyses().enumerate() {

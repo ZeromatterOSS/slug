@@ -52,7 +52,8 @@ pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>)
 
 pub(super) use build_info::is_build_info;
 pub(super) use cc_info::{
-    DEP_INFO_REFUSALS, is_late_candidate, is_selected_link_payload, selected_rust_payload_kind,
+    DEP_INFO_REFUSALS, LateIndexWork, is_late_candidate, is_selected_link_payload,
+    selected_rust_payload_kind,
 };
 
 #[derive(Clone, Copy)]
@@ -198,6 +199,10 @@ impl SealedCrateFields {
             .map_or(0, |proof| MAX_REPLAY_WORK - proof.resolver.remaining_work());
         let [walk, committed] = self.1.as_ref().map_or([0; 2], cc_info::CcInfos::proof_work);
         [original, walk, committed]
+    }
+
+    pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
+        self.1.as_ref().and_then(cc_info::CcInfos::late_rust_shape)
     }
 
     pub(super) fn write_selected_link_payload(
