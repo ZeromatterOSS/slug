@@ -1575,7 +1575,7 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
         Graph(Result<bool, AdmissionRefusal>),
         GraphMeasured(
             Result<bool, AdmissionRefusal>,
-            Result<(), AdmissionRefusal>,
+            Option<Result<(), AdmissionRefusal>>,
             usize,
         ),
     }
@@ -1700,7 +1700,7 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                     );
                     assert_eq!(admission, expected);
                     if let Offer::GraphMeasured(_, measurement, _) = offer {
-                        assert_eq!(observed_measurement, Some(measurement));
+                        assert_eq!(observed_measurement, measurement);
                     }
                 }
             }
@@ -1833,7 +1833,11 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
             BUILD,
             "b.out",
             true,
-            Offer::GraphMeasured(Ok(false), Err(AdmissionRefusal::FullBody), 129 * 1024)
+            Offer::GraphMeasured(
+                Ok(false),
+                Some(Err(AdmissionRefusal::FullBody)),
+                129 * 1024,
+            )
         )
         .await,
         SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
@@ -1843,6 +1847,25 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
             .unwrap()
             .bare_body_bytes_for_test(&package)
             .is_some()
+    );
+    // Current glob results still reach ordinary evaluation and the bare
+    // memo even when the graph slot has proved too large to measure again.
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(changed))) =
+        attempt(
+            &dice,
+            &wide,
+            BUILD,
+            "a.out",
+            true,
+            Offer::GraphMeasured(Ok(false), None, 129 * 1024),
+        )
+        .await
+    else {
+        panic!("an intrinsic memo refusal must preserve ordinary evaluation");
+    };
+    assert_eq!(
+        filegroup_srcs(changed.terminal.result.as_ref().unwrap(), "files"),
+        ["@@//pkg:a.out"]
     );
     for (headroom, expected, installed) in [
         (body, Ok(false), Some(body)),
@@ -1858,7 +1881,7 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                 BUILD,
                 "b.out",
                 true,
-                Offer::GraphMeasured(expected, Err(AdmissionRefusal::Budget), 8192)
+                Offer::GraphMeasured(expected, Some(Err(AdmissionRefusal::Budget)), 8192)
             )
             .await,
             SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
@@ -1866,8 +1889,8 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
         assert_eq!(prefix.bare_body_bytes_for_test(&package), installed);
         drop(pressure);
         if installed.is_some() {
-            // A changed ordinary body can replace this prefix even though
-            // graph readmission for the same slot remains suppressed.
+            // Releasing the actual refused debit lets a changed quiet body
+            // upgrade the existing bare prefix on its next offer.
             assert!(matches!(
                 attempt(
                     &dice,
@@ -1875,12 +1898,15 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                     BUILD,
                     "a.out",
                     true,
-                    Offer::Graph(Ok(false))
+                    Offer::Graph(Ok(true))
                 )
                 .await,
                 SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
             ));
-            assert!(prefix.bare_body_bytes_for_test(&package).is_some());
+            assert!(matches!(
+                attempt(&dice, &candidate, BUILD, "a.out", true, attached).await,
+                SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Reused { .. }))
+            ));
         }
     }
 }

@@ -1205,6 +1205,9 @@ async fn evaluate_query_projectable_package<T: build_glob_prefix::QueryGraphBody
                 && row.get().requests.len() == prepared.len()
                 && let Some(graph) = row.get().query_graph(projector, apparent)
             {
+                if let Some(memo) = memo {
+                    memo.record_query_graph_hit(row);
+                }
                 if let Some(work) = &work {
                     work.record_detached_query_hit();
                     work.record_package_attempt(

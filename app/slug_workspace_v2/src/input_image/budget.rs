@@ -307,6 +307,10 @@ impl<T> BudgetedImageBlock<T> {
     pub fn get(&self) -> &T {
         &self.0.value
     }
+    #[doc(hidden)]
+    pub fn is_only_owner(&self) -> bool {
+        Arc::strong_count(&self.0) == 1
+    }
     pub fn same_budget(&self, budget: &ImageDescriptorBudget) -> bool {
         self.0.reservation.same_budget(budget)
     }

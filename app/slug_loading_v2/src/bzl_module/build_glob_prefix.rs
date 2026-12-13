@@ -4,6 +4,9 @@
 
 use std::any::Any;
 use std::any::TypeId;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::sync::Mutex;
 
 use slug_bzlmod_v2::WeakGeneratedRepositoryMapping;
@@ -19,6 +22,9 @@ use super::*;
 const MEMO_BYTES: usize = 512 * 1024;
 const SLOTS: usize = 1024;
 const MAX_ROWS: usize = 64;
+const QUERY_PROBATION_SLOTS: usize = 256;
+const QUERY_ENTRY_PEAK_BYTES: usize = MAX_RETAINED_ENTRY + ADDRESS_BYTES;
+const MAX_QUERY_RETRY_DELAY: u16 = 512;
 const MAX_RETAINED_ENTRY: usize = 128 * 1024;
 const ADDRESS_SLOTS: usize = 2048;
 const ADDRESS_BYTES: usize = ADDRESS_SLOTS * std::mem::size_of::<*const ()>();
@@ -49,12 +55,109 @@ pub(crate) struct BuildGlobPrefixMemo {
 #[derive(Debug, Allocative)]
 struct Slots {
     rows: Vec<Option<BudgetedImageBlock<Prefix>>>,
-    // Inline storage paid by the memo block. Lookup uses the existing row
-    // even if a replacement failed or is being measured.
+    // These inline tables are paid by the memo block.
     refused: [u64; SLOTS.div_ceil(64)],
-    graph_refused: [u64; SLOTS.div_ceil(64)],
+    // An intrinsic miss costs at most one measurement per physical slot.
+    // Budget and allocation pressure use the separate retry policy.
+    graph_shape_refused: [u64; SLOTS.div_ceil(64)],
     measuring: [u64; SLOTS.div_ceil(64)],
+    query_accesses: u32,
+    has_query_graph: bool,
+    query_heat: [QueryHeat; SLOTS],
+    query_probation: [QueryProbation; QUERY_PROBATION_SLOTS],
     _credit: ImageDescriptorReservation,
+}
+
+#[derive(Debug, Default, Clone, Copy, Allocative)]
+struct QueryHeat(u32);
+
+impl QueryHeat {
+    // The epoch is the saturating u32 access count divided by SLOTS.
+    fn new(epoch: u32, count: u8) -> Self {
+        Self((epoch << 8) | u32::from(count))
+    }
+
+    fn score(self, epoch: u32) -> u8 {
+        (self.0 as u8)
+            .checked_shr(epoch.saturating_sub(self.0 >> 8))
+            .unwrap_or(0)
+    }
+
+    fn touch(&mut self, epoch: u32) -> u8 {
+        let count = self.score(epoch).saturating_add(1);
+        *self = Self::new(epoch, count);
+        count
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, Allocative)]
+struct QueryProbation {
+    // This is only admission metadata. Actual reuse still checks the whole
+    // Prefix, all current glob results, and the exact projection identity.
+    fingerprint: u64,
+    heat: QueryHeat,
+    required_free: u32,
+    delay: u16,
+    wait: u16,
+}
+
+impl QueryProbation {
+    fn score(&mut self, fingerprint: u64, epoch: u32, free: usize) -> Option<u8> {
+        if self.fingerprint != fingerprint {
+            *self = Self {
+                fingerprint,
+                ..Self::default()
+            };
+        }
+        let score = self.heat.touch(epoch);
+        if self.wait != 0 && (self.required_free == 0 || free < self.required_free as usize) {
+            self.wait -= 1;
+            return None;
+        }
+        Some(score)
+    }
+
+    fn refuse(&mut self, required_free: usize) {
+        self.required_free = u32::try_from(required_free).unwrap_or(u32::MAX);
+        self.delay = (self.delay * 2).clamp(2, MAX_QUERY_RETRY_DELAY);
+        self.wait = self.delay;
+    }
+
+    fn admitted(&mut self) {
+        self.required_free = 0;
+        self.delay = 0;
+        self.wait = 0;
+    }
+}
+
+impl Slots {
+    fn query_epoch(&self) -> u32 {
+        self.query_accesses / SLOTS as u32
+    }
+
+    fn touch_query(&mut self) -> u32 {
+        self.query_accesses = self.query_accesses.saturating_add(1);
+        self.query_epoch()
+    }
+
+    fn probation_slot(&self, fingerprint: u64, epoch: u32) -> usize {
+        // Offset independently of the package slot. A colder of the two
+        // entries receives a foreign offer, so a scan cannot flush both.
+        let first = (fingerprint % (QUERY_PROBATION_SLOTS as u64 / 2)) as usize * 2;
+        let (left, right) = (
+            &self.query_probation[first],
+            &self.query_probation[first + 1],
+        );
+        if left.fingerprint == fingerprint {
+            first
+        } else if right.fingerprint == fingerprint
+            || right.heat.score(epoch) < left.heat.score(epoch)
+        {
+            first + 1
+        } else {
+            first
+        }
+    }
 }
 
 #[derive(Debug, Allocative)]
@@ -224,8 +327,12 @@ impl BuildGlobPrefixMemo {
                 rows: Mutex::new(Some(Slots {
                     rows,
                     refused: [0; SLOTS.div_ceil(64)],
-                    graph_refused: [0; SLOTS.div_ceil(64)],
+                    graph_shape_refused: [0; SLOTS.div_ceil(64)],
                     measuring: [0; SLOTS.div_ceil(64)],
+                    query_accesses: 0,
+                    has_query_graph: false,
+                    query_heat: [QueryHeat::default(); SLOTS],
+                    query_probation: [QueryProbation::default(); QUERY_PROBATION_SLOTS],
                     _credit: credit,
                 })),
             })
@@ -300,6 +407,71 @@ impl BuildGlobPrefixMemo {
         .then_some(candidate)
     }
 
+    pub(super) fn record_query_graph_hit(&self, matched: &BudgetedImageBlock<Prefix>) {
+        let index = Self::slot(&matched.get().package);
+        let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
+        let Some(slots) = rows.as_mut() else { return };
+        if slots.rows[index]
+            .as_ref()
+            .is_some_and(|row| std::ptr::eq(row.get(), matched.get()))
+        {
+            let epoch = slots.touch_query();
+            slots.query_heat[index].touch(epoch);
+        }
+    }
+
+    fn free_bytes(&self) -> usize {
+        self.budget.limit_bytes() - self.budget.used_bytes()
+    }
+
+    fn make_terminal_room(&self, target: usize, heat: u8, requested: usize) -> bool {
+        if heat < 2 {
+            return false;
+        }
+        let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
+        let Some(slots) = rows.as_mut() else {
+            return false;
+        };
+        let shortfall = requested.saturating_sub(self.free_bytes());
+        if shortfall == 0 {
+            return true;
+        }
+        let mut selected = [0u64; SLOTS.div_ceil(64)];
+        let mut reclaimed = 0;
+        let epoch = slots.query_epoch();
+        for (index, row) in slots.rows.iter().enumerate() {
+            let word = index / 64;
+            let mask = 1u64 << (index % 64);
+            if index != target
+                && slots.measuring[word] & mask == 0
+                && slots.query_heat[index].score(epoch) < heat
+                && let Some(row) = row
+                && row.get().terminal.is_some()
+                && row.is_only_owner()
+            {
+                selected[word] |= mask;
+                reclaimed += row.charged_bytes();
+                if reclaimed >= shortfall {
+                    break;
+                }
+            }
+        }
+        if reclaimed < shortfall {
+            return false;
+        }
+        // Readers cannot take another borrow between the uniqueness check and
+        // removal. The candidate subsequently debits the actual bank.
+        for (word, mut bits) in selected.into_iter().enumerate() {
+            while bits != 0 {
+                let index = word * 64 + bits.trailing_zeros() as usize;
+                bits &= bits - 1;
+                drop(slots.rows[index].take());
+                slots.query_heat[index] = QueryHeat::default();
+            }
+        }
+        self.free_bytes() >= requested
+    }
+
     pub(super) fn remember(
         &self,
         input: &HostPackageAttemptInput<'_>,
@@ -344,49 +516,120 @@ impl BuildGlobPrefixMemo {
 
         let index = Self::slot(&input.package_identifier);
         let (word, mask) = (index / 64, 1u64 << (index % 64));
-        let offer_graph = {
+        let terminal_key = terminal.as_ref().map(|(projector, apparent, _)| {
+            let mut hash = DefaultHasher::new();
+            input.package_identifier.hash(&mut hash);
+            projector.hash(&mut hash);
+            apparent.hash(&mut hash);
+            hash.finish()
+        });
+        let (offer, remember_bare) = {
             let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
             let slots = rows.as_mut().ok_or(Retired)?;
-            if slots.rows[index]
-                .as_ref()
-                .is_some_and(|old| old.get().package != input.package_identifier)
-            {
-                return Err(Slot);
-            }
-            if slots.refused[word] & mask != 0 {
-                return Err(Cached);
-            }
-            let offer_graph = terminal.is_some() && slots.graph_refused[word] & mask == 0;
-            if !offer_graph && !remember_bare {
-                return Err(Cached);
-            }
             if slots.measuring[word] & mask != 0 {
                 return Err(Busy);
             }
+            let old = slots.rows[index].as_ref().map(BudgetedImageBlock::get);
+            let collides = old.is_some_and(|row| row.package != input.package_identifier);
+            // A failed terminal upgrade must not displace an existing graph
+            // with a bare proof. Ordinary bare rows keep their existing lane.
+            let bare = remember_bare
+                && !collides
+                && slots.refused[word] & mask == 0
+                && (terminal_key.is_none() || old.is_none_or(|row| row.terminal.is_none()));
+            let collision_with_bare = collides && old.is_some_and(|row| row.terminal.is_none());
+            let graph = terminal_key
+                .map(|fingerprint| {
+                    if collision_with_bare {
+                        return Err(Slot);
+                    }
+                    if slots.graph_shape_refused[word] & mask != 0 {
+                        return Err(Cached);
+                    }
+                    let epoch = slots.touch_query();
+                    let probation = slots.probation_slot(fingerprint, epoch);
+                    let free = self.free_bytes();
+                    let entry = &mut slots.query_probation[probation];
+                    let heat = entry.score(fingerprint, epoch, free).ok_or(Cached)?;
+                    if heat < 2 && slots.has_query_graph && free < QUERY_ENTRY_PEAK_BYTES {
+                        return Err(Cached);
+                    }
+                    if collides && (heat < 2 || slots.query_heat[index].score(epoch) >= heat) {
+                        return Err(Slot);
+                    }
+                    Ok((fingerprint, probation, heat))
+                })
+                .transpose();
+            let offer = match graph {
+                Ok(offer) => offer,
+                Err(_) if bare => None,
+                Err(refused) => return Err(refused),
+            };
+            if offer.is_none() && !bare {
+                return Err(if collides { Slot } else { Cached });
+            }
             slots.measuring[word] |= mask;
-            offer_graph
+            (offer, bare)
         };
-        // Only one paid replacement can reach the slot. A failed combined
-        // candidate releases its scratch and credit before a bare retry.
-        let offered = if offer_graph { terminal } else { None };
-        let mut candidate = self.measure_candidate(input, mapping, prepared, offered);
-        if offer_graph {
+        let mut required_free = 0;
+        let mut room = |requested: usize, already_paid: usize| {
+            if self.free_bytes() >= requested
+                || offer.is_some_and(|(_, _, heat)| self.make_terminal_room(index, heat, requested))
+            {
+                true
+            } else {
+                required_free = required_free.max(requested.saturating_add(already_paid));
+                false
+            }
+        };
+        let offered = if offer.is_some() { terminal } else { None };
+        let mut candidate = self.measure_candidate(input, mapping, prepared, offered, &mut room);
+        if offer.is_some() {
             observe_measurement(candidate.as_ref().map(|_| ()).map_err(|refused| *refused));
         }
-        let graph_refused = offer_graph && candidate.is_err();
-        let offered_bare = !offer_graph || graph_refused && remember_bare;
-        if offer_graph && offered_bare {
-            candidate = self.measure_candidate(input, mapping, prepared, None);
+        let graph_refused = offer.is_some() && candidate.is_err();
+        let graph_shape_refused =
+            offer.is_some() && matches!(candidate.as_ref(), Err(Shape | FullBody));
+        let offered_bare = offer.is_none() || graph_refused && remember_bare;
+        if offer.is_some() && offered_bare {
+            candidate = self.measure_candidate(input, mapping, prepared, None, &mut |_, _| false);
         }
         let replaced = {
             let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
             let slots = rows.as_mut().ok_or(Retired)?;
             slots.measuring[word] &= !mask;
-            if graph_refused {
-                slots.graph_refused[word] |= mask;
+            if graph_shape_refused {
+                slots.graph_shape_refused[word] |= mask;
+            } else if let Some((fingerprint, index, _)) = offer {
+                let entry = &mut slots.query_probation[index];
+                if entry.fingerprint == fingerprint {
+                    if graph_refused {
+                        entry.refuse(required_free);
+                    } else {
+                        entry.admitted();
+                    }
+                }
             }
             match candidate {
-                Ok(candidate) => slots.rows[index].replace(candidate),
+                Ok(candidate) => {
+                    let epoch = slots.query_epoch();
+                    if let Some((_, _, heat)) = offer
+                        && slots.rows[index]
+                            .as_ref()
+                            .is_some_and(|old| old.get().package != input.package_identifier)
+                        && slots.query_heat[index].score(epoch) >= heat
+                    {
+                        return Err(Slot);
+                    }
+                    if offered_bare {
+                        slots.query_heat[index] = QueryHeat::default();
+                    } else {
+                        slots.has_query_graph = true;
+                        slots.query_heat[index] =
+                            QueryHeat::new(epoch, offer.expect("terminal offer").2);
+                    }
+                    slots.rows[index].replace(candidate)
+                }
                 Err(refused) => {
                     if offered_bare {
                         slots.refused[word] |= mask;
@@ -405,6 +648,7 @@ impl BuildGlobPrefixMemo {
         mapping: &Arc<RunfilesRepositoryMapping>,
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
         terminal: Option<TerminalOffer<'_>>,
+        room: &mut impl FnMut(usize, usize) -> bool,
     ) -> Result<BudgetedImageBlock<Prefix>, AdmissionRefusal> {
         use AdmissionRefusal::*;
 
@@ -448,6 +692,10 @@ impl BuildGlobPrefixMemo {
         .ok_or(Shape)?;
         if shallow > MAX_RETAINED_ENTRY {
             return Err(Shape);
+        }
+        let is_graph = terminal.is_some();
+        if is_graph && !room(shallow.checked_add(ADDRESS_BYTES).ok_or(Shape)?, 0) {
+            return Err(Budget);
         }
         let mut credit = self.budget.try_reserve(shallow).map_err(|_| Budget)?;
         // Keep the measurement table outside the charged prefix and its loop.
@@ -535,7 +783,18 @@ impl BuildGlobPrefixMemo {
             &mut addresses,
         )
         .ok_or(FullBody)?;
-        if bytes > retainable {
+        if is_graph {
+            let additional = bytes.saturating_sub(credit.charged_bytes());
+            if !room(
+                additional,
+                address_credit.charged_bytes() + credit.charged_bytes(),
+            ) {
+                return Err(Budget);
+            }
+            // Count the real full body and measurement table at the same
+            // instant, with all retained old blocks still paid.
+            credit.try_grow(additional).map_err(|_| Budget)?;
+        } else if bytes > retainable {
             return Err(Budget);
         }
         drop(addresses);
@@ -552,6 +811,85 @@ impl BuildGlobPrefixMemo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn query_pressure_keeps_hot_same_slot_and_borrowed_prefixes() {
+        let memo = BuildGlobPrefixMemo::new().unwrap();
+        let memo = memo.get();
+        let mut rows = memo.rows.lock().unwrap();
+        let slots = rows.as_mut().unwrap();
+        for (index, name) in ["target", "borrowed", "cold", "other", "hot", "bare"]
+            .into_iter()
+            .enumerate()
+        {
+            let workspace = NormalizedAbsolutePath::new("/workspace").unwrap();
+            let prefix = Prefix {
+                package: PackageIdentifier::new(
+                    CanonicalRepoName::root(),
+                    PackagePath::parse(name).unwrap(),
+                ),
+                workspace: workspace.dupe(),
+                logical_package_root: workspace,
+                package_dir: PathBuf::from("/workspace"),
+                build_file: PathBuf::from("/workspace/BUILD.bazel"),
+                source: Arc::from([]),
+                features: Arc::from([]),
+                module_metadata: None,
+                mapping: PrefixMapping::Owned(Arc::new(RunfilesRepositoryMapping::empty())),
+                loads: Vec::new(),
+                requests: Vec::new(),
+                terminal: (name != "bare").then(|| QueryTerminal {
+                    projector: TypeId::of::<()>(),
+                    apparent: None,
+                    graph: Arc::new(()),
+                }),
+            };
+            slots.rows[index] = Some(
+                memo.budget
+                    .try_reserve(2048)
+                    .unwrap()
+                    .freeze(prefix)
+                    .unwrap(),
+            );
+        }
+        let borrowed = slots.rows[1].as_ref().unwrap().dupe();
+        let released = slots.rows[2].as_ref().unwrap().charged_bytes();
+        let protected = slots.rows[3].as_ref().unwrap().dupe();
+        slots.query_heat[4] = QueryHeat::new(0, 3);
+        drop(rows);
+        let pressure = memo.budget.try_reserve(memo.free_bytes() - 1).unwrap();
+
+        assert!(!memo.make_terminal_room(0, 2, released + 2));
+        assert_eq!(memo.free_bytes(), 1);
+        drop(protected);
+        assert!(memo.make_terminal_room(0, 2, released + 1));
+        assert_eq!(memo.free_bytes(), released + 1);
+        let exact = memo.budget.try_reserve(released + 1).unwrap();
+        assert!(memo.budget.try_reserve(1).is_err());
+        let rows = memo.rows.lock().unwrap();
+        let slots = rows.as_ref().unwrap();
+        assert_eq!(
+            slots.rows[..6]
+                .iter()
+                .map(Option::is_some)
+                .collect::<Vec<_>>(),
+            [true, true, false, true, true, true],
+        );
+        assert_eq!(borrowed.get().package.package().as_str(), "borrowed");
+        drop((rows, exact, pressure, borrowed));
+    }
+
+    #[test]
+    fn query_pressure_rearms_on_exact_headroom_without_polluting_foreign_offers() {
+        let mut admission = QueryProbation::default();
+        assert_eq!(admission.score(37, 0, 0), Some(1));
+        admission.refuse(100);
+        assert_eq!(admission.score(37, 0, 99), None);
+        assert_eq!(admission.score(37, 0, 100), Some(3));
+        admission.refuse(0);
+        assert_eq!(admission.score(37, 0, 100), None);
+        assert_eq!(admission.score(99, 0, 0), Some(1));
+    }
 
     fn identity(name: &str) -> BzlModuleIdentity {
         BzlModuleIdentity {
