@@ -8,23 +8,24 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
-The same image matches all 18,006 configured nodes and 68,895 edges across
-five configurations. Independent evidence pairs 4,027 action declarations
-and their input memberships, with exact RepoMappingManifest bytes.
 
-The `75b8afd10` Cquery has 2,933 omissions, including 887 DepInfo. The
-6,144-definition frontier commits 6,143 definitions in 55,746 visits.
-The first wider trial spends 21,111 visits on one rebuild. At `3ac8f661b`
-the reversible index eliminates rebuilds and all 74 allocator proofs pass.
-Total omissions fall to 2,906. DepInfo has 929 omissions and consumes the
-remaining traversal credit before the wider table fills. Recheck the
-18,007-node graph against pinned Bazel with the new globbed source file.
+At `2af5a027e`, installed Cquery matches all 18,007 configured nodes and
+68,897 edges across five configurations. Independent Aquery evidence pairs
+4,027 action declarations and 385,933 input memberships, with exact
+RepoMappingManifest bytes. The pinned graph also identifies four nonempty
+literal FileWrite actions with regular primary outputs for field comparison.
 
-Retained Aquery at `3ac8f661b` clears Archive initialization and the next
-File snapshot reservation. At 393.85 s, File completion needs 95,232 bytes
-with 29,291 free. Both scopes retire and restore the original output root.
-Complete provider and action-field coverage before qualifying the isolated
-REAPI fixed point with per-producer declared output commitments.
+The staged Cquery pass keeps all 74 allocator proofs and reduces provider
+omissions from 2,906 to 2,855. It commits 6,435 definitions in 65,536 visits,
+including 193 extra index probe visits and zero rebuilds. Traversal accounts
+for 884 of 887 DepInfo refusals. Source Target fields remain 48 proved and
+813 pending.
+
+Retained Aquery at `2af5a027e` reaches trusted File index 1 at 393.36 s.
+Completion needs 16,048 bytes with 4,196 free. The supervised scope retires
+and restores the original output root. Qualify separate canonicalization
+and successor reservations, complete provider and action fields, then run
+the isolated REAPI fixed point with per-producer declared output commitments.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
