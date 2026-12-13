@@ -143,8 +143,96 @@ pub(super) enum RepositorySessionError {
     InvalidRetainedRoot(PathBuf),
     NativeObservation(super::path_observation::PathObservationKernelError),
     NativeWorkspace(Arc<str>),
+    #[cfg(target_os = "linux")]
+    NativeStorageLimit {
+        stage: RepositoryStorageStage,
+        bank: super::repository_physical_root::NativeResourceBank,
+        used: u64,
+        requested: u64,
+        limit: u64,
+    },
+    #[cfg(target_os = "linux")]
+    NativeStorageRefused(RepositoryStorageStage),
+    #[cfg(target_os = "linux")]
+    AdoptWorkspaceRefused(WorkspaceAdoptionCheck),
     InvalidImageAuthority,
     SourceService(SourceServiceError),
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(super) enum RepositoryStorageStage {
+    AdoptWorkspaceProjection,
+    AdoptWorkspaceStateComparison,
+    AdoptWorkspaceRootTable,
+    AdoptWorkspaceEntryTable,
+    GeneralClaimTable,
+    GeneralReservationTable,
+    SourceClaimTable,
+    SourceSnapshotTable,
+    ObservationDemandTable,
+    PhysicalObservation,
+    SourceObservation,
+    ObservationComparison,
+    ObservationMerge,
+    ObservationMergeOutput,
+    SelectedEpoch,
+    AcceptanceSnapshot,
+    AcceptedRoots,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+pub(super) enum WorkspaceAdoptionCheck {
+    TicketToken,
+    RequestBinding,
+    FinalState,
+    GeneralSession,
+    Scope,
+    Lease,
+    PublicationLimit,
+    ReservationSlot,
+    AlreadyAdopted,
+    ReservationClaim,
+    SealedClaim,
+}
+
+#[cfg(target_os = "linux")]
+#[track_caller]
+pub(super) fn reserve_native_storage(
+    resources: &Arc<super::repository_physical_root::RepositoryRootResources>,
+    bytes: usize,
+    stage: RepositoryStorageStage,
+    fallback: impl FnOnce(super::repository_physical_root::PhysicalRootError) -> RepositorySessionError,
+) -> Result<super::repository_physical_root::ResourceCredit, RepositorySessionError> {
+    resources
+        .reserve(bytes, 0, 0)
+        .map_err(|error| native_storage_error(stage, error, fallback))
+}
+
+#[cfg(target_os = "linux")]
+fn native_storage_error(
+    stage: RepositoryStorageStage,
+    error: super::repository_physical_root::PhysicalRootError,
+    fallback: impl FnOnce(super::repository_physical_root::PhysicalRootError) -> RepositorySessionError,
+) -> RepositorySessionError {
+    use super::repository_physical_root::PhysicalRootError;
+
+    match error {
+        PhysicalRootError::ResourceLimit {
+            bank,
+            used,
+            requested,
+            limit,
+        } => RepositorySessionError::NativeStorageLimit {
+            stage,
+            bank,
+            used,
+            requested,
+            limit,
+        },
+        error => fallback(error),
+    }
 }
 
 #[allow(dead_code)]
@@ -1246,9 +1334,12 @@ impl RepositoryMaterializer {
                                 "selected epoch storage overflow".into(),
                             )
                         })?;
-                    resources
-                        .reserve(bytes, 0, 0)
-                        .map_err(native_comparison_error)
+                    reserve_native_storage(
+                        resources,
+                        bytes,
+                        RepositoryStorageStage::SelectedEpoch,
+                        native_comparison_error,
+                    )
                 })
                 .transpose()?;
             let mut rows = Vec::new();
@@ -1435,7 +1526,7 @@ impl RepositoryMaterializer {
                                 token,
                                 rows,
                                 batches,
-                                "merge output",
+                                RepositoryStorageStage::ObservationMergeOutput,
                                 super::path_observation::native_batch_output_bytes(rows, batches),
                             )?;
                             Ok(())
@@ -1539,18 +1630,18 @@ impl RepositoryMaterializer {
         compare_only: bool,
     ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
     {
-        let (mode, bytes) = if compare_only {
+        let (stage, bytes) = if compare_only {
             (
-                "comparison",
+                RepositoryStorageStage::ObservationComparison,
                 super::path_observation::native_batch_comparison_bytes(batches),
             )
         } else {
             (
-                "merge",
+                RepositoryStorageStage::ObservationMerge,
                 super::path_observation::native_batch_merge_bytes(rows, batches),
             )
         };
-        self.reserve_native_batch_storage(token, rows, batches, mode, bytes)
+        self.reserve_native_batch_storage(token, rows, batches, stage, bytes)
     }
 
     #[cfg(target_os = "linux")]
@@ -1559,14 +1650,12 @@ impl RepositoryMaterializer {
         token: RepositorySessionToken,
         rows: usize,
         batches: usize,
-        mode: &'static str,
+        stage: RepositoryStorageStage,
         bytes: Option<usize>,
     ) -> Result<Option<super::repository_physical_root::ResourceCredit>, RepositorySessionError>
     {
         let bytes = bytes.ok_or_else(|| {
-            RepositorySessionError::NativeWorkspace(
-                format!("native observation {mode} storage overflow").into(),
-            )
+            RepositorySessionError::NativeWorkspace(format!("{stage:?} storage overflow").into())
         })?;
         if bytes == 0 {
             return Ok(None);
@@ -1584,12 +1673,9 @@ impl RepositoryMaterializer {
             })?;
             domain.resources().clone()
         };
-        let credit = resources.reserve(bytes, 0, 0).map_err(|error| {
+        let credit = reserve_native_storage(&resources, bytes, stage, |error| {
             RepositorySessionError::NativeWorkspace(
-                format!(
-                    "native observation {mode} refused ({rows} rows, {batches} batches): {error:?}"
-                )
-                .into(),
+                format!("{stage:?} refused ({rows} rows, {batches} batches): {error:?}").into(),
             )
         })?;
         Ok(Some(credit))
@@ -1812,7 +1898,10 @@ impl RepositoryMaterializer {
                                 "selection cleanup storage overflow".into(),
                             )
                         })?;
-                    domain.reserve_observation(bytes)
+                    domain.reserve_acceptance_storage(
+                        bytes,
+                        RepositoryStorageStage::AcceptanceSnapshot,
+                    )
                 })
                 .transpose()?;
             // Declare guards before semantic clones so even a local refusal
@@ -1938,7 +2027,7 @@ impl RepositoryMaterializer {
                 .as_ref()
                 .map(|domain| {
                     let dynamic = cloned_epoch_dynamic_storage(&snapshot.entries)?;
-                    domain.reserve_observation(
+                    domain.reserve_acceptance_storage(
                         accepted
                             .len()
                             .checked_mul(
@@ -1953,6 +2042,7 @@ impl RepositoryMaterializer {
                                     "accepted root storage overflow".into(),
                                 )
                             })?,
+                        RepositoryStorageStage::AcceptedRoots,
                     )
                 })
                 .transpose()?

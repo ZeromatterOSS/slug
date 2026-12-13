@@ -1060,6 +1060,20 @@ fn fmt_repository_session_diagnostic(
     {
         return write!(f, "repository session failed (source_service: {error})");
     }
+    #[cfg(target_os = "linux")]
+    if let E::NativeStorageLimit {
+        stage,
+        bank,
+        used,
+        requested,
+        limit,
+    } = error
+    {
+        return write!(
+            f,
+            "repository session failed (native_storage stage={stage:?} bank={bank:?} used={used} requested={requested} limit={limit})"
+        );
+    }
     if let E::NativeWorkspace(message) = error {
         // Only fixed observation-frontier categories are exposed;
         // arbitrary native error payloads remain redacted.
@@ -1112,6 +1126,22 @@ fn fmt_repository_session_diagnostic(
         E::InvalidRetainedRoot(_) => "invalid_retained_root",
         E::NativeObservation(_) => "native_observation",
         E::NativeWorkspace(_) => "native_workspace",
+        #[cfg(target_os = "linux")]
+        E::NativeStorageLimit { .. } => unreachable!(),
+        #[cfg(target_os = "linux")]
+        E::NativeStorageRefused(stage) => {
+            return write!(
+                f,
+                "repository session failed (native_storage stage={stage:?})"
+            );
+        }
+        #[cfg(target_os = "linux")]
+        E::AdoptWorkspaceRefused(check) => {
+            return write!(
+                f,
+                "repository session failed (adopt_workspace check={check:?})"
+            );
+        }
         E::InvalidImageAuthority => "invalid_image_authority",
         E::SourceService(_) => unreachable!(),
     };
@@ -12261,6 +12291,61 @@ mod tests {
             )),
             "repository session failed (native_workspace)"
         );
+
+        #[cfg(target_os = "linux")]
+        {
+            use crate::runtime::repository_io::RepositoryStorageStage;
+            use crate::runtime::repository_io::WorkspaceAdoptionCheck;
+            use crate::runtime::repository_io::reserve_native_storage;
+            use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+            use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+            assert_eq!(
+                detail(RepositorySessionError::AdoptWorkspaceRefused(
+                    WorkspaceAdoptionCheck::SealedClaim,
+                )),
+                "repository session failed (adopt_workspace check=SealedClaim)",
+            );
+            assert_eq!(
+                detail(RepositorySessionError::NativeStorageRefused(
+                    RepositoryStorageStage::AdoptWorkspaceEntryTable,
+                )),
+                "repository session failed (native_storage stage=AdoptWorkspaceEntryTable)",
+            );
+
+            const BANK: usize = 8 << 20;
+            const REQUESTED: usize = 4096;
+            let resources = RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(BANK, 16, 4096).unwrap(),
+            )
+            .unwrap();
+            let baseline = resources.snapshot().retained_bytes;
+            let held = resources
+                .reserve(BANK - baseline - REQUESTED, 0, 0)
+                .unwrap();
+            let extra = resources.reserve(1, 0, 0).unwrap();
+            let reserve = || {
+                reserve_native_storage(
+                    &resources,
+                    REQUESTED,
+                    RepositoryStorageStage::AdoptWorkspaceProjection,
+                    |_| panic!("numeric reserve refusal must not use the fallback"),
+                )
+            };
+            assert_eq!(
+                detail(reserve().unwrap_err()),
+                format!(
+                    "repository session failed (native_storage stage=AdoptWorkspaceProjection bank=RetainedBytes used={} requested={REQUESTED} limit={BANK})",
+                    BANK - REQUESTED + 1
+                ),
+            );
+            assert_eq!(resources.snapshot().retained_bytes, BANK - REQUESTED + 1);
+            drop(extra);
+            let charge = reserve().unwrap();
+            assert_eq!(resources.snapshot().retained_bytes, BANK);
+            drop((charge, held));
+            assert_eq!(resources.snapshot().retained_bytes, baseline);
+        }
     }
 
     #[cfg(all(

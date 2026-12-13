@@ -90,10 +90,10 @@ The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 Cleared-output replay and public Aquery return a repository-session error after rules_rust Execute 1, before warm cache hits. The scratch retires and restores the original output root.
 At `8a3bac4b6`, 4,027 action declarations, 385,925 input memberships and the exact 12-byte root RepoMappingManifest match.
 O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurations, including independently verified native NoConfig.
-The Cquery receipt has 3,359 provider and zero runfiles auxiliary omissions. Query hits 1,200 s at 38.75M visits.
+`c577dda5a` preserves the exact Cquery stdout and reduces provider omissions from 3,359 to 3,054. Original replay exhausts 262,144 units before CcInfo, whose 65,536 traversal visits commit zero definitions.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Nine O3 controls pass for repository replay diagnostics, regional original proofs, joint Rust providers and confined own-root file reads.
+Retained Aquery on `c577dda5a` repeats the native workspace failure after authorized Execute in 504.12 s. The scout retires and restores custody. Broad Query hits 1,200 s at 38.75M visits.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

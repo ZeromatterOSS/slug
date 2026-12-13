@@ -135,6 +135,7 @@ impl NativeSelectionDomain {
             capacity_credit,
             self.resources(),
             self.max_source_claims,
+            RepositoryStorageStage::SourceClaimTable,
         )?;
         // This prefix and General's /v1/ are structurally disjoint. Both use
         // this same selection domain and independently collision-check slots.
@@ -296,6 +297,7 @@ impl RepositoryMaterializer {
             &mut active.source_snapshot_credit,
             general.resources(),
             slug_bzlmod_v2::REPOSITORY_WORKSPACE_MAX_READ_VIEWS,
+            RepositoryStorageStage::SourceSnapshotTable,
         )?;
         let snapshot = sealed.state().clone();
         active.source_snapshots.push(SourceSnapshotRow {
@@ -422,11 +424,16 @@ impl RepositoryMaterializer {
                     )
                 })
                 .ok_or_else(forecast_refusal)?;
-            let credit = general.resources().reserve(bytes, 0, 0).map_err(|error| {
-                RepositorySessionError::NativeWorkspace(
-                    format!("Source observation metadata reservation refused ({matching} demands, {roots} roots): {error:?}").into(),
-                )
-            })?;
+            let credit = reserve_native_storage(
+                general.resources(),
+                bytes,
+                RepositoryStorageStage::SourceObservation,
+                |error| {
+                    RepositorySessionError::NativeWorkspace(
+                        format!("Source observation metadata reservation refused ({matching} demands, {roots} roots): {error:?}").into(),
+                    )
+                },
+            )?;
             let mut rows = Vec::with_capacity(roots);
             for (row, count) in active.source_snapshots.iter().zip(per_root) {
                 if count != 0 {

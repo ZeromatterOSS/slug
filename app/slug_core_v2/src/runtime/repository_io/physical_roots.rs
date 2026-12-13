@@ -1214,12 +1214,13 @@ impl RepositoryMaterializer {
             && lower != 0
             && upper == Some(lower)
         {
-            super::reservations::reserve_capacity_exact(&mut rows, &mut credit, resources, lower)
-                .map_err(|_| {
-                RepositorySessionError::NativeWorkspace(
-                    format!("native observation input storage refused for {lower} rows").into(),
-                )
-            })?;
+            super::reservations::reserve_capacity_exact(
+                &mut rows,
+                &mut credit,
+                resources,
+                lower,
+                RepositoryStorageStage::ObservationDemandTable,
+            )?;
         }
         for demand in demands {
             if rows.len() == MAX_DEMANDS {
@@ -1233,16 +1234,8 @@ impl RepositoryMaterializer {
                     &mut credit,
                     resources,
                     MAX_DEMANDS,
-                )
-                .map_err(|_| {
-                    RepositorySessionError::NativeWorkspace(
-                        format!(
-                            "native observation input growth refused after {} rows",
-                            rows.len()
-                        )
-                        .into(),
-                    )
-                })?;
+                    RepositoryStorageStage::ObservationDemandTable,
+                )?;
             }
             rows.push(demand);
         }
@@ -1341,15 +1334,20 @@ impl RepositoryMaterializer {
                         "physical observation storage overflow".into(),
                     )
                 })?;
-            let credit = domain.reserve_observation(bytes).map_err(|_| {
-                let live = domain.resources().snapshot().retained_bytes;
-                RepositorySessionError::NativeWorkspace(
-                    format!(
-                        "physical observation reservation refused (roots={count}, matched={matched}, passthrough={passthrough}, requested_bytes={bytes}, live_bytes={live})"
+            let credit = reserve_native_storage(
+                domain.resources(),
+                bytes,
+                RepositoryStorageStage::PhysicalObservation,
+                |_| {
+                    let live = domain.resources().snapshot().retained_bytes;
+                    RepositorySessionError::NativeWorkspace(
+                        format!(
+                            "physical observation reservation refused (roots={count}, matched={matched}, passthrough={passthrough}, requested_bytes={bytes}, live_bytes={live})"
+                        )
+                        .into(),
                     )
-                    .into(),
-                )
-            })?;
+                },
+            )?;
             let mut rows = Vec::with_capacity(count);
             rows.extend(
                 state

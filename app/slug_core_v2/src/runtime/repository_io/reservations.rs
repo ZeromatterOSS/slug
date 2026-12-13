@@ -168,6 +168,13 @@ impl NativeSelectionDomain {
     ) -> Result<ResourceCredit, RepositorySessionError> {
         self.resources.reserve(bytes, 0, 0).map_err(|_| refusal())
     }
+    pub(super) fn reserve_acceptance_storage(
+        &self,
+        bytes: usize,
+        stage: RepositoryStorageStage,
+    ) -> Result<ResourceCredit, RepositorySessionError> {
+        reserve_native_storage(&self.resources, bytes, stage, |_| refusal())
+    }
     // Owners have already retired outside the actor mutex. These table locks
     // cover only dead Weak rows and their credits, as in ordinary reservation.
     // A poisoned table stays paid and unavailable to future reservations.
@@ -267,6 +274,7 @@ impl NativeSelectionDomain {
             capacity_credit,
             &self.resources,
             self.max_general_claims,
+            RepositoryStorageStage::GeneralClaimTable,
         )?;
         let mut name = String::with_capacity(128);
         name.push_str("/__slug_repositories__/v1/");
@@ -295,6 +303,7 @@ pub(super) fn reserve_capacity<T>(
     credit: &mut Option<ResourceCredit>,
     resources: &Arc<RepositoryRootResources>,
     max: usize,
+    stage: RepositoryStorageStage,
 ) -> Result<(), RepositorySessionError> {
     if rows.len() < rows.capacity() {
         return Ok(());
@@ -302,13 +311,13 @@ pub(super) fn reserve_capacity<T>(
     let capacity = rows
         .capacity()
         .checked_mul(2)
-        .ok_or_else(refusal)?
+        .ok_or(RepositorySessionError::NativeStorageRefused(stage))?
         .max(4)
         .min(max);
     if capacity <= rows.len() {
-        return Err(refusal());
+        return Err(RepositorySessionError::NativeStorageRefused(stage));
     }
-    reserve_capacity_exact(rows, credit, resources, capacity)
+    reserve_capacity_exact(rows, credit, resources, capacity, stage)
 }
 
 pub(super) fn reserve_capacity_exact<T>(
@@ -316,12 +325,14 @@ pub(super) fn reserve_capacity_exact<T>(
     credit: &mut Option<ResourceCredit>,
     resources: &Arc<RepositoryRootResources>,
     capacity: usize,
+    stage: RepositoryStorageStage,
 ) -> Result<(), RepositorySessionError> {
+    let refusal = || RepositorySessionError::NativeStorageRefused(stage);
     let bytes = capacity
         .checked_mul(std::mem::size_of::<T>())
         .and_then(|n| n.checked_add(64))
         .ok_or_else(refusal)?;
-    let next = resources.reserve(bytes, 0, 0).map_err(|_| refusal())?;
+    let next = reserve_native_storage(resources, bytes, stage, |_| refusal())?;
     let mut replacement = Vec::new();
     replacement
         .try_reserve_exact(capacity)
@@ -608,6 +619,7 @@ impl RepositoryMaterializer {
             &mut general.capacity_credit,
             &general.resources,
             general.limits.stage.max_roots(),
+            RepositoryStorageStage::GeneralReservationTable,
         )?;
         let reservation = Arc::new(
             RepositoryWorkspaceReservation::for_writer(
@@ -646,9 +658,12 @@ impl RepositoryMaterializer {
         scope: &Arc<SourceServiceScope>,
         previous: Option<&RepositoryMaterializationResultEpoch>,
     ) -> Result<RepositoryMaterializationResultEpoch, RepositorySessionError> {
+        use RepositorySessionError::AdoptWorkspaceRefused as Refused;
+        use WorkspaceAdoptionCheck as Check;
+
         self.check_command_acquisition(token, scope)?;
         if token != ticket.token {
-            return Err(refusal());
+            return Err(Refused(Check::TicketToken));
         }
         let request = sealed.request();
         let RepositoryMaterializationKind::GeneralWorkspace(realization) = &request.kind else {
@@ -659,12 +674,21 @@ impl RepositoryMaterializer {
             || request.id.canonical_repo != *ticket.reservation.repository()
             || realization.reservation() != &ticket.reservation
             || sealed.root().reservation() != &ticket.reservation
-            || !sealed
-                .root()
-                .matches_state(realization.final_state())
-                .map_err(|_| refusal())?
         {
-            return Err(refusal());
+            return Err(Refused(Check::RequestBinding));
+        }
+        if !sealed
+            .root()
+            .matches_state(realization.final_state())
+            .map_err(|error| {
+                native_storage_error(
+                    RepositoryStorageStage::AdoptWorkspaceStateComparison,
+                    error,
+                    |_| Refused(Check::FinalState),
+                )
+            })?
+        {
+            return Err(Refused(Check::FinalState));
         }
         let source_identity =
             slug_bzlmod_v2::source_preparation::general_workspace_source_identity(realization);
@@ -690,62 +714,92 @@ impl RepositoryMaterializer {
                 request.id.canonical_repo.clone(),
             ));
         }
-        let general = active.general.as_mut().ok_or_else(refusal)?;
-        if !Arc::ptr_eq(&general.scope, scope)
-            || general.lease != ticket.reservation.lease()
-            || general.published >= general.limits.publications
-        {
-            return Err(refusal());
+        let general = active
+            .general
+            .as_mut()
+            .ok_or(Refused(Check::GeneralSession))?;
+        if !Arc::ptr_eq(&general.scope, scope) {
+            return Err(Refused(Check::Scope));
+        }
+        if general.lease != ticket.reservation.lease() {
+            return Err(Refused(Check::Lease));
+        }
+        if general.published >= general.limits.publications {
+            return Err(Refused(Check::PublicationLimit));
         }
         let slot_index = general
             .slots
             .iter()
             .position(|slot| slot.reservation == ticket.reservation)
-            .ok_or_else(refusal)?;
-        if general.slots[slot_index].adopted
-            || !general.slots[slot_index]
-                .claim
-                .upgrade()
-                .is_some_and(|claim| Arc::ptr_eq(&claim, &ticket.claim))
-            || !sealed
-                .root()
-                .source_claim()
-                .is_some_and(|claim| Arc::ptr_eq(&claim, &ticket.claim))
+            .ok_or(Refused(Check::ReservationSlot))?;
+        if general.slots[slot_index].adopted {
+            return Err(Refused(Check::AlreadyAdopted));
+        }
+        if !general.slots[slot_index]
+            .claim
+            .upgrade()
+            .is_some_and(|claim| Arc::ptr_eq(&claim, &ticket.claim))
         {
-            return Err(refusal());
+            return Err(Refused(Check::ReservationClaim));
+        }
+        if !sealed
+            .root()
+            .source_claim()
+            .is_some_and(|claim| Arc::ptr_eq(&claim, &ticket.claim))
+        {
+            return Err(Refused(Check::SealedClaim));
         }
         // The materializer catalog also carries legacy materializations. Only
         // General publications spend this request's General slots.
         let remaining = general.limits.publications - general.published;
-        let root_capacity = plus(active.provisional_roots.len(), remaining)?;
-        let entry_capacity = plus(active.entries.len(), remaining)?;
+        let root_stage = RepositoryStorageStage::AdoptWorkspaceRootTable;
+        let entry_stage = RepositoryStorageStage::AdoptWorkspaceEntryTable;
+        let root_capacity = active
+            .provisional_roots
+            .len()
+            .checked_add(remaining)
+            .ok_or(RepositorySessionError::NativeStorageRefused(root_stage))?;
+        let entry_capacity = active
+            .entries
+            .len()
+            .checked_add(remaining)
+            .ok_or(RepositorySessionError::NativeStorageRefused(entry_stage))?;
         reserve_capacity(
             &mut active.provisional_roots,
             &mut general.root_credit,
             &general.resources,
             root_capacity,
+            root_stage,
         )?;
         reserve_capacity(
             &mut active.entries,
             &mut general.entry_credit,
             &general.resources,
             entry_capacity,
+            entry_stage,
         )?;
-        let count = active.entries.len().checked_add(1).ok_or_else(refusal)?;
-        let dynamic = cloned_epoch_dynamic_storage(&active.entries)?
-            .checked_add(cloned_materialization_dynamic_storage(
-                &request.id.canonical_repo,
-                &result,
-            )?)
-            .ok_or_else(refusal)?;
+        let projection_stage = RepositoryStorageStage::AdoptWorkspaceProjection;
+        let projection_refusal = || RepositorySessionError::NativeStorageRefused(projection_stage);
+        let count = active
+            .entries
+            .len()
+            .checked_add(1)
+            .ok_or_else(projection_refusal)?;
+        let dynamic = cloned_epoch_dynamic_storage(&active.entries)
+            .map_err(|_| projection_refusal())?
+            .checked_add(
+                cloned_materialization_dynamic_storage(&request.id.canonical_repo, &result)
+                    .map_err(|_| projection_refusal())?,
+            )
+            .ok_or_else(projection_refusal)?;
         let peak = count
             .checked_mul(16 * std::mem::size_of::<RepositoryMaterializationEpochEntry>() + 4096)
             .and_then(|n| n.checked_add(dynamic))
-            .ok_or_else(refusal)?;
-        let _projection = general
-            .resources
-            .reserve(peak, 0, 0)
-            .map_err(|_| refusal())?;
+            .ok_or_else(projection_refusal)?;
+        let _projection =
+            reserve_native_storage(&general.resources, peak, projection_stage, |_| {
+                projection_refusal()
+            })?;
         let entry = RepositoryMaterializationEpochEntry {
             request: request.clone(),
             result,

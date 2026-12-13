@@ -479,12 +479,27 @@ fn repository_error(error: &crate::runtime::repository_io::RepositorySessionErro
         E::InvalidRetainedRoot(_) => "invalid_retained_root",
         E::NativeObservation(_) => "native_observation",
         E::NativeWorkspace(_) => "native_workspace",
+        E::NativeStorageLimit { .. } => "native_storage_limit",
+        E::NativeStorageRefused(_) => "native_storage_refused",
+        E::AdoptWorkspaceRefused(_) => "adopt_workspace_refused",
         E::InvalidImageAuthority => "invalid_image_authority",
         E::SourceService(_) => "source_service",
     };
     let detail = match error {
         E::SourceService(e) => Some(json!({"code":format!("{e:?}")})),
         E::NativeWorkspace(message) => Some(json!({"reason":reason(message)})),
+        E::NativeStorageLimit {
+            stage,
+            bank,
+            used,
+            requested,
+            limit,
+        } => Some(json!({
+            "stage": format!("{stage:?}"), "bank": format!("{bank:?}"),
+            "used": used, "requested": requested, "limit": limit,
+        })),
+        E::NativeStorageRefused(stage) => Some(json!({"stage":format!("{stage:?}")})),
+        E::AdoptWorkspaceRefused(check) => Some(json!({"check":format!("{check:?}")})),
         E::ConflictingRequest(repo)
         | E::NonSuccessSelection(repo)
         | E::UnknownSelection(repo)
