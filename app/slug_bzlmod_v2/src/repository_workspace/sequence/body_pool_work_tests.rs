@@ -125,6 +125,101 @@ fn body_lookup_capacity_counts_allocations_across_repeated_state_references() {
 }
 
 #[test]
+fn archive_successor_file_uses_the_exact_fresh_body_index_peak() {
+    use crate::GeneratedRepositoryArchiveEffect;
+    use crate::GeneratedRepositoryArchiveFormat;
+
+    let genesis = initial();
+    let archive = RepositoryWorkspaceOperation::Archive(
+        GeneratedRepositoryArchiveEffect::new(
+            Arc::from(["https://example.invalid/completion.tar.gz".into()]),
+            Some([17; 32]),
+            "".into(),
+            GeneratedRepositoryArchiveFormat::TarGz,
+            "".into(),
+            "".into(),
+        )
+        .unwrap(),
+    );
+    let mut entries = vec![root()];
+    for index in 0..91 {
+        entries.push(
+            RepositoryWorkspaceEntry::new(
+                format!("file-{index:02}").into(),
+                0o644,
+                RepositoryWorkspaceNode::File(vec![index as u8].into()),
+            )
+            .unwrap(),
+        );
+    }
+    let prior = genesis
+        .complete(
+            genesis.request(archive).unwrap(),
+            RepositoryWorkspaceResult::Archive([17; 32]),
+            RepositoryWorkspaceMode::Archive,
+            entries,
+        )
+        .unwrap();
+    let body = RepositoryWorkspaceBody::from(vec![0xfe]);
+    let request = prior
+        .request(RepositoryWorkspaceOperation::File {
+            path: "next".into(),
+            body: body.clone(),
+            mode: 0o644,
+        })
+        .unwrap();
+    let result = RepositoryWorkspaceResult::Unit;
+    let mode = RepositoryWorkspaceMode::Archive;
+    let mut entries = prior.current().entries().to_vec();
+    entries.push(
+        RepositoryWorkspaceEntry::new("next".into(), 0o644, RepositoryWorkspaceNode::File(body))
+            .unwrap(),
+    );
+    let (_, refs, scratch) = prior
+        .completion_metadata(
+            &request,
+            &result,
+            mode,
+            &entries,
+            prior.reservation.limits,
+            REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
+        )
+        .unwrap();
+    assert_eq!(refs, 184);
+    assert!(scratch < 29_291);
+    assert!(allocate_body_indexes::<RepositoryWorkspaceBody>(refs, scratch - 1).is_err());
+    let borrowed = body_index_scratch::<&RepositoryWorkspaceBody>(refs).unwrap();
+    assert!(allocate_body_indexes::<&RepositoryWorkspaceBody>(refs, borrowed - 1).is_err());
+    assert!(allocate_body_indexes::<&RepositoryWorkspaceBody>(refs, borrowed).is_ok());
+
+    let accepted = prior.complete(request.clone(), result.clone(), mode, entries.clone())
+        .unwrap();
+    let mut tight = prior.reservation.limits;
+    tight.metadata_bytes = accepted.retention.metadata_bytes + scratch - 1;
+    assert_eq!(
+        prior.complete_with_budget(
+            request.clone(), result.clone(), mode, entries.clone(), tight,
+            REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
+        ),
+        Err(RepositoryWorkspaceError::RetentionLimit),
+    );
+    tight.metadata_bytes += 1;
+    let exact = prior.complete_with_budget(
+        request, result, mode, entries, tight, REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
+    ).unwrap();
+    assert_eq!(exact, accepted);
+    for (before, after) in prior.current().entries().iter().zip(exact.current().entries()).skip(1) {
+        let (RepositoryWorkspaceNode::File(before), RepositoryWorkspaceNode::File(after)) =
+            (before.node(), after.node())
+        else {
+            panic!("missing observed regular file");
+        };
+        assert!(before.ptr_eq(after));
+    }
+    assert_eq!(exact.retention.body_allocations, 92);
+}
+
+#[test]
 fn raw_equal_distinct_initial_and_history_edges_select_actual_first_pool_key() {
     for with_initial in [false, true] {
         let mut old = write(&initial(), vec![7; BYTES].into());

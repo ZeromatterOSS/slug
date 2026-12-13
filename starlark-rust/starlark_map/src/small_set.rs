@@ -98,6 +98,15 @@ impl<T> SmallSet<T> {
         Self(SmallMap::with_capacity(n))
     }
 
+    /// Reserve an empty set after admitting its exact allocation and initialization.
+    #[doc(hidden)]
+    pub fn try_with_capacity_bounded<E>(
+        count: usize,
+        charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
+    ) -> Result<Self, BoundedMapError<E>> {
+        SmallMap::try_with_capacity_bounded(count, charge).map(Self)
+    }
+
     /// Reserve capacity for at least `additional` more elements to be inserted.
     #[inline]
     pub fn reserve(&mut self, additional: usize) {

@@ -187,7 +187,8 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         }
     };
     let provisional = capture();
-    let room = successor - reused + scratch + 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let decoder_bytes = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let room = successor - reused + scratch + decoder_bytes;
     let limit = 256 * 1024 * 1024;
     let _fill = bank
         .reserve(limit - bank.snapshot().retained_bytes - room, 0, 0)
@@ -199,7 +200,12 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         None,
         &|| true,
         Some(&mut previous),
-        |_| Err(PhysicalRootError::Reservation),
+        |_| {
+            // The complete operation filled the bank. Both workspaces must
+            // have retired before validation can refuse the successor.
+            assert_eq!(bank.snapshot().retained_bytes, limit - scratch - decoder_bytes);
+            Err(PhysicalRootError::Reservation)
+        },
     );
     assert!(matches!(failure, Err(PhysicalRootError::Reservation)));
     assert_eq!(previous.bytes.charged_bytes(), original);
@@ -226,6 +232,126 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
     assert!(transcript.shares_completed_history(next.transcript()));
     assert_eq!(next.credit.bytes.charged_bytes(), successor);
     assert_eq!(previous.bytes.charged_bytes(), original - reused);
+}
+
+#[test]
+fn completed_execute_snapshot_owns_both_streams_before_capture_credit_retires() {
+    use slug_bzlmod_v2::HostRepositoryLabelPathValue;
+    use slug_bzlmod_v2::RepositoryEnvironmentSnapshot;
+    use slug_bzlmod_v2::RepositoryExecuteResult;
+    use slug_bzlmod_v2::RepositoryWorkspaceArgument;
+    use slug_bzlmod_v2::RepositoryWorkspaceExecute;
+    use slug_bzlmod_v2::RepositoryWorkspaceReadViewManifest;
+
+    let selected = reservation(Path::new("/absent/execute-stream-custody"), 240);
+    let transcript = RepositoryWorkspaceTranscript::new(selected.clone(), 0o755).unwrap();
+    let request = transcript
+        .request(RepositoryWorkspaceOperation::Execute(
+            RepositoryWorkspaceExecute::new(
+                Arc::from([RepositoryWorkspaceArgument::String("fixture".into())]),
+                RepositoryEnvironmentSnapshot::empty(),
+                Default::default(),
+                600,
+                true,
+                HostRepositoryLabelPathValue::new(
+                    selected.display_root().clone(),
+                    PathObservationNamespace::Materialization(selected.instance()),
+                )
+                .unwrap(),
+                RepositoryWorkspaceReadViewManifest::empty(&selected),
+            )
+            .unwrap(),
+        ))
+        .unwrap();
+    let make_result = |stdout, stderr| {
+        RepositoryWorkspaceResult::Execute(RepositoryExecuteResult::new(7, stdout, stderr))
+    };
+    let scope = scope();
+    let bank = resources();
+    let baseline = bank.snapshot().retained_bytes;
+    let stream_bytes = body_bytes(41).unwrap() + body_bytes(67).unwrap();
+    let output_credit = bank.reserve(stream_bytes, 0, 0).unwrap();
+    let stdout: Arc<[u8]> = Arc::from([0x9e; 41].as_slice());
+    let stderr: Arc<[u8]> = Arc::from([0xb7; 67].as_slice());
+    let stdout_owner = Arc::downgrade(&stdout);
+    let stderr_owner = Arc::downgrade(&stderr);
+    let result = make_result(stdout, stderr);
+    let entries = transcript.current().entries();
+    let forecast = |result| {
+        transcript
+            .completion_body_covered_storage_parts(
+                &request,
+                result,
+                RepositoryWorkspaceMode::Process,
+                entries,
+            )
+            .unwrap()
+            .0
+            .owned_bytes()
+    };
+    let storage = forecast(&result);
+    assert_eq!(
+        storage - forecast(&make_result(Arc::from([]), Arc::from([]))),
+        stream_bytes - 2 * body_bytes(0).unwrap(),
+    );
+
+    let header = std::mem::size_of::<CreditedWorkspaceTranscript>();
+    let mut previous = bank
+        .reserve(transcript.body_covered_storage_partition().unwrap().owned_bytes() + header, 0, 0)
+        .unwrap();
+    let captured = CapturedWorkspaceSnapshot {
+        entries: entries.to_vec(),
+        mode: RepositoryWorkspaceMode::Process,
+        prior: transcript.current(),
+        resources: bank.clone(),
+        scope: scope.clone(),
+        body_candidates: Some(
+            NativeBodyLedger::new(&bank, &scope, &selected, &|| true)
+                .unwrap()
+                .candidates()
+                .unwrap(),
+        ),
+        credit: bank.reserve(1024, 0, 0).unwrap(),
+    };
+    let completed = captured
+        .complete_with_previous_credit(
+            &transcript,
+            request,
+            result,
+            Some(NativeReadViewDependencies::empty(&bank, 0).unwrap()),
+            &|| true,
+            Some(&mut previous),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(completed.credit.bytes.charged_bytes(), storage + header);
+
+    const LIMIT: usize = 256 * 1024 * 1024;
+    let pressure = bank.reserve(LIMIT - bank.snapshot().retained_bytes, 0, 0).unwrap();
+    assert!(bank.reserve(stream_bytes, 0, 0).is_err());
+    drop(output_credit);
+    let RepositoryWorkspaceResult::Execute(accepted) = completed.transcript().records()[0].result()
+    else {
+        panic!("missing accepted Execute");
+    };
+    assert!(Arc::ptr_eq(accepted.stdout_arc(), &stdout_owner.upgrade().unwrap()));
+    assert!(Arc::ptr_eq(accepted.stderr_arc(), &stderr_owner.upgrade().unwrap()));
+    assert_eq!(accepted.stdout(), &[0x9e; 41]);
+    assert_eq!(accepted.stderr(), &[0xb7; 67]);
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(stream_bytes, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1
+    ));
+    drop(extra);
+    let lease_work = bank.reserve(stream_bytes, 0, 0).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop((lease_work, pressure, completed, transcript, previous));
+    assert!(stdout_owner.upgrade().is_none());
+    assert!(stderr_owner.upgrade().is_none());
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
 #[test]

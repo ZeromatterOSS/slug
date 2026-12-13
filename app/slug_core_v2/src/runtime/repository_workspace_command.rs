@@ -1981,31 +1981,7 @@ impl RepositoryWorkspaceCommand {
         if !self.source_dependencies.covers_request(&request) {
             return Err(PhysicalRootError::Reservation);
         }
-        let credit = self.resources.reserve(
-            add(
-                arc_bytes::<RepositoryWorkspaceRequest>()?,
-                add(
-                    std::mem::size_of::<NativeProcessAdmission>(),
-                    covered.owned_bytes(),
-                )?,
-            )?,
-            0,
-            0,
-        )?;
-        let expected = self
-            .epoch()
-            .request_at(
-                request.reservation(),
-                request.index(),
-                request.operation().clone(),
-            )
-            .map_err(PhysicalRootError::Protocol)?;
-        if expected != *request {
-            return Err(PhysicalRootError::Protocol(
-                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
-            ));
-        }
-        drop(expected);
+        let credit = Self::admit_execute_request_comparison(self.epoch(), &self.resources, &covered)?;
         let _scratch = self.resources.reserve(IO_SCRATCH, 3, 0)?;
         root.builder.check_writable_backing()?;
         let io = RootIo::new(
@@ -2029,6 +2005,33 @@ impl RepositoryWorkspaceCommand {
             _credit: credit,
         })
     }
+    /// Preserve the original comparison peak, then keep only the admission
+    /// control. The original covered request already owns its allocation credit.
+    fn admit_execute_request_comparison(
+        epoch: &RepositoryWorkspaceEpoch,
+        resources: &Arc<RepositoryRootResources>,
+        covered: &CoveredWorkspaceRequest,
+    ) -> Result<ResourceCredit, PhysicalRootError> {
+        let request = covered.request();
+        let control = std::mem::size_of::<NativeProcessAdmission>();
+        let mut credit = resources.reserve(
+            add(arc_bytes::<RepositoryWorkspaceRequest>()?, add(control, covered.owned_bytes())?)?,
+            0,
+            0,
+        )?;
+        let expected = epoch
+            .request_at(request.reservation(), request.index(), request.operation().clone())
+            .map_err(PhysicalRootError::Protocol)?;
+        if expected != *request {
+            return Err(PhysicalRootError::Protocol(
+                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+            ));
+        }
+        drop(expected);
+        credit.shrink_retained_to(control)?;
+        Ok(credit)
+    }
+
     /// A metadata-only success or matching final tree cannot adopt a root.
     #[cfg(test)]
     pub(in crate::runtime) fn seal_for_materialization(
@@ -2430,6 +2433,8 @@ impl NativeProcessAdmission {
             &scope,
             &|| true,
         )?;
+        // The accepted record now owns both streams and their retained debit.
+        drop(output_credit);
         let lease = pending
             .accept(
                 super::super::mount_lease::QuiescedMountCompletion::from_reaped_record(
@@ -2443,7 +2448,6 @@ impl NativeProcessAdmission {
         self.command.roots[self.slot].progress = Some(progress);
         self.command.roots[self.slot].lease = Some(lease);
         self.command.publish(self.slot, &scope, &|| true)?;
-        drop(output_credit);
         Ok(self.command)
     }
     pub(in crate::runtime::repository_physical_root) fn builder(

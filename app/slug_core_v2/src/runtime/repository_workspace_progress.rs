@@ -48,8 +48,8 @@ impl IncomingOperation {
     }
 }
 
-enum CompletedWrites<'working> {
-    Archive(archive::ArchiveWriteReceipt<'working>),
+enum CompletedWrites {
+    Archive(archive::ArchiveWriteReceipt),
     Filesystem(command::ArchiveWriteOrigin),
 }
 
@@ -288,9 +288,8 @@ impl RepositoryWorkspaceProgress {
             scope,
             active,
         )?;
-        // Replay is complete. Extraction and capture carry their own scratch.
-        // The receipt borrows the idle allowance through capture and drops
-        // before transcript completion uses it again.
+        // Replay is complete. The write receipt takes the former comparison
+        // allowance through capture. Transcript completion admits its own scratch.
         let (result, writes) = capture.extract(
             &self.builder,
             &mut self.decoded,
@@ -298,7 +297,7 @@ impl RepositoryWorkspaceProgress {
             active,
             write_origin,
             accepted.as_deref(),
-            &semantic_working,
+            semantic_working,
         )?;
         self.complete_snapshot(
             incoming,
@@ -316,7 +315,7 @@ impl RepositoryWorkspaceProgress {
         result: RepositoryWorkspaceResult,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
-        writes: Option<CompletedWrites<'_>>,
+        writes: Option<CompletedWrites>,
         mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
     ) -> Result<Self, PhysicalRootError> {
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -370,6 +369,7 @@ impl RepositoryWorkspaceProgress {
         .map_err(|error| {
             error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SnapshotCapture)
         })?;
+        // The archive bitmap and its credit retire before record admission.
         drop(writes);
         #[cfg(all(test, feature = "native-probe-observer"))]
         drop(capture);

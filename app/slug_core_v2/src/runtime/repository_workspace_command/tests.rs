@@ -275,6 +275,81 @@ fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
 }
 
 #[test]
+fn later_archive_write_receipt_retires_decoder_credit_before_record_admission() {
+    use slug_bzlmod_v2::RepositoryWorkspaceBody;
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+
+    use crate::runtime::repository_generated_archive::RootedArchiveWrites;
+
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 1, ARCHIVE_BYTES).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let backing = RepositoryRootBacking::new(&bank, RepositoryWorkspaceMode::Archive).unwrap();
+    let reservation = reservation(Path::new("/__slug_repositories__/later_archive_credit"), 34);
+    let initial = RepositoryWorkspaceTranscript::new(reservation, 0o755).unwrap();
+    let body = RepositoryWorkspaceBody::from_arc(Arc::from(b"fixture".as_slice()));
+    let request = initial
+        .request(RepositoryWorkspaceOperation::File {
+            path: "existing".into(),
+            body: body.clone(),
+            mode: 0o644,
+        })
+        .unwrap();
+    let mut entries = initial.current().entries().to_vec();
+    entries.push(
+        RepositoryWorkspaceEntry::new("existing".into(), 0o644, RepositoryWorkspaceNode::File(body))
+            .unwrap(),
+    );
+    let prior = initial
+        .complete(request, RepositoryWorkspaceResult::Unit, RepositoryWorkspaceMode::Archive, entries)
+        .unwrap();
+    // A pure receipt fixture. No descriptor, mount or filesystem authority.
+    let origin = || ArchiveWriteOrigin {
+        root: RootIdentity { device: 1, inode: 2, mount: 3 },
+        backing: backing.clone(),
+        predecessor: prior.current().clone(),
+        index: prior.records().len(),
+    };
+    let before_receipt = bank.snapshot().retained_bytes;
+    let one = bank.reserve(1, 0, 0).unwrap();
+    assert!(archive::ArchiveWriteReceipt::new(origin(), None, one).is_none());
+    assert_eq!(bank.snapshot().retained_bytes, before_receipt);
+
+    let decoder_bytes = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let working = bank.reserve(decoder_bytes, 0, 0).unwrap();
+    let receipt = archive::ArchiveWriteReceipt::new(origin(), None, working).unwrap();
+    assert!(receipt.untouched(1));
+    receipt.opened("existing");
+    assert!(!receipt.untouched(1));
+
+    let pressure = bank.reserve(LIMIT - bank.snapshot().retained_bytes, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(decoder_bytes, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used == limit && requested == decoder_bytes as u64
+    ));
+    drop(receipt);
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(decoder_bytes, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1
+    ));
+    drop(extra);
+    let completion = bank.reserve(decoder_bytes, 0, 0).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop((completion, pressure, backing));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+    assert_eq!(bank.snapshot().backing_bytes, 0);
+}
+
+#[test]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn process_job_drain_closes_admission_and_wakes_only_after_the_last_job() {
     use std::future::Future;
@@ -443,6 +518,71 @@ fn write_one(
             &|| true,
         )
         .unwrap()
+}
+
+#[test]
+fn execute_comparison_retires_only_its_temporary_request_credit() {
+    let selected = reservation(Path::new("/__slug_repositories__/execute_credit"), 35);
+    let fresh = || {
+        RepositoryWorkspaceEpoch::fresh(
+            selected.workspace().clone(),
+            selected.lease(),
+            selected.limits(),
+        )
+        .unwrap()
+    };
+    let epoch = fresh().reserve(selected.clone(), 0o755).unwrap();
+    let wrong = fresh().reserve(selected.clone(), 0o700).unwrap();
+    let incoming = RepositoryWorkspaceTranscript::new(selected.clone(), 0o755)
+        .unwrap()
+        .request(execute(&selected))
+        .unwrap();
+    let predecessor = Arc::downgrade(incoming.predecessor());
+    assert!(!Arc::ptr_eq(
+        incoming.predecessor(),
+        epoch.transcripts().unwrap()[0].current(),
+    ));
+
+    const LIMIT: usize = 64 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let covered = CoveredWorkspaceRequest::empty(incoming, &bank).unwrap();
+    let covered_live = bank.snapshot().retained_bytes;
+    let control = std::mem::size_of::<NativeProcessAdmission>();
+    let comparison = arc_bytes::<RepositoryWorkspaceRequest>().unwrap() + covered.owned_bytes();
+    let pressure = bank.reserve(LIMIT - covered_live - control - comparison, 0, 0).unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        RepositoryWorkspaceCommand::admit_execute_request_comparison(&epoch, &bank, &covered),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1 && requested == (control + comparison) as u64
+    ));
+    drop(extra);
+    assert!(matches!(
+        RepositoryWorkspaceCommand::admit_execute_request_comparison(&wrong, &bank, &covered),
+        Err(PhysicalRootError::Protocol(
+            slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+        ))
+    ));
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT - control - comparison);
+
+    let admission =
+        RepositoryWorkspaceCommand::admit_execute_request_comparison(&epoch, &bank, &covered)
+            .unwrap();
+    assert_eq!(admission.retained_bytes_for_test(), control);
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT - comparison);
+    let later = bank.reserve(comparison, 0, 0).unwrap();
+    assert!(bank.reserve(1, 0, 0).is_err());
+    drop((later, pressure, admission));
+    assert_eq!(bank.snapshot().retained_bytes, covered_live);
+    assert!(predecessor.upgrade().is_some());
+    drop(covered);
+    assert!(predecessor.upgrade().is_none());
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
 #[test]

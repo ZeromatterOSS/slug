@@ -18,20 +18,48 @@ mod body_pool_work;
 #[cfg(test)]
 mod body_pool_work_tests;
 
+const BODY_INDEX_CONTROL_BYTES: usize = 1024;
+type BodyIndexes<Key> = (
+    SmallMap<Key, ()>,
+    SmallSet<RepositoryWorkspaceBodyAllocation>,
+);
+
 fn body_index_scratch<Key>(capacity: usize) -> Result<usize, RepositoryWorkspaceError> {
-    // Cover the entry/hash arrays, optional hashbrown indices and rounding
-    // for the body index and the allocation-identity set. Callers also check
-    // the actual borrowed capacities before filling either container.
+    let bytes = |layout: Option<usize>| layout.ok_or(RepositoryWorkspaceError::RetentionLimit);
     add(
-        capacity
-            .checked_mul(
-                8 * (std::mem::size_of::<(Key, ())>()
-                    + std::mem::size_of::<RepositoryWorkspaceBodyAllocation>()
-                    + 16),
-            )
-            .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-        1024,
+        add(
+            bytes(SmallMap::<Key, ()>::storage_bytes_for_capacity(capacity))?,
+            bytes(
+                SmallMap::<RepositoryWorkspaceBodyAllocation, ()>::storage_bytes_for_capacity(
+                    capacity,
+                ),
+            )?,
+        )?,
+        BODY_INDEX_CONTROL_BYTES,
     )
+}
+
+fn allocate_body_indexes<Key>(
+    capacity: usize,
+    scratch: usize,
+) -> Result<BodyIndexes<Key>, RepositoryWorkspaceError> {
+    let mut remaining = scratch
+        .checked_sub(BODY_INDEX_CONTROL_BYTES)
+        .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+    let mut charge = |_, bytes| -> Result<(), RepositoryWorkspaceError> {
+        remaining = remaining
+            .checked_sub(bytes)
+            .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
+        Ok(())
+    };
+    let contents = SmallMap::try_with_capacity_bounded(capacity, &mut charge)
+        .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
+    let seen = SmallSet::try_with_capacity_bounded(capacity, &mut charge)
+        .map_err(|_| RepositoryWorkspaceError::RetentionLimit)?;
+    if remaining != 0 || contents.capacity() != capacity || seen.capacity() != capacity {
+        return Err(RepositoryWorkspaceError::RetentionLimit);
+    }
+    Ok((contents, seen))
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Allocative, dupe::Dupe)]
@@ -906,8 +934,8 @@ impl RepositoryWorkspaceTranscript {
             budget,
             process_body_limit,
         )?;
-        let mut pool: SmallMap<RepositoryWorkspaceBody, ()> = SmallMap::with_capacity(refs);
-        let mut seen: SmallSet<RepositoryWorkspaceBodyAllocation> = SmallSet::with_capacity(refs);
+        let (mut pool, mut seen) =
+            allocate_body_indexes::<RepositoryWorkspaceBody>(refs, scratch)?;
         let mut foreign_count = false;
         self.visit_bodies(&mut |body| {
             let allocation = body.allocation_identity();
@@ -924,18 +952,11 @@ impl RepositoryWorkspaceTranscript {
         if foreign_count || seen.len() != self.retention.body_allocations {
             return Err(RepositoryWorkspaceError::RetentionLimit);
         }
-        let actual = add(
-            pool.retained_storage_bytes_upper_bound()
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-            seen.retained_storage_bytes_upper_bound()
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-        )?;
-        if actual > scratch {
-            return Err(RepositoryWorkspaceError::RetentionLimit);
-        }
         // Initial seen entries may name equal foreign allocations whose keys
         // pool.insert did not retain. Only pool-owned canonical keys witness
         // reuse; their strong Arcs prevent address reuse throughout completion.
+        // Clearing retains the fresh capacity and resets the index's slots.
+        // Every incoming reference can add at most one key to each table.
         seen.clear();
         for body in pool.keys() {
             seen.insert(body.allocation_identity());
@@ -1943,18 +1964,8 @@ impl RepositoryWorkspaceEpoch {
             return Err(RepositoryWorkspaceError::Revoked);
         }
         let capacity = total.body_allocations;
-        let mut seen = SmallSet::with_capacity(capacity);
-        let mut contents = SmallSet::with_capacity(capacity);
-        let index_bytes = add(
-            seen.retained_storage_bytes_upper_bound()
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-            contents
-                .retained_storage_bytes_upper_bound()
-                .ok_or(RepositoryWorkspaceError::RetentionLimit)?,
-        )?;
-        if index_bytes > index_scratch {
-            return Err(RepositoryWorkspaceError::RetentionLimit);
-        }
+        let (mut contents, mut seen) =
+            allocate_body_indexes::<&'a RepositoryWorkspaceBody>(capacity, index_scratch)?;
         let mut remaining = active.limits.archive_body_bytes;
         let mut visit = |body: &'a RepositoryWorkspaceBody| {
             let allocation = body.allocation_identity();
@@ -1986,7 +1997,7 @@ impl RepositoryWorkspaceEpoch {
                 remaining = remaining
                     .checked_sub(body.len() as u64)
                     .ok_or(RepositoryWorkspaceError::RetentionLimit)?;
-                contents.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, body));
+                contents.insert_hashed_unique_unchecked(Hashed::new_unchecked(hash, body), ());
             }
             Ok(())
         };

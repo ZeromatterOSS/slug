@@ -41,18 +41,19 @@ const CAPTURE_SCRATCH: usize = CHUNK_BYTES + 2 * 4096 + 4 * std::mem::size_of::<
 
 /// Actual rooted regular-file opens on one exact, exclusively owned predecessor.
 /// The archive producer returns this only after the complete mutation succeeds.
-pub(super) struct ArchiveWriteReceipt<'working> {
+pub(super) struct ArchiveWriteReceipt {
     origin: ArchiveWriteOrigin,
     opened: Vec<Cell<u64>>,
     emissions: Option<archive_emission::ArchiveEmissions>,
-    _working: &'working resources::ResourceCredit,
+    // Release the repurposed replay workspace after the receipt and bitmap.
+    _working: resources::ResourceCredit,
 }
 
-impl<'working> ArchiveWriteReceipt<'working> {
-    fn new(
+impl ArchiveWriteReceipt {
+    pub(super) fn new(
         origin: ArchiveWriteOrigin,
         emissions: Option<archive_emission::ArchiveEmissions>,
-        working: &'working resources::ResourceCredit,
+        working: resources::ResourceCredit,
     ) -> Option<Self> {
         let entries = origin.entry_count();
         if entries > snapshot::ARCHIVE_ENTRY_LIMIT {
@@ -103,7 +104,7 @@ impl<'working> ArchiveWriteReceipt<'working> {
     }
 }
 
-impl crate::runtime::repository_generated_archive::RootedArchiveWrites for ArchiveWriteReceipt<'_> {
+impl crate::runtime::repository_generated_archive::RootedArchiveWrites for ArchiveWriteReceipt {
     fn opened(&self, path: &str) {
         self.record_open(path);
     }
@@ -422,7 +423,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         })
     }
 
-    pub(super) fn extract<'working>(
+    pub(super) fn extract(
         self,
         builder: &RepositoryPhysicalRootBuilder,
         aggregate_decoded: &mut u64,
@@ -430,14 +431,8 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
         active: &dyn Fn() -> bool,
         write_origin: Option<ArchiveWriteOrigin>,
         accepted: Option<&AcceptedBodyComparison<'_>>,
-        semantic_working: &'working resources::ResourceCredit,
-    ) -> Result<
-        (
-            RepositoryWorkspaceResult,
-            Option<ArchiveWriteReceipt<'working>>,
-        ),
-        PhysicalRootError,
-    > {
+        semantic_working: resources::ResourceCredit,
+    ) -> Result<(RepositoryWorkspaceResult, Option<ArchiveWriteReceipt>), PhysicalRootError> {
         self.check_scope(scope, active)?;
         if self.request.reservation().as_ref() != builder.reservation.as_ref() {
             return Err(PhysicalRootError::Reservation);
@@ -458,6 +453,7 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
             });
             ArchiveWriteReceipt::new(origin, emissions, semantic_working)
         } else {
+            drop(semantic_working);
             None
         };
         let io = RootIo::new(&builder.file, io_limits(builder.mode, &builder.reservation))?;

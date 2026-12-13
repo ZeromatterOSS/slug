@@ -38,11 +38,11 @@ enum WriteFootprint<'a> {
     ReadOnly,
     Leaf(&'a str),
     Subtree(&'a str),
-    Opened(&'a archive::ArchiveWriteReceipt<'a>),
+    Opened(&'a archive::ArchiveWriteReceipt),
 }
 
 impl<'a> SnapshotWriteProof<'a> {
-    pub(super) fn archive(receipt: &'a archive::ArchiveWriteReceipt<'a>) -> Self {
+    pub(super) fn archive(receipt: &'a archive::ArchiveWriteReceipt) -> Self {
         Self {
             origin: receipt.origin(),
             footprint: WriteFootprint::Opened(receipt),
@@ -172,6 +172,7 @@ impl CapturedWorkspaceSnapshot<'_> {
     /// `previous_credit` belongs to this exact transcript's native progress.
     /// Leave it fully owned by the caller until the successor and its last
     /// validation are complete. A caller must immediately replace that progress.
+    /// `validate` may inspect body identities and stored bytes without decoding.
     pub(super) fn complete_with_previous_credit(
         self,
         transcript: &RepositoryWorkspaceTranscript,
@@ -309,6 +310,9 @@ impl CapturedWorkspaceSnapshot<'_> {
             )
             .map_err(PhysicalRootError::Protocol)?;
         drop(completion_scratch);
+        // Completion owns the last decoder use. The following ledger admission
+        // visits allocation identities, so its tables need no decoder credit.
+        drop(input.body_working.take());
         if previous_credit.is_some() && !transcript.shares_completed_history(&completed) {
             return Err(PhysicalRootError::Reservation);
         }
