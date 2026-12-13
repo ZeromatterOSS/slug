@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
+use slug_analysis_v2::ConfiguredBuildInfoActionView;
 use slug_analysis_v2::ConfiguredRunfilesSupportActionView;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::BuildInfoTransformKind;
-use slug_build_api_v2::BuildInfoTransformSpec;
 use slug_build_api_v2::RunfilesConflictPolicy;
 use slug_build_api_v2::RunfilesLayout;
 use slug_build_api_v2::RunfilesLayoutDiagnostic;
@@ -99,7 +99,7 @@ pub(super) enum FileActionFields<'a> {
         /// The SourceSymlinkManifest's accepted, typed logical layout.
         layout: Option<&'a RunfilesLayout<'a>>,
     },
-    BuildInfo(&'a BuildInfoTransformSpec),
+    BuildInfo(ConfiguredBuildInfoActionView<'a>),
 }
 
 /// `ordinal` joins the declaration receipt before family/mnemonic filtering.
@@ -267,7 +267,13 @@ pub(super) fn write_file_action_fields(
             writer.record(10, |row| row.field(1, |value| value.u32(ordinal)))?;
             None
         }
-        FileActionFields::BuildInfo(spec) => {
+        FileActionFields::BuildInfo(view) => {
+            let spec = view.spec();
+            let properties = &view
+                .context()
+                .platform_fact()
+                .expect("checked effective platform")
+                .exec_properties;
             writer.record(8, |row| {
                 row.field(1, |value| value.u32(ordinal))?;
                 row.field(2, |value| {
@@ -277,7 +283,13 @@ pub(super) fn write_file_action_fields(
                     })
                 })?;
                 row.field(3, |value| value.boolean(spec.is_volatile()))?;
-                row.field(4, |value| value.boolean(spec.execute_unconditionally()))
+                row.field(4, |value| value.boolean(spec.execute_unconditionally()))?;
+                if !properties.is_empty() {
+                    row.field(5, |value| {
+                        pairs(value, properties.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+                    })?;
+                }
+                Ok(())
             })?;
             Some(BuildInfoCallbackAndContents)
         }

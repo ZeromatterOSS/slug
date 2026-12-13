@@ -333,7 +333,7 @@ fn append_actions<'a>(
             let view = ConfiguredBuildInfoActionView::from_configured_action(action, workspace)?;
             append_build_info(output, view)?;
             if let Some(fields) = fields.as_deref_mut() {
-                fields.file(FileActionFields::BuildInfo(view.spec()));
+                fields.file(FileActionFields::BuildInfo(view));
             }
         } else if action.cpp_compile_spec().is_some() {
             append_cpp_compile(

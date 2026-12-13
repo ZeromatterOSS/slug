@@ -351,20 +351,29 @@ fn build_info_node(
     specs: Vec<ActionSpec>,
     resolved: bool,
 ) -> Arc<ConfiguredNodeResult> {
+    let platform = resolved.then(|| PlatformSemanticFact {
+        exec_properties: Arc::from([
+            ("a".into(), "a value".into()),
+            ("z".into(), "z value".into()),
+        ]),
+        missing_toolchain_error: None,
+    });
+    build_info_node_with_platform(original, specs, platform)
+}
+
+fn build_info_node_with_platform(
+    original: &ConfiguredNodeResult,
+    specs: Vec<ActionSpec>,
+    platform: Option<PlatformSemanticFact>,
+) -> Arc<ConfiguredNodeResult> {
     let key = original.configured_target_key().unwrap().clone();
     let previous = original.actions()[0].context();
-    let context = if resolved {
+    let context = if let Some(platform) = platform {
         ConfiguredActionOwnerContext::new(
             key.clone(),
             ConfiguredExecGroup::Default,
             previous.execution_platform().unwrap().clone(),
-            PlatformSemanticFact {
-                exec_properties: Arc::from([
-                    ("a".into(), "a value".into()),
-                    ("z".into(), "z value".into()),
-                ]),
-                missing_toolchain_error: None,
-            },
+            platform,
             &Default::default(),
             &Default::default(),
             Vec::new(),
@@ -399,6 +408,86 @@ fn build_info_replaced(
         targets: targets.into(),
         action_closure: ValidatedActionClosure::new(Arc::from([node])).unwrap(),
     }
+}
+
+#[tokio::test]
+async fn build_info_aquery_receipt_tracks_effective_execution_properties() {
+    use crate::runtime::AqueryTextOptions;
+    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_text::render_aquery_text_with_fields;
+
+    let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+    let mut transaction = build_info_transaction(&dice).await;
+    let outcome = transaction
+        .compute(&build_info_key("//:info", false))
+        .await
+        .unwrap();
+    let evaluation = build_info_evaluation(&outcome);
+    let owner = build_info_owner(evaluation);
+    let spec = owner.actions()[1].build_info_transform_spec().unwrap();
+    let render = |value: &str| {
+        let node = build_info_node_with_platform(
+            owner,
+            vec![ActionSpec::build_info_transform(spec.clone())],
+            Some(PlatformSemanticFact {
+                exec_properties: Arc::from([
+                    ("a".into(), value.into()),
+                    ("z".into(), "fixed".into()),
+                ]),
+                missing_toolchain_error: None,
+            }),
+        );
+        let evaluation = build_info_replaced(evaluation, node);
+        let declaration = declarations(&evaluation).unwrap();
+        let mut fields = declaration.action_fields();
+        let stdout = render_aquery_text_with_fields(
+            &evaluation,
+            AqueryScope::Deps,
+            AqueryTextOptions::default(),
+            &slug_build_api_v2::NoopArgsDirectoryContext,
+            None,
+            Some(&mut fields),
+        )
+        .unwrap();
+        let receipt = declaration.terminal_json(fields, &evaluation).unwrap();
+        let rows = receipt
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .collect::<Vec<_>>();
+        let section = |section| {
+            rows.iter()
+                .filter_map(|row| row.get("slug_graph_receipt"))
+                .find(|row| row["section"] == section)
+                .unwrap()["sha256"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let coverage = rows
+            .iter()
+            .find_map(|row| row.get("slug_graph_coverage"))
+            .unwrap();
+        assert_eq!(coverage["build_info_callbacks_unprojected"], 1);
+        assert_eq!(coverage["other_action_fields_unprojected"], 0);
+        (
+            stdout,
+            section("configurations"),
+            section("aquery_declarations"),
+            section("aquery_action_fields"),
+        )
+    };
+
+    let first = render("value A");
+    let changed = render("value B");
+    let restored = render("value A");
+    let a = "  ExecutionInfo: {a: 'value A', z: fixed}\n";
+    let b = "  ExecutionInfo: {a: 'value B', z: fixed}\n";
+    assert!(first.0.contains(a));
+    assert_eq!(first.0.replace(a, b), changed.0);
+    assert_eq!(first.1, changed.1);
+    assert_eq!(first.2, changed.2);
+    assert_ne!(first.3, changed.3);
+    assert_eq!(first, restored);
 }
 
 #[tokio::test]
