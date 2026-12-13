@@ -9,26 +9,23 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `2af5a027e`, installed Cquery matches all 18,007 configured nodes and
-68,897 edges across five configurations. Independent evidence pairs 4,027
-action declarations and 385,933 input memberships, with exact
-RepoMappingManifest bytes. At `488c76133` the configured output digest and
-action memberships recur. The literal FileWrite check finds differing
-contents at paired action 70. Keep that verdict separate from pairing.
+At `6b84c7f30`, pinned Bazel matches all 18,008 configured nodes and 68,899
+edges across five configurations. It pairs 4,027 action declarations and
+385,935 input memberships. The RepoMappingManifest and all four nonempty
+literal FileWrite bodies match exactly. Empty FileWrite coverage is pending.
 
-Installed O3 Cquery at `488c76133` leaves 2,855 provider omissions, with all
-74 allocator proofs. Of 65,536 work units, 51,029 roll back across 6,435
-definitions. At `ae979e9b0`, Cquery takes 1,042.25 s. Reversing CcInfo order
-proves 14 more CcInfo and 34 more source Target fields but increases overall
-provider omissions to 2,866 and rolled-back work to 53,891. `34b779406`
-restores the prior order. Attribute failed work by family before reordering.
+Installed O3 Cquery at `6b84c7f30` completes in 1,045.68 s. It leaves 2,855
+provider omissions and proves all 74 allocators. Of 65,536 work units, 50,998
+roll back, with 46,744 charged to definition refusals and 281 extra index
+probes. The prior CcInfo order trial raised total omissions to 2,866 at
+`ae979e9b0`. The original order is restored at `34b779406`.
 
-Retained O3 Aquery at `488c76133` clears File index 1 and refuses Delete
-index 2 at request comparison. At `ae979e9b0`, comparison passes. After
-394.10 s, the same Delete's separate replay reservation needs 582,688 bytes
-with 575,811 free. Both scopes retire and restore the original output root.
-Qualify canonical next-request replay and the remaining provider and action
-fields before the isolated REAPI fixed point.
+Retained O3 Aquery at `6b84c7f30` reaches trusted Delete index 2 at 397.20 s.
+SelectedSources needs 583,128 bytes with 564,400 free, before Delete apply.
+Earlier runs refused request comparison at `488c76133` and filesystem replay
+at `ae979e9b0`. The supervised scope retires and restores the original root.
+Qualify the command's source-selection comparison and remaining typed fields
+before the isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
