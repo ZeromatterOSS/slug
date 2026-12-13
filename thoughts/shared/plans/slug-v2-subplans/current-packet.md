@@ -10,22 +10,23 @@ Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
 At `2af5a027e`, installed Cquery matches all 18,007 configured nodes and
-68,897 edges across five configurations. Independent Aquery evidence pairs
-4,027 action declarations and 385,933 input memberships, with exact
-RepoMappingManifest bytes. The pinned graph also identifies four nonempty
-literal FileWrite actions with regular primary outputs for field comparison.
+68,897 edges across five configurations. Independent evidence pairs 4,027
+action declarations and 385,933 input memberships, with exact
+RepoMappingManifest bytes. At `488c76133` the configured output digest and
+action memberships recur. The literal FileWrite check finds differing
+contents at paired action 70. Keep that verdict separate from pairing.
 
-The staged Cquery pass keeps all 74 allocator proofs and reduces provider
-omissions from 2,906 to 2,855. It commits 6,435 definitions in 65,536 visits,
-including 193 extra index probe visits and zero rebuilds. Traversal accounts
-for 884 of 887 DepInfo refusals. Source Target fields remain 48 proved and
-813 pending.
+Installed Cquery at `488c76133` has 2,855 provider omissions and all
+74 allocator proofs. Its 6,435 definitions use 65,536 work units, with
+51,029 charged in rolled-back frames, 163 extra index probes and no rebuilds.
+Traversal accounts for 884 DepInfo refusals. Source Target fields remain
+48 proved and 813 pending.
 
-Retained Aquery at `2af5a027e` reaches trusted File index 1 at 393.36 s.
-Completion needs 16,048 bytes with 4,196 free. The supervised scope retires
-and restores the original output root. Qualify separate canonicalization
-and successor reservations, complete provider and action fields, then run
-the isolated REAPI fixed point with per-producer declared output commitments.
+Retained Aquery at `488c76133` clears File index 1 with split completion
+reservations. At 397.14 s, Delete index 2 needs 583,120 bytes for request
+comparison with 546,610 free. The supervised scope retires and restores the
+original output root. Qualify the command's prepaid comparison workspace
+and remaining provider and action fields before the isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
