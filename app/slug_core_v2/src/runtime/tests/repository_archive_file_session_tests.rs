@@ -331,6 +331,102 @@ fn selected_bcr_file_session_sri_a_b_a_reuses_the_original_root() {
 }
 
 #[test]
+fn selected_bcr_file_session_verified_archive_origin_survives_fresh_a_b_a() {
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
+
+    let fixture = selected_bcr_file_session_fixture();
+    let workspace = NormalizedAbsolutePath::new(fixture._directory.path()).unwrap();
+    let runtime = selected_bcr_file_session_runtime();
+    let a = b"def callback(): return 1\n".as_slice();
+    let b = b"def callback(): return 2\n".as_slice();
+    let mut live = Vec::new();
+    let mut receipts = Vec::new();
+    let mut prior_demand: Option<PathObservationDemand> = None;
+    for (generation, callback) in [(1, a), (2, b), (3, a)] {
+        let tar = ustar(
+            &[TarEntry {
+                name: b"pkg/callback.bzl",
+                prefix: b"",
+                typeflag: b'0',
+                data: callback,
+            }],
+            true,
+        );
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(&tar).unwrap();
+        let archive = encoder.finish().unwrap();
+        std::fs::write(&fixture.archive, &archive).unwrap();
+        let mut spec = fixture.spec.clone();
+        Arc::make_mut(&mut spec.attributes).insert(
+            "integrity".into(),
+            selected_bcr_file_session_value(selected_bcr_file_session_sri(&archive)),
+        );
+        let request = selected_bcr_file_session_request(&workspace, "revision", spec);
+        let materializer = RepositoryMaterializer::new(workspace.clone());
+        let token = begin_empty(&materializer);
+        let epoch = materializer
+            .materialize_native_with_runtime(
+                token,
+                request.clone(),
+                RepositoryMaterializationGeneration(generation),
+                &runtime,
+                None,
+            )
+            .unwrap();
+        let entry = epoch
+            .entry_for_repository(&request.id.canonical_repo)
+            .unwrap();
+        assert!(Arc::ptr_eq(&entry.request, &request));
+        let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            generation_root,
+            observation_instance,
+            source_identity,
+            path_policy: VerifiedSelectedRegistryArchive,
+        }) = &entry.result
+        else {
+            panic!("verified archive producer receipt required");
+        };
+        let demand = PathObservationDemand::new(
+            PathObservationNamespace::Materialization(*observation_instance),
+            NormalizedAbsolutePath::new(generation_root.join("callback.bzl")).unwrap(),
+            PathObservationOperation::FileBytes,
+        );
+        let observed = materializer
+            .observe_native(token, [demand.clone()])
+            .unwrap();
+        assert!(matches!(
+            epoch_result(&observed, &demand),
+            PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) if bytes.as_ref() == callback
+        ));
+        if let Some(foreign) = prior_demand.replace(demand) {
+            // The preceding producer still owns its live root in another session.
+            assert!(foreign.path().as_path().is_file());
+            if let Ok(observed) = materializer.observe_native(token, [foreign.clone()]) {
+                assert!(!matches!(
+                    observed.observations().get(&foreign).map(Arc::as_ref),
+                    Some(PathObservationResult::FileBytes(
+                        PathOperationResult::Present(_)
+                    ))
+                ));
+            }
+        }
+        receipts.push((
+            source_identity.clone(),
+            generation_root.clone(),
+            *observation_instance,
+        ));
+        live.push((materializer, token));
+    }
+    assert_eq!(receipts[0].0, receipts[2].0);
+    assert_ne!(receipts[0].0, receipts[1].0);
+    assert_ne!(receipts[0].1, receipts[2].1);
+    assert_ne!(receipts[0].2, receipts[2].2);
+    for (materializer, token) in live {
+        materializer.discard(token).unwrap();
+    }
+}
+
+#[test]
 fn selected_bcr_file_session_missing_create_mismatch_repair_retry_newer_generation() {
     let fixture = selected_bcr_file_session_fixture();
     let workspace_root = tempfile::tempdir().unwrap();

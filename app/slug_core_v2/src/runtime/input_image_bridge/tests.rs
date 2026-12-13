@@ -362,7 +362,7 @@ fn declared_image_factory_rejects_foreign_materialization_and_session_before_io(
         factory(namespace, &anchor, Some((&changed_request, &expected))).err(),
         Some(RepositorySessionError::InvalidImageAuthority)
     ));
-    for field in 0..5 {
+    for field in 0..6 {
         let mut changed = expected.clone();
         let RepositoryMaterialization::Immutable {
             source_identity,
@@ -370,6 +370,7 @@ fn declared_image_factory_rejects_foreign_materialization_and_session_before_io(
             observation_instance,
             canonical_repo,
             repo_spec,
+            path_policy,
             ..
         } = &mut changed
         else {
@@ -381,6 +382,7 @@ fn declared_image_factory_rejects_foreign_materialization_and_session_before_io(
             2 => *observation_instance = wrong_instance,
             3 => *canonical_repo = slug_identity_v2::CanonicalRepoName::new("foreign+").unwrap(),
             4 => repo_spec.rule_id.rule_name = "foreign_rule".into(),
+            5 => *path_policy = slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
             _ => unreachable!(),
         }
         assert!(

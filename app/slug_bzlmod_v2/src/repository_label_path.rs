@@ -834,6 +834,7 @@ mod tests {
         let instance = PathObservationInstanceId::new(41);
         let immutable = |root: &str| RepositoryMaterialization::Immutable {
             anchor: None,
+            path_policy: crate::RepositoryMaterializationPathPolicy::LegacyUnbounded,
             canonical_repo: address.repo().clone(),
             repo_spec: repo_spec(),
             source_identity: Arc::from(root),

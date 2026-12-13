@@ -18,6 +18,7 @@ mod source_origin;
 pub(crate) use source_audit::MappingVolumes;
 pub use source_origin::BuiltinSourceOrigin;
 pub use source_origin::ModuleSourceOrigin;
+pub use source_origin::RegistryArchiveSourceOrigin;
 
 pub const CALLABLE_GRAPH_NODE_LIMIT: usize = 65_536;
 pub const CALLABLE_GRAPH_EDGE_LIMIT: usize = 524_288;

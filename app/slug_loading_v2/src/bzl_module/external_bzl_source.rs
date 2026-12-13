@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct ExternalBzlSourceValue {
     pub(super) bytes: Arc<[u8]>,
     pub(super) source_name: String,
-    pub(super) presentation_path: PathBuf,
+    pub(super) origin: slug_build_api_v2::ModuleSourceOrigin,
     pub(super) observations: PathObservationEpoch,
 }
 
@@ -21,7 +21,9 @@ fn present(
         Ok(source_name) => Ok(ExternalBzlSourceValue {
             bytes,
             source_name,
-            presentation_path: logical_path.as_path().to_path_buf(),
+            origin: slug_build_api_v2::ModuleSourceOrigin::Workspace(
+                logical_path.as_path().to_path_buf(),
+            ),
             observations,
         }),
         Err(()) => Err(external_bzl_complete(
@@ -57,7 +59,9 @@ pub(super) fn finish_external_bzl_source(
                 let source_name = label.to_string();
                 Ok(ExternalBzlSourceValue {
                     bytes: value.bytes_arc().dupe(),
-                    presentation_path: PathBuf::from(&source_name),
+                    origin: slug_build_api_v2::ModuleSourceOrigin::Workspace(PathBuf::from(
+                        &source_name,
+                    )),
                     source_name,
                     observations,
                 })
@@ -82,6 +86,31 @@ pub(super) fn finish_external_bzl_source(
                 observations,
             )),
         },
+        ExternalBzlSourceChild::VerifiedArchive(bytes, coordinate, observations) => {
+            let origin = (coordinate.repository() == label.package().repo())
+                .then(|| {
+                    slug_build_api_v2::ModuleSourceOrigin::registry_archive(
+                        coordinate.repository().clone(),
+                        coordinate.relative_path().dupe(),
+                    )
+                })
+                .and_then(Result::ok);
+            match origin {
+                Some(origin) => Ok(ExternalBzlSourceValue {
+                    bytes,
+                    source_name: origin_starlark_source_name(&origin),
+                    origin,
+                    observations,
+                }),
+                None => Err(external_bzl_complete(
+                    Err(ExternalBzlModuleError::SourceCompute {
+                        label,
+                        message: "verified archive source coordinate mismatch".into(),
+                    }),
+                    observations,
+                )),
+            }
+        }
         ExternalBzlSourceChild::DependencyCycle(cycle) => Err(external_bzl_complete(
             Err(ExternalBzlModuleError::DependencyCycle(cycle)),
             PathObservationEpoch::empty(),

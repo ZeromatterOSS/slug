@@ -79,6 +79,7 @@ impl RepositoryMaterializer {
                 source_identity,
                 generation_root,
                 observation_instance,
+                path_policy,
                 anchor: expected_anchor,
             } = expected
             else {
@@ -91,12 +92,13 @@ impl RepositoryMaterializer {
                 || generation_root != row.root.path()
                 || anchor.as_path() != row.root.path()
                 || *observation_instance != row.observation_instance
+                || *path_policy != row.path_policy
             {
                 return Err(RepositorySessionError::InvalidImageAuthority);
             }
             match &row.root {
                 RetainedRootOwner::Legacy(_)
-                    if row.path_policy == RepositoryMaterializationPathPolicy::GenerationRoot
+                    if row.path_policy.has_closed_generation_root()
                         && expected_anchor.as_ref().is_some_and(|bound| {
                             bound.namespace() == namespace && bound.root() == anchor
                         }) => {}

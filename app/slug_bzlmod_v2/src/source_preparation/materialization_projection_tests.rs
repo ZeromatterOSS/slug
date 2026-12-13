@@ -75,6 +75,23 @@ fn entry(request: Arc<RepositoryMaterializationRequest>) -> RepositoryMaterializ
     RepositoryMaterializationEpochEntry { request, result }
 }
 
+#[test]
+fn verified_archive_origin_cannot_be_attached_to_general_workspace_result() {
+    let mut forged = entry(request());
+    let RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+        path_policy,
+        ..
+    }) = &mut forged.result
+    else {
+        unreachable!("fixture must carry an ordinary closed root");
+    };
+    *path_policy = RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
+    assert!(matches!(
+        RepositoryMaterializationResultEpoch::new(workspace(), [forged]),
+        Err(RepositoryMaterializationResultEpochError::SuccessKindMismatch { .. })
+    ));
+}
+
 #[tokio::test]
 async fn materialization_projection_returns_actual_bound_row_and_preserves_absence_and_errors() {
     let request = request();

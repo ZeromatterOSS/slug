@@ -793,6 +793,8 @@ pub use source_preparation::SourcePreparationNeedsError;
 pub use source_preparation::SourcePreparationOutcome;
 pub use source_preparation::SourcePreparationResult;
 #[doc(hidden)]
+pub use source_preparation::VerifiedArchiveSourceCoordinate;
+#[doc(hidden)]
 pub use source_preparation::host_canonical_repository_source_input;
 #[doc(hidden)]
 pub use source_preparation::host_canonical_repository_source_input_with_filesystem_realization;

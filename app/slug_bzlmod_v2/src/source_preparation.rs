@@ -831,12 +831,21 @@ pub struct RepositoryMaterializationRequest {
 }
 
 /// A resource-free resolution guarantee reported by the actual producer.
-/// GenerationRoot is minted only by a producer that established a closed tree;
-/// it never grants native acquisition authority or replaces the full result.
+/// A closed generation root never grants native acquisition authority or
+/// replaces the full result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Allocative, Dupe)]
 pub enum RepositoryMaterializationPathPolicy {
     LegacyUnbounded,
     GenerationRoot,
+    /// The selected registry archive and all of its transforms were verified
+    /// and realized by the archive producer into a closed generation root.
+    VerifiedSelectedRegistryArchive,
+}
+
+impl RepositoryMaterializationPathPolicy {
+    pub fn has_closed_generation_root(self) -> bool {
+        matches!(self, Self::GenerationRoot | Self::VerifiedSelectedRegistryArchive)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -1198,6 +1207,15 @@ fn result_kind_matches(
     kind: &RepositoryMaterializationKind,
     result: &RepositoryMaterializationResult,
 ) -> bool {
+    if matches!(
+        result,
+        RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+            path_policy: RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
+            ..
+        })
+    ) {
+        return matches!(kind, RepositoryMaterializationKind::Immutable);
+    }
     if let RepositoryMaterializationKind::GeneralWorkspace(realization) = kind {
         return match result {
             RepositoryMaterializationResult::Success(
@@ -2551,6 +2569,7 @@ impl fmt::Display for HostRepositorySourceFileObservationKey {
 pub struct ObservedHostRepositorySourceFile {
     result: Arc<Result<HostRepositorySourceFileValue, RepositorySourceFileError>>,
     observations: PathObservationEpoch,
+    archive: Option<VerifiedArchiveSourceCoordinate>,
 }
 
 impl ObservedHostRepositorySourceFile {
@@ -2559,6 +2578,11 @@ impl ObservedHostRepositorySourceFile {
     }
     pub fn observations(&self) -> &PathObservationEpoch {
         &self.observations
+    }
+
+    #[doc(hidden)]
+    pub fn verified_archive_source(&self) -> Option<(&Arc<[u8]>, &VerifiedArchiveSourceCoordinate)> {
+        verified_archive_source(self.result.as_ref().as_ref().ok()?, self.archive.as_ref())
     }
 }
 
@@ -5625,6 +5649,7 @@ pub enum RepositoryMaterialization {
         source_identity: Arc<str>,
         generation_root: PathBuf,
         observation_instance: PathObservationInstanceId,
+        path_policy: RepositoryMaterializationPathPolicy,
         anchor: Option<slug_workspace_v2::MaterializationPathAnchor>,
     },
 }
@@ -5669,6 +5694,38 @@ pub enum HostRepositorySourceFileValue {
         logical_path: NormalizedAbsolutePath,
     },
     Absent,
+}
+
+/// Exact requested coordinate issued alongside successfully observed archive bytes.
+/// The original observations retain the physical path and instance.
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq, Allocative)]
+pub struct VerifiedArchiveSourceCoordinate {
+    repository: CanonicalRepoName,
+    relative: Arc<PathBuf>,
+}
+
+// Both fields clone only their immutable reference-counted storage.
+impl Dupe for VerifiedArchiveSourceCoordinate {}
+
+impl VerifiedArchiveSourceCoordinate {
+    pub fn repository(&self) -> &CanonicalRepoName {
+        &self.repository
+    }
+
+    pub fn relative_path(&self) -> &Arc<PathBuf> {
+        &self.relative
+    }
+}
+
+fn verified_archive_source<'a>(
+    result: &'a HostRepositorySourceFileValue,
+    archive: Option<&'a VerifiedArchiveSourceCoordinate>,
+) -> Option<(&'a Arc<[u8]>, &'a VerifiedArchiveSourceCoordinate)> {
+    match result {
+        HostRepositorySourceFileValue::Present { bytes, .. } => Some((bytes, archive?)),
+        HostRepositorySourceFileValue::Absent => None,
+    }
 }
 
 /// Semantic failure from reading a repository source file. Operational resolver
@@ -6333,7 +6390,7 @@ impl Key for RepositoryMaterializationResultKey {
                                 )
                             })?,
                     ),
-                    _ if *path_policy == RepositoryMaterializationPathPolicy::GenerationRoot => {
+                    _ if path_policy.has_closed_generation_root() => {
                         Some(generation_root_anchor(
                             generation_root,
                             *observation_instance,
@@ -6347,6 +6404,7 @@ impl Key for RepositoryMaterializationResultKey {
                     source_identity: source_identity.clone(),
                     generation_root: generation_root.clone(),
                     observation_instance: *observation_instance,
+                    path_policy: *path_policy,
                     anchor,
                 })
             })(),
@@ -7136,12 +7194,55 @@ fn host_repository_source_file_compute_error(
     )
 }
 
+fn verified_archive_coordinate(
+    materialization: &RepositoryMaterialization,
+    resolved: &ResolvedPath,
+    relative: &Arc<PathBuf>,
+) -> Result<Option<VerifiedArchiveSourceCoordinate>, RepositorySourceFileError> {
+    let RepositoryMaterialization::Immutable {
+        canonical_repo,
+        generation_root,
+        observation_instance,
+        path_policy: RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
+        anchor,
+        ..
+    } = materialization else {
+        return Ok(None);
+    };
+    let namespace = PathObservationNamespace::Materialization(*observation_instance);
+    let content = resolved.content_origin();
+    let valid_anchor = anchor.as_ref().is_some_and(|anchor| {
+        anchor.namespace() == namespace
+            && anchor.root().as_path().as_os_str() == generation_root.as_os_str()
+            && anchor.source_anchors().is_empty()
+            && resolved.anchor() == Some(anchor)
+            && content.anchor() == Some(anchor)
+    });
+    let relative_observed = resolved.requested_path().as_path().strip_prefix(generation_root).ok();
+    if !valid_anchor
+        || resolved.namespace() != namespace
+        || content.namespace() != namespace
+        || !resolved.real_path().as_path().starts_with(generation_root)
+        || relative_observed.map(Path::as_os_str) != Some(relative.as_os_str())
+        || !matches!(resolved.state(), ResolvedPathState::Present(stat) if stat.kind() == PathNodeKind::RegularFile)
+    {
+        return Err(RepositorySourceFileError::InvalidMaterializedPath {
+            repo_relative_path: relative.dupe(),
+        });
+    }
+    Ok(Some(VerifiedArchiveSourceCoordinate {
+        repository: canonical_repo.clone(),
+        relative: relative.dupe(),
+    }))
+}
+
 async fn drive_host_repository_source_from_resolved(
     ctx: &mut DiceComputations<'_>,
     resolved: ResolvedPath,
     repo_relative_path: Arc<PathBuf>,
     mode: HostRepositoryObservationMode,
     mut observations: PathObservationEpoch,
+    archive: Option<(&RepositoryMaterialization, &mut Option<VerifiedArchiveSourceCoordinate>)>,
 ) -> HostRepositorySourceDriverOutcome {
     let lstat = match resolved.state() {
         ResolvedPathState::Missing => {
@@ -7194,6 +7295,14 @@ async fn drive_host_repository_source_from_resolved(
     }
     let result = match observed.as_ref() {
         PathObservationResult::FileBytes(PathOperationResult::Present(bytes)) => {
+            if let Some((materialization, issued)) = archive
+                && matches!(mode, HostRepositoryObservationMode::Observed)
+            {
+                match verified_archive_coordinate(materialization, &resolved, &repo_relative_path) {
+                    Ok(coordinate) => *issued = coordinate,
+                    Err(error) => return host_repository_complete(Err(error), observations),
+                }
+            }
             Ok(HostRepositorySourceFileValue::Present {
                 bytes: bytes.dupe(),
                 logical_path: resolved.requested_path().dupe(),
@@ -7232,6 +7341,7 @@ async fn drive_host_repository_source(
     ctx: &mut DiceComputations<'_>,
     key: &HostRepositorySourceFileKey,
     mode: HostRepositoryObservationMode,
+    archive: &mut Option<VerifiedArchiveSourceCoordinate>,
 ) -> HostRepositorySourceDriverOutcome {
     let repo_relative_path = Arc::new(key.repo_relative_path.clone());
     let (path, observations) = match mode {
@@ -7298,19 +7408,53 @@ async fn drive_host_repository_source(
             }
         }
     };
-    let request = root_repository_materialization_request(&key.route)
-        .expect("a successful Host repository path has a valid materialization request");
-    let materialization = ctx
+    let request = match root_repository_materialization_request(&key.route) {
+        Ok(request) => request,
+        Err(error) => {
+            return host_repository_complete(
+                Err(RepositorySourceFileError::Materialization {
+                    repo_relative_path,
+                    error: Arc::new(error),
+                }),
+                observations,
+            );
+        }
+    };
+    let materialization = match ctx
         .compute(&RepositoryMaterializationResultKey { request })
         .await
-        .expect("the successful Host repository path computed materialization");
-    debug_assert!(materialization.is_complete());
+    {
+        Ok(SourcePreparationOutcome::Need(need)) => return SourcePreparationOutcome::Need(need),
+        Ok(SourcePreparationOutcome::Complete(result)) => result,
+        Err(error) => {
+            return host_repository_complete(
+                Err(RepositorySourceFileError::MaterializationCompute {
+                    repo_relative_path,
+                    message: Arc::from(error.to_string()),
+                }),
+                observations,
+            );
+        }
+    };
+    let materialization = match materialization.as_ref() {
+        Ok(materialization) => materialization,
+        Err(error) => {
+            return host_repository_complete(
+                Err(RepositorySourceFileError::Materialization {
+                    repo_relative_path,
+                    error: Arc::new(error.clone()),
+                }),
+                observations,
+            );
+        }
+    };
     drive_host_repository_source_from_resolved(
         ctx,
         path.resolved().dupe(),
         repo_relative_path,
         mode,
         observations,
+        Some((materialization, archive)),
     )
     .await
 }
@@ -7607,6 +7751,7 @@ async fn drive_repository_source_file(
         repo_relative_path,
         mode,
         observations,
+        None,
     )
     .await
     {
@@ -7775,7 +7920,7 @@ impl Key for HostRepositorySourceFileKey {
     type Value = SourcePreparationResult<HostRepositorySourceFileValue, RepositorySourceFileError>;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_host_repository_source(ctx, self, HostRepositoryObservationMode::Legacy).await {
+        match drive_host_repository_source(ctx, self, HostRepositoryObservationMode::Legacy, &mut None).await {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Ok((result, _))) => {
                 SourcePreparationOutcome::Complete(result)
@@ -7809,12 +7954,14 @@ impl Key for HostRepositorySourceFileObservationKey {
     >;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_host_repository_source(ctx, &self.0, HostRepositoryObservationMode::Observed)
+        let mut archive = None;
+        drive_host_repository_source(ctx, &self.0, HostRepositoryObservationMode::Observed, &mut archive)
             .await
             .map(|outcome| {
                 outcome.map(|(result, observations)| ObservedHostRepositorySourceFile {
                     result: Arc::new(result),
                     observations,
+                    archive,
                 })
             })
     }
@@ -11820,6 +11967,7 @@ mod tests {
             source_identity: Arc::from("fixed-content"),
             generation_root: PathBuf::from(root),
             observation_instance: PathObservationInstanceId::new(instance),
+            path_policy: RepositoryMaterializationPathPolicy::LegacyUnbounded,
             anchor: None,
         }
     }

@@ -580,6 +580,7 @@ fn immutable_generation_bound_requires_exact_selected_lease_and_image_associatio
         source_identity,
         generation_root: fixture.root.clone(),
         observation_instance: fixture.instance,
+        path_policy: fixture.path_policy,
         anchor: Some(anchor.clone()),
     };
     let image = fixture

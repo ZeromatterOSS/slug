@@ -856,6 +856,83 @@ compatibility=module_extension(implementation=impl)
             .await
     }
 
+    #[tokio::test]
+    async fn observed_registry_archive_uses_stable_callback_source_on_both_routes() {
+        use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
+        use crate::starlark_label::defining_module_source_context;
+
+        let (dice, input) = selected_input_for(LEAF_MAPPING_A, SOURCE_A, "parent+").await;
+        let HostRepositorySourceInputDispositionView::Request(request) = input.view().disposition()
+        else {
+            panic!("selected archive needs an exact materialization");
+        };
+        let a = b"def callback(): return 1\n".as_slice();
+        let b = b"def callback(): return 2\n".as_slice();
+        let mut fingerprints = [Vec::new(), Vec::new()];
+        for (index, (root, source)) in [
+            ("/archive-generation-a1", a),
+            ("/archive-generation-b", b),
+            ("/archive-generation-a2", a),
+            ("/ordinary-closed-generation", a),
+        ].into_iter().enumerate() {
+            let instance = PathObservationInstanceId::new(200 + index as u64);
+            let namespace = PathObservationNamespace::Materialization(instance);
+            let observations = bzl_source_epoch(namespace, root, &[
+                ("MODULE.bazel", Some(PARENT_MODULE)),
+                ("callback.bzl", Some(source)),
+            ]);
+            let materialization = RepositoryMaterializationSuccess::Immutable {
+                path_policy: if index == 3 {
+                    RepositoryMaterializationPathPolicy::GenerationRoot
+                } else {
+                    RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive
+                },
+                source_identity: Arc::from(if index == 1 { "b".repeat(64) } else { "a".repeat(64) }),
+                generation_root: PathBuf::from(root),
+                observation_instance: instance,
+            };
+            let mut tx = request_transaction_with_observations(
+                &dice, request.clone(), Arc::new(DependencyTrace::default()),
+                materialization, observations,
+            ).await;
+            let route = admitted_root_route(&mut tx, "parent_alias").await;
+            let keys = [
+                ExternalBzlModuleObservationKey::new(route, external_label("", "callback.bzl")),
+                canonical_bzl_key(input.clone(), "callback.bzl"),
+            ];
+            for (ordinal, key) in keys.iter().enumerate() {
+                let SourcePreparationOutcome::Complete(Ok(value)) = tx.compute(key).await.unwrap()
+                else {
+                    panic!("the exact materialized callback source must complete");
+                };
+                let physical = NormalizedAbsolutePath::new(format!("{root}/callback.bzl")).unwrap();
+                let demand = PathObservationDemand::new(namespace, physical, PathObservationOperation::FileBytes);
+                assert!(value.observations().observations().contains_key(&demand));
+                let module = value.result().as_ref().as_ref().unwrap();
+                let function = module.module.get("callback").unwrap();
+                let inspected = starlark::eval::inspect_def(function.value(), None).unwrap();
+                let code = inspected.code();
+                let context = defining_module_source_context(code.original_module_client_data().unwrap()).unwrap();
+                assert_eq!(code.source().source().as_bytes(), source);
+                if index == 3 {
+                    assert_eq!(module.manifest.root.source.workspace_path(), Some(demand.path().as_path()));
+                    assert_eq!(code.source().filename(), demand.path().as_path().to_str().unwrap());
+                    continue;
+                }
+                assert_eq!(module.manifest.root.source.archive_filename(), Some("@@parent+//callback.bzl"));
+                assert_eq!(code.source().filename(), "@@parent+//callback.bzl");
+                assert!(context.sources().iter().any(|(name, provenance)|
+                    name == code.source().filename() && provenance.identity == module.manifest.root
+                ));
+                fingerprints[ordinal].push(*context.fingerprint());
+            }
+        }
+        for route in fingerprints {
+            assert_ne!(route[0], route[1]);
+            assert_eq!(route[0], route[2]);
+        }
+    }
+
     fn canonical_bzl_key(
         input: HostCanonicalRepositorySourceInput,
         target: &str,

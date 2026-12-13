@@ -134,7 +134,7 @@ mod tests {
         let source = |bytes: Arc<[u8]>, name: &str| ExternalBzlSourceValue {
             bytes,
             source_name: name.to_owned(),
-            presentation_path: PathBuf::from(name),
+            origin: slug_build_api_v2::ModuleSourceOrigin::Workspace(PathBuf::from(name)),
             observations: PathObservationEpoch::empty(),
         };
         let syntax = ExternalBzlSyntax::from_source(source(bytes.dupe(), "root.bzl"), &label);

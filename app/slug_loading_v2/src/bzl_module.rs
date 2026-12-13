@@ -1779,6 +1779,14 @@ pub(crate) fn starlark_source_name(path: &Path) -> Option<String> {
     }
 }
 
+fn origin_starlark_source_name(source: &slug_build_api_v2::ModuleSourceOrigin) -> String {
+    match source.archive_filename() {
+        Some(filename) => filename.to_owned(),
+        None => starlark_source_name(source.diagnostic_path().as_ref())
+            .expect("manifest paths were accepted as Starlark source names"),
+    }
+}
+
 pub(crate) fn manifest_starlark_sources(
     manifest: &BzlLoadManifest,
 ) -> Arc<[(CompactString, BzlModuleSourceProvenance)]> {
@@ -1786,8 +1794,7 @@ pub(crate) fn manifest_starlark_sources(
         .reachable
         .iter()
         .map(|identity| {
-            let source = starlark_source_name(identity.identity.source.diagnostic_path().as_ref())
-                .expect("manifest paths were accepted as Starlark source names");
+            let source = origin_starlark_source_name(&identity.identity.source);
             (source.into(), identity.clone())
         })
         .collect::<Vec<_>>()
@@ -5045,6 +5052,11 @@ enum ExternalBzlSourceChild {
         Arc<Result<HostRepositorySourceObservation, HostRepositorySourceObservationError>>,
         PathObservationEpoch,
     ),
+    VerifiedArchive(
+        Arc<[u8]>,
+        slug_bzlmod_v2::VerifiedArchiveSourceCoordinate,
+        PathObservationEpoch,
+    ),
     Compute(Arc<str>),
     DependencyCycle(DependencyCycle),
 }
@@ -5146,10 +5158,14 @@ async fn compute_external_bzl_source(
                 match compute_external_guarded(ctx, &source_key).await {
                     Ok(outcome) => match external_bzl_observed_child(outcome) {
                         ControlFlow::Continue(source) => {
-                            SourcePreparationOutcome::Complete(Ok(ExternalBzlSourceChild::Root(
-                                source.result().as_ref().clone(),
-                                source.observations().dupe(),
-                            )))
+                            let observed = source.observations().dupe();
+                            let child = match source.verified_archive_source() {
+                                Some((bytes, coordinate)) => ExternalBzlSourceChild::VerifiedArchive(
+                                    bytes.dupe(), coordinate.clone(), observed,
+                                ),
+                                None => ExternalBzlSourceChild::Root(source.result().as_ref().clone(), observed),
+                            };
+                            SourcePreparationOutcome::Complete(Ok(child))
                         }
                         ControlFlow::Break(outcome) => {
                             outcome.map(|result| result.map(|()| unreachable!()))
@@ -5168,12 +5184,16 @@ async fn compute_external_bzl_source(
             HostRepositorySourceReadObservationKey::Observation(source_key) => {
                 match compute_external_guarded(ctx, &source_key).await {
                     Ok(outcome) => match external_bzl_observed_child(outcome) {
-                        ControlFlow::Continue(source) => SourcePreparationOutcome::Complete(Ok(
-                            ExternalBzlSourceChild::Observation(
-                                source.result().dupe(),
-                                source.observations().dupe(),
-                            ),
-                        )),
+                        ControlFlow::Continue(source) => {
+                            let observed = source.observations().dupe();
+                            let child = match source.verified_archive_source() {
+                                Some((bytes, coordinate)) => ExternalBzlSourceChild::VerifiedArchive(
+                                    bytes.dupe(), coordinate.clone(), observed,
+                                ),
+                                None => ExternalBzlSourceChild::Observation(source.result().dupe(), observed),
+                            };
+                            SourcePreparationOutcome::Complete(Ok(child))
+                        }
                         ControlFlow::Break(outcome) => {
                             outcome.map(|result| result.map(|()| unreachable!()))
                         }
@@ -5865,7 +5885,7 @@ async fn compute_external_bzl_module(
     };
     let identity = BzlModuleIdentity {
         label: canonical_label.clone(),
-        source: slug_build_api_v2::ModuleSourceOrigin::Workspace(source.presentation_path),
+        source: source.origin,
         repository_mapping,
     };
     if let Err(error) = validate_module_bzl_load_visibilities(
@@ -8753,13 +8773,23 @@ pub(crate) fn fingerprint_complete_identity(hasher: &mut Sha256, identity: &BzlM
     let label = label.as_bytes();
     let path = identity.source.diagnostic_path();
     let path = path.as_os_str().as_encoded_bytes();
-    match identity.source.builtin_catalog() {
-        Some(catalog) => {
-            hasher.update([1]);
-            hasher.update((catalog.len() as u64).to_be_bytes());
-            hasher.update(catalog.as_bytes());
+    if let Some((repository, relative)) = identity.source.archive_coordinate() {
+        hasher.update([2]);
+        let repository = repository.as_str().as_bytes();
+        hasher.update((repository.len() as u64).to_be_bytes());
+        hasher.update(repository);
+        let relative = relative.as_os_str().as_encoded_bytes();
+        hasher.update((relative.len() as u64).to_be_bytes());
+        hasher.update(relative);
+    } else {
+        match identity.source.builtin_catalog() {
+            Some(catalog) => {
+                hasher.update([1]);
+                hasher.update((catalog.len() as u64).to_be_bytes());
+                hasher.update(catalog.as_bytes());
+            }
+            None => hasher.update([0]),
         }
-        None => hasher.update([0]),
     }
     hasher.update((label.len() as u64).to_be_bytes());
     hasher.update(label);
@@ -8812,8 +8842,7 @@ fn package_bzl_call_sources(
 ) -> Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>> {
     let sources = package_load_provenance(loaded_modules)
         .map(|identity| {
-            let source = starlark_source_name(identity.identity.source.diagnostic_path().as_ref())
-                .expect("manifest paths were accepted as Starlark source names");
+            let source = origin_starlark_source_name(&identity.identity.source);
             (source.into(), identity.clone())
         })
         .collect::<Vec<_>>();

@@ -13,6 +13,7 @@ use sha2::Sha256;
 use slug_bzlmod_v2::OverrideAttributeKey;
 use slug_bzlmod_v2::OverrideAttributeValue;
 use slug_bzlmod_v2::RepoSpec;
+use slug_bzlmod_v2::RepositoryMaterializationPathPolicy;
 
 use super::repository_io::ArchiveMaterializationError;
 use super::repository_io::Materialized;
@@ -193,9 +194,21 @@ pub(super) fn materialize_selected_bcr_capture_with_distdirs(
         .collect::<Result<Vec<_>, _>>()?;
     let module =
         super::repository_archive_http::capture_selected_bcr_module(plan, runtime, active, scope)?;
-    super::repository_archive_realize::realize_selected_bcr(
+    let Materialized::AssociatedImmutable {
+        source_identity,
+        root,
+        ..
+    } = super::repository_archive_realize::realize_selected_bcr(
         plan, archive, overlays, patches, module, active, scope,
-    )
+    )?
+    else {
+        unreachable!("selected BCR realization returns an associated immutable root");
+    };
+    Ok(Materialized::AssociatedImmutable {
+        source_identity,
+        root,
+        path_policy: RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive,
+    })
 }
 
 fn selected_bcr_format(

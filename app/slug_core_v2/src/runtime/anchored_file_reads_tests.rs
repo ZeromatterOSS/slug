@@ -45,8 +45,9 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     use PathObservationOperation::FileBytes;
     use PathObservationOperation::Lstat;
     use PathObservationOperation::ReadLink;
-    use RepositoryMaterializationPathPolicy::GenerationRoot;
-    use RepositoryMaterializationPathPolicy::LegacyUnbounded;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::GenerationRoot;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::LegacyUnbounded;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
     use slug_bzlmod_v2::RepoRuleId;
     use slug_bzlmod_v2::RepoSpec;
     use slug_bzlmod_v2::RepositoryMaterializationEpochEntry;
@@ -109,10 +110,17 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
     let generation_root =
         file_read_generation_root(&closed, &workspace, request, &base, None, None)
             .expect("a closed immutable generation can continue its authored read");
+    let verified = epoch("/repo", 1, VerifiedSelectedRegistryArchive);
+    assert_eq!(
+        file_read_generation_root(&verified, &workspace, request, &base, None, None),
+        Some(generation_root)
+    );
     for refused in [
         epoch("/repo", 1, LegacyUnbounded),
         epoch("/foreign", 1, GenerationRoot),
         epoch("/repo", 2, GenerationRoot),
+        epoch("/foreign", 1, VerifiedSelectedRegistryArchive),
+        epoch("/repo", 2, VerifiedSelectedRegistryArchive),
     ] {
         assert_eq!(
             file_read_generation_root(&refused, &workspace, request, &base, None, None),

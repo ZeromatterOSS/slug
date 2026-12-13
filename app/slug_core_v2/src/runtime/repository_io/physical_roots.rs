@@ -726,7 +726,7 @@ impl RepositoryMaterializer {
                     instance: *observation_instance,
                     root: SelectedSourceOwner::Materialized(row.root.clone()),
                     legacy_generation_bound: !row.root.is_physical()
-                        && row.path_policy == RepositoryMaterializationPathPolicy::GenerationRoot,
+                        && row.path_policy.has_closed_generation_root(),
                     #[cfg(target_os = "linux")]
                     staged_scope,
                     _credit: credit,

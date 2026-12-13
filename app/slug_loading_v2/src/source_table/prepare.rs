@@ -198,6 +198,8 @@ impl<'a> Plan<'a> {
         let origin = &source.identity.source;
         if let Some(path) = origin.workspace_path() {
             work.charge(1, path.as_os_str().len())?;
+        } else if let Some(filename) = origin.archive_filename() {
+            work.charge(1, filename.len())?;
         }
         projected_filename(source).ok_or("non-UTF8 effective source filename")?;
         self.record_name(Layout::Projected)

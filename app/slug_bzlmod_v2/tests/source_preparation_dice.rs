@@ -1360,6 +1360,7 @@ fn semantic_materialization(
 {
     SourcePreparationOutcome::Complete(Arc::new(Ok(RepositoryMaterialization::Immutable {
         anchor: None,
+        path_policy: slug_bzlmod_v2::RepositoryMaterializationPathPolicy::LegacyUnbounded,
         canonical_repo: slug_identity_v2::CanonicalRepoName::new(canonical_repo).unwrap(),
         repo_spec: RepoSpec {
             rule_id: RepoRuleId {

@@ -109,7 +109,9 @@ fn projected_filename(source: &BzlModuleSourceProvenance) -> Option<&str> {
     let origin = &source.identity.source;
     match origin.workspace_path() {
         Some(path) => path.to_str(),
-        None => origin.catalog_relative_path(),
+        None => origin
+            .archive_filename()
+            .or_else(|| origin.catalog_relative_path()),
     }
 }
 

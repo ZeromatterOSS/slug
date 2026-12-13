@@ -169,6 +169,7 @@ pub struct HostRepositorySourceObservationEpochKey(HostRepositorySourceObservati
 pub struct ObservedHostRepositorySourceObservation {
     result: Arc<HostRepositorySourceObservationResult>,
     observations: PathObservationEpoch,
+    archive: Option<VerifiedArchiveSourceCoordinate>,
 }
 
 impl HostRepositorySourceObservationKey {
@@ -235,6 +236,18 @@ impl ObservedHostRepositorySourceObservation {
     #[doc(hidden)]
     pub fn observations(&self) -> &PathObservationEpoch {
         &self.observations
+    }
+
+    #[doc(hidden)]
+    pub fn verified_archive_source(
+        &self,
+    ) -> Option<(&Arc<[u8]>, &VerifiedArchiveSourceCoordinate)> {
+        let HostRepositorySourceObservation::Request(result) =
+            self.result.as_ref().as_ref().ok()?
+        else {
+            return None;
+        };
+        verified_archive_source(result, self.archive.as_ref())
     }
 }
 
@@ -326,6 +339,7 @@ pub(super) fn source_observation_epoch_compute_error(
     SourcePreparationOutcome::Complete(Ok(ObservedHostRepositorySourceObservation {
         result,
         observations,
+        archive: None,
     }))
 }
 
@@ -478,6 +492,7 @@ async fn drive_request_source(
     key: &HostRepositorySourceObservationKey,
     request: Arc<RepositoryMaterializationRequest>,
     mode: HostRepositoryObservationMode,
+    archive: &mut Option<VerifiedArchiveSourceCoordinate>,
 ) -> SourceObservationDriverOutcome {
     let repo_relative_path = key.relative_path.path_arc().clone();
     let materialization = match ctx
@@ -556,6 +571,7 @@ async fn drive_request_source(
         repo_relative_path,
         mode,
         observations,
+        Some((materialization, archive)),
     )
     .await
     {
@@ -579,6 +595,7 @@ async fn drive_source_observation(
     ctx: &mut DiceComputations<'_>,
     key: &HostRepositorySourceObservationKey,
     mode: HostRepositoryObservationMode,
+    archive: &mut Option<VerifiedArchiveSourceCoordinate>,
 ) -> SourceObservationDriverOutcome {
     match key.input.disposition() {
         HostRepositorySourceInputDispositionView::Builtin(identity) => {
@@ -615,7 +632,7 @@ async fn drive_source_observation(
             }
         }
         HostRepositorySourceInputDispositionView::Request(request) => {
-            drive_request_source(ctx, key, request.clone(), mode).await
+            drive_request_source(ctx, key, request.clone(), mode, archive).await
         }
     }
 }
@@ -625,7 +642,9 @@ impl Key for HostRepositorySourceObservationKey {
     type Value = HostRepositorySourceObservationOutcome;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_source_observation(ctx, self, HostRepositoryObservationMode::Legacy).await {
+        match drive_source_observation(ctx, self, HostRepositoryObservationMode::Legacy, &mut None)
+            .await
+        {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Ok((result, observations))) => {
                 debug_assert!(observations.observations().is_empty());
@@ -653,16 +672,23 @@ impl Key for HostRepositorySourceObservationEpochKey {
     >;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        drive_source_observation(ctx, &self.0, HostRepositoryObservationMode::Observed)
-            .await
-            .map(|value| {
-                value.map(
-                    |(result, observations)| ObservedHostRepositorySourceObservation {
-                        result,
-                        observations,
-                    },
-                )
-            })
+        let mut archive = None;
+        drive_source_observation(
+            ctx,
+            &self.0,
+            HostRepositoryObservationMode::Observed,
+            &mut archive,
+        )
+        .await
+        .map(|value| {
+            value.map(
+                |(result, observations)| ObservedHostRepositorySourceObservation {
+                    result,
+                    observations,
+                    archive,
+                },
+            )
+        })
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {

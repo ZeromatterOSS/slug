@@ -895,7 +895,11 @@ impl RepositoryMaterializer {
             ) | (
                 RepositoryMaterializationKind::GeneratedFileEffects(_)
                     | RepositoryMaterializationKind::GeneratedFilesystemEffects(_),
-                PreparedMaterializationAttempt::Immutable { .. }
+                PreparedMaterializationAttempt::Immutable {
+                    path_policy: RepositoryMaterializationPathPolicy::LegacyUnbounded
+                        | RepositoryMaterializationPathPolicy::GenerationRoot,
+                    ..
+                }
             ) | (_, PreparedMaterializationAttempt::Result(_))
         );
         if !kind_matches {
@@ -4521,6 +4525,7 @@ mod tests {
                 },
                 generation_root: chain_root.clone(),
                 observation_instance: chain_instance,
+                path_policy: RepositoryMaterializationPathPolicy::LegacyUnbounded,
                 anchor: None,
             };
             materializer

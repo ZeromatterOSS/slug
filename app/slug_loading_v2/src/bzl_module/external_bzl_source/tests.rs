@@ -46,7 +46,7 @@ fn both_request_finalizers_preserve_exact_reader_paths_bytes_and_observation_gua
     for value in [&root, &canonical] {
         assert!(Arc::ptr_eq(&value.bytes, &bytes));
         assert_eq!(value.source_name, external_source_name(&path).unwrap());
-        assert_eq!(value.presentation_path, path.as_path());
+        assert_eq!(value.origin.workspace_path(), Some(path.as_path()));
         assert_eq!(value.observations, observed);
         for (demand, original) in observed.observations() {
             assert!(Arc::ptr_eq(
@@ -57,7 +57,7 @@ fn both_request_finalizers_preserve_exact_reader_paths_bytes_and_observation_gua
     }
     let other = NormalizedAbsolutePath::new("/workspace/other/source.bzl").unwrap();
     let distinct = present(bytes, other, label(), observed).unwrap();
-    assert_ne!(root.presentation_path, distinct.presentation_path);
+    assert_ne!(root.origin, distinct.origin);
     assert_ne!(root.source_name, distinct.source_name);
 }
 #[test]
