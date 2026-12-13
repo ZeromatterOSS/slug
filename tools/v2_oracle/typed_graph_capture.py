@@ -259,7 +259,7 @@ def decode_omission_samples(stderr, verb):
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
             if isinstance(record, dict):
-                keys |= {"proof_work", "late_rust_shape", "dep_info_refusals"} & record.keys()
+                keys |= {"proof_work", "late_rust_shape", *_CONFIGURED_PROVIDER_REFUSALS} & record.keys()
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
         if (not isinstance(record, dict) or set(record) != keys
@@ -292,8 +292,12 @@ def decode_omission_samples(stderr, verb):
                 raise ValueError("oversized legacy graph omission diagnostics")
             if "late_rust_shape" in record:
                 _validate_late_rust_shape(record["late_rust_shape"], record.get("proof_work"))
-            if "dep_info_refusals" in record:
-                _validate_dep_info_refusals(record["dep_info_refusals"], record.get("counts"))
+            untracked = sum(
+                _validate_configured_provider_refusals(key, record[key], record.get("counts"))
+                for key in _CONFIGURED_PROVIDER_REFUSALS if key in record
+            )
+            if untracked and untracked > record["counts"]["outside_slots"]:
+                raise ValueError("configured provider refusals exceed untracked omissions")
         for row in samples:
             if (not isinstance(row.get("reason"), str)
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
@@ -532,25 +536,36 @@ def _validate_late_rust_shape(shape, proof):
         raise ValueError("invalid late Rust rebuild refusal")
 
 
-def _validate_dep_info_refusals(refusals, counts):
-    reasons = {
+_CONFIGURED_PROVIDER_REFUSALS = {
+    "dep_info_refusals": ("DepInfo", {
         "dep_info_configured_target_payload", "dep_info_unadmitted_schema",
         "dep_info_unadmitted_child_role", "cc_info_definition_limit",
         "cc_info_occurrence_ordinal_limit", "cc_info_traversal_work_limit", "other",
-    }
+    }),
+    "allocator_archive_refusals": ("AllocatorLibrariesImplInfo", {
+        "allocator_archive_schema", "allocator_archive_missing_original",
+        "allocator_archive_native_file", "allocator_archive_ordinal_budget",
+        "allocator_archive_ordinal_unavailable",
+    }),
+}
+
+
+def _validate_configured_provider_refusals(key, refusals, counts):
+    provider, reasons = _CONFIGURED_PROVIDER_REFUSALS[key]
     if (counts is None or not isinstance(refusals, dict) or set(refusals) != reasons
             or any(type(count) is not int or not 0 <= count <= 32_768
                    for count in refusals.values())
             or not 0 < sum(refusals.values()) <= 32_768):
-        raise ValueError("invalid DepInfo refusal counts")
+        raise ValueError(f"invalid {provider} refusal counts")
+    total = sum(refusals.values())
     known = next((row["count"] for row in counts["rows"]
-                  if row["kind"] == "user" and row["name"] == "DepInfo"
+                  if row["kind"] == "user" and row["name"] == provider
                   and row["source"] == "@@rules_rust+//rust/private:providers.bzl"), None)
     if known is None:
-        if sum(refusals.values()) > counts["outside_slots"]:
-            raise ValueError("DepInfo refusal counts exceed untracked omissions")
-    elif sum(refusals.values()) != known:
-        raise ValueError("DepInfo refusal counts disagree with provider omissions")
+        return total
+    if total != known:
+        raise ValueError(f"{provider} refusal counts disagree with provider omissions")
+    return 0
 
 
 def _validate_provider_omission(row):

@@ -68,6 +68,38 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
+        allocator = dict(dep_info_counts["rows"][0], name="AllocatorLibrariesImplInfo", count=3)
+        allocator_counts = dict(dep_info_counts, rows=[*dep_info_counts["rows"], allocator])
+        archive = dict.fromkeys((
+            "allocator_archive_schema", "allocator_archive_missing_original",
+            "allocator_archive_native_file", "allocator_archive_ordinal_budget",
+            "allocator_archive_ordinal_unavailable",
+        ), 0)
+        archive["allocator_archive_missing_original"] = 1
+        archive["allocator_archive_ordinal_budget"] = 2
+        for value in (archive, dict(archive, allocator_archive_ordinal_budget=True),
+                      dict(archive, allocator_archive_ordinal_budget=3), {}):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=allocator_counts, dep_info_refusals=refusals,
+                            allocator_archive_refusals=value)
+            if value == archive:
+                self.assertEqual(typed.decode_omission_samples(wire, "cquery")["allocator_archive_refusals"],
+                                 archive)
+                self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
+        filler = [dict(identity, source="@@//:a.bzl", name=f"Filler{i}", count=1) for i in range(32)]
+        for outside_slots in (25, 26):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                            counts=dict(rows=filler, outside_slots=outside_slots, oversize=0),
+                            dep_info_refusals=refusals, allocator_archive_refusals=archive)
+            if outside_slots == 26:
+                self.assertEqual(typed.decode_omission_samples(wire, "cquery")["allocator_archive_refusals"],
+                                 archive)
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
         proof = {"before_cc": [1, 0, 0], "before_dep_info": [2, 3, 4],
                  "after_source_targets": [262_144, 65_536, 4_096]}
         wire = envelope("cquery", [provider], oversize_identity_skipped=False, proof_work=proof)

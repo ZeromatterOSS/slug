@@ -7,6 +7,7 @@ use slug_build_api_v2::AnalysisDepsetOccurrence;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueError;
@@ -134,6 +135,33 @@ impl CrateOriginalFrame {
 
 fn descriptor_error(_: PublishedValueError) -> GraphReceiptError {
     GraphReceiptError::Unsupported("invalid sealed CrateInfo descriptor")
+}
+
+pub(super) fn is_allocator_archive(identity: &ProviderIdentity) -> bool {
+    identity.user_id().is_some_and(|id| {
+        id.source_label() == super::build_info_shapes::PROVIDERS_SOURCE
+            && id.exported_name() == "AllocatorLibrariesImplInfo"
+    })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub(super) enum AllocatorArchiveRefusal {
+    Schema,
+    MissingOriginal,
+    NativeFile,
+    OrdinalBudget,
+    OrdinalUnavailable,
+}
+
+impl AllocatorArchiveRefusal {
+    pub(super) const NAMES: [&str; 5] = [
+        "allocator_archive_schema",
+        "allocator_archive_missing_original",
+        "allocator_archive_native_file",
+        "allocator_archive_ordinal_budget",
+        "allocator_archive_ordinal_unavailable",
+    ];
 }
 
 pub(super) struct AllocatorArchive {
@@ -357,21 +385,19 @@ impl SealedCrateFields {
     pub(super) fn capture_allocator_archive(
         &mut self,
         provider: &ProviderOccurrence,
-    ) -> Result<Option<AllocatorArchive>, GraphReceiptError> {
-        use super::build_info_shapes::PROVIDERS_SOURCE;
+    ) -> Result<Result<AllocatorArchive, AllocatorArchiveRefusal>, GraphReceiptError> {
+        use AllocatorArchiveRefusal::*;
         const INVALID: GraphReceiptError =
             GraphReceiptError::Unsupported("invalid sealed allocator descriptor");
-        if !provider.identity().user_id().is_some_and(|id| {
-            id.source_label() == PROVIDERS_SOURCE
-                && id.exported_name() == "AllocatorLibrariesImplInfo"
-        }) || !provider.has_schema()
+        if !is_allocator_archive(provider.identity())
+            || !provider.has_schema()
             || provider.fields().len() != 1
             || provider.field("static_archive").is_none()
         {
-            return Ok(None);
+            return Ok(Err(Schema));
         }
         let Some(origin) = provider.original_origin() else {
-            return Ok(None);
+            return Ok(Err(MissingOriginal));
         };
         let PublishedNode::Provider(row) = origin.node() else {
             return Err(INVALID);
@@ -385,7 +411,7 @@ impl SealedCrateFields {
                 .map(|name| name.as_str())
                 .eq(["static_archive"])
         {
-            return Ok(None);
+            return Ok(Err(Schema));
         }
         let edges = origin.arena().edges(row.values).map_err(|_| INVALID)?;
         if edges.len() != 1 {
@@ -396,17 +422,17 @@ impl SealedCrateFields {
             .resolve(edges.iter().next().ok_or(INVALID)?)
             .map_err(|_| INVALID)?;
         let PublishedNode::Native(atom) = file.node() else {
-            return Ok(None);
+            return Ok(Err(NativeFile));
         };
         // rustc.bzl passes either the staticlib output or the .a artifact
         // made by actions.declare_file, including its symlink producer.
         let AnalysisValueKind::Artifact(artifact @ AnalysisArtifact::Derived { output, .. }) =
             atom.value().kind()
         else {
-            return Ok(None);
+            return Ok(Err(NativeFile));
         };
         if output.kind() != ActionOutputKind::File || atom.value().original_origin().is_some() {
-            return Ok(None);
+            return Ok(Err(NativeFile));
         }
         if self.0.is_none() {
             self.0 = Some(Originals::new()?);
@@ -414,11 +440,19 @@ impl SealedCrateFields {
         let originals = self.0.as_mut().expect("original proof bank admitted");
         // Every candidate is already a retained provider row. Its original
         // lookups share the receipt's bounded resolver with the other fields.
-        let Some((provider, file)) = originals.ordinal(origin)?.zip(originals.ordinal(&file)?)
-        else {
-            return Ok(None);
+        let mut ordinal = |value: &PublishedValueRef| match originals.resolver.identify(value) {
+            Ok(Some(ordinal)) => Ok(Ok(ordinal.ordinal())),
+            Ok(None) => Ok(Err(OrdinalUnavailable)),
+            Err(PublishedValueError::Limit(_)) => Ok(Err(OrdinalBudget)),
+            Err(error) => Err(descriptor_error(error)),
         };
-        Ok(Some(AllocatorArchive {
+        // Preserve both lookups and their error precedence even if one is
+        // unavailable. In particular a corrupt binding still fails closed.
+        let (provider, file) = match (ordinal(origin)?, ordinal(&file)?) {
+            (Ok(provider), Ok(file)) => (provider, file),
+            (Err(reason), _) | (_, Err(reason)) => return Ok(Err(reason)),
+        };
+        Ok(Ok(AllocatorArchive {
             provider,
             file,
             artifact: artifact.clone(),
@@ -1391,7 +1425,7 @@ mod tests {
                     artifact(second_owner, second_kind),
                 ),
             ] {
-                let archive = originals.capture_allocator_archive(&provider).unwrap()?;
+                let archive = originals.capture_allocator_archive(&provider).unwrap().ok()?;
                 writer
                     .record(10, |row| {
                         row.field(1, |value| archive.write(value, &mut configurations))
@@ -1415,23 +1449,39 @@ mod tests {
         let mut originals = SealedCrateFields::default();
         let repeated = provider(PROVIDERS_SOURCE, [1, 2], artifact(owner, file));
         for _ in 0..256 {
-            assert!(originals.capture_allocator_archive(&repeated).unwrap().is_some());
+            assert!(originals.capture_allocator_archive(&repeated).unwrap().is_ok());
         }
-        for unsupported in [
-            provider(
-                "@@other+//rust/private:providers.bzl",
-                [1, 2],
-                artifact(owner, file),
-            ),
-            provider(PROVIDERS_SOURCE, [1, 2], AnalysisValue::none()),
+        use AllocatorArchiveRefusal::*;
+        let foreign = provider(
+            "@@other+//rust/private:providers.bzl",
+            [1, 2],
+            artifact(owner, file),
+        );
+        let missing = ProviderOccurrence::new(
+            repeated.identity().clone(),
+            [("static_archive", artifact(owner, file))],
+        )
+        .with_schema_classification(true);
+        let wrong_kind = provider(PROVIDERS_SOURCE, [1, 2], AnalysisValue::none());
+        let no_ordinal = provider(PROVIDERS_SOURCE, [0, 2], artifact(owner, file));
+        for (unsupported, reason) in [
+            (foreign, Schema),
+            (missing, MissingOriginal),
+            (wrong_kind, NativeFile),
+            (no_ordinal, OrdinalUnavailable),
         ] {
-            assert!(
-                originals
-                    .capture_allocator_archive(&unsupported)
-                    .unwrap()
-                    .is_none()
+            assert_eq!(
+                originals.capture_allocator_archive(&unsupported).unwrap().err(),
+                Some(reason)
             );
         }
+        let mut exact_budget = Originals::new().unwrap();
+        exact_budget.resolver = SealedOccurrenceResolver::new(1, MAX_REPLAY_WORK, MAX_SCRATCH).unwrap();
+        let mut short = SealedCrateFields(Some(exact_budget), None);
+        assert_eq!(
+            short.capture_allocator_archive(&repeated).unwrap().err(),
+            Some(OrdinalBudget)
+        );
     }
 
     #[test]

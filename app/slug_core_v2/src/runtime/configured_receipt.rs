@@ -54,6 +54,8 @@ mod native_default;
 mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
+use sealed_crate_fields::AllocatorArchiveRefusal;
+use sealed_crate_fields::is_allocator_archive;
 use sealed_crate_fields::is_build_info;
 use sealed_crate_fields::selected_rust_payload_kind;
 
@@ -217,6 +219,7 @@ struct ProviderOmissions {
     proof_work: Option<[[usize; 3]; 3]>,
     late_rust_shape: Option<([usize; 2], sealed_crate_fields::LateIndexWork)>,
     dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
+    allocator_archive_refusals: [u32; AllocatorArchiveRefusal::NAMES.len()],
 }
 
 impl ProviderOmissions {
@@ -262,6 +265,18 @@ impl ProviderOmissions {
         }
         let index = self.samples.partition_point(|sample| sample.coordinate < coordinate);
         self.samples.insert(index, OmissionSample { coordinate, identity: identity.clone(), reason });
+    }
+
+    fn record_allocator_archive(
+        &mut self,
+        node: usize,
+        slot: usize,
+        identity: &ProviderIdentity,
+        refusal: AllocatorArchiveRefusal,
+    ) {
+        let bucket = refusal as usize;
+        self.allocator_archive_refusals[bucket] += 1;
+        self.record(node, slot, identity, AllocatorArchiveRefusal::NAMES[bucket]);
     }
 
     fn write_stderr(&self, stderr: &mut String) {
@@ -328,13 +343,16 @@ impl ProviderOmissions {
             }
             stderr.push('}');
         }
-        if self.dep_info_refusals.iter().any(|&count| count != 0) {
-            stderr.push_str(r#","dep_info_refusals":{"#);
+        for (key, reasons, counts) in [
+            ("dep_info_refusals", &sealed_crate_fields::DEP_INFO_REFUSALS[..], &self.dep_info_refusals[..]),
+            ("allocator_archive_refusals", &AllocatorArchiveRefusal::NAMES[..], &self.allocator_archive_refusals[..]),
+        ] {
+            if counts.iter().all(|&count| count == 0) {
+                continue;
+            }
+            write!(stderr, r#","{key}":{{"#).unwrap();
             let mut separator = "";
-            for (name, count) in sealed_crate_fields::DEP_INFO_REFUSALS
-                .into_iter()
-                .zip(self.dep_info_refusals)
-            {
+            for (name, count) in reasons.iter().zip(counts) {
                 write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
                 separator = ",";
             }
@@ -2012,6 +2030,7 @@ fn cquery_receipt(
                 continue;
             }
             let mut pending_build_info = false;
+            let mut allocator_archive_refusal = None;
             if provider_identities
                 .write(|writer| {
                     if let ProviderValue::Occurrence(provider) = provider {
@@ -2028,13 +2047,16 @@ fn cquery_receipt(
                         if pending_build_info {
                             return Ok(false);
                         }
-                        if let Some(archive) =
-                            sealed_crate_fields.capture_allocator_archive(provider)?
-                        {
-                            native_payloads::write_slot(writer, 10, index, ordinal, |value| {
-                                archive.write(value, &mut configurations)
-                            })?;
-                            return Ok(true);
+                        if is_allocator_archive(identity) {
+                            match sealed_crate_fields.capture_allocator_archive(provider)? {
+                                Ok(archive) => {
+                                    native_payloads::write_slot(writer, 10, index, ordinal, |value| {
+                                        archive.write(value, &mut configurations)
+                                    })?;
+                                    return Ok(true);
+                                }
+                                Err(refusal) => allocator_archive_refusal = Some(refusal),
+                            }
                         }
                     }
                     if native_payloads.write(writer, index, ordinal, provider)? {
@@ -2055,6 +2077,10 @@ fn cquery_receipt(
             }
             if pending_build_info {
                 mark_pending(&mut build_info_pending, index as usize);
+                continue;
+            }
+            if let Some(refusal) = allocator_archive_refusal {
+                provider_omissions.record_allocator_archive(index as usize, ordinal, identity, refusal);
                 continue;
             }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
@@ -2614,6 +2640,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(900, 0, &dep_info, "dep_info_configured_target_payload");
     samples.record(901, 0, &dep_info, "cc_info_definition_limit");
     samples.record(902, 0, &dep_info, "rust_info_prior_source_optional_limit");
+    let allocator = ProviderIdentity::user(
+        ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "AllocatorLibrariesImplInfo").unwrap(),
+    );
+    samples.record_allocator_archive(903, 0, &allocator, AllocatorArchiveRefusal::OrdinalBudget);
+    samples.record_allocator_archive(904, 0, &allocator, AllocatorArchiveRefusal::OrdinalBudget);
+    samples.record_allocator_archive(905, 0, &allocator, AllocatorArchiveRefusal::MissingOriginal);
     for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
         samples.record(1_000 + index, 0, &ProviderIdentity::builtin(format!("filler{index}")), "late");
     }
@@ -2652,6 +2684,16 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "other": 1,
         })
     );
+    assert_eq!(
+        diagnostic["allocator_archive_refusals"],
+        serde_json::json!({
+            "allocator_archive_schema": 0,
+            "allocator_archive_missing_original": 1,
+            "allocator_archive_native_file": 0,
+            "allocator_archive_ordinal_budget": 2,
+            "allocator_archive_ordinal_unavailable": 0,
+        })
+    );
     let counts = &diagnostic["counts"];
     assert_eq!(counts["outside_slots"], 1);
     assert_eq!(counts["oversize"], 1);
@@ -2659,6 +2701,10 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     assert_eq!(counted.len(), MAX_OMISSION_COUNT_KINDS);
     assert_eq!(counted.iter().find(|row| row["source"] == "@@//:a.bzl").unwrap()["count"], 4);
     assert_eq!(counted.iter().find(|row| row["source"] == "@@//:b.bzl").unwrap()["count"], 1);
+    assert_eq!(
+        counted.iter().find(|row| row["name"] == "AllocatorLibrariesImplInfo").unwrap()["count"],
+        3
+    );
 }
 
 #[test]
