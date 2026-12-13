@@ -41,12 +41,11 @@ const METADATA_PLAN_WIRE_BYTES: usize = METADATA_PLAN_BASE_WIRE_BYTES + 3 * MAX_
 // four wire-sized copies. The per-mirror allowance covers the collection,
 // decoded and spawn tables and the framing overhead. Other setup uses
 // the separate process control allowance.
-const METADATA_PLAN_RETAINED_BYTES: usize = metadata_retained_bytes(METADATA_PLAN_WIRE_BYTES);
+const METADATA_PLAN_RETAINED_BYTES: usize =
+    metadata_retained_bytes(METADATA_PLAN_WIRE_BYTES, MAX_MIRRORS);
 
-pub(super) const METADATA_MIRROR_TABLE_BYTES: usize = 8 * MAX_MIRRORS * 512;
-
-const fn metadata_retained_bytes(wire_bytes: usize) -> usize {
-    (4 * wire_bytes + METADATA_MIRROR_TABLE_BYTES).next_multiple_of(4096)
+const fn metadata_retained_bytes(wire_bytes: usize, mirrors: usize) -> usize {
+    (4 * wire_bytes + 8 * mirrors * 512).next_multiple_of(4096)
 }
 // Packing carries only the ordinary closed metadata and up to 32 framed
 // archive mount coordinates. Account for both processes' plan/codec buffers,
@@ -167,7 +166,8 @@ impl RunMode {
         if !self.metadata_plan() {
             return None;
         }
-        metadata_wire_ceiling([display, workspace, display]).map(metadata_retained_bytes)
+        metadata_wire_ceiling([display, workspace, display])
+            .map(|bytes| metadata_retained_bytes(bytes, MAX_MIRRORS))
     }
 
     pub fn selected_execution(self) -> bool {
@@ -471,7 +471,13 @@ pub(super) fn actual_metadata_plan_allowance(
     paths: [&[u8]; 3],
     mirrors: &[MirrorEntry],
 ) -> Option<usize> {
-    metadata_wire_len(paths, mirrors).map(metadata_retained_bytes)
+    if mirrors.len() > MAX_MIRRORS {
+        return None;
+    }
+    // The parent and decoded helper tables and the mirror part of spawn argv
+    // are all sized from these same rows. Fixed setup/argv overhead remains
+    // covered by the process control allowance. Collection pays separately.
+    metadata_wire_len(paths, mirrors).map(|bytes| metadata_retained_bytes(bytes, mirrors.len()))
 }
 
 fn beneath(value: &[u8], parent: &[u8]) -> bool {

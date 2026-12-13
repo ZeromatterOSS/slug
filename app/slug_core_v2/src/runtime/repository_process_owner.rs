@@ -171,7 +171,7 @@ fn control_bytes(mode: RunMode) -> usize {
 }
 
 const METADATA_COLLECTION_BYTES: usize =
-    POST_REAP_CONTROL_BYTES + wire::METADATA_MIRROR_TABLE_BYTES;
+    POST_REAP_CONTROL_BYTES + spawn::MIRROR_COLLECTION_BYTES;
 
 fn closed_metadata_paths(launch: &impl ProcessLaunch, mode: RunMode) -> Option<[&[u8]; 3]> {
     if !mode.metadata_plan()
@@ -206,6 +206,9 @@ fn fund_metadata_plan(
 ) -> Result<(), PhysicalRootError> {
     let plan =
         wire::actual_metadata_plan_allowance(paths, rows).ok_or(PhysicalRootError::Resource)?;
+    // Collection's staging table is gone. Its credit now covers the live
+    // mirror rows and the closed plan. Admit any remainder before encoding
+    // or spawning, retaining the original credit and its FD/backing custody.
     let additional = (POST_REAP_CONTROL_BYTES + plan).saturating_sub(credit.bytes.charged_bytes());
     if additional != 0 {
         // Use mandatory admission for its existing packed-encoder reclaim.

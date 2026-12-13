@@ -23,12 +23,11 @@ pub(super) struct HostMirror {
 }
 // Collection keeps the staging table while moving its entries into the two
 // final tables. CString storage moves with each row and pays one NUL per item.
-const _: () = assert!(
-    wire::MAX_MIRROR_TEXT
-        + wire::MAX_MIRRORS
-            * (2 + size_of::<Row>() + size_of::<Pin>() + size_of::<wire::MirrorEntry>())
-        <= wire::METADATA_MIRROR_TABLE_BYTES
-);
+// The worker stack covers the getdents and readlink buffers. The directory
+// cursor and every opened pin retain their existing descriptor credits.
+pub(super) const MIRROR_COLLECTION_BYTES: usize = wire::MAX_MIRROR_TEXT
+    + wire::MAX_MIRRORS
+        * (2 + size_of::<Row>() + size_of::<Pin>() + size_of::<wire::MirrorEntry>());
 
 fn exact_table<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
     let mut table = Vec::new();

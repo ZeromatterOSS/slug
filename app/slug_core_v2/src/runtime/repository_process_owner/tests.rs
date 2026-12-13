@@ -321,17 +321,21 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     let mode = RunMode::InitializeSelectedRuntime;
     let display = wire::SELECTED_RUNTIME_ROOT.as_bytes();
     let paths = [display, b"/workspace", display];
-    let rows = [wire::MirrorEntry {
-        name: c"bin".into(),
-        source: wire::MirrorSource::Symlink(c"usr/bin".into()),
-    }];
+    let rows: Vec<_> = (0..wire::MAX_MIRRORS)
+        .map(|index| wire::MirrorEntry {
+            name: CString::new(format!("item{index:03}")).unwrap(),
+            source: wire::MirrorSource::Symlink(c"usr/bin".into()),
+        })
+        .collect();
     let bank = RepositoryRootResources::new(
         RepositoryRootResourceLimits::new(BYTES, CONTROL_FDS, mode.temporary_backing()).unwrap(),
     )
     .unwrap();
     let baseline = bank.snapshot();
-    let retained = METADATA_COLLECTION_BYTES + 4096;
-    assert!(retained < control_bytes(mode));
+    let retained = POST_REAP_CONTROL_BYTES
+        + wire::actual_metadata_plan_allowance(paths, &rows).unwrap();
+    let additional = retained.checked_sub(METADATA_COLLECTION_BYTES).unwrap();
+    assert!(additional > 0 && retained < control_bytes(mode));
     let held = bank
         .reserve(BYTES - baseline.retained_bytes - retained, 0, 0)
         .unwrap();
@@ -343,9 +347,9 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
         fund_metadata_plan(&bank, &mut credit, paths, &rows),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes,
-            requested: 4096,
+            requested,
             ..
-        })
+        }) if requested == additional as u64
     ));
     assert_eq!(credit.bytes.charged_bytes(), METADATA_COLLECTION_BYTES);
     drop(extra);
@@ -359,6 +363,23 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     assert_eq!(retired.retained_bytes, baseline.retained_bytes);
     assert_eq!(retired.native_fds, baseline.native_fds);
     assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+
+    // Use the headroom at the warm compressed Archive initializer refusal.
+    // Exercise a small closed mirror plan and the measured earlier occupancy
+    // without requiring that the test host expose the same root entries.
+    const OBSERVED_HEADROOM: usize = 536_870_912 - 535_583_776;
+    let held = bank
+        .reserve(BYTES - baseline.retained_bytes - OBSERVED_HEADROOM, 0, 0)
+        .unwrap();
+    let mut credit = bank
+        .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
+        .unwrap();
+    fund_metadata_plan(&bank, &mut credit, paths, &rows[..32]).unwrap();
+    assert!(credit.bytes.charged_bytes() < OBSERVED_HEADROOM);
+    drop((credit, held));
+    assert_eq!(bank.snapshot().retained_bytes, baseline.retained_bytes);
+    assert_eq!(bank.snapshot().native_fds, baseline.native_fds);
+    assert_eq!(bank.snapshot().backing_bytes, baseline.backing_bytes);
 }
 
 #[test]

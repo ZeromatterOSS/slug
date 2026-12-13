@@ -132,6 +132,11 @@ fn metadata_plan_encoding_uses_the_smaller_bound_and_matches_full_format() {
         );
         assert_eq!(bytes.capacity(), bytes.len());
         assert!(bytes.capacity() < METADATA_PLAN_WIRE_BYTES);
+        let paths = [p.display.as_bytes(), p.workspace.as_bytes(), p.cwd.as_bytes()];
+        assert_eq!(
+            actual_metadata_plan_allowance(paths, &p.mirrors),
+            Some((4 * bytes.len() + 8 * p.mirrors.len() * 512).next_multiple_of(4096))
+        );
         assert_eq!(RunPlan::decode(&bytes).unwrap().encode().unwrap(), bytes);
         let file = p.sealed_file().unwrap();
         assert_eq!(
