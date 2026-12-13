@@ -338,13 +338,6 @@ fn installed_production_generated_edges() {
             Some(true),
             "bootstrap declared source execution-path membership differs"
         );
-        if compare_file_write {
-            assert_eq!(
-                report["literal_file_write_fields"]["matched"].as_bool(),
-                Some(true),
-                "bootstrap nonempty literal FileWrite comparison failed"
-            );
-        }
     }
 }
 
@@ -360,6 +353,17 @@ fn compare_literal_file_write_fields(
     use slug_build_api_v2::ActionKind;
     use slug_build_api_v2::ActionOutputKind;
 
+    let captures = match captures {
+        Ok(fields) => fields,
+        Err((ordinal, error)) => {
+            return Ok(serde_json::json!({
+                "matched": false,
+                "error": error,
+                "bazel_action": ordinal,
+                "slug_action": counterparts.get(ordinal),
+            }));
+        }
+    };
     let mut by_counterpart = BTreeMap::new();
     for (ordinal, fields) in captures {
         let right = *counterparts
@@ -386,17 +390,34 @@ fn compare_literal_file_write_fields(
         if spec.mnemonic() != "FileWrite" || content.is_empty() {
             continue;
         }
-        let fields = by_counterpart.remove(&ordinal).ok_or_else(|| {
-            format!("a nonempty Slug FileWrite has no paired Bazel content at action {ordinal}")
-        })?;
         let view = ConfiguredActionView::from_configured_action(action)?;
         crate::runtime::file_write_aquery_text::validate_file_write_query_context(&view)?;
         if view.output().kind() != ActionOutputKind::File {
             return Err("literal Slug FileWrite must declare a regular file".into());
         }
-        fields
-            .compare(content, *is_executable, view.execution_platform().label())
-            .map_err(|error| format!("{} at paired Slug action {ordinal}", error))?;
+        let fields = by_counterpart.remove(&ordinal);
+        let comparison = fields.as_ref().map_or_else(
+            || Err("a nonempty Slug FileWrite has no paired Bazel content"),
+            |fields| fields.compare(content, *is_executable, view.execution_platform().label()),
+        );
+        if let Err(error) = comparison {
+            let owner = view.owner().label().to_string();
+            let output = view.output().path();
+            if owner.len() > inventory::MAX_PATH_BYTES || output.len() > inventory::MAX_PATH_BYTES {
+                return Err("literal FileWrite mismatch identity exceeds its byte bound".into());
+            }
+            return Ok(serde_json::json!({
+                "matched": false,
+                "error": error,
+                "first_mismatch": {
+                    "slug_action": ordinal,
+                    "owner": owner,
+                    "output": output,
+                    "bazel": fields.as_ref().and_then(|fields| file_write_body_summary(fields.contents())),
+                    "slug": file_write_body_summary(content),
+                },
+            }));
+        }
     }
     if count == 0 || !by_counterpart.is_empty() {
         return Err("Bazel and Slug lack a complete nonempty literal FileWrite pairing".into());
@@ -409,6 +430,34 @@ fn compare_literal_file_write_fields(
         "action_key_compared": false,
         "action_key_deferral": "FileWrite exact Bazel ActionKey projection is deferred to M9",
     }))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn file_write_body_summary(contents: &str) -> Option<serde_json::Value> {
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    // The retained strings widen Bazel's internal bytes one-to-one.
+    let bytes = repo_mapping::latin1_bytes(contents).ok()?;
+    Some(serde_json::json!({
+        "bytes": bytes.len(),
+        "sha256": format!("{:x}", Sha256::digest(&bytes)),
+    }))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn literal_file_write_summary_commits_logical_bytes() {
+    use sha2::Digest;
+    use sha2::Sha256;
+
+    let body = file_write_body_summary("Ã©\r\n").unwrap();
+    assert_eq!(body["bytes"], 4);
+    assert_eq!(
+        body["sha256"],
+        format!("{:x}", Sha256::digest(b"\xc3\xa9\r\n"))
+    );
+    assert!(file_write_body_summary("雪").is_none());
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]

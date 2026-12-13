@@ -602,7 +602,7 @@ pub(super) fn collect_bazel_repo_mapping(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
-pub(super) type FileWriteCapture = BTreeMap<usize, FileWriteFields>;
+pub(super) type FileWriteCapture = Result<BTreeMap<usize, FileWriteFields>, (usize, String)>;
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) struct FileWriteFields {
@@ -613,6 +613,10 @@ pub(super) struct FileWriteFields {
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 impl FileWriteFields {
+    pub(super) fn contents(&self) -> &str {
+        &self.contents
+    }
+
     pub(super) fn compare(
         &self,
         contents: &str,
@@ -650,7 +654,7 @@ pub(super) fn collect_bazel_file_fields(
     String,
 > {
     let mut manifest = None;
-    let mut file_write = compare_file_write.then(FileWriteCapture::new);
+    let mut file_write = compare_file_write.then(|| Ok(BTreeMap::new()));
     let (graph, _) = collect_bazel_projection(
         bytes,
         false,
@@ -1048,10 +1052,15 @@ fn collect_bazel_projection(
         }
         if let Some(file_write) = file_write.as_deref_mut()
             && action.family == "FileWrite"
-            && let Some(fields) =
-                capture_file_write(raw, &index.artifacts, &mut file_write_bytes_left)?
+            && let Ok(fields) = file_write
         {
-            file_write.insert(ordinal, fields);
+            match capture_file_write(raw, &index.artifacts, &mut file_write_bytes_left) {
+                Ok(Some(captured)) => {
+                    fields.insert(ordinal, captured);
+                }
+                Ok(None) => (),
+                Err(error) => *file_write = Err((ordinal, error)),
+            }
         }
         if capture_cargo
             && action.owner == cargo_fields::OWNER
@@ -1629,6 +1638,32 @@ fn bazel_literal_file_write_rejects_changes_at_the_same_primary_output() {
     );
     changed.as_object_mut().unwrap().remove("fileContents");
     assert!(read(&changed).is_none());
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn invalid_bazel_file_write_payload_preserves_the_declared_graph() {
+    let graph = serde_json::json!({
+        "actions": [{"targetId": 1, "configurationId": 1, "mnemonic": "FileWrite",
+                     "outputIds": [1], "primaryOutputId": 1, "fileContents": false}],
+        "targets": [{"id": 1, "label": "//:write"}],
+        "configuration": [{"id": 1, "checksum": "target"}],
+        "artifacts": [{"id": 1, "pathFragmentId": 4}],
+        "pathFragments": [
+            {"id": 1, "label": "bazel-out"},
+            {"id": 2, "label": "opt", "parentId": 1},
+            {"id": 3, "label": "bin", "parentId": 2},
+            {"id": 4, "label": "output", "parentId": 3}
+        ]
+    });
+    let bytes = serde_json::to_vec(&graph).unwrap();
+    let (declarations, _, fields) =
+        collect_bazel_file_fields(&bytes, None, false, true, None).unwrap();
+    assert_eq!(declarations.actions.len(), 1);
+    assert_eq!(declarations.actions[0].owner, "@@//:write");
+    assert!(
+        matches!(fields, Some(Err((0, error))) if error == "invalid Bazel fileContents string")
+    );
 }
 
 #[test]
