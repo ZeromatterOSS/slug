@@ -170,6 +170,7 @@ pub(super) enum RepositoryStorageStage {
     GeneralReservationTable,
     SourceClaimTable,
     SourceSnapshotTable,
+    SourceSnapshotSelection,
     ObservationDemandTable,
     PhysicalObservation,
     SourceObservation,

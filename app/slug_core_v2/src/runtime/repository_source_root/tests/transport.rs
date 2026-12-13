@@ -55,6 +55,50 @@ fn forge(
 }
 
 #[test]
+fn empty_captured_source_selection_needs_no_body_decode_credit() {
+    let workspace = NormalizedAbsolutePath::new("/source-selection-test").unwrap();
+    let resources = bank();
+    let reader_bank = new_reader_resources().unwrap();
+    let scope = scope(&workspace, &resources);
+    let actor = RepositoryMaterializer::new(workspace.clone());
+    let token = actor.begin_with_command_scope(Some(scope.clone())).unwrap();
+    actor.preflight_native(token, []).unwrap();
+    let bounds = slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits::new(
+        128,
+        16 * 1024 * 1024,
+        1024 * 1024 * 1024,
+    )
+    .unwrap();
+    let lease = actor
+        .begin_general_workspace(token, resources.clone(), bounds, &scope)
+        .unwrap();
+    let epoch = RepositorySourceSnapshotEpoch::fresh(workspace, lease).unwrap();
+    let results = actor.selected_epoch(token, &[]).unwrap();
+
+    let used = resources.snapshot().retained_bytes;
+    let limit = resources.retained_descriptor_budget().limit_bytes();
+    let held = resources.reserve(limit - used, 0, 0).unwrap();
+    let selected = actor
+        .pin_selected_roots(token, &[], &results, &epoch, &reader_bank)
+        .unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, limit);
+    drop(selected);
+
+    let reader_limit = reader_bank.retained_descriptor_budget().limit_bytes();
+    let reader_used = reader_bank.snapshot().retained_bytes;
+    let held_reader = reader_bank.reserve(reader_limit - reader_used, 0, 0).unwrap();
+    let Err(error) = actor.pin_selected_roots(token, &[], &results, &epoch, &reader_bank) else {
+        panic!("captured source selection must pay for its reader control storage");
+    };
+    assert!(error.starts_with(&format!(
+        "selected captured source epoch refused (native_storage stage=SourceSnapshotSelection bank=RetainedBytes used={reader_limit} requested="
+    )));
+    drop(held_reader);
+    drop(held);
+    actor.discard(token).unwrap();
+}
+
+#[test]
 #[ignore = "actual compiled CLI captured-source transport auth and original-scope lifetime; finite native supervisor required"]
 fn native_captured_source_transport_rejects_foreign_epochs_metadata_and_scopes_and_retains_a() {
     let workspace = tempfile::tempdir().unwrap();
@@ -110,6 +154,26 @@ fn native_captured_source_transport_rejects_foreign_epochs_metadata_and_scopes_a
         .unwrap();
     let before = a_scope.snapshot();
     let native_before = resources.snapshot();
+    let equal_state = State::new(a.reservation().clone(), a.state().entries().to_vec()).unwrap();
+    assert!(!a.state().same_allocation(&equal_state));
+    let equal_epoch = RepositorySourceSnapshotEpoch::fresh(normalized.clone(), a_lease)
+        .unwrap()
+        .with_snapshot(equal_state)
+        .unwrap();
+    let held = resources
+        .reserve(
+            resources.retained_descriptor_budget().limit_bytes() - native_before.retained_bytes,
+            0,
+            0,
+        )
+        .unwrap();
+    let selected_equal = actor
+        .pin_selected_roots(a_token, &[], &a_results, &equal_epoch, &readers)
+        .unwrap();
+    let lease_equal = selected_equal.lease_for(&source_a).unwrap().unwrap();
+    assert!(Arc::ptr_eq(lease_equal.source_snapshot().unwrap(), &a));
+    drop(lease_equal);
+    drop(selected_equal);
     for invalid in [
         RepositorySourceSnapshotEpoch::revoked(),
         RepositorySourceSnapshotEpoch::fresh(normalized.clone(), a_lease).unwrap(),
@@ -122,6 +186,7 @@ fn native_captured_source_transport_rejects_foreign_epochs_metadata_and_scopes_a
                 .is_err()
         );
     }
+    drop(held);
     assert_eq!(a_scope.snapshot().source_attempts, before.source_attempts);
     assert_eq!(resources.snapshot().native_fds, native_before.native_fds);
     assert_eq!(

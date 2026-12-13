@@ -77,6 +77,26 @@ fn reserve_memo_slot<K: Eq + Hash, V>(
     Ok(())
 }
 
+fn compare_source_state_rows(
+    left: &RepositorySourceSnapshotState,
+    right: &RepositorySourceSnapshotState,
+    check: impl Fn() -> Result<(), PhysicalRootError>,
+) -> Result<bool, PhysicalRootError> {
+    let mut equal =
+        left.reservation() == right.reservation() && left.entries().len() == right.entries().len();
+    if equal {
+        for (a, b) in left.entries().iter().zip(right.entries()) {
+            check()?;
+            if a != b {
+                equal = false;
+                break;
+            }
+        }
+    }
+    check()?;
+    Ok(equal)
+}
+
 struct NativeComparisonCoverage {
     _bodies: NativeBodyCandidates,
     _dependencies: Arc<NativeReadViewDependencies>,
@@ -283,8 +303,22 @@ impl<'a> ViewComparison<'a> {
         );
         Ok(equal)
     }
-    /// Source files already use the explicit SHA256/size content-identity
-    /// domain. Every tree field and full source reservation still compares.
+    /// One borrowed comparison of captured Source state uses its SHA256/size
+    /// identity and ordered metadata. It needs neither body decoding nor a memo.
+    pub(in crate::runtime) fn source_state_equal_once(
+        left: &RepositorySourceSnapshotState,
+        right: &RepositorySourceSnapshotState,
+        scope: &SourceServiceScope,
+        active: &dyn Fn() -> bool,
+    ) -> Result<bool, PhysicalRootError> {
+        check(scope, active)?;
+        if left.same_allocation(right) {
+            return Ok(true);
+        }
+        compare_source_state_rows(left, right, || check(scope, active))
+    }
+
+    /// Reuse an exact captured Source comparison within a larger view proof.
     pub(in crate::runtime) fn source_state_equal(
         &mut self,
         left: &RepositorySourceSnapshotState,
@@ -303,18 +337,7 @@ impl<'a> ViewComparison<'a> {
             return Ok(*equal);
         }
         self.state_slot()?;
-        let mut equal = left.reservation() == right.reservation()
-            && left.entries().len() == right.entries().len();
-        if equal {
-            for (a, b) in left.entries().iter().zip(right.entries()) {
-                self.check()?;
-                if a != b {
-                    equal = false;
-                    break;
-                }
-            }
-        }
-        self.check()?;
+        let equal = compare_source_state_rows(left, right, || self.check())?;
         self.states.insert(
             key,
             (

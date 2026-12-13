@@ -121,7 +121,15 @@ impl SelectedSourceSnapshots {
             )
             .and_then(|n| n.checked_add(std::mem::size_of::<Self>() + 256))
             .ok_or_else(refusal)?;
-        let credit = readers.reserve(bytes, 0, 0).map_err(|_| refusal())?;
+        let reserve_reader = |bytes| {
+            reserve_native_storage(
+                readers,
+                bytes,
+                RepositoryStorageStage::SourceSnapshotSelection,
+                |_| refusal(),
+            )
+        };
+        let credit = reserve_reader(bytes)?;
         let (rows, bank, lease, current_requests) = {
             let state = actor.state.lock().map_err(|_| refusal())?;
             let active = matching_validated_active(&state, token)?;
@@ -172,11 +180,7 @@ impl SelectedSourceSnapshots {
                                 let credit = if Arc::ptr_eq(expected, &entry.request) {
                                     None
                                 } else {
-                                    Some(
-                                        readers
-                                            .reserve(request_storage(&entry.request)?, 0, 0)
-                                            .map_err(|_| refusal())?,
-                                    )
+                                    Some(reserve_reader(request_storage(&entry.request)?)?)
                                 };
                                 Some(CurrentRequest {
                                     request: entry.request.clone(),
@@ -203,8 +207,6 @@ impl SelectedSourceSnapshots {
         if let Some(bank) = &bank {
             let scope = scope.as_ref().ok_or_else(refusal)?;
             let active = || actor.session_is_active(token);
-            let mut comparison =
-                ViewComparison::new(bank, scope, &active).map_err(|_| refusal())?;
             let mut requests =
                 RepositoryRequestComparison::new(Some(readers), Some(scope), &active)?;
             for (row, current) in rows.iter().zip(&current_requests) {
@@ -231,9 +233,11 @@ impl SelectedSourceSnapshots {
                 let _ = actor.source_row_current(token, row, scope)?;
                 if !root.source_claim().is_some_and(|claim| {
                     claim.belongs_to(bank) && claim.matches_reservation(root.reservation())
-                }) || !comparison
-                    .source_state_equal(root.state(), expected)
-                    .map_err(|_| refusal())?
+                }) {
+                    return Err(refusal());
+                }
+                if !ViewComparison::source_state_equal_once(root.state(), expected, scope, &active)
+                    .map_err(|error| native_root_observation_error(error, refusal))?
                 {
                     return Err(refusal());
                 }

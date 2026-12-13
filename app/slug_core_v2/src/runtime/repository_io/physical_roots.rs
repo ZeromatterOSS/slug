@@ -527,7 +527,21 @@ impl RepositoryMaterializer {
             source_epoch,
             resources,
         )
-        .map_err(|_| Arc::<str>::from("selected captured source epoch refused"))?;
+        .map_err(|error| match error {
+            RepositorySessionError::NativeStorageLimit {
+                stage,
+                bank,
+                used,
+                requested,
+                limit,
+            } => Arc::<str>::from(format!(
+                "selected captured source epoch refused (native_storage stage={stage:?} bank={bank:?} used={used} requested={requested} limit={limit})"
+            )),
+            RepositorySessionError::SourceService(cause) => Arc::<str>::from(format!(
+                "selected captured source epoch refused ({cause})"
+            )),
+            _ => Arc::<str>::from("selected captured source epoch refused"),
+        })?;
         #[cfg(not(target_os = "linux"))]
         if source_epoch.workspace().is_some() || source_epoch.states().is_some() {
             return Err("captured source transport unsupported on this platform".into());
