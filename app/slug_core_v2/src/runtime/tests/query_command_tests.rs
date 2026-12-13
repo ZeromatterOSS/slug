@@ -100,10 +100,7 @@ repos = module_extension(implementation = _repos)
     fn real_query_command_drives_typed_results_and_cold_events_without_warm_replay() {
         let registry = query_test_registry();
         let registry_urls = [url::Url::from_file_path(registry.path()).unwrap().to_string()];
-        let target_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/slug-query-real-command");
-        fs::create_dir_all(&target_parent).unwrap();
-        let workspace = tempfile::tempdir_in(target_parent).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         fs::write(
             workspace.path().join("MODULE.bazel"),
             "print(\"MODULE_EVENT\")\nmodule(name = \"driver\")\n",
@@ -228,10 +225,7 @@ repos = module_extension(implementation = _repos)
     fn direct_external_query_uses_host_route_native_materialization_and_apparent_output() {
         let registry = query_test_registry();
         let registry_urls = [url::Url::from_file_path(registry.path()).unwrap().to_string()];
-        let target_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/slug-query-external-command");
-        fs::create_dir_all(&target_parent).unwrap();
-        let workspace = tempfile::tempdir_in(target_parent).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         fs::write(
             workspace.path().join("MODULE.bazel"),
             "print(\"MODULE_EVENT\")\nmodule(name = \"driver\")\nbazel_dep(name = \"dep\", version = \"1.0.0\")\nlocal_path_override(module_name = \"dep\", path = \"dep\")\n",
@@ -856,10 +850,7 @@ repos = module_extension(implementation = _repos)
 
     #[test]
     fn observed_query_publication_preserves_terminal_and_selected_epoch_arcs() {
-        let target_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/slug-query-selected-arcs");
-        fs::create_dir_all(&target_parent).unwrap();
-        let workspace = tempfile::tempdir_in(target_parent).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         fs::write(
             workspace.path().join("MODULE.bazel"),
             "module(name = \"driver\")\n",
@@ -1020,11 +1011,10 @@ repos = module_extension(implementation = _repos)
     }
 
     fn query_local_override_workspace(test_directory: &str) -> tempfile::TempDir {
-        let target_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target")
-            .join(test_directory);
-        fs::create_dir_all(&target_parent).unwrap();
-        let workspace = tempfile::tempdir_in(target_parent).unwrap();
+        let workspace = tempfile::Builder::new()
+            .prefix(test_directory)
+            .tempdir()
+            .unwrap();
         fs::write(
             workspace.path().join("MODULE.bazel"),
             concat!(
