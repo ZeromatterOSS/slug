@@ -240,6 +240,11 @@ impl RepositoryRootResources {
             *current = None;
         }
     }
+    /// Retained byte bank identity for admitting shared data projections.
+    pub(in crate::runtime) fn retained_descriptor_budget(&self) -> &ImageDescriptorBudget {
+        &self.bytes
+    }
+
     /// Byte-only data coverage; carries no descriptor/backing/domain owner.
     pub(super) fn reserve_body_bytes(
         &self,

@@ -43,7 +43,7 @@ fn validate_current_request(
 pub struct RepositoryMaterializationObservation {
     context: Arc<RepositoryWorkspaceContext>,
     request: Arc<RepositoryMaterializationRequest>,
-    entry: Option<Arc<RepositoryMaterializationEpochEntry>>,
+    entry: Option<MaterializationRow>,
 }
 impl RepositoryMaterializationObservation {
     pub async fn observe(
@@ -90,7 +90,7 @@ impl RepositoryMaterializationObservation {
     fn from_entry(
         context: Arc<RepositoryWorkspaceContext>,
         request: Arc<RepositoryMaterializationRequest>,
-        entry: Option<Arc<RepositoryMaterializationEpochEntry>>,
+        entry: Option<MaterializationRow>,
     ) -> Result<Arc<Self>, RepositoryWorkspaceError> {
         if let Some(entry) = &entry {
             if entry.request.id.workspace != request.id.workspace
@@ -113,7 +113,7 @@ impl RepositoryMaterializationObservation {
         &self.request
     }
     pub fn entry(&self) -> Option<&RepositoryMaterializationEpochEntry> {
-        self.entry.as_deref()
+        self.entry.as_ref().map(|row| &row.value)
     }
 }
 impl fmt::Debug for RepositoryMaterializationObservation {

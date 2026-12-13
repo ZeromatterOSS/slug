@@ -36,7 +36,7 @@ impl Key for RepositoryMaterializationResultInputModeKey {
     }
 }
 
-type MaterializationSlot = Option<Arc<RepositoryMaterializationEpochEntry>>;
+type MaterializationSlot = Option<MaterializationRow>;
 type MaterializationSlotResult = versioned_input::VersionedInput<MaterializationSlot>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]

@@ -20,7 +20,7 @@ impl RepositoryMaterializationResultEntryProjection {
     pub(super) async fn observe(
         &self,
         ctx: &mut DiceComputations<'_>,
-    ) -> anyhow::Result<Option<Arc<RepositoryMaterializationEpochEntry>>> {
+    ) -> anyhow::Result<Option<MaterializationRow>> {
         if RepositoryMaterializationResultInputModeKey::scoped(ctx, &self.request.id.workspace)
             .await?
         {
@@ -39,7 +39,7 @@ impl RepositoryMaterializationResultEntryProjection {
     fn select(
         &self,
         epoch: &RepositoryMaterializationResultEpoch,
-    ) -> Option<Arc<RepositoryMaterializationEpochEntry>> {
+    ) -> Option<MaterializationRow> {
         // get() checks the workspace and CURRENT repository slot. Retained
         // generated output inventory must never resurrect an old association.
         epoch
@@ -76,7 +76,7 @@ impl fmt::Display for RepositoryMaterializationResultEntryProjection {
 
 impl ProjectionKey for RepositoryMaterializationResultEntryProjection {
     type DeriveFromKey = RepositoryMaterializationResultEpochKey;
-    type Value = Option<Arc<RepositoryMaterializationEpochEntry>>;
+    type Value = Option<MaterializationRow>;
 
     fn compute(
         &self,
@@ -138,7 +138,7 @@ mod tests {
         .unwrap();
         let selected = projection.select(&epoch).unwrap();
         assert!(std::ptr::eq(
-            selected.as_ref(),
+            &selected.value,
             epoch
                 .entry_for_repository(&actual.id.canonical_repo)
                 .unwrap(),

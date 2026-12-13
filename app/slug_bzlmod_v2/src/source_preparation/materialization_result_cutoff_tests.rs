@@ -203,7 +203,7 @@ async fn unrelated_updates(scoped: bool) {
         .borrowed_retained_generated(&workspace(), 4)
         .unwrap();
     assert_eq!(retained.len(), 1);
-    assert!(std::ptr::eq(retained[0].as_ref(), old_entry));
+    assert!(std::ptr::eq(retained[0].as_ref().as_ref(), old_entry));
     tx = publish_with_mode(tx, with_inventory, staged.as_mut()).await;
     let checks = counter.checks.load(Ordering::Relaxed);
     assert!(RepositoryMaterializationResultKey::equality(
@@ -306,7 +306,7 @@ async fn scoped_absence_and_conflict_shadow_the_legacy_result_and_keep_old_revis
         .unwrap()
         .unwrap();
     assert!(std::ptr::eq(
-        injected.as_ref(),
+        &injected.value,
         legacy.entry_for_repository(&a.id.canonical_repo).unwrap(),
     ));
     assert!(RepositoryMaterializationResultKey::equality(
@@ -370,7 +370,10 @@ async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
     // its slot succeeds only if the delta skipped it.
     let key = RepositoryMaterializationResultInputKey(unchanged.id.clone());
     update
-        .changed_to([(key, Ok(Some(Arc::new(local(unchanged.clone())))))])
+        .changed_to([(
+            key,
+            Ok(Some(MaterializationOwner::unmetered(local(unchanged.clone())))),
+        )])
         .unwrap();
     let mut current = update.commit().await;
     assert!(matches!(
@@ -393,7 +396,7 @@ async fn scoped_slot_delta_tracks_changed_and_discarded_rows_for_recovery() {
             .unwrap()
             .unwrap();
         assert!(std::ptr::eq(
-            slot.as_ref(),
+            &slot.value,
             initial
                 .entry_for_repository(&request.id.canonical_repo)
                 .unwrap(),

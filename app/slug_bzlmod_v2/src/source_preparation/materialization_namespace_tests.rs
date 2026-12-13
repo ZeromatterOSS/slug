@@ -118,6 +118,73 @@ fn materialization_projection_shares_only_current_rows_with_the_same_request_own
 }
 
 #[test]
+fn admitted_materialization_projection_exact_peak_and_row_lifetime() {
+    use slug_workspace_v2::ImageDescriptorBudget;
+    use slug_workspace_v2::ImageDescriptorBudgetRefusal;
+    use slug_workspace_v2::ImageDescriptorReservation;
+
+    let a = request("a+", RepositoryMaterializationKind::Immutable);
+    let b = request("b+", RepositoryMaterializationKind::Immutable);
+    let first = [success(&b, 2, "/old"), success(&a, 1, "/shared")];
+    let next = [success(&a, 1, "/shared")];
+    let bank = ImageDescriptorBudget::new(8192);
+    let project = |rows: &[RepositoryMaterializationEpochEntry], prior| {
+        RepositoryMaterializationResultEpoch::project_entries_admitted(
+            workspace(),
+            rows.iter(),
+            prior,
+            &bank,
+            |bytes| bank.try_reserve_reported(bytes),
+        )
+    };
+    let old = project(&first, None).unwrap().unwrap();
+    let escaping = old.get(&b).unwrap().clone();
+    let used = bank.used_bytes();
+    let mut quote = 0;
+    let refused = RepositoryMaterializationResultEpoch::project_entries_admitted(
+        workspace(), next.iter(), Some(&old), &bank, |bytes| {
+            quote = bytes;
+            Err::<ImageDescriptorReservation, _>(())
+        },
+    );
+    assert!(matches!(refused, Err(())));
+    let held = bank.try_reserve(bank.limit_bytes() - used - quote).unwrap();
+    let excess = bank.try_reserve(1).unwrap();
+    assert!(matches!(
+        project(&next, Some(&old)),
+        Err(ImageDescriptorBudgetRefusal::Limit { used, requested, limit })
+            if used + requested == limit + 1 && requested == quote
+    ));
+    assert_eq!(bank.used_bytes(), bank.limit_bytes() - quote + 1);
+    drop(excess);
+    let new = project(&next, Some(&old)).unwrap().unwrap();
+    assert!(Arc::ptr_eq(old.get(&a).unwrap(), new.get(&a).unwrap()));
+    assert!(new.get(&b).is_none());
+    let scratch = std::mem::size_of::<(usize, &RepositoryMaterializationEpochEntry)>();
+    let map = new.entries.charge_for_test();
+    assert_eq!(quote, scratch + map);
+    assert_eq!(bank.peak_reserved_bytes(), bank.limit_bytes());
+    drop(held);
+    drop(old);
+    let shared = new.get(&a).unwrap().charge_for_test();
+    assert_eq!(bank.used_bytes(), map + shared + escaping.charge_for_test());
+    drop(escaping);
+    assert_eq!(bank.used_bytes(), map + shared);
+
+    let foreign = ImageDescriptorBudget::new(8192);
+    let copy = RepositoryMaterializationResultEpoch::project_entries_admitted(
+        workspace(), next.iter(), Some(&new), &foreign, |n| foreign.try_reserve(n),
+    ).unwrap().unwrap();
+    assert_eq!(new, copy);
+    assert!(!Arc::ptr_eq(new.get(&a).unwrap(), copy.get(&a).unwrap()));
+    assert_eq!(foreign.used_bytes(), map + shared);
+    drop(new);
+    assert_eq!(bank.used_bytes(), 0);
+    drop(copy);
+    assert_eq!(foreign.used_bytes(), 0);
+}
+
+#[test]
 fn materialization_namespace_lookup_is_bounded_unique_and_borrowed() {
     use RepositoryMaterializationInstanceLookupError as Error;
     let instance = PathObservationInstanceId::new(7);

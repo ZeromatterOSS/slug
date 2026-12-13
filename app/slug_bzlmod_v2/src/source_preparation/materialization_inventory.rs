@@ -19,7 +19,7 @@ impl RepositoryMaterializationResultEpoch {
         if self.entries.len() > maximum {
             return Err(RepositoryMaterializationInstanceLookupError::TooManyEntries);
         }
-        Ok(self.entries.values().map(Arc::as_ref))
+        Ok(self.entries.values().map(|row| &row.value))
     }
 
     /// Complete retained incarnation guards, not successful request results.
@@ -29,7 +29,7 @@ impl RepositoryMaterializationResultEpoch {
         workspace: &NormalizedAbsolutePath,
         maximum: usize,
     ) -> Result<
-        &[Arc<RepositoryMaterializationEpochEntry>],
+        &[Arc<MaterializationOwner<RepositoryMaterializationEpochEntry>>],
         RepositoryMaterializationInstanceLookupError,
     > {
         if workspace != &self.workspace {
@@ -58,7 +58,7 @@ impl RepositoryMaterializationResultEpoch {
         {
             return Err(E::RetainedOutputLimit);
         }
-        let mut retained: Vec<Arc<RepositoryMaterializationEpochEntry>> = Vec::new();
+        let mut retained = Vec::new();
         let mine = self.retained_generated.as_deref().unwrap_or(&[]);
         if mine.len() > maximum {
             return Err(E::RetainedOutputLimit);
@@ -117,8 +117,8 @@ fn root(entry: &RepositoryMaterializationEpochEntry) -> Option<(&Path, PathObser
     }
 }
 fn insert(
-    out: &mut Vec<Arc<RepositoryMaterializationEpochEntry>>,
-    entry: &Arc<RepositoryMaterializationEpochEntry>,
+    out: &mut Vec<MaterializationRow>,
+    entry: &MaterializationRow,
     workspace: &NormalizedAbsolutePath,
     maximum: usize,
 ) -> Result<(), RepositoryMaterializationResultEpochError> {

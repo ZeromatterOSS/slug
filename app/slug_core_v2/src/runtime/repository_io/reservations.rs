@@ -3,9 +3,11 @@
 use std::num::NonZeroUsize;
 use std::sync::Weak;
 
+use slug_bzlmod_v2::RepositoryMaterializationResultEpochError;
 use slug_bzlmod_v2::RepositoryWorkspaceReservation;
 use slug_bzlmod_v2::RepositoryWorkspaceRetentionLimits;
 use slug_bzlmod_v2::source_preparation::RepositoryWorkspaceStableKey;
+use slug_workspace_v2::ImageDescriptorReservation;
 
 use super::*;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
@@ -362,10 +364,20 @@ pub(super) struct GeneralWorkspaceSession {
     published: usize,
     capacity_credit: Option<ResourceCredit>,
     entry_credit: Option<ResourceCredit>,
+    // General catalog entries remain live across writer rotations. The active
+    // session drops entries before this cumulative path-buffer credit.
+    entry_path_credit: Option<ImageDescriptorReservation>,
     root_credit: Option<ResourceCredit>,
     _credit: ResourceCredit,
 }
 impl GeneralWorkspaceSession {
+    #[cfg(test)]
+    pub(super) fn retained_entry_path_bytes(&self) -> usize {
+        self.entry_path_credit
+            .as_ref()
+            .map_or(0, ImageDescriptorReservation::charged_bytes)
+    }
+
     pub(super) fn lease(&self) -> u64 {
         self.lease
     }
@@ -459,6 +471,7 @@ impl RepositoryMaterializer {
             published: 0,
             capacity_credit: None,
             entry_credit: None,
+            entry_path_credit: None,
             root_credit: None,
             _credit: credit,
         });
@@ -690,16 +703,6 @@ impl RepositoryMaterializer {
         {
             return Err(Refused(Check::FinalState));
         }
-        let source_identity =
-            slug_bzlmod_v2::source_preparation::general_workspace_source_identity(realization);
-        let generation_root = ticket.reservation.display_root().as_path().to_path_buf();
-        let result =
-            RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
-                source_identity,
-                generation_root,
-                observation_instance: ticket.reservation.instance(),
-                path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
-            });
         let mut state = self
             .state
             .lock()
@@ -780,40 +783,68 @@ impl RepositoryMaterializer {
         )?;
         let projection_stage = RepositoryStorageStage::AdoptWorkspaceProjection;
         let projection_refusal = || RepositorySessionError::NativeStorageRefused(projection_stage);
-        let count = active
-            .entries
-            .len()
-            .checked_add(1)
-            .ok_or_else(projection_refusal)?;
-        let dynamic = cloned_epoch_dynamic_storage(&active.entries)
-            .map_err(|_| projection_refusal())?
-            .checked_add(
-                cloned_materialization_dynamic_storage(&request.id.canonical_repo, &result)
-                    .map_err(|_| projection_refusal())?,
-            )
-            .ok_or_else(projection_refusal)?;
-        let peak = count
-            .checked_mul(16 * std::mem::size_of::<RepositoryMaterializationEpochEntry>() + 4096)
-            .and_then(|n| n.checked_add(dynamic))
-            .ok_or_else(projection_refusal)?;
-        let _projection =
-            reserve_native_storage(&general.resources, peak, projection_stage, |_| {
+        let admit = |bytes| {
+            reserve_native_storage(&general.resources, bytes, projection_stage, |_| {
                 projection_refusal()
-            })?;
+            })?
+            .split_retained_bytes(bytes)
+            .map_err(|_| projection_refusal())
+        };
+
+        let display_root = ticket.reservation.display_root().as_path();
+        let path_bytes = display_root.as_os_str().len();
+        let path_credit = admit(path_bytes)?;
+        let mut generation_root = PathBuf::new();
+        generation_root
+            .try_reserve_exact(path_bytes)
+            .map_err(|_| projection_refusal())?;
+        if generation_root.capacity() > path_bytes {
+            return Err(projection_refusal());
+        }
+        generation_root
+            .as_mut_os_string()
+            .push(display_root.as_os_str());
+
+        let source_identity =
+            slug_bzlmod_v2::source_preparation::general_workspace_source_identity(realization);
         let entry = RepositoryMaterializationEpochEntry {
             request: request.clone(),
-            result,
+            result: RepositoryMaterializationResult::Success(
+                RepositoryMaterializationSuccess::Immutable {
+                    source_identity,
+                    generation_root,
+                    observation_instance: ticket.reservation.instance(),
+                    path_policy: RepositoryMaterializationPathPolicy::GenerationRoot,
+                },
+            ),
         };
-        let epoch = RepositoryMaterializationResultEpoch::project_entries(
+        let epoch = RepositoryMaterializationResultEpoch::project_entries_admitted(
             self.workspace.clone(),
             active.entries.iter().chain(std::iter::once(&entry)),
             previous,
-        )
-        .map_err(|_| RepositorySessionError::WrongWorkspace)?;
+            general.resources.retained_descriptor_budget(),
+            admit,
+        )?
+        .map_err(|error| match error {
+            RepositoryMaterializationResultEpochError::RetainedOutputLimit
+            | RepositoryMaterializationResultEpochError::InvalidRetainedOutput => {
+                projection_refusal()
+            }
+            _ => RepositorySessionError::WrongWorkspace,
+        })?;
         // The actor lock already proves the exact active token. Recheck the
         // borrowed original scope without recursively locking the actor.
         source_service::check_identity(Some(&general.scope), Some(scope))
             .map_err(RepositorySessionError::SourceService)?;
+        if let Some(total) = &mut general.entry_path_credit {
+            if let Err((_, path_credit)) = total.try_absorb(path_credit) {
+                drop(entry);
+                drop(path_credit);
+                return Err(projection_refusal());
+            }
+        } else {
+            general.entry_path_credit = Some(path_credit);
+        }
         // Only now disarm the receipt. Every earlier refusal drops actual root
         // and immutable payload before its complete guard, outside the mutex.
         let (request, root, credit) = sealed.into_parts();

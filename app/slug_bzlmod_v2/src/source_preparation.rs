@@ -10,6 +10,7 @@
 mod materialization_inputs;
 mod materialization_projection;
 mod materialization_result_entry_projection;
+mod materialization_storage;
 pub(crate) mod workspace_identity;
 use std::borrow::Borrow;
 use std::fmt;
@@ -35,6 +36,9 @@ use dupe::Dupe;
 use dupe::Dupe_;
 pub use materialization_projection::*;
 use materialization_result_entry_projection::RepositoryMaterializationResultEntryProjection;
+use materialization_storage::MaterializationEntries;
+use materialization_storage::MaterializationOwner;
+use materialization_storage::MaterializationRow;
 use sha2::Digest;
 use sha2::Sha256;
 use slug_events_v2::CaptureEvaluationEvents;
@@ -882,8 +886,8 @@ pub struct RepositoryMaterializationEpochEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Allocative, Dupe)]
 pub struct RepositoryMaterializationResultEpoch {
     workspace: NormalizedAbsolutePath,
-    entries: Arc<SmallMap<CanonicalRepoName, Arc<RepositoryMaterializationEpochEntry>>>,
-    retained_generated: Option<Arc<[Arc<RepositoryMaterializationEpochEntry>]>>,
+    entries: Arc<MaterializationOwner<MaterializationEntries>>,
+    retained_generated: Option<Arc<[MaterializationRow]>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -1007,7 +1011,7 @@ impl RepositoryMaterializationResultEpoch {
         workspace: NormalizedAbsolutePath,
         entries: impl IntoIterator<Item = RepositoryMaterializationEpochEntry>,
     ) -> Result<Self, RepositoryMaterializationResultEpochError> {
-        Self::from_rows(workspace, entries, None, Arc::new)
+        Self::from_rows(workspace, entries, None, MaterializationOwner::unmetered)
     }
 
     /// Project the current catalog in canonical order. A prior row can share
@@ -1019,7 +1023,7 @@ impl RepositoryMaterializationResultEpoch {
         previous: Option<&Self>,
     ) -> Result<Self, RepositoryMaterializationResultEpochError> {
         Self::from_rows(workspace, entries, previous, |entry| {
-            Arc::new(entry.clone())
+            MaterializationOwner::unmetered(entry.clone())
         })
     }
 
@@ -1027,7 +1031,7 @@ impl RepositoryMaterializationResultEpoch {
         workspace: NormalizedAbsolutePath,
         entries: impl IntoIterator<Item = R>,
         previous: Option<&Self>,
-        own: impl Fn(R) -> Arc<RepositoryMaterializationEpochEntry>,
+        own: impl Fn(R) -> MaterializationRow,
     ) -> Result<Self, RepositoryMaterializationResultEpochError> {
         let previous = previous.filter(|prior| prior.workspace == workspace);
         let mut entries = entries.into_iter().collect::<Vec<_>>();
@@ -1038,53 +1042,72 @@ impl RepositoryMaterializationResultEpoch {
                 .canonical_repo
                 .cmp(&right.borrow().request.id.canonical_repo)
         });
-        let mut result: SmallMap<CanonicalRepoName, Arc<RepositoryMaterializationEpochEntry>> =
-            SmallMap::with_capacity(entries.len());
+        let mut result = MaterializationEntries::with_capacity(entries.len());
         for row in entries {
             let entry = row.borrow();
-            let canonical_repo = entry.request.id.canonical_repo.clone();
-            if entry.request.id.workspace != workspace {
-                return Err(RepositoryMaterializationResultEpochError::WrongWorkspace {
-                    canonical_repo,
-                });
+            let repo = &entry.request.id.canonical_repo;
+            let shared = Self::shared_projection_row(previous, entry);
+            Self::validate_projection_row(&workspace, entry, shared.is_some())?;
+            if let Some(existing) = result.get(repo) {
+                return Err(Self::projection_duplicate(existing, entry));
             }
-            let shared = previous
-                .and_then(|prior| prior.entries.get(&canonical_repo))
-                .filter(|prior| {
-                    Arc::ptr_eq(&prior.request, &entry.request)
-                        && same_materialization_projection(&prior.result, &entry.result)
-                });
-            if shared.is_none()
-                && ((matches!(
-                    &entry.request.kind,
-                    RepositoryMaterializationKind::GeneralWorkspace(_)
-                ) && entry.request.validate_general_workspace_binding().is_err())
-                    || !result_kind_matches(&entry.request.kind, &entry.result))
-            {
-                return Err(
-                    RepositoryMaterializationResultEpochError::SuccessKindMismatch {
-                        canonical_repo,
-                    },
-                );
-            }
-            if let Some(existing) = result.get(&canonical_repo) {
-                return Err(if existing.request == entry.request {
-                    RepositoryMaterializationResultEpochError::DuplicateRepository {
-                        canonical_repo,
-                    }
-                } else {
-                    RepositoryMaterializationResultEpochError::ConflictingRepositoryRequest {
-                        canonical_repo,
-                    }
-                });
-            }
-            result.insert(canonical_repo, shared.cloned().unwrap_or_else(|| own(row)));
+            result.insert(repo.clone(), shared.cloned().unwrap_or_else(|| own(row)));
         }
         Ok(Self {
             workspace,
-            entries: Arc::new(result),
+            entries: MaterializationOwner::unmetered(result),
             retained_generated: None,
         })
+    }
+
+    fn shared_projection_row<'a>(
+        previous: Option<&'a Self>,
+        entry: &RepositoryMaterializationEpochEntry,
+    ) -> Option<&'a MaterializationRow> {
+        previous
+            .and_then(|prior| prior.entries.get(&entry.request.id.canonical_repo))
+            .filter(|prior| {
+                Arc::ptr_eq(&prior.request, &entry.request)
+                    && same_materialization_projection(&prior.result, &entry.result)
+            })
+    }
+
+    fn validate_projection_row(
+        workspace: &NormalizedAbsolutePath,
+        entry: &RepositoryMaterializationEpochEntry,
+        previously_validated: bool,
+    ) -> Result<(), RepositoryMaterializationResultEpochError> {
+        use RepositoryMaterializationResultEpochError as Error;
+        if &entry.request.id.workspace != workspace {
+            return Err(Error::WrongWorkspace {
+                canonical_repo: entry.request.id.canonical_repo.clone(),
+            });
+        }
+        if !previously_validated
+            && ((matches!(
+                &entry.request.kind,
+                RepositoryMaterializationKind::GeneralWorkspace(_)
+            ) && entry.request.validate_general_workspace_binding().is_err())
+                || !result_kind_matches(&entry.request.kind, &entry.result))
+        {
+            return Err(Error::SuccessKindMismatch {
+                canonical_repo: entry.request.id.canonical_repo.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    fn projection_duplicate(
+        previous: &RepositoryMaterializationEpochEntry,
+        entry: &RepositoryMaterializationEpochEntry,
+    ) -> RepositoryMaterializationResultEpochError {
+        use RepositoryMaterializationResultEpochError as Error;
+        let canonical_repo = entry.request.id.canonical_repo.clone();
+        if previous.request == entry.request {
+            Error::DuplicateRepository { canonical_repo }
+        } else {
+            Error::ConflictingRepositoryRequest { canonical_repo }
+        }
     }
 
     /// Borrows the unique original successful entry for a materialization
@@ -1158,13 +1181,13 @@ impl RepositoryMaterializationResultEpoch {
         &self,
         repository: &CanonicalRepoName,
     ) -> Option<&RepositoryMaterializationEpochEntry> {
-        self.entries.get(repository).map(Arc::as_ref)
+        self.entries.get(repository).map(|row| &row.value)
     }
 
     fn get(
         &self,
         request: &RepositoryMaterializationRequest,
-    ) -> Option<&Arc<RepositoryMaterializationEpochEntry>> {
+    ) -> Option<&MaterializationRow> {
         (self.workspace == request.id.workspace)
             .then(|| self.entries.get(&request.id.canonical_repo))
             .flatten()

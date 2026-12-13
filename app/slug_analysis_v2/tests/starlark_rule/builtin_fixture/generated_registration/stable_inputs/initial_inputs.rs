@@ -100,7 +100,7 @@ pub(in super::super) fn admit_inventory(
     )?;
     let generated_count = old
         .iter()
-        .map(Arc::as_ref)
+        .map(|row| row.as_ref().as_ref())
         .chain(active.into_iter().flatten())
         .chain(entries)
         .filter(|e| generated(e))
@@ -115,7 +115,7 @@ pub(in super::super) fn admit_inventory(
         .map_err(|e| format!("{e:?}"))?;
     for entry in old
         .iter()
-        .map(Arc::as_ref)
+        .map(|row| row.as_ref().as_ref())
         .chain(active.into_iter().flatten())
         .chain(entries)
         .filter(|e| generated(e))
