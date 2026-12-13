@@ -2,6 +2,7 @@
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::CallableSourceAuthority;
+use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_configuration_v2::NativeCommandOption;
@@ -691,4 +692,206 @@ fn original_rust_callback_legacy_publishes_aliases_invokes_fresh_consumers_and_r
 fn original_rust_callback_observed_publishes_aliases_invokes_fresh_consumers_and_restores_imports()
 {
     prove_callback_mode(true);
+}
+
+#[test]
+fn cquery_allocator_libraries_preserves_real_stdlib_payloads_and_aliases() {
+    use crate::runtime::configured_receipt::cc_info_receipt_for_test;
+
+    let (root, _archives) = workspace();
+    let probe = r#"
+# The retained Rust toolchain calls original C++ functions from this closure.
+load('@rules_cc//cc/common:cc_common.bzl', _cc_common = 'cc_common')
+load('@rules_cc//cc/common:cc_info.bzl', 'CcInfo')
+load(':providers.bzl', 'AllocatorLibrariesImplInfo', 'AllocatorLibrariesInfo')
+
+def _probe(ctx):
+    make = ctx.attr.dep[platform_common.ToolchainInfo].make_libstd_and_allocator_ccinfo
+    archive = ctx.actions.declare_file('receipt-allocator.a')
+    ctx.actions.write(archive, 'fixture archive')
+    allocator = AllocatorLibrariesImplInfo(static_archive = archive)
+    arg = struct(allocator_libraries_impl_info = allocator)
+    std = make(ctx.label, ctx.actions, arg, 'std')
+    other = make(ctx.label, ctx.actions, arg, 'std') if ctx.attr.mode == 'split' else std
+    nostd = make(ctx.label, ctx.actions, arg, 'no_std_with_alloc')
+    return [
+        AllocatorLibrariesInfo(
+            allocator_library = std if ctx.attr.mode == 'invalid' else allocator,
+            global_allocator_library = None,
+            libstd_and_allocator_ccinfo = std,
+            libstd_and_global_allocator_ccinfo = other,
+            nostd_and_global_allocator_ccinfo = nostd,
+        ),
+        std,
+    ]
+
+allocator_probe = rule(implementation = _probe, attrs = {
+    'dep': attr.label(),
+    'mode': attr.string(),
+}, provides = [AllocatorLibrariesInfo, CcInfo], exec_groups = {'cpp_link': exec_group()})
+"#;
+    fs::write(
+        root.join("rules_rust/rust/private/allocator_receipt_probe.bzl"),
+        probe,
+    )
+    .unwrap();
+    let build = root.join("rules_rust/BUILD.bazel");
+    let original = fs::read_to_string(&build).unwrap();
+    let runtime = test_runtime(&root).unwrap();
+    let capture = |mode| {
+        fs::write(
+            &build,
+            format!(
+                "load('//rust/private:allocator_receipt_probe.bzl','allocator_probe')\n{original}\nallocator_probe(name='receipt',dep=':nested',mode='{mode}')\n",
+            ),
+        )
+        .unwrap();
+        request(&runtime, &root, true, "receipt", configured(false)).unwrap()
+    };
+    let providers = |result: &ConfiguredNodeResult| {
+        let find = |source, name| {
+            result
+                .providers()
+                .occurrences()
+                .find(|value| {
+                    value
+                        .identity()
+                        .user_id()
+                        .is_some_and(|id| id.source_label() == source && id.exported_name() == name)
+                })
+                .unwrap()
+                .clone()
+        };
+        (
+            find(
+                "@@rules_rust+//rust/private:providers.bzl",
+                "AllocatorLibrariesInfo",
+            ),
+            find("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo"),
+        )
+    };
+    let first = capture("shared");
+    let config = first.configured_target_key().unwrap();
+    let (outer, cc_info) = providers(&first);
+    assert!(outer.original_origin().is_some());
+    let (split, split_cc_info) = providers(&capture("split"));
+    let (invalid, _) = providers(&capture("invalid"));
+    let budget = (8192, 65536);
+    let capture_receipt = |rows: &[(u32, &ProviderOccurrence)]| {
+        cc_info_receipt_for_test(rows, Some(config), budget)
+    };
+    let (first, status) = capture_receipt(&[(4, &outer), (5, &cc_info)]);
+    assert_eq!(status, [Ok(()), Ok(())]);
+    for (allocator, cc_info) in [(&split, &split_cc_info), (&outer, &split_cc_info)] {
+        let (changed, status) = capture_receipt(&[(4, allocator), (5, cc_info)]);
+        assert_eq!(status, [Ok(()), Ok(())]);
+        assert_ne!(changed[0], first[0]);
+        assert_eq!(changed[1], first[1]);
+    }
+    let (after_refusal, status) = capture_receipt(&[(2, &invalid), (4, &outer), (5, &cc_info)]);
+    assert_eq!(
+        status,
+        [
+            Err("allocator_libraries_unadmitted_payload"),
+            Ok(()),
+            Ok(())
+        ]
+    );
+    assert_eq!(after_refusal, first);
+    let (restored, restored_cc_info) = providers(&capture("shared"));
+    assert_eq!(
+        capture_receipt(&[(4, &restored), (5, &restored_cc_info)]).0,
+        first
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
+    use crate::runtime::configured_receipt::cc_info_receipt_for_test;
+
+    let (root, _archives) = workspace();
+    let rules = r#"
+load('//rust/private:common.bzl', 'rust_common')
+load('//rust/private:rustc.bzl', 'collect_deps')
+load('//rust/private:utils.bzl', 'transform_deps')
+
+def _impl(ctx):
+    variants = transform_deps(ctx.attr.deps)
+    output = ctx.actions.declare_file(ctx.label.name + '.rlib')
+    ctx.actions.write(output, 'fixture')
+    crate = rust_common.create_crate_info(
+        owner = ctx.label,
+        name = ctx.label.name,
+        type = 'rlib',
+        edition = '2021',
+        root = ctx.file.src,
+        output = output,
+        aliases = ctx.attr.aliases,
+        compile_data = depset(),
+        compile_data_targets = depset([ctx.attr.src]) if ctx.attr.with_target else depset(),
+        deps = depset(variants),
+        is_test = False,
+        proc_macro_deps = depset(),
+        rustc_env = {},
+        srcs = depset([ctx.file.src]),
+    )
+    deps, _, _ = collect_deps(variants, [], ctx.attr.aliases)
+    return [crate, deps, DefaultInfo(files = depset([output]))]
+
+rust_receipt = rule(implementation = _impl, attrs = {
+    'src': attr.label(allow_single_file = True, default = '@@//:rustc'),
+    'deps': attr.label_list(),
+    'aliases': attr.label_keyed_string_dict(),
+    'with_target': attr.bool(),
+})
+"#;
+    fs::write(root.join("rules_rust/rust_receipt.bzl"), rules).unwrap();
+    let build = root.join("rules_rust/BUILD.bazel");
+    let original = fs::read_to_string(&build).unwrap();
+    let runtime = test_runtime(&root).unwrap();
+    let analyze = |alias: &str, with_target: bool| {
+        let with_target = if with_target { "True" } else { "False" };
+        fs::write(&build, format!(
+            "load(':rust_receipt.bzl', 'rust_receipt')\n{original}\n\
+             rust_receipt(name='receipt_leaf', with_target={with_target})\n\
+             rust_receipt(name='receipt_other')\n\
+             rust_receipt(name='receipt_middle', deps=[':receipt_leaf', ':receipt_other'])\n\
+             rust_receipt(name='receipt_top', deps=[':receipt_middle'], aliases={{':receipt_middle': '{alias}'}})\n",
+        )).unwrap();
+        request(&runtime, &root, true, "receipt_top", configured(false)).unwrap()
+    };
+    let selected = |target: &ConfiguredNodeResult| {
+        target
+            .providers()
+            .occurrences()
+            .find(|provider| {
+                provider.identity().user_id().is_some_and(|id| {
+                    id.source_label() == "@@rules_rust+//rust/private:providers.bzl"
+                        && id.exported_name() == "DepInfo"
+                })
+            })
+            .unwrap()
+            .clone()
+    };
+    let result = analyze("renamed", false);
+    let config = result.configured_target_key().unwrap();
+    let first = selected(&result);
+    let changed = selected(&analyze("different", false));
+    let refused = selected(&analyze("renamed", true));
+    let capture = |providers: &[(u32, &ProviderOccurrence)]| {
+        cc_info_receipt_for_test(providers, Some(config), (8192, 65536))
+    };
+    let (expected, status) = capture(&[(4, &first)]);
+    assert_eq!(status, [Ok(())]);
+    let (altered, status) = capture(&[(4, &changed)]);
+    assert_eq!(status, [Ok(())]);
+    assert_ne!(altered[0], expected[0]);
+    assert_eq!(altered[1], expected[1]);
+    let (after_refusal, status) = capture(&[(3, &refused), (4, &first)]);
+    assert_eq!(status, [Err("dep_info_unadmitted_payload"), Ok(())]);
+    assert_eq!(after_refusal, expected);
+    let restored = selected(&analyze("renamed", false));
+    assert_eq!(capture(&[(4, &restored)]), (expected, vec![Ok(())]));
+    fs::remove_dir_all(root).unwrap();
 }

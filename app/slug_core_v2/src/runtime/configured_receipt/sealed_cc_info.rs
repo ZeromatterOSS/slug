@@ -1,7 +1,8 @@
-//! Complete non-LTO CcInfo frames from the selected provider's sealed closure.
+//! Complete bounded C++ and Rust frames from sealed provider closures.
 
 use std::ops::Range;
 
+use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -29,6 +30,8 @@ use starlark_map::small_map::SmallMap;
 
 use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
 use super::super::CC_INFO_CONFIGURATION_WORK_LIMIT;
+use super::super::REQUIRED_CRATE_FIELDS;
+use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::native_payloads::write_slot_fields;
 use super::super::write_artifact_with;
 use super::super::write_crate_label;
@@ -44,10 +47,61 @@ const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid seale
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
 const WORK: &str = "cc_info_proof_limit";
 
-pub(in crate::runtime::configured_receipt) fn is_cc_info(identity: &ProviderIdentity) -> bool {
-    identity.user_id().is_some_and(|id| {
-        id.source_label() == "@@rules_cc+//cc/private:cc_info.bzl" && id.exported_name() == "CcInfo"
-    })
+const ALLOCATOR_LIBRARIES: u16 = 40;
+const ALLOCATOR_IMPL: u16 = 41;
+const RUST_DEP_INFO: u16 = 42;
+const RUST_ALIAS: u16 = 43;
+const RUST_VARIANT: u16 = 44;
+const RUST_CRATE: u16 = 45;
+const DEP_INFO_FRAME: u16 = 14;
+
+// The pinned CrateInfo constructor can omit these declarations. Preserve
+// exactly which fields it populated by their position in this sorted schema.
+const RUST_CRATE_FIELDS: &[&str] = &[
+    "aliases",
+    "cfgs",
+    "compile_data",
+    "compile_data_targets",
+    "data",
+    "deps",
+    "edition",
+    "extra_named_deps",
+    "is_test",
+    "metadata",
+    "metadata_supports_pipelining",
+    "name",
+    "output",
+    "owner",
+    "proc_macro_deps",
+    "root",
+    "root_path",
+    "rustc_env",
+    "rustc_env_files",
+    "rustc_output",
+    "rustc_rmeta_output",
+    "srcs",
+    "std_dylib",
+    "type",
+    "wrapped_crate_type",
+];
+
+fn selected_tag(identity: &ProviderIdentity) -> Option<u16> {
+    match schema(identity)?.0 {
+        32 => Some(12),
+        ALLOCATOR_LIBRARIES => Some(13),
+        RUST_DEP_INFO => Some(DEP_INFO_FRAME),
+        _ => None,
+    }
+}
+
+pub(in crate::runtime::configured_receipt) fn is_selected_link_payload(
+    identity: &ProviderIdentity,
+) -> bool {
+    matches!(selected_tag(identity), Some(12 | 13))
+}
+
+pub(in crate::runtime::configured_receipt) fn is_selected_dep_info(identity: &ProviderIdentity) -> bool {
+    selected_tag(identity) == Some(DEP_INFO_FRAME)
 }
 
 fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])> {
@@ -141,6 +195,36 @@ fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])>
             "@@rules_cc+//cc/private/compile:lto_compilation_context.bzl",
             "LtoCompilationContextInfo",
         ) => (39, &["lto_bitcode_inputs"]),
+        (PROVIDERS_SOURCE, "AllocatorLibrariesInfo") => (
+            ALLOCATOR_LIBRARIES,
+            &[
+                "allocator_library",
+                "global_allocator_library",
+                "libstd_and_allocator_ccinfo",
+                "libstd_and_global_allocator_ccinfo",
+                "nostd_and_global_allocator_ccinfo",
+            ],
+        ),
+        (PROVIDERS_SOURCE, "AllocatorLibrariesImplInfo") => (ALLOCATOR_IMPL, &["static_archive"]),
+        (PROVIDERS_SOURCE, "DepInfo") => (RUST_DEP_INFO, &[
+            "dep_env",
+            "direct_crates",
+            "link_search_path_files",
+            "transitive_build_infos",
+            "transitive_crate_outputs",
+            "transitive_crates",
+            "transitive_data",
+            "transitive_metadata_outputs",
+            "transitive_noncrates",
+            "transitive_proc_macro_data",
+        ]),
+        ("@@rules_rust+//rust/private:rustc.bzl", "AliasableDepInfo") => {
+            (RUST_ALIAS, &["dep", "name"])
+        }
+        (PROVIDERS_SOURCE, "DepVariantInfo") => (RUST_VARIANT, &[
+            "build_info", "cc_info", "crate_group_info", "crate_info", "dep_info",
+        ]),
+        (PROVIDERS_SOURCE, "CrateInfo") => (RUST_CRATE, RUST_CRATE_FIELDS),
         _ => return None,
     })
 }
@@ -211,7 +295,7 @@ impl Scalar<'_> {
 
 enum Form<'a> {
     Plain(Scalar<'a>),
-    Edges(u16, PublishedEdgeRange),
+    Edges(u16, PublishedEdgeRange, Option<u32>),
     EmptyDict,
     Set(&'a PublishedDepset),
     Native(Node, u16),
@@ -240,23 +324,41 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
             let Some((tag, names)) = schema(row.identity.as_ref()) else {
                 return Ok(None);
             };
-            if !row.has_schema
-                || row.files_to_run.is_some()
-                || !row
-                    .names
-                    .iter()
-                    .map(|name| name.as_str())
-                    .eq(names.iter().copied())
-            {
+            if !row.has_schema || row.files_to_run.is_some() {
                 return Ok(None);
             }
-            if arena.edges(row.values).map_err(|_| INVALID)?.len() != names.len() {
+            let populated = if tag == RUST_CRATE {
+                let mut mask = 0u32;
+                for field in row.names.iter() {
+                    let Ok(index) = names.binary_search(&field.as_str()) else {
+                        return Ok(None);
+                    };
+                    let bit = 1u32 << index;
+                    if mask >= bit {
+                        return Ok(None);
+                    }
+                    mask |= bit;
+                }
+                if REQUIRED_CRATE_FIELDS.iter().any(|name| {
+                    let index = names.binary_search(name).expect("retained CrateInfo declaration");
+                    mask & (1 << index) == 0
+                }) {
+                    return Ok(None);
+                }
+                Some(mask)
+            } else {
+                if !row.names.iter().map(|name| name.as_str()).eq(names.iter().copied()) {
+                    return Ok(None);
+                }
+                None
+            };
+            if arena.edges(row.values).map_err(|_| INVALID)?.len() != row.names.len() {
                 return Err(INVALID);
             }
-            Some(Form::Edges(tag, row.values))
+            Some(Form::Edges(tag, row.values, populated))
         }
-        PublishedNode::List(edges) => Some(Form::Edges(3, *edges)),
-        PublishedNode::Tuple(edges) => Some(Form::Edges(4, *edges)),
+        PublishedNode::List(edges) => Some(Form::Edges(3, *edges, None)),
+        PublishedNode::Tuple(edges) => Some(Form::Edges(4, *edges, None)),
         // Populated LTO/backends and extra-link callback providers are outside
         // this closed vocabulary. Preserve the empty dictionary occurrence.
         PublishedNode::Dictionary(edges)
@@ -268,6 +370,50 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
         _ => None,
     };
     Ok(form)
+}
+
+fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
+    let kind = child.value_type();
+    let provider = match child.node() {
+        PublishedNode::Provider(value) => schema(value.identity.as_ref()).map(|(tag, _)| tag),
+        _ => None,
+    };
+    match (tag, slot) {
+        (RUST_DEP_INFO, 0) => matches!(kind, AnalysisValueType::None | AnalysisValueType::Artifact),
+        (RUST_DEP_INFO, _) => match child.node() {
+            PublishedNode::Depset(_) => true,
+            PublishedNode::Native(value) => matches!(value.value().kind(), AnalysisValueKind::Depset(_)),
+            _ => false,
+        },
+        (RUST_ALIAS, 0) => provider == Some(RUST_CRATE),
+        (RUST_ALIAS, 1) => kind == AnalysisValueType::String,
+        (RUST_VARIANT, 0 | 2) => kind == AnalysisValueType::None,
+        (RUST_VARIANT, 1) => kind == AnalysisValueType::None || provider == Some(32),
+        (RUST_VARIANT, 3) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE),
+        (RUST_VARIANT, 4) => kind == AnalysisValueType::None || provider == Some(RUST_DEP_INFO),
+        _ => true,
+    }
+}
+
+fn admits_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
+    if !matches!(tag, ALLOCATOR_LIBRARIES | ALLOCATOR_IMPL) {
+        return true;
+    }
+    match child.node() {
+        PublishedNode::Leaf(leaf) => matches!(leaf.scalar(), Some(PublishedScalar::None)),
+        PublishedNode::Native(atom) => match plain(atom.value()) {
+            Some(Scalar::Literal(PublishedScalar::None)) => true,
+            Some(Scalar::File(AnalysisArtifact::Derived { output, .. })) => {
+                tag == ALLOCATOR_IMPL && output.kind() == ActionOutputKind::File
+            }
+            _ => false,
+        },
+        PublishedNode::Provider(provider) if tag == ALLOCATOR_LIBRARIES => {
+            let expected = if slot < 2 { ALLOCATOR_IMPL } else { 32 };
+            schema(provider.identity.as_ref()).is_some_and(|(tag, _)| tag == expected)
+        }
+        _ => false,
+    }
 }
 
 struct Definition {
@@ -351,12 +497,10 @@ impl CcInfos {
         let PublishedNode::Provider(provider) = root.node() else {
             return Err(INVALID);
         };
-        if !is_cc_info(provider.identity.as_ref()) {
-            return Err(INVALID);
-        }
+        let tag = selected_tag(provider.identity.as_ref()).ok_or(INVALID)?;
         let start = self.nodes.len();
         // Check the entire fresh shape before assigning shared ordinals.
-        let result = match self.admit_from(root, start) {
+        let result = match self.admit_from(root, start, tag == DEP_INFO_FRAME) {
             Ok(Ok(frame)) => {
                 let original = originals.resolver.ordinal_checkpoint();
                 let synthetic = originals.build_info.synthetic_checkpoint();
@@ -368,6 +512,7 @@ impl CcInfos {
                     budget,
                     (node, slot),
                     frame,
+                    tag,
                 );
                 if !matches!(&result, Ok(Ok(()))) {
                     originals.resolver.discard_ordinals_after(original);
@@ -397,6 +542,7 @@ impl CcInfos {
         budget: &mut (usize, usize),
         (node, slot): (u32, usize),
         frame: Frame,
+        tag: u16,
     ) -> Admission<()> {
         for index in frame.fresh.clone() {
             if let Err(cause) = self.check_configuration(index, configurations) {
@@ -442,7 +588,7 @@ impl CcInfos {
 
         let (visits, bytes) = writer.finished_usage()?;
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
-        match writer.try_record_within(12, *budget, |row| {
+        match writer.try_record_within(tag, *budget, |row| {
             write_slot_fields(row, node, slot, |value| {
                 self.write(value, frame, configurations)
             })
@@ -508,7 +654,8 @@ impl CcInfos {
         Ok(())
     }
 
-    fn admit_from(&mut self, root: &PublishedValueRef, start: usize) -> Admission<Frame> {
+    fn admit_from(&mut self, root: &PublishedValueRef, start: usize, rust: bool) -> Admission<Frame> {
+        let unsupported = if rust { "dep_info_unadmitted_payload" } else { UNADMITTED };
         macro_rules! admit {
             ($result:expr) => {
                 match $result {
@@ -524,14 +671,24 @@ impl CcInfos {
             match &node {
                 Node::Sealed(original) => {
                     let Some(form) = form(original)? else {
-                        return Ok(Err(UNADMITTED));
+                        return Ok(Err(unsupported));
                     };
                     let arena = original.arena();
                     match form {
                         Form::Plain(_) | Form::EmptyDict => {}
-                        Form::Edges(_, range) => {
-                            for edge in arena.edges(range).map_err(|_| INVALID)?.iter() {
+                        Form::Edges(tag, range, _) => {
+                            if tag >= RUST_DEP_INFO && !rust {
+                                return Ok(Err(unsupported));
+                            }
+                            let edges = arena.edges(range).map_err(|_| INVALID)?;
+                            for (slot, edge) in edges.iter().enumerate() {
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                if rust && !admits_rust_child(tag, slot, &child) {
+                                    return Ok(Err(unsupported));
+                                }
+                                if !admits_child(tag, slot, &child) {
+                                    return Ok(Err("allocator_libraries_unadmitted_payload"));
+                                }
                                 admit!(self.add(Node::Sealed(child)));
                             }
                         }
@@ -645,7 +802,7 @@ impl CcInfos {
                 match form(original)?.ok_or(INVALID)? {
                     Form::Plain(scalar) => scalar.write(value, configs),
                     Form::EmptyDict => value.record(5, |_| Ok(())),
-                    Form::Edges(tag, range) => value.record(tag, |row| {
+                    Form::Edges(tag, range, populated) => value.record(tag, |row| {
                         let edges = arena.edges(range).map_err(|_| INVALID)?;
                         row.field(1, |value| {
                             value.sequence(edges.len(), |items| {
@@ -657,7 +814,11 @@ impl CcInfos {
                                 }
                                 Ok(())
                             })
-                        })
+                        })?;
+                        if let Some(mask) = populated {
+                            row.field(2, |value| value.u32(mask))?;
+                        }
+                        Ok(())
                     }),
                     Form::Set(set) => {
                         let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;

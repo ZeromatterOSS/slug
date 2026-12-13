@@ -12,6 +12,7 @@ mod cc_toolchain;
 mod compile_context;
 mod compile_outputs;
 mod resource_set;
+mod rust_dependency_providers;
 mod rust_toolchain_helper;
 
 const REPOSITORIES: &[(&str, &str)] = &[

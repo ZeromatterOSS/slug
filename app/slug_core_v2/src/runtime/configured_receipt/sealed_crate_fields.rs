@@ -45,7 +45,7 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
-pub(super) use cc_info::is_cc_info;
+pub(super) use cc_info::{is_selected_dep_info, is_selected_link_payload};
 
 struct Originals {
     resolver: SealedOccurrenceResolver,
@@ -141,7 +141,7 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
-    pub(super) fn write_selected_cc_info(
+    pub(super) fn write_selected_link_payload(
         &mut self,
         writer: &mut GraphReceiptWriter,
         node: u32,

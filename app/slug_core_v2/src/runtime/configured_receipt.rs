@@ -1717,7 +1717,7 @@ pub(super) fn cc_info_receipt_for_test(
     )
     .unwrap();
     let outcomes = providers.iter().map(|&(node, provider)| {
-        fields.write_selected_cc_info(
+        fields.write_selected_link_payload(
             &mut writer, node, 2, provider, &mut configurations, &mut budget,
         ).unwrap()
     }).collect();
@@ -1834,7 +1834,8 @@ fn cquery_receipt(
             }
             // Admit this supplemental subgraph after the existing original
             // proofs have finished using the shared occurrence resolver.
-            if sealed_crate_fields::is_cc_info(identity)
+            if (sealed_crate_fields::is_selected_link_payload(identity)
+                || sealed_crate_fields::is_selected_dep_info(identity))
                 && matches!(provider, ProviderValue::Occurrence(_))
             {
                 continue;
@@ -2009,35 +2010,42 @@ fn cquery_receipt(
     let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
     let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
         .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
-    // Give CcInfo the actual joint slack after sealing the required slices.
+    // Give the sealed link providers the actual joint slack after the required slices.
     // The provider section already includes its trailer in the base usage.
     let required_tail = [native_default.digest, artifact_depsets, configuration_digest];
-    let mut cc_info_budget = (
+    let mut link_payload_budget = (
         CQUERY_VISITS.saturating_sub(visits + required_tail.iter().map(|row| row.visits).sum::<usize>()),
         CQUERY_BYTES.saturating_sub(bytes + required_tail.iter().map(|row| row.encoded_bytes).sum::<usize>()),
     );
-    for (node, analysis) in evaluation.analyses().enumerate() {
-        for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
-            if !sealed_crate_fields::is_cc_info(identity) {
-                continue;
-            }
-            let ProviderValue::Occurrence(cc_info) = provider else {
-                continue;
-            };
-            match provider_identities.write(|writer| {
-                let node = u32::try_from(node)
-                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-                sealed_crate_fields.write_selected_cc_info(
-                    writer,
-                    node,
-                    slot,
-                    cc_info,
-                    &mut configurations,
-                    &mut cc_info_budget,
-                )
-            })? {
-                Ok(()) => provider_payloads_unprojected -= 1,
-                Err(reason) => provider_omissions.record(node, slot, identity, reason),
+    for dep_info in [false, true] {
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+                let selected = if dep_info {
+                    sealed_crate_fields::is_selected_dep_info(identity)
+                } else {
+                    sealed_crate_fields::is_selected_link_payload(identity)
+                };
+                if !selected {
+                    continue;
+                }
+                let ProviderValue::Occurrence(provider) = provider else {
+                    continue;
+                };
+                match provider_identities.write(|writer| {
+                    let node = u32::try_from(node)
+                        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                    sealed_crate_fields.write_selected_link_payload(
+                        writer,
+                        node,
+                        slot,
+                        provider,
+                        &mut configurations,
+                        &mut link_payload_budget,
+                    )
+                })? {
+                    Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(reason) => provider_omissions.record(node, slot, identity, reason),
+                }
             }
         }
     }

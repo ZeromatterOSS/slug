@@ -93,7 +93,7 @@ O3 Cquery matches all 17,996 nodes and 68,875 directed edges across five configu
 The prior Cquery receipt has 3,358 provider and zero runfiles auxiliary omissions. Query `e7739d1bb` hits 1,200 s at 32.55M visits.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-O3 controls pass for shared seed I/O, CcInfo and archive resource callbacks. Query skipped 18,856 BUILD VM steps. Admission refusals now bound repeated sizing.
+O3 controls cover the 274,432-byte packed TAR quote, exact CcInfo, Allocator, DepInfo and archive callback payloads. Query skipped 18,856 BUILD VM steps.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
