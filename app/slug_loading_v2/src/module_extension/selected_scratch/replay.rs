@@ -441,6 +441,22 @@ impl SelectedExtensionReplayMemo {
         self.1.as_ref().map(BudgetedImageBlock::get)
     }
 
+    /// Borrow from the optional extension replay bank owned by this command.
+    /// The source service and BUILD result memo retain their separate banks.
+    #[doc(hidden)]
+    pub fn reserve_query_path_cursor(
+        &self,
+        bytes: usize,
+    ) -> Option<slug_workspace_v2::ImageDescriptorReservation> {
+        self.build_glob_prefix()?;
+        let memo = self.0.get();
+        let state = memo.state.lock().expect("replay memo poisoned");
+        if state.retired {
+            return None;
+        }
+        memo.budget.try_reserve(bytes).ok()
+    }
+
     pub fn retire(&self) {
         if let Some(prefix) = self.build_glob_prefix() {
             prefix.retire();
@@ -939,6 +955,33 @@ mod tests {
         assert_eq!(memo_budget.used_bytes(), 0);
         assert_eq!(memo_budget.peak_reserved_bytes(), admitted);
         assert_eq!(source_budget.used_bytes(), source_budget.limit_bytes());
+    }
+    #[test]
+    fn query_cursor_credit_is_optional_and_stays_paid_through_memo_retirement() {
+        let source = ImageDescriptorBudget::new(16);
+        let resources = SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(0),
+            source.dupe(),
+        );
+        let _mandatory = source.try_reserve(15).unwrap();
+        let memo =
+            SelectedExtensionReplayMemo::new_with_build_glob_prefix(&resources, 4096).unwrap();
+        let shell = memo.descriptor_usage().0;
+        let build_prefix = memo.build_glob_prefix().unwrap();
+        let build_prefix_bytes = build_prefix.usage();
+        let cursor = memo.reserve_query_path_cursor(4096 - shell).unwrap();
+        assert!(memo.reserve_query_path_cursor(1).is_none());
+        assert_eq!(memo.descriptor_usage().0, 4096);
+        assert_eq!(build_prefix.usage(), build_prefix_bytes);
+        let _final_mandatory_byte = source.try_reserve(1).unwrap();
+        assert_eq!(source.used_bytes(), 16);
+
+        memo.retire();
+        assert!(memo.reserve_query_path_cursor(0).is_none());
+        assert_eq!(memo.descriptor_usage().0, 4096);
+        drop(cursor);
+        assert_eq!(memo.descriptor_usage().0, shell);
+        assert_eq!(source.used_bytes(), 16);
     }
 }
 

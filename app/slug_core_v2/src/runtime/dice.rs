@@ -1587,6 +1587,82 @@ struct NativeDemandAbortGuard<'a> {
     action_source_lookahead: Option<Arc<action_chain_staging::ActionSourceLookahead>>,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     used_action_source_lookahead: bool,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    query_paths: QueryPathProgress,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Default)]
+enum QueryPathProgress {
+    #[default]
+    Available,
+    Active(Arc<QueryPathFrame>),
+    Spent,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+struct QueryPathFrame {
+    scope: std::sync::Weak<source_service::SourceServiceScope>,
+    cursor: Mutex<Option<slug_query_v2::evaluator::QueryPathFrontier>>,
+    _credit: slug_workspace_v2::ImageDescriptorReservation,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone, Copy, PartialEq, Eq, Allocative, Dupe)]
+struct QueryPathAttemptId(u64, usize);
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone)]
+struct QueryPathAttempt {
+    id: QueryPathAttemptId,
+    frame: std::sync::Weak<QueryPathFrame>,
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[derive(Clone, Debug, Eq, PartialEq, Hash, Allocative)]
+struct ProvisionalQueryPaths;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+impl fmt::Display for ProvisionalQueryPaths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("provisional-query-paths")
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+#[async_trait]
+impl Key for ProvisionalQueryPaths {
+    type Value = Option<(QueryPathAttemptId, slug_bzlmod_v2::SourcePreparationNeeds)>;
+
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        cancellations: &CancellationContext,
+    ) -> Self::Value {
+        let (id, frame) = {
+            let attempt = ctx.per_transaction_data().data.get::<QueryPathAttempt>().ok()?;
+            (attempt.id, attempt.frame.upgrade()?)
+        };
+        let scope = frame.scope.upgrade()?;
+        scope.check().ok()?;
+        let cursor = frame.cursor.lock().expect("Query path cursor").take()?;
+        let (cursor, needs) = cursor.advance(ctx, cancellations).await?;
+        scope.check().ok()?;
+        if cancellations.is_cancelled() {
+            return None;
+        }
+        needs.only_path_observations()?;
+        *frame.cursor.lock().expect("Query path cursor") = Some(cursor);
+        Some((id, needs))
+    }
+
+    fn equality(_: &Self::Value, _: &Self::Value) -> bool {
+        false
+    }
+
+    fn validity(_: &Self::Value) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2006,6 +2082,11 @@ trait NativeCommandRoot: Clone {
         false
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn query_path_root(&self) -> Option<&RootQueryCommandObservationKey> {
+        None
+    }
+
     fn uses_protected_terminal_clock(&self) -> bool {
         false
     }
@@ -2147,6 +2228,8 @@ enum NativeDemandTestTrace {
     OutputBufferMoved,
     LeaseClosed,
     AttemptTransactionDroppedBeforeAbort,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    QueryPathRetryWhole,
 }
 
 #[cfg(test)]
@@ -2517,6 +2600,11 @@ impl NativeCommandRoot for RootQueryCommandKey {
 #[async_trait]
 impl NativeCommandRoot for RootQueryCommandObservationKey {
     type Terminal = ObservedRootQueryCommand;
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn query_path_root(&self) -> Option<&RootQueryCommandObservationKey> {
+        Some(self)
+    }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     fn uses_build_glob_prefix(&self) -> bool {
@@ -7905,6 +7993,8 @@ impl WorkspaceRuntime {
             ));
         }
         let allows_empty_terminal = root.allows_empty_terminal();
+        #[cfg(all(test, target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+        let mut recorded_query_path_retry = false;
         let mut attempts = 0usize;
         let mut revision_retries = 0usize;
         let mut revision_events = None;
@@ -7942,7 +8032,14 @@ impl WorkspaceRuntime {
             let terminal_handoff = repository_workspace_driver::TerminalSourceHandoff::default();
             let attempt = async {
                 begin_probe_phase!(attempt_phase, self, AttemptInjectionRevision);
-                let data = guard.attempt_user_computation_data()?;
+                #[allow(unused_mut)]
+                let mut data = guard.attempt_user_computation_data()?;
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+                let query_paths = guard.query_path_attempt(attempts);
+                #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+                if let Some(query_paths) = &query_paths {
+                    data.data.set(query_paths.clone());
+                }
                 let mut updater = self.dice.updater_with_data(data);
                 guard.inject_attempt(&mut updater)?;
                 let mut transaction = if attempt_root.initializes_request_revision() {
@@ -7966,7 +8063,19 @@ impl WorkspaceRuntime {
                     target_arch = "x86_64",
                     target_pointer_width = "64"
                 ))]
-                let root_outcome = {
+                let root_outcome = if let Some(attempt) = query_paths {
+                    match transaction.compute(&ProvisionalQueryPaths).await {
+                        Ok(Some((id, needs))) if id == attempt.id => {
+                            Ok(PreparationOutcome::Need(needs))
+                        }
+                        _ => {
+                            finish_probe_phase!(root_phase);
+                            guard.seal_retry()?;
+                            drop(transaction);
+                            return Ok(CommandAttemptResult::RetryWhole);
+                        }
+                    }
+                } else {
                     use action_chain_staging::ActionSourceLookaheadOutcome;
                     let lookahead = match guard.action_source_lookahead_frame() {
                         Some(frame) => attempt_root.provisional_source_needs(&mut transaction, &frame).await,
@@ -8497,7 +8606,10 @@ impl WorkspaceRuntime {
                         target_arch = "x86_64",
                         target_pointer_width = "64"
                     ))]
-                    guard.clear_action_source_lookahead();
+                    {
+                        guard.clear_action_source_lookahead();
+                        guard.query_paths = QueryPathProgress::Spent;
+                    }
                     if let Some(graph) = &mut guard.qualification_graph {
                         graph.set_phase(QualificationGraphPhase::Claim);
                     }
@@ -8560,6 +8672,12 @@ impl WorkspaceRuntime {
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, None);
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+                    let previous_query_scope = guard
+                        .command()
+                        .command_scope
+                        .as_ref()
+                        .map(Arc::downgrade);
                     let progress = if needs.selected_extension_process_request().is_some() {
                         guard
                             .command
@@ -8583,19 +8701,28 @@ impl WorkspaceRuntime {
                         }
                         Ok(progress)
                     });
+                    let appended = (!keeps_writer_scope || refreshes_replayed_sources)
+                        && needs.only_path_observations().is_some()
+                        && matches!(&progress, Ok(NativeDemandProgress::Paths))
+                        && guard.command().path_input_ledger.has_exact_append(
+                            &guard.command().path_observations,
+                        );
                     if let Some(work) = guard
                         .qualification_graph
                         .as_ref()
                         .and_then(|graph| graph.loading_query_work.as_ref())
                     {
-                        let command = guard.command();
-                        let appended = (!keeps_writer_scope || refreshes_replayed_sources)
-                            && needs.only_path_observations().is_some()
-                            && matches!(&progress, Ok(NativeDemandProgress::Paths))
-                            && command
-                                .path_input_ledger
-                                .has_exact_append(&command.path_observations);
                         work.finish_fifo_lookup_retry(appended);
+                    }
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+                    if let Ok(progress) = &progress {
+                        let writer_advanced = previous_query_scope
+                            .as_ref()
+                            .zip(guard.command().command_scope.as_ref())
+                            .is_some_and(|(previous, current)| {
+                                !std::sync::Weak::ptr_eq(previous, &Arc::downgrade(current))
+                            });
+                        guard.progress_query_paths(&root, *progress, appended, writer_advanced);
                     }
                     #[cfg(all(test, target_os = "linux"))]
                     root.progress_observed(&needs, guard.command(), attempts, Some(&progress));
@@ -8622,6 +8749,15 @@ impl WorkspaceRuntime {
                 ))]
                 CommandAttemptResult::RetryWhole => {
                     guard.clear_action_source_lookahead();
+                    if matches!(&guard.query_paths, QueryPathProgress::Active(_)) {
+                        guard.query_paths = QueryPathProgress::Spent;
+                        #[cfg(test)]
+                        if !recorded_query_path_retry {
+                            self.native_demand_sessions
+                                .record_trace(NativeDemandTestTrace::QueryPathRetryWhole);
+                            recorded_query_path_retry = true;
+                        }
+                    }
                 }
                 CommandAttemptResult::RevisionRetry { epoch, events } => {
                     #[cfg(all(
@@ -8629,7 +8765,10 @@ impl WorkspaceRuntime {
                         target_arch = "x86_64",
                         target_pointer_width = "64"
                     ))]
-                    guard.clear_action_source_lookahead();
+                    {
+                        guard.clear_action_source_lookahead();
+                        guard.query_paths = QueryPathProgress::Spent;
+                    }
                     let command = guard.command.as_mut().unwrap();
                     command.forget_attempt_inputs();
                     if let Some(epoch) = epoch {
@@ -11143,6 +11282,8 @@ impl<'a> NativeDemandAbortGuard<'a> {
                 target_pointer_width = "64"
             ))]
             used_action_source_lookahead: false,
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+            query_paths: QueryPathProgress::default(),
         }
     }
 
@@ -11212,6 +11353,74 @@ impl<'a> NativeDemandAbortGuard<'a> {
         if let Some(store) = &self.action_source_lookahead {
             store.clear();
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn query_path_attempt(&mut self, ordinal: usize) -> Option<QueryPathAttempt> {
+        let QueryPathProgress::Active(frame) = &self.query_paths else {
+            return None;
+        };
+        let command = self.command();
+        if !command.command_scope.as_ref().is_some_and(|scope| {
+            std::sync::Weak::ptr_eq(&frame.scope, &Arc::downgrade(scope))
+                && scope.check().is_ok()
+        }) {
+            self.query_paths = QueryPathProgress::Spent;
+            return None;
+        }
+        Some(QueryPathAttempt {
+            id: QueryPathAttemptId(command.lease.0, ordinal),
+            frame: Arc::downgrade(frame),
+        })
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn progress_query_paths(
+        &mut self,
+        root: &impl NativeCommandRoot,
+        progress: NativeDemandProgress,
+        appended: bool,
+        writer_advanced: bool,
+    ) {
+        if matches!(progress, NativeDemandProgress::Repositories)
+            || matches!(progress, NativeDemandProgress::Workspaces) && writer_advanced
+        {
+            self.query_paths = QueryPathProgress::Available;
+        } else if !appended {
+            if matches!(&self.query_paths, QueryPathProgress::Active(_)) {
+                self.query_paths = QueryPathProgress::Spent;
+            }
+        } else if matches!(&self.query_paths, QueryPathProgress::Available)
+            && let Some(root) = root.query_path_root()
+        {
+            self.query_paths = self
+                .new_query_path_frame(root)
+                .map_or(QueryPathProgress::Spent, QueryPathProgress::Active);
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn new_query_path_frame(
+        &self,
+        root: &RootQueryCommandObservationKey,
+    ) -> Option<Arc<QueryPathFrame>> {
+        let command = self.command();
+        let scope = command.command_scope.as_ref()?;
+        if !command.owns_command_scope {
+            return None;
+        }
+        scope.check().ok()?;
+        let memo = command.extension_replay_memo.as_ref()?;
+        let bytes = std::mem::size_of::<QueryPathFrame>()
+            .checked_add(std::mem::size_of::<[usize; 2]>())?
+            .checked_add(std::mem::align_of::<QueryPathFrame>())?;
+        let credit = memo.reserve_query_path_cursor(bytes)?;
+        let cursor = root.path_frontier(memo.reserve_query_path_cursor(0)?)?;
+        Some(Arc::new(QueryPathFrame {
+            scope: Arc::downgrade(scope),
+            cursor: Mutex::new(Some(cursor)),
+            _credit: credit,
+        }))
     }
 
     fn inject_attempt(

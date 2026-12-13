@@ -117,6 +117,21 @@ const QUERY_PACKAGE_MEMO_BYTES: usize = 160 << 10;
 enum DependencyVisit {
     Record,
     Probe,
+    Discover,
+}
+
+pub(crate) enum PendingDependency<'a> {
+    Candidate(QueryCandidateId),
+    Label(&'a QueryLabel),
+}
+
+pub(crate) struct DiscoveredDependencyRow(Arc<UnconfiguredPackageGraph>, usize);
+
+impl DiscoveredDependencyRow {
+    pub(crate) fn children(&self) -> impl Iterator<Item = &QueryLabel> {
+        let node = self.0.nodes.get_index(self.1).expect("resolved Query row").1;
+        node.edges.iter().map(|edge| &edge.target)
+    }
 }
 
 // Candidate identity coalesces apparent spellings. Lookups use the exact
@@ -995,11 +1010,6 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         visit: DependencyVisit,
     ) -> Result<Vec<QueryCandidateId>, QueryError> {
         let record = visit == DependencyVisit::Record;
-        let defer_edges = record
-            && self
-                .loading_receipt
-                .as_ref()
-                .is_some_and(LoadingGraphReceiptCapture::defers_edges);
         let candidate = self.candidates.get(target).clone();
         let Some(label) = candidate.evaluation_graph_label().cloned() else {
             if record && self.loading_receipt.is_some() {
@@ -1010,12 +1020,54 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             return Ok(Vec::new());
         };
+        self.visit_real_dependencies(label, Some(target), visit)
+            .await
+            .map(|(recorded, _)| recorded)
+    }
+
+    pub(crate) async fn discover_literal_label(
+        &mut self,
+        literal: &str,
+    ) -> Result<Option<QueryLabel>, QueryError> {
+        let matches = self.resolve_literal(literal).await?;
+        let targets = self.eval_all(&matches);
+        let mut ids = targets.iter();
+        let Some(&id) = ids.next() else {
+            return Ok(None);
+        };
+        if ids.next().is_some() {
+            return Ok(None);
+        }
+        Ok(self.candidates.get(id).evaluation_graph_label().cloned())
+    }
+
+    pub(crate) async fn discover_dependencies(
+        &mut self,
+        label: QueryLabel,
+    ) -> Result<DiscoveredDependencyRow, QueryError> {
+        let (_, row) = self
+            .visit_real_dependencies(label, None, DependencyVisit::Discover)
+            .await?;
+        Ok(row.expect("successful discovery row"))
+    }
+
+    async fn visit_real_dependencies(
+        &mut self,
+        label: QueryLabel,
+        target: Option<QueryCandidateId>,
+        visit: DependencyVisit,
+    ) -> Result<(Vec<QueryCandidateId>, Option<DiscoveredDependencyRow>), QueryError> {
+        let record = visit == DependencyVisit::Record;
+        let defer_edges = record
+            && self
+                .loading_receipt
+                .as_ref()
+                .is_some_and(LoadingGraphReceiptCapture::defers_edges);
         let (graph, slot) = match self.lookup_single_row(&label).await {
             Ok(row) => row,
             Err(error) => {
-                if record
+                if (visit == DependencyVisit::Discover || record && self.loading_receipt.is_some())
                     && self.observation_mode == QueryObservationMode::Observed
-                    && self.loading_receipt.is_some()
                     && error.is_preparation_restart()
                     && let Some(work) = &self.query_work
                     && let Some(paths) = self
@@ -1093,21 +1145,73 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 );
             }
         }
+        if (record || visit == DependencyVisit::Discover)
+            && let Some(work) = &self.query_work
+        {
+            work.successful_visit();
+        }
         if record {
-            if let Some(work) = &self.query_work {
-                work.successful_visit();
-            }
             if let Some(receipt) = &mut self.loading_receipt {
                 let _timer = Work::timer(self.query_work.as_ref(), Phase::Receipt);
                 let evaluation_graph = &mut self.evaluation_graph;
-                receipt.record_row(&self.candidates, target, graph, slot, |label, node| {
-                    if defer_edges {
-                        evaluation_graph.record_dependency_edges(label, node);
-                    }
-                });
+                receipt.record_row(
+                    &self.candidates,
+                    target.expect("recorded Query candidate"),
+                    graph,
+                    slot,
+                    |label, node| {
+                        if defer_edges {
+                            evaluation_graph.record_dependency_edges(label, node);
+                        }
+                    },
+                );
+            }
+            return Ok((dependencies, None));
+        }
+        Ok((
+            dependencies,
+            (visit == DependencyVisit::Discover).then_some(DiscoveredDependencyRow(graph, slot)),
+        ))
+    }
+
+    pub(crate) async fn batch_provisional_path_need<'b>(
+        &mut self,
+        first: LoadingPreparationNeeds,
+        pending: impl Iterator<Item = PendingDependency<'b>> + Send,
+    ) -> LoadingPreparationNeeds {
+        let _timer = Work::timer(self.query_work.as_ref(), Phase::Probe);
+        let mut window = match OrderedPathNeedLookahead::start(self.ctx, first).await {
+            Ok(window) => window,
+            Err(first) => return first,
+        };
+        for target in pending {
+            if !window.can_inspect_next() {
+                break;
+            }
+            let result = match target {
+                PendingDependency::Candidate(id) => {
+                    self.visit_dependencies(id, DependencyVisit::Probe).await.map(drop)
+                }
+                PendingDependency::Label(label) => self
+                    .visit_real_dependencies(label.dupe(), None, DependencyVisit::Probe)
+                    .await
+                    .map(drop),
+            };
+            let result = match result {
+                Ok(()) => Ok(()),
+                Err(later) if later.is_preparation_restart() => {
+                    Err(self.take_preparation_needs().expect("lookahead path Need"))
+                }
+                Err(_) => {
+                    self.take_observation_outer();
+                    break;
+                }
+            };
+            if let ControlFlow::Break(earlier) = window.observe(self.ctx, result).await {
+                return earlier;
             }
         }
-        Ok(dependencies)
+        window.finish().expect("leading path Need survives lookahead")
     }
 
     fn record_node(&mut self, node: &QueryNode) {
@@ -1926,42 +2030,14 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
             return error;
         }
 
-        // This span includes route/package/merge work done during probing.
-        let _timer = Work::timer(self.query_work.as_ref(), Phase::Probe);
         let first = self.take_preparation_needs().expect("leading path Need");
-        let mut window = match OrderedPathNeedLookahead::start(self.ctx, first).await {
-            Ok(window) => window,
-            Err(first) => {
-                self.preparation_needs = Some(first);
-                return error;
-            }
-        };
-        // Only existing FIFO rows may be inspected. No probed row records
-        // graph output or enqueues its discovered successors.
-        for (target, depth) in pending {
-            if max_depth.is_some_and(|limit| *depth >= limit) || !window.can_inspect_next() {
-                break;
-            }
-            let result = match self
-                .visit_dependencies(*target, DependencyVisit::Probe)
-                .await
-            {
-                Ok(_) => Ok(()),
-                Err(later) if later.is_preparation_restart() => {
-                    Err(self.take_preparation_needs().expect("lookahead path Need"))
-                }
-                Err(_) => {
-                    self.take_observation_outer();
-                    break;
-                }
-            };
-            if let ControlFlow::Break(earlier) = window.observe(self.ctx, result).await {
-                self.preparation_needs = Some(earlier);
-                return error;
-            }
-        }
-        self.preparation_needs = window.finish();
-        debug_assert!(self.preparation_needs.is_some());
+        self.preparation_needs = Some(self.batch_provisional_path_need(
+            first,
+            pending
+                .iter()
+                .take_while(|(_, depth)| max_depth.is_none_or(|limit| *depth < limit))
+                .map(|(target, _)| PendingDependency::Candidate(*target)),
+        ).await);
         error
     }
 

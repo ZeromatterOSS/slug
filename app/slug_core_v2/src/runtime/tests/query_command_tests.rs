@@ -1088,3 +1088,197 @@ repos = module_extension(implementation = _repos)
         }
         assert!(accepted_output_text(&warm).is_empty());
     }
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+#[test]
+fn ordinary_query_resumes_exact_appends_and_replays_child_events_once() {
+    use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+    use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+    #[derive(Default)]
+    struct Visits {
+        ordinary: usize,
+        observed_ordinary: usize,
+        exact_appends: usize,
+        leaf_append: bool,
+    }
+
+    #[derive(Clone)]
+    struct Probe {
+        query: RootQueryCommandObservationKey,
+        leaf: PathBuf,
+        visits: Arc<Mutex<Visits>>,
+    }
+
+    #[async_trait]
+    impl NativeCommandRoot for Probe {
+        type Terminal = ObservedRootQueryCommand;
+
+        fn uses_build_glob_prefix(&self) -> bool {
+            self.query.uses_build_glob_prefix()
+        }
+
+        fn query_path_root(&self) -> Option<&RootQueryCommandObservationKey> {
+            Some(&self.query)
+        }
+
+        fn observations<'a>(
+            &self,
+            terminal: &'a Self::Terminal,
+        ) -> Option<&'a PathObservationEpoch> {
+            self.query.observations(terminal)
+        }
+
+        fn observed_selection_association(&self) -> ObservedSelectionAssociation {
+            self.query.observed_selection_association()
+        }
+
+        fn progress_observed(
+            &self,
+            needs: &slug_bzlmod_v2::SourcePreparationNeeds,
+            command: &NativeDemandCommand<'_>,
+            _: usize,
+            progress: Option<&Result<NativeDemandProgress, NativeDemandSessionError>>,
+        ) {
+            let Some(progress) = progress else { return };
+            let mut visits = self.visits.lock().unwrap();
+            // A Need from this probe can only come from the ordinary Query or
+            // its provisional cursor. The latter never invokes compute below.
+            let provisional = visits.ordinary == visits.observed_ordinary;
+            visits.observed_ordinary = visits.ordinary;
+            if provisional
+                && matches!(progress, Ok(NativeDemandProgress::Paths))
+                && let Some(paths) = needs.only_path_observations()
+                && command
+                    .path_input_ledger
+                    .has_exact_append(&command.path_observations)
+            {
+                visits.exact_appends += 1;
+                visits.leaf_append |= paths
+                    .demands()
+                    .iter()
+                    .any(|demand| demand.path().as_path().starts_with(&self.leaf));
+            }
+        }
+
+        async fn compute(
+            &self,
+            transaction: &mut dice::DiceTransaction,
+        ) -> Result<PreparationOutcome<Self::Terminal>, NativeDemandSessionError> {
+            self.visits.lock().unwrap().ordinary += 1;
+            NativeCommandRoot::compute(&self.query, transaction).await
+        }
+    }
+
+    let registry = query_test_registry();
+    let registry_urls = [url::Url::from_file_path(registry.path())
+        .unwrap()
+        .to_string()];
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    fs::write(root.join("MODULE.bazel"), "module(name='query_fifo')\n").unwrap();
+    for package in ["pkg", "child", "leaf"] {
+        fs::create_dir(root.join(package)).unwrap();
+    }
+    fs::write(
+        root.join("pkg/BUILD.bazel"),
+        "filegroup(name='probe', srcs=['//child:entry'])\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("child/BUILD.bazel"),
+        "load(':entry.bzl', 'ENTRY')\nfilegroup(name='entry', srcs=[ENTRY])\n",
+    )
+    .unwrap();
+    let entry = root.join("child/entry.bzl");
+    let first = "print('ENTRY_ONE')\nENTRY = '//leaf:one'\n";
+    let second = "print('ENTRY_TWO')\nENTRY = '//leaf:two'\n";
+    assert_eq!(first.len(), second.len());
+    fs::write(&entry, first).unwrap();
+    fs::write(
+        root.join("leaf/BUILD.bazel"),
+        "exports_files(['one', 'two'])\n",
+    )
+    .unwrap();
+    for name in ["one", "two"] {
+        fs::write(root.join("leaf").join(name), "source").unwrap();
+    }
+
+    let mut runtime = test_runtime(root).unwrap();
+    runtime
+        .enable_general_repository_workspaces_for_test(
+            RepositoryRootResources::new(
+                RepositoryRootResourceLimits::new(512 << 20, 512, 8 << 30).unwrap(),
+            )
+            .unwrap(),
+            repository_workspace_retention_limits().unwrap(),
+        )
+        .unwrap();
+    let run = |leaf_label: &str, expected_events: &[&str]| {
+        runtime.native_demand_sessions.take_trace();
+        let probe = Probe {
+            query: RootQueryCommandObservationKey::new(
+                NormalizedAbsolutePath::new(root.to_owned()).unwrap(),
+                "deps(//pkg:probe)",
+                QueryOrder::Auto,
+                QueryPolicy::default(),
+                QueryOutputCompletion::Standard,
+            )
+            .unwrap(),
+            leaf: root.join("leaf"),
+            visits: Arc::new(Mutex::new(Visits::default())),
+        };
+        let outcome = runtime
+            .drive_ordinary_extension_discovery(
+                NativeDemandRequestInputBundle {
+                    lockfile_mode: LockfileMode::Off,
+                    registry_urls: RegistryUrls::from_request(root, &registry_urls).unwrap(),
+                    ..NativeDemandRequestInputBundle::normalized_initial()
+                },
+                probe.clone(),
+                slug_bzlmod_v2::SelectedScratchPolicy::plain(),
+            )
+            .unwrap();
+        let NativeCommandOutcome::Complete(done) = outcome else {
+            panic!("process-free loading Query did not complete");
+        };
+        let output = done
+            .accepted
+            .terminal_for_test()
+            .result()
+            .as_ref()
+            .as_ref()
+            .unwrap();
+        let mut labels = output
+            .labels
+            .iter()
+            .map(|label| label.as_str())
+            .collect::<Vec<_>>();
+        labels.sort_unstable();
+        assert_eq!(labels, ["//child:entry", leaf_label, "//pkg:probe"]);
+        assert_eq!(accepted_output_text(&done.accepted), expected_events);
+        let trace = runtime.native_demand_sessions.take_trace();
+        (probe.visits, trace)
+    };
+
+    let (visits, trace) = run("//leaf:one", &["ENTRY_ONE"]);
+    let visits = visits.lock().unwrap();
+    assert!(visits.exact_appends >= 2, "{}", visits.exact_appends);
+    // Only evaluation of the printing child can reveal an edge into leaf.
+    assert!(visits.leaf_append);
+    let retry = trace
+        .iter()
+        .position(|event| *event == NativeDemandTestTrace::QueryPathRetryWhole);
+    let terminal = trace
+        .iter()
+        .position(|event| *event == NativeDemandTestTrace::TerminalTransactionDropped);
+    assert!(matches!(retry.zip(terminal), Some((retry, terminal)) if retry < terminal));
+    run("//leaf:one", &[]);
+    fs::write(&entry, second).unwrap();
+    run("//leaf:two", &["ENTRY_TWO"]);
+    run("//leaf:two", &[]);
+}

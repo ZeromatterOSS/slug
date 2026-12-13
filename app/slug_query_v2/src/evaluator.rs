@@ -23,17 +23,27 @@ use dice::Key;
 use dupe::Dupe;
 use slug_bzlmod_v2::RootModuleLoadingAnchorKey;
 use slug_bzlmod_v2::RootModuleLoadingAnchorObservationKey;
+use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_identity_v2::ApparentRepoName;
+use slug_identity_v2::CanonicalLabel;
+use slug_identity_v2::TargetPattern;
 use slug_loading_v2::LoadingPreparationOutcome;
 use slug_loading_v2::LoadingQueryPhase as Phase;
 use slug_loading_v2::LoadingQueryWork as Work;
+use slug_workspace_v2::ImageDescriptorBudgetError;
+use slug_workspace_v2::ImageDescriptorReservation;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
+use starlark_map::Hashed;
+use starlark_map::small_set::SmallSet;
 
 use crate::QueryPolicy;
 use crate::generic::QueryEvaluator;
 use crate::graph::QueryError;
+use crate::graph::QueryLabel;
 use crate::loading_environment::LoadingQueryEnvironment;
+use crate::loading_environment::PendingDependency;
 use crate::loading_receipt::admits_loading_graph_receipt;
 pub use crate::output::QueryOrder;
 pub use crate::output::QueryOutput;
@@ -130,6 +140,194 @@ impl RootQueryCommandObservationKey {
     #[doc(hidden)]
     pub fn workspace(&self) -> &NormalizedAbsolutePath {
         &self.0.workspace
+    }
+
+    /// Construct a provisional traversal under the command's optional
+    /// descriptor credit, separately from mandatory source admission.
+    #[doc(hidden)]
+    pub fn path_frontier(
+        &self,
+        mut credit: ImageDescriptorReservation,
+    ) -> Option<QueryPathFrontier> {
+        let expression = parse_query_expression(&self.0.source).ok()?;
+        let deps = expression.cquery_deps_spec()?;
+        if deps.depth().is_some()
+            || !matches!(
+                TargetPattern::parse(deps.target()).ok()?,
+                TargetPattern::Single(_)
+            )
+        {
+            return None;
+        }
+        let literal = deps.target();
+        let fixed = self
+            .0
+            .workspace
+            .retained_storage_bytes()?
+            .checked_add(literal.len())?;
+        credit.try_grow(fixed).ok()?;
+        Some(QueryPathFrontier {
+            workspace: self.0.workspace.dupe(),
+            policy: self.0.policy,
+            completion: self.0.completion,
+            literal: Box::from(literal),
+            seen: SmallSet::new(),
+            next: 0,
+            backing: 0,
+            credit,
+        })
+    }
+}
+
+/// Logical FIFO labels and membership for one command's provisional path discovery.
+#[doc(hidden)]
+pub struct QueryPathFrontier {
+    workspace: NormalizedAbsolutePath,
+    policy: QueryPolicy,
+    completion: QueryOutputCompletion,
+    literal: Box<str>,
+    seen: SmallSet<QueryLabel>,
+    // New labels append in first-seen order. The unprocessed suffix of
+    // the ordered set is the FIFO, including after suspension.
+    next: usize,
+    backing: usize,
+    credit: ImageDescriptorReservation,
+}
+
+impl QueryPathFrontier {
+    fn enqueue(&mut self, label: QueryLabel) -> Option<()> {
+        if self.seen.contains(&label) {
+            return Some(());
+        }
+        let (canonical, _, _) = label.receipt_routing();
+        let arc_header = std::mem::size_of::<[usize; 2]>();
+        let apparent_bytes = label.owner_ref().ok()?.apparent_repo.map_or(0, |name| {
+            (arc_header + std::mem::size_of::<ApparentRepoName>())
+                .saturating_add(name.retained_capacity_bytes())
+        });
+        let bytes = (arc_header + std::mem::size_of::<CanonicalLabel>())
+            .checked_add(canonical.retained_text_bytes())?
+            .checked_add(apparent_bytes)?;
+        self.credit.try_grow(bytes).ok()?;
+        let mut replacement = 0;
+        self.seen
+            .try_insert_unique_hashed_bounded(Hashed::new(label), |_, bytes| {
+                if bytes != 0 {
+                    // Bounded insertion charges the full replacement before
+                    // it allocates, while the old table is still live.
+                    if replacement != 0 {
+                        return Err(ImageDescriptorBudgetError::ChargeOverflow);
+                    }
+                    self.credit.try_grow(bytes)?;
+                    replacement = bytes;
+                }
+                Ok(())
+            })
+            .ok()?;
+        if replacement != 0 {
+            let retained = self.credit.charged_bytes().checked_sub(self.backing)?;
+            self.credit.shrink_to(retained).ok()?;
+            self.backing = replacement;
+        }
+        Some(())
+    }
+
+    /// Core may resume a returned cursor only after an exact pure-path append
+    /// in the same scoped command. None selects the ordinary RetryWhole pass.
+    #[doc(hidden)]
+    pub async fn advance(
+        mut self,
+        ctx: &mut DiceComputations<'_>,
+        cancellations: &CancellationContext,
+    ) -> Option<(Self, SourcePreparationNeeds)> {
+        if cancellations.is_cancelled() {
+            return None;
+        }
+        let workspace = self.workspace.dupe();
+        let anchor = match ctx
+            .compute(&RootModuleLoadingAnchorObservationKey::new(
+                workspace.dupe(),
+            ))
+            .await
+            .ok()?
+        {
+            LoadingPreparationOutcome::Complete(Ok(anchor)) => anchor,
+            LoadingPreparationOutcome::Need(need) if self.seen.is_empty() => {
+                need.only_path_observations()?;
+                return (!cancellations.is_cancelled()).then_some((self, need));
+            }
+            _ => return None,
+        };
+        if cancellations.is_cancelled() || anchor.result().is_err() {
+            return None;
+        }
+        let query_work = Work::from_ctx(ctx);
+        let mut environment = LoadingQueryEnvironment::new_root_observed(
+            ctx,
+            workspace,
+            self.policy,
+            anchor.observations().dupe(),
+        );
+        environment.query_work = query_work;
+        if self.seen.is_empty() {
+            match environment.discover_literal_label(&self.literal).await {
+                Ok(label) => {
+                    if cancellations.is_cancelled() {
+                        return None;
+                    }
+                    self.enqueue(label?)?;
+                }
+                Err(error) if error.is_preparation_restart() => {
+                    let need = environment.take_preparation_needs()?;
+                    need.only_path_observations()?;
+                    return (!cancellations.is_cancelled()).then_some((self, need));
+                }
+                Err(_) => return None,
+            }
+        }
+        while self.next < self.seen.len() {
+            if cancellations.is_cancelled() {
+                return None;
+            }
+            let label = self.seen.get_index(self.next)?.dupe();
+            match environment.discover_dependencies(label).await {
+                Ok(children) => {
+                    if cancellations.is_cancelled() {
+                        return None;
+                    }
+                    self.next += 1;
+                    for child in children.children() {
+                        self.enqueue(child.dupe())?;
+                    }
+                }
+                Err(error) if error.is_preparation_restart() => {
+                    if cancellations.is_cancelled() {
+                        return None;
+                    }
+                    let first = environment.take_preparation_needs()?;
+                    first.only_path_observations()?;
+                    let need = if self.completion == QueryOutputCompletion::BootstrapDepsReceipt
+                        && self.seen.len() - self.next > 1
+                    {
+                        environment
+                            .batch_provisional_path_need(
+                                first,
+                                self.seen
+                                    .iter()
+                                    .skip(self.next + 1)
+                                    .map(PendingDependency::Label),
+                            )
+                            .await
+                    } else {
+                        first
+                    };
+                    need.only_path_observations()?;
+                    return (!cancellations.is_cancelled()).then_some((self, need));
+                }
+                Err(_) => return None,
+            }
+        }
+        None
     }
 }
 
