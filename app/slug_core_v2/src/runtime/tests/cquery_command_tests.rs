@@ -838,10 +838,7 @@ struct CqueryConfigurationFixture {
 
 impl CqueryConfigurationFixture {
     fn new() -> Self {
-        let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/slug-cquery-restores-structural-configuration");
-        fs::create_dir_all(&stable_parent).unwrap();
-        let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         let command_policy = configured_test_command_policy(workspace.path());
         fs::write(
             workspace.path().join("MODULE.bazel"),
@@ -1208,10 +1205,7 @@ struct CqueryObservedFixture {
 
 impl CqueryObservedFixture {
     fn new() -> Self {
-        let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/slug-cquery-observed-family-events");
-        fs::create_dir_all(&stable_parent).unwrap();
-        let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+        let workspace = tempfile::tempdir().unwrap();
         let command_policy = configured_test_command_policy(workspace.path());
         let mut module =
             configured_test_module("print(\"MODULE_EVENT\")\nmodule(name = \"observed_cquery\")\n");

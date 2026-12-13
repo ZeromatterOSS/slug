@@ -2828,10 +2828,7 @@ fn public_singleton_legacy_route_isolation() {
 
 #[test]
 fn terminal_epoch_replaces_equal_arcs_and_conflicts_abort_before_publication() {
-    let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/incremental/slug-pointer-distinct-observed-build");
-    fs::create_dir_all(&stable_parent).unwrap();
-    let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     fs::write(
         workspace.path().join("MODULE.bazel"),
         "module(name = 'abort')\n",
@@ -3177,10 +3174,7 @@ struct PublicMultiFixture {
 
 impl PublicMultiFixture {
     fn new() -> Self {
-        let stable_parent_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/debug/incremental/slug-public-observed-multi");
-        fs::create_dir_all(&stable_parent_root).unwrap();
-        let stable_parent = tempfile::tempdir_in(stable_parent_root).unwrap();
+        let stable_parent = tempfile::tempdir().unwrap();
         let workspace = tempfile::tempdir_in(stable_parent.path()).unwrap();
         external_source_fixture::write(workspace.path());
         let prerequisites = fs::read_to_string(workspace.path().join("MODULE.bazel"))
@@ -4139,10 +4133,7 @@ impl NativeCommandRoot for PointerDistinctNeutralRoot {
 
 #[test]
 fn public_neutral_source_preserves_exact_arcs_and_associates_terminal_epoch() {
-    let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/incremental/slug-public-neutral-source");
-    fs::create_dir_all(&stable_parent).unwrap();
-    let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     fs::write(
         workspace.path().join("MODULE.bazel"),
         "print('MODULE')\nmodule(name = 'neutral_source')\n",
@@ -4235,10 +4226,7 @@ fn public_neutral_source_preserves_exact_arcs_and_associates_terminal_epoch() {
 
 #[test]
 fn public_external_single_uses_observed_family_and_full_source_certificate() {
-    let stable_parent = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/debug/incremental/slug-public-external-source");
-    fs::create_dir_all(&stable_parent).unwrap();
-    let workspace = tempfile::tempdir_in(stable_parent).unwrap();
+    let workspace = tempfile::tempdir().unwrap();
     // Authoritative canonical source metadata uses selected module routes.
     // Supply those module declarations locally, preserving this fixture's
     // independent root/dep events and repository source controls.
