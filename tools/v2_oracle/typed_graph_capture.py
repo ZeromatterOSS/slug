@@ -528,6 +528,8 @@ def _validate_late_rust_shape(shape, proof):
     # Match the late frontier in sealed_cc_info.rs.
     caps = {"work": 65_536, "definitions": 7_168, "rebuilt": 65_536,
             "rebuild_work": 65_536, "rebuild_refusals": 65_536}
+    if isinstance(shape, dict) and "probe_work" in shape:
+        caps["probe_work"] = 65_536
     if (proof is None or not isinstance(shape, dict) or set(shape) != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
@@ -535,7 +537,8 @@ def _validate_late_rust_shape(shape, proof):
     _, start_work, start_definitions = proof["after_source_targets"]
     spent = shape["work"] - start_work
     if (shape["definitions"] < start_definitions
-            or not shape["rebuilt"] <= shape["rebuild_work"] <= spent
+            or not shape["rebuilt"] <= shape["rebuild_work"]
+            or shape["rebuild_work"] + shape.get("probe_work", 0) > spent
             or shape["rebuilt"] + shape["rebuild_refusals"] > spent
             or (shape["rebuilt"] == 0) != (shape["rebuild_work"] == 0)):
         raise ValueError("invalid late Rust shape work")

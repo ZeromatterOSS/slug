@@ -55,6 +55,7 @@ mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
 use sealed_crate_fields::AllocatorArchiveRefusal;
+use sealed_crate_fields::DEFINITION_LIMIT;
 use sealed_crate_fields::is_allocator_archive;
 use sealed_crate_fields::is_build_info;
 use sealed_crate_fields::selected_rust_payload_kind;
@@ -331,9 +332,9 @@ impl ProviderOmissions {
                 stderr,
                 concat!(
                     r#","late_rust_shape":{{"work":{},"definitions":{},"rebuilt":{},"#,
-                    r#""rebuild_work":{},"rebuild_refusals":{},"first_refusal":"#,
+                    r#""rebuild_work":{},"rebuild_refusals":{},"probe_work":{},"first_refusal":"#,
                 ),
-                work, definitions, index.rebuilt, index.charged, index.refused,
+                work, definitions, index.rebuilt, index.charged, index.refused, index.probe_work,
             )
             .unwrap();
             if let Some([quote, available]) = index.first_refusal {
@@ -2379,6 +2380,10 @@ fn cquery_receipt(
                         )
                     })?
                 };
+                if result == Err(DEFINITION_LIMIT) {
+                    continue;
+                }
+                extended[kind][node / 64] &= !(1 << (node % 64));
                 match result {
                     Ok(()) => provider_payloads_unprojected -= 1,
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
@@ -2414,7 +2419,6 @@ fn cquery_receipt(
             }
         }
     }
-    provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     if build_info_pending.iter().any(|&word| word != 0) {
         let mut limit = source_writer_exhausted || sealed_crate_fields.optional_writer_exhausted();
         for (node, analysis) in evaluation.analyses().enumerate() {
@@ -2475,6 +2479,10 @@ fn cquery_receipt(
                 &mut configurations,
             )
         })?;
+        if has_extended && result == Err(DEFINITION_LIMIT) {
+            continue;
+        }
+        crate_pending[node / 64] &= !(1 << (node % 64));
         match result {
             Ok(()) => provider_payloads_unprojected -= 1,
             Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
@@ -2503,6 +2511,57 @@ fn cquery_receipt(
             }
         }
     }
+    // Only definition refusals survived the primary sweep. Use residual
+    // credit after the other optional families have had their original turns.
+    if extended.iter().flatten().chain(&crate_pending).any(|&word| word != 0) {
+        let opened = !source_writer_exhausted
+            && link_payload_budget.0 != 0
+            && link_payload_budget.1 != 0
+            && sealed_crate_fields.open_remaining_rust_definitions();
+        for (node, analysis) in evaluation.analyses().enumerate().rev() {
+            let pending_crate = is_pending(&crate_pending, node);
+            if !pending_crate && !extended.iter().any(|pending| is_pending(pending, node)) {
+                continue;
+            }
+            for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+                let crate_info = identity == &crate_info_identity;
+                let retry = if crate_info {
+                    pending_crate
+                } else {
+                    selected_rust_payload_kind(identity)
+                        .is_some_and(|kind| is_pending(&extended[kind], node))
+                };
+                if !retry {
+                    continue;
+                }
+                let ProviderValue::Occurrence(provider) = provider else {
+                    unreachable!("a pending proof belongs to an exact Rust occurrence");
+                };
+                let result = if !opened {
+                    Err(DEFINITION_LIMIT)
+                } else {
+                    provider_identities.write(|writer| {
+                        if crate_info {
+                            sealed_crate_fields.write_direct_crate(
+                                writer, &mut link_payload_budget, (node as u32, slot), provider,
+                                &mut configurations,
+                            )
+                        } else {
+                            sealed_crate_fields.write_selected_link_payload(
+                                writer, node as u32, slot, provider, &mut configurations,
+                                &mut link_payload_budget,
+                            )
+                        }
+                    })?
+                };
+                match result {
+                    Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(reason) => provider_omissions.record(node, slot, identity, reason),
+                }
+            }
+        }
+    }
+    provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {

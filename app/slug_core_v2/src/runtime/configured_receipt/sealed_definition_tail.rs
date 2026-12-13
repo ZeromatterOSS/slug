@@ -23,6 +23,7 @@ struct Row {
 pub(super) struct LateDefinitions {
     rows: Vec<Row>,
     buckets: Vec<u16>,
+    probe_work: Cell<usize>,
 }
 
 const BYTES: GraphReceiptError = GraphReceiptError::Limit(GraphReceiptLimit::Bytes);
@@ -61,7 +62,12 @@ impl LateDefinitions {
         Ok(Self {
             rows: reserve_exact(capacity)?,
             buckets,
+            probe_work: Cell::new(0),
         })
+    }
+
+    pub(super) fn probe_work(&self) -> usize {
+        self.probe_work.get()
     }
 
     pub(super) fn len(&self) -> usize {
@@ -87,6 +93,7 @@ impl LateDefinitions {
         for probe in 0..self.buckets.len() {
             if probe != 0 && probe % PROBES_PER_UNIT == 0 {
                 take_work(work, 1)?;
+                self.probe_work.set(self.probe_work.get() + 1);
             }
             let entry = self.buckets[bucket];
             if entry == 0 {
@@ -162,7 +169,8 @@ fn collision_chains_keep_their_exact_prefix_after_repeated_rollback() {
         index.probe(Hashed::new_unchecked(hash, &first), &Cell::new(0)),
         Ok(Probe::Found(0))
     ));
-    assert!(work.get() < super::MAX_WORK);
+    assert_eq!(index.probe_work(), 800);
+    assert_eq!(super::MAX_WORK - work.get(), index.probe_work());
 }
 
 #[cfg(test)]

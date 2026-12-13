@@ -31,6 +31,7 @@ use super::write_crate_label;
 mod build_info;
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
+pub(super) use cc_info::DEFINITION_LIMIT;
 #[path = "sealed_crate_source_targets.rs"]
 mod source_targets;
 pub(super) use source_targets::SourceFieldAdmission;
@@ -231,6 +232,10 @@ impl SealedCrateFields {
             .expect("admitted joint proof")
             .open_rust_definition_suffix()?;
         self.open_late_ordinals()
+    }
+
+    pub(super) fn open_remaining_rust_definitions(&mut self) -> bool {
+        self.1.as_mut().is_some_and(cc_info::CcInfos::open_remaining_rust_definitions)
     }
 
     pub(super) fn open_late_ordinals(&mut self) -> Result<(), GraphReceiptError> {

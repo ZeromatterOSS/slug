@@ -58,6 +58,7 @@ use late_definitions::Probe;
 pub(super) const MAX_NODES: usize = 4096;
 // Keep the previously exercised 7168-row late frontier. The baseline
 // keeps its 4096-row frontier and its original reserved index class.
+const PRIMARY_LATE_DEFINITIONS: usize = MAX_NODES + 2048;
 const MAX_LATE_DEFINITIONS: usize = (MAX_NODES * 2 / 8) * 7;
 pub(super) const RUST_ORIGINAL_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
@@ -65,7 +66,8 @@ const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
 const WALK_WORK: &str = "cc_info_traversal_work_limit";
-const DEFINITION_LIMIT: &str = "cc_info_definition_limit";
+pub(in crate::runtime::configured_receipt) const DEFINITION_LIMIT: &str =
+    "cc_info_definition_limit";
 const OCCURRENCE_LIMIT: &str = "cc_info_occurrence_ordinal_limit";
 const RICH_SHAPE: &str = "dep_info_extended_shape_deferred";
 const DEP_INFO_TARGET: &str = "dep_info_configured_target_payload";
@@ -569,6 +571,7 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) charged: usize,
     pub(in crate::runtime::configured_receipt) refused: usize,
     pub(in crate::runtime::configured_receipt) first_refusal: Option<[usize; 2]>,
+    pub(in crate::runtime::configured_receipt) probe_work: usize,
 }
 
 pub(super) struct CcInfos {
@@ -627,8 +630,10 @@ impl CcInfos {
     }
 
     pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
-        self.admits_extended_rust_shapes()
-            .then(|| (self.proof_work(), LateIndexWork::default()))
+        self.admits_extended_rust_shapes().then(|| {
+            let probe_work = self.late.as_ref().map_or(0, LateDefinitions::probe_work);
+            (self.proof_work(), LateIndexWork { probe_work, ..LateIndexWork::default() })
+        })
     }
 
     // Both admitted families use the same definition/alias tables. Reserve
@@ -648,9 +653,22 @@ impl CcInfos {
         let capacity = self.ordinals.capacity();
         if self.late.is_none() && capacity > self.nodes.capacity() {
             self.late = Some(LateDefinitions::new(capacity - self.nodes.len())?);
-            self.definition_limit = capacity;
+            self.definition_limit = capacity.min(PRIMARY_LATE_DEFINITIONS);
         }
         Ok(())
+    }
+
+    pub(super) fn open_remaining_rust_definitions(&mut self) -> bool {
+        let capacity = self.ordinals.capacity();
+        if self.late.is_none()
+            || self.work.get() == 0
+            || self.writer_refusal.is_some()
+            || self.definition_limit >= capacity
+        {
+            return false;
+        }
+        self.definition_limit = capacity;
+        true
     }
 
     fn definition_count(&self) -> usize {
@@ -1451,7 +1469,13 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
         Err(DEFINITION_LIMIT)
     );
     joint.open_rust_definition_suffix().unwrap();
-    for index in MAX_NODES..MAX_LATE_DEFINITIONS {
+    assert_eq!(joint.definition_limit, 6_144);
+    for index in MAX_NODES..PRIMARY_LATE_DEFINITIONS {
+        assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
+    }
+    assert_eq!(joint.add(Node::Header(empty_header())), Err(DEFINITION_LIMIT));
+    assert!(joint.open_remaining_rust_definitions());
+    for index in PRIMARY_LATE_DEFINITIONS..MAX_LATE_DEFINITIONS {
         assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
     }
     assert_eq!(joint.add(first), Ok(0));
@@ -1638,7 +1662,8 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     let parent = rust(&mut builder, shared, empty);
     let child = rust(&mut builder, shared, empty);
     let split = rust(&mut builder, foreign, empty);
-    let original_count = split.index() + 1;
+    let small = rust(&mut builder, empty, empty);
+    let original_count = small.index() + 1;
     for index in 0..original_count {
         builder
             .set_original_slot(
@@ -1651,7 +1676,7 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
         .seal(Arc::new(SyntheticOriginals(original_count)))
         .unwrap();
 
-    let prove = |order: &[(u32, PublishedNodeId)], allowance, late| {
+    let prove = |order: &[(u32, PublishedNodeId)], allowance, late, staged| {
         let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
         take_work(&joint.work, MAX_WORK - allowance).unwrap();
         let mut originals = Originals::new().unwrap();
@@ -1669,52 +1694,74 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
             joint.open_rust_definition_suffix().unwrap();
         }
         let mut budget = (8_192, 65_536);
-        let outcomes: Vec<_> = order
-            .iter()
-            .map(|&(ordinal, node)| {
-                joint
-                    .write_selected(
-                        &mut originals,
-                        &mut writer,
-                        &mut configurations,
-                        &mut budget,
-                        (ordinal, 2),
-                        &arena.value(node).unwrap(),
-                    )
-                    .unwrap()
-            })
+        if staged {
+            // Small analogue of the primary frontier. The broader root
+            // must roll back, leaving the short root its original ordinals.
+            joint.definition_limit = 4;
+        }
+        let mut write = |joint: &mut CcInfos, ordinal, node| {
+            joint.write_selected(
+                &mut originals,
+                &mut writer,
+                &mut configurations,
+                &mut budget,
+                (ordinal, 2),
+                &arena.value(node).unwrap(),
+            ).unwrap()
+        };
+        let mut outcomes: Vec<_> = order.iter()
+            .map(|&(ordinal, node)| write(&mut joint, ordinal, node))
             .collect();
+        if staged {
+            assert_eq!(outcomes, [Err(DEFINITION_LIMIT), Ok(())]);
+            assert!(joint.open_remaining_rust_definitions());
+            for (&(ordinal, node), outcome) in order.iter().zip(&mut outcomes) {
+                if *outcome == Err(DEFINITION_LIMIT) {
+                    *outcome = write(&mut joint, ordinal, node);
+                }
+            }
+        }
+        drop(write);
         assert_eq!(joint.definition_count(), joint.ordinals.len());
         (writer.finish().unwrap(), allowance - joint.work.get(), outcomes)
     };
 
-    let plain = prove(&[], MAX_WORK, true).0;
-    let (refused, _, outcomes) = prove(&[(0, failed)], MAX_WORK, true);
+    let plain = prove(&[], MAX_WORK, true, false).0;
+    let (refused, _, outcomes) = prove(&[(0, failed)], MAX_WORK, true, false);
     assert_eq!(outcomes, [Err(DEP_INFO_SCHEMA)]);
     assert_eq!(refused, plain);
-    let (joint, allowance, outcomes) = prove(&[(2, child), (1, parent)], MAX_WORK, true);
+    let (joint, allowance, outcomes) = prove(&[(2, child), (1, parent)], MAX_WORK, true, false);
     assert_eq!(outcomes, [Ok(()), Ok(())]);
     let (baseline_digest, _, baseline_outcomes) =
-        prove(&[(2, child), (1, parent)], MAX_WORK, false);
+        prove(&[(2, child), (1, parent)], MAX_WORK, false, false);
     assert_eq!(baseline_outcomes, outcomes);
     assert_eq!(baseline_digest, joint);
 
     let rows = [(0, failed), (1, parent), (2, child)];
     let reverse = [rows[2], rows[1], rows[0]];
-    let (forward, _, outcomes) = prove(&rows, allowance, true);
+    let (forward, _, outcomes) = prove(&rows, allowance, true, false);
     assert_eq!(
         outcomes,
         [Err(DEP_INFO_SCHEMA), Err(WALK_WORK), Err(WALK_WORK)]
     );
     assert_eq!(forward, plain);
-    let (ordered, used, outcomes) = prove(&reverse, allowance, true);
+    let (ordered, used, outcomes) = prove(&reverse, allowance, true, false);
     assert_eq!(outcomes, [Ok(()), Ok(()), Err(WALK_WORK)]);
     assert_eq!(used, allowance);
     assert_eq!(ordered, joint);
 
-    let (independent, _, outcomes) = prove(&[(2, child), (1, split), (0, failed)], allowance, true);
+    let (independent, _, outcomes) = prove(&[(2, child), (1, split), (0, failed)], allowance, true, false);
     assert_eq!(outcomes, [Ok(()), Err(WALK_WORK), Err(WALK_WORK)]);
-    assert_eq!(independent, prove(&[(2, child)], MAX_WORK, true).0);
+    assert_eq!(independent, prove(&[(2, child)], MAX_WORK, true, false).0);
+
+    let (staged, used, outcomes) =
+        prove(&[(0, parent), (1, small)], MAX_WORK, true, true);
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    let (short_first, accepted_work, outcomes) =
+        prove(&[(1, small), (0, parent)], MAX_WORK, true, false);
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    assert_eq!(staged, short_first);
+    assert!(used > accepted_work);
 }
 
 #[cfg(test)]
