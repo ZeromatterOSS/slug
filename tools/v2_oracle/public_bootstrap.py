@@ -568,9 +568,22 @@ def _stage_with_native_store(custody, name):
             storage.cleanup()
 
 
+def _typed_graph_inputs(row):
+    evidence = row.get("typed", {})
+    return evidence.get("sections", {}), evidence.get("coverage", {})
+
+
+def _typed_graph_coverage(graphs):
+    coverage = {}
+    for verb in GRAPH_VERBS:
+        fields = _typed_graph_inputs(graphs.get(verb, {}))
+        coverage[verb] = compare_graph_evidence(verb, fields, fields)["coverage_complete"]
+    return coverage
+
+
 def run_stages(
     custody, options, *, disk_growth: DiskGrowthGuard | None = None,
-    retained_probe=False, warm_republish_only=False,
+    retained_probe=False, warm_republish_only=False, qualify=False,
 ):
     """Run the fixed point or a one-stage retained replay probe."""
     typed = retained_probe or getattr(options, "typed_graphs", False)
@@ -818,10 +831,8 @@ def run_stages(
                         and first["bytes"] == second.get("bytes")
                     )
                     if typed:
-                        before, after = first.get("typed", {}), second.get("typed", {})
                         evidence = compare_graph_evidence(
-                            verb, (before.get("sections", {}), before.get("coverage", {})),
-                            (after.get("sections", {}), after.get("coverage", {})),
+                            verb, _typed_graph_inputs(first), _typed_graph_inputs(second),
                         )
                         typed_matches[verb] = evidence["matches"]
                         report("public_bootstrap_typed_graph_comparison", verb=verb, **evidence)
@@ -845,17 +856,36 @@ def run_stages(
             cutoff = f"graph_{graph_abort.kind}"
             report(f"public_bootstrap_{cutoff}_retired", stage=name, **rows[name][cutoff])
         if retained_probe:
-            coverage = {}
-            for verb in GRAPH_VERBS:
-                evidence = graphs.get(verb, {}).get("typed", {})
-                fields = evidence.get("sections", {}), evidence.get("coverage", {})
-                coverage[verb] = compare_graph_evidence(verb, fields, fields)["coverage_complete"]
+            coverage = _typed_graph_coverage(graphs)
             return {
                 "profile_sha256": profile_digest, "worker_pin": worker, "stage": rows[name],
                 "typed_graph_coverage": coverage,
                 "retained_probe_passed": warm["passed"] and all(coverage.values()),
             }
         if number == 1:
+            if qualify:
+                coverage = _typed_graph_coverage(graphs)
+                incomplete_graphs = [
+                    verb for verb, complete in coverage.items()
+                    if not complete or "sha256" not in graphs.get(verb, {})
+                ]
+                missing_witnesses = []
+                if components is None:
+                    missing_witnesses.append("action_cas")
+                if not stage.get("rustc_parameter_aquery"):
+                    missing_witnesses.append("rustc_parameter_aquery")
+                if directory_witness and name not in archives:
+                    missing_witnesses.append("action_directory")
+                if incomplete_graphs or missing_witnesses:
+                    refusal = {
+                        "incomplete_graphs": incomplete_graphs,
+                        "missing_witnesses": missing_witnesses,
+                    }
+                    report("public_bootstrap_stage1_incomplete", stage=name, **refusal)
+                    return {
+                        "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
+                        "stage1_refusal": refusal, "receipt_checks_passed": False,
+                    }
             parked = scratch / "stage1-outputs"
             if identity(parked.stat()) != stage_identity[name]:
                 raise RuntimeError("Stage 1 output was not parked with its original identity")
@@ -965,6 +995,7 @@ def main() -> int:
             result = run_stages(
                 custody, options, retained_probe=options.retained_probe,
                 warm_republish_only=options.warm_republish_only,
+                qualify=not (options.retained_probe or options.warm_republish_only),
             )
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Public bootstrap failed: {error}\n")

@@ -561,10 +561,19 @@ class PublicBootstrapTest(unittest.TestCase):
             with self.subTest(cutoff=cutoff):
                 self._check_bootstrap_warm_retry("hit", graph_cutoff=cutoff)
 
+    def test_bootstrap_qualification_stops_after_incomplete_first_stage(self) -> None:
+        for cutoff in ("timeout", "capture_limit"):
+            with self.subTest(cutoff=cutoff):
+                self._check_bootstrap_warm_retry("hit", qualify=True, graph_cutoff=cutoff)
+        for defect in ("refusal", "omission"):
+            with self.subTest(defect=defect):
+                self._check_bootstrap_warm_retry("hit", qualify=True, stage1_graph_defect=defect)
+        self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="absent")
+
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
-        witness_fault=None, graph_cutoff=None,
+        witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -592,7 +601,10 @@ class PublicBootstrapTest(unittest.TestCase):
             sequence = []
 
             def record(phase, **fields):
-                if phase == "public_bootstrap_action_components":
+                if phase == "public_bootstrap_stage1_incomplete":
+                    self.assertTrue((root / "stage1-outputs").is_dir())
+                    sequence.append((fields["stage"], "qualification_refused"))
+                elif phase == "public_bootstrap_action_components":
                     sequence.append((fields["stage"], "components"))
                 elif phase == "public_bootstrap_rustc_parameter":
                     sequence.append((fields["stage"], "parameters"))
@@ -609,7 +621,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 stage0_digest="stage-zero", nativelink=executable, cas_retention_bytes=1,
                 disk_growth_bytes=1 << 30, timeout=1, report=record,
                 action_witness_harness=executable,
-                typed_graphs=directory_witness is not None,
+                typed_graphs=qualify or directory_witness is not None,
                 action_directory_witness=directory_witness not in (None, "absent"),
             )
             output = {
@@ -675,7 +687,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     if retained_probe:
                         rows["aquery"]["typed"]["coverage"]["spawn_recipe_details_unprojected"] = 1
                     rows["aquery"]["rustc_parameter_projection"] = parameter
-                if stage == "stage2" and mode in ("miss", "refusal"):
+                if stage == "stage1" and stage1_graph_defect == "omission":
+                    rows["cquery"]["typed"]["coverage"]["provider_payloads_unprojected"] = 1
+                if (stage == "stage1" and stage1_graph_defect == "refusal"
+                        or stage == "stage2" and mode in ("miss", "refusal")):
                     rows["cquery"] = {"exit": 2}
                 return rows
 
@@ -747,8 +762,17 @@ class PublicBootstrapTest(unittest.TestCase):
                 else:
                     report = public_bootstrap.run_stages(
                         custody, options, retained_probe=retained_probe,
-                        warm_republish_only=warm_republish_only,
+                        warm_republish_only=warm_republish_only, qualify=qualify,
                     )
+            if qualify and (graph_cutoff or stage1_graph_defect):
+                self.assertEqual(list(report["stages"]), ["stage1"])
+                self.assertIn("cquery", report["stage1_refusal"]["incomplete_graphs"])
+                self.assertFalse(report["receipt_checks_passed"])
+                self.assertEqual(sequence[-1], ("stage1", "qualification_refused"))
+                self.assertTrue(all(stage == "stage1" for stage, _ in sequence))
+                capture.assert_called_once()
+                reset.assert_not_called()
+                return
             if warm_republish_only:
                 self.assertEqual(sequence, [
                     ("stage1", "cold_build"), ("stage1", "components"), ("stage1", "parameters"),
