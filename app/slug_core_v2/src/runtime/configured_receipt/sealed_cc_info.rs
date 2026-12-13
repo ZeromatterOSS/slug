@@ -83,6 +83,7 @@ const RUST_ALIAS: u16 = 43;
 const RUST_VARIANT: u16 = 44;
 const RUST_CRATE: u16 = 45;
 const COMMITTED_CRATE_FRAME: u16 = 17;
+const DIRECT_CRATE_FRAME: u16 = 18;
 const RUST_BUILD_INFO: u16 = 46;
 const RUST_CRATE_GROUP: u16 = 47;
 const RUST_SOURCE_TARGET: u16 = 48;
@@ -128,6 +129,7 @@ fn selected_tag(identity: &ProviderIdentity) -> Option<u16> {
         ALLOCATOR_LIBRARIES => Some(13),
         RUST_DEP_INFO => Some(DEP_INFO_FRAME),
         RUST_CRATE_GROUP => Some(CRATE_GROUP_FRAME),
+        RUST_CRATE => Some(DIRECT_CRATE_FRAME),
         _ => None,
     }
 }
@@ -859,10 +861,11 @@ impl CcInfos {
 
     fn admit_from(&mut self, root: &PublishedValueRef, start: usize, tag: u16) -> Admission<Frame> {
         let dep_info = tag == DEP_INFO_FRAME;
-        let rust = dep_info || tag == CRATE_GROUP_FRAME;
+        let rust = dep_info || matches!(tag, CRATE_GROUP_FRAME | DIRECT_CRATE_FRAME);
         let unsupported = match tag {
             CRATE_GROUP_FRAME => "crate_group_unadmitted_payload",
             DEP_INFO_FRAME => "dep_info_unadmitted_payload",
+            DIRECT_CRATE_FRAME => "crate_info_unadmitted_payload",
             _ => UNADMITTED,
         };
         let child_role = if dep_info { DEP_INFO_ROLE } else { unsupported };

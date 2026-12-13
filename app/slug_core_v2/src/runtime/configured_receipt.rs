@@ -1798,7 +1798,7 @@ pub(super) fn cc_info_receipt_for_test(
     config: Option<&ConfiguredTargetKey>,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, config, budget, true, &[])
+    test_joint_payload_receipt(providers, config, budget, true, &[], &[])
 }
 
 #[cfg(test)]
@@ -1807,7 +1807,7 @@ pub(super) fn cquery_baseline_payload_receipt_for_test(
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, Some(config), budget, false, &[])
+    test_joint_payload_receipt(providers, Some(config), budget, false, &[], &[])
 }
 
 #[cfg(test)]
@@ -1817,7 +1817,16 @@ pub(super) fn cquery_late_build_infos_for_test(
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, Some(config), budget, true, late)
+    test_joint_payload_receipt(providers, Some(config), budget, true, late, &[])
+}
+
+#[cfg(test)]
+pub(super) fn cquery_direct_crates_for_test(
+    candidates: &[(u32, &ProviderOccurrence)],
+    config: &ConfiguredTargetKey,
+    budget: (usize, usize),
+) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
+    test_joint_payload_receipt(&[], Some(config), budget, true, &[], candidates)
 }
 
 #[cfg(test)]
@@ -1827,6 +1836,7 @@ fn test_joint_payload_receipt(
     mut budget: (usize, usize),
     allow_extended: bool,
     late_build_infos: &[(u32, &ProviderOccurrence)],
+    direct_crates: &[(u32, &ProviderOccurrence)],
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
     let mut fields = sealed_crate_fields::SealedCrateFields::default();
     let mut configurations = ReceiptConfigurations::default();
@@ -1868,6 +1878,11 @@ fn test_joint_payload_receipt(
     }).collect();
     for &(node, provider) in late_build_infos {
         outcomes.push(fields.write_late_build_info(
+            &mut writer, &mut budget, (node, 2), provider, &mut configurations,
+        ).unwrap());
+    }
+    for &(node, provider) in direct_crates {
+        outcomes.push(fields.write_direct_crate(
             &mut writer, &mut budget, (node, 2), provider, &mut configurations,
         ).unwrap());
     }
@@ -2289,7 +2304,7 @@ fn cquery_receipt(
         };
         match outcome {
             Ok(()) => provider_payloads_unprojected -= 1,
-            Err("crate_info_original_projection_partial") if has_extended => {
+            Err("crate_info_original_projection_partial") => {
                 mark_pending(&mut crate_pending, node);
             }
             Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
@@ -2357,8 +2372,14 @@ fn cquery_receipt(
                     provider,
                 )
             })? {
-                Ok(()) => provider_payloads_unprojected -= 1,
-                Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
+                Err("crate_info_original_projection_partial") => continue,
+                outcome => {
+                    crate_pending[node / 64] &= !(1 << (node % 64));
+                    match outcome {
+                        Ok(()) => provider_payloads_unprojected -= 1,
+                        Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
+                    }
+                }
             }
         }
     }
@@ -2400,6 +2421,32 @@ fn cquery_receipt(
                     provider_omissions.record(node, slot, identity, reason);
                 }
             }
+        }
+    }
+    // A selected crate need not appear in any selected dependency provider.
+    // Spend only the work and writer credit the other optional proofs left.
+    for (node, analysis) in evaluation.analyses().enumerate().rev() {
+        if !is_pending(&crate_pending, node) {
+            continue;
+        }
+        let (slot, (_, provider)) = analysis.providers().iter().enumerate()
+            .find(|(_, (id, _))| *id == &crate_info_identity)
+            .expect("pending CrateInfo slot is unchanged");
+        let ProviderValue::Occurrence(provider) = provider else {
+            unreachable!("pending CrateInfo occurrence is unchanged");
+        };
+        let result = provider_identities.write(|writer| {
+            sealed_crate_fields.write_direct_crate(
+                writer,
+                &mut link_payload_budget,
+                (node as u32, slot),
+                provider,
+                &mut configurations,
+            )
+        })?;
+        match result {
+            Ok(()) => provider_payloads_unprojected -= 1,
+            Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
         }
     }
     let provider_identities = provider_identities.finish()?;

@@ -248,6 +248,27 @@ impl SealedCrateFields {
         joint.write_committed_crate(writer, budget, coordinate, original)
     }
 
+    pub(super) fn write_direct_crate(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        match self.write_committed_crate(writer, budget, coordinate, provider)? {
+            Err("crate_info_original_projection_partial") => self.write_selected_link_payload(
+                writer,
+                coordinate.0,
+                coordinate.1,
+                provider,
+                configurations,
+                budget,
+            ),
+            outcome => Ok(outcome),
+        }
+    }
+
     pub(super) fn write_selected_build_info(
         &mut self,
         writer: &mut GraphReceiptWriter,

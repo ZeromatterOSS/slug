@@ -813,6 +813,7 @@ fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
 
     use crate::runtime::configured_receipt::cc_info_receipt_for_test;
     use crate::runtime::configured_receipt::cquery_baseline_payload_receipt_for_test;
+    use crate::runtime::configured_receipt::cquery_direct_crates_for_test;
     use crate::runtime::configured_receipt::cquery_late_build_infos_for_test;
 
     let (root, _archives) = workspace();
@@ -1123,6 +1124,38 @@ rust_receipt = rule(implementation = _impl, attrs = {
     let (without_joint, statuses) = capture(&[(5, &whole_crate)]);
     assert_eq!(statuses, [Err("crate_info_original_projection_partial")]);
     assert_eq!(without_joint, empty);
+
+    // The independent late lane can prove the selected pinned CrateInfo
+    // even when no selected DepInfo owns its definition.
+    let direct = |rows: &[(u32, &ProviderOccurrence)], budget| {
+        cquery_direct_crates_for_test(rows, config, budget)
+    };
+    let (one, statuses) = direct(&[(5, &whole_crate)], (8192, 65536));
+    assert_eq!(statuses, [Ok(())]);
+    let exact = (
+        one[0].visits - empty[0].visits,
+        one[0].encoded_bytes - empty[0].encoded_bytes,
+    );
+    assert_eq!(
+        direct(&[(5, &whole_crate)], exact),
+        (one.clone(), vec![Ok(())]),
+    );
+    let (refused, statuses) = direct(&[(5, &whole_crate)], (exact.0, exact.1 - 1));
+    assert_eq!(statuses, [Err("cc_info_receipt_byte_limit")]);
+    assert_eq!(refused, empty);
+
+    // The pinned rule's nonempty Target-keyed aliases remain unadmitted.
+    let aliases = selected(&result, "CrateInfo");
+    let (after_alias, statuses) = direct(&[(4, &aliases), (5, &whole_crate)], (8192, 65536));
+    assert_eq!(statuses, [Err("crate_info_unadmitted_payload"), Ok(())]);
+    assert_eq!(after_alias, one);
+
+    let (shared, statuses) = direct(&[(5, &whole_crate), (6, &whole_crate)], (8192, 65536));
+    assert_eq!(statuses, [Ok(()), Ok(())]);
+    assert_eq!(shared[0].encoded_bytes, one[0].encoded_bytes + 28);
+    let (split, statuses) = direct(&[(5, &whole_crate), (6, independent)], (8192, 65536));
+    assert_eq!(statuses, [Ok(()), Ok(())]);
+    assert_ne!(shared[0].sha256, split[0].sha256);
 
     let changed = selected(&analyze("different", None, ""), "DepInfo");
     let source = selected(&analyze("renamed", Some("@@//:rustc"), ""), "DepInfo");
