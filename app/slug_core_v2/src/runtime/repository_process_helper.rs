@@ -27,6 +27,11 @@ mod selected_scratch;
 mod selected_workspace;
 #[path = "repository_process_helper/setup.rs"]
 mod setup;
+
+pub(in crate::runtime::repository_physical_root) const PROC_MOUNT_HEAP_BYTES: usize =
+    setup::PROC_MOUNT_HEAP_BYTES;
+pub(in crate::runtime::repository_physical_root) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize =
+    setup::PRIOR_PROC_MOUNT_HEAP_BYTES;
 #[path = "repository_process_helper/supervisor.rs"]
 mod supervisor;
 #[path = "repository_process_helper/trace.rs"]

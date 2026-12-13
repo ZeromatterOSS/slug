@@ -1093,8 +1093,8 @@ mod metadata_budget_tests {
     #[test]
     fn sparse_closed_metadata_launch_fits_observed_headroom_through_spawn() {
         const LIMIT: usize = 512 * 1024 * 1024;
-        const OCCUPIED: usize = 536_005_048;
-        const HEADROOM: usize = 865_864;
+        const OCCUPIED: usize = 536_095_955;
+        const HEADROOM: usize = 774_957;
         const BINDS: usize = 12;
         let mode = RunMode::SealArchiveOverlay;
         let bank = RepositoryRootResources::new(
@@ -1108,17 +1108,32 @@ mod metadata_budget_tests {
         let pressure = bank.reserve(OCCUPIED - baseline.retained_bytes, 0, 0).unwrap();
         assert_eq!(LIMIT - bank.snapshot().retained_bytes, HEADROOM);
         assert!(matches!(
-            bank.reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode),
+            bank.reserve_process_temporary(POST_REAP_CONTROL_BYTES, CONTROL_FDS, mode),
             Err(PhysicalRootError::ResourceLimit {
                 bank: NativeResourceBank::RetainedBytes,
-                used: 536_005_048,
-                requested: 878_848,
+                used: 536_095_955,
+                requested: 786_432,
                 limit: 536_870_912,
             })
         ));
 
+        let fixed = sparse_metadata_control_bytes(mode);
+        assert_eq!(fixed, POST_REAP_CONTROL_BYTES - wire::MOUNTINFO_ROWS * size_of::<CString>());
+        let boundary = bank.reserve(HEADROOM - fixed, 0, 0).unwrap();
+        let excess = bank.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve_process_temporary(fixed, CONTROL_FDS, mode),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested, limit
+            }) if used + requested == limit + 1 && requested == fixed as u64
+        ));
+        drop(excess);
+        let exact = bank.reserve_process_temporary(fixed, CONTROL_FDS, mode).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        drop((exact, boundary));
+
         let mut credit = bank
-            .reserve_process_temporary(POST_REAP_CONTROL_BYTES, CONTROL_FDS, mode)
+            .reserve_process_temporary(fixed, CONTROL_FDS, mode)
             .unwrap();
         let captures = capture::Captures::new(&bank, mode).unwrap();
         let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
@@ -1153,7 +1168,7 @@ mod metadata_budget_tests {
         }).sum::<usize>();
         assert_eq!(
             credit.bytes.charged_bytes(),
-            POST_REAP_CONTROL_BYTES + strings + BINDS * size_of::<Pin>()
+            fixed + strings + BINDS * size_of::<Pin>()
                 + rows.len() * size_of::<wire::MirrorEntry>()
         );
         let plan = closed_plan(rows);
@@ -1161,8 +1176,8 @@ mod metadata_budget_tests {
         let allowance =
             closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
                 .unwrap();
-        fund_metadata_plan(&bank, &mut credit, allowance).unwrap();
-        assert_eq!(credit.bytes.charged_bytes(), POST_REAP_CONTROL_BYTES + allowance);
+        fund_metadata_plan(&bank, &mut credit, allowance, fixed).unwrap();
+        assert_eq!(credit.bytes.charged_bytes(), fixed + allowance);
         let bwrap_fd = wire::FIRST_MIRROR_FD + BINDS as i32;
         let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
         let wire = plan.encode().unwrap();
@@ -1175,7 +1190,7 @@ mod metadata_budget_tests {
         let scratch = bank.reserve(quote, 0, 0).unwrap();
         let spawning = bank.snapshot();
         assert_eq!(spawning.retained_bytes, before_spawn.retained_bytes + 4_096);
-        assert!(spawning.peak_retained_bytes < LIMIT);
+        assert!(spawning.retained_bytes < LIMIT);
         drop(scratch);
 
         let exact_fill = bank

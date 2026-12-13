@@ -344,7 +344,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
         .unwrap();
     let extra = bank.reserve(1, 0, 0).unwrap();
     assert!(matches!(
-        fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES),
+        fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES, POST_REAP_CONTROL_BYTES),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes,
             requested,
@@ -353,7 +353,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     ));
     assert_eq!(credit.bytes.charged_bytes(), METADATA_COLLECTION_BYTES);
     drop(extra);
-    fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES).unwrap();
+    fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES, POST_REAP_CONTROL_BYTES).unwrap();
     assert_eq!(credit.bytes.charged_bytes(), retained);
     assert_eq!(bank.snapshot().retained_bytes, BYTES);
     assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
@@ -375,7 +375,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
         .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
         .unwrap();
     let small = wire::actual_metadata_plan_allowance(paths, &rows[..32]).unwrap();
-    fund_metadata_plan(&bank, &mut credit, small).unwrap();
+    fund_metadata_plan(&bank, &mut credit, small, POST_REAP_CONTROL_BYTES).unwrap();
     assert!(credit.bytes.charged_bytes() < OBSERVED_HEADROOM);
     drop((credit, held));
     assert_eq!(bank.snapshot().retained_bytes, baseline.retained_bytes);
@@ -454,7 +454,7 @@ fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
             limit: 536_870_912,
         })
     ));
-    fund_metadata_plan(&bank, &mut control, plan).unwrap();
+    fund_metadata_plan(&bank, &mut control, plan, POST_REAP_CONTROL_BYTES).unwrap();
     assert_eq!(control.bytes.charged_bytes(), exact);
     let funded = bank.snapshot();
     assert_eq!(funded.retained_bytes, LIMIT - OLD_HEADROOM - released);

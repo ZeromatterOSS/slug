@@ -234,11 +234,12 @@ impl Captures {
         &mut self,
         mode: RunMode,
         control: &mut resources::ResourceCredit,
+        control_bytes: usize,
     ) -> Result<(), PhysicalRootError> {
         if mode.has_payload() {
             self.take_output_credit(control)?;
         }
-        control.shrink_retained_to(super::POST_REAP_CONTROL_BYTES)
+        control.shrink_retained_to(control_bytes)
     }
 
     fn read_reaped(
@@ -269,13 +270,14 @@ impl Captures {
         root: RootIdentity,
         _proof: super::lifecycle::NamespaceReaped,
         control: &mut resources::ResourceCredit,
+        control_bytes: usize,
     ) -> Result<ReapedCapture, PhysicalRootError> {
         let (mode, nonce) = (plan.mode, plan.nonce);
         // Actual namespace and monitor reap retire helper copies. Drop the
         // parent's plan before transferring the readback allowance and
         // returning the remaining plan credit to post-reap verification.
         drop(plan);
-        self.retire_plan_credit(mode, control)?;
+        self.retire_plan_credit(mode, control, control_bytes)?;
         let (stdout, stderr, credit) = self.read_reaped()?;
         Ok(ReapedCapture {
             stdout,
@@ -419,7 +421,7 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
         captures.drain_with(stderr, |_| Ok(0)).unwrap();
     }
 
-    captures.retire_plan_credit(mode, &mut control).unwrap();
+    captures.retire_plan_credit(mode, &mut control, super::POST_REAP_CONTROL_BYTES).unwrap();
     let (stdout, stderr, credit) = captures.read_reaped().unwrap();
     let stdout_ptr = stdout.as_deref().unwrap().as_ptr();
     let stderr_ptr = stderr.as_deref().unwrap().as_ptr();
@@ -481,7 +483,7 @@ fn payload_capture_reuses_retired_plan_credit_at_exact_limit() {
     let mut control = resources.reserve(super::control_bytes(mode), 0, 0).unwrap();
     let mut captures = Captures::new(&resources, mode).unwrap();
     let initial = resources.snapshot().retained_bytes;
-    captures.retire_plan_credit(mode, &mut control).unwrap();
+    captures.retire_plan_credit(mode, &mut control, super::POST_REAP_CONTROL_BYTES).unwrap();
     assert_eq!(
         resources.snapshot().retained_bytes,
         initial - mode.plan_retained_bytes()

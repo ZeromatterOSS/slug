@@ -165,7 +165,24 @@ pub(super) trait ProcessLaunch: Send + 'static {
 }
 
 const THREAD_STACK: usize = 256 * 1024;
-const POST_REAP_CONTROL_BYTES: usize = THREAD_STACK + 512 * 1024;
+const FIXED_CONTROL_BYTES: usize = 512 * 1024;
+const POST_REAP_CONTROL_BYTES: usize = THREAD_STACK + FIXED_CONTROL_BYTES;
+const PRIOR_PROC_HEAP_BYTES: usize = super::mount_lease::helper::PRIOR_PROC_MOUNT_HEAP_BYTES;
+const PROC_HEAP_BYTES: usize = super::mount_lease::helper::PROC_MOUNT_HEAP_BYTES;
+// Keep the full previous non-proc residual, including worker/oneshot control,
+// fixed helper scaffolding, and short paths. The mirror tables/pins, mode
+// wire, argv, spawn action peak, and stream capture have independent charges.
+const SEAL_CONTROL_RESIDUAL_BYTES: usize = FIXED_CONTROL_BYTES - PRIOR_PROC_HEAP_BYTES;
+const _: () = assert!(SEAL_CONTROL_RESIDUAL_BYTES >= 128 * 1024);
+const SPARSE_SEAL_CONTROL_BYTES: usize = THREAD_STACK + SEAL_CONTROL_RESIDUAL_BYTES + PROC_HEAP_BYTES;
+
+fn sparse_metadata_control_bytes(mode: RunMode) -> usize {
+    if mode == RunMode::SealArchiveOverlay {
+        SPARSE_SEAL_CONTROL_BYTES
+    } else {
+        POST_REAP_CONTROL_BYTES
+    }
+}
 fn control_bytes(mode: RunMode) -> usize {
     POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
 }
@@ -194,7 +211,7 @@ fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &P
         // Closed metadata collection grows the same credit before allocating
         // each actual mirror row, while the fixed owner is already funded.
         return if spawn::SPARSE_METADATA_SUPPORTED {
-            POST_REAP_CONTROL_BYTES
+            sparse_metadata_control_bytes(mode)
         } else {
             METADATA_COLLECTION_BYTES
         };
@@ -224,8 +241,9 @@ fn fund_metadata_plan(
     resources: &Arc<RepositoryRootResources>,
     credit: &mut resources::ResourceCredit,
     plan: usize,
+    control_bytes: usize,
 ) -> Result<(), PhysicalRootError> {
-    let retained = add(POST_REAP_CONTROL_BYTES, plan)?;
+    let retained = add(control_bytes, plan)?;
     let additional = retained.saturating_sub(credit.bytes.charged_bytes());
     grow_metadata_credit(resources, credit, additional)?;
     // The staging table has retired. Final mirror and pin Vecs and their
@@ -1019,19 +1037,25 @@ fn drive<L: ProcessLaunch>(
     if let Some(interval) = mirror_interval {
         interval.finish();
     }
+    let mut control_bytes = POST_REAP_CONTROL_BYTES;
     if let Some(paths) = metadata_paths {
         if stop.load(Ordering::Acquire) {
             return Err(PhysicalRootError::Inactive);
         }
         owner.scope().check()?;
         let allowance = if sparse {
-            spawn::closed_metadata_plan_bytes(paths, &rows, platform.launcher_path())
-                .unwrap_or_else(|| mode.plan_retained_bytes())
+            match spawn::closed_metadata_plan_bytes(paths, &rows, platform.launcher_path()) {
+                Some(allowance) => {
+                    control_bytes = sparse_metadata_control_bytes(mode);
+                    allowance
+                }
+                None => mode.plan_retained_bytes(),
+            }
         } else {
             wire::actual_metadata_plan_allowance(paths, &rows)
                 .ok_or(PhysicalRootError::Resource)?
         };
-        fund_metadata_plan(owner.resources(), &mut driver.credit, allowance).map_err(
+        fund_metadata_plan(owner.resources(), &mut driver.credit, allowance, control_bytes).map_err(
             |error| {
                 error.at_workspace_allocation(
                     owner.scope(),
@@ -1333,6 +1357,7 @@ fn drive<L: ProcessLaunch>(
                 root,
                 proof,
                 &mut driver.credit,
+                control_bytes,
             )?;
             #[cfg(all(test, feature = "native-probe-observer"))]
             let post_reap_span = probe.and_then(|probe| {

@@ -249,12 +249,13 @@ struct ProcMount {
     path: CString,
 }
 
-// Paths move from the first table into masks. Both table capacities can
-// coexist, but every decoded path contributes only one owned NUL-terminated
-// allocation. The second read uses fixed scratch and retains only mask indices.
-const PROC_MOUNT_HEAP_BYTES: usize =
-    MOUNTINFO_BYTES + wire::MOUNTINFO_ROWS * (1 + size_of::<ProcMount>() + size_of::<CString>());
-const _: () = assert!(PROC_MOUNT_HEAP_BYTES < 384 * 1024);
+// Decode counts each stored path's bytes once. The compacted mask prefix
+// remains in its original backing, and the second scan uses only stack scratch.
+pub(super) const PROC_MOUNT_HEAP_BYTES: usize =
+    MOUNTINFO_BYTES + wire::MOUNTINFO_ROWS * (1 + size_of::<ProcMount>());
+pub(super) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize =
+    PROC_MOUNT_HEAP_BYTES + wire::MOUNTINFO_ROWS * size_of::<CString>();
+const _: () = assert!(PRIOR_PROC_MOUNT_HEAP_BYTES < 384 * 1024);
 
 fn decode_mount_path_into<'a>(
     bytes: &[u8],
@@ -529,17 +530,18 @@ fn protect_proc() -> Result<()> {
     }
     // Sort stably by path length without a second allocation.
     mounts.sort_unstable_by_key(|row| (row.path.as_bytes().len(), row.ordinal));
-    let mut masks: Vec<CString> = mount_table(mounts.len())?;
-    for ProcMount { path, .. } in mounts {
-        if masks
+    let mut kept = 0;
+    for next in 0..mounts.len() {
+        let path = &mounts[next].path;
+        if mounts[..kept]
             .iter()
-            .any(|mask| beneath(path.as_bytes(), mask.as_bytes()))
+            .any(|mask| beneath(path.as_bytes(), mask.path.as_bytes()))
         {
             continue;
         }
         // Directory aliases are covered by an actual tiny RO filesystem. A
         // remaining file bind of proc is an unsupported setup, never ignored.
-        if lstat(&path)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        if lstat(path)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
             return Err(invalid(3));
         }
         checked(3, unsafe {
@@ -551,10 +553,14 @@ fn protect_proc() -> Result<()> {
                 c"size=4096,nr_inodes=16,mode=0000".as_ptr().cast(),
             )
         })?;
-        attributes(&path, true, RO | NOSUID | NODEV | NOEXEC, 0)?;
-        tmpfs(&path, 4096, 16)?;
-        masks.push(path);
+        attributes(path, true, RO | NOSUID | NODEV | NOEXEC, 0)?;
+        tmpfs(path, 4096, 16)?;
+        // Only swap with an already processed row. The sorted encounter
+        // order and the covering mount chosen for each path are unchanged.
+        mounts.swap(kept, next);
+        kept += 1;
     }
+    mounts.truncate(kept);
     attributes(c"/proc", true, RO | NOSUID | NODEV | NOEXEC, 0)?;
     // Covered lower proc mounts may remain in mountinfo. Every visible alias
     // must resolve through its actual covering tmpfs, not a path-only allowlist.
@@ -566,9 +572,9 @@ fn protect_proc() -> Result<()> {
         if id == private && path == c"/proc" {
             return Ok(());
         }
-        if let Some(slot) = masks
+        if let Some(slot) = mounts
             .iter()
-            .position(|mask| beneath(path.to_bytes(), mask.as_bytes()))
+            .position(|mask| beneath(path.to_bytes(), mask.path.as_bytes()))
         {
             covering[count] = u16::try_from(slot).expect("bounded proc masks");
         }
@@ -576,8 +582,8 @@ fn protect_proc() -> Result<()> {
         Ok(())
     })?;
     for &slot in &covering[..count] {
-        let mask = masks.get(usize::from(slot)).ok_or_else(|| invalid(3))?;
-        if fs(mask)?.f_type != libc::TMPFS_MAGIC {
+        let mask = mounts.get(usize::from(slot)).ok_or_else(|| invalid(3))?;
+        if fs(&mask.path)?.f_type != libc::TMPFS_MAGIC {
             return Err(invalid(3));
         }
     }
