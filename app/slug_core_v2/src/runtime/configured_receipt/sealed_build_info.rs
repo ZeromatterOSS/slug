@@ -11,6 +11,7 @@ use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
 use slug_query_v2::receipt::GraphReceiptValue;
@@ -42,11 +43,71 @@ const VARIANT_FIELDS: [&str; 5] = [
 ];
 type Aliases = SmallMap<PublishedValueIdentity, ()>;
 const PROVIDER_FRAME_PROBES: usize = 16;
+pub(in crate::runtime::configured_receipt) const MAX_PENDING_BUILD_INFOS: usize =
+    MAX_MEMBER_PROBES / PROVIDER_FRAME_PROBES;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u16)]
+pub(in crate::runtime::configured_receipt) enum BuildInfoRetry {
+    Transitive = 0,
+    OrdinalEntries = 1 << (u16::BITS - 1),
+}
 
 pub(in super::super) fn is_build_info(identity: &ProviderIdentity) -> bool {
     identity.user_id().is_some_and(|id| {
         id.source_label() == PROVIDERS_SOURCE && id.exported_name() == "BuildInfo"
     })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::runtime::configured_receipt) enum BuildInfoRefusal {
+    MissingOriginal,
+    ProviderWork,
+    Schema,
+    CompileDataRoot,
+    CompileDataMembers,
+    CompileDataType,
+    CompileDataWork,
+    CompileDataFile,
+    OptionalFile,
+    OriginalUnavailable,
+    OriginalBudget,
+    SyntheticOrdinal,
+    OrdinalEntries,
+    DepsetOrdinal,
+    NativeNodeOrdinal,
+    Transitive,
+}
+
+impl BuildInfoRefusal {
+    pub(in crate::runtime::configured_receipt) fn retry(self) -> Option<BuildInfoRetry> {
+        match self {
+            Self::Transitive => Some(BuildInfoRetry::Transitive),
+            Self::OrdinalEntries => Some(BuildInfoRetry::OrdinalEntries),
+            _ => None,
+        }
+    }
+
+    pub(in crate::runtime::configured_receipt) fn reason(self) -> &'static str {
+        match self {
+            Self::MissingOriginal => "build_info_missing_original",
+            Self::ProviderWork => "build_info_provider_work",
+            Self::Schema => "build_info_schema",
+            Self::CompileDataRoot => "build_info_compile_data_root",
+            Self::CompileDataMembers => "build_info_compile_data_members",
+            Self::CompileDataType => "build_info_compile_data_type",
+            Self::CompileDataWork => "build_info_compile_data_work",
+            Self::CompileDataFile => "build_info_compile_data_file",
+            Self::OptionalFile => "build_info_optional_file",
+            Self::OriginalUnavailable => "build_info_original_unavailable",
+            Self::OriginalBudget => "build_info_original_budget",
+            Self::SyntheticOrdinal => "build_info_synthetic_ordinal",
+            Self::OrdinalEntries => "build_info_ordinal_entries",
+            Self::DepsetOrdinal => "build_info_depset_ordinal",
+            Self::NativeNodeOrdinal => "build_info_native_node_ordinal",
+            Self::Transitive => "build_info_transitive_deferred",
+        }
+    }
 }
 
 pub(super) struct Budget {
@@ -189,7 +250,9 @@ impl BuildInfoDeps {
             *identity = admit!(original_ordinal(originals, &node)?);
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
-        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build, None, &mut false)?);
+        let body = admit!(BuildInfoBody::capture_prepaid(
+            originals, &build, None, &mut BuildInfoRefusal::Schema,
+        )?);
         Ok(Some(Self {
             identities,
             variant_order,
@@ -238,7 +301,9 @@ impl AdmittedBuildInfoBody {
         }
         originals.try_capture(|originals| {
             let mut dag = None;
-            Ok(BuildInfoBody::capture_prepaid(originals, build, Some(&mut dag), &mut false)?
+            Ok(BuildInfoBody::capture_prepaid(
+                originals, build, Some(&mut dag), &mut BuildInfoRefusal::Schema,
+            )?
                 .map(|body| Self { body, dag }))
         })
     }
@@ -259,19 +324,20 @@ impl BuildInfoBody {
         originals: &mut Originals,
         build: &PublishedValueRef,
     ) -> Result<Option<Self>, GraphReceiptError> {
-        Self::capture_selected(originals, build, &mut false)
+        Self::capture_selected(originals, build, &mut BuildInfoRefusal::Schema)
     }
 
     pub(super) fn capture_selected(
         originals: &mut Originals,
         build: &PublishedValueRef,
-        pending_dag: &mut bool,
+        refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
+        *refusal = BuildInfoRefusal::ProviderWork;
         if !originals.build_info.admit_provider_frame() {
             return Ok(None);
         }
         originals.try_capture(|originals| {
-            Self::capture_prepaid(originals, build, None, pending_dag)
+            Self::capture_prepaid(originals, build, None, refusal)
         })
     }
 
@@ -280,13 +346,15 @@ impl BuildInfoBody {
         originals: &mut Originals,
         build: &PublishedValueRef,
         mut admitted_dag: Option<&mut Option<FileDag>>,
-        pending_dag: &mut bool,
+        refusal: &mut BuildInfoRefusal,
     ) -> Result<Option<Self>, GraphReceiptError> {
+        *refusal = BuildInfoRefusal::Schema;
         let (build_order, [compile_data, optional_edges @ ..]) =
             admit!(provider_fields(build, "BuildInfo", BUILD_INFO_FIELDS)?);
         let mut identities = [0; 7];
         let root = build.arena().resolve(compile_data).map_err(descriptor_error)?;
         let mut members = Vec::new();
+        *refusal = BuildInfoRefusal::CompileDataRoot;
         match root.node() {
             PublishedNode::Depset(files) => {
                 let inputs = root.arena().depset_inputs(files).map_err(descriptor_error)?;
@@ -296,7 +364,9 @@ impl BuildInfoBody {
                     &mut members,
                     inputs.len(),
                     files.element_type,
+                    refusal,
                 )?));
+                *refusal = BuildInfoRefusal::DepsetOrdinal;
                 identities[2..].copy_from_slice(&[
                     1,
                     admit!(originals.depset_ordinal(&files.occurrence)),
@@ -307,7 +377,7 @@ impl BuildInfoBody {
                 for input in inputs.iter() {
                     if input.is_transitive() {
                         let Some(dag) = admitted_dag.as_deref_mut() else {
-                            *pending_dag = true;
+                            *refusal = BuildInfoRefusal::Transitive;
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
@@ -316,7 +386,9 @@ impl BuildInfoBody {
                         break;
                     }
                     let leaf = root.arena().resolve(input.edge()).map_err(descriptor_error)?;
-                    members.push(admit!(read_file(originals, &leaf, ArtifactRole::CompileData, false)?));
+                    members.push(admit!(read_file_with_refusal(
+                        originals, &leaf, ArtifactRole::CompileData, false, refusal,
+                    )?));
                 }
             }
             PublishedNode::Native(value) if value.value().original_origin().is_none() => {
@@ -330,18 +402,19 @@ impl BuildInfoBody {
                     &mut members,
                     inputs.len(),
                     files.element_type(),
+                    refusal,
                 )?));
-                identities[2..].copy_from_slice(&[
-                    2,
-                    admit!(originals.depset_ordinal(&files.occurrence())),
-                    order_tag(files.order()),
-                    u32::try_from(files.depth()).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?,
-                    admit!(originals.file_node_ordinal(files.node_identity())),
-                ]);
+                *refusal = BuildInfoRefusal::DepsetOrdinal;
+                let occurrence = admit!(originals.depset_ordinal(&files.occurrence()));
+                let depth = u32::try_from(files.depth())
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?;
+                *refusal = BuildInfoRefusal::NativeNodeOrdinal;
+                let node = admit!(originals.file_node_ordinal(files.node_identity()));
+                identities[2..].copy_from_slice(&[2, occurrence, order_tag(files.order()), depth, node]);
                 for input in inputs {
                     let AnalysisDepsetSuccessor::Direct(leaf) = input else {
                         let Some(dag) = admitted_dag.as_deref_mut() else {
-                            *pending_dag = true;
+                            *refusal = BuildInfoRefusal::Transitive;
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
@@ -349,6 +422,7 @@ impl BuildInfoBody {
                         identities[2] = FILE_DAG;
                         break;
                     };
+                    *refusal = BuildInfoRefusal::CompileDataFile;
                     members.push(File {
                         occurrence: NATIVE_LEAF,
                         artifact: Some(admit!(artifact(leaf, ArtifactRole::CompileData))),
@@ -366,7 +440,9 @@ impl BuildInfoBody {
             } else {
                 ArtifactRole::File
             };
-            optional[slot] = Some(admit!(read_file(originals, &leaf, role, true)?));
+            optional[slot] = Some(admit!(read_file_with_refusal(
+                originals, &leaf, role, true, refusal,
+            )?));
         }
         Ok(Some(Self {
             identities,
@@ -472,9 +548,30 @@ pub(super) fn original_ordinal(
     originals: &mut Originals,
     node: &PublishedValueRef,
 ) -> Result<Option<u32>, GraphReceiptError> {
+    original_ordinal_with_refusal(originals, node, &mut BuildInfoRefusal::OriginalUnavailable)
+}
+
+fn original_ordinal_with_refusal(
+    originals: &mut Originals,
+    node: &PublishedValueRef,
+    refusal: &mut BuildInfoRefusal,
+) -> Result<Option<u32>, GraphReceiptError> {
+    *refusal = BuildInfoRefusal::OriginalUnavailable;
     if node.original_slot().is_some() {
-        return originals.ordinal(node);
+        return match originals.resolver.identify(node) {
+            Ok(ordinal) => Ok(ordinal.map(|ordinal| ordinal.ordinal())),
+            Err(PublishedValueError::Limit("receipt original occurrence entries")) => {
+                *refusal = BuildInfoRefusal::OrdinalEntries;
+                Ok(None)
+            }
+            Err(PublishedValueError::Limit(_)) => {
+                *refusal = BuildInfoRefusal::OriginalBudget;
+                Ok(None)
+            }
+            Err(cause) => Err(descriptor_error(cause)),
+        };
     }
+    *refusal = BuildInfoRefusal::SyntheticOrdinal;
     let key = node.identity();
     let synthetic = &mut originals.build_info.synthetic;
     if let Some(index) = synthetic.get_index_of(&key) {
@@ -494,16 +591,21 @@ fn admit_compile_data(
     members: &mut Vec<File>,
     count: usize,
     kind: AnalysisValueType,
+    refusal: &mut BuildInfoRefusal,
 ) -> Result<Option<[u32; 2]>, GraphReceiptError> {
-    if count > MAX_MEMBERS
-        || kind != if count == 0 { AnalysisValueType::Empty } else { AnalysisValueType::Artifact }
-    {
+    *refusal = BuildInfoRefusal::CompileDataMembers;
+    if count > MAX_MEMBERS {
+        return Ok(None);
+    }
+    *refusal = BuildInfoRefusal::CompileDataType;
+    if kind != if count == 0 { AnalysisValueType::Empty } else { AnalysisValueType::Artifact } {
         return Ok(None);
     }
     let identities = [
-        admit!(original_ordinal(originals, build)?),
-        admit!(original_ordinal(originals, root)?),
+        admit!(original_ordinal_with_refusal(originals, build, refusal)?),
+        admit!(original_ordinal_with_refusal(originals, root, refusal)?),
     ];
+    *refusal = BuildInfoRefusal::CompileDataWork;
     if !originals.build_info.probe(count) {
         return Ok(None);
     }
@@ -522,6 +624,21 @@ fn read_file(
     role: ArtifactRole,
     optional: bool,
 ) -> Result<Option<File>, GraphReceiptError> {
+    read_file_with_refusal(originals, node, role, optional, &mut BuildInfoRefusal::OriginalUnavailable)
+}
+
+fn read_file_with_refusal(
+    originals: &mut Originals,
+    node: &PublishedValueRef,
+    role: ArtifactRole,
+    optional: bool,
+    refusal: &mut BuildInfoRefusal,
+) -> Result<Option<File>, GraphReceiptError> {
+    *refusal = if optional {
+        BuildInfoRefusal::OptionalFile
+    } else {
+        BuildInfoRefusal::CompileDataFile
+    };
     let value = match node.node() {
         PublishedNode::SourceArtifact(source) => {
             Some(node.arena().source_artifact(source).map_err(descriptor_error)?)
@@ -536,7 +653,8 @@ fn read_file(
         let Some(file) = artifact(value, role) else { return Ok(None) };
         Some(file)
     };
-    Ok(original_ordinal(originals, node)?.map(|occurrence| File { occurrence, artifact }))
+    Ok(original_ordinal_with_refusal(originals, node, refusal)?
+        .map(|occurrence| File { occurrence, artifact }))
 }
 
 fn artifact(value: &AnalysisValue, role: ArtifactRole) -> Option<AnalysisArtifact> {

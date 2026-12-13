@@ -55,7 +55,9 @@ mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
 use sealed_crate_fields::AllocatorArchiveRefusal;
+use sealed_crate_fields::BuildInfoRetry;
 use sealed_crate_fields::DEFINITION_LIMIT;
+use sealed_crate_fields::MAX_PENDING_BUILD_INFOS;
 use sealed_crate_fields::is_allocator_archive;
 use sealed_crate_fields::is_build_info;
 use sealed_crate_fields::selected_rust_payload_kind;
@@ -79,6 +81,48 @@ type PendingProofs = [u64; TOPOLOGY_NODES.div_ceil(64)];
 // Two deferred Rust provider kinds plus pending CrateInfo and allocator rows per node.
 const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 4]>();
 const LATE_BUILD_INFO_PROOF_STORAGE: usize = std::mem::size_of::<PendingProofs>();
+const BUILD_INFO_LATE_TAG: u16 = BuildInfoRetry::OrdinalEntries as u16;
+const _: () = assert!(TOPOLOGY_NODES <= BUILD_INFO_LATE_TAG as usize);
+const _: () = assert!(std::mem::size_of::<PendingBuildInfos>() <= LATE_BUILD_INFO_PROOF_STORAGE);
+
+struct PendingBuildInfos {
+    rows: [u16; MAX_PENDING_BUILD_INFOS],
+    len: usize,
+}
+
+impl PendingBuildInfos {
+    const INVALID: GraphReceiptError =
+        GraphReceiptError::Unsupported("invalid pending BuildInfo coordinate");
+
+    fn new() -> Self {
+        Self {
+            rows: [0; MAX_PENDING_BUILD_INFOS],
+            len: 0,
+        }
+    }
+
+    fn push(&mut self, node: u32, retry: BuildInfoRetry) -> Result<(), GraphReceiptError> {
+        let node = u16::try_from(node)
+            .ok()
+            .filter(|&node| (node as usize) < TOPOLOGY_NODES)
+            .ok_or(Self::INVALID)?;
+        if self.rows[..self.len]
+            .last()
+            .is_some_and(|&previous| previous & !BUILD_INFO_LATE_TAG >= node)
+        {
+            return Err(Self::INVALID);
+        }
+        *self.rows.get_mut(self.len).ok_or(Self::INVALID)? = node | retry as u16;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn nodes(&self, retry: BuildInfoRetry) -> impl Iterator<Item = usize> + '_ {
+        self.rows[..self.len].iter().filter_map(move |&row| {
+            (row & BUILD_INFO_LATE_TAG == retry as u16).then_some((row & !BUILD_INFO_LATE_TAG) as usize)
+        })
+    }
+}
 
 fn mark_pending(pending: &mut PendingProofs, node: usize) {
     pending[node / 64] |= 1 << (node % 64);
@@ -1882,14 +1926,13 @@ fn test_joint_payload_receipt(
             return fields.write_committed_crate(&mut writer, &mut budget, (node, 2), provider).unwrap();
         }
         if is_build_info(provider.identity()) {
-            let mut pending = false;
-            let written = fields
-                .write_selected_build_info(&mut writer, node, 2, provider, &mut configurations, &mut pending)
+            let outcome = fields
+                .write_selected_build_info(&mut writer, node, 2, provider, &mut configurations)
                 .unwrap();
             if late_build_infos.iter().any(|&(late, item)| late == node && std::ptr::eq(item, provider)) {
-                assert!(pending);
+                assert!(matches!(outcome, Err(refusal) if refusal.retry().is_some()));
             }
-            return written.then_some(()).ok_or("selected_build_info_unadmitted_payload");
+            return outcome.map_err(|_| "selected_build_info_unadmitted_payload");
         }
         fields.write_selected_link_payload(
             &mut writer, node, 2, provider, &mut configurations, &mut budget,
@@ -1909,6 +1952,56 @@ fn test_joint_payload_receipt(
         writer.finish().unwrap(),
         configurations.finish(GraphReceiptVerb::Cquery).unwrap(),
     ], outcomes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_pending_build_infos(
+    pending: &PendingBuildInfos,
+    pass: BuildInfoRetry,
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    configurations: &mut ReceiptConfigurations,
+    budget: &mut (usize, usize),
+    omissions: &mut ProviderOmissions,
+    unprojected: &mut usize,
+    limit: &mut bool,
+) -> ReceiptResult<()> {
+    let invalid = || CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, PendingBuildInfos::INVALID);
+    *limit |= fields.optional_writer_exhausted();
+    let mut analyses = evaluation.analyses();
+    let mut next = 0;
+    for node in pending.nodes(pass) {
+        let analysis = analyses.nth(node.checked_sub(next).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        next = node + 1;
+        let (slot, (identity, provider)) = analysis.providers().iter()
+            .enumerate()
+            .find(|(_, (identity, _))| is_build_info(identity))
+            .ok_or_else(invalid)?;
+        let ProviderValue::Occurrence(provider) = provider else {
+            return Err(invalid());
+        };
+        let result = if *limit {
+            Err("selected_build_info_prior_optional_limit")
+        } else {
+            writer.write(|writer| fields.write_late_build_info(
+                writer, budget, (node as u32, slot), provider, configurations,
+            ))?
+        };
+        match result {
+            Ok(()) => *unprojected = unprojected.checked_sub(1).ok_or_else(invalid)?,
+            Err(reason) => {
+                *limit |= matches!(reason,
+                    "selected_build_info_late_row_limit"
+                        | "selected_build_info_late_visit_limit"
+                        | "selected_build_info_late_byte_limit"
+                        | CC_INFO_CONFIGURATION_WORK_LIMIT
+                );
+                omissions.record(node, slot, identity, reason);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn cquery_receipt(
@@ -1956,7 +2049,7 @@ fn cquery_receipt(
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
-    let mut build_info_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
+    let mut build_info_pending = PendingBuildInfos::new();
     let mut allocator_archive_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
     let mut has_sealed_rust_payload = false;
@@ -2031,24 +2124,27 @@ fn cquery_receipt(
                 has_sealed_rust_payload |= rust_payload && provider.original_origin().is_some();
                 continue;
             }
-            let mut pending_build_info = false;
+            if let ProviderValue::Occurrence(provider) = provider
+                && is_build_info(identity)
+            {
+                match provider_identities.write(|writer| {
+                    sealed_crate_fields.write_selected_build_info(
+                        writer, index, ordinal, provider, &mut configurations,
+                    )
+                })? {
+                    Ok(()) => unprojected -= 1,
+                    Err(refusal) => match refusal.retry() {
+                        Some(retry) => build_info_pending.push(index, retry)
+                            .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?,
+                        None => provider_omissions.record(index as usize, ordinal, identity, refusal.reason()),
+                    },
+                }
+                continue;
+            }
             let mut allocator_archive_refusal = None;
             if provider_identities
                 .write(|writer| {
                     if let ProviderValue::Occurrence(provider) = provider {
-                        if sealed_crate_fields.write_selected_build_info(
-                            writer,
-                            index,
-                            ordinal,
-                            provider,
-                            &mut configurations,
-                            &mut pending_build_info,
-                        )? {
-                            return Ok(true);
-                        }
-                        if pending_build_info {
-                            return Ok(false);
-                        }
                         if is_allocator_archive(identity) {
                             match sealed_crate_fields.capture_allocator_archive(provider)? {
                                 Ok(archive) => {
@@ -2075,10 +2171,6 @@ fn cquery_receipt(
                 .map_err(|error| artifact_depsets.registration_failure(error))?
             {
                 unprojected -= 1;
-                continue;
-            }
-            if pending_build_info {
-                mark_pending(&mut build_info_pending, index as usize);
                 continue;
             }
             if let Some(refusal) = allocator_archive_refusal {
@@ -2419,45 +2511,19 @@ fn cquery_receipt(
             }
         }
     }
-    if build_info_pending.iter().any(|&word| word != 0) {
-        let mut limit = source_writer_exhausted || sealed_crate_fields.optional_writer_exhausted();
-        for (node, analysis) in evaluation.analyses().enumerate() {
-            if !is_pending(&build_info_pending, node) {
-                continue;
-            }
-            let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
-                .find(|(_, (identity, _))| is_build_info(identity))
-                .expect("pending BuildInfo slot is unchanged");
-            let ProviderValue::Occurrence(provider) = provider else {
-                unreachable!("a pending BuildInfo is a sealed occurrence");
-            };
-            let result = if limit {
-                Err("selected_build_info_prior_optional_limit")
-            } else {
-                provider_identities.write(|writer| {
-                    sealed_crate_fields.write_late_build_info(
-                        writer,
-                        &mut link_payload_budget,
-                        (node as u32, slot),
-                        provider,
-                        &mut configurations,
-                    )
-                })?
-            };
-            match result {
-                Ok(()) => provider_payloads_unprojected -= 1,
-                Err(reason) => {
-                    limit |= matches!(reason,
-                        "selected_build_info_late_row_limit"
-                            | "selected_build_info_late_visit_limit"
-                            | "selected_build_info_late_byte_limit"
-                            | CC_INFO_CONFIGURATION_WORK_LIMIT
-                    );
-                    provider_omissions.record(node, slot, identity, reason);
-                }
-            }
-        }
-    }
+    let mut build_info_writer_exhausted = source_writer_exhausted;
+    write_pending_build_infos(
+        &build_info_pending,
+        BuildInfoRetry::Transitive,
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+        &mut build_info_writer_exhausted,
+    )?;
     // A selected crate need not appear in any selected dependency provider.
     // Spend only the work and writer credit the other optional proofs left.
     for (node, analysis) in evaluation.analyses().enumerate().rev() {
@@ -2561,6 +2627,19 @@ fn cquery_receipt(
             }
         }
     }
+    // Ordinal-entry refusals may retry only after existing optional coverage.
+    write_pending_build_infos(
+        &build_info_pending,
+        BuildInfoRetry::OrdinalEntries,
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut configurations,
+        &mut link_payload_budget,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
+        &mut build_info_writer_exhausted,
+    )?;
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
@@ -2705,6 +2784,28 @@ fn crate_info_shapes_distinguish_target_label_absent_and_empty_roots() {
     assert_eq!(census["fields"]["deps"]["absent"], 1);
     assert_eq!(census["fields"]["proc_macro_deps"]["absent"], 2);
     assert!(!stderr.contains("@@//:data"));
+}
+
+#[test]
+fn pending_build_info_coordinates_keep_dag_priority_and_the_prepaid_bound() {
+    use BuildInfoRetry::*;
+
+    let mut pending = PendingBuildInfos::new();
+    pending.push(0, OrdinalEntries).unwrap();
+    pending.push(3, Transitive).unwrap();
+    pending.push(4, OrdinalEntries).unwrap();
+    pending.push(TOPOLOGY_NODES as u32 - 1, Transitive).unwrap();
+    assert!(pending.nodes(Transitive).eq([3, TOPOLOGY_NODES - 1]));
+    assert!(pending.nodes(OrdinalEntries).eq([0, 4]));
+    assert_eq!(pending.push(TOPOLOGY_NODES as u32 - 1, OrdinalEntries), Err(PendingBuildInfos::INVALID));
+    assert_eq!(pending.push(TOPOLOGY_NODES as u32, Transitive), Err(PendingBuildInfos::INVALID));
+
+    let mut full = PendingBuildInfos::new();
+    for node in 0..MAX_PENDING_BUILD_INFOS as u32 {
+        full.push(node, OrdinalEntries).unwrap();
+    }
+    assert_eq!(full.push(MAX_PENDING_BUILD_INFOS as u32, Transitive), Err(PendingBuildInfos::INVALID));
+    assert_eq!(full.nodes(OrdinalEntries).count(), MAX_PENDING_BUILD_INFOS);
 }
 
 #[test]

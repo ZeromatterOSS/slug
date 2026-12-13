@@ -29,6 +29,7 @@ use super::write_crate_label;
 
 #[path = "sealed_build_info.rs"]
 mod build_info;
+use build_info::BuildInfoRefusal;
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
 pub(super) use cc_info::DEFINITION_LIMIT;
@@ -54,7 +55,7 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
-pub(super) use build_info::is_build_info;
+pub(super) use build_info::{BuildInfoRetry, MAX_PENDING_BUILD_INFOS, is_build_info};
 pub(super) use cc_info::{
     DEP_INFO_REFUSALS, LateIndexWork, is_late_candidate, is_selected_link_payload,
     selected_rust_payload_kind,
@@ -336,13 +337,12 @@ impl SealedCrateFields {
         ordinal: usize,
         provider: &ProviderOccurrence,
         configurations: &mut ReceiptConfigurations,
-        pending_dag: &mut bool,
-    ) -> Result<bool, GraphReceiptError> {
+    ) -> Result<Result<(), BuildInfoRefusal>, GraphReceiptError> {
         if !is_build_info(provider.identity()) {
-            return Ok(false);
+            return Err(GraphReceiptError::Unsupported("invalid selected BuildInfo identity"));
         }
         let Some(origin) = provider.original_origin() else {
-            return Ok(false);
+            return Ok(Err(BuildInfoRefusal::MissingOriginal));
         };
         // ProviderOccurrence authenticates its original. The body codec
         // validates the exact declaration, schema and every retained field.
@@ -350,13 +350,15 @@ impl SealedCrateFields {
             self.0 = Some(Originals::new()?);
         }
         let originals = self.0.as_mut().expect("original proof bank admitted");
-        let Some(body) = build_info::BuildInfoBody::capture_selected(originals, origin, pending_dag)? else {
-            return Ok(false);
+        let mut refusal = BuildInfoRefusal::Schema;
+        let Some(body) = build_info::BuildInfoBody::capture_selected(originals, origin, &mut refusal)?
+        else {
+            return Ok(Err(refusal));
         };
         super::native_payloads::write_slot(writer, 11, node, ordinal, |value| {
             body.write(value, configurations, None)
         })?;
-        Ok(true)
+        Ok(Ok(()))
     }
 
     pub(super) fn write_late_build_info(
@@ -1335,9 +1337,10 @@ mod tests {
                         AnalysisValue::none(),
                     ]);
                 let provider = arena.value(build).unwrap().project_provider(fields).unwrap();
-                if !shared
-                    .write_selected_build_info(&mut writer, 7, 3, &provider, &mut configurations, &mut false)
+                if shared
+                    .write_selected_build_info(&mut writer, 7, 3, &provider, &mut configurations)
                     .unwrap()
+                    .is_err()
                 {
                     return None;
                 }
@@ -1403,17 +1406,130 @@ mod tests {
             GraphReceiptLimits::new(1, 128, 4096, 12),
         )
         .unwrap();
-        assert!(!SealedCrateFields::default()
-            .write_selected_build_info(
-                &mut writer,
-                7,
-                3,
-                &provider,
-                &mut ReceiptConfigurations::default(),
-                &mut false,
-            )
-            .unwrap());
+        assert_eq!(
+            SealedCrateFields::default()
+                .write_selected_build_info(
+                    &mut writer,
+                    7,
+                    3,
+                    &provider,
+                    &mut ReceiptConfigurations::default(),
+                )
+                .unwrap(),
+            Err(BuildInfoRefusal::MissingOriginal)
+        );
         assert_eq!(writer.finish().unwrap().rows, 0);
+    }
+
+    #[test]
+    fn selected_build_info_retries_only_the_prepaid_occurrence_entry_frontier() {
+        use slug_build_api_v2::ProviderId;
+
+        let mut arena = PublishedValueArenaBuilder::new();
+        let build = arena.reserve().unwrap();
+        let compile_data = arena.reserve().unwrap();
+        let none = arena.reserve().unwrap();
+        let empty = AnalysisDepset::empty(DepsetOrder::Default);
+        arena
+            .set_depset(
+                compile_data,
+                empty.order(),
+                empty.element_type(),
+                empty.depth(),
+                empty.occurrence(),
+                &[],
+            )
+            .unwrap();
+        let value = arena.none_leaf().unwrap();
+        arena.set_node(none, value).unwrap();
+        let names = super::super::build_info_shapes::BUILD_INFO_FIELDS;
+        let values = arena
+            .append_edges(&[compile_data, none, none, none, none, none, none].map(PublishedEdge::Local))
+            .unwrap();
+        arena
+            .set_node(
+                build,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: ProviderIdentity::user(
+                        ProviderId::new(super::super::build_info_shapes::PROVIDERS_SOURCE, "BuildInfo")
+                            .unwrap(),
+                    )
+                    .into(),
+                    has_schema: true,
+                    names: names.map(Into::into).into(),
+                    values,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        for (index, row) in [build, compile_data, none].into_iter().enumerate() {
+            arena.set_original_slot(row, PublishedRootSlot::new(index).unwrap()).unwrap();
+        }
+        let arena = arena.seal(Arc::new(Anchors([1, 2, 3]))).unwrap();
+        let files = AnalysisValue::with_original_origin(
+            AnalysisValue::depset(empty),
+            arena.value(compile_data).unwrap(),
+        )
+        .unwrap();
+        let provider = arena
+            .value(build)
+            .unwrap()
+            .project_provider(names.into_iter().zip(std::iter::once(files).chain(
+                std::iter::repeat_with(AnalysisValue::none).take(6),
+            )))
+            .unwrap();
+        let writer = || {
+            GraphReceiptWriter::new(
+                GraphReceiptVerb::Cquery,
+                "build_info_frontier",
+                GraphReceiptLimits::new(2, 256, 4096, 12),
+            )
+            .unwrap()
+        };
+        let mut originals = Originals::new().unwrap();
+        originals.resolver =
+            SealedOccurrenceResolver::with_reserved_ordinal_frontier(1, CC_ORIGINALS, MAX_REPLAY_WORK, MAX_SCRATCH)
+                .unwrap();
+        let mut fields = SealedCrateFields(Some(originals), None);
+        let mut configs = ReceiptConfigurations::default();
+        let mut retried = writer();
+        let initial = retried.finished_usage().unwrap();
+        let mut direct = writer();
+        SealedCrateFields::default()
+            .write_selected_build_info(&mut direct, 7, 3, &provider, &mut configs)
+            .unwrap()
+            .unwrap();
+        let complete = direct.finished_usage().unwrap();
+        let budget = (complete.0 - initial.0, complete.1 - initial.1);
+        let refusal = fields
+            .write_selected_build_info(&mut retried, 7, 3, &provider, &mut configs)
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refusal, BuildInfoRefusal::OrdinalEntries);
+        assert_eq!(refusal.retry(), Some(BuildInfoRetry::OrdinalEntries));
+        assert_eq!(fields.0.as_ref().unwrap().resolver.ordinal_checkpoint(), 0);
+        assert_eq!(retried.finished_usage().unwrap(), initial);
+
+        let mut one_short = (budget.0, budget.1 - 1);
+        assert_eq!(
+            fields
+                .write_late_build_info(&mut retried, &mut one_short, (7, 3), &provider, &mut configs)
+                .unwrap(),
+            Err("selected_build_info_late_byte_limit")
+        );
+        let originals = fields.0.as_ref().unwrap();
+        assert_eq!(originals.resolver.ordinal_checkpoint(), 0);
+        assert!(originals.depsets.is_empty());
+        assert_eq!(retried.finished_usage().unwrap(), initial);
+
+        let mut exact = budget;
+        assert_eq!(
+            fields
+                .write_late_build_info(&mut retried, &mut exact, (7, 3), &provider, &mut configs)
+                .unwrap(),
+            Ok(())
+        );
+        assert_eq!(retried.finish().unwrap(), direct.finish().unwrap());
     }
 
     #[test]
