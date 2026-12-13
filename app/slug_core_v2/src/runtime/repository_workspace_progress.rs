@@ -36,6 +36,28 @@ fn writes_filesystem(operation: &RepositoryWorkspaceOperation) -> bool {
     }
 }
 
+fn filesystem_request_already_replayed(
+    transcript: &RepositoryWorkspaceTranscript,
+    request: &RepositoryWorkspaceRequest,
+    resources: &Arc<RepositoryRootResources>,
+    scope: &SourceServiceScope,
+) -> Result<bool, PhysicalRootError> {
+    if transcript.is_exact_next_request(request) {
+        return Ok(false);
+    }
+    // Foreign owners or replayed records can compare independently allocated
+    // bodies. This workspace retires before mutation and snapshot admission.
+    let _working = resources
+        .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
+        .map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
+        })?;
+    transcript
+        .replay(request)
+        .map(|record| record.is_some())
+        .map_err(PhysicalRootError::Protocol)
+}
+
 struct IncomingOperation {
     request: RepositoryWorkspaceRequest,
     candidates: NativeBodyCandidates,
@@ -501,26 +523,14 @@ impl RepositoryWorkspaceProgress {
             let sources = SourceLinkSet::empty(&self.builder.resources, scope, active)?;
             self.admit_link_sources(sources)?;
         }
-        // Admit after the existing scope/origin/declared-source checks, but
-        // before replay can compare independent operation/Read-result bodies.
-        let semantic_working = self
-            .builder
-            .resources
-            .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
-            .map_err(|error| {
-                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SemanticWorking)
-            })?;
-        if self
-            .transcript()
-            .replay(&incoming.request)
-            .map_err(PhysicalRootError::Protocol)?
-            .is_some()
-        {
+        if filesystem_request_already_replayed(
+            self.transcript(),
+            &incoming.request,
+            &self.builder.resources,
+            scope,
+        )? {
             return Ok(self);
         }
-        // Replay borrows the transcript only. Mutation and capture each admit
-        // their own working storage after the comparison allowance retires.
-        drop(semantic_working);
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
         #[cfg(all(test, feature = "native-probe-observer"))]

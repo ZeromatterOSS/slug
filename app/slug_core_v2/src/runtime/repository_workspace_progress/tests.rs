@@ -238,6 +238,75 @@ fn native_progress_closed_realization_keeps_canonical_owners_and_record_validati
 }
 
 #[test]
+fn filesystem_replay_admits_comparison_only_for_independent_owners_or_old_index() {
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let scope = scope();
+    let selected = reservation(Path::new("/absent/filesystem-replay"), 950);
+    let history = |reservation, mode| {
+        let initial = RepositoryWorkspaceTranscript::new(reservation, mode).unwrap();
+        let prior = initial
+            .request(RepositoryWorkspaceOperation::Exists("missing".into()))
+            .unwrap();
+        let completed = initial
+            .complete(
+                prior.clone(),
+                RepositoryWorkspaceResult::Exists(false),
+                RepositoryWorkspaceMode::Archive,
+                initial.current().entries().to_vec(),
+            )
+            .unwrap();
+        (completed, prior)
+    };
+    let (transcript, replay) = history(selected.clone(), 0o755);
+    let (equal, _) = history(Arc::new(selected.as_ref().clone()), 0o755);
+    let (different, _) = history(selected, 0o700);
+    let request = |owner: &RepositoryWorkspaceTranscript| {
+        owner
+            .request(RepositoryWorkspaceOperation::Delete("missing".into()))
+            .unwrap()
+    };
+    let exact = request(&transcript);
+    let foreign = request(&equal);
+    let invalid = request(&different);
+    assert_eq!(exact, foreign);
+    let compare = |request| filesystem_request_already_replayed(&transcript, request, &bank, &scope);
+
+    let full = bank.reserve(LIMIT - baseline, 0, 0).unwrap();
+    assert!(!compare(&exact).unwrap());
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop(full);
+
+    let working = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let pressure = bank.reserve(LIMIT - baseline - working, 0, 0).unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    for request in [&replay, &foreign] {
+        assert!(matches!(
+            compare(request),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+            }) if used + requested == limit + 1 && requested == working as u64
+        ));
+    }
+    drop(extra);
+    assert!(compare(&replay).unwrap());
+    assert!(!compare(&foreign).unwrap());
+    assert!(matches!(
+        compare(&invalid),
+        Err(PhysicalRootError::Protocol(
+            slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor
+        ))
+    ));
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT - working);
+    drop(pressure);
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 #[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
 fn native_symlink_snapshot_releases_mutation_comparison_credit() {
     let fixture = tempfile::tempdir().unwrap();

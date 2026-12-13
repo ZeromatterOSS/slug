@@ -697,6 +697,15 @@ impl RepositoryWorkspaceTranscript {
         RepositoryWorkspaceRequest::validate_symlink(&self.reservation, operation)?;
         Ok(predecessor)
     }
+    /// A fresh request on this exact reservation and immutable predecessor.
+    /// Any replay or independently allocated owner needs full comparison.
+    #[doc(hidden)]
+    pub fn is_exact_next_request(&self, request: &RepositoryWorkspaceRequest) -> bool {
+        request.index == self.records.len()
+            && Arc::ptr_eq(&request.reservation, &self.reservation)
+            && Arc::ptr_eq(&request.predecessor, self.current())
+    }
+
     pub fn replay(
         &self,
         request: &RepositoryWorkspaceRequest,
