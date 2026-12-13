@@ -229,7 +229,7 @@ impl SealedCrateFields {
         self.1
             .as_mut()
             .expect("admitted joint proof")
-            .open_rust_definition_suffix();
+            .open_rust_definition_suffix()?;
         self.open_late_ordinals()
     }
 

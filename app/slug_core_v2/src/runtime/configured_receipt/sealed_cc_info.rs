@@ -1,5 +1,6 @@
 //! Complete bounded C++ and Rust frames from sealed provider closures.
 
+use std::cell::Cell;
 use std::mem::size_of;
 use std::ops::Range;
 
@@ -49,10 +50,15 @@ use super::build_info::SYNTHETIC_ORIGINAL_BIT;
 use super::build_info::original_ordinal;
 use super::source_target_parts;
 
+#[path = "sealed_definition_tail.rs"]
+mod late_definitions;
+use late_definitions::LateDefinitions;
+use late_definitions::Probe;
+
 pub(super) const MAX_NODES: usize = 4096;
-// Keep the previously qualified frontier while failed trials share the
-// committed index's tombstone growth credit.
-const MAX_LATE_DEFINITIONS: usize = MAX_NODES + 2048;
+// Keep the previously exercised 7168-row late frontier. The baseline
+// keeps its 4096-row frontier and its original reserved index class.
+const MAX_LATE_DEFINITIONS: usize = (MAX_NODES * 2 / 8) * 7;
 pub(super) const RUST_ORIGINAL_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
@@ -567,26 +573,33 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
 
 pub(super) struct CcInfos {
     nodes: Definitions,
+    late: Option<LateDefinitions>,
     ordinals: Vec<Definition>,
     definition_limit: usize,
-    work: usize,
+    work: Cell<usize>,
     rust_shape_reserved: usize,
-    late_index: LateIndexWork,
     writer_refusal: Option<&'static str>,
 }
 
 pub(super) fn check_definition_scratch(
     capacity: usize,
 ) -> Result<(), GraphReceiptError> {
-    definition_scratch(capacity)
+    definition_scratch(capacity.min(MAX_NODES), capacity)
         .filter(|&bytes| bytes <= MAX_SCRATCH)
         .map(|_| ())
         .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
 }
 
-fn definition_scratch(capacity: usize) -> Option<usize> {
+fn definition_scratch(initial: usize, capacity: usize) -> Option<usize> {
     let ordinals = capacity.checked_mul(size_of::<Definition>())?;
-    Definitions::storage_bytes_for_capacity(capacity)
+    let late = if initial == capacity {
+        0
+    } else {
+        // Freeze the full baseline allocation even if it committed no rows.
+        // The late pass can consequently use the entire remaining capacity.
+        LateDefinitions::storage_bytes(capacity)?
+    };
+    Definitions::storage_bytes_for_capacity(initial)
         .zip(GroupSets::storage_bytes_for_capacity(capacity))
         .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
         .and_then(|((definitions, groups), files)| {
@@ -596,24 +609,26 @@ fn definition_scratch(capacity: usize) -> Option<usize> {
             definitions
                 .checked_add(ordinals)?
                 .checked_add(size_of::<Vec<Definition>>())?
+                .checked_add(size_of::<Option<LateDefinitions>>())?
+                .checked_add(late)?
                 .checked_add(groups.max(files))?
                 .checked_add(pending)
         })
 }
 
-fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
-    *work = work.checked_sub(count).ok_or(WALK_WORK)?;
+fn take_work(work: &Cell<usize>, count: usize) -> Result<(), &'static str> {
+    work.set(work.get().checked_sub(count).ok_or(WALK_WORK)?);
     Ok(())
 }
 
 impl CcInfos {
     pub(super) fn proof_work(&self) -> [usize; 2] {
-        [MAX_WORK - self.work - self.rust_shape_reserved, self.nodes.len()]
+        [MAX_WORK - self.work.get() - self.rust_shape_reserved, self.definition_count()]
     }
 
     pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
         self.admits_extended_rust_shapes()
-            .then(|| (self.proof_work(), self.late_index))
+            .then(|| (self.proof_work(), LateIndexWork::default()))
     }
 
     // Both admitted families use the same definition/alias tables. Reserve
@@ -621,16 +636,47 @@ impl CcInfos {
     // use whatever work the C++/allocator pass leaves.
     pub(super) fn reserve_rust_shape(&mut self) {
         debug_assert_eq!(self.rust_shape_reserved, 0);
-        self.rust_shape_reserved = self.work.min(MAX_WORK / 2);
-        self.work -= self.rust_shape_reserved;
+        self.rust_shape_reserved = self.work.get().min(MAX_WORK / 2);
+        self.work.set(self.work.get() - self.rust_shape_reserved);
     }
 
     pub(super) fn release_rust_shape(&mut self) {
-        self.work += std::mem::take(&mut self.rust_shape_reserved);
+        self.work.set(self.work.get() + std::mem::take(&mut self.rust_shape_reserved));
     }
 
-    pub(super) fn open_rust_definition_suffix(&mut self) {
-        self.definition_limit = self.nodes.capacity();
+    pub(super) fn open_rust_definition_suffix(&mut self) -> Result<(), GraphReceiptError> {
+        let capacity = self.ordinals.capacity();
+        if self.late.is_none() && capacity > self.nodes.capacity() {
+            self.late = Some(LateDefinitions::new(capacity - self.nodes.len())?);
+            self.definition_limit = capacity;
+        }
+        Ok(())
+    }
+
+    fn definition_count(&self) -> usize {
+        self.nodes.len() + self.late.as_ref().map_or(0, LateDefinitions::len)
+    }
+
+    fn definition_node(&self, index: usize) -> Option<&Node> {
+        if index < self.nodes.len() {
+            self.nodes.get_index(index).map(|(node, _)| node)
+        } else {
+            self.late.as_ref()?.node(index - self.nodes.len())
+        }
+    }
+
+    fn definition_index(&self, node: Node) -> Result<Option<usize>, &'static str> {
+        let key = Hashed::new(node);
+        if let Some(index) = self.nodes.get_index_of_hashed(key.as_ref()) {
+            return Ok(Some(index));
+        }
+        let Some(late) = &self.late else {
+            return Ok(None);
+        };
+        Ok(match late.probe(key.as_ref(), &self.work)? {
+            Probe::Found(index) => Some(self.nodes.len() + index),
+            Probe::Empty(_) => None,
+        })
     }
 
     fn admits_extended_rust_shapes(&self) -> bool {
@@ -656,7 +702,9 @@ impl CcInfos {
         if initial > capacity || !Definitions::same_reserved_index_capacity(initial, capacity) {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
-        check_definition_scratch(capacity)?;
+        if !definition_scratch(initial, capacity).is_some_and(|bytes| bytes <= MAX_SCRATCH) {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
         let mut ordinals = Vec::new();
         ordinals
             .try_reserve_exact(capacity)
@@ -665,47 +713,44 @@ impl CcInfos {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
         Ok(Self {
-            nodes: Definitions::with_capacity(capacity),
+            nodes: Definitions::with_capacity(initial),
+            late: None,
             ordinals,
             definition_limit: initial,
-            work: MAX_WORK,
+            work: Cell::new(MAX_WORK),
             rust_shape_reserved: 0,
-            late_index: LateIndexWork::default(),
             writer_refusal: None,
         })
     }
 
     fn add(&mut self, node: Node) -> Result<u32, &'static str> {
-        take_work(&mut self.work, 1)?;
+        take_work(&self.work, 1)?;
         let key = Hashed::new(node);
         if let Some(index) = self.nodes.get_index_of_hashed(key.as_ref()) {
             return Ok(index as u32);
         }
-        let index = self.nodes.len();
-        if index == self.definition_limit {
-            return Err(DEFINITION_LIMIT);
+        let index = self.definition_count();
+        if let Some(late) = &mut self.late {
+            let bucket = match late.probe(key.as_ref(), &self.work)? {
+                Probe::Found(index) => return Ok((self.nodes.len() + index) as u32),
+                Probe::Empty(bucket) => bucket,
+            };
+            if index == self.definition_limit {
+                return Err(DEFINITION_LIMIT);
+            }
+            late.append(bucket, key);
+        } else {
+            if index == self.definition_limit {
+                return Err(DEFINITION_LIMIT);
+            }
+            self.nodes
+                .prepare_reserved_append(|quote| take_work(&self.work, quote))
+                .map_err(|error| match error {
+                    BoundedMapError::Operation(reason) => reason,
+                    _ => DEFINITION_LIMIT,
+                })?;
+            self.nodes.insert_hashed_unique_unchecked(key, ());
         }
-        // Rollback can leave tombstones. Keep the prepaid index allocation.
-        let late = self.admits_extended_rust_shapes();
-        self.nodes
-            .prepare_reserved_append(|quote| {
-                let result = take_work(&mut self.work, quote);
-                if late {
-                    if result.is_ok() {
-                        self.late_index.rebuilt += 1;
-                        self.late_index.charged += quote;
-                    } else {
-                        self.late_index.refused += 1;
-                        self.late_index.first_refusal.get_or_insert([quote, self.work]);
-                    }
-                }
-                result
-            })
-            .map_err(|error| match error {
-                BoundedMapError::Operation(reason) => reason,
-                _ => DEFINITION_LIMIT,
-            })?;
-        self.nodes.insert_hashed_unique_unchecked(key, ());
         self.ordinals.push(Definition::default());
         Ok(index as u32)
     }
@@ -726,7 +771,7 @@ impl CcInfos {
             return Err(INVALID);
         };
         let tag = selected_tag(provider.identity.as_ref()).ok_or(INVALID)?;
-        let start = self.nodes.len();
+        let start = self.definition_count();
         // Check the entire fresh shape before assigning shared ordinals.
         let result = match self.admit_from(root, start, tag) {
             Ok(Ok(frame)) => {
@@ -749,8 +794,12 @@ impl CcInfos {
             Err(cause) => Err(cause),
         };
         if !matches!(&result, Ok(Ok(()))) {
-            while self.nodes.len() > start {
-                let _ = self.nodes.pop();
+            if let Some(late) = &mut self.late {
+                late.truncate(start - self.nodes.len());
+            } else {
+                while self.nodes.len() > start {
+                    let _ = self.nodes.pop();
+                }
             }
             self.ordinals.truncate(start);
         }
@@ -769,12 +818,10 @@ impl CcInfos {
         }
         // A failed joint frame rolls back all of its fresh definitions.
         // Reuse only the exact committed descriptor in this same writer.
-        let Some(index) = self
-            .nodes
-            .get_index_of(&Node::Sealed(root.identity()))
-            .filter(|_| provider_tag(root) == Some(RUST_CRATE))
-        else {
-            return Ok(Err("crate_info_original_projection_partial"));
+        let index = match self.definition_index(Node::Sealed(root.identity())) {
+            Ok(Some(index)) if provider_tag(root) == Some(RUST_CRATE) => index,
+            Ok(_) => return Ok(Err("crate_info_original_projection_partial")),
+            Err(reason) => return Ok(Err(reason)),
         };
         let before = writer.finished_usage()?;
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
@@ -810,7 +857,7 @@ impl CcInfos {
             }
         }
         for index in frame.fresh.clone() {
-            let (node, _) = self.nodes.get_index(index).expect("admitted definition");
+            let node = self.definition_node(index).expect("admitted definition");
             let (alias, occurrence) = match node {
                 Node::Sealed(key) => {
                     let original = key.value();
@@ -846,7 +893,7 @@ impl CcInfos {
             })
         }) {
             Err(GraphReceiptError::Unsupported(
-                reason @ (UNPROVED_BUILD_INFO | CC_INFO_CONFIGURATION_UNAVAILABLE),
+                reason @ (UNPROVED_BUILD_INFO | CC_INFO_CONFIGURATION_UNAVAILABLE | WALK_WORK),
             )) => Ok(Err(reason)),
             Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT)) => {
                 self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
@@ -889,7 +936,7 @@ impl CcInfos {
         index: usize,
         configs: &mut ReceiptConfigurations,
     ) -> Result<(), GraphReceiptError> {
-        let (node, _) = self.nodes.get_index(index).expect("admitted definition");
+        let node = self.definition_node(index).expect("admitted definition");
         let mut check = |file: &AnalysisArtifact| -> Result<(), GraphReceiptError> {
             if let AnalysisArtifact::Derived { owner, output } = file {
                 configs.admitted_id(owner.configuration_backing())?;
@@ -942,7 +989,7 @@ impl CcInfos {
         }
         let root = admit!(self.add(Node::Sealed(root.identity())));
         let mut index = start;
-        while let Some((node, _)) = self.nodes.get_index(index) {
+        while let Some(node) = self.definition_node(index) {
             let node = node.clone();
             match &node {
                 Node::Sealed(key) => {
@@ -1055,7 +1102,7 @@ impl CcInfos {
                                 admit!(self.add(Node::NativeSet(child.node_identity())));
                             }
                             AnalysisDepsetSuccessor::Direct(leaf) => {
-                                admit!(take_work(&mut self.work, 1));
+                                admit!(take_work(&self.work, 1));
                                 if plain(leaf).is_none() {
                                     return Ok(Err(UNADMITTED));
                                 }
@@ -1069,7 +1116,7 @@ impl CcInfos {
                         admit!(self.add(Node::Header(child.clone())));
                     }
                     for files in header_files(header) {
-                        admit!(take_work(&mut self.work, files.len()));
+                        admit!(take_work(&self.work, files.len()));
                         if files
                             .iter()
                             .any(|file| matches!(file, AnalysisArtifact::WorkspaceStatus(_)))
@@ -1096,7 +1143,7 @@ impl CcInfos {
         const MEMBERS: &str = "crate_group_unadmitted_members";
         let mut index = 0;
         while let Some((&id, _)) = groups.get_index(index) {
-            let (node, _) = self.nodes.get_index(id as usize).ok_or(INVALID)?;
+            let node = self.definition_node(id as usize).ok_or(INVALID)?;
             let Node::Sealed(key) = node else {
                 return Err(INVALID);
             };
@@ -1109,12 +1156,15 @@ impl CcInfos {
             }
             let arena = value.arena();
             for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
-                if let Err(limit) = take_work(&mut self.work, 1) {
+                if let Err(limit) = take_work(&self.work, 1) {
                     return Ok(Err(limit));
                 }
                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
                 if edge.is_transitive() {
-                    let child = self.nodes.get_index_of(&Node::Sealed(child.identity())).ok_or(INVALID)?;
+                    let child = match self.definition_index(Node::Sealed(child.identity())) {
+                        Ok(child) => child.ok_or(INVALID)?,
+                        Err(reason) => return Ok(Err(reason)),
+                    };
                     groups.insert(child as u32, ());
                 } else if provider_tag(&child) != Some(RUST_VARIANT) {
                     return Ok(Err(MEMBERS));
@@ -1137,7 +1187,7 @@ impl CcInfos {
             row.field(2, |value| {
                 value.sequence(frame.fresh.len(), |items| {
                     for index in frame.fresh {
-                        let (node, _) = self.nodes.get_index(index).expect("admitted definition");
+                        let node = self.definition_node(index).expect("admitted definition");
                         let definition = self.ordinals[index];
                         items.item(|value| {
                             value.record(1, |row| {
@@ -1164,8 +1214,8 @@ impl CcInfos {
     }
 
     fn ordinal(&self, node: Node) -> Result<u32, GraphReceiptError> {
-        self.nodes
-            .get_index_of(&node)
+        self.definition_index(node)
+            .map_err(GraphReceiptError::Unsupported)?
             .map(|id| id as u32)
             .ok_or(INVALID)
     }
@@ -1379,13 +1429,13 @@ fn original_occurrence_omissions_distinguish_each_admission_bank() {
 fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
     type LegacyDefinitions = SmallMap<Node, [u32; 2]>;
 
-    assert_eq!(MAX_LATE_DEFINITIONS, 6_144);
+    assert_eq!(MAX_LATE_DEFINITIONS, 7_168);
     let old = LegacyDefinitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap();
     let compact = Definitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap()
         + MAX_LATE_DEFINITIONS * size_of::<Definition>()
         + size_of::<Vec<Definition>>();
     assert!(compact < old);
-    assert!(definition_scratch(MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
+    assert!(definition_scratch(MAX_NODES, MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
     assert!(Definitions::same_reserved_index_capacity(MAX_NODES, MAX_LATE_DEFINITIONS));
 
     let empty_header = || CcHeaderInfo::create(Default::default(), false, &[]).unwrap();
@@ -1400,7 +1450,7 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
         joint.add(Node::Header(empty_header())),
         Err(DEFINITION_LIMIT)
     );
-    joint.open_rust_definition_suffix();
+    joint.open_rust_definition_suffix().unwrap();
     for index in MAX_NODES..MAX_LATE_DEFINITIONS {
         assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
     }
@@ -1410,7 +1460,7 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
         joint.add(Node::Header(empty_header())),
         Err(DEFINITION_LIMIT)
     );
-    assert_eq!(joint.late_index.rebuilt, 0);
+    assert_eq!(joint.late_rust_shape().unwrap().1.rebuilt, 0);
 }
 
 #[cfg(test)]
@@ -1456,13 +1506,14 @@ fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
 
     joint.release_rust_shape();
     assert_eq!(joint.add(fresh()), limit);
-    joint.open_rust_definition_suffix();
+    joint.open_rust_definition_suffix().unwrap();
     assert_eq!(joint.add(fresh()), Ok(2));
     assert_eq!(joint.add(fresh()), Ok(3));
     assert_eq!(joint.add(fresh()), limit);
     assert_eq!(joint.add(repeat), Ok(0));
     assert_eq!(joint.proof_work(), [9, 4]);
-    assert_eq!(joint.nodes.capacity(), 4);
+    assert_eq!(joint.nodes.capacity(), 2);
+    assert_eq!(joint.ordinals.capacity(), 4);
 }
 
 #[cfg(test)]
@@ -1600,9 +1651,9 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
         .seal(Arc::new(SyntheticOriginals(original_count)))
         .unwrap();
 
-    let prove = |order: &[(u32, PublishedNodeId)], allowance| {
+    let prove = |order: &[(u32, PublishedNodeId)], allowance, late| {
         let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
-        take_work(&mut joint.work, MAX_WORK - allowance).unwrap();
+        take_work(&joint.work, MAX_WORK - allowance).unwrap();
         let mut originals = Originals::new().unwrap();
         let mut configurations = ReceiptConfigurations::default();
         let mut writer = GraphReceiptWriter::new(
@@ -1614,7 +1665,9 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
         writer
             .record(1, |row| row.field(1, |value| value.u32(7)))
             .unwrap();
-        joint.open_rust_definition_suffix();
+        if late {
+            joint.open_rust_definition_suffix().unwrap();
+        }
         let mut budget = (8_192, 65_536);
         let outcomes: Vec<_> = order
             .iter()
@@ -1631,33 +1684,37 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
                     .unwrap()
             })
             .collect();
-        assert_eq!(joint.nodes.len(), joint.ordinals.len());
-        (writer.finish().unwrap(), allowance - joint.work, outcomes)
+        assert_eq!(joint.definition_count(), joint.ordinals.len());
+        (writer.finish().unwrap(), allowance - joint.work.get(), outcomes)
     };
 
-    let plain = prove(&[], MAX_WORK).0;
-    let (refused, _, outcomes) = prove(&[(0, failed)], MAX_WORK);
+    let plain = prove(&[], MAX_WORK, true).0;
+    let (refused, _, outcomes) = prove(&[(0, failed)], MAX_WORK, true);
     assert_eq!(outcomes, [Err(DEP_INFO_SCHEMA)]);
     assert_eq!(refused, plain);
-    let (joint, allowance, outcomes) = prove(&[(2, child), (1, parent)], MAX_WORK);
+    let (joint, allowance, outcomes) = prove(&[(2, child), (1, parent)], MAX_WORK, true);
     assert_eq!(outcomes, [Ok(()), Ok(())]);
+    let (baseline_digest, _, baseline_outcomes) =
+        prove(&[(2, child), (1, parent)], MAX_WORK, false);
+    assert_eq!(baseline_outcomes, outcomes);
+    assert_eq!(baseline_digest, joint);
 
     let rows = [(0, failed), (1, parent), (2, child)];
     let reverse = [rows[2], rows[1], rows[0]];
-    let (forward, _, outcomes) = prove(&rows, allowance);
+    let (forward, _, outcomes) = prove(&rows, allowance, true);
     assert_eq!(
         outcomes,
         [Err(DEP_INFO_SCHEMA), Err(WALK_WORK), Err(WALK_WORK)]
     );
     assert_eq!(forward, plain);
-    let (ordered, used, outcomes) = prove(&reverse, allowance);
+    let (ordered, used, outcomes) = prove(&reverse, allowance, true);
     assert_eq!(outcomes, [Ok(()), Ok(()), Err(WALK_WORK)]);
     assert_eq!(used, allowance);
     assert_eq!(ordered, joint);
 
-    let (independent, _, outcomes) = prove(&[(2, child), (1, split), (0, failed)], allowance);
+    let (independent, _, outcomes) = prove(&[(2, child), (1, split), (0, failed)], allowance, true);
     assert_eq!(outcomes, [Ok(()), Err(WALK_WORK), Err(WALK_WORK)]);
-    assert_eq!(independent, prove(&[(2, child)], MAX_WORK).0);
+    assert_eq!(independent, prove(&[(2, child)], MAX_WORK, true).0);
 }
 
 #[cfg(test)]
@@ -1666,14 +1723,14 @@ fn rust_shape_reservation_preserves_late_work_and_exact_shared_cap() {
     let mut joint = CcInfos::new().unwrap();
     joint.reserve_rust_shape();
     assert_eq!(joint.proof_work(), [0, 0]);
-    assert_eq!(take_work(&mut joint.work, MAX_WORK / 2 + 1), Err(WALK_WORK));
-    take_work(&mut joint.work, MAX_WORK / 2 - 1).unwrap();
+    assert_eq!(take_work(&joint.work, MAX_WORK / 2 + 1), Err(WALK_WORK));
+    take_work(&joint.work, MAX_WORK / 2 - 1).unwrap();
     assert_eq!(joint.proof_work(), [MAX_WORK / 2 - 1, 0]);
 
     joint.release_rust_shape();
     assert_eq!(joint.proof_work(), [MAX_WORK / 2 - 1, 0]);
-    take_work(&mut joint.work, MAX_WORK / 2 + 1).unwrap();
+    take_work(&joint.work, MAX_WORK / 2 + 1).unwrap();
     assert_eq!(joint.proof_work(), [MAX_WORK, 0]);
     joint.release_rust_shape();
-    assert_eq!(take_work(&mut joint.work, 1), Err(WALK_WORK));
+    assert_eq!(take_work(&joint.work, 1), Err(WALK_WORK));
 }
