@@ -813,6 +813,7 @@ fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
 
     use crate::runtime::configured_receipt::cc_info_receipt_for_test;
     use crate::runtime::configured_receipt::cquery_baseline_payload_receipt_for_test;
+    use crate::runtime::configured_receipt::cquery_late_build_infos_for_test;
 
     let (root, _archives) = workspace();
     let rules = r#"
@@ -827,7 +828,7 @@ def _build(ctx):
     direct = [ctx.file.src]
     transitive = []
     out_dir = None
-    if ctx.attr.mode in ['mixed', 'reverse', 'bad_out_dir']:
+    if ctx.attr.mode in ['mixed', 'mixed_copy', 'reverse', 'bad_out_dir']:
         tree = ctx.actions.declare_directory('cargo.data')
         ctx.actions.run(outputs = [tree], executable = 'fixture_tool')
         direct = [tree]
@@ -995,7 +996,7 @@ rust_receipt = rule(implementation = _impl, attrs = {
         } else {
             ", receipt_env=':receipt_env'"
         };
-        let copy_build = if build_mode == "copy" {
+        let copy_build = if matches!(build_mode, "copy" | "mixed_copy") {
             "True"
         } else {
             "False"
@@ -1284,7 +1285,51 @@ rust_receipt = rule(implementation = _impl, attrs = {
     assert_ne!(changed("reverse")[0], mixed_receipt[0]);
     assert_eq!(changed("mixed"), mixed_receipt);
 
-    let refused = selected(&analyze("renamed", None, "bad_out_dir"), "DepInfo");
+    let late = |providers: &[(u32, &ProviderOccurrence)],
+                pending: &[(u32, &ProviderOccurrence)],
+                limits| cquery_late_build_infos_for_test(providers, pending, config, limits);
+    let ample = (8192, 65536);
+    let (selected_receipt, status) = late(&inputs, &[(5, &mixed_build)], ample);
+    assert_eq!(status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
+    assert_eq!(selected_receipt[0].rows, mixed_receipt[0].rows + 1);
+    assert_eq!(selected_receipt[1], mixed_receipt[1]);
+    let short = (
+        selected_receipt[0].visits - direct[0].visits - 1,
+        selected_receipt[0].encoded_bytes - direct[0].encoded_bytes,
+    );
+    let (before_late, status) = late(&inputs, &[(5, &mixed_build)], short);
+    assert_eq!(
+        status,
+        [Ok(()), missing_mixed, Ok(()), Err("selected_build_info_late_visit_limit")]
+    );
+    assert_eq!(before_late, mixed_receipt);
+
+    let malformed = analyze("renamed", None, "bad_out_dir");
+    let refused_build = selected(&malformed, "BuildInfo");
+    let with_refused = [(3, &refused_build), inputs[0], inputs[1], inputs[2]];
+    let (after_late_refusal, status) =
+        late(&with_refused, &[(3, &refused_build), (5, &mixed_build)], ample);
+    assert_eq!(
+        status,
+        [missing_mixed, Ok(()), missing_mixed, Ok(()),
+         Err("selected_build_info_late_unproved"), Ok(())]
+    );
+    assert_eq!(after_late_refusal, selected_receipt);
+
+    for mode in ["reverse", "mixed_copy"] {
+        let changed = analyze("renamed", None, mode);
+        let changed_build = selected(&changed, "BuildInfo");
+        let changed_deps = selected(&changed, "DepInfo");
+        let (receipt, status) = late(
+            &[(4, &build_info), (5, &changed_build), (6, &changed_deps)],
+            &[(5, &changed_build)],
+            ample,
+        );
+        assert_eq!(status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
+        assert_ne!(receipt[0], selected_receipt[0]);
+    }
+
+    let refused = selected(&malformed, "DepInfo");
     let (after_refusal, status) = capture(&[(3, &refused), (4, &build_info), (5, &dep_info)]);
     assert_eq!(
         status,

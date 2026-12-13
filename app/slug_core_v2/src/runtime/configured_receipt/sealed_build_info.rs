@@ -8,6 +8,7 @@ use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::published_value::PublishedEdge;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
@@ -40,6 +41,12 @@ const VARIANT_FIELDS: [&str; 5] = [
 ];
 type Aliases = SmallMap<PublishedValueIdentity, ()>;
 const PROVIDER_FRAME_PROBES: usize = 16;
+
+pub(in super::super) fn is_build_info(identity: &ProviderIdentity) -> bool {
+    identity.user_id().is_some_and(|id| {
+        id.source_label() == PROVIDERS_SOURCE && id.exported_name() == "BuildInfo"
+    })
+}
 
 pub(super) struct Budget {
     probes: usize,
@@ -181,7 +188,7 @@ impl BuildInfoDeps {
             *identity = admit!(original_ordinal(originals, &node)?);
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
-        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build, None)?);
+        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build, None, &mut false)?);
         Ok(Some(Self {
             identities,
             variant_order,
@@ -230,7 +237,7 @@ impl AdmittedBuildInfoBody {
         }
         originals.try_capture(|originals| {
             let mut dag = None;
-            Ok(BuildInfoBody::capture_prepaid(originals, build, Some(&mut dag))?
+            Ok(BuildInfoBody::capture_prepaid(originals, build, Some(&mut dag), &mut false)?
                 .map(|body| Self { body, dag }))
         })
     }
@@ -246,15 +253,25 @@ impl AdmittedBuildInfoBody {
 }
 
 impl BuildInfoBody {
-    /// Admit one selected body using the same bank as nested BuildInfo.
+    #[cfg(test)]
     pub(super) fn capture(
         originals: &mut Originals,
         build: &PublishedValueRef,
     ) -> Result<Option<Self>, GraphReceiptError> {
+        Self::capture_selected(originals, build, &mut false)
+    }
+
+    pub(super) fn capture_selected(
+        originals: &mut Originals,
+        build: &PublishedValueRef,
+        pending_dag: &mut bool,
+    ) -> Result<Option<Self>, GraphReceiptError> {
         if !originals.build_info.admit_provider_frame() {
             return Ok(None);
         }
-        originals.try_capture(|originals| Self::capture_prepaid(originals, build, None))
+        originals.try_capture(|originals| {
+            Self::capture_prepaid(originals, build, None, pending_dag)
+        })
     }
 
     // The nested wrapper already prepays its provider frame.
@@ -262,6 +279,7 @@ impl BuildInfoBody {
         originals: &mut Originals,
         build: &PublishedValueRef,
         mut admitted_dag: Option<&mut Option<FileDag>>,
+        pending_dag: &mut bool,
     ) -> Result<Option<Self>, GraphReceiptError> {
         let (build_order, [compile_data, optional_edges @ ..]) =
             admit!(provider_fields(build, "BuildInfo", BUILD_INFO_FIELDS)?);
@@ -288,6 +306,7 @@ impl BuildInfoBody {
                 for input in inputs.iter() {
                     if input.is_transitive() {
                         let Some(dag) = admitted_dag.as_deref_mut() else {
+                            *pending_dag = true;
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));
@@ -321,6 +340,7 @@ impl BuildInfoBody {
                 for input in inputs {
                     let AnalysisDepsetSuccessor::Direct(leaf) = input else {
                         let Some(dag) = admitted_dag.as_deref_mut() else {
+                            *pending_dag = true;
                             return Ok(None);
                         };
                         drop(std::mem::take(&mut members));

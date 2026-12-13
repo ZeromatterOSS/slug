@@ -54,6 +54,7 @@ mod native_default;
 mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
+use sealed_crate_fields::is_build_info;
 use sealed_crate_fields::selected_rust_payload_kind;
 
 mod build_setting;
@@ -74,6 +75,7 @@ const CQUERY_BYTES: usize = 64 << 20;
 type PendingProofs = [u64; TOPOLOGY_NODES.div_ceil(64)];
 // Two deferred Rust provider kinds and one pending CrateInfo link per node.
 const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 3]>();
+const LATE_BUILD_INFO_PROOF_STORAGE: usize = std::mem::size_of::<PendingProofs>();
 
 fn mark_pending(pending: &mut PendingProofs, node: usize) {
     pending[node / 64] |= 1 << (node % 64);
@@ -1759,7 +1761,7 @@ pub(super) fn cc_info_receipt_for_test(
     config: Option<&ConfiguredTargetKey>,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, config, budget, true)
+    test_joint_payload_receipt(providers, config, budget, true, &[])
 }
 
 #[cfg(test)]
@@ -1768,7 +1770,17 @@ pub(super) fn cquery_baseline_payload_receipt_for_test(
     config: &ConfiguredTargetKey,
     budget: (usize, usize),
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
-    test_joint_payload_receipt(providers, Some(config), budget, false)
+    test_joint_payload_receipt(providers, Some(config), budget, false, &[])
+}
+
+#[cfg(test)]
+pub(super) fn cquery_late_build_infos_for_test(
+    providers: &[(u32, &ProviderOccurrence)],
+    late: &[(u32, &ProviderOccurrence)],
+    config: &ConfiguredTargetKey,
+    budget: (usize, usize),
+) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
+    test_joint_payload_receipt(providers, Some(config), budget, true, late)
 }
 
 #[cfg(test)]
@@ -1777,6 +1789,7 @@ fn test_joint_payload_receipt(
     config: Option<&ConfiguredTargetKey>,
     mut budget: (usize, usize),
     allow_extended: bool,
+    late_build_infos: &[(u32, &ProviderOccurrence)],
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
     let mut fields = sealed_crate_fields::SealedCrateFields::default();
     let mut configurations = ReceiptConfigurations::default();
@@ -1798,24 +1811,29 @@ fn test_joint_payload_receipt(
             fields.prepare_extended_rust_for_test().unwrap();
         }
     }
-    let outcomes = providers.iter().map(|&(node, provider)| {
+    let mut outcomes: Vec<_> = providers.iter().map(|&(node, provider)| {
         if provider.identity() == &rust_crate_info_identity() {
             return fields.write_committed_crate(&mut writer, &mut budget, (node, 2), provider).unwrap();
         }
-        if provider.identity().user_id().is_some_and(|id| {
-            id.source_label() == build_info_shapes::PROVIDERS_SOURCE
-                && id.exported_name() == "BuildInfo"
-        }) {
-            return fields
-                .write_selected_build_info(&mut writer, node, 2, provider, &mut configurations)
-                .unwrap()
-                .then_some(())
-                .ok_or("selected_build_info_unadmitted_payload");
+        if is_build_info(provider.identity()) {
+            let mut pending = false;
+            let written = fields
+                .write_selected_build_info(&mut writer, node, 2, provider, &mut configurations, &mut pending)
+                .unwrap();
+            if late_build_infos.iter().any(|&(late, item)| late == node && std::ptr::eq(item, provider)) {
+                assert!(pending);
+            }
+            return written.then_some(()).ok_or("selected_build_info_unadmitted_payload");
         }
         fields.write_selected_link_payload(
             &mut writer, node, 2, provider, &mut configurations, &mut budget,
         ).unwrap()
     }).collect();
+    for &(node, provider) in late_build_infos {
+        outcomes.push(fields.write_late_build_info(
+            &mut writer, &mut budget, (node, 2), provider, &mut configurations,
+        ).unwrap());
+    }
     ([
         writer.finish().unwrap(),
         configurations.finish(GraphReceiptVerb::Cquery).unwrap(),
@@ -1867,6 +1885,7 @@ fn cquery_receipt(
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
+    let mut build_info_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
     let mut has_sealed_rust_payload = false;
     let mut provider_omissions = ProviderOmissions::default();
@@ -1940,6 +1959,7 @@ fn cquery_receipt(
                 has_sealed_rust_payload |= rust_payload && provider.original_origin().is_some();
                 continue;
             }
+            let mut pending_build_info = false;
             if provider_identities
                 .write(|writer| {
                     if let ProviderValue::Occurrence(provider) = provider {
@@ -1949,8 +1969,12 @@ fn cquery_receipt(
                             ordinal,
                             provider,
                             &mut configurations,
+                            &mut pending_build_info,
                         )? {
                             return Ok(true);
+                        }
+                        if pending_build_info {
+                            return Ok(false);
                         }
                         if let Some(archive) =
                             sealed_crate_fields.capture_allocator_archive(provider)?
@@ -1975,6 +1999,10 @@ fn cquery_receipt(
                 .map_err(|error| artifact_depsets.registration_failure(error))?
             {
                 unprojected -= 1;
+                continue;
+            }
+            if pending_build_info {
+                mark_pending(&mut build_info_pending, index as usize);
                 continue;
             }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
@@ -2292,6 +2320,45 @@ fn cquery_receipt(
             })? {
                 Ok(()) => provider_payloads_unprojected -= 1,
                 Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
+            }
+        }
+    }
+    if build_info_pending.iter().any(|&word| word != 0) {
+        let mut limit = source_writer_exhausted || sealed_crate_fields.optional_writer_exhausted();
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            if !is_pending(&build_info_pending, node) {
+                continue;
+            }
+            let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
+                .find(|(_, (identity, _))| is_build_info(identity))
+                .expect("pending BuildInfo slot is unchanged");
+            let ProviderValue::Occurrence(provider) = provider else {
+                unreachable!("a pending BuildInfo is a sealed occurrence");
+            };
+            let result = if limit {
+                Err("selected_build_info_prior_optional_limit")
+            } else {
+                provider_identities.write(|writer| {
+                    sealed_crate_fields.write_late_build_info(
+                        writer,
+                        &mut link_payload_budget,
+                        (node as u32, slot),
+                        provider,
+                        &mut configurations,
+                    )
+                })?
+            };
+            match result {
+                Ok(()) => provider_payloads_unprojected -= 1,
+                Err(reason) => {
+                    limit |= matches!(reason,
+                        "selected_build_info_late_row_limit"
+                            | "selected_build_info_late_visit_limit"
+                            | "selected_build_info_late_byte_limit"
+                            | CC_INFO_CONFIGURATION_WORK_LIMIT
+                    );
+                    provider_omissions.record(node, slot, identity, reason);
+                }
             }
         }
     }

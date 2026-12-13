@@ -504,6 +504,23 @@ pub(super) struct CcInfos {
     writer_refusal: Option<&'static str>,
 }
 
+pub(super) fn check_definition_scratch(
+    capacity: usize,
+) -> Result<(), GraphReceiptError> {
+    Definitions::storage_bytes_for_capacity(capacity)
+        .zip(GroupSets::storage_bytes_for_capacity(capacity))
+        .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
+        .and_then(|((definitions, groups), files)| {
+            // Group validation ends before a BuildInfo body is written.
+            let pending = super::super::LATE_BUILD_INFO_PROOF_STORAGE
+                + super::super::LATE_RUST_PROOF_STORAGE;
+            definitions.checked_add(groups.max(files))?.checked_add(pending)
+        })
+        .filter(|&bytes| bytes <= MAX_SCRATCH)
+        .map(|_| ())
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+}
+
 fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
     *work = work.checked_sub(count).ok_or(WALK_WORK)?;
     Ok(())
@@ -554,24 +571,7 @@ impl CcInfos {
         if initial > capacity || !Definitions::same_reserved_index_capacity(initial, capacity) {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
-        Definitions::storage_bytes_for_capacity(capacity)
-            .zip(GroupSets::storage_bytes_for_capacity(capacity))
-            .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
-            .and_then(|((definitions, groups), files)| {
-                // Group validation ends before the optional writer visits
-                // BuildInfo definitions, one body at a time.
-                definitions.checked_add(groups.max(files))
-            })
-            .and_then(|bytes| {
-                let pending = if capacity > initial {
-                    super::super::LATE_RUST_PROOF_STORAGE
-                } else {
-                    0
-                };
-                bytes.checked_add(pending)
-            })
-            .filter(|&bytes| bytes <= MAX_SCRATCH)
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        check_definition_scratch(capacity)?;
         Ok(Self {
             nodes: Definitions::with_capacity(capacity),
             definition_limit: initial,

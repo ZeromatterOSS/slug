@@ -50,6 +50,7 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
+pub(super) use build_info::is_build_info;
 pub(super) use cc_info::{is_late_candidate, is_selected_link_payload, selected_rust_payload_kind};
 
 #[derive(Clone, Copy)]
@@ -247,11 +248,9 @@ impl SealedCrateFields {
         ordinal: usize,
         provider: &ProviderOccurrence,
         configurations: &mut ReceiptConfigurations,
+        pending_dag: &mut bool,
     ) -> Result<bool, GraphReceiptError> {
-        use super::build_info_shapes::PROVIDERS_SOURCE;
-        if !provider.identity().user_id().is_some_and(|id| {
-            id.source_label() == PROVIDERS_SOURCE && id.exported_name() == "BuildInfo"
-        }) {
+        if !is_build_info(provider.identity()) {
             return Ok(false);
         }
         let Some(origin) = provider.original_origin() else {
@@ -263,13 +262,68 @@ impl SealedCrateFields {
             self.0 = Some(Originals::new()?);
         }
         let originals = self.0.as_mut().expect("original proof bank admitted");
-        let Some(body) = build_info::BuildInfoBody::capture(originals, origin)? else {
+        let Some(body) = build_info::BuildInfoBody::capture_selected(originals, origin, pending_dag)? else {
             return Ok(false);
         };
         super::native_payloads::write_slot(writer, 11, node, ordinal, |value| {
             body.write(value, configurations, None)
         })?;
         Ok(true)
+    }
+
+    pub(super) fn write_late_build_info(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        provider: &ProviderOccurrence,
+        configs: &mut ReceiptConfigurations,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        const UNPROVED: GraphReceiptError =
+            GraphReceiptError::Unsupported("selected_build_info_late_unproved");
+        if !is_build_info(provider.identity()) {
+            return Err(GraphReceiptError::Unsupported("invalid late BuildInfo identity"));
+        }
+        let origin = provider.original_origin().ok_or(
+            GraphReceiptError::Unsupported("missing late BuildInfo original"),
+        )?;
+        if self.1.is_none() {
+            cc_info::check_definition_scratch(0)?;
+        }
+        let originals = self.0.as_mut().expect("deferred BuildInfo has a baseline original");
+        originals.resolver.open_reserved_ordinal_prefix(CC_ORIGINALS).map_err(descriptor_error)?;
+        let checkpoint = originals.ordinal_checkpoint();
+        let before = writer.finished_usage()?;
+        let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        let result = writer.try_record_within(11, *budget, |row| {
+            super::native_payloads::write_slot_fields(row, node, slot, |value| {
+                let body = build_info::AdmittedBuildInfoBody::capture(originals, origin)?
+                    .ok_or(UNPROVED)?;
+                body.write(value, configs)
+            })
+        });
+        if !matches!(result, Ok(Ok(()))) {
+            originals.discard_ordinals_after(checkpoint);
+        }
+        match result {
+            Ok(Ok(())) => {
+                let after = writer.finished_usage()?;
+                budget.0 -= after.0 - before.0;
+                budget.1 -= after.1 - before.1;
+                Ok(Ok(()))
+            }
+            Ok(Err(limit)) => Ok(Err(match limit {
+                GraphReceiptLimit::Rows => "selected_build_info_late_row_limit",
+                GraphReceiptLimit::Visits => "selected_build_info_late_visit_limit",
+                GraphReceiptLimit::Bytes => "selected_build_info_late_byte_limit",
+                GraphReceiptLimit::Depth => "selected_build_info_late_depth_limit",
+            })),
+            Err(UNPROVED) => Ok(Err("selected_build_info_late_unproved")),
+            Err(GraphReceiptError::Unsupported(
+                reason @ (super::CC_INFO_CONFIGURATION_UNAVAILABLE | super::CC_INFO_CONFIGURATION_WORK_LIMIT),
+            )) => Ok(Err(reason)),
+            Err(cause) => Err(cause),
+        }
     }
 
     pub(super) fn capture_allocator_archive(
@@ -1134,7 +1188,7 @@ mod tests {
                     ]);
                 let provider = arena.value(build).unwrap().project_provider(fields).unwrap();
                 if !shared
-                    .write_selected_build_info(&mut writer, 7, 3, &provider, &mut configurations)
+                    .write_selected_build_info(&mut writer, 7, 3, &provider, &mut configurations, &mut false)
                     .unwrap()
                 {
                     return None;
@@ -1208,6 +1262,7 @@ mod tests {
                 3,
                 &provider,
                 &mut ReceiptConfigurations::default(),
+                &mut false,
             )
             .unwrap());
         assert_eq!(writer.finish().unwrap().rows, 0);

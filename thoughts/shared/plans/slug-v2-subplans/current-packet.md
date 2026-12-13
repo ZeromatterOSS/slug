@@ -94,7 +94,7 @@ O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurati
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
 Retained Aquery clears adoption, Source selection and File mutation. On `e3c90ae61`, `SealArchiveOverlay` helper admission is 12,984 bytes short. Eleven O3 controls pass for sparse mirror charging, streamed proc verification, libc action peaks and actual overlay sealing. Installed retry remains open.
-O3 Cquery matches Bazel's 18,006 nodes and 68,895 edges in five configurations, and the action check pairs 4,027 actions. `e3c90ae61` restores 3,025 typed omissions with identical ordinary output. Fresh Query handles 6,757 needs within 1,200.48 s and has no terminal. Eight O3 checks cover shared mapping, load and label backing under the existing budgets.
+O3 Cquery matches Bazel's 18,006 nodes and 68,895 edges in five configurations. The action check pairs 4,027 actions. Baseline priority restores 3,025 omissions. Two pinned O3 checks cover late transitive BuildInfo under the same budgets. Fresh Query handles 7,167 needs with 3,784 cursor appends and 14,723 graph hits before its 1,200.48 s deadline.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
