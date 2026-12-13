@@ -14,6 +14,21 @@ struct Pin {
     file: File,
     _credit: resources::ResourceCredit,
 }
+impl Pin {
+    fn acquire(
+        resources: &Arc<RepositoryRootResources>,
+        open: impl FnOnce() -> io::Result<File>,
+    ) -> Result<Self, PhysicalRootError> {
+        // Only an FD is acquired here. The existing worker control covers
+        // the inline local; collection and spawn pay their owning tables.
+        let credit = resources.reserve(0, 1, 0)?;
+        Ok(Self {
+            file: open()?,
+            _credit: credit,
+        })
+    }
+}
+
 struct Row {
     row: wire::MirrorEntry,
     pin: Option<Pin>,
@@ -261,21 +276,21 @@ impl HostMirror {
                 .checked_add(name.len())
                 .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                 .ok_or(PhysicalRootError::Resource)?;
-            let credit = resources.reserve(MIRROR_PIN_BYTES, 1, 0)?;
-            let raw = unsafe {
-                libc::openat(
-                    root.as_raw_fd(),
-                    entry.as_ptr(),
-                    libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                )
-            };
-            if raw < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            let pin = Pin {
-                file: unsafe { File::from_raw_fd(raw) },
-                _credit: credit,
-            };
+            let pin = Pin::acquire(resources, || {
+                let raw = unsafe {
+                    libc::openat(
+                        root.as_raw_fd(),
+                        entry.as_ptr(),
+                        libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    )
+                };
+                if raw < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Successful openat transfers ownership of this FD.
+                Ok(unsafe { File::from_raw_fd(raw) })
+            })?;
+            let raw = pin.file.as_raw_fd();
             let frame = stat(pin.file.as_fd())?;
             let kind = frame.st_mode & libc::S_IFMT;
             if !matches!(kind, libc::S_IFDIR | libc::S_IFREG | libc::S_IFLNK) {
@@ -1090,6 +1105,75 @@ mod metadata_budget_tests {
         assert_eq!(spawn_action_bytes(4 + 1 + 12 + 3, false).unwrap(), 4096);
     }
 
+    fn stage_fixture_row(
+        bank: &Arc<RepositoryRootResources>,
+        staged: &mut MirrorRows<'_>,
+        wire::MirrorEntry { name, source }: wire::MirrorEntry,
+    ) -> Row {
+        let name = staged.copy(&name).unwrap();
+        let (source, pin) = match source {
+            wire::MirrorSource::Bind { .. } => {
+                // Exercise pin custody without dispatching synthetic rows.
+                let pin = Pin::acquire(bank, || File::open("/dev/null")).unwrap();
+                (source, Some(pin))
+            }
+            wire::MirrorSource::Symlink(link) => {
+                (wire::MirrorSource::Symlink(staged.copy(&link).unwrap()), None)
+            }
+        };
+        Row { row: wire::MirrorEntry { name, source }, pin }
+    }
+
+    #[test]
+    fn mirror_pin_custody_clears_the_416_byte_growth_with_371_bytes_left() {
+        const LIMIT: usize = 512 * 1024 * 1024;
+        const OLD_HEADROOM: usize = 371;
+        let mode = RunMode::InitializeSelectedRuntime;
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(LIMIT, CONTROL_FDS + 3, mode.temporary_backing())
+                .unwrap(),
+        )
+        .unwrap();
+        let before = bank.snapshot();
+        let mut credit = bank
+            .reserve_process_temporary(SPARSE_METADATA_CONTROL_BYTES, CONTROL_FDS, mode)
+            .unwrap();
+        let captures = capture::Captures::new(&bank, mode).unwrap();
+        let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
+        let mut rows = small_metadata_mirror_rows().into_iter();
+        for _ in 0..2 {
+            let row = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
+            assert!(row.pin.is_some());
+            staged.push(row).unwrap();
+        }
+        let third = stage_fixture_row(&bank, &mut staged, rows.next().unwrap());
+        assert!(third.pin.is_some());
+        assert_eq!(staged.rows.capacity(), 2);
+        let growth = 4 * size_of::<Row>();
+        assert_eq!(growth, 416);
+        let retired = 3 * MIRROR_PIN_BYTES;
+        let pressure = bank
+            .reserve(LIMIT - bank.snapshot().retained_bytes - OLD_HEADROOM - retired, 0, 0)
+            .unwrap();
+        let duplicate = bank.reserve(retired, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve(growth, 0, 0),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested: 416, limit,
+            }) if limit - used == 371
+        ));
+        drop(duplicate);
+        staged.push(third).unwrap();
+        assert_eq!(staged.rows.capacity(), 4);
+        assert_eq!(bank.snapshot().native_fds, CONTROL_FDS + 3);
+        drop(staged);
+        drop((captures, credit, pressure));
+        let after = bank.snapshot();
+        assert_eq!(before.retained_bytes, after.retained_bytes);
+        assert_eq!(before.native_fds, after.native_fds);
+        assert_eq!(before.backing_bytes, after.backing_bytes);
+    }
+
     #[test]
     fn sparse_closed_metadata_launch_fits_observed_headroom_through_spawn() {
         const LIMIT: usize = 512 * 1024 * 1024;
@@ -1119,46 +1203,21 @@ mod metadata_budget_tests {
 
         let fixed = SPARSE_METADATA_CONTROL_BYTES;
         assert_eq!(fixed, 702_464);
-        let boundary = bank.reserve(HEADROOM - fixed, 0, 0).unwrap();
-        let excess = bank.reserve(1, 0, 0).unwrap();
-        assert!(matches!(
-            bank.reserve_process_temporary(fixed, CONTROL_FDS, mode),
-            Err(PhysicalRootError::ResourceLimit {
-                bank: NativeResourceBank::RetainedBytes, used, requested, limit
-            }) if used + requested == limit + 1 && requested == fixed as u64
-        ));
-        drop(excess);
-        let exact = bank.reserve_process_temporary(fixed, CONTROL_FDS, mode).unwrap();
-        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
-        drop((exact, boundary));
-
         let mut credit = bank
             .reserve_process_temporary(fixed, CONTROL_FDS, mode)
             .unwrap();
         let captures = capture::Captures::new(&bank, mode).unwrap();
         let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
-        for wire::MirrorEntry { name, source } in small_metadata_mirror_rows() {
-            let name = staged.copy(&name).unwrap();
-            let (source, pin) = match source {
-                wire::MirrorSource::Bind { .. } => {
-                    // Only pin ownership is exercised; this accounting
-                    // fixture never dispatches these synthetic mirror rows.
-                    let pin_credit = bank.reserve(MIRROR_PIN_BYTES, 1, 0).unwrap();
-                    let pin = Pin {
-                        file: File::open("/dev/null").unwrap(),
-                        _credit: pin_credit,
-                    };
-                    (source, Some(pin))
-                }
-                wire::MirrorSource::Symlink(link) => {
-                    (wire::MirrorSource::Symlink(staged.copy(&link).unwrap()), None)
-                }
-            };
-            staged.push(Row { row: wire::MirrorEntry { name, source }, pin }).unwrap();
+        for row in small_metadata_mirror_rows() {
+            let row = stage_fixture_row(&bank, &mut staged, row);
+            staged.push(row).unwrap();
         }
         assert_eq!(staged.rows.capacity(), 32);
         let (mirror, rows) = staged.finish().unwrap();
         assert_eq!((mirror.pins.capacity(), rows.capacity()), (BINDS, 18));
+        // The last growth holds 16 + 32 rows and 17 names/targets. It
+        // exceeds the overlap of the 32 staging and two final tables.
+        assert_eq!(bank.snapshot().peak_retained_bytes, OCCUPIED + fixed + 5_628);
         let strings = rows.iter().map(|row| {
             row.name.to_bytes_with_nul().len()
                 + match &row.source {
@@ -1193,6 +1252,7 @@ mod metadata_budget_tests {
         let scratch = bank.reserve(quote, 0, 0).unwrap();
         let spawning = bank.snapshot();
         assert_eq!(spawning.retained_bytes, before_spawn.retained_bytes + 4_096);
+        assert_eq!(spawning.peak_retained_bytes, OCCUPIED + fixed + 12_800);
         assert!(spawning.retained_bytes < LIMIT);
         drop(scratch);
 
@@ -1210,7 +1270,21 @@ mod metadata_budget_tests {
         drop(one);
         let scratch = bank.reserve(quote, 0, 0).unwrap();
         assert_eq!(bank.snapshot().retained_bytes, LIMIT);
-        drop((scratch, exact_fill, argv, wire, mirror, plan, inherited, captures, credit, pressure));
+        drop((scratch, exact_fill, argv, wire, mirror, plan, inherited, captures, credit));
+
+        let boundary = bank.reserve(HEADROOM - fixed, 0, 0).unwrap();
+        let excess = bank.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve_process_temporary(fixed, CONTROL_FDS, mode),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested, limit
+            }) if used + requested == limit + 1 && requested == fixed as u64
+        ));
+        drop(excess);
+        let exact = bank.reserve_process_temporary(fixed, CONTROL_FDS, mode).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        drop((exact, boundary));
+        drop(pressure);
         let retired = bank.snapshot();
         assert_eq!(retired.retained_bytes, baseline.retained_bytes);
         assert_eq!(retired.native_fds, baseline.native_fds);
