@@ -244,18 +244,97 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     Ok(())
 }
 
-struct ProcMount {
-    ordinal: usize,
-    path: CString,
+// Paths and their fixed offset/length/original-order rows share one heap
+// allocation. An accepted proc row contains at least seven field separators,
+// an ID, a dash and "proc" aside from the mount path. Decoding never expands
+// that path, and the stored row and NUL use only nine of those wire bytes.
+pub(super) const PROC_MOUNT_HEAP_BYTES: usize = MOUNTINFO_BYTES;
+// Preserve the non-proc part of the original two-table control allowance.
+pub(super) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize = MOUNTINFO_BYTES
+    + wire::MOUNTINFO_ROWS * (1 + size_of::<usize>() + 2 * size_of::<CString>());
+const _: () = assert!(PRIOR_PROC_MOUNT_HEAP_BYTES < 384 * 1024);
+
+const PROC_MOUNT_ROW_BYTES: usize = 8;
+type ProcMountRow = [u8; PROC_MOUNT_ROW_BYTES];
+const _: () = assert!(MOUNT_PATH_BYTES < u16::MAX as usize);
+const _: () = assert!(wire::MOUNTINFO_ROWS <= u16::MAX as usize);
+const _: () = assert!(PROC_MOUNT_HEAP_BYTES <= u32::MAX as usize);
+
+struct ProcMounts {
+    bytes: Vec<u8>,
+    path_bytes: usize,
+    rows: usize,
 }
 
-// Decode counts each stored path's bytes once. The compacted mask prefix
-// remains in its original backing, and the second scan uses only stack scratch.
-pub(super) const PROC_MOUNT_HEAP_BYTES: usize =
-    MOUNTINFO_BYTES + wire::MOUNTINFO_ROWS * (1 + size_of::<ProcMount>());
-pub(super) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize =
-    PROC_MOUNT_HEAP_BYTES + wire::MOUNTINFO_ROWS * size_of::<CString>();
-const _: () = assert!(PRIOR_PROC_MOUNT_HEAP_BYTES < 384 * 1024);
+impl ProcMounts {
+    fn new() -> Result<Self> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(PROC_MOUNT_HEAP_BYTES)
+            .map_err(|_| invalid(3))?;
+        if bytes.capacity() != PROC_MOUNT_HEAP_BYTES {
+            return Err(invalid(3));
+        }
+        bytes.resize(PROC_MOUNT_HEAP_BYTES, 0);
+        Ok(Self {
+            bytes,
+            path_bytes: 0,
+            rows: 0,
+        })
+    }
+
+    fn push(&mut self, path: &CStr) -> Result<()> {
+        if self.rows == wire::MOUNTINFO_ROWS || path.to_bytes().len() > MOUNT_PATH_BYTES {
+            return Err(invalid(3));
+        }
+        let path = path.to_bytes_with_nul();
+        let start = self.path_bytes;
+        let end = start + path.len();
+        let row_start = self.bytes.len() - (self.rows + 1) * PROC_MOUNT_ROW_BYTES;
+        if end > row_start {
+            return Err(invalid(3));
+        }
+        self.bytes[start..end].copy_from_slice(path);
+        let row = &mut self.bytes[row_start..row_start + PROC_MOUNT_ROW_BYTES];
+        row[..4].copy_from_slice(&(start as u32).to_le_bytes());
+        row[4..6].copy_from_slice(&(path.len() as u16).to_le_bytes());
+        row[6..].copy_from_slice(&(self.rows as u16).to_le_bytes());
+        self.path_bytes = end;
+        self.rows += 1;
+        Ok(())
+    }
+
+    fn sorted(&mut self) -> (&[u8], &mut [ProcMountRow]) {
+        let row_start = self.bytes.len() - self.rows * PROC_MOUNT_ROW_BYTES;
+        let (paths, rows) = self.bytes.split_at_mut(row_start);
+        let (rows, tail) = rows.as_chunks_mut::<PROC_MOUNT_ROW_BYTES>();
+        debug_assert!(tail.is_empty());
+        rows.sort_unstable_by_key(|row| (proc_mount_length(row), proc_mount_ordinal(row)));
+        (&paths[..self.path_bytes], rows)
+    }
+}
+
+fn proc_mount_length(row: &ProcMountRow) -> usize {
+    u16::from_le_bytes([row[4], row[5]]) as usize
+}
+
+fn proc_mount_ordinal(row: &ProcMountRow) -> u16 {
+    u16::from_le_bytes([row[6], row[7]])
+}
+
+fn proc_mount_path<'a>(paths: &'a [u8], row: &ProcMountRow) -> &'a [u8] {
+    let start = u32::from_le_bytes([row[0], row[1], row[2], row[3]]) as usize;
+    &paths[start..start + proc_mount_length(row)]
+}
+
+fn proc_mount_cstr<'a>(paths: &'a [u8], row: &ProcMountRow) -> Result<&'a CStr> {
+    CStr::from_bytes_with_nul(proc_mount_path(paths, row)).map_err(|_| invalid(3))
+}
+
+fn proc_mount_covers(paths: &[u8], row: &ProcMountRow, path: &[u8]) -> bool {
+    let parent = proc_mount_path(paths, row);
+    beneath(path, &parent[..parent.len() - 1])
+}
 
 fn decode_mount_path_into<'a>(
     bytes: &[u8],
@@ -486,15 +565,6 @@ fn visit_proc_mounts(
     }
 }
 
-fn mount_table<T>(count: usize) -> Result<Vec<T>> {
-    let mut entries = Vec::new();
-    entries.try_reserve_exact(count).map_err(|_| invalid(3))?;
-    if entries.capacity() != count {
-        return Err(invalid(3));
-    }
-    Ok(entries)
-}
-
 fn mountinfo() -> Result<File> {
     File::open("/proc/self/mountinfo").map_err(|e| failure(3, e))
 }
@@ -512,30 +582,26 @@ fn protect_proc() -> Result<()> {
         return Err(invalid(3));
     }
     let private = mount_id(c"/proc")?;
-    let mut mounts = mount_table(wire::MOUNTINFO_ROWS)?;
+    let mut mounts = ProcMounts::new()?;
     let mut seen_private = false;
     visit_proc_mounts(mountinfo()?, |id, path| {
         if id == private && path == c"/proc" {
             seen_private = true;
         } else {
-            mounts.push(ProcMount {
-                ordinal: mounts.len(),
-                path: path.to_owned(),
-            });
+            mounts.push(path)?;
         }
         Ok(())
     })?;
     if !seen_private {
         return Err(invalid(3));
     }
-    // Sort stably by path length without a second allocation.
-    mounts.sort_unstable_by_key(|row| (row.path.as_bytes().len(), row.ordinal));
+    let (paths, rows) = mounts.sorted();
     let mut kept = 0;
-    for next in 0..mounts.len() {
-        let path = &mounts[next].path;
-        if mounts[..kept]
+    for next in 0..rows.len() {
+        let path = proc_mount_cstr(paths, &rows[next])?;
+        if rows[..kept]
             .iter()
-            .any(|mask| beneath(path.as_bytes(), mask.path.as_bytes()))
+            .any(|mask| proc_mount_covers(paths, mask, path.to_bytes()))
         {
             continue;
         }
@@ -557,10 +623,10 @@ fn protect_proc() -> Result<()> {
         tmpfs(path, 4096, 16)?;
         // Only swap with an already processed row. The sorted encounter
         // order and the covering mount chosen for each path are unchanged.
-        mounts.swap(kept, next);
+        rows.swap(kept, next);
         kept += 1;
     }
-    mounts.truncate(kept);
+    let masks = &rows[..kept];
     attributes(c"/proc", true, RO | NOSUID | NODEV | NOEXEC, 0)?;
     // Covered lower proc mounts may remain in mountinfo. Every visible alias
     // must resolve through its actual covering tmpfs, not a path-only allowlist.
@@ -572,9 +638,9 @@ fn protect_proc() -> Result<()> {
         if id == private && path == c"/proc" {
             return Ok(());
         }
-        if let Some(slot) = mounts
+        if let Some(slot) = masks
             .iter()
-            .position(|mask| beneath(path.to_bytes(), mask.path.as_bytes()))
+            .position(|mask| proc_mount_covers(paths, mask, path.to_bytes()))
         {
             covering[count] = u16::try_from(slot).expect("bounded proc masks");
         }
@@ -582,8 +648,8 @@ fn protect_proc() -> Result<()> {
         Ok(())
     })?;
     for &slot in &covering[..count] {
-        let mask = mounts.get(usize::from(slot)).ok_or_else(|| invalid(3))?;
-        if fs(&mask.path)?.f_type != libc::TMPFS_MAGIC {
+        let mask = masks.get(usize::from(slot)).ok_or_else(|| invalid(3))?;
+        if fs(proc_mount_cstr(paths, mask)?)?.f_type != libc::TMPFS_MAGIC {
             return Err(invalid(3));
         }
     }
@@ -958,6 +1024,42 @@ mod proc_mount_stream_tests {
         })
         .unwrap();
         assert_eq!(next, 31);
+    }
+
+    #[test]
+    fn packed_proc_mounts_fit_the_maximum_stream_without_losing_occurrences() {
+        let mut input = format!("2    /{}  - proc\n", "x".repeat(113))
+            .as_bytes()
+            .repeat(wire::MOUNTINFO_ROWS);
+        assert_eq!(input.len(), MOUNTINFO_BYTES);
+        let mut table = ProcMounts::new().unwrap();
+        visit_proc_mounts(Fragmented(&input, 257, true), |_, path| table.push(path)).unwrap();
+        assert_eq!(table.bytes.capacity(), PROC_MOUNT_HEAP_BYTES);
+        let (paths, rows) = table.sorted();
+        assert_eq!(rows.len(), wire::MOUNTINFO_ROWS);
+        assert_eq!(paths.len(), rows.len() * 115);
+        for (ordinal, row) in rows.iter().enumerate() {
+            let path = proc_mount_cstr(paths, row).unwrap().to_bytes();
+            assert_eq!(path.first(), Some(&b'/'));
+            assert_eq!(path.len(), 114);
+            assert!(path[1..].iter().all(|&byte| byte == b'x'));
+            assert_eq!(usize::from(proc_mount_ordinal(row)), ordinal);
+        }
+        input.push(b' ');
+        assert!(visit_proc_mounts(Fragmented(&input, 257, false), |_, _| Ok(())).is_err());
+        let too_many = b"2    /alias  - proc\n".repeat(wire::MOUNTINFO_ROWS + 1);
+        assert!(visit_proc_mounts(too_many.as_slice(), |_, _| Ok(())).is_err());
+
+        let original = b"2    /a/child  - proc\n3    /b  - proc\n4    /a  - proc";
+        let mut table = ProcMounts::new().unwrap();
+        visit_proc_mounts(original.as_slice(), |_, path| table.push(path)).unwrap();
+        let (paths, rows) = table.sorted();
+        assert_eq!(
+            rows.iter().map(proc_mount_ordinal).collect::<Vec<_>>(),
+            [1, 2, 0],
+        );
+        assert!(proc_mount_covers(paths, &rows[1], b"/a/child"));
+        assert!(!proc_mount_covers(paths, &rows[1], b"/ab/child"));
     }
 
     #[test]

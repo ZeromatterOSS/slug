@@ -172,17 +172,11 @@ const PROC_HEAP_BYTES: usize = super::mount_lease::helper::PROC_MOUNT_HEAP_BYTES
 // Keep the full previous non-proc residual, including worker/oneshot control,
 // fixed helper scaffolding, and short paths. The mirror tables/pins, mode
 // wire, argv, spawn action peak, and stream capture have independent charges.
-const SEAL_CONTROL_RESIDUAL_BYTES: usize = FIXED_CONTROL_BYTES - PRIOR_PROC_HEAP_BYTES;
-const _: () = assert!(SEAL_CONTROL_RESIDUAL_BYTES >= 128 * 1024);
-const SPARSE_SEAL_CONTROL_BYTES: usize = THREAD_STACK + SEAL_CONTROL_RESIDUAL_BYTES + PROC_HEAP_BYTES;
+const METADATA_CONTROL_RESIDUAL_BYTES: usize = FIXED_CONTROL_BYTES - PRIOR_PROC_HEAP_BYTES;
+const _: () = assert!(METADATA_CONTROL_RESIDUAL_BYTES >= 128 * 1024);
+const SPARSE_METADATA_CONTROL_BYTES: usize =
+    THREAD_STACK + METADATA_CONTROL_RESIDUAL_BYTES + PROC_HEAP_BYTES;
 
-fn sparse_metadata_control_bytes(mode: RunMode) -> usize {
-    if mode == RunMode::SealArchiveOverlay {
-        SPARSE_SEAL_CONTROL_BYTES
-    } else {
-        POST_REAP_CONTROL_BYTES
-    }
-}
 fn control_bytes(mode: RunMode) -> usize {
     POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
 }
@@ -211,7 +205,7 @@ fn launch_control_bytes(launch: &impl ProcessLaunch, mode: RunMode, launcher: &P
         // Closed metadata collection grows the same credit before allocating
         // each actual mirror row, while the fixed owner is already funded.
         return if spawn::SPARSE_METADATA_SUPPORTED {
-            sparse_metadata_control_bytes(mode)
+            SPARSE_METADATA_CONTROL_BYTES
         } else {
             METADATA_COLLECTION_BYTES
         };
@@ -1046,7 +1040,7 @@ fn drive<L: ProcessLaunch>(
         let allowance = if sparse {
             match spawn::closed_metadata_plan_bytes(paths, &rows, platform.launcher_path()) {
                 Some(allowance) => {
-                    control_bytes = sparse_metadata_control_bytes(mode);
+                    control_bytes = SPARSE_METADATA_CONTROL_BYTES;
                     allowance
                 }
                 None => mode.plan_retained_bytes(),

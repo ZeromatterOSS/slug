@@ -1093,10 +1093,10 @@ mod metadata_budget_tests {
     #[test]
     fn sparse_closed_metadata_launch_fits_observed_headroom_through_spawn() {
         const LIMIT: usize = 512 * 1024 * 1024;
-        const OCCUPIED: usize = 536_095_955;
-        const HEADROOM: usize = 774_957;
+        const OCCUPIED: usize = 536_141_611;
+        const HEADROOM: usize = LIMIT - OCCUPIED;
         const BINDS: usize = 12;
-        let mode = RunMode::SealArchiveOverlay;
+        let mode = RunMode::InitializeSelectedRuntime;
         let bank = RepositoryRootResources::new(
             RepositoryRootResourceLimits::new(
                 LIMIT, CONTROL_FDS + 3 * BINDS, mode.temporary_backing(),
@@ -1111,14 +1111,14 @@ mod metadata_budget_tests {
             bank.reserve_process_temporary(POST_REAP_CONTROL_BYTES, CONTROL_FDS, mode),
             Err(PhysicalRootError::ResourceLimit {
                 bank: NativeResourceBank::RetainedBytes,
-                used: 536_095_955,
+                used: 536_141_611,
                 requested: 786_432,
                 limit: 536_870_912,
             })
         ));
 
-        let fixed = sparse_metadata_control_bytes(mode);
-        assert_eq!(fixed, POST_REAP_CONTROL_BYTES - wire::MOUNTINFO_ROWS * size_of::<CString>());
+        let fixed = SPARSE_METADATA_CONTROL_BYTES;
+        assert_eq!(fixed, 702_464);
         let boundary = bank.reserve(HEADROOM - fixed, 0, 0).unwrap();
         let excess = bank.reserve(1, 0, 0).unwrap();
         assert!(matches!(
@@ -1171,7 +1171,10 @@ mod metadata_budget_tests {
             fixed + strings + BINDS * size_of::<Pin>()
                 + rows.len() * size_of::<wire::MirrorEntry>()
         );
-        let plan = closed_plan(rows);
+        let mut plan = closed_plan(rows);
+        plan.mode = mode;
+        plan.display = CString::new(wire::SELECTED_RUNTIME_ROOT).unwrap();
+        plan.cwd = plan.display.clone();
         let platform = platform();
         let allowance =
             closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
