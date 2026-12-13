@@ -20,12 +20,12 @@ roll back, with 46,744 charged to definition refusals and 281 extra index
 probes. The prior CcInfo order trial raised total omissions to 2,866 at
 `ae979e9b0`. The original order is restored at `34b779406`.
 
-Retained O3 Aquery at `6b84c7f30` reaches trusted Delete index 2 at 397.20 s.
-SelectedSources needs 583,128 bytes with 564,400 free, before Delete apply.
-Earlier runs refused request comparison at `488c76133` and filesystem replay
-at `ae979e9b0`. The supervised scope retires and restores the original root.
-Qualify the command's source-selection comparison and remaining typed fields
-before the isolated REAPI fixed point.
+Installed O3 Aquery at `0550e7009` completes in 1,451.24 s from a fresh
+managed daemon and emits all 4,027 action declarations. It passes the former
+Delete source-selection boundary and commits the 319-line Rustc parameter and
+crate-root projections. Strict coverage still needs 1,073 authored Spawn
+recipes, eight BuildInfo callbacks and eight other action fields. The
+supervised scope retires and restores the original output root.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
