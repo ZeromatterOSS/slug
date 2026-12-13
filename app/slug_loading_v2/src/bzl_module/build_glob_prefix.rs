@@ -18,6 +18,24 @@ const SLOTS: usize = 1024;
 const MAX_ROWS: usize = 64;
 const MAX_RETAINED_ENTRY: usize = 128 * 1024;
 const ADDRESS_SLOTS: usize = 2048;
+const ADDRESS_BYTES: usize = ADDRESS_SLOTS * std::mem::size_of::<*const ()>();
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub(crate) enum AdmissionRefusal {
+    Shape,
+    Slot,
+    Budget,
+    FullBody,
+    Allocation,
+    Cached,
+    Busy,
+    Retired,
+}
+
+impl AdmissionRefusal {
+    pub(crate) const COUNT: usize = Self::Retired as usize + 1;
+}
 
 #[derive(Debug, Allocative)]
 pub(crate) struct BuildGlobPrefixMemo {
@@ -28,6 +46,10 @@ pub(crate) struct BuildGlobPrefixMemo {
 #[derive(Debug, Allocative)]
 struct Slots {
     rows: Vec<Option<BudgetedImageBlock<Prefix>>>,
+    // Inline storage paid by the memo block. Lookup uses the existing row
+    // even if a replacement failed or is being measured.
+    refused: [u64; SLOTS.div_ceil(64)],
+    measuring: [u64; SLOTS.div_ceil(64)],
     _credit: ImageDescriptorReservation,
 }
 
@@ -104,6 +126,8 @@ impl BuildGlobPrefixMemo {
                 budget,
                 rows: Mutex::new(Some(Slots {
                     rows,
+                    refused: [0; SLOTS.div_ceil(64)],
+                    measuring: [0; SLOTS.div_ceil(64)],
                     _credit: credit,
                 })),
             })
@@ -116,9 +140,12 @@ impl BuildGlobPrefixMemo {
     }
 
     #[cfg(test)]
-    pub(crate) fn exhaust_for_test(&self) -> ImageDescriptorReservation {
+    pub(crate) fn limit_measurement_for_test(
+        &self,
+        after_scratch: usize,
+    ) -> ImageDescriptorReservation {
         self.budget
-            .try_reserve(self.budget.limit_bytes() - self.usage())
+            .try_reserve(self.budget.limit_bytes() - self.usage() - ADDRESS_BYTES - after_scratch)
             .unwrap()
     }
 
@@ -164,87 +191,122 @@ impl BuildGlobPrefixMemo {
         input: &HostPackageAttemptInput<'_>,
         mapping: &Arc<RunfilesRepositoryMapping>,
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
-    ) -> Option<()> {
+    ) -> Result<(), AdmissionRefusal> {
+        use AdmissionRefusal::*;
+
+        let index = Self::slot(&input.package_identifier);
+        let (word, mask) = (index / 64, 1u64 << (index % 64));
+        {
+            let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
+            let slots = rows.as_mut().ok_or(Retired)?;
+            if slots.rows[index]
+                .as_ref()
+                .is_some_and(|old| old.get().package != input.package_identifier)
+            {
+                return Err(Slot);
+            }
+            if slots.refused[word] & mask != 0 {
+                return Err(Cached);
+            }
+            if slots.measuring[word] & mask != 0 {
+                return Err(Busy);
+            }
+            slots.measuring[word] |= mask;
+        }
+        // All work is synchronous and outside the lock. Do not retain the
+        // offered operands or evict an existing row on any failed attempt.
+        let candidate = self.measure_candidate(input, mapping, prepared);
+        let replaced = {
+            let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
+            let slots = rows.as_mut().ok_or(Retired)?;
+            slots.measuring[word] &= !mask;
+            match candidate {
+                Ok(candidate) => slots.rows[index].replace(candidate),
+                Err(refused) => {
+                    slots.refused[word] |= mask;
+                    return Err(refused);
+                }
+            }
+        };
+        drop(replaced);
+        Ok(())
+    }
+
+    fn measure_candidate(
+        &self,
+        input: &HostPackageAttemptInput<'_>,
+        mapping: &Arc<RunfilesRepositoryMapping>,
+        prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
+    ) -> Result<BudgetedImageBlock<Prefix>, AdmissionRefusal> {
+        use AdmissionRefusal::*;
+
         if prepared.is_empty()
             || prepared.len() > MAX_ROWS
             || input.loaded_modules.len() > MAX_ROWS
             || prepared.values().any(|outcome| outcome.is_err())
         {
-            return None;
-        }
-        let index = Self::slot(&input.package_identifier);
-        let can_replace = |slots: &Slots| {
-            slots.rows[index]
-                .as_ref()
-                .is_none_or(|old| old.get().package == input.package_identifier)
-        };
-        if !can_replace(
-            self.rows
-                .lock()
-                .expect("BUILD glob prefix memo poisoned")
-                .as_ref()?,
-        ) {
-            return None;
+            return Err(Shape);
         }
         // Prepay the shallow allocations before copying. Shared input/result
         // owners still belong to this live driver until the final admission.
-        let shallow = input
-            .package_dir
-            .as_os_str()
-            .len()
-            .checked_add(input.build_file.as_os_str().len())?
-            .checked_add(prepared.len().checked_mul(std::mem::size_of::<(
-                HostGlobLoadingRequest,
-                HostGlobPrepared,
-            )>())?)?
-            .checked_add(
-                input
-                    .loaded_modules
-                    .len()
-                    .checked_mul(std::mem::size_of::<LoadOccurrence>())?,
-            )?;
-        let shallow = input
-            .loaded_modules
-            .iter()
-            .try_fold(shallow, |size, (raw, _)| size.checked_add(raw.len()))?;
-        let shallow = if let Some((name, version)) = &input.associated_module_metadata {
-            shallow
-                .checked_add(name.len())?
-                .checked_add(version.len())?
-        } else {
-            shallow
-        };
+        // Both row counts have already been checked against MAX_ROWS.
+        let rows =
+            prepared.len() * std::mem::size_of::<(HostGlobLoadingRequest, HostGlobPrepared)>();
+        let loads = input.loaded_modules.len() * std::mem::size_of::<LoadOccurrence>();
+        let shallow = [
+            rows,
+            loads,
+            input.package_dir.as_os_str().len(),
+            input.build_file.as_os_str().len(),
+        ]
+        .into_iter()
+        .chain(input.loaded_modules.iter().map(|(raw, _)| raw.len()))
+        .chain(
+            input
+                .associated_module_metadata
+                .iter()
+                .flat_map(|(name, version)| [name.len(), version.len()]),
+        )
+        .try_fold(0usize, usize::checked_add)
+        .ok_or(Shape)?;
         if shallow > MAX_RETAINED_ENTRY {
-            return None;
+            return Err(Shape);
         }
-        let mut credit = self.budget.try_reserve(shallow).ok()?;
+        let mut credit = self.budget.try_reserve(shallow).map_err(|_| Budget)?;
         // Keep the measurement table outside the charged prefix and its loop.
-        let mut address_credit = self
-            .budget
-            .try_reserve(ADDRESS_SLOTS * std::mem::size_of::<*const ()>())
-            .ok()?;
+        let mut address_credit = self.budget.try_reserve(ADDRESS_BYTES).map_err(|_| Budget)?;
         let mut addresses = Vec::new();
-        addresses.try_reserve_exact(ADDRESS_SLOTS).ok()?;
+        addresses
+            .try_reserve_exact(ADDRESS_SLOTS)
+            .map_err(|_| Allocation)?;
         address_credit
             .try_grow((addresses.capacity() - ADDRESS_SLOTS) * std::mem::size_of::<*const ()>())
-            .ok()?;
+            .map_err(|_| Budget)?;
         addresses.resize(ADDRESS_SLOTS, std::ptr::null());
         let mut loads = Vec::new();
-        loads.try_reserve_exact(input.loaded_modules.len()).ok()?;
+        loads
+            .try_reserve_exact(input.loaded_modules.len())
+            .map_err(|_| Allocation)?;
         let mut requests = Vec::new();
-        requests.try_reserve_exact(prepared.len()).ok()?;
+        requests
+            .try_reserve_exact(prepared.len())
+            .map_err(|_| Allocation)?;
         let extra_load = (loads.capacity() - input.loaded_modules.len())
-            .checked_mul(std::mem::size_of::<LoadOccurrence>())?;
-        let extra_request = (requests.capacity() - prepared.len()).checked_mul(
-            std::mem::size_of::<(HostGlobLoadingRequest, HostGlobPrepared)>(),
-        )?;
+            .checked_mul(std::mem::size_of::<LoadOccurrence>())
+            .ok_or(Shape)?;
+        let extra_request = (requests.capacity() - prepared.len())
+            .checked_mul(std::mem::size_of::<(
+                HostGlobLoadingRequest,
+                HostGlobPrepared,
+            )>())
+            .ok_or(Shape)?;
         credit
-            .try_grow(extra_load.checked_add(extra_request)?)
-            .ok()?;
+            .try_grow(extra_load.checked_add(extra_request).ok_or(Shape)?)
+            .map_err(|_| Budget)?;
         for (raw, module) in input.loaded_modules {
             loads.push(LoadOccurrence {
                 raw: raw.clone(),
-                module: module.module.weak_identity()?,
+                module: module.module.weak_identity().ok_or(Shape)?,
                 call_sources: module.manifest.reachable.dupe(),
             });
         }
@@ -266,26 +328,24 @@ impl BuildGlobPrefixMemo {
             loads,
             requests,
         };
-        let bytes = allocative::size_of_reachable_up_to(
-            &candidate,
-            MAX_RETAINED_ENTRY,
-            1 << 15,
-            &mut addresses,
-        )?;
+        // The scratch debit is live while the meter reads the body. Only
+        // credit already held for this candidate augments the free headroom.
+        let retainable = self
+            .budget
+            .limit_bytes()
+            .saturating_sub(self.budget.used_bytes())
+            .saturating_add(credit.charged_bytes())
+            .min(MAX_RETAINED_ENTRY);
+        let bytes =
+            allocative::size_of_reachable_up_to(&candidate, retainable, 1 << 15, &mut addresses)
+                .ok_or(FullBody)?;
         drop(addresses);
         drop(address_credit);
         if let Some(additional) = bytes.checked_sub(credit.charged_bytes()) {
-            credit.try_grow(additional).ok()?;
+            credit.try_grow(additional).map_err(|_| Budget)?;
         } else {
-            credit.shrink_to(bytes).ok()?;
+            credit.shrink_to(bytes).map_err(|_| Budget)?;
         }
-        let candidate = credit.freeze(candidate).ok()?;
-        let replaced = {
-            let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
-            let slots = rows.as_mut().filter(|slots| can_replace(slots))?;
-            slots.rows[index].replace(candidate)
-        };
-        drop(replaced);
-        Some(())
+        credit.freeze(candidate).map_err(|_| Budget)
     }
 }

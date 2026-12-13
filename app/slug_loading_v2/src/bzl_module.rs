@@ -1130,9 +1130,9 @@ async fn evaluate_host_package_attempts_driver(
                         || candidate.as_ref().is_some_and(|row| row.get().requests.len() != prepared.len()))
                     && !prepared.is_empty()
                 {
-                    let admitted = memo.remember(&input, &repository_mapping, &prepared).is_some();
+                    let outcome = memo.remember(&input, &repository_mapping, &prepared);
                     if let Some(work) = &work {
-                        work.record_glob_prefix_admission(admitted);
+                        work.record_glob_prefix_admission(outcome);
                     }
                 }
                 return Ok(complete_host_package_attempt(

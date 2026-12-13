@@ -758,9 +758,19 @@ print('done')
     ));
     assert_eq!(events(&result.terminal), ["start", "c"]);
 
-    let refused = prefix.exhaust_for_test();
-    let changed_source = source.replace("DONE", "FINE");
-    for _ in 0..2 {
+    use super::build_glob_prefix::AdmissionRefusal;
+
+    // Pay the address table and shallow clone, but leave far less than
+    // this valid BUILD source's body. The meter performs one refused scan.
+    let refused = prefix.limit_measurement_for_test(1024);
+    let changed_source = format!(
+        "{}\n# {}\n",
+        source.replace("DONE", "FINE"),
+        "x".repeat(8192)
+    );
+    let full_body = work.glob_prefix_refused_for_test(AdmissionRefusal::FullBody);
+    let cached = work.glob_prefix_refused_for_test(AdmissionRefusal::Cached);
+    for cached_retry in [false, true] {
         let before = work.root_terminal_build_steps_for_test();
         let SourcePreparationOutcome::Complete(Ok(result)) = attempt(
             &dice,
@@ -780,8 +790,36 @@ print('done')
         };
         assert_eq!(work.root_terminal_build_steps_for_test() - before, 3);
         assert_eq!(events(&result.terminal), ["start", "c", "FINE"]);
+        assert_eq!(
+            work.glob_prefix_refused_for_test(AdmissionRefusal::FullBody),
+            full_body + 1
+        );
+        assert_eq!(
+            work.glob_prefix_refused_for_test(AdmissionRefusal::Cached),
+            cached + u64::from(cached_retry),
+        );
     }
     drop(refused);
+
+    let before = work.root_terminal_build_steps_for_test();
+    let SourcePreparationOutcome::Complete(Ok(result)) = attempt(
+        &dice,
+        facts(
+            "c",
+            "chosen",
+            Some(present("/workspace/pkg/c.out", PathNodeKind::RegularFile)),
+        ),
+        &source,
+        &changed,
+        observed,
+        &work,
+    )
+    .await
+    else {
+        panic!("a rejected replacement must leave the committed prefix available")
+    };
+    assert_eq!(work.root_terminal_build_steps_for_test() - before, 1);
+    assert_eq!(events(&result.terminal), ["start", "c", "DONE"]);
     assert_eq!(memo.descriptor_usage(), replay_usage);
     assert_eq!(resources.descriptor_budget().used_bytes(), 0);
     assert!(prefix.usage() > unfilled_usage);

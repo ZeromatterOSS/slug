@@ -20,6 +20,8 @@ use slug_identity_v2::CanonicalLabel;
 use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::PathObservationOperation;
 
+use crate::bzl_module::build_glob_prefix::AdmissionRefusal;
+
 /// Scalar, command-private observation of actually polled Query phases.
 #[doc(hidden)]
 #[derive(Clone, Copy)]
@@ -65,6 +67,7 @@ pub struct LoadingQueryWork {
     package_attempts: [[AtomicU64; 3]; 7],
     // Intermediate VM steps avoided for root/external, then admission/refusal.
     glob_prefix: [AtomicU64; 4],
+    glob_prefix_refused: [AtomicU64; AdmissionRefusal::COUNT],
     fifo_retry: Mutex<FifoRetry>,
 }
 
@@ -244,8 +247,16 @@ impl LoadingQueryWork {
         self.glob_prefix[usize::from(external)].fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn record_glob_prefix_admission(&self, admitted: bool) {
-        self.glob_prefix[2 + usize::from(!admitted)].fetch_add(1, Ordering::Relaxed);
+    pub(crate) fn record_glob_prefix_admission(&self, outcome: Result<(), AdmissionRefusal>) {
+        self.glob_prefix[2 + usize::from(outcome.is_err())].fetch_add(1, Ordering::Relaxed);
+        if let Err(reason) = outcome {
+            self.glob_prefix_refused[reason as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn glob_prefix_refused_for_test(&self, reason: AdmissionRefusal) -> u64 {
+        self.glob_prefix_refused[reason as usize].load(Ordering::Relaxed)
     }
 
     /// Stage the actual first FIFO lookup failure for Core to resolve after progress.
@@ -305,6 +316,7 @@ impl LoadingQueryWork {
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}, ",
                 "build_glob_prefix(skipped_root/skipped_external/admitted/refused)={:?}, ",
+                "build_glob_refused(shape/slot/budget/full_body/alloc/cached/busy/retired)={:?}, ",
                 "package_attempts(returns/steps/sync_ms;",
                 "root_first_path/root_later_path/external_first_path/external_later_path/",
                 "other_need/root_terminal/external_terminal)={:?}",
@@ -323,6 +335,7 @@ impl LoadingQueryWork {
                 .map(|count| count.load(Ordering::Relaxed)),
             fifo_counts,
             self.glob_prefix.each_ref().map(|count| count.load(Ordering::Relaxed)),
+            self.glob_prefix_refused.each_ref().map(|count| count.load(Ordering::Relaxed)),
             package_attempts,
         )
     }

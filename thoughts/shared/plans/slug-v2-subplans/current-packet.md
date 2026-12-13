@@ -86,14 +86,14 @@ reserves 512 bytes. A cleared-output fixture passes seven cold and warm actions.
 Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
-`b4ee78c03` passes O3 cold in 3,898.63 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
-Its 14-entry publication passes. Same-daemon warm is 10,629 bytes short in archive decode before cache hits.
+`e7739d1bb` passes O3 cold in 3,867.27 s with 2,571 REAPI misses, zero direct-local actions and the 319-line Rustc CAS witness.
+Its 14-entry publication passes. Same-daemon warm falls 25,183 bytes short at `ArchiveProjectionDecode` before cache hits.
 At `780c99cf6`, 4,027 actions, 385,911 inputs and the exact 12-byte root RepoMappingManifest match.
 O3 Cquery matches all 17,996 nodes and 68,875 directed edges across five configurations, including independently verified native NoConfig.
-Cquery retains 3,358 provider omissions and zero runfiles auxiliary omissions. Query `b4ee78c03` hits 1,200 s at 36.54M visits.
+The prior Cquery receipt has 3,358 provider and zero runfiles auxiliary omissions. Query `e7739d1bb` hits 1,200 s at 32.55M visits.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-O3 checks pass for shared seed I/O, glob reuse, CcInfo and archive resource callbacks. Completed BUILD runs use 395.44 of 396.12 s of Query VM time.
+O3 controls pass for shared seed I/O, CcInfo and archive resource callbacks. Query skipped 18,856 BUILD VM steps. Admission refusals now bound repeated sizing.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
