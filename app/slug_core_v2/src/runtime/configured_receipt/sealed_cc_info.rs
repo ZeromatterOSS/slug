@@ -582,6 +582,68 @@ struct Frame {
     fresh: Range<usize>,
 }
 
+const FAILED_FRAME_FAMILIES: [&str; 5] =
+    ["cc_info", "allocator", "dep_info", "crate_group", "crate_info"];
+const FAILED_FRAME_REASONS: [&str; 6] = [
+    "definition_limit",
+    "traversal_limit",
+    "unsupported",
+    "occurrence_limit",
+    "writer_refusal",
+    "other",
+];
+// Each cell holds the number, total debit and maximum debit of positive-work refusals.
+type FailedFrameWork = [[[u32; 3]; FAILED_FRAME_REASONS.len()]; FAILED_FRAME_FAMILIES.len()];
+const _: () = assert!(
+    size_of::<super::super::PendingBuildInfos>() + 2 * size_of::<FailedFrameWork>()
+        <= super::super::LATE_BUILD_INFO_PROOF_STORAGE
+);
+
+// Count the complete suffix with every family and reason present, including an
+// extra leading separator per family/cell. Each scalar is bounded by MAX_WORK.
+const FAILED_FRAME_LOG_BYTES: usize = {
+    assert!(MAX_WORK <= 99_999);
+    let mut cells = 0;
+    let mut reason = 0;
+    while reason < FAILED_FRAME_REASONS.len() {
+        cells += FAILED_FRAME_REASONS[reason].len() + r#","":[99999,99999,99999]"#.len();
+        reason += 1;
+    }
+    let mut bytes = r#","failed_frames":{}"#.len();
+    let mut family = 0;
+    while family < FAILED_FRAME_FAMILIES.len() {
+        bytes += FAILED_FRAME_FAMILIES[family].len() + r#","":{}"#.len() + cells;
+        family += 1;
+    }
+    bytes
+};
+const _: () = assert!(FAILED_FRAME_LOG_BYTES <= 1280);
+
+fn failed_frame_reason(reason: &str, sticky_writer: bool) -> usize {
+    if sticky_writer {
+        return 4;
+    }
+    match reason {
+        DEFINITION_LIMIT => 0,
+        WALK_WORK => 1,
+        RICH_SHAPE | UNADMITTED | DEP_INFO_TARGET | DEP_INFO_SCHEMA | DEP_INFO_ROLE
+        | "allocator_libraries_unadmitted_payload"
+        | "crate_group_unadmitted_members"
+        | "crate_group_unadmitted_payload"
+        | "crate_info_unadmitted_payload"
+        | "dep_info_unadmitted_payload" => 2,
+        OCCURRENCE_LIMIT
+        | "cc_info_occurrence_work_limit"
+        | "cc_info_occurrence_byte_limit"
+        | "cc_info_occurrence_arena_limit"
+        | "cc_info_occurrence_slot_limit"
+        | "cc_info_occurrence_table_limit"
+        | "cc_info_depset_occurrence_limit"
+        | "cc_info_synthetic_ordinal_limit" => 3,
+        _ => 5,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) rebuilt: usize,
@@ -591,6 +653,37 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) probe_work: usize,
     // Total joint debit in selected frames, ordered [committed, rolled back].
     pub(in crate::runtime::configured_receipt) frame_work: [u32; 2],
+    pub(in crate::runtime::configured_receipt) failed_frames: FailedFrameWork,
+}
+
+impl LateIndexWork {
+    pub(in crate::runtime::configured_receipt) fn write_failed_frames(&self, stderr: &mut String) {
+        use std::fmt::Write as _;
+
+        let start = stderr.len();
+        let mut family_separator = r#","failed_frames":{"#;
+        for (name, reasons) in FAILED_FRAME_FAMILIES.into_iter().zip(&self.failed_frames) {
+            let mut separator = "";
+            for (reason, &[count, total, max]) in FAILED_FRAME_REASONS.into_iter().zip(reasons) {
+                if count == 0 {
+                    continue;
+                }
+                if separator.is_empty() {
+                    write!(stderr, r#"{family_separator}"{name}":{{"#).unwrap();
+                }
+                write!(stderr, r#"{separator}"{reason}":[{count},{total},{max}]"#).unwrap();
+                separator = ",";
+            }
+            if !separator.is_empty() {
+                stderr.push('}');
+                family_separator = ",";
+            }
+        }
+        if stderr.len() != start {
+            stderr.push('}');
+        }
+        debug_assert!(stderr.len() - start <= FAILED_FRAME_LOG_BYTES);
+    }
 }
 
 pub(super) struct CcInfos {
@@ -600,6 +693,7 @@ pub(super) struct CcInfos {
     definition_limit: usize,
     work: Cell<usize>,
     frame_work: [u32; 2],
+    failed_frames: FailedFrameWork,
     rust_shape_reserved: usize,
     writer_refusal: Option<&'static str>,
 }
@@ -656,6 +750,7 @@ impl CcInfos {
             (self.proof_work(), LateIndexWork {
                 probe_work,
                 frame_work: self.frame_work,
+                failed_frames: self.failed_frames,
                 ..LateIndexWork::default()
             })
         })
@@ -762,6 +857,7 @@ impl CcInfos {
             definition_limit: initial,
             work: Cell::new(MAX_WORK),
             frame_work: [0; 2],
+            failed_frames: FailedFrameWork::default(),
             rust_shape_reserved: 0,
             writer_refusal: None,
         })
@@ -851,7 +947,26 @@ impl CcInfos {
         }
         // Probes within a frame are included here and in the index census.
         // Other joint debits, such as committed-crate lookups, stay residual.
-        self.frame_work[usize::from(!committed)] += (work_before - self.work.get()) as u32;
+        let spent = (work_before - self.work.get()) as u32;
+        self.frame_work[usize::from(!committed)] += spent;
+        if !committed && spent != 0 {
+            let family = match tag {
+                12 => 0,
+                13 => 1,
+                DEP_INFO_FRAME => 2,
+                CRATE_GROUP_FRAME => 3,
+                DIRECT_CRATE_FRAME => 4,
+                _ => unreachable!("selected joint provider frame"),
+            };
+            let reason = match &result {
+                Ok(Err(reason)) => failed_frame_reason(reason, self.writer_refusal == Some(*reason)),
+                _ => 5,
+            };
+            let [count, total, max] = &mut self.failed_frames[family][reason];
+            *count += 1;
+            *total += spent;
+            *max = (*max).max(spent);
+        }
         result
     }
 
@@ -1480,6 +1595,15 @@ fn original_occurrence_omissions_distinguish_each_admission_bank() {
         let actual = occurrence_limit_reason(&format!("receipt original occurrence {limit}"));
         assert_eq!(actual, reason);
         assert!(actual.len() <= 48);
+        assert_eq!(FAILED_FRAME_REASONS[failed_frame_reason(actual, false)], "occurrence_limit");
+    }
+    for (reason, expected) in [
+        (DEFINITION_LIMIT, "definition_limit"),
+        (WALK_WORK, "traversal_limit"),
+        (UNADMITTED, "unsupported"),
+        ("cc_info_occurrence_unavailable", "other"),
+    ] {
+        assert_eq!(FAILED_FRAME_REASONS[failed_frame_reason(reason, false)], expected);
     }
 }
 
@@ -1979,6 +2103,14 @@ fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rol
     let rolled_back = (work_before - joint.work.get()) as u32;
     assert!(rolled_back > 0);
     assert_eq!(joint.frame_work, [committed, rolled_back]);
+    let mut failed = FailedFrameWork::default();
+    failed[3][4] = [1, rolled_back, rolled_back];
+    assert_eq!(joint.failed_frames, failed);
+    assert_eq!(
+        write(&mut joint, &mut originals, &mut writer, first, (8_192, 65_536)),
+        Err("cc_info_receipt_byte_limit"),
+    );
+    assert_eq!(joint.failed_frames, failed);
     assert_eq!(writer.finished_usage().unwrap(), usage);
     assert_eq!(originals.resolver.ordinal_checkpoint(), aliases);
     assert_eq!(joint.definition_count(), definitions);

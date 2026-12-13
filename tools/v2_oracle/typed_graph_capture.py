@@ -586,7 +586,7 @@ def _validate_late_rust_shape(shape, proof):
     if isinstance(shape, dict) and "probe_work" in shape:
         caps["probe_work"] = 65_536
     if (proof is None or not isinstance(shape, dict)
-            or set(shape) - {"frame_work"} != {*caps, "first_refusal"}
+            or set(shape) - {"frame_work", "failed_frames"} != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
         raise ValueError("invalid late Rust shape census")
@@ -596,6 +596,29 @@ def _validate_late_rust_shape(shape, proof):
                 or any(type(units) is not int or not 0 <= units <= caps["work"] for units in frames)
                 or sum(frames) > shape["work"]):
             raise ValueError("invalid late Rust selected frame work")
+    if "failed_frames" in shape:
+        families = {"cc_info", "allocator", "dep_info", "crate_group", "crate_info"}
+        reasons = {"definition_limit", "traversal_limit", "unsupported",
+                   "occurrence_limit", "writer_refusal", "other"}
+        failed = shape["failed_frames"]
+        if ("frame_work" not in shape or not isinstance(failed, dict) or not failed
+                or set(failed) - families):
+            raise ValueError("invalid late Rust failed frames")
+        charged = 0
+        for cells in failed.values():
+            if not isinstance(cells, dict) or not cells or set(cells) - reasons:
+                raise ValueError("invalid late Rust failed frame reasons")
+            for cell in cells.values():
+                if (not isinstance(cell, list) or len(cell) != 3
+                        or any(type(units) is not int or not 1 <= units <= caps["work"]
+                               for units in cell)):
+                    raise ValueError("invalid late Rust failed frame work")
+                count, total, maximum = cell
+                if not maximum + count - 1 <= total <= maximum * count:
+                    raise ValueError("inconsistent late Rust failed frame work")
+                charged += total
+        if charged != shape["frame_work"][1]:
+            raise ValueError("inconsistent late Rust rolled-back frame work")
     _, start_work, start_definitions = proof["after_source_targets"]
     spent = shape["work"] - start_work
     if (shape["definitions"] < start_definitions

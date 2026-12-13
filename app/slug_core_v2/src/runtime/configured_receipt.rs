@@ -371,7 +371,7 @@ impl ProviderOmissions {
             }
             stderr.push('}');
         }
-        if let Some(([work, definitions], index)) = self.late_rust_shape {
+        if let Some(([work, definitions], index)) = &self.late_rust_shape {
             write!(
                 stderr,
                 concat!(
@@ -388,6 +388,7 @@ impl ProviderOmissions {
             } else {
                 stderr.push_str("null");
             }
+            index.write_failed_frames(stderr);
             stderr.push('}');
         }
         for (key, reasons, counts) in [
@@ -2843,17 +2844,22 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     let structurally_equal = ProviderIdentity::user(ProviderId::new("@@//:a.bzl", "Same").unwrap());
     samples.record(2_001, 0, &structurally_equal, "late");
     samples.proof_work = Some([[11, 0, 0], [19, 6, 3], [23, 8, 4]]);
-    samples.late_rust_shape = Some(([9, 4], sealed_crate_fields::LateIndexWork {
+    let mut index = sealed_crate_fields::LateIndexWork {
         probe_work: 1,
         frame_work: [5, 3],
         ..Default::default()
-    }));
+    };
+    index.failed_frames[2][1] = [2, 3, 2];
+    samples.late_rust_shape = Some(([9, 4], index));
     let mut stderr = String::new();
     samples.write_stderr(&mut stderr);
     let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
     let diagnostic = &envelope["slug_graph_omissions"];
     assert_eq!(diagnostic["late_rust_shape"]["frame_work"], serde_json::json!([5, 3]));
     assert_eq!(diagnostic["late_rust_shape"]["probe_work"], 1);
+    assert_eq!(diagnostic["late_rust_shape"]["failed_frames"], serde_json::json!({
+        "dep_info": {"traversal_limit": [2, 3, 2]},
+    }));
     let rows = diagnostic["samples"].as_array().unwrap();
     assert_eq!(rows.len(), MAX_OMISSION_SAMPLES);
     assert_eq!(rows[0]["node"], 2);

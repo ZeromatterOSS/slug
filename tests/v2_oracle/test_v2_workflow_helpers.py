@@ -140,7 +140,20 @@ class PublicBootstrapTest(unittest.TestCase):
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=frames)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], frames)
+        failed = dict(frames, failed_frames={
+            "dep_info": {"traversal_limit": [2, 4_996, 4_995],
+                         "occurrence_limit": [2, 3, 2]},
+            "crate_group": {"writer_refusal": [1, 1, 1]},
+        })
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                        proof_work=late_start, late_rust_shape=failed)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], failed)
         for invalid in (
+            dict(frames, failed_frames={}), dict(probes, failed_frames=failed["failed_frames"]),
+            dict(frames, failed_frames={"unknown": {"other": [1, 5_000, 5_000]}}),
+            dict(frames, failed_frames={"dep_info": {"unbounded": [1, 5_000, 5_000]}}),
+            dict(frames, failed_frames={"dep_info": {"other": [2, 5_000, 5_000]}}),
+            dict(frames, failed_frames={"dep_info": {"other": [1, 4_999, 4_999]}}),
             dict(late, rebuilt=True), dict(maximum, definitions=7_169),
             dict(frames, frame_work=[True, 0]), dict(frames, frame_work=[1, -1]),
             dict(frames, frame_work=[1]), dict(frames, frame_work=None),
