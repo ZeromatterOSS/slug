@@ -1,5 +1,7 @@
 //! Pinned Bazel jsonproto evidence for the typed action comparison tests.
 
+#[cfg(feature = "installed-cquery-diagnostic")]
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 
@@ -566,14 +568,14 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None).map(|(graph, _)| graph)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None).map(|(graph, _)| graph)
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -588,13 +590,134 @@ pub(super) fn collect_bazel_repo_mapping(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<(EdgeGraph, RepoMappingCapture), String> {
-    let mut manifest = None;
-    let (graph, _) =
-        collect_bazel_projection(bytes, false, configuration_tokens, Some(&mut manifest))?;
+    let (graph, manifest, _) = collect_bazel_file_fields(bytes, configuration_tokens, true, false)?;
     Ok((
         graph,
-        manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())),
+        manifest.expect("repository mapping capture requested"),
     ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) type FileWriteCapture = BTreeMap<usize, FileWriteFields>;
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) struct FileWriteFields {
+    contents: String,
+    executable: bool,
+    platform: slug_identity_v2::CanonicalLabel,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+impl FileWriteFields {
+    pub(super) fn compare(
+        &self,
+        contents: &str,
+        executable: bool,
+        platform: &slug_identity_v2::CanonicalLabel,
+    ) -> Result<(), &'static str> {
+        // Both action models retain Bazel's internal Latin-1 byte string.
+        // Compare its exact scalars after protobuf JSON decoding.
+        if self.contents != contents {
+            return Err("literal FileWrite contents differ");
+        }
+        if self.executable != executable {
+            return Err("literal FileWrite executable bit differs");
+        }
+        if &self.platform != platform {
+            return Err("literal FileWrite execution platform differs");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) fn collect_bazel_file_fields(
+    bytes: &[u8],
+    configuration_tokens: Option<&mut ConfigurationTokens>,
+    compare_manifest: bool,
+    compare_file_write: bool,
+) -> Result<
+    (
+        EdgeGraph,
+        Option<RepoMappingCapture>,
+        Option<FileWriteCapture>,
+    ),
+    String,
+> {
+    let mut manifest = None;
+    let mut file_write = compare_file_write.then(FileWriteCapture::new);
+    let (graph, _) = collect_bazel_projection(
+        bytes,
+        false,
+        configuration_tokens,
+        compare_manifest.then_some(&mut manifest),
+        file_write.as_mut(),
+    )?;
+    let manifest = compare_manifest
+        .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
+    Ok((graph, manifest, file_write))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn capture_file_write(
+    raw: &Value,
+    artifacts: &Index<'_>,
+    bytes_left: &mut usize,
+) -> Result<Option<FileWriteFields>, String> {
+    if raw.get("fileContents").is_none() {
+        return Ok(None);
+    }
+    let contents = text(raw, "fileContents")?;
+    // The pinned printer can omit a default empty string. This slice requires
+    // nonempty provider evidence, which excludes same-mnemonic Args writes.
+    if contents.is_empty() {
+        return Ok(None);
+    }
+    let [sole] = rows(raw, "outputIds")? else {
+        return Err("Bazel literal FileWrite requires a sole output".into());
+    };
+    let output = id(sole)?;
+    if optional_id(raw, "primaryOutputId")? != Some(output)
+        || flag(lookup(artifacts, output, "artifact")?, "isTreeArtifact")?
+        || raw.get("unresolvedSymlinkTarget").is_some()
+        || raw.get("templateContent").is_some()
+        || flag(raw, "discoversInputs")?
+        || text(raw, "actionKey")?.is_empty()
+    {
+        return Err("Bazel literal FileWrite has unsupported action facts".into());
+    }
+    for field in [
+        "inputDepSetIds",
+        "arguments",
+        "environmentVariables",
+        "executionInfo",
+        "paramFiles",
+        "substitutions",
+    ] {
+        if !rows(raw, field)?.is_empty() {
+            return Err(format!("Bazel literal FileWrite has unexpected {field}"));
+        }
+    }
+    let raw_platform = text(raw, "executionPlatform")?;
+    if raw_platform.len() > inventory::MAX_PATH_BYTES {
+        return Err("Bazel literal FileWrite execution platform exceeds its byte bound".into());
+    }
+    debit(
+        bytes_left,
+        contents.len() + raw_platform.len(),
+        "Bazel literal FileWrite byte bound",
+    )?;
+    if !contents
+        .chars()
+        .all(|character| u32::from(character) <= 255)
+    {
+        return Err("Bazel literal FileWrite has invalid internal Latin-1 contents".into());
+    }
+    Ok(Some(FileWriteFields {
+        contents: contents.to_owned(),
+        executable: flag(raw, "isExecutable")?,
+        platform: slug_identity_v2::CanonicalLabel::parse(&bazel_owner_label(raw_platform))?,
+    }))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -628,6 +751,7 @@ fn collect_bazel_projection(
     capture_cargo: bool,
     configuration_tokens: Option<&mut ConfigurationTokens>,
     mut manifest: Option<&mut Option<RepoMappingCapture>>,
+    mut file_write: Option<&mut FileWriteCapture>,
 ) -> Result<
     (
         EdgeGraph,
@@ -784,6 +908,7 @@ fn collect_bazel_projection(
     let mut work_left = MAX_INPUT_WORK;
     let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
+    let mut file_write_bytes_left = 1 << 20;
     for (ordinal, (raw, action)) in originals.into_iter().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
@@ -895,6 +1020,13 @@ fn collect_bazel_projection(
             } else {
                 capture_repo_mapping(raw, ordinal, &index.artifacts)
             });
+        }
+        if let Some(file_write) = file_write.as_deref_mut()
+            && action.family == "FileWrite"
+            && let Some(fields) =
+                capture_file_write(raw, &index.artifacts, &mut file_write_bytes_left)?
+        {
+            file_write.insert(ordinal, fields);
         }
         if capture_cargo
             && action.owner == cargo_fields::OWNER
@@ -1367,6 +1499,39 @@ fn bazel_repo_mapping_requires_the_raw_primary_and_explicit_contents() {
     directory["primaryOutputId"] = serde_json::json!(3);
     directory["outputIds"] = serde_json::json!([3]);
     assert!(capture_repo_mapping(&directory, 0, &artifacts).is_err());
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_literal_file_write_rejects_changes_at_the_same_primary_output() {
+    let artifact = serde_json::json!({"pathFragmentId": 2});
+    let artifacts = Index::from([(1, &artifact)]);
+    let original = serde_json::json!({
+        "primaryOutputId": 1, "outputIds": [1], "fileContents": "Ã©\r\n",
+        "executionPlatform": "//:platform", "actionKey": "bazel-file-write-key",
+    });
+    let platform = slug_identity_v2::CanonicalLabel::parse("@@//:platform").unwrap();
+    let read = |raw: &Value| capture_file_write(raw, &artifacts, &mut 128).unwrap();
+    assert!(
+        read(&original)
+            .unwrap()
+            .compare("Ã©\r\n", false, &platform)
+            .is_ok()
+    );
+    let mut changed = original.clone();
+    changed["fileContents"] = Value::from("Ã©\n");
+    assert_eq!(
+        read(&changed).unwrap().compare("Ã©\r\n", false, &platform),
+        Err("literal FileWrite contents differ")
+    );
+    changed = original;
+    changed["isExecutable"] = Value::from(true);
+    assert_eq!(
+        read(&changed).unwrap().compare("Ã©\r\n", false, &platform),
+        Err("literal FileWrite executable bit differs")
+    );
+    changed.as_object_mut().unwrap().remove("fileContents");
+    assert!(read(&changed).is_none());
 }
 
 #[test]

@@ -212,26 +212,25 @@ fn installed_production_generated_edges() {
                 .as_bool()
                 .expect("compare_repo_mapping_manifest must be a boolean")
         });
+    let compare_file_write = fixture
+        .get("compare_file_write_fields")
+        .is_some_and(|value| {
+            value
+                .as_bool()
+                .expect("compare_file_write_fields must be a boolean")
+        });
     assert!(
-        !compare_manifest || bootstrap,
-        "repository mapping requires the bootstrap profile"
+        bootstrap || !(compare_manifest || compare_file_write),
+        "file action fields require the bootstrap profile"
     );
     let mut bazel_tokens = edges::ConfigurationTokens::default();
-    let (bazel_graph, manifest) = {
-        let bytes = fixture::bazel_graph(&fixture);
-        if compare_manifest {
-            let (graph, manifest) =
-                bazel::collect_bazel_repo_mapping(&bytes, Some(&mut bazel_tokens)).unwrap();
-            (graph, Some(manifest))
-        } else {
-            let graph = bazel::collect_bazel_edges_with_configurations(
-                &bytes,
-                bootstrap.then_some(&mut bazel_tokens),
-            )
-            .unwrap();
-            (graph, None)
-        }
-    };
+    let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields(
+        &fixture::bazel_graph(&fixture),
+        bootstrap.then_some(&mut bazel_tokens),
+        compare_manifest,
+        compare_file_write,
+    )
+    .unwrap();
     assert!(
         bazel_graph.has_owner(ROOT_OWNER),
         "Bazel graph omits the production root"
@@ -279,6 +278,18 @@ fn installed_production_generated_edges() {
         };
         report["repo_mapping_manifest"] = verdict;
     }
+    if let Some(file_writes) = file_writes {
+        let verdict = if report["configuration_pairs"].is_array()
+            && report["edges_equal"].as_bool() == Some(true)
+            && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
+        {
+            compare_literal_file_write_fields(evaluation, &counterparts, file_writes)
+                .unwrap_or_else(|error| serde_json::json!({"matched": false, "error": error}))
+        } else {
+            serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
+        };
+        report["literal_file_write_fields"] = verdict;
+    }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {
         panic!("{error}");
@@ -294,7 +305,77 @@ fn installed_production_generated_edges() {
             Some(true),
             "bootstrap declared source execution-path membership differs"
         );
+        if compare_file_write {
+            assert_eq!(
+                report["literal_file_write_fields"]["matched"].as_bool(),
+                Some(true),
+                "bootstrap nonempty literal FileWrite comparison failed"
+            );
+        }
     }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn compare_literal_file_write_fields(
+    evaluation: &BuildCommandEvaluation,
+    counterparts: &[usize],
+    captures: bazel::FileWriteCapture,
+) -> Result<serde_json::Value, String> {
+    use std::collections::BTreeMap;
+
+    use slug_analysis_v2::ConfiguredActionView;
+    use slug_build_api_v2::ActionKind;
+    use slug_build_api_v2::ActionOutputKind;
+
+    let mut by_counterpart = BTreeMap::new();
+    for (ordinal, fields) in captures {
+        let right = *counterparts
+            .get(ordinal)
+            .ok_or("Bazel FileWrite lacks a paired action")?;
+        if by_counterpart.insert(right, fields).is_some() {
+            return Err("multiple Bazel FileWrite actions pair with one Slug action".into());
+        }
+    }
+    let count = by_counterpart.len();
+    for (ordinal, action) in evaluation
+        .analyses()
+        .flat_map(|node| node.actions())
+        .enumerate()
+    {
+        let spec: &slug_build_api_v2::ActionSpec = action;
+        let ActionKind::Write {
+            content,
+            is_executable,
+        } = spec.kind()
+        else {
+            continue;
+        };
+        if spec.mnemonic() != "FileWrite" || content.is_empty() {
+            continue;
+        }
+        let fields = by_counterpart.remove(&ordinal).ok_or_else(|| {
+            format!("a nonempty Slug FileWrite has no paired Bazel content at action {ordinal}")
+        })?;
+        let view = ConfiguredActionView::from_configured_action(action)?;
+        crate::runtime::file_write_aquery_text::validate_file_write_query_context(&view)?;
+        if view.output().kind() != ActionOutputKind::File {
+            return Err("literal Slug FileWrite must declare a regular file".into());
+        }
+        fields
+            .compare(content, *is_executable, view.execution_platform().label())
+            .map_err(|error| format!("{} at paired Slug action {ordinal}", error))?;
+    }
+    if count == 0 || !by_counterpart.is_empty() {
+        return Err("Bazel and Slug lack a complete nonempty literal FileWrite pairing".into());
+    }
+    Ok(serde_json::json!({
+        "matched": true,
+        "mnemonic": "FileWrite",
+        "scope": "nonempty scalar content",
+        "paired_actions": count,
+        "action_key_compared": false,
+        "action_key_deferral": "FileWrite exact Bazel ActionKey projection is deferred to M9",
+    }))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
