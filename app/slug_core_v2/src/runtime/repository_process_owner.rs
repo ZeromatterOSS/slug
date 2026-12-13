@@ -206,10 +206,11 @@ fn fund_metadata_plan(
 ) -> Result<(), PhysicalRootError> {
     let plan =
         wire::actual_metadata_plan_allowance(paths, rows).ok_or(PhysicalRootError::Resource)?;
-    // Collection's staging table is gone. Its credit now covers the live
-    // mirror rows and the closed plan. Admit any remainder before encoding
-    // or spawning, retaining the original credit and its FD/backing custody.
-    let additional = (POST_REAP_CONTROL_BYTES + plan).saturating_sub(credit.bytes.charged_bytes());
+    // HostMirror::collect has dropped its staging table and root cursor.
+    // The plan's per-row allowance covers the exact final mirror and pin
+    // tables. Each live pin also retains its independent descriptor credit.
+    let retained = add(POST_REAP_CONTROL_BYTES, plan)?;
+    let additional = retained.saturating_sub(credit.bytes.charged_bytes());
     if additional != 0 {
         // Use mandatory admission for its existing packed-encoder reclaim.
         // Absorbing the admitted bytes keeps one Driver custody and debit.
@@ -218,7 +219,7 @@ fn fund_metadata_plan(
             .try_absorb(resources.reserve(additional, 0, 0)?.bytes)
             .map_err(|_| PhysicalRootError::Resource)?;
     }
-    Ok(())
+    credit.shrink_retained_to(retained)
 }
 // Control, stdio, image pins, directory cursor, PID1 and up to three
 // transient received rights are positively covered. Spawn can use the
@@ -1018,7 +1019,10 @@ fn drive<L: ProcessLaunch>(
         &mirror,
         owner.namespace()?,
         owner.resources(),
-    )?;
+    )
+    .map_err(|error| {
+        error.at_workspace_allocation(owner.scope(), WorkspaceAllocationPhase::ProcessSpawnActions(mode))
+    })?;
     driver.life = Some(lifecycle::Lifecycle::new(child.pid));
     driver.child = Some(child);
     // Successful spawn installed the pinned files in the child. Only the

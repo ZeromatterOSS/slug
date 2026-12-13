@@ -255,6 +255,9 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     WorkspacePublication,
     ArchiveDecode,
     ArchiveProjectionDecode,
+    FinalizationDependencies,
+    FinalizedViewDependencies,
+    ProcessSpawnActions(crate::runtime::repository_process_wire::RunMode),
     ProcessCapture(crate::runtime::repository_process_wire::RunMode),
     ProcessTemporary(crate::runtime::repository_process_wire::RunMode),
 }

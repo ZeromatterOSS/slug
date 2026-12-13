@@ -2242,7 +2242,13 @@ impl MaterializationSealAdmission {
         drop(command.roots[slot].lease.take());
         let dependencies = command
             .source_dependencies
-            .for_transcript(expected.transcript(), &command.resources)?;
+            .for_transcript(expected.transcript(), &command.resources)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::FinalizationDependencies,
+                )
+            })?;
         if exact_retained.is_some() {
             // Keep the writer's charge behind the borrowed request on all
             // refusal paths until the request has taken over that charge.

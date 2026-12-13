@@ -112,6 +112,53 @@ fn native_source_link_actor_authenticates_full_epoch_without_granting_undeclared
         )
         .unwrap();
     let native = &command.epoch().transcripts().unwrap()[0];
+    {
+        const LIMIT: usize = 512 * 1024 * 1024;
+        let a = NativeReadViewData::from_source(a.clone()).unwrap();
+        let c = NativeReadViewData::from_source(c.clone()).unwrap();
+        let aliased_a = NativeReadViewData::from_source(a.source_root().unwrap().clone()).unwrap();
+        let original = NativeReadViewDependencies::from_owners(
+            vec![a.clone(), c.clone()],
+            240,
+            &resources,
+        )
+        .unwrap();
+        let settled = resources.snapshot();
+        let exact = arc_bytes::<NativeReadViewDependencies>().unwrap()
+            + std::mem::size_of::<Arc<NativeReadViewData>>();
+        let pressure = resources
+            .reserve(LIMIT - settled.retained_bytes - exact, 0, 0)
+            .unwrap();
+        let short = resources.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            original.for_transcript(native, &resources),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if used + requested == limit + 1
+        ));
+        drop(short);
+        let selected = original.for_transcript(native, &resources).unwrap();
+        assert_eq!(resources.snapshot().retained_bytes, LIMIT);
+        assert!(matches!(selected.owners(), [owner] if Arc::ptr_eq(owner, &a)));
+        drop((selected, pressure));
+        assert_eq!(resources.snapshot().retained_bytes, settled.retained_bytes);
+
+        let first = NativeReadViewDependencies::from_owners(vec![a.clone()], 240, &resources)
+            .unwrap();
+        let merged = first.merge(&[a.clone(), c.clone()], &resources).unwrap();
+        assert!(matches!(merged.owners(), [left, right]
+            if Arc::ptr_eq(left, &a) && Arc::ptr_eq(right, &c)));
+        drop(merged);
+        let used = resources.snapshot().retained_bytes;
+        assert!(matches!(
+            first.merge(std::slice::from_ref(&aliased_a), &resources),
+            Err(PhysicalRootError::Reservation)
+        ));
+        assert_eq!(resources.snapshot().retained_bytes, used);
+    }
     let foreign_source = State::new(a.reservation().clone(), a.state().entries().to_vec()).unwrap();
     assert_eq!(&foreign_source, a.state());
     assert!(!foreign_source.same_allocation(a.state()));

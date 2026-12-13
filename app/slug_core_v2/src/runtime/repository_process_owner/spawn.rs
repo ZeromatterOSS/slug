@@ -21,6 +21,8 @@ struct Row {
 pub(super) struct HostMirror {
     pins: Vec<Pin>,
 }
+pub(super) const MIRROR_PIN_BYTES: usize = size_of::<Pin>();
+pub(super) const SPAWN_ACTION_BYTES: usize = 4096;
 // Collection keeps the staging table while moving its entries into the two
 // final tables. CString storage moves with each row and pays one NUL per item.
 // The worker stack covers the getdents and readlink buffers. The directory
@@ -115,7 +117,7 @@ impl HostMirror {
                 .checked_add(name.len())
                 .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                 .ok_or(PhysicalRootError::Resource)?;
-            let credit = resources.reserve(std::mem::size_of::<Pin>(), 1, 0)?;
+            let credit = resources.reserve(MIRROR_PIN_BYTES, 1, 0)?;
             let raw = unsafe {
                 libc::openat(
                     root.as_raw_fd(),
@@ -479,7 +481,7 @@ pub(super) fn launch(
         (helper_image, bwrap_fd + 1),
         (status_write.as_fd(), bwrap_fd + 2),
     ]);
-    let _scratch = resources.reserve(4096, 0, 0)?;
+    let _scratch = resources.reserve(SPAWN_ACTION_BYTES, 0, 0)?;
     let mut actions = Actions::new()?;
     add_spawn_sources(&mut actions, sources, minimum)?;
     if namespace.is_none() {

@@ -209,7 +209,10 @@ impl RepositoryWorkspaceCommand {
         let data = NativeReadViewData::from_sealed(sealed)?;
         let next = self
             .source_dependencies
-            .merge(std::slice::from_ref(&data), &self.resources)?;
+            .merge(std::slice::from_ref(&data), &self.resources)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::FinalizedViewDependencies)
+            })?;
         Self::grow_slot_table(&mut self.finalized, &mut self._control, self.max_roots)?;
         let root = self.roots.swap_remove(slot);
         self.finalized.push(FinalizedWorkspaceSlot {

@@ -383,6 +383,100 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
 }
 
 #[test]
+fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
+    const LIMIT: usize = 512 * 1024 * 1024;
+    const OLD_HEADROOM: usize = 3_002;
+    const BINDS: usize = 12;
+    const ROWS: usize = 18;
+    let mode = RunMode::FinalizeProcess;
+    let prefix = format!("{}/v1/", wire::RESERVED_PREFIX);
+    let display = format!("{prefix}{}", "d".repeat(128 - prefix.len()));
+    let workspace = format!("/{}", "w".repeat(52));
+    let paths = [display.as_bytes(), workspace.as_bytes(), display.as_bytes()];
+    // Twelve 30-byte bind rows, four 17-byte symlink rows, and two 19-byte
+    // symlink rows give the observed 466-byte mirror frame.
+    let rows = (0..ROWS)
+        .map(|index| {
+            if index < BINDS {
+                wire::MirrorEntry {
+                    name: CString::new(format!("b{index:04}")).unwrap(),
+                    source: wire::MirrorSource::Bind {
+                        fd: wire::FIRST_MIRROR_FD + index as i32,
+                        device: 1,
+                        inode: 1 + index as u64,
+                        mode: libc::S_IFDIR | 0o755,
+                    },
+                }
+            } else {
+                wire::MirrorEntry {
+                    name: CString::new(format!("s{index:02}")).unwrap(),
+                    source: wire::MirrorSource::Symlink(
+                        if index < ROWS - 2 { c"usr/x" } else { c"usr/bin" }.into(),
+                    ),
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let plan = wire::actual_metadata_plan_allowance(paths, &rows).unwrap();
+    assert_eq!(plan, 77_824);
+    let exact = POST_REAP_CONTROL_BYTES + plan;
+    let released = METADATA_COLLECTION_BYTES.checked_sub(exact).unwrap();
+    assert_eq!(spawn::SPAWN_ACTION_BYTES, 4_096);
+    let shortage = spawn::SPAWN_ACTION_BYTES - OLD_HEADROOM;
+    assert!(released >= shortage);
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, CONTROL_FDS + BINDS, mode.temporary_backing())
+            .unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot();
+    let mut control = bank
+        .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
+        .unwrap();
+    // Model the live pins' separate credits, which the plan shrink cannot use.
+    let pins = bank.reserve(BINDS * spawn::MIRROR_PIN_BYTES, BINDS, 0).unwrap();
+    let held = bank
+        .reserve(LIMIT - bank.snapshot().retained_bytes - OLD_HEADROOM, 0, 0)
+        .unwrap();
+    let spawn = || bank.reserve(spawn::SPAWN_ACTION_BYTES, 0, 0);
+    assert!(matches!(
+        spawn(),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used: 536_867_910,
+            requested: 4_096,
+            limit: 536_870_912,
+        })
+    ));
+    fund_metadata_plan(&bank, &mut control, paths, &rows).unwrap();
+    assert_eq!(control.bytes.charged_bytes(), exact);
+    let funded = bank.snapshot();
+    assert_eq!(funded.retained_bytes, LIMIT - OLD_HEADROOM - released);
+    assert_eq!(funded.native_fds, CONTROL_FDS + BINDS);
+    assert_eq!(funded.backing_bytes, mode.temporary_backing());
+
+    let exact_pressure = bank.reserve(released - shortage, 0, 0).unwrap();
+    let one = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        spawn(),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes,
+            used,
+            requested: 4_096,
+            limit,
+        }) if used + 4_096 == limit + 1
+    ));
+    drop(one);
+    let scratch = spawn().unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop((scratch, exact_pressure, pins, control, held));
+    let retired = bank.snapshot();
+    assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+    assert_eq!(retired.native_fds, baseline.native_fds);
+    assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+}
+
+#[test]
 fn ordinary_process_quote_fits_at_exact_headroom_and_precharges_all_banks() {
     const BYTES: usize = 16 * 1024 * 1024;
     let mode = RunMode::ContinueExecute;

@@ -100,6 +100,66 @@ pub(in crate::runtime) struct NativeReadViewDependencies {
     _credit: ResourceCredit,
 }
 impl NativeReadViewDependencies {
+    fn owner_array_bytes(capacity: usize) -> Result<usize, PhysicalRootError> {
+        capacity
+            .checked_mul(std::mem::size_of::<Arc<NativeReadViewData>>())
+            .ok_or(PhysicalRootError::Resource)
+    }
+
+    fn owner_bytes(capacity: usize) -> Result<usize, PhysicalRootError> {
+        add(arc_bytes::<Self>()?, Self::owner_array_bytes(capacity)?)
+    }
+
+    fn allocate_owners(
+        capacity: usize,
+        max_owners: usize,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<Self, PhysicalRootError> {
+        let mut pending = Self {
+            owners: Vec::new(),
+            max_owners,
+            _credit: resources.reserve(Self::owner_bytes(capacity)?, 0, 0)?,
+        };
+        pending
+            .owners
+            .try_reserve_exact(capacity)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if pending.owners.capacity() > capacity {
+            return Err(PhysicalRootError::Resource);
+        }
+        pending
+            ._credit
+            .shrink_retained_to(Self::owner_bytes(pending.owners.capacity())?)?;
+        Ok(pending)
+    }
+
+    fn grow_owner_references(
+        &mut self,
+        limit: usize,
+        resources: &Arc<RepositoryRootResources>,
+    ) -> Result<(), PhysicalRootError> {
+        let previous = self.owners.capacity();
+        let capacity = previous.saturating_mul(2).max(1).min(limit);
+        if capacity <= previous {
+            return Err(PhysicalRootError::Resource);
+        }
+        // Only reallocation can overlap two arrays. The old array and final
+        // Arc layout are already paid by the prospective retained owner.
+        let growth = resources.reserve(Self::owner_array_bytes(capacity)?, 0, 0)?;
+        self.owners
+            .try_reserve_exact(capacity - self.owners.len())
+            .map_err(|_| PhysicalRootError::Resource)?;
+        self._credit
+            .bytes
+            .try_absorb(growth.bytes)
+            .map_err(|_| PhysicalRootError::Resource)?;
+        if self.owners.capacity() > capacity {
+            return Err(PhysicalRootError::Resource);
+        }
+        self._credit
+            .shrink_retained_to(Self::owner_bytes(self.owners.capacity())?)
+    }
+
     pub(super) fn empty(
         resources: &Arc<RepositoryRootResources>,
         max_owners: usize,
@@ -114,14 +174,7 @@ impl NativeReadViewDependencies {
         if owners.len() > max_owners || owners.capacity() > max_owners {
             return Err(PhysicalRootError::Resource);
         }
-        let bytes = add(
-            arc_bytes::<Self>()?,
-            owners
-                .capacity()
-                .checked_mul(std::mem::size_of::<Arc<NativeReadViewData>>())
-                .ok_or(PhysicalRootError::Resource)?,
-        )?;
-        let credit = resources.reserve(bytes, 0, 0)?;
+        let credit = resources.reserve(Self::owner_bytes(owners.capacity())?, 0, 0)?;
         Ok(Arc::new(Self {
             owners,
             max_owners,
@@ -139,23 +192,10 @@ impl NativeReadViewDependencies {
             .checked_add(additions.len())
             .ok_or(PhysicalRootError::Resource)?
             .min(self.max_owners);
-        let _peak = resources.reserve(
-            add(
-                256,
-                capacity
-                    .checked_mul(2 * std::mem::size_of::<Arc<NativeReadViewData>>())
-                    .ok_or(PhysicalRootError::Resource)?,
-            )?,
-            0,
-            0,
-        )?;
-        let mut owners = Vec::new();
-        owners
-            .try_reserve_exact(capacity)
-            .map_err(|_| PhysicalRootError::Resource)?;
-        if owners.capacity() > capacity {
-            return Err(PhysicalRootError::Resource);
-        }
+        // The predecessor keeps its own credit. This Vec is moved intact
+        // into the successor Arc, so pay its allocation and Arc layout once.
+        let mut pending = Self::allocate_owners(capacity, self.max_owners, resources)?;
+        let owners = &mut pending.owners;
         for owner in self.owners.iter().chain(additions) {
             if owners.iter().any(|old| Arc::ptr_eq(old, owner)) {
                 continue;
@@ -170,7 +210,7 @@ impl NativeReadViewDependencies {
             }
             owners.push(owner.clone());
         }
-        Self::from_owners(owners, self.max_owners, resources)
+        Ok(Arc::new(pending))
     }
     pub(in crate::runtime) fn owners(&self) -> &[Arc<NativeReadViewData>] {
         &self.owners
@@ -240,28 +280,31 @@ impl NativeReadViewDependencies {
         visit: impl FnOnce(&mut dyn FnMut(&RepositoryWorkspaceReadView)),
         resources: &Arc<RepositoryRootResources>,
     ) -> Result<Arc<Self>, PhysicalRootError> {
-        let bytes = self
-            .owners
-            .len()
-            .checked_mul(2 * std::mem::size_of::<Arc<NativeReadViewData>>())
-            .ok_or(PhysicalRootError::Resource)?;
-        let _peak = resources.reserve(add(bytes, 256)?, 0, 0)?;
-        let mut owners = Vec::with_capacity(self.owners.len());
-        let mut missing = false;
-        visit(
-            &mut |view| match self.owners.iter().find(|owner| owner.covers(view)) {
-                Some(owner) => {
-                    if !owners.iter().any(|old| Arc::ptr_eq(old, owner)) {
-                        owners.push(owner.clone());
-                    }
-                }
-                None => missing = true,
-            },
-        );
-        if missing {
-            return Err(PhysicalRootError::Reservation);
+        let mut pending = Self::allocate_owners(0, self.max_owners, resources)?;
+        let mut refusal = None;
+        visit(&mut |view| {
+            if refusal.is_some() {
+                return;
+            }
+            let Some(owner) = self.owners.iter().find(|owner| owner.covers(view)) else {
+                refusal = Some(PhysicalRootError::Reservation);
+                return;
+            };
+            if pending.owners.iter().any(|old| Arc::ptr_eq(old, owner)) {
+                return;
+            }
+            if pending.owners.len() == pending.owners.capacity()
+                && let Err(error) = pending.grow_owner_references(self.owners.len(), resources)
+            {
+                refusal = Some(error);
+                return;
+            }
+            pending.owners.push(owner.clone());
+        });
+        if let Some(error) = refusal {
+            return Err(error);
         }
-        Self::from_owners(owners, self.max_owners, resources)
+        Ok(Arc::new(pending))
     }
     pub(super) fn for_request(
         &self,
@@ -283,6 +326,51 @@ impl NativeReadViewDependencies {
             resources,
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn empty_read_view_dependency_projections_fit_one_exact_credit() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 4, 4096).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let original = NativeReadViewDependencies::empty(&bank, 240).unwrap();
+    let retained = bank.snapshot().retained_bytes;
+    let exact = arc_bytes::<NativeReadViewDependencies>().unwrap();
+    let filler = bank.reserve(LIMIT - retained - exact, 0, 0).unwrap();
+    for merge in [false, true] {
+        let project = || {
+            if merge {
+                original.merge(&[], &bank)
+            } else {
+                original.retain_references(|_| {}, &bank)
+            }
+        };
+        let short = bank.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            project(),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used,
+                requested,
+                limit,
+            }) if requested == exact as u64 && used + requested == limit + 1
+        ));
+        drop(short);
+        let successor = project().unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        assert_eq!(successor.max_owners, original.max_owners);
+        assert_eq!(successor.owners.capacity(), 0);
+        drop(successor);
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT - exact);
+    }
+    drop((filler, original));
+    let retired = bank.snapshot();
+    assert_eq!(retired.retained_bytes, baseline);
+    assert_eq!((retired.native_fds, retired.backing_bytes), (0, 0));
 }
 
 /// A raw request can use the owned-only storage partition only after its exact
