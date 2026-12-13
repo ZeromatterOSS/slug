@@ -93,8 +93,8 @@ O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurati
 `be088befa` preserves exact Cquery stdout with 3,040 provider omissions. Original replay uses 73,686 units before CcInfo and 109,182 total. CcInfo spends 65,536 shape visits with zero committed definitions.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Retained Aquery clears adoption, captured Source selection and File operation 1. On `379390295`, it reaches finalization at 390.45 s, 1,094 bytes short. Six O3 controls verify exact read-view ownership, mirror scratch retirement and safe site diagnostics. The installed retry remains open.
-O3 Cquery matches Bazel's 18,006 nodes and 68,895 edges in five configurations, and the action check pairs 4,027 actions. Output remains byte-identical on `379390295` while typed omissions rise from 3,025 to 3,037. Four O3 checks protect baseline proofs. Fresh Query reaches 1,200.49 s with 40.6M visits and 4,449 exact path appends. Six O3 checks verify resumable path discovery, final event replay and same-size edits.
+Retained Aquery clears adoption, captured Source selection, the File operation and the previous finalization refusal. On `e3c90ae61`, it reaches `SealArchiveOverlay` helper admission at 391.12 s, 12,984 bytes short. The quote includes full mirror staging before its actual rows are known.
+O3 Cquery matches Bazel's 18,006 nodes and 68,895 edges in five configurations, and the action check pairs 4,027 actions. `e3c90ae61` restores 3,025 typed omissions with identical ordinary output. Fresh Query handles 6,757 needs within 1,200.48 s and has no terminal. Eight O3 checks cover shared mapping, load and label backing under the existing budgets.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

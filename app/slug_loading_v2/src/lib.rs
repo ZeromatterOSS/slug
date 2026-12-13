@@ -416,6 +416,8 @@ pub use provider::analysis_builtin_callable_api;
 pub use provider::template_variable_info;
 pub use provider::template_variable_info_ref;
 #[doc(hidden)]
+pub use query_qualification::LoadingQueryCursorDisposition;
+#[doc(hidden)]
 pub use query_qualification::LoadingQueryPhase;
 #[doc(hidden)]
 pub use query_qualification::LoadingQueryWork;

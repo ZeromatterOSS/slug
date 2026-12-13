@@ -24,10 +24,9 @@ use dupe::Dupe;
 use slug_bzlmod_v2::RootModuleLoadingAnchorKey;
 use slug_bzlmod_v2::RootModuleLoadingAnchorObservationKey;
 use slug_bzlmod_v2::SourcePreparationNeeds;
-use slug_identity_v2::ApparentRepoName;
-use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::TargetPattern;
 use slug_loading_v2::LoadingPreparationOutcome;
+use slug_loading_v2::LoadingQueryCursorDisposition as CursorDisposition;
 use slug_loading_v2::LoadingQueryPhase as Phase;
 use slug_loading_v2::LoadingQueryWork as Work;
 use slug_workspace_v2::ImageDescriptorBudgetError;
@@ -36,6 +35,7 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_set::SmallSet;
 
 use crate::QueryPolicy;
@@ -172,8 +172,10 @@ impl RootQueryCommandObservationKey {
             completion: self.0.completion,
             literal: Box::from(literal),
             seen: SmallSet::new(),
+            paid_names: SmallSet::new(),
             next: 0,
-            backing: 0,
+            seen_backing: 0,
+            name_backing: 0,
             credit,
         })
     }
@@ -187,49 +189,45 @@ pub struct QueryPathFrontier {
     completion: QueryOutputCompletion,
     literal: Box<str>,
     seen: SmallSet<QueryLabel>,
+    // Entries are usable only while the labels which own them remain in seen.
+    paid_names: SmallSet<usize>,
     // New labels append in first-seen order. The unprocessed suffix of
     // the ordered set is the FIFO, including after suspension.
     next: usize,
-    backing: usize,
+    seen_backing: usize,
+    name_backing: usize,
     credit: ImageDescriptorReservation,
 }
 
 impl QueryPathFrontier {
-    fn enqueue(&mut self, label: QueryLabel) -> Option<()> {
+    // Admission consumes the cursor. Any failure drops its names, labels and
+    // credit together instead of exposing a partially admitted append.
+    fn enqueue(mut self, label: QueryLabel) -> Result<Self, ImageDescriptorBudgetError> {
         if self.seen.contains(&label) {
-            return Some(());
+            return Ok(self);
         }
-        let (canonical, _, _) = label.receipt_routing();
-        let arc_header = std::mem::size_of::<[usize; 2]>();
-        let apparent_bytes = label.owner_ref().ok()?.apparent_repo.map_or(0, |name| {
-            (arc_header + std::mem::size_of::<ApparentRepoName>())
-                .saturating_add(name.retained_capacity_bytes())
-        });
-        let bytes = (arc_header + std::mem::size_of::<CanonicalLabel>())
-            .checked_add(canonical.retained_text_bytes())?
-            .checked_add(apparent_bytes)?;
-        self.credit.try_grow(bytes).ok()?;
-        let mut replacement = 0;
-        self.seen
-            .try_insert_unique_hashed_bounded(Hashed::new(label), |_, bytes| {
-                if bytes != 0 {
-                    // Bounded insertion charges the full replacement before
-                    // it allocates, while the old table is still live.
-                    if replacement != 0 {
-                        return Err(ImageDescriptorBudgetError::ChargeOverflow);
-                    }
-                    self.credit.try_grow(bytes)?;
-                    replacement = bytes;
-                }
-                Ok(())
-            })
-            .ok()?;
-        if replacement != 0 {
-            let retained = self.credit.charged_bytes().checked_sub(self.backing)?;
-            self.credit.shrink_to(retained).ok()?;
-            self.backing = replacement;
+        let (unshared, shared) = label
+            .cursor_storage()
+            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
+        self.credit.try_grow(unshared)?;
+        for (id, bytes) in shared.into_iter().flatten() {
+            if !self.paid_names.contains(&id) {
+                self.credit.try_grow(bytes)?;
+                append_cursor_row(
+                    &mut self.paid_names,
+                    id,
+                    &mut self.name_backing,
+                    &mut self.credit,
+                )?;
+            }
         }
-        Some(())
+        append_cursor_row(
+            &mut self.seen,
+            label,
+            &mut self.seen_backing,
+            &mut self.credit,
+        )?;
+        Ok(self)
     }
 
     /// Core may resume a returned cursor only after an exact pure-path append
@@ -243,6 +241,8 @@ impl QueryPathFrontier {
         if cancellations.is_cancelled() {
             return None;
         }
+        let query_work = Work::from_ctx(ctx);
+        let note = |disposition| Work::cursor_disposition(query_work.as_ref(), disposition);
         let workspace = self.workspace.dupe();
         let anchor = match ctx
             .compute(&RootModuleLoadingAnchorObservationKey::new(
@@ -253,34 +253,38 @@ impl QueryPathFrontier {
         {
             LoadingPreparationOutcome::Complete(Ok(anchor)) => anchor,
             LoadingPreparationOutcome::Need(need) if self.seen.is_empty() => {
-                need.only_path_observations()?;
-                return (!cancellations.is_cancelled()).then_some((self, need));
+                return finish_cursor_need(self, need, cancellations, note);
             }
             _ => return None,
         };
         if cancellations.is_cancelled() || anchor.result().is_err() {
             return None;
         }
-        let query_work = Work::from_ctx(ctx);
         let mut environment = LoadingQueryEnvironment::new_root_observed(
             ctx,
             workspace,
             self.policy,
             anchor.observations().dupe(),
         );
-        environment.query_work = query_work;
+        environment.query_work = query_work.clone();
         if self.seen.is_empty() {
             match environment.discover_literal_label(&self.literal).await {
                 Ok(label) => {
                     if cancellations.is_cancelled() {
                         return None;
                     }
-                    self.enqueue(label?)?;
+                    self = self
+                        .enqueue(label?)
+                        .inspect_err(|error| {
+                            if *error == ImageDescriptorBudgetError::ResourceLimit {
+                                note(CursorDisposition::Budget);
+                            }
+                        })
+                        .ok()?;
                 }
                 Err(error) if error.is_preparation_restart() => {
                     let need = environment.take_preparation_needs()?;
-                    need.only_path_observations()?;
-                    return (!cancellations.is_cancelled()).then_some((self, need));
+                    return finish_cursor_need(self, need, cancellations, note);
                 }
                 Err(_) => return None,
             }
@@ -297,7 +301,14 @@ impl QueryPathFrontier {
                     }
                     self.next += 1;
                     for child in children.children() {
-                        self.enqueue(child.dupe())?;
+                        self = self
+                            .enqueue(child.dupe())
+                            .inspect_err(|error| {
+                                if *error == ImageDescriptorBudgetError::ResourceLimit {
+                                    note(CursorDisposition::Budget);
+                                }
+                            })
+                            .ok()?;
                     }
                 }
                 Err(error) if error.is_preparation_restart() => {
@@ -305,7 +316,10 @@ impl QueryPathFrontier {
                         return None;
                     }
                     let first = environment.take_preparation_needs()?;
-                    first.only_path_observations()?;
+                    if first.only_path_observations().is_none() {
+                        note(CursorDisposition::Barrier);
+                        return None;
+                    }
                     let need = if self.completion == QueryOutputCompletion::BootstrapDepsReceipt
                         && self.seen.len() - self.next > 1
                     {
@@ -321,14 +335,64 @@ impl QueryPathFrontier {
                     } else {
                         first
                     };
-                    need.only_path_observations()?;
-                    return (!cancellations.is_cancelled()).then_some((self, need));
+                    return finish_cursor_need(self, need, cancellations, note);
                 }
                 Err(_) => return None,
             }
         }
+        note(CursorDisposition::Drained);
         None
     }
+}
+
+fn finish_cursor_need(
+    cursor: QueryPathFrontier,
+    need: SourcePreparationNeeds,
+    cancellations: &CancellationContext,
+    note: impl FnOnce(CursorDisposition),
+) -> Option<(QueryPathFrontier, SourcePreparationNeeds)> {
+    if cancellations.is_cancelled() {
+        return None;
+    }
+    if need.only_path_observations().is_none() {
+        note(CursorDisposition::Barrier);
+        return None;
+    }
+    note(CursorDisposition::PathNeed);
+    Some((cursor, need))
+}
+
+fn append_cursor_row<T: Dupe + std::hash::Hash>(
+    set: &mut SmallSet<T>,
+    row: T,
+    backing: &mut usize,
+    credit: &mut ImageDescriptorReservation,
+) -> Result<(), ImageDescriptorBudgetError> {
+    let mut replacement = 0;
+    set.try_insert_unique_hashed_bounded(Hashed::new(row), |_, bytes| {
+        if bytes != 0 {
+            // Prepay the replacement while the old ordered table is live.
+            if replacement != 0 {
+                return Err(ImageDescriptorBudgetError::ChargeOverflow);
+            }
+            credit.try_grow(bytes)?;
+            replacement = bytes;
+        }
+        Ok(())
+    })
+    .map_err(|error| match error {
+        BoundedMapError::Operation(error) => error,
+        _ => ImageDescriptorBudgetError::ChargeOverflow,
+    })?;
+    if replacement != 0 {
+        let retained = credit
+            .charged_bytes()
+            .checked_sub(*backing)
+            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
+        credit.shrink_to(retained)?;
+        *backing = replacement;
+    }
+    Ok(())
 }
 
 impl fmt::Display for RootQueryCommandKey {
@@ -607,4 +671,102 @@ async fn evaluate_parsed_query(
         graph,
         loading_receipt,
     })
+}
+
+
+#[cfg(test)]
+mod query_cursor_storage_tests {
+    use slug_identity_v2::ApparentLabel;
+    use slug_identity_v2::ApparentRepoName;
+    use slug_identity_v2::CanonicalRepoName;
+    use slug_identity_v2::PackageIdentifier;
+    use slug_identity_v2::PackagePath;
+    use slug_workspace_v2::ImageDescriptorBudget;
+
+    use super::*;
+
+    #[test]
+    fn shared_cursor_name_storage_keeps_exact_credit_and_first_route() {
+        let key = RootQueryCommandObservationKey::new(
+            NormalizedAbsolutePath::new("/workspace").unwrap(),
+            "deps(//:root)",
+            QueryOrder::Auto,
+            QueryPolicy::default(),
+            QueryOutputCompletion::Standard,
+        )
+        .unwrap();
+        let owner = || {
+            PackageIdentifier::new(
+                CanonicalRepoName::new("dep+some_long_canonical_repository").unwrap(),
+                PackagePath::parse("some/long/package").unwrap(),
+            )
+        };
+        let route = || Arc::new(ApparentRepoName::new("first").unwrap());
+        let package = owner();
+        let apparent = route();
+        let first = QueryLabel::in_typed_package(&package, "a", Some(apparent.clone())).unwrap();
+        let second = QueryLabel::in_typed_package(&package, "b", Some(apparent)).unwrap();
+        let alternative = QueryLabel::from_apparent_route(
+            &ApparentLabel::parse("@second//some/long/package:a").unwrap(),
+            package.repo(),
+        )
+        .unwrap();
+        let distinct = QueryLabel::in_typed_package(&owner(), "b", Some(route())).unwrap();
+        assert_eq!(first, alternative);
+        assert_eq!(second, distinct);
+        assert_eq!(
+            first.cursor_storage().unwrap().1,
+            second.cursor_storage().unwrap().1
+        );
+        assert_ne!(
+            second.cursor_storage().unwrap().1,
+            distinct.cursor_storage().unwrap().1
+        );
+
+        let create = |budget: &ImageDescriptorBudget| {
+            key.path_frontier(budget.try_reserve(0).unwrap()).unwrap()
+        };
+        let shared_budget = ImageDescriptorBudget::new(1 << 20);
+        let cursor = create(&shared_budget).enqueue(first.dupe()).unwrap();
+        let charged = shared_budget.used_bytes();
+        let cursor = cursor.enqueue(alternative).unwrap();
+        assert_eq!(shared_budget.used_bytes(), charged);
+        let cursor = cursor.enqueue(second.dupe()).unwrap();
+        assert_eq!(
+            cursor.seen.get_index(0).unwrap().output_label(),
+            "@first//some/long/package:a"
+        );
+        assert_eq!(cursor.paid_names.len(), 3);
+        let exact_peak = shared_budget.peak_reserved_bytes();
+        drop(cursor);
+        assert_eq!(shared_budget.used_bytes(), 0);
+
+        let separate_budget = ImageDescriptorBudget::new(1 << 20);
+        let cursor = create(&separate_budget)
+            .enqueue(first.dupe())
+            .unwrap()
+            .enqueue(distinct)
+            .unwrap();
+        assert_eq!(cursor.paid_names.len(), 6);
+        assert!(separate_budget.peak_reserved_bytes() > exact_peak);
+        drop(cursor);
+        assert_eq!(separate_budget.used_bytes(), 0);
+
+        let exact = ImageDescriptorBudget::new(exact_peak);
+        let cursor = create(&exact)
+            .enqueue(first.dupe())
+            .unwrap()
+            .enqueue(second.dupe())
+            .unwrap();
+        assert_eq!(exact.peak_reserved_bytes(), exact_peak);
+        drop(cursor);
+        assert_eq!(exact.used_bytes(), 0);
+
+        let short = ImageDescriptorBudget::new(exact_peak - 1);
+        let result = create(&short)
+            .enqueue(first)
+            .and_then(|cursor| cursor.enqueue(second));
+        assert!(result.is_err());
+        assert_eq!(short.used_bytes(), 0);
+    }
 }

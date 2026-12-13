@@ -8713,6 +8713,17 @@ impl WorkspaceRuntime {
                         .and_then(|graph| graph.loading_query_work.as_ref())
                     {
                         work.finish_fifo_lookup_retry(appended);
+                        #[cfg(all(
+                            target_os = "linux",
+                            target_arch = "x86_64",
+                            target_pointer_width = "64"
+                        ))]
+                        if appended && matches!(&guard.query_paths, QueryPathProgress::Active(_)) {
+                            slug_loading_v2::LoadingQueryWork::cursor_disposition(
+                                Some(work),
+                                slug_loading_v2::LoadingQueryCursorDisposition::ExactAppend,
+                            );
+                        }
                     }
                     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
                     if let Ok(progress) = &progress {

@@ -34,6 +34,7 @@ use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackageIdentifier;
 use slug_identity_v2::PackagePath;
 use slug_identity_v2::ResolvedOptionLabel;
+use slug_identity_v2::TargetName;
 use slug_loading_v2::AliasActual;
 use slug_loading_v2::AttributeKind;
 use slug_loading_v2::AttributeProvenance;
@@ -160,12 +161,10 @@ impl QueryLabel {
         label: &ApparentLabel,
         canonical_repo: &CanonicalRepoName,
     ) -> Result<Self, QueryError> {
-        let canonical = CanonicalLabel::parse(&format!(
-            "{}//{}:{}",
-            canonical_repo,
-            label.package(),
-            label.target()
-        ))
+        let canonical = CanonicalLabel::from_package_target(
+            PackageIdentifier::new(canonical_repo.clone(), label.package().clone()),
+            label.target().clone(),
+        )
         .map_err(QueryError::evaluation)?;
         Ok(Self {
             canonical: Arc::new(canonical),
@@ -179,13 +178,34 @@ impl QueryLabel {
         package: &PackagePath,
         target: &str,
     ) -> Result<Self, QueryError> {
-        let canonical = CanonicalLabel::parse(&format!("{}//{}:{target}", canonical_repo, package))
+        Self::in_typed_package(
+            &PackageIdentifier::new(canonical_repo.clone(), package.clone()),
+            target,
+            apparent_repo.into().cloned().map(Arc::new),
+        )
+    }
+
+    pub(crate) fn in_typed_package(
+        package: &PackageIdentifier,
+        target: &str,
+        apparent_repo: Option<Arc<ApparentRepoName>>,
+    ) -> Result<Self, QueryError> {
+        let target = TargetName::parse(target).map_err(QueryError::evaluation)?;
+        Self::from_package_target(package.clone(), target, apparent_repo)
+    }
+
+    fn from_package_target(
+        package: PackageIdentifier,
+        target: TargetName,
+        apparent_repo: Option<Arc<ApparentRepoName>>,
+    ) -> Result<Self, QueryError> {
+        let canonical = CanonicalLabel::from_package_target(package, target)
             .map_err(QueryError::evaluation)?;
-        Ok(Self::from_canonical_for_external_owner(
-            canonical,
-            canonical_repo,
-            apparent_repo.into(),
-        ))
+        let mut label = Self::from_canonical(canonical);
+        if !label.is_root_repository() && let Some(apparent_repo) = apparent_repo {
+            label.repository = QueryRepository::Apparent(apparent_repo);
+        }
+        Ok(label)
     }
 
     pub(crate) fn owner_identity(&self) -> Result<QueryPackageIdentity, QueryError> {
@@ -229,15 +249,11 @@ impl QueryLabel {
         owner: &QueryPackageIdentity,
         target: &str,
     ) -> Result<Self, QueryError> {
-        match owner.canonical_repo() {
-            None => Self::parse_root(&format!("//{}:{target}", owner.package().as_str())),
-            Some(canonical_repo) => Self::in_external_package(
-                canonical_repo,
-                owner.apparent_repo(),
-                owner.package(),
-                target,
-            ),
-        }
+        Self::in_typed_package(
+            &owner.canonical_package(),
+            target,
+            owner.apparent_repo().cloned().map(Arc::new),
+        )
     }
 
     pub(crate) fn from_canonical_in_owner(
@@ -252,7 +268,11 @@ impl QueryLabel {
                 owner_package
             )));
         }
-        Self::in_owner_package(owner, label.target().as_str())
+        Self::from_package_target(
+            owner_package,
+            label.target().clone(),
+            owner.apparent_repo().cloned().map(Arc::new),
+        )
     }
 
     pub(crate) fn shares_external_repository(&self, other: &Self) -> bool {
@@ -275,6 +295,41 @@ impl QueryLabel {
 
     pub fn is_root_repository(&self) -> bool {
         self.canonical.package().repo().is_root()
+    }
+
+    /// The unshared row debit and independently shareable name allocations.
+    /// Returned addresses remain usable only while this label is retained.
+    pub(crate) fn cursor_storage(&self) -> Option<(usize, [Option<(usize, usize)>; 3])> {
+        self.owner_ref().ok()?;
+        let arc_header = std::mem::size_of::<[usize; 2]>();
+        let package = self.canonical.package();
+        let repo = package.repo();
+        let path = package.package();
+        let apparent = match &self.repository {
+            QueryRepository::Apparent(name) => Some((
+                Arc::as_ptr(name) as usize,
+                (arc_header + std::mem::size_of::<ApparentRepoName>())
+                    .checked_add(name.retained_capacity_bytes())?,
+            )),
+            _ => None,
+        };
+        let unshared = (arc_header + std::mem::size_of::<CanonicalLabel>())
+            .checked_add(self.canonical.target().retained_capacity_bytes())?
+            .checked_add(
+                self.canonical
+                    .mapping_id()
+                    .map_or(0, |mapping| mapping.retained_capacity_bytes()),
+            )?;
+        Some((
+            unshared,
+            [
+                repo.storage_identity()
+                    .map(|id| (id, repo.retained_capacity_bytes())),
+                path.storage_identity()
+                    .map(|id| (id, path.retained_capacity_bytes())),
+                apparent,
+            ],
+        ))
     }
 
     pub(crate) fn receipt_routing(&self) -> (&CanonicalLabel, u32, Option<&str>) {
@@ -1046,6 +1101,10 @@ fn package_graph_from_loaded(
     loaded: &PackageEvaluation,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     let package_name = path_to_package(package)?;
+    let package_owner = PackageIdentifier::new(
+        CanonicalRepoName::root(),
+        PackagePath::parse(package_name.as_str()).map_err(QueryError::evaluation)?,
+    );
     let build_basename = loaded
         .build_file
         .file_name()
@@ -1070,7 +1129,7 @@ fn package_graph_from_loaded(
             PackageTargetKind::GeneratedFile { label, .. } => {
                 QueryLabel::from_canonical(label.clone())
             }
-            _ => label_in_package(&package_name, &target.name)?,
+            _ => QueryLabel::in_typed_package(&package_owner, &target.name, None)?,
         };
         let effective_visibility = effective_visibility(loaded, target)?;
         let visibility_source = target.visibility.clone();
@@ -1310,7 +1369,7 @@ fn package_graph_from_loaded(
             } => {
                 let mut edges = vec![QueryEdge {
                     kind: QueryEdgeKind::GeneratingRule,
-                    target: label_in_package(&package_name, generating_rule)?,
+                    target: QueryLabel::in_typed_package(&package_owner, generating_rule, None)?,
                 }];
                 edges.extend(visibility_edges);
                 (QueryNodeKind::GeneratedFile, edges, Vec::new())
@@ -1364,7 +1423,7 @@ fn package_graph_from_loaded(
         );
     }
 
-    let build_label = label_in_package(&package_name, build_basename)?;
+    let build_label = QueryLabel::in_typed_package(&package_owner, build_basename, None)?;
     if nodes.get(&build_label).is_none() {
         nodes.insert(
             build_label.dupe(),
@@ -1438,6 +1497,8 @@ fn external_package_graph_from_targets<'a>(
     native_attributes: Option<&[slug_loading_v2::NativeTargetAttributes]>,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     let apparent_repo = apparent_repo.into();
+    let package_owner = PackageIdentifier::new(canonical_repo.clone(), package.clone());
+    let apparent_owner = apparent_repo.cloned().map(Arc::new);
     let build_basename = build_path
         .file_name()
         .and_then(|name| name.to_str())
@@ -1528,11 +1589,10 @@ fn external_package_graph_from_targets<'a>(
                     apparent_repo,
                 )
             }
-            _ => QueryLabel::in_external_package(
-                canonical_repo,
-                apparent_repo,
-                package,
+            _ => QueryLabel::in_typed_package(
+                &package_owner,
                 &target.name,
+                apparent_owner.clone(),
             )?,
         };
         let rule_capability = target.rule_capability().cloned();
@@ -1947,7 +2007,7 @@ fn external_package_graph_from_targets<'a>(
     }
 
     let build_label =
-        QueryLabel::in_external_package(canonical_repo, apparent_repo, package, build_basename)?;
+        QueryLabel::in_typed_package(&package_owner, build_basename, apparent_owner)?;
     if nodes.get(&build_label).is_none() {
         nodes.insert(
             build_label.dupe(),
@@ -2804,10 +2864,6 @@ fn path_to_package(path: &Path) -> Result<CompactString, QueryError> {
         )));
     };
     Ok(CompactString::new(value.replace('\\', "/")))
-}
-
-fn label_in_package(package: &str, target: &str) -> Result<QueryLabel, QueryError> {
-    QueryLabel::parse_root(&format!("//{package}:{target}"))
 }
 
 #[cfg(test)]

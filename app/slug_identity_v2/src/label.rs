@@ -441,6 +441,29 @@ impl ApparentLabel {
 }
 
 impl CanonicalLabel {
+    /// Retain the validated package and target allocations when forming a label.
+    pub fn from_package_target(
+        package: PackageIdentifier,
+        target: TargetName,
+    ) -> Result<Self, String> {
+        // Bazel package identifiers also admit some repository and package
+        // spellings that the canonical label parser refuses.
+        let repo = package.repo().as_str();
+        if repo.starts_with('.') || repo.ends_with('.') {
+            return Err(format!(
+                "repository name must not start or end with '.': {repo}"
+            ));
+        }
+        if package.package().as_str().contains(':') {
+            return Err("target names may not contain ':'".to_owned());
+        }
+        Ok(Self {
+            package,
+            target,
+            mapping_id: None,
+        })
+    }
+
     pub fn parse(value: &str) -> Result<Self, String> {
         let (repo, rest) = split_canonical_repo(value)?;
         let (package, target) = split_package_and_target(rest)?;
@@ -647,6 +670,36 @@ mod tests {
     use crate::RepositoryMappingId;
     use crate::TargetName;
     use crate::serialization::StableSerialize;
+
+    #[test]
+    fn typed_package_target_constructor_keeps_label_validation_and_shared_storage() {
+        use crate::PackageIdentifier;
+        use crate::PackagePath;
+
+        let package = PackageIdentifier::parse_bazel_package_identifier("@dep+//pkg/sub").unwrap();
+        let target = TargetName::parse("file/.").unwrap();
+        let typed = CanonicalLabel::from_package_target(package.clone(), target.clone()).unwrap();
+        assert_eq!(
+            typed,
+            CanonicalLabel::parse("@@dep+//pkg/sub:file").unwrap()
+        );
+        assert_eq!(
+            typed.package().repo().storage_identity(),
+            package.repo().storage_identity()
+        );
+        assert_eq!(
+            typed.package().package().storage_identity(),
+            package.package().storage_identity(),
+        );
+
+        let dotted = PackageIdentifier::parse_bazel_package_identifier("@.hidden//pkg").unwrap();
+        assert!(CanonicalLabel::from_package_target(dotted, target.clone()).is_err());
+        let colon = PackageIdentifier::new(
+            CanonicalRepoName::root(),
+            PackagePath::parse("pkg:sub").unwrap(),
+        );
+        assert!(CanonicalLabel::from_package_target(colon, target).is_err());
+    }
 
     #[test]
     fn rebind_provisional_root_repository_is_typed_and_clears_mapping_provenance() {

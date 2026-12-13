@@ -44,6 +44,16 @@ pub enum LoadingQueryPhase {
     PackageGlob,
 }
 
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum LoadingQueryCursorDisposition {
+    PathNeed,
+    ExactAppend,
+    Barrier,
+    Budget,
+    Drained,
+}
+
 const PHASES: usize = LoadingQueryPhase::PackageGlob as usize + 1;
 const NEED_PHASES: usize = LoadingQueryPhase::ExternalPackage as usize + 1;
 
@@ -70,6 +80,7 @@ pub struct LoadingQueryWork {
     glob_prefix_refused: [AtomicU64; AdmissionRefusal::COUNT],
     detached_query: [AtomicU64; 4],
     fifo_retry: Mutex<FifoRetry>,
+    cursor: [AtomicU64; LoadingQueryCursorDisposition::Drained as usize + 1],
 }
 
 #[derive(Default)]
@@ -301,6 +312,15 @@ impl LoadingQueryWork {
         self.package_attempts[5][1].load(Ordering::Relaxed)
     }
 
+    pub fn cursor_disposition(
+        work: Option<&Arc<Self>>,
+        disposition: LoadingQueryCursorDisposition,
+    ) {
+        if let Some(work) = work {
+            work.cursor[disposition as usize].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
     pub fn summary(&self) -> String {
         let elapsed = self
             .elapsed_ns
@@ -330,6 +350,7 @@ impl LoadingQueryWork {
                 "query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}, ",
+                "query_cursor(need/append/barrier/budget/drain)={:?}, ",
                 "build_glob_prefix(skipped_root/skipped_external/admitted/refused)={:?}, ",
                 "build_glob_refused(shape/slot/budget/full_body/alloc/cached/busy/retired)={:?}, ",
                 "package_attempts(returns/steps/sync_ms;",
@@ -353,6 +374,7 @@ impl LoadingQueryWork {
                 .each_ref()
                 .map(|count| count.load(Ordering::Relaxed)),
             fifo_counts,
+            self.cursor.each_ref().map(|count| count.load(Ordering::Relaxed)),
             self.glob_prefix.each_ref().map(|count| count.load(Ordering::Relaxed)),
             self.glob_prefix_refused.each_ref().map(|count| count.load(Ordering::Relaxed)),
             package_attempts,
