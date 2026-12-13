@@ -111,6 +111,16 @@ impl CommandComparisonWorkspace {
     pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
         resources.reserve(comparison_working_bytes(), 0, 0).map(Self)
     }
+
+    pub(super) fn loan(
+        &mut self,
+        resources: &RepositoryRootResources,
+    ) -> Result<&mut Self, PhysicalRootError> {
+        if !self.0.uses_retained_bank(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Ok(self)
+    }
 }
 
 fn comparison_working_bytes() -> usize {
@@ -147,10 +157,7 @@ impl<'a> ViewComparison<'a> {
         active: &'a dyn Fn() -> bool,
         workspace: &'a mut CommandComparisonWorkspace,
     ) -> Result<Self, PhysicalRootError> {
-        if !workspace.0.uses_retained_bank(resources) {
-            return Err(PhysicalRootError::Reservation);
-        }
-        Self::admit(resources, scope, active, Some(workspace))
+        Self::admit(resources, scope, active, Some(workspace.loan(resources)?))
     }
 
     fn admit(

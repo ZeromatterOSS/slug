@@ -186,23 +186,57 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
             credit,
         }
     };
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+    let foreign = resources();
+    let mut foreign_workspace = CommandComparisonWorkspace::new(&foreign).unwrap();
+    let foreign_reserved = foreign.snapshot().retained_bytes;
     let provisional = capture();
-    let working = scratch + 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let working = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
     let incremental = successor - reused;
-    let room = working.max(incremental);
-    assert!(working.min(incremental) >= 11_852);
+    let room = scratch.max(incremental);
+    assert!(room < working);
     let limit = 256 * 1024 * 1024;
-    let _fill = bank
+    let fill = bank
         .reserve(limit - bank.snapshot().retained_bytes - room, 0, 0)
         .unwrap();
-    let one_short = bank.reserve(1, 0, 0).unwrap();
-    let refusal = provisional.complete_with_previous_credit(
+    let owned_refusal = provisional.complete_with_previous_credit(
         &transcript,
         request.clone(),
         result.clone(),
         None,
         &|| true,
         Some(&mut previous),
+        None,
+        |_| panic!("validation must follow decoder admission"),
+    );
+    assert!(matches!(
+        owned_refusal,
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + room as u64 == limit && requested == working as u64
+    ));
+    let foreign_refusal = capture().complete_with_previous_credit(
+        &transcript,
+        request.clone(),
+        result.clone(),
+        None,
+        &|| true,
+        Some(&mut previous),
+        Some(&mut foreign_workspace),
+        |_| panic!("foreign workspace must not reach validation"),
+    );
+    assert!(matches!(foreign_refusal, Err(PhysicalRootError::Reservation)));
+    assert_eq!(foreign.snapshot().retained_bytes, foreign_reserved);
+
+    let one_short = bank.reserve(1, 0, 0).unwrap();
+    let refusal = capture().complete_with_previous_credit(
+        &transcript,
+        request.clone(),
+        result.clone(),
+        None,
+        &|| true,
+        Some(&mut previous),
+        Some(&mut workspace),
         |_| panic!("validation must follow both admissions"),
     );
     assert!(matches!(
@@ -221,6 +255,7 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         None,
         &|| true,
         Some(&mut previous),
+        Some(&mut workspace),
         |_| {
             assert_eq!(bank.snapshot().peak_retained_bytes, limit);
             assert_eq!(bank.snapshot().retained_bytes, limit - room + incremental);
@@ -238,12 +273,17 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
             None,
             &|| true,
             Some(&mut previous),
+            Some(&mut workspace),
             |_| Ok(()),
         )
         .unwrap();
     assert!(transcript.shares_completed_history(next.transcript()));
     assert_eq!(next.credit.bytes.charged_bytes(), successor);
     assert_eq!(previous.bytes.charged_bytes(), original - reused);
+    drop((fill, previous, next));
+    let workspace_only = bank.snapshot().retained_bytes;
+    drop(workspace);
+    assert_eq!(bank.snapshot().retained_bytes, workspace_only - working);
 }
 
 #[test]
@@ -333,6 +373,7 @@ fn completed_execute_snapshot_owns_both_streams_before_capture_credit_retires() 
             Some(NativeReadViewDependencies::empty(&bank, 0).unwrap()),
             &|| true,
             Some(&mut previous),
+            None,
             |_| Ok(()),
         )
         .unwrap();

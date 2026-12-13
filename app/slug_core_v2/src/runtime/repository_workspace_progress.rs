@@ -15,6 +15,7 @@ use super::body_coverage::AcceptedBodyComparison;
 use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::snapshot::CreditedWorkspaceTranscript;
+use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 #[cfg(all(test, feature = "native-probe-observer"))]
 use crate::runtime::probe_observer::capture;
@@ -121,6 +122,7 @@ impl RepositoryWorkspaceProgress {
         comparison: Option<&mut AcceptedBodyComparison<'_>>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: &mut CommandComparisonWorkspace,
     ) -> Result<Self, PhysicalRootError> {
         let effect = archive::first_pinned_archive(&request)?;
         if !matches!(builder.mount, RepositoryMount::ArchiveOverlay(_))
@@ -148,6 +150,7 @@ impl RepositoryWorkspaceProgress {
             active,
             None,
             comparison,
+            Some(workspace),
         )
     }
 
@@ -254,7 +257,7 @@ impl RepositoryWorkspaceProgress {
         // refuses before capture or mutation.
         let candidates = self.body_ledger().candidates()?;
         self.apply_archive_with_candidates(
-            request, candidates, runtime, distdirs, scope, active, None, None,
+            request, candidates, runtime, distdirs, scope, active, None, None, None,
         )
     }
     pub(super) fn apply_archive_with_candidates(
@@ -267,6 +270,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         write_origin: Option<command::ArchiveWriteOrigin>,
         accepted: Option<&mut AcceptedBodyComparison<'_>>,
+        workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -328,6 +332,7 @@ impl RepositoryWorkspaceProgress {
             active,
             writes.map(CompletedWrites::Archive),
             accepted,
+            workspace,
         )
     }
 
@@ -339,6 +344,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         writes: Option<CompletedWrites>,
         mut accepted: Option<&mut AcceptedBodyComparison<'_>>,
+        workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         #[cfg(all(test, feature = "native-probe-observer"))]
         let archive_observer = matches!(&result, RepositoryWorkspaceResult::Archive(_))
@@ -406,6 +412,7 @@ impl RepositoryWorkspaceProgress {
                 self.transcript.dependencies.clone(),
                 active,
                 Some(&mut self.transcript.credit),
+                workspace,
                 |completed| {
                     if let Some(accepted) = accepted {
                         accepted.reuse_archive_content_identity(completed, scope, active)?;
@@ -432,6 +439,7 @@ impl RepositoryWorkspaceProgress {
         result: RepositoryWorkspaceResult,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: &mut CommandComparisonWorkspace,
     ) -> Result<Self, PhysicalRootError> {
         let dependencies = if let Some(prior) = &self.transcript.dependencies {
             prior.merge(request.dependencies().owners(), &self.builder.resources)?
@@ -462,7 +470,7 @@ impl RepositoryWorkspaceProgress {
             incoming.candidates.absorb(bodies, active)?;
         }
         incoming.cover(active)?;
-        self.complete_snapshot(incoming, result, scope, active, None, None)
+        self.complete_snapshot(incoming, result, scope, active, None, None, Some(workspace))
     }
     pub(super) fn admit_link_sources(
         &mut self,
@@ -495,7 +503,7 @@ impl RepositoryWorkspaceProgress {
         self.check_scope(scope)?;
         check(scope, active)?;
         let candidates = self.body_ledger().candidates()?;
-        self.apply_with_candidates(request, candidates, scope, active, None, None)
+        self.apply_with_candidates(request, candidates, scope, active, None, None, None)
     }
     pub(super) fn apply_with_candidates(
         mut self,
@@ -505,6 +513,7 @@ impl RepositoryWorkspaceProgress {
         active: &dyn Fn() -> bool,
         write_origin: Option<command::ArchiveWriteOrigin>,
         accepted: Option<&mut AcceptedBodyComparison<'_>>,
+        workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Self, PhysicalRootError> {
         let mut incoming = IncomingOperation {
             request,
@@ -663,6 +672,7 @@ impl RepositoryWorkspaceProgress {
             active,
             write_origin.map(CompletedWrites::Filesystem),
             accepted,
+            workspace,
         );
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(snapshot) = snapshot

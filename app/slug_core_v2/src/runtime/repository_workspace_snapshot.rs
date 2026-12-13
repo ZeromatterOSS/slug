@@ -18,6 +18,7 @@ use super::body_coverage::NativeBodyAdmission;
 use super::body_coverage::NativeBodyCandidates;
 use super::body_coverage::NativeBodyLedger;
 use super::progress::command::ArchiveWriteOrigin;
+use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 use crate::runtime::repository_root_io::RootedFrame;
 use crate::runtime::repository_root_io::RootedReadDrain;
@@ -165,6 +166,7 @@ impl CapturedWorkspaceSnapshot<'_> {
             dependencies,
             active,
             None,
+            None,
             |_| Ok(()),
         )
     }
@@ -181,16 +183,21 @@ impl CapturedWorkspaceSnapshot<'_> {
         dependencies: Option<Arc<NativeReadViewDependencies>>,
         active: &dyn Fn() -> bool,
         previous_credit: Option<&mut resources::ResourceCredit>,
+        workspace: Option<&mut CommandComparisonWorkspace>,
         validate: impl FnOnce(&mut RepositoryWorkspaceTranscript) -> Result<(), PhysicalRootError>,
     ) -> Result<CreditedWorkspaceTranscript, PhysicalRootError> {
         // Raw incoming/entry owners retire before candidate credits on EVERY
         // early return. Consumed producer arguments retire before this guard.
-        struct Input<'a> {
+        enum CompletionWorkspace<'a> {
+            Owned { _credit: ResourceCredit },
+            Borrowed { _loan: &'a mut CommandComparisonWorkspace },
+        }
+        struct Input<'prior, 'working> {
             request: Option<RepositoryWorkspaceRequest>,
             result: Option<RepositoryWorkspaceResult>,
-            snapshot: CapturedWorkspaceSnapshot<'a>,
+            snapshot: CapturedWorkspaceSnapshot<'prior>,
             // Last field: graph/payload owners always retire before this workspace.
-            body_working: Option<ResourceCredit>,
+            body_working: Option<CompletionWorkspace<'working>>,
         }
         let mut input = Input {
             request: Some(request),
@@ -218,17 +225,22 @@ impl CapturedWorkspaceSnapshot<'_> {
         }
         // Preserve the existing body-free reservation refusal before admission,
         // then pay independent predecessor/pool collision decoding through completion.
-        input.body_working = Some(
-            snapshot
-                .resources
-                .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
-                .map_err(|error| {
-                    error.at_workspace_allocation(
-                        &snapshot.scope,
-                        WorkspaceAllocationPhase::CompletionWorking,
-                    )
-                })?,
-        );
+        input.body_working = Some(match workspace {
+            Some(workspace) => CompletionWorkspace::Borrowed {
+                _loan: workspace.loan(&snapshot.resources)?,
+            },
+            None => CompletionWorkspace::Owned {
+                _credit: snapshot
+                    .resources
+                    .reserve(2 * RepositoryWorkspaceBody::decode_scratch_bytes(), 0, 0)
+                    .map_err(|error| {
+                        error.at_workspace_allocation(
+                            &snapshot.scope,
+                            WorkspaceAllocationPhase::CompletionWorking,
+                        )
+                    })?,
+            },
+        });
         if transcript.current().as_ref() != snapshot.prior
             || request.predecessor().as_ref() != snapshot.prior
         {

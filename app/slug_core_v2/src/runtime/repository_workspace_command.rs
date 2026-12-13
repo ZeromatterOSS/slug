@@ -1622,6 +1622,7 @@ impl RepositoryWorkspaceCommand {
             comparison.as_mut(),
             scope,
             active,
+            &mut self.comparison_workspace,
         )?;
         self.roots[slot].progress = Some(progress);
         self.publish(slot, scope, active)?;
@@ -1840,6 +1841,7 @@ impl RepositoryWorkspaceCommand {
                 active,
                 origin,
                 comparison.as_mut(),
+                Some(&mut self.comparison_workspace),
             )?
         } else {
             progress.apply_with_candidates(
@@ -1849,6 +1851,7 @@ impl RepositoryWorkspaceCommand {
                 active,
                 origin,
                 comparison.as_mut(),
+                Some(&mut self.comparison_workspace),
             )?
         };
         drop(accepted);
@@ -2437,6 +2440,7 @@ impl NativeProcessAdmission {
             RepositoryWorkspaceResult::Execute(result),
             &scope,
             &|| true,
+            &mut self.command.comparison_workspace,
         )?;
         // The accepted record now owns both streams and their retained debit.
         drop(output_credit);
