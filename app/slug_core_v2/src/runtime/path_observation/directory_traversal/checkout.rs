@@ -219,13 +219,23 @@ fn pin_beneath(directory: &OwnedFd, path: &Path, expect_directory: bool) -> Opti
 }
 
 #[cfg(test)]
-#[test]
+#[tokio::test]
 #[ignore = "requires Linux openat2 and unique statx mount IDs"]
-fn checkout_leaf_pins_exact_route_and_rejects_same_size_replacement() {
+async fn checkout_leaf_pins_exact_route_and_rejects_same_size_replacement() {
     use std::fs;
     use std::os::unix::fs::symlink;
     use std::time::Duration;
     use std::time::Instant;
+
+    use dice::DetectCycles;
+    use dice::Dice;
+    use slug_bzlmod_v2::RootPackagePolicyInputs;
+    use slug_bzlmod_v2::RootPackageSourceObservationKey;
+    use slug_bzlmod_v2::SourcePreparationOutcome;
+    use slug_bzlmod_v2::inject_root_package_policy_inputs;
+    use slug_identity_v2::PackagePath;
+    use slug_workspace_v2::DirectoryTraversalCapability;
+    use slug_workspace_v2::inject_path_observation_inputs;
 
     use crate::runtime::dice::source_service::SourceServiceLimits;
     use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
@@ -235,30 +245,26 @@ fn checkout_leaf_pins_exact_route_and_rejects_same_size_replacement() {
     let checkout = temporary.path().canonicalize().unwrap();
     let package = checkout.join("pkg").join("nested");
     fs::create_dir_all(&package).unwrap();
-    let file = package.join("body");
+    let file = package.join("BUILD.bazel");
     fs::write(&file, b"old").unwrap();
     let workspace = NormalizedAbsolutePath::new(checkout.clone()).unwrap();
     let path = NormalizedAbsolutePath::new(file.clone()).unwrap();
-    let prior = PathObservationEpoch::new(
-        [&checkout, &checkout.join("pkg"), &package]
-            .into_iter()
-            .map(|parent| {
-                let path = NormalizedAbsolutePath::new(parent.clone()).unwrap();
-                let result = super::observe(&path);
-                assert!(matches!(
-                    result,
-                    PathOperationResult::Present(DirectoryTraversalObservation::Directory(_))
-                ));
-                (
-                    PathObservationDemand::new(
-                        PathObservationNamespace::Host,
-                        path,
-                        PathObservationOperation::DirectoryTraversal,
-                    ),
-                    PathObservationResult::DirectoryTraversal(result),
-                )
-            }),
-    )
+    let prior = PathObservationEpoch::new(package.ancestors().map(|parent| {
+        let path = NormalizedAbsolutePath::new(parent).unwrap();
+        let result = super::observe(&path);
+        assert!(matches!(
+            result,
+            PathOperationResult::Present(DirectoryTraversalObservation::Directory(_))
+        ));
+        (
+            PathObservationDemand::new(
+                PathObservationNamespace::Host,
+                path,
+                PathObservationOperation::DirectoryTraversal,
+            ),
+            PathObservationResult::DirectoryTraversal(result),
+        )
+    }))
     .unwrap();
     let bank =
         RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 12, 1).unwrap())
@@ -275,10 +281,120 @@ fn checkout_leaf_pins_exact_route_and_rejects_same_size_replacement() {
         .unwrap()
     };
     let scope = scoped(workspace.clone());
+    let host = |path, operation| {
+        PathObservationDemand::new(PathObservationNamespace::Host, path, operation)
+    };
+    let metadata = host(path.clone(), PathObservationOperation::Lstat);
+    let content = host(path.clone(), PathObservationOperation::FileBytes);
+    let control_files =
+        PathObservationEpoch::new(["REPO.bazel", ".bazelignore"].into_iter().map(|name| {
+            let path = NormalizedAbsolutePath::new(checkout.join(name)).unwrap();
+            let stat = super::super::unix_lstat(&path);
+            assert!(matches!(stat, PathOperationResult::Missing));
+            (
+                host(path, PathObservationOperation::Lstat),
+                PathObservationResult::Lstat(stat),
+            )
+        }))
+        .unwrap();
+    let initial_epoch = prior.try_union(&control_files).unwrap();
+    let mut builder = Dice::builder();
+    builder.set(DirectoryTraversalCapability::new());
+    let dice = builder.build(DetectCycles::Enabled);
+    let mut updater = dice.updater();
+    inject_root_package_policy_inputs(
+        &mut updater,
+        RootPackagePolicyInputs::new(
+            workspace.clone(),
+            vec![workspace.clone()],
+            [] as [&str; 0],
+            None,
+            Some("warning"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    inject_path_observation_inputs(
+        &mut updater,
+        &initial_epoch,
+        [metadata.clone(), content.clone()],
+    )
+    .unwrap();
+    let mut tx = updater.commit().await;
+    let source = RootPackageSourceObservationKey::for_build(
+        workspace.clone(),
+        PackagePath::parse("pkg/nested").unwrap(),
+    );
+    let SourcePreparationOutcome::Need(need) = tx.compute(&source).await.unwrap() else {
+        panic!("a root BUILD source requires its preferred marker");
+    };
+    let pending = need.only_path_observations().unwrap();
+    assert_eq!(pending.demands(), std::slice::from_ref(&metadata));
+    let marker = pending.file_read().expect("selected checkout BUILD intent");
+    assert_eq!(marker.checkout_file_root(), Some(&workspace));
+    assert_eq!(marker.logical_path(), &path);
+    assert_eq!(
+        marker.terminal_operation(),
+        Some(PathObservationOperation::FileBytes)
+    );
+
     let before = bank.snapshot();
     let initial = scope.snapshot();
-    let (stat, bytes, body) =
-        observe_confined_checkout_file(&workspace, &path, &prior, &scope, &|| true).unwrap();
+    let (stat, bytes, body) = observe_confined_checkout_file(
+        marker.checkout_file_root().unwrap(),
+        marker.logical_path(),
+        &initial_epoch,
+        &scope,
+        &|| true,
+    )
+    .unwrap();
+    let pair = PathObservationEpoch::new([
+        (
+            metadata.clone(),
+            PathObservationResult::Lstat(PathOperationResult::Present(stat)),
+        ),
+        (
+            content.clone(),
+            PathObservationResult::FileBytes(PathOperationResult::Present(bytes.clone())),
+        ),
+    ])
+    .unwrap();
+    let selected_epoch = initial_epoch.try_union(&pair).unwrap();
+    let mut updater = tx.into_updater();
+    inject_path_observation_inputs(
+        &mut updater,
+        &selected_epoch,
+        [metadata.clone(), content.clone()],
+    )
+    .unwrap();
+    let SourcePreparationOutcome::Complete(Ok(selected)) =
+        updater.commit().await.compute(&source).await.unwrap()
+    else {
+        panic!("one physical pair completes the selected root BUILD source");
+    };
+    let loaded = selected.result().as_ref().unwrap();
+    assert_eq!(loaded.logical_path(), &path);
+    assert!(Arc::ptr_eq(loaded.bytes(), &bytes));
+    for demand in [&metadata, &content] {
+        assert!(Arc::ptr_eq(
+            selected.observations().get(demand).unwrap(),
+            pair.get(demand).unwrap()
+        ));
+    }
+    drop(selected);
+    drop(selected_epoch);
+    drop(pair);
+    dice.wait_for_idle().await;
+    drop(dice);
+    // The graph drops its final value asynchronously. Keep the body credit
+    // until its exact bytes are released by all loaded-source owners.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while Arc::strong_count(&bytes) > 1 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the retired graph releases the selected BUILD bytes");
     assert_eq!(stat.size(), 3);
     assert_eq!(
         stat,
@@ -301,6 +417,21 @@ fn checkout_leaf_pins_exact_route_and_rejects_same_size_replacement() {
     );
     drop(foreign);
     assert!(observe_confined_checkout_file(&workspace, &path, &prior, &scope, &|| false).is_none());
+
+    // Failure of this selected physical read never consults the later marker.
+    fs::write(package.join("BUILD"), b"fallback must wait").unwrap();
+    fs::remove_file(&file).unwrap();
+    assert!(
+        observe_confined_checkout_file(&workspace, marker.logical_path(), &prior, &scope, &|| true)
+            .is_none()
+    );
+    fs::create_dir(&file).unwrap();
+    assert!(
+        observe_confined_checkout_file(&workspace, marker.logical_path(), &prior, &scope, &|| true)
+            .is_none()
+    );
+    fs::remove_dir(&file).unwrap();
+    fs::write(&file, b"old").unwrap();
 
     // An unrelated absolute alias is never opened as data.
     let link = package.join("link");

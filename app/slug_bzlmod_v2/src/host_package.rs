@@ -341,11 +341,21 @@ impl ObservedHostRootPackageLookup {
 pub(crate) struct HostRootPackageLookupObservationKey {
     workspace: NormalizedAbsolutePath,
     package: PackagePath,
+    source_continuation: bool,
 }
 
 impl HostRootPackageLookupObservationKey {
     pub(crate) fn new(workspace: NormalizedAbsolutePath, package: PackagePath) -> Self {
-        Self { workspace, package }
+        Self {
+            workspace,
+            package,
+            source_continuation: false,
+        }
+    }
+
+    fn for_source_read(mut self) -> Self {
+        self.source_continuation = true;
+        self
     }
 }
 
@@ -462,7 +472,16 @@ impl Key for HostRootPackageLookupObservationKey {
                     ))
                     .await?
                 {
-                    PathOutcome::Need(need) => return Ok(PathOutcome::Need(need)),
+                    PathOutcome::Need(need) => {
+                        // The ignore producer already settled this checkout's REPO
+                        // policy. Only the current candidate can supply BUILD bytes.
+                        let need = if self.source_continuation && root == &self.workspace {
+                            need.with_checkout_file_read(&self.workspace, &logical_path)
+                        } else {
+                            need
+                        };
+                        return Ok(PathOutcome::Need(need));
+                    }
                     PathOutcome::Complete(Err(error)) => {
                         return Ok(PathOutcome::Complete(Err(error)));
                     }
@@ -2130,6 +2149,7 @@ async fn source_lookup(
     workspace: NormalizedAbsolutePath,
     package: PackagePath,
     mode: RootPackageSourceMode,
+    source_continuation: bool,
 ) -> CancellableResult<
     PathOutcome<
         Result<
@@ -2146,18 +2166,21 @@ async fn source_lookup(
             .compute_cancellable(&HostRootPackageLookupKey::new(workspace, package))
             .await?
             .map(|result| Ok((result, PathObservationEpoch::empty()))),
-        RootPackageSourceMode::Observed => match ctx
-            .compute_cancellable(&HostRootPackageLookupObservationKey::new(
-                workspace, package,
-            ))
-            .await?
-        {
-            PathOutcome::Need(need) => PathOutcome::Need(need),
-            PathOutcome::Complete(Err(error)) => PathOutcome::Complete(Err(error)),
-            PathOutcome::Complete(Ok(value)) => {
-                PathOutcome::Complete(Ok((value.result.clone(), value.observations().dupe())))
+        RootPackageSourceMode::Observed => {
+            let lookup = HostRootPackageLookupObservationKey::new(workspace, package);
+            let lookup = if source_continuation {
+                lookup.for_source_read()
+            } else {
+                lookup
+            };
+            match ctx.compute_cancellable(&lookup).await? {
+                PathOutcome::Need(need) => PathOutcome::Need(need),
+                PathOutcome::Complete(Err(error)) => PathOutcome::Complete(Err(error)),
+                PathOutcome::Complete(Ok(value)) => {
+                    PathOutcome::Complete(Ok((value.result.clone(), value.observations().dupe())))
+                }
             }
-        },
+        }
     })
 }
 
@@ -2206,9 +2229,11 @@ async fn compute_root_package_source(
     };
     let mut observations = PathObservationEpoch::empty();
     let mut selected = None;
+    let reads_build = matches!(request, RootPackageSourceRequest::Build(_));
     for candidate in candidates {
         let (lookup, next) =
-            match source_lookup(ctx, workspace.dupe(), candidate.clone(), mode).await? {
+            match source_lookup(ctx, workspace.dupe(), candidate.clone(), mode, reads_build).await?
+            {
                 PathOutcome::Need(need) => return Ok(source_need(need)),
                 PathOutcome::Complete(Err(error)) => {
                     return Ok(SourcePreparationOutcome::Complete(Err(error)));
@@ -2271,7 +2296,7 @@ async fn compute_root_package_source(
         }
     }
     let selected = selected.expect("declared package candidate returns or selects a package");
-    let repository_features = if matches!(request, RootPackageSourceRequest::Build(_)) {
+    let repository_features = if reads_build {
         let (repo, incoming) = match mode {
             RootPackageSourceMode::Legacy => {
                 match ctx
@@ -2642,6 +2667,8 @@ mod tests {
     #[cfg(unix)]
     use super::HostRootPackageLookup;
     #[cfg(unix)]
+    use super::HostRootPackageLookupError;
+    #[cfg(unix)]
     use super::HostRootPackageLookupKey;
     #[cfg(unix)]
     use super::HostRootPackageLookupObservationKey;
@@ -2663,6 +2690,8 @@ mod tests {
     use super::RootPackageSource;
     #[cfg(unix)]
     use super::RootPackageSourceError;
+    #[cfg(unix)]
+    use super::RootPackageSourceErrorInner;
     #[cfg(unix)]
     use super::RootPackageSourceKey;
     #[cfg(unix)]
@@ -4864,6 +4893,130 @@ mod tests {
         assert!(RootPackageSourceObservationKey::equality(
             &recovered, &reused
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn observed_root_build_marks_only_the_current_checkout_candidate() {
+        let workspace = path("/workspace");
+        let package = PackagePath::parse("pkg").unwrap();
+        let key = RootPackageSourceObservationKey::for_build(workspace.dupe(), package.clone());
+        let dice = Arc::new(Dice::builder().build(DetectCycles::Enabled));
+        let setup = |root: &str| {
+            let mut rows = repository_prelude(&[], 51);
+            if root != "/workspace" {
+                rows.push(present(root, PathNodeKind::Directory, 51));
+            }
+            rows.extend([
+                missing(&format!("{root}/.bazelignore")),
+                present(&format!("{root}/pkg"), PathNodeKind::Directory, 51),
+            ]);
+            rows
+        };
+        let required = |outcome: &<RootPackageSourceObservationKey as Key>::Value,
+                        name: &str,
+                        checkout: bool| {
+            let SourcePreparationOutcome::Need(need) = outcome else {
+                panic!("expected exact pending marker");
+            };
+            let paths = need.only_path_observations().unwrap();
+            let expected = demand(name, PathObservationOperation::Lstat);
+            assert_eq!(paths.demands(), std::slice::from_ref(&expected));
+            if checkout {
+                let request = paths.file_read().unwrap();
+                assert_eq!(request.first_missing(), &expected);
+                assert_eq!(request.logical_path(), expected.path());
+                assert_eq!(request.checkout_file_root(), Some(&workspace));
+                assert_eq!(
+                    request.terminal_operation(),
+                    Some(PathObservationOperation::FileBytes)
+                );
+            } else {
+                assert!(paths.file_read().is_none());
+            }
+        };
+
+        let mut updater = dice.updater();
+        inject_root_package_policy_inputs(&mut updater, inputs(&["/workspace"], &[], None))
+            .unwrap();
+        updater
+            .changed_to([(PathObservationEpochKey, epoch(&setup("/workspace")))])
+            .unwrap();
+        let mut tx = updater.commit().await;
+        required(
+            &tx.compute(&key).await.unwrap(),
+            "/workspace/pkg/BUILD.bazel",
+            true,
+        );
+        let PathOutcome::Need(boundary) = tx
+            .compute(&HostRootPackageLookupObservationKey::new(
+                workspace.dupe(),
+                package,
+            ))
+            .await
+            .unwrap()
+        else {
+            panic!("boundary lookup also needs the preferred marker");
+        };
+        assert!(boundary.file_read().is_none());
+
+        let preferred = "/workspace/pkg/BUILD.bazel";
+        for result in [
+            missing(preferred),
+            present(preferred, PathNodeKind::Directory, 51),
+        ] {
+            let mut rows = setup("/workspace");
+            rows.push(result);
+            let outcome = observed_source(
+                &dice,
+                Arc::new(ObservedLookupTracker::default()),
+                inputs(&["/workspace"], &[], None),
+                epoch(&rows),
+                key.clone(),
+            )
+            .await;
+            required(&outcome, "/workspace/pkg/BUILD", true);
+        }
+
+        let mut rows = setup("/workspace");
+        rows.push(lstat_error(preferred));
+        let outcome = observed_source(
+            &dice,
+            Arc::new(ObservedLookupTracker::default()),
+            inputs(&["/workspace"], &[], None),
+            epoch(&rows),
+            key.clone(),
+        )
+        .await;
+        let observed = observed_source_complete(&outcome);
+        assert!(matches!(
+            &observed.result().as_ref().unwrap_err().inner,
+            RootPackageSourceErrorInner::PackageLookup {
+                error: HostRootPackageLookupError::Resolution { logical_path, .. },
+                ..
+            } if logical_path == &path(preferred)
+        ));
+        for operation in [
+            PathObservationOperation::Lstat,
+            PathObservationOperation::FileBytes,
+        ] {
+            assert!(
+                observed
+                    .observations()
+                    .get(&demand("/workspace/pkg/BUILD", operation))
+                    .is_none()
+            );
+        }
+
+        let foreign = observed_source(
+            &dice,
+            Arc::new(ObservedLookupTracker::default()),
+            inputs(&["/other"], &[], None),
+            epoch(&setup("/other")),
+            key,
+        )
+        .await;
+        required(&foreign, "/other/pkg/BUILD.bazel", false);
     }
 
     #[cfg(unix)]
