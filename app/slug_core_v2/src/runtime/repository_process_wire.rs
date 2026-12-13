@@ -454,7 +454,10 @@ fn metadata_wire_ceiling(paths: [&[u8]; 3]) -> Option<usize> {
 
 // Both callers either certified the mirror rows during acquisition or ran
 // RunPlan::validate. Keep the original path and aggregate wire ceilings.
-fn metadata_wire_len(paths: [&[u8]; 3], mirrors: &[MirrorEntry]) -> Option<usize> {
+pub(super) fn metadata_wire_len(paths: [&[u8]; 3], mirrors: &[MirrorEntry]) -> Option<usize> {
+    if mirrors.len() > MAX_MIRRORS {
+        return None;
+    }
     let ceiling = metadata_wire_ceiling(paths)?;
     let mut bytes = ceiling.checked_sub(MAX_METADATA_MIRROR_WIRE_BYTES)?;
     for row in mirrors {
@@ -478,6 +481,18 @@ pub(super) fn actual_metadata_plan_allowance(
     // are all sized from these same rows. Fixed setup/argv overhead remains
     // covered by the process control allowance. Collection pays separately.
     metadata_wire_len(paths, mirrors).map(|bytes| metadata_retained_bytes(bytes, mirrors.len()))
+}
+
+pub(super) fn exact_cstring(bytes: &[u8]) -> io::Result<CString> {
+    let len = bytes.len().checked_add(1).ok_or_else(invalid)?;
+    let mut owned = Vec::new();
+    owned.try_reserve_exact(len).map_err(|_| invalid())?;
+    if owned.capacity() != len {
+        return Err(invalid());
+    }
+    owned.extend_from_slice(bytes);
+    owned.push(0);
+    CString::from_vec_with_nul(owned).map_err(|_| invalid())
 }
 
 fn beneath(value: &[u8], parent: &[u8]) -> bool {
@@ -817,7 +832,7 @@ impl RunPlan {
         if bytes.len() > MAX_PLAN {
             return Err(invalid());
         }
-        struct Cursor<'a>(&'a [u8]);
+        struct Cursor<'a>(&'a [u8], bool);
         impl<'a> Cursor<'a> {
             fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
                 if self.0.len() < n {
@@ -832,7 +847,12 @@ impl RunPlan {
             }
             fn string(&mut self) -> io::Result<CString> {
                 let n = self.number()?;
-                CString::new(self.take(n)?).map_err(|_| invalid())
+                let bytes = self.take(n)?;
+                if self.1 {
+                    exact_cstring(bytes)
+                } else {
+                    CString::new(bytes).map_err(|_| invalid())
+                }
             }
             fn array(&mut self, max_items: usize) -> io::Result<Vec<CString>> {
                 let n = self.number()?;
@@ -851,7 +871,7 @@ impl RunPlan {
         if bytes.len() > mode.encoded_plan_limit() {
             return Err(invalid());
         }
-        let mut c = Cursor(&bytes[PLAN_PREFIX_BYTES..]);
+        let mut c = Cursor(&bytes[PLAN_PREFIX_BYTES..], mode.metadata_plan());
         let nonce = c.take(16)?.try_into().unwrap();
         let index = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
         let timeout_millis = u64::from_le_bytes(c.take(8)?.try_into().unwrap());
@@ -868,6 +888,9 @@ impl RunPlan {
         }
         let mut mirrors = Vec::new();
         mirrors.try_reserve_exact(count).map_err(|_| invalid())?;
+        if mode.metadata_plan() && mirrors.capacity() != count {
+            return Err(invalid());
+        }
         let mut next_fd = FIRST_MIRROR_FD;
         for _ in 0..count {
             let name = c.string()?;
@@ -967,11 +990,15 @@ impl RunPlan {
         // buffer, including when a malformed plan exceeds a closed mode.
         let mut prefix = [0; PLAN_PREFIX_BYTES];
         file.read_exact_at(&mut prefix, 0)?;
-        if size > plan_mode(&prefix)?.encoded_plan_limit() {
+        let mode = plan_mode(&prefix)?;
+        if size > mode.encoded_plan_limit() {
             return Err(invalid());
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(size).map_err(|_| invalid())?;
+        if mode.metadata_plan() && bytes.capacity() != size {
+            return Err(invalid());
+        }
         bytes.resize(size, 0);
         file.read_exact_at(&mut bytes, 0)?;
         let mut extra = [0];

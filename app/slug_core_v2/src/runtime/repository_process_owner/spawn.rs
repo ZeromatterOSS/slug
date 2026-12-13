@@ -22,7 +22,18 @@ pub(super) struct HostMirror {
     pins: Vec<Pin>,
 }
 pub(super) const MIRROR_PIN_BYTES: usize = size_of::<Pin>();
+// Keep the preexisting floor, including for whole-plan launch modes.
 pub(super) const SPAWN_ACTION_BYTES: usize = 4096;
+// The tightened quote uses the installed GNU spawn backend on x86_64.
+// Other libc targets keep the existing closed collection and plan allowance.
+pub(super) const SPARSE_METADATA_SUPPORTED: bool = cfg!(target_env = "gnu");
+const GLIBC_ACTION_ROW_ALLOWANCE: usize = 64;
+const GLIBC_ACTION_GROWTH: usize = 8;
+const FIXED_ARG_SLOTS: usize = 64;
+const MIRROR_ARG_SLOTS: usize = 3;
+const FD_ARGUMENT_PREFIX: &[u8] = b"/proc/self/fd/";
+const FD_ARGUMENT_BYTES: usize = FD_ARGUMENT_PREFIX.len() + 3;
+const _: () = assert!(wire::FIRST_MIRROR_FD as usize + wire::MAX_MIRRORS + 2 < 1000);
 // Collection keeps the staging table while moving its entries into the two
 // final tables. CString storage moves with each row and pays one NUL per item.
 // The worker stack covers the getdents and readlink buffers. The directory
@@ -40,6 +51,138 @@ fn exact_table<T>(count: usize) -> Result<Vec<T>, PhysicalRootError> {
         return Err(PhysicalRootError::Resource);
     }
     Ok(table)
+}
+
+pub(super) fn closed_metadata_plan_bytes(
+    paths: [&[u8]; 3],
+    rows: &[wire::MirrorEntry],
+    launcher: &Path,
+) -> Option<usize> {
+    let wire = wire::metadata_wire_len(paths, rows)?;
+    let binds = rows
+        .iter()
+        .filter(|row| matches!(&row.source, wire::MirrorSource::Bind { .. }))
+        .count();
+    // Parent plan strings, exact encodings or decoded helper strings, and
+    // the variable part of spawn text. No encode Vec crosses posix_spawn.
+    let strings = wire.checked_mul(4)?;
+    let bind_storage = binds.checked_mul(MIRROR_PIN_BYTES + FD_ARGUMENT_BYTES + 1)?;
+    // Parent and helper mirror entries plus three argv objects and
+    // pointers. One slash and the fixed mirror option fit this row cost.
+    let rows = rows.len().checked_mul(
+        2 * size_of::<wire::MirrorEntry>()
+            + MIRROR_ARG_SLOTS * (size_of::<CString>() + size_of::<*mut libc::c_char>())
+            + c"--symlink".to_bytes_with_nul().len()
+            + 1,
+    )?;
+    let fixed_argv = FIXED_ARG_SLOTS * size_of::<CString>()
+        + (FIXED_ARG_SLOTS + 1) * size_of::<*mut libc::c_char>();
+    // Other fixed short setup strings remain on the existing process
+    // control allowance. Test platforms can have longer launcher paths.
+    strings
+        .checked_add(bind_storage)?
+        .checked_add(rows)?
+        .checked_add(fixed_argv)?
+        .checked_add(launcher.as_os_str().as_bytes().len().checked_add(1)?)?
+        .checked_next_multiple_of(4096)
+}
+
+struct MirrorRows<'a> {
+    rows: Vec<Row>,
+    resources: &'a Arc<RepositoryRootResources>,
+    // The Driver owns this credit before, during and after collection,
+    // including every failure while this borrowed staging table drops.
+    credit: Option<&'a mut resources::ResourceCredit>,
+}
+
+impl<'a> MirrorRows<'a> {
+    fn new(
+        resources: &'a Arc<RepositoryRootResources>,
+        credit: Option<&'a mut resources::ResourceCredit>,
+    ) -> Result<Self, PhysicalRootError> {
+        let rows = if credit.is_some() {
+            Vec::new()
+        } else {
+            exact_table(wire::MAX_MIRRORS)?
+        };
+        Ok(Self { rows, resources, credit })
+    }
+
+    fn admit(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
+        if let Some(credit) = &mut self.credit {
+            grow_metadata_credit(self.resources, credit, bytes)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&mut self, bytes: usize) -> Result<(), PhysicalRootError> {
+        if let Some(credit) = &mut self.credit {
+            let retained = credit
+                .bytes
+                .charged_bytes()
+                .checked_sub(bytes)
+                .ok_or(PhysicalRootError::Resource)?;
+            credit.shrink_retained_to(retained)?;
+        }
+        Ok(())
+    }
+
+    fn copy(&mut self, text: &CStr) -> Result<CString, PhysicalRootError> {
+        if self.credit.is_none() {
+            return Ok(text.to_owned());
+        }
+        self.admit(text.to_bytes_with_nul().len())?;
+        wire::exact_cstring(text.to_bytes()).map_err(Into::into)
+    }
+
+    fn push(&mut self, row: Row) -> Result<(), PhysicalRootError> {
+        if self.rows.len() == self.rows.capacity() {
+            let old = self.rows.capacity();
+            let capacity = old.saturating_mul(2).max(1).min(wire::MAX_MIRRORS);
+            if capacity <= old {
+                return Err(PhysicalRootError::Resource);
+            }
+            // Both allocations can coexist during growth.
+            self.admit(capacity * size_of::<Row>())?;
+            self.rows
+                .try_reserve_exact(capacity - old)
+                .map_err(|_| PhysicalRootError::Resource)?;
+            if self.rows.capacity() != capacity {
+                return Err(PhysicalRootError::Resource);
+            }
+            self.retire(old * size_of::<Row>())?;
+        }
+        self.rows.push(row);
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<(HostMirror, Vec<wire::MirrorEntry>), PhysicalRootError> {
+        self.rows
+            .sort_unstable_by(|a, b| a.row.name.as_bytes().cmp(b.row.name.as_bytes()));
+        let count = self.rows.len();
+        let binds = self.rows.iter().filter(|row| row.pin.is_some()).count();
+        self.admit(binds * size_of::<Pin>() + count * size_of::<wire::MirrorEntry>())?;
+        let mut pins = exact_table(binds)?;
+        let mut mirrors = exact_table(count)?;
+        let staging = self.rows.capacity() * size_of::<Row>();
+        for mut row in std::mem::take(&mut self.rows) {
+            if mirrors
+                .last()
+                .is_some_and(|last: &wire::MirrorEntry| last.name == row.row.name)
+            {
+                return Err(failure("duplicate Host mirror"));
+            }
+            if let wire::MirrorSource::Bind { fd, .. } = &mut row.row.source {
+                *fd = wire::FIRST_MIRROR_FD + pins.len() as i32;
+            }
+            mirrors.push(row.row);
+            pins.extend(row.pin);
+        }
+        // Text and pins moved intact. The consuming iterator and staging
+        // allocation are gone before returning their charge.
+        self.retire(staging)?;
+        Ok((HostMirror { pins }, mirrors))
+    }
 }
 
 pub(super) fn stat(fd: BorrowedFd<'_>) -> io::Result<libc::stat> {
@@ -68,6 +211,7 @@ impl HostMirror {
         stop: &AtomicBool,
         scope: &SourceServiceScope,
         mode: wire::RunMode,
+        credit: Option<&mut resources::ResourceCredit>,
     ) -> Result<(Self, Vec<wire::MirrorEntry>), PhysicalRootError> {
         let raw = unsafe {
             libc::open(
@@ -80,7 +224,7 @@ impl HostMirror {
         }
         let root = unsafe { File::from_raw_fd(raw) };
         let before = stat(root.as_fd())?;
-        let mut rows = exact_table(wire::MAX_MIRRORS)?;
+        let mut rows = MirrorRows::new(resources, credit)?;
         let mut text = 0usize;
         let mut seen = 0usize;
         let active = || {
@@ -157,11 +301,9 @@ impl HostMirror {
                     .checked_add(n as usize)
                     .filter(|n| *n <= wire::MAX_MIRROR_TEXT)
                     .ok_or(PhysicalRootError::Resource)?;
-                Some(
-                    CStr::from_bytes_with_nul(&scratch[..=n as usize])
-                        .map_err(|_| failure("invalid Host link"))?
-                        .to_owned(),
-                )
+                let link = CStr::from_bytes_with_nul(&scratch[..=n as usize])
+                    .map_err(|_| failure("invalid Host link"))?;
+                Some(rows.copy(link)?)
             } else {
                 None
             };
@@ -194,14 +336,11 @@ impl HostMirror {
                 };
                 (source, Some(pin))
             };
+            let name = rows.copy(entry)?;
             rows.push(Row {
-                row: wire::MirrorEntry {
-                    name: entry.to_owned(),
-                    source,
-                },
+                row: wire::MirrorEntry { name, source },
                 pin,
-            });
-            Ok(())
+            })
         };
         // This FD was just opened and no other owner uses its directory
         // cursor. Relative stat and pin acquisition do not change it.
@@ -209,23 +348,7 @@ impl HostMirror {
         if !same(&before, &stat(root.as_fd())?) {
             return Err(failure("unstable Host root"));
         }
-        rows.sort_unstable_by(|a, b| a.row.name.as_bytes().cmp(b.row.name.as_bytes()));
-        let mut pins = exact_table(rows.iter().filter(|row| row.pin.is_some()).count())?;
-        let mut mirrors = exact_table(rows.len())?;
-        for mut row in rows {
-            if mirrors
-                .last()
-                .is_some_and(|last: &wire::MirrorEntry| last.name == row.row.name)
-            {
-                return Err(failure("duplicate Host mirror"));
-            }
-            if let wire::MirrorSource::Bind { fd, .. } = &mut row.row.source {
-                *fd = wire::FIRST_MIRROR_FD + pins.len() as i32;
-            }
-            mirrors.push(row.row);
-            pins.extend(row.pin);
-        }
-        Ok((Self { pins }, mirrors))
+        rows.finish()
     }
 }
 
@@ -411,6 +534,32 @@ impl Drop for Attributes {
     }
 }
 
+fn spawn_action_bytes(
+    descriptor_targets: usize,
+    open_namespace: bool,
+) -> Result<usize, PhysicalRootError> {
+    if descriptor_targets > wire::FIRST_MIRROR_FD as usize + wire::MAX_MIRRORS + 2 {
+        return Err(PhysicalRootError::Resource);
+    }
+    // One dup2 per target, including in-place entries. Each disjoint cycle
+    // needs one extra dup2 through stdin and consumes at least two targets.
+    let copies = descriptor_targets + descriptor_targets / 2;
+    // add_spawn_sources always resets stdin. Launch can also open fd 5.
+    // closefrom occupies one final action, with no copied path.
+    let opens = 1 + usize::from(open_namespace);
+    let actions = copies + opens + 1;
+
+    // The verified x86_64 GNU spawn implementation adds eight action
+    // rows per realloc. Allow 64 bytes per slot, twice the observed
+    // native row size, without depending on its private layout. Cover
+    // both arrays during growth and each copied /dev/null path.
+    let capacity = actions.next_multiple_of(GLIBC_ACTION_GROWTH);
+    let previous = capacity - GLIBC_ACTION_GROWTH;
+    let table = (capacity + previous) * GLIBC_ACTION_ROW_ALLOWANCE;
+    let paths = opens * c"/dev/null".to_bytes_with_nul().len();
+    Ok(SPAWN_ACTION_BYTES.max(table + paths))
+}
+
 pub(super) struct Spawned {
     pub pid: libc::pid_t,
     pub control: File,
@@ -445,11 +594,17 @@ pub(super) fn launch(
     }
     let bwrap_fd = wire::FIRST_MIRROR_FD + mirror.pins.len() as i32;
     let argv = arguments(platform, plan, namespace.is_some(), bwrap_fd)?;
-    let pointers: Vec<*mut libc::c_char> = argv
+    let items = argv
         .iter()
         .map(|v| v.as_ptr().cast_mut())
-        .chain(std::iter::once(ptr::null_mut()))
-        .collect();
+        .chain(std::iter::once(ptr::null_mut()));
+    let pointers = if plan.mode.metadata_plan() {
+        let mut pointers = exact_table(argv.len() + 1)?;
+        pointers.extend(items);
+        pointers
+    } else {
+        items.collect::<Vec<_>>()
+    };
     let environment = [ptr::null_mut()];
     let plan_file = plan.sealed_file()?;
     let (stdout, stdout_write) = pipe()?;
@@ -461,27 +616,36 @@ pub(super) fn launch(
     nonblocking(control.as_fd())?;
     nonblocking(status.as_fd())?;
     let minimum = bwrap_fd + 3;
-    let sources = [
+    let channels = [
         (stdout_write.as_fd(), 1),
         (stderr_write.as_fd(), 2),
         (child_control.as_fd(), 3),
         (plan_file.as_fd(), 4),
-    ]
-    .into_iter()
-    .chain(namespace.map(|fd| (fd, 5)))
-    .chain(
-        mirror
-            .pins
-            .iter()
-            .zip(wire::FIRST_MIRROR_FD..bwrap_fd)
-            .map(|(pin, target)| (pin.file.as_fd(), target)),
-    )
-    .chain([
+    ];
+    let images = [
         (bwrap_image, bwrap_fd),
         (helper_image, bwrap_fd + 1),
         (status_write.as_fd(), bwrap_fd + 2),
-    ]);
-    let _scratch = resources.reserve(SPAWN_ACTION_BYTES, 0, 0)?;
+    ];
+    let scratch = if plan.mode.metadata_plan() && SPARSE_METADATA_SUPPORTED {
+        let targets = channels.len() + usize::from(namespace.is_some())
+            + mirror.pins.len() + images.len();
+        spawn_action_bytes(targets, namespace.is_none())?
+    } else {
+        SPAWN_ACTION_BYTES
+    };
+    let sources = channels
+        .into_iter()
+        .chain(namespace.map(|fd| (fd, 5)))
+        .chain(
+            mirror
+                .pins
+                .iter()
+                .zip(wire::FIRST_MIRROR_FD..bwrap_fd)
+                .map(|(pin, target)| (pin.file.as_fd(), target)),
+        )
+        .chain(images);
+    let _scratch = resources.reserve(scratch, 0, 0)?;
     let mut actions = Actions::new()?;
     add_spawn_sources(&mut actions, sources, minimum)?;
     if namespace.is_none() {
@@ -682,17 +846,40 @@ fn require_no_file_capabilities(fd: BorrowedFd<'_>) -> io::Result<()> {
         _ => Err(error),
     }
 }
+fn closed_fd_argument(fd: i32, bytes: &mut [u8; FD_ARGUMENT_BYTES]) -> io::Result<&[u8]> {
+    use std::io::Write as _;
+
+    let (prefix, mut digits) = bytes.split_at_mut(FD_ARGUMENT_PREFIX.len());
+    prefix.copy_from_slice(FD_ARGUMENT_PREFIX);
+    write!(digits, "{fd}")?;
+    let len = FD_ARGUMENT_BYTES - digits.len();
+    Ok(&bytes[..len])
+}
+
 fn arguments(
     platform: &ProcessPlatform,
     plan: &RunPlan,
     namespace: bool,
     bwrap_fd: i32,
 ) -> io::Result<Vec<CString>> {
+    let closed = plan.mode.metadata_plan();
+    let capacity = FIXED_ARG_SLOTS + plan.mirrors.len() * MIRROR_ARG_SLOTS;
     let mut args = Vec::new();
-    args.try_reserve_exact(64 + plan.mirrors.len() * 3)
+    args.try_reserve_exact(capacity)
         .map_err(|_| invalid("native argv allocation"))?;
+    if closed && args.capacity() != capacity {
+        return Err(invalid("native argv allocation"));
+    }
     let mut add = |value: &[u8]| -> io::Result<()> {
-        args.push(CString::new(value).map_err(|_| invalid("invalid native setup argument"))?);
+        if closed && args.len() == capacity {
+            return Err(invalid("native argv allocation"));
+        }
+        let argument = if closed {
+            wire::exact_cstring(value)?
+        } else {
+            CString::new(value).map_err(|_| invalid("invalid native setup argument"))?
+        };
+        args.push(argument);
         Ok(())
     };
     add(platform.launcher_path().as_os_str().as_bytes())?;
@@ -736,21 +923,41 @@ fn arguments(
         add(b"CAP_DAC_OVERRIDE")?;
     }
     for row in &plan.mirrors {
-        let mut target = Vec::with_capacity(1 + row.name.as_bytes().len());
-        target.push(b'/');
-        target.extend_from_slice(row.name.as_bytes());
+        let name = row.name.as_bytes();
+        let mut closed_target = [0; 256];
+        let ordinary_target;
+        let target = if closed {
+            let target = closed_target
+                .get_mut(..1 + name.len())
+                .ok_or_else(|| invalid("invalid native mirror name"))?;
+            target[0] = b'/';
+            target[1..].copy_from_slice(name);
+            &*target
+        } else {
+            let mut bytes = Vec::with_capacity(1 + name.len());
+            bytes.push(b'/');
+            bytes.extend_from_slice(name);
+            ordinary_target = bytes;
+            ordinary_target.as_slice()
+        };
         match &row.source {
             wire::MirrorSource::Bind { fd, .. } => {
-                let source = format!("/proc/self/fd/{fd}");
-                add(b"--ro-bind")?;
-                add(source.as_bytes())?;
+                if closed {
+                    let mut source = [0; FD_ARGUMENT_BYTES];
+                    add(b"--ro-bind")?;
+                    add(closed_fd_argument(*fd, &mut source)?)?;
+                } else {
+                    let source = format!("/proc/self/fd/{fd}");
+                    add(b"--ro-bind")?;
+                    add(source.as_bytes())?;
+                }
             }
             wire::MirrorSource::Symlink(target) => {
                 add(b"--symlink")?;
                 add(target.as_bytes())?;
             }
         }
-        add(&target)?;
+        add(target)?;
     }
     let tmp_bytes = plan.mode.temporary_tmpfs_quota().0.to_string();
     for arg in [
@@ -793,6 +1000,204 @@ fn arguments(
     add(helper.as_bytes())?;
     add(wire::HELPER_ARGUMENT.as_bytes())?;
     Ok(args)
+}
+
+#[cfg(test)]
+mod metadata_budget_tests {
+    use super::super::tests::small_metadata_mirror_rows;
+    use super::*;
+
+    fn platform() -> ProcessPlatform {
+        ProcessPlatform::new(ProcessImages::Fixture {
+            bwrap: PathBuf::from("/usr/bin/bwrap"),
+            helper: PathBuf::from("/proc/self/exe"),
+        })
+    }
+
+    fn closed_plan(rows: Vec<wire::MirrorEntry>) -> RunPlan {
+        let prefix = format!("{}/v1/", wire::RESERVED_PREFIX);
+        let display = format!("{prefix}{}", "d".repeat(128 - prefix.len()));
+        let workspace = format!("/{}", "w".repeat(52));
+        RunPlan {
+            mode: RunMode::SealArchiveOverlay,
+            display: wire::exact_cstring(display.as_bytes()).unwrap(),
+            workspace: wire::exact_cstring(workspace.as_bytes()).unwrap(),
+            cwd: wire::exact_cstring(display.as_bytes()).unwrap(),
+            argv: Vec::new(),
+            env: Vec::new(),
+            mirrors: rows,
+            views: Vec::new(),
+            selected_overlays: Vec::new(),
+            selected_interpreters: Vec::new(),
+            nonce: [1; 16],
+            index: 0,
+            timeout_millis: 1_000,
+        }
+    }
+
+    fn paths(plan: &RunPlan) -> [&[u8]; 3] {
+        [plan.display.as_bytes(), plan.workspace.as_bytes(), plan.cwd.as_bytes()]
+    }
+
+    #[test]
+    fn closed_metadata_quote_covers_real_wire_and_exact_spawn_arrays() {
+        let plan = closed_plan(small_metadata_mirror_rows());
+        let platform = platform();
+        let wire = plan.encode().unwrap();
+        assert_eq!(wire.len(), wire::PLAN_FIXED_BYTES + 12 + 128 + 53 + 128 + 466);
+        let decoded = RunPlan::decode(&wire).unwrap();
+        assert_eq!(decoded.encode().unwrap(), wire);
+        let allowance =
+            closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
+                .unwrap();
+        assert!(allowance <= 32 * 1024);
+        assert!(allowance < wire::actual_metadata_plan_allowance(paths(&plan), &plan.mirrors).unwrap());
+        let bwrap_fd = wire::FIRST_MIRROR_FD + plan.mirror_bind_count() as i32;
+        let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
+        let argv_bytes = argv
+            .iter()
+            .map(|argument| argument.to_bytes_with_nul().len())
+            .sum::<usize>();
+        let arrays = argv.capacity() * size_of::<CString>()
+            + (argv.len() + 1) * size_of::<*mut libc::c_char>()
+            + (plan.mirrors.capacity() + decoded.mirrors.capacity()) * size_of::<wire::MirrorEntry>()
+            + plan.mirror_bind_count() * MIRROR_PIN_BYTES;
+        assert!(arrays + argv_bytes + 3 * wire.len() <= allowance);
+        let mut fd = [0; FD_ARGUMENT_BYTES];
+        assert_eq!(closed_fd_argument(136, &mut fd).unwrap(), b"/proc/self/fd/136");
+        assert!(closed_fd_argument(1000, &mut fd).is_err());
+        let invalid_paths = [plan.display.as_bytes(), b"relative", plan.cwd.as_bytes()];
+        assert!(closed_metadata_plan_bytes(invalid_paths, &plan.mirrors, platform.launcher_path()).is_none());
+    }
+
+    #[test]
+    fn spawn_action_quote_covers_maximum_descriptor_cycles_and_realloc_overlap() {
+        let plan_maximum_targets = 4 + 1 + wire::MAX_MIRRORS + 3;
+        // Each pair can form a separate two-target cycle. At maximum:
+        // 136 ordinary + 68 cycle dup2, reset stdin, then closefrom.
+        // The last grow from 200 to 208 actions can keep both arrays live.
+        let expected = (200 + 208) * 64 + 10;
+        assert_eq!(spawn_action_bytes(plan_maximum_targets, false).unwrap(), expected);
+        assert!(spawn_action_bytes(plan_maximum_targets + 1, false).is_err());
+        // With no namespace FD, fd 5 is an additional copied open path.
+        assert_eq!(
+            spawn_action_bytes(plan_maximum_targets - 1, true).unwrap(),
+            expected + 10
+        );
+        // One more two-target cycle crosses the 200-to-208 growth boundary.
+        assert_eq!(spawn_action_bytes(132, false).unwrap(), (192 + 200) * 64 + 10);
+        assert_eq!(spawn_action_bytes(133, false).unwrap(), expected);
+        assert_eq!(spawn_action_bytes(4 + 1 + 12 + 3, false).unwrap(), 4096);
+    }
+
+    #[test]
+    fn sparse_closed_metadata_launch_fits_observed_headroom_through_spawn() {
+        const LIMIT: usize = 512 * 1024 * 1024;
+        const OCCUPIED: usize = 536_005_048;
+        const HEADROOM: usize = 865_864;
+        const BINDS: usize = 12;
+        let mode = RunMode::SealArchiveOverlay;
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(
+                LIMIT, CONTROL_FDS + 3 * BINDS, mode.temporary_backing(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let baseline = bank.snapshot();
+        let pressure = bank.reserve(OCCUPIED - baseline.retained_bytes, 0, 0).unwrap();
+        assert_eq!(LIMIT - bank.snapshot().retained_bytes, HEADROOM);
+        assert!(matches!(
+            bank.reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used: 536_005_048,
+                requested: 878_848,
+                limit: 536_870_912,
+            })
+        ));
+
+        let mut credit = bank
+            .reserve_process_temporary(POST_REAP_CONTROL_BYTES, CONTROL_FDS, mode)
+            .unwrap();
+        let captures = capture::Captures::new(&bank, mode).unwrap();
+        let mut staged = MirrorRows::new(&bank, Some(&mut credit)).unwrap();
+        for wire::MirrorEntry { name, source } in small_metadata_mirror_rows() {
+            let name = staged.copy(&name).unwrap();
+            let (source, pin) = match source {
+                wire::MirrorSource::Bind { .. } => {
+                    // Only pin ownership is exercised; this accounting
+                    // fixture never dispatches these synthetic mirror rows.
+                    let pin_credit = bank.reserve(MIRROR_PIN_BYTES, 1, 0).unwrap();
+                    let pin = Pin {
+                        file: File::open("/dev/null").unwrap(),
+                        _credit: pin_credit,
+                    };
+                    (source, Some(pin))
+                }
+                wire::MirrorSource::Symlink(link) => {
+                    (wire::MirrorSource::Symlink(staged.copy(&link).unwrap()), None)
+                }
+            };
+            staged.push(Row { row: wire::MirrorEntry { name, source }, pin }).unwrap();
+        }
+        assert_eq!(staged.rows.capacity(), 32);
+        let (mirror, rows) = staged.finish().unwrap();
+        assert_eq!((mirror.pins.capacity(), rows.capacity()), (BINDS, 18));
+        let strings = rows.iter().map(|row| {
+            row.name.to_bytes_with_nul().len()
+                + match &row.source {
+                    wire::MirrorSource::Bind { .. } => 0,
+                    wire::MirrorSource::Symlink(target) => target.to_bytes_with_nul().len(),
+                }
+        }).sum::<usize>();
+        assert_eq!(
+            credit.bytes.charged_bytes(),
+            POST_REAP_CONTROL_BYTES + strings + BINDS * size_of::<Pin>()
+                + rows.len() * size_of::<wire::MirrorEntry>()
+        );
+        let plan = closed_plan(rows);
+        let platform = platform();
+        let allowance =
+            closed_metadata_plan_bytes(paths(&plan), &plan.mirrors, platform.launcher_path())
+                .unwrap();
+        fund_metadata_plan(&bank, &mut credit, allowance).unwrap();
+        assert_eq!(credit.bytes.charged_bytes(), POST_REAP_CONTROL_BYTES + allowance);
+        let bwrap_fd = wire::FIRST_MIRROR_FD + BINDS as i32;
+        let argv = arguments(&platform, &plan, true, bwrap_fd).unwrap();
+        let wire = plan.encode().unwrap();
+        let inherited = bank.reserve(0, 2 * BINDS, 0).unwrap();
+        let before_spawn = bank.snapshot();
+        assert_eq!(before_spawn.native_fds, CONTROL_FDS + 3 * BINDS);
+        assert_eq!(before_spawn.backing_bytes, mode.temporary_backing());
+        let quote = spawn_action_bytes(4 + 1 + BINDS + 3, false).unwrap();
+        assert_eq!(quote, SPAWN_ACTION_BYTES);
+        let scratch = bank.reserve(quote, 0, 0).unwrap();
+        let spawning = bank.snapshot();
+        assert_eq!(spawning.retained_bytes, before_spawn.retained_bytes + 4_096);
+        assert!(spawning.peak_retained_bytes < LIMIT);
+        drop(scratch);
+
+        let exact_fill = bank
+            .reserve(LIMIT - before_spawn.retained_bytes - quote, 0, 0)
+            .unwrap();
+        let one = bank.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve(quote, 0, 0),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes,
+                used, requested: 4_096, limit,
+            }) if used + 4_096 == limit + 1
+        ));
+        drop(one);
+        let scratch = bank.reserve(quote, 0, 0).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        drop((scratch, exact_fill, argv, wire, mirror, plan, inherited, captures, credit, pressure));
+        let retired = bank.snapshot();
+        assert_eq!(retired.retained_bytes, baseline.retained_bytes);
+        assert_eq!(retired.native_fds, baseline.native_fds);
+        assert_eq!(retired.backing_bytes, baseline.backing_bytes);
+    }
 }
 
 #[cfg(test)]

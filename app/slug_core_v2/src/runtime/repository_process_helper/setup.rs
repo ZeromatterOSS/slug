@@ -4,6 +4,8 @@ use std::os::unix::fs::OpenOptionsExt;
 
 use super::*;
 const MOUNTINFO_BYTES: usize = 256 * 1024;
+const MOUNT_PATH_BYTES: usize = 4096;
+const MOUNT_PATH_WIRE_BYTES: usize = 4 * MOUNT_PATH_BYTES;
 
 pub(super) fn single_thread() -> Result<()> {
     let mut count = 0usize;
@@ -242,19 +244,32 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug)]
 struct ProcMount {
-    id: u64,
+    ordinal: usize,
     path: CString,
 }
-pub(super) fn decode_mount_path(bytes: &[u8]) -> Result<CString> {
-    if bytes.len() > 4 * 4096 {
+
+// Paths move from the first table into masks. Both table capacities can
+// coexist, but every decoded path contributes only one owned NUL-terminated
+// allocation. The second read uses fixed scratch and retains only mask indices.
+const PROC_MOUNT_HEAP_BYTES: usize =
+    MOUNTINFO_BYTES + wire::MOUNTINFO_ROWS * (1 + size_of::<ProcMount>() + size_of::<CString>());
+const _: () = assert!(PROC_MOUNT_HEAP_BYTES < 384 * 1024);
+
+fn decode_mount_path_into<'a>(
+    bytes: &[u8],
+    path: &'a mut [u8; MOUNT_PATH_BYTES + 1],
+) -> Result<&'a CStr> {
+    if bytes.len() > MOUNT_PATH_WIRE_BYTES {
         return Err(invalid(3));
     }
-    let mut path = Vec::with_capacity(bytes.len().min(4096));
     let mut i = 0;
+    let mut len = 0;
     while i < bytes.len() {
-        let byte = if bytes[i] == b'\\' {
+        if len == MOUNT_PATH_BYTES {
+            return Err(invalid(3));
+        }
+        path[len] = if bytes[i] == b'\\' {
             let code = bytes.get(i + 1..i + 4).ok_or_else(|| invalid(3))?;
             let decoded = match code {
                 b"040" => b' ',
@@ -270,81 +285,217 @@ pub(super) fn decode_mount_path(bytes: &[u8]) -> Result<CString> {
             i += 1;
             decoded
         };
-        if path.len() == 4096 {
-            return Err(invalid(3));
-        }
-        path.push(byte);
+        len += 1;
     }
-    if !path.starts_with(b"/")
-        || (path != b"/"
-            && path[1..]
+    path[len] = 0;
+    let value = &path[..len];
+    if !value.starts_with(b"/")
+        || (value != b"/"
+            && value[1..]
                 .split(|b| *b == b'/')
                 .any(|v| v.is_empty() || v == b"." || v == b".."))
     {
         return Err(invalid(3));
     }
-    cpath(&path)
+    CStr::from_bytes_with_nul(&path[..=len]).map_err(|_| invalid(3))
 }
-fn proc_mounts() -> Result<Vec<ProcMount>> {
-    let input = File::open("/proc/self/mountinfo").map_err(|e| failure(3, e))?;
-    let mut bytes = Vec::with_capacity(MOUNTINFO_BYTES + 1);
-    input
-        .take((MOUNTINFO_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| failure(3, e))?;
-    if bytes.len() > MOUNTINFO_BYTES {
-        return Err(invalid(3));
+
+#[cfg(test)]
+pub(super) fn decode_mount_path(bytes: &[u8]) -> Result<CString> {
+    Ok(decode_mount_path_into(bytes, &mut [0; MOUNT_PATH_BYTES + 1])?.to_owned())
+}
+
+/// Stream space-delimited fields. Only the path and a short classification
+/// prefix need storage. Skipped fields and non-proc paths may be arbitrarily
+/// long within the existing full-file limit.
+struct MountinfoRow {
+    field: usize,
+    token_len: usize,
+    prefix: [u8; b"propagate_from:".len()],
+    nonempty: bool,
+    id: Option<u64>,
+    root: bool,
+    path: [u8; MOUNT_PATH_WIRE_BYTES],
+    path_len: usize,
+    dash: bool,
+    proc: Option<bool>,
+    bad_optional: bool,
+}
+
+impl MountinfoRow {
+    fn new() -> Self {
+        Self {
+            field: 0,
+            token_len: 0,
+            prefix: [0; b"propagate_from:".len()],
+            nonempty: false,
+            id: Some(0),
+            root: false,
+            path: [0; MOUNT_PATH_WIRE_BYTES],
+            path_len: 0,
+            dash: false,
+            proc: None,
+            bad_optional: false,
+        }
     }
-    let mut result = Vec::new();
-    let mut rows = 0usize;
-    let mut text = 0usize;
-    for line in bytes.split(|b| *b == b'\n').filter(|line| !line.is_empty()) {
-        rows += 1;
-        if rows > wire::MOUNTINFO_ROWS {
+
+    fn push(&mut self, b: u8) {
+        self.nonempty = true;
+        if self.proc.is_some() {
+            return;
+        }
+        if b == b' ' {
+            self.finish_field();
+            return;
+        }
+        if self.field == 0 && !(self.token_len == 0 && b == b'+') {
+            self.id = if b.is_ascii_digit() {
+                self.id
+                    .and_then(|n| n.checked_mul(10)?.checked_add(u64::from(b - b'0')))
+            } else {
+                None
+            };
+        }
+        if self.field == 4
+            && let Some(slot) = self.path.get_mut(self.token_len)
+        {
+            *slot = b;
+        }
+        if let Some(slot) = self.prefix.get_mut(self.token_len) {
+            *slot = b;
+        }
+        self.token_len += 1;
+    }
+
+    fn finish_field(&mut self) {
+        if self.proc.is_some() {
+            return;
+        }
+        let prefix = &self.prefix[..self.token_len.min(self.prefix.len())];
+        let equals = |text: &[u8]| self.token_len == text.len() && prefix == text;
+        match self.field {
+            3 => self.root = equals(b"/"),
+            4 => self.path_len = self.token_len,
+            0..=5 => {}
+            _ if self.dash => self.proc = Some(equals(b"proc")),
+            _ if equals(b"-") => self.dash = true,
+            _ => {
+                self.bad_optional |= [b"shared:".as_slice(), b"master:", b"propagate_from:"]
+                    .iter()
+                    .any(|field| prefix.starts_with(field));
+            }
+        }
+        self.field += 1;
+        self.token_len = 0;
+    }
+
+    fn finish<'a>(
+        &mut self,
+        decoded: &'a mut [u8; MOUNT_PATH_BYTES + 1],
+    ) -> Result<Option<(u64, &'a CStr)>> {
+        self.finish_field();
+        if self.bad_optional || !self.dash {
             return Err(invalid(3));
         }
-        let mut fields = line.split(|b| *b == b' ');
-        let id = fields.next().ok_or_else(|| invalid(3))?;
-        fields.next().ok_or_else(|| invalid(3))?;
-        fields.next().ok_or_else(|| invalid(3))?;
-        let root = fields.next().ok_or_else(|| invalid(3))?;
-        let path = fields.next().ok_or_else(|| invalid(3))?;
-        fields.next().ok_or_else(|| invalid(3))?;
-        loop {
-            let field = fields.next().ok_or_else(|| invalid(3))?;
-            if field == b"-" {
-                break;
-            }
-            if field.starts_with(b"shared:")
-                || field.starts_with(b"master:")
-                || field.starts_with(b"propagate_from:")
-            {
+        if self.proc != Some(true) {
+            return Ok(None);
+        }
+        let id = self.id.filter(|&id| id != 0).ok_or_else(|| invalid(3))?;
+        let wire = self.path.get(..self.path_len).ok_or_else(|| invalid(3))?;
+        let path = decode_mount_path_into(wire, decoded)?;
+        // A proc root with a non-root source is still a proc alias and must
+        // be masked/refused. Only private /proc itself must expose the true root.
+        if path == c"/proc" && !self.root {
+            return Err(invalid(3));
+        }
+        Ok(Some((id, path)))
+    }
+
+    fn reset(&mut self) {
+        // token_len and path_len delimit every future read. Clear control
+        // state only, leaving the bounded scratch buffers in place.
+        self.field = 0;
+        self.token_len = 0;
+        self.nonempty = false;
+        self.id = Some(0);
+        self.root = false;
+        self.path_len = 0;
+        self.dash = false;
+        self.proc = None;
+        self.bad_optional = false;
+    }
+}
+
+fn visit_proc_mounts(
+    mut input: impl Read,
+    mut visit: impl FnMut(u64, &CStr) -> Result<()>,
+) -> Result<()> {
+    let mut bytes = [0; 8192];
+    let mut row = MountinfoRow::new();
+    let mut decoded = [0; MOUNT_PATH_BYTES + 1];
+    let mut rows = 0;
+    let mut text = 0usize;
+    let mut finish = |row: &mut MountinfoRow| {
+        if row.nonempty {
+            rows += 1;
+            if rows > wire::MOUNTINFO_ROWS {
                 return Err(invalid(3));
             }
+            if let Some((id, path)) = row.finish(&mut decoded)? {
+                text = text
+                    .checked_add(path.to_bytes().len())
+                    .ok_or_else(|| invalid(3))?;
+                if text > MOUNTINFO_BYTES {
+                    return Err(invalid(3));
+                }
+                visit(id, path)?;
+            }
         }
-        if fields.next() != Some(b"proc".as_slice()) {
-            continue;
-        }
-        let id = std::str::from_utf8(id)
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v != 0)
-            .ok_or_else(|| invalid(3))?;
-        let path = decode_mount_path(path)?;
-        text = text
-            .checked_add(path.as_bytes().len())
-            .ok_or_else(|| invalid(3))?;
-        if text > MOUNTINFO_BYTES {
+        row.reset();
+        Ok(())
+    };
+    let mut total = 0;
+    let mut parse_error = None;
+    loop {
+        let limit = bytes.len().min(MOUNTINFO_BYTES + 1 - total);
+        let n = match input.read(&mut bytes[..limit]) {
+            Ok(0) => return parse_error.map_or_else(|| finish(&mut row), Err),
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(failure(3, error)),
+        };
+        total += n;
+        if total > MOUNTINFO_BYTES {
             return Err(invalid(3));
         }
-        // A proc root with a non-root source is still a proc alias and must be
-        // masked/refused. Only private /proc itself must expose the true root.
-        if path.as_bytes() == b"/proc" && root != b"/" {
-            return Err(invalid(3));
+        if parse_error.is_none() {
+            for &b in &bytes[..n] {
+                if b == b'\n' {
+                    if let Err(error) = finish(&mut row) {
+                        parse_error = Some(error);
+                        break;
+                    }
+                } else {
+                    row.push(b);
+                }
+            }
         }
-        result.push(ProcMount { id, path });
+        // Complete the bounded file read even on a bad row, preserving the
+        // original precedence of read errors and the whole-file byte limit.
     }
-    Ok(result)
+}
+
+fn mount_table<T>(count: usize) -> Result<Vec<T>> {
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count).map_err(|_| invalid(3))?;
+    if entries.capacity() != count {
+        return Err(invalid(3));
+    }
+    Ok(entries)
+}
+
+fn mountinfo() -> Result<File> {
+    File::open("/proc/self/mountinfo").map_err(|e| failure(3, e))
 }
 fn beneath(path: &[u8], parent: &[u8]) -> bool {
     path == parent
@@ -360,60 +511,72 @@ fn protect_proc() -> Result<()> {
         return Err(invalid(3));
     }
     let private = mount_id(c"/proc")?;
-    let mut mounts = proc_mounts()?;
-    if !mounts
-        .iter()
-        .any(|row| row.id == private && row.path.as_bytes() == b"/proc")
-    {
+    let mut mounts = mount_table(wire::MOUNTINFO_ROWS)?;
+    let mut seen_private = false;
+    visit_proc_mounts(mountinfo()?, |id, path| {
+        if id == private && path == c"/proc" {
+            seen_private = true;
+        } else {
+            mounts.push(ProcMount {
+                ordinal: mounts.len(),
+                path: path.to_owned(),
+            });
+        }
+        Ok(())
+    })?;
+    if !seen_private {
         return Err(invalid(3));
     }
-    mounts.sort_by_key(|row| row.path.as_bytes().len());
-    let mut masks: Vec<CString> = Vec::new();
-    for row in &mounts {
-        if row.id == private && row.path.as_bytes() == b"/proc" {
-            continue;
-        }
+    // Sort stably by path length without a second allocation.
+    mounts.sort_unstable_by_key(|row| (row.path.as_bytes().len(), row.ordinal));
+    let mut masks: Vec<CString> = mount_table(mounts.len())?;
+    for ProcMount { path, .. } in mounts {
         if masks
             .iter()
-            .any(|mask| beneath(row.path.as_bytes(), mask.as_bytes()))
+            .any(|mask| beneath(path.as_bytes(), mask.as_bytes()))
         {
             continue;
         }
         // Directory aliases are covered by an actual tiny RO filesystem. A
         // remaining file bind of proc is an unsupported setup, never ignored.
-        if lstat(&row.path)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
+        if lstat(&path)?.st_mode & libc::S_IFMT != libc::S_IFDIR {
             return Err(invalid(3));
         }
         checked(3, unsafe {
             libc::mount(
                 c"tmpfs".as_ptr(),
-                row.path.as_ptr(),
+                path.as_ptr(),
                 c"tmpfs".as_ptr(),
                 libc::MS_NOSUID | libc::MS_NODEV | libc::MS_NOEXEC,
                 c"size=4096,nr_inodes=16,mode=0000".as_ptr().cast(),
             )
         })?;
-        attributes(&row.path, true, RO | NOSUID | NODEV | NOEXEC, 0)?;
-        tmpfs(&row.path, 4096, 16)?;
-        masks.push(row.path.clone());
+        attributes(&path, true, RO | NOSUID | NODEV | NOEXEC, 0)?;
+        tmpfs(&path, 4096, 16)?;
+        masks.push(path);
     }
     attributes(c"/proc", true, RO | NOSUID | NODEV | NOEXEC, 0)?;
     // Covered lower proc mounts may remain in mountinfo. Every visible alias
     // must resolve through its actual covering tmpfs, not a path-only allowlist.
-    for row in proc_mounts()? {
-        if row.id == private && row.path.as_bytes() == b"/proc" {
-            continue;
+    // Verify the complete second parse first, then perform the original
+    // filesystem checks in its row order. This table never owns a path.
+    let mut covering = [u16::MAX; wire::MOUNTINFO_ROWS];
+    let mut count = 0;
+    visit_proc_mounts(mountinfo()?, |id, path| {
+        if id == private && path == c"/proc" {
+            return Ok(());
         }
-        if !masks
+        if let Some(slot) = masks
             .iter()
-            .any(|mask| beneath(row.path.as_bytes(), mask.as_bytes()))
+            .position(|mask| beneath(path.to_bytes(), mask.as_bytes()))
         {
-            return Err(invalid(3));
+            covering[count] = u16::try_from(slot).expect("bounded proc masks");
         }
-        let mask = masks
-            .iter()
-            .find(|mask| beneath(row.path.as_bytes(), mask.as_bytes()))
-            .ok_or_else(|| invalid(3))?;
+        count += 1;
+        Ok(())
+    })?;
+    for &slot in &covering[..count] {
+        let mask = masks.get(usize::from(slot)).ok_or_else(|| invalid(3))?;
         if fs(mask)?.f_type != libc::TMPFS_MAGIC {
             return Err(invalid(3));
         }
@@ -735,4 +898,84 @@ pub(super) fn cwd(
         checked(14, unsafe { libc::chdir(relative.as_ptr()) })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod proc_mount_stream_tests {
+    use super::*;
+
+    struct Fragmented<'a>(&'a [u8], usize, bool);
+    impl Read for Fragmented<'_> {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.2 {
+                self.2 = false;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let limit = out.len().min(self.1);
+            self.0.read(&mut out[..limit])
+        }
+    }
+
+    #[test]
+    fn proc_mount_stream_checks_fragments_and_whole_file_limits_without_a_line_cap() {
+        let prefix = b"bad 0 0 / /a  rw - tmpfs x x\n+007 0 0 / /proc rw - proc x x\n";
+        let row = b"8 0 0 / /run/a\\040b\\134c rw private - proc x ";
+        let mut input = [prefix.as_slice(), row.as_slice()].concat();
+        input.resize(MOUNTINFO_BYTES, b'x');
+        let mut seen = Vec::new();
+        visit_proc_mounts(Fragmented(&input, 3, true), |id, path| {
+            seen.push((id, path.to_owned()));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            seen,
+            vec![(7, c"/proc".to_owned()), (8, c"/run/a b\\c".to_owned())]
+        );
+        input.push(b'\n');
+        assert!(visit_proc_mounts(Fragmented(&input, 113, false), |_, _| Ok(())).is_err());
+    }
+
+    #[test]
+    fn proc_mount_stream_handles_large_nested_alias_tables_in_occurrence_order() {
+        let tail = format!("/{}", "x".repeat(250)).repeat(14);
+        let input = (1..=30)
+            .map(|id| format!("{id} 0 0 / /run/{id}{tail} rw - proc x x\n"))
+            .collect::<String>();
+        assert!(input.len() > 100_000);
+        let mut next = 1;
+        visit_proc_mounts(Fragmented(input.as_bytes(), 97, false), |id, path| {
+            assert_eq!(id, next);
+            assert_eq!(path.to_bytes(), format!("/run/{id}{tail}").as_bytes());
+            next += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(next, 31);
+    }
+
+    #[test]
+    fn proc_mount_stream_preserves_optional_field_and_late_read_failures() {
+        for bad in [
+            b"8 0 0 / /alias rw master:123 - tmpfs x x".as_slice(),
+            b"8 0 0 / /alias rw missing-separator",
+            b"18446744073709551616 0 0 / /proc rw - proc x x",
+            b"8 0 0 /foreign /proc rw - proc x x",
+        ] {
+            assert!(visit_proc_mounts(Fragmented(bad, 1, false), |_, _| Ok(())).is_err());
+        }
+        struct FailsAfterBadRow(bool);
+        impl Read for FailsAfterBadRow {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                if std::mem::replace(&mut self.0, true) {
+                    Err(io::ErrorKind::BrokenPipe.into())
+                } else {
+                    out[..2].copy_from_slice(b"?\n");
+                    Ok(2)
+                }
+            }
+        }
+        let failure = visit_proc_mounts(FailsAfterBadRow(false), |_, _| Ok(())).unwrap_err();
+        assert_eq!(failure.error.kind(), io::ErrorKind::BrokenPipe);
+    }
 }

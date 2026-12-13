@@ -344,7 +344,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
         .unwrap();
     let extra = bank.reserve(1, 0, 0).unwrap();
     assert!(matches!(
-        fund_metadata_plan(&bank, &mut credit, paths, &rows),
+        fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES),
         Err(PhysicalRootError::ResourceLimit {
             bank: NativeResourceBank::RetainedBytes,
             requested,
@@ -353,7 +353,7 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     ));
     assert_eq!(credit.bytes.charged_bytes(), METADATA_COLLECTION_BYTES);
     drop(extra);
-    fund_metadata_plan(&bank, &mut credit, paths, &rows).unwrap();
+    fund_metadata_plan(&bank, &mut credit, retained - POST_REAP_CONTROL_BYTES).unwrap();
     assert_eq!(credit.bytes.charged_bytes(), retained);
     assert_eq!(bank.snapshot().retained_bytes, BYTES);
     assert_eq!(bank.snapshot().native_fds, CONTROL_FDS);
@@ -374,7 +374,8 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     let mut credit = bank
         .reserve_process_temporary(METADATA_COLLECTION_BYTES, CONTROL_FDS, mode)
         .unwrap();
-    fund_metadata_plan(&bank, &mut credit, paths, &rows[..32]).unwrap();
+    let small = wire::actual_metadata_plan_allowance(paths, &rows[..32]).unwrap();
+    fund_metadata_plan(&bank, &mut credit, small).unwrap();
     assert!(credit.bytes.charged_bytes() < OBSERVED_HEADROOM);
     drop((credit, held));
     assert_eq!(bank.snapshot().retained_bytes, baseline.retained_bytes);
@@ -382,20 +383,12 @@ fn closed_metadata_mirror_addition_uses_exact_shared_bank_headroom() {
     assert_eq!(bank.snapshot().backing_bytes, baseline.backing_bytes);
 }
 
-#[test]
-fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
-    const LIMIT: usize = 512 * 1024 * 1024;
-    const OLD_HEADROOM: usize = 3_002;
+pub(super) fn small_metadata_mirror_rows() -> Vec<wire::MirrorEntry> {
     const BINDS: usize = 12;
     const ROWS: usize = 18;
-    let mode = RunMode::FinalizeProcess;
-    let prefix = format!("{}/v1/", wire::RESERVED_PREFIX);
-    let display = format!("{prefix}{}", "d".repeat(128 - prefix.len()));
-    let workspace = format!("/{}", "w".repeat(52));
-    let paths = [display.as_bytes(), workspace.as_bytes(), display.as_bytes()];
     // Twelve 30-byte bind rows, four 17-byte symlink rows, and two 19-byte
     // symlink rows give the observed 466-byte mirror frame.
-    let rows = (0..ROWS)
+    (0..ROWS)
         .map(|index| {
             if index < BINDS {
                 wire::MirrorEntry {
@@ -416,7 +409,20 @@ fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
                 }
             }
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+#[test]
+fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
+    const LIMIT: usize = 512 * 1024 * 1024;
+    const OLD_HEADROOM: usize = 3_002;
+    const BINDS: usize = 12;
+    let mode = RunMode::FinalizeProcess;
+    let prefix = format!("{}/v1/", wire::RESERVED_PREFIX);
+    let display = format!("{prefix}{}", "d".repeat(128 - prefix.len()));
+    let workspace = format!("/{}", "w".repeat(52));
+    let paths = [display.as_bytes(), workspace.as_bytes(), display.as_bytes()];
+    let rows = small_metadata_mirror_rows();
     let plan = wire::actual_metadata_plan_allowance(paths, &rows).unwrap();
     assert_eq!(plan, 77_824);
     let exact = POST_REAP_CONTROL_BYTES + plan;
@@ -448,7 +454,7 @@ fn small_closed_metadata_plan_retires_collection_credit_before_spawn() {
             limit: 536_870_912,
         })
     ));
-    fund_metadata_plan(&bank, &mut control, paths, &rows).unwrap();
+    fund_metadata_plan(&bank, &mut control, plan).unwrap();
     assert_eq!(control.bytes.charged_bytes(), exact);
     let funded = bank.snapshot();
     assert_eq!(funded.retained_bytes, LIMIT - OLD_HEADROOM - released);
