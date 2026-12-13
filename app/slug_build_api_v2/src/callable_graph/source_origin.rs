@@ -196,17 +196,17 @@ impl ModuleSourceOrigin {
 
     pub fn builtin_catalog(&self) -> Option<&str> {
         match self {
-            _ => None,
             Self::Builtin(source) => Some(&source.catalog),
             Self::BuiltinRepository(source) => Some(&source.source.catalog),
+            _ => None,
         }
     }
 
     pub fn catalog_relative_path(&self) -> Option<&str> {
         match self {
-            _ => None,
             Self::Builtin(source) => Some(&source.path),
             Self::BuiltinRepository(source) => Some(&source.source.path),
+            _ => None,
         }
     }
 
