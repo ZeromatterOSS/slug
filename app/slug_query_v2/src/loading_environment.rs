@@ -856,7 +856,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     .nodes
                     .values()
                     .next()
-                    .map(|node| node.build_file.as_str())
+                    .map(|node| node.build_file.as_ref())
                     .unwrap_or("<output_base>/external/unknown/BUILD.bazel");
                 QueryError::target_missing(format!(
                     "no such target '{}': target '{}' not declared in package '{}' defined by {}",

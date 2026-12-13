@@ -433,7 +433,7 @@ pub struct QueryNode {
     /// is `None` for source, BUILD, and generated-file nodes.
     pub rule_capability: Option<RuleCapability>,
     pub test_metadata: Option<TestMetadata>,
-    pub build_file: CompactString,
+    pub build_file: Arc<str>,
     pub effective_visibility: RuleVisibility,
     pub visibility_source: VisibilitySource,
     pub package_group_contents: Option<Arc<PackageGroupContents>>,
@@ -1115,7 +1115,7 @@ fn package_graph_from_loaded(
         .strip_prefix(workspace)
         .unwrap_or(&loaded.build_file)
         .to_string_lossy();
-    let build_file = CompactString::new(&build_file);
+    let build_file: Arc<str> = Arc::from(build_file.as_ref());
     let mut nodes = SmallMap::with_capacity(loaded.targets.len() + 1);
 
     for (target_index, target) in loaded.targets.iter().enumerate() {
@@ -1423,6 +1423,13 @@ fn package_graph_from_loaded(
         );
     }
 
+    let empty_attributes: Arc<[QueryAttribute]> = Arc::from([]);
+    let shared_default_edges = std::cell::OnceCell::new();
+    let default_edges = || {
+        shared_default_edges
+            .get_or_init(|| visibility_query_edges(&loaded.default_visibility))
+            .dupe()
+    };
     let build_label = QueryLabel::in_typed_package(&package_owner, build_basename, None)?;
     if nodes.get(&build_label).is_none() {
         nodes.insert(
@@ -1436,8 +1443,8 @@ fn package_graph_from_loaded(
                 effective_visibility: loaded.default_visibility.clone(),
                 visibility_source: VisibilitySource::PackageDefault,
                 package_group_contents: None,
-                edges: visibility_query_edges(&loaded.default_visibility),
-                attributes: Arc::from([]),
+                edges: default_edges(),
+                attributes: empty_attributes.dupe(),
             },
         );
     }
@@ -1474,8 +1481,8 @@ fn package_graph_from_loaded(
                     effective_visibility: loaded.default_visibility.clone(),
                     visibility_source: VisibilitySource::PackageDefault,
                     package_group_contents: None,
-                    edges: visibility_query_edges(&loaded.default_visibility),
-                    attributes: Arc::from([]),
+                    edges: default_edges(),
+                    attributes: empty_attributes.dupe(),
                 },
             );
         }
@@ -1505,7 +1512,9 @@ fn external_package_graph_from_targets<'a>(
         .ok_or_else(|| {
             QueryError::evaluation("loaded external BUILD file has no UTF-8 basename")
         })?;
-    let build_file = CompactString::new(build_path.to_string_lossy());
+    let build_file: Arc<str> = Arc::from(build_path.to_string_lossy().as_ref());
+    let empty_edges: Arc<[QueryEdge]> = Arc::from([]);
+    let empty_attributes: Arc<[QueryAttribute]> = Arc::from([]);
     let mut nodes = SmallMap::with_capacity(targets.len() + 1);
 
     validate_external_starlark_rule(default_visibility, targets)?;
@@ -1598,12 +1607,16 @@ fn external_package_graph_from_targets<'a>(
         let rule_capability = target.rule_capability().cloned();
         let test_metadata = target.test_metadata();
         let (kind, edges, attributes) = match &target.kind {
-            PackageTargetKind::ExportedFile if target.name == build_basename => {
-                (QueryNodeKind::BuildFile, Arc::from([]), Arc::from([]))
-            }
-            PackageTargetKind::ExportedFile => {
-                (QueryNodeKind::SourceFile, Arc::from([]), Arc::from([]))
-            }
+            PackageTargetKind::ExportedFile if target.name == build_basename => (
+                QueryNodeKind::BuildFile,
+                empty_edges.dupe(),
+                empty_attributes.dupe(),
+            ),
+            PackageTargetKind::ExportedFile => (
+                QueryNodeKind::SourceFile,
+                empty_edges.dupe(),
+                empty_attributes.dupe(),
+            ),
             PackageTargetKind::Filegroup {
                 srcs,
                 srcs_explicit,
@@ -1694,7 +1707,7 @@ fn external_package_graph_from_targets<'a>(
                 (
                     QueryNodeKind::Rule("label_flag rule".into()),
                     edges.into(),
-                    Arc::from([]),
+                    empty_attributes.dupe(),
                 )
             }
             PackageTargetKind::Alias { actual } => match actual {
@@ -1702,8 +1715,8 @@ fn external_package_graph_from_targets<'a>(
                     QueryNodeKind::DeferredAlias(QueryDeferredAliasActual::NonVisible(
                         actual.clone(),
                     )),
-                    Arc::from([]),
-                    Arc::from([]),
+                    empty_edges.dupe(),
+                    empty_attributes.dupe(),
                 ),
                 AliasActual::Visible(actual) => {
                     let actual_value = actual
@@ -1790,7 +1803,7 @@ fn external_package_graph_from_targets<'a>(
                 (
                     QueryNodeKind::Rule(CompactString::new("config_setting rule")),
                     edges.into(),
-                    Arc::from([]),
+                    empty_attributes.dupe(),
                 )
             }
             PackageTargetKind::NativeToolchain(NativeToolchainTarget::ConstraintValue {
@@ -1802,17 +1815,17 @@ fn external_package_graph_from_targets<'a>(
                     Some((canonical_repo, apparent_repo)),
                     QueryEdgeKind::Ordinary,
                 )]),
-                Arc::from([]),
+                empty_attributes.dupe(),
             ),
             PackageTargetKind::NativeToolchain(native) => (
                 QueryNodeKind::Rule(CompactString::new(format!("{} rule", native.rule_class()))),
-                Arc::from([]),
-                Arc::from([]),
+                empty_edges.dupe(),
+                empty_attributes.dupe(),
             ),
             PackageTargetKind::JavaPluginsFlagAlias => (
                 QueryNodeKind::Rule("java_plugins_flag_alias rule".into()),
                 visibility_query_edges(&effective_visibility),
-                Arc::from([]),
+                empty_attributes.dupe(),
             ),
             PackageTargetKind::Genrule(_) => {
                 return Err(QueryError::unsupported_feature(
@@ -1897,7 +1910,7 @@ fn external_package_graph_from_targets<'a>(
                         })
                         .collect::<Vec<_>>()
                         .into(),
-                    Arc::from([]),
+                    empty_attributes.dupe(),
                 )
             }
             PackageTargetKind::GeneratedFile {
@@ -1917,7 +1930,11 @@ fn external_package_graph_from_targets<'a>(
                         .iter()
                         .cloned(),
                 );
-                (QueryNodeKind::GeneratedFile, edges.into(), Arc::from([]))
+                (
+                    QueryNodeKind::GeneratedFile,
+                    edges.into(),
+                    empty_attributes.dupe(),
+                )
             }
             PackageTargetKind::StarlarkRule(implementation) => {
                 let mut attributes = project_attributes(
@@ -2020,8 +2037,8 @@ fn external_package_graph_from_targets<'a>(
                 effective_visibility: default_visibility.clone(),
                 visibility_source: VisibilitySource::PackageDefault,
                 package_group_contents: None,
-                edges: Arc::from([]),
-                attributes: Arc::from([]),
+                edges: empty_edges.dupe(),
+                attributes: empty_attributes.dupe(),
             },
         );
     }
@@ -2059,8 +2076,8 @@ fn external_package_graph_from_targets<'a>(
                 effective_visibility: default_visibility.clone(),
                 visibility_source: VisibilitySource::PackageDefault,
                 package_group_contents: None,
-                edges: Arc::from([]),
-                attributes: Arc::from([]),
+                edges: empty_edges.dupe(),
+                attributes: empty_attributes.dupe(),
             },
         );
     }
@@ -3394,16 +3411,19 @@ subject = rule(
                 visibility: VisibilitySource::PackageDefault,
             },
         ];
-        let graph = external_package_graph_from_targets(
-            &canonical_repo,
-            &apparent_repo,
-            &package,
-            Path::new("/external/dep+/BUILD.bazel"),
-            &RuleVisibility::Private,
-            &targets,
-            None,
-        )
-        .unwrap();
+        let project = || {
+            external_package_graph_from_targets(
+                &canonical_repo,
+                &apparent_repo,
+                &package,
+                Path::new("/external/dep+/BUILD.bazel"),
+                &RuleVisibility::Private,
+                &targets,
+                None,
+            )
+            .unwrap()
+        };
+        let graph = project();
         let label = |target| {
             QueryLabel::in_external_package(&canonical_repo, &apparent_repo, &package, target)
                 .unwrap()
@@ -3511,6 +3531,64 @@ subject = rule(
         assert_eq!(absent.visibility_source, VisibilitySource::PackageDefault);
         assert!(absent.edges.is_empty());
         assert!(absent.attributes.is_empty());
+
+        let build = graph.nodes.get(&label("BUILD.bazel")).unwrap();
+        assert_eq!(build.build_file.as_ref(), "/external/dep+/BUILD.bazel");
+        assert!(
+            graph
+                .nodes
+                .values()
+                .all(|node| Arc::ptr_eq(&build.build_file, &node.build_file))
+        );
+        assert!(Arc::ptr_eq(&build.edges, &existing.edges));
+        assert!(Arc::ptr_eq(&build.edges, &absent.edges));
+        assert!(Arc::ptr_eq(&build.attributes, &existing.attributes));
+        assert!(Arc::ptr_eq(&build.attributes, &absent.attributes));
+        assert_eq!(
+            graph
+                .nodes
+                .keys()
+                .map(|label| label.target())
+                .collect::<Vec<_>>(),
+            [
+                "existing.txt",
+                "files",
+                "omitted",
+                "files_alias",
+                "BUILD.bazel",
+                "z.txt",
+                "absent.txt"
+            ],
+        );
+
+        // Compare the same value with independently allocated copies of the
+        // exact common fields. The memo's meter can then see the shared backing.
+        let mut independent = project();
+        let empty_node = independent.nodes.get(&label("BUILD.bazel")).unwrap();
+        let empty_edges = empty_node.edges.clone();
+        let empty_attributes = empty_node.attributes.clone();
+        for node in independent.nodes.values_mut() {
+            node.build_file = Arc::from(node.build_file.as_ref());
+            if Arc::ptr_eq(&node.edges, &empty_edges) {
+                node.edges = Arc::from([]);
+            }
+            if Arc::ptr_eq(&node.attributes, &empty_attributes) {
+                node.attributes = Arc::from([]);
+            }
+        }
+        assert_eq!(graph, independent);
+        let quote = |graph: &UnconfiguredPackageGraph| {
+            allocative::size_of_reachable_up_to(
+                graph,
+                1 << 20,
+                1 << 15,
+                &mut [std::ptr::null(); 256],
+            )
+            .unwrap()
+        };
+        assert!(
+            quote(&independent) >= quote(&graph) + (graph.nodes.len() - 1) * build.build_file.len()
+        );
     }
 
     #[tokio::test]
