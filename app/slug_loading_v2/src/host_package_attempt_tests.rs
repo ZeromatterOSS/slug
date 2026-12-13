@@ -81,6 +81,7 @@ impl Key for HostPackageAttemptTestKey {
         evaluate_host_package_attempts(
             ctx,
             HostPackageAttemptInput {
+                canonical_repository_route: None,
                 repository_features: Arc::from(["repo".into()]),
                 associated_module_metadata: Some(("root".into(), "".into())),
                 workspace: path("/workspace"),
@@ -114,6 +115,7 @@ impl Key for HostPackageAttemptTestKey {
 fn build_module_metadata_accepts_empty_root_projection() {
     let package = PackagePath::parse("pkg").unwrap();
     let input = HostPackageAttemptInput {
+        canonical_repository_route: None,
         repository_features: Arc::from([]),
         associated_module_metadata: Some(("".into(), "".into())),
         workspace: path("/workspace"),
@@ -156,6 +158,7 @@ fn build_module_metadata_calls_fail_closed_for_generated_and_builtin_repositorie
         for call in ["module_name()", "module_version()"] {
             let package = PackagePath::root();
             let input = HostPackageAttemptInput {
+                canonical_repository_route: None,
                 repository_features: Arc::from([]),
                 associated_module_metadata: None,
                 workspace: path("/workspace"),
@@ -483,6 +486,7 @@ async fn identical_build_print_origin_tracks_consumed_glob_a_b_a() {
         ]);
         let mut transaction = new_transaction(script).await;
         let input = HostPackageAttemptInput {
+            canonical_repository_route: None,
             repository_features: Arc::from([]),
             associated_module_metadata: None,
             workspace: path("/workspace"),
@@ -563,6 +567,7 @@ async fn observed_build_glob_prefix_keeps_retry_order_and_terminal_prints() {
         evaluate_host_package_attempts_driver(
             &mut tx,
             HostPackageAttemptInput {
+                canonical_repository_route: None,
                 repository_features: Arc::from([]),
                 associated_module_metadata: None,
                 workspace: path("/workspace"),
@@ -1303,6 +1308,7 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
     ) -> HostPackageAttemptInput<'a> {
         let package = PackagePath::parse(package).unwrap();
         HostPackageAttemptInput {
+            canonical_repository_route: None,
             repository_features: Arc::from([]),
             associated_module_metadata: Some(("root".into(), "".into())),
             workspace: path("/workspace"),
@@ -1626,6 +1632,7 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
         let mut tx = updater.commit_with_data(data).await;
         let package = PackagePath::parse("pkg").unwrap();
         let input = HostPackageAttemptInput {
+            canonical_repository_route: None,
             repository_features: Arc::from([]),
             associated_module_metadata: None,
             workspace: path("/workspace"),

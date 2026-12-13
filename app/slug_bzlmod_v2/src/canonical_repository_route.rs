@@ -12,6 +12,7 @@ use std::hash::Hash;
 use std::hash::Hasher;
 use std::sync::Arc;
 use std::sync::OnceLock;
+use std::sync::Weak;
 
 use allocative::Allocative;
 use compact_str::CompactString;
@@ -79,6 +80,44 @@ struct GeneratedRepositoryMapping {
     entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
     ordered: OnceLock<CheckedRepositoryMappingEntries>,
     routing_hash: OnceLock<u64>,
+}
+
+/// A command memo can borrow the exact ordered rows from a live generated
+/// owner without keeping its namespace table or those rows resident.
+#[doc(hidden)]
+#[derive(Debug)]
+pub struct WeakGeneratedRepositoryMapping(Weak<GeneratedRepositoryMapping>);
+
+impl WeakGeneratedRepositoryMapping {
+    #[doc(hidden)]
+    pub fn matches_ordered_entries(
+        &self,
+        entries: &Arc<[(ApparentRepoName, CanonicalRepoName)]>,
+    ) -> bool {
+        self.0.upgrade().is_some_and(|owner| {
+            owner.ordered.get().is_some_and(|saved| {
+                let saved = saved.entries_owner();
+                Arc::ptr_eq(saved, entries) || saved.as_ref() == entries.as_ref()
+            })
+        })
+    }
+}
+
+impl Allocative for WeakGeneratedRepositoryMapping {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        let mut visitor = visitor.enter_self_sized::<Self>();
+        // Count the aligned Arc shell, including its now-or-later dropped
+        // inline payload. A weak guard keeps none of that payload's allocations.
+        visitor
+            .enter_unique(
+                allocative::Key::new("weak_generated_mapping_shell"),
+                std::mem::size_of::<GeneratedRepositoryMapping>()
+                    + 2 * std::mem::size_of::<usize>()
+                    + std::mem::align_of::<GeneratedRepositoryMapping>(),
+            )
+            .exit();
+        visitor.exit();
+    }
 }
 
 impl fmt::Debug for HostGeneratedRepositoryMappingEntries {
@@ -350,6 +389,21 @@ impl HostCanonicalRepositoryRoute {
             }
             HostCanonicalRepositoryRouteSource::Generated(generated) => generated.mapping.ordered(),
         }
+    }
+
+    /// Certify that this live generated route supplied the exact ordered
+    /// allocation. This does not initialize the ordered projection.
+    #[doc(hidden)]
+    pub fn weak_generated_mapping(
+        &self,
+        entries: &Arc<[(ApparentRepoName, CanonicalRepoName)]>,
+    ) -> Option<WeakGeneratedRepositoryMapping> {
+        let HostCanonicalRepositoryRouteSource::Generated(generated) = &self.source else {
+            return None;
+        };
+        let owner = &generated.mapping.0;
+        let saved = owner.ordered.get()?.entries_owner();
+        Arc::ptr_eq(saved, entries).then(|| WeakGeneratedRepositoryMapping(Arc::downgrade(owner)))
     }
 
     /// Share checked rows from the selected or generated mapping owner.

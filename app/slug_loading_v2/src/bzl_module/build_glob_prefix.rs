@@ -6,6 +6,7 @@ use std::any::Any;
 use std::any::TypeId;
 use std::sync::Mutex;
 
+use slug_bzlmod_v2::WeakGeneratedRepositoryMapping;
 use slug_workspace_v2::BudgetedImageBlock;
 use slug_workspace_v2::ImageDescriptorBudget;
 use slug_workspace_v2::ImageDescriptorReservation;
@@ -66,10 +67,34 @@ pub(super) struct Prefix {
     source: Arc<[u8]>,
     features: Arc<[CompactString]>,
     module_metadata: Option<(CompactString, CompactString)>,
-    mapping: Arc<RunfilesRepositoryMapping>,
+    mapping: PrefixMapping,
     loads: Vec<LoadOccurrence>,
     pub(super) requests: Vec<(HostGlobLoadingRequest, HostGlobPrepared)>,
     terminal: Option<QueryTerminal>,
+}
+
+#[derive(Debug, Allocative)]
+enum PrefixMapping {
+    Generated {
+        owner: WeakGeneratedRepositoryMapping,
+        compact_group: Option<Box<str>>,
+    },
+    Owned(Arc<RunfilesRepositoryMapping>),
+}
+
+impl PrefixMapping {
+    fn matches(&self, current: &RunfilesRepositoryMapping) -> bool {
+        match self {
+            Self::Generated {
+                owner,
+                compact_group,
+            } => {
+                compact_group.as_deref() == current.compact_group()
+                    && owner.matches_ordered_entries(current.entries_owner())
+            }
+            Self::Owned(saved) => saved.as_ref() == current,
+        }
+    }
 }
 
 /// The concrete payload is projected before memo admission. The original
@@ -94,7 +119,46 @@ type TerminalOffer<'a> = (
 struct LoadOccurrence {
     raw: String,
     module: WeakFrozenModuleIdentity,
-    call_sources: Arc<[BzlModuleSourceProvenance]>,
+    // None denotes the raw manifest attached to the exact frozen module.
+    retained_call_sources: Option<Arc<[BzlModuleSourceProvenance]>>,
+}
+
+impl LoadOccurrence {
+    fn new(raw: &str, module: &FrozenBzlModule) -> Result<Self, AdmissionRefusal> {
+        let identity = module
+            .module
+            .weak_identity()
+            .ok_or(AdmissionRefusal::Shape)?;
+        let attached = Self::attached_call_sources(module)
+            .is_some_and(|sources| Arc::ptr_eq(sources, &module.manifest.reachable));
+        Ok(Self {
+            raw: raw.to_owned(),
+            module: identity,
+            retained_call_sources: (!attached).then(|| module.manifest.reachable.dupe()),
+        })
+    }
+
+    fn attached_call_sources(
+        module: &FrozenBzlModule,
+    ) -> Option<&Arc<[BzlModuleSourceProvenance]>> {
+        let data = module.module.client_data()?;
+        Some(&crate::starlark_label::defining_module_source_manifest(data.to_value())?.reachable)
+    }
+
+    fn matches(&self, raw: &str, current: &FrozenBzlModule) -> bool {
+        if self.raw != raw || !self.module.matches(&current.module) {
+            return false;
+        }
+        // Only the newly admitted exact heap and module slot can lend these
+        // immutable rows. Still check the current wrapper's ordered manifest.
+        self.retained_call_sources
+            .as_ref()
+            .or_else(|| Self::attached_call_sources(current))
+            .is_some_and(|expected| {
+                Arc::ptr_eq(expected, &current.manifest.reachable)
+                    || *expected == current.manifest.reachable
+            })
+    }
 }
 
 impl Prefix {
@@ -126,12 +190,10 @@ impl Prefix {
             && (Arc::ptr_eq(&self.source, &input.source) || self.source == input.source)
             && self.features == input.repository_features
             && self.module_metadata == input.associated_module_metadata
-            && self.mapping.as_ref() == mapping
+            && self.mapping.matches(mapping)
             && self.loads.len() == input.loaded_modules.len()
             && self.loads.iter().zip(input.loaded_modules.iter()).all(|(saved, (raw, current))| {
-                saved.raw == raw
-                    && saved.module.matches(&current.module)
-                    && saved.call_sources == current.manifest.reachable
+                saved.matches(raw, current)
             })
     }
 }
@@ -350,12 +412,17 @@ impl BuildGlobPrefixMemo {
         // Prepay the shallow allocations before copying. Shared input/result
         // owners still belong to this live driver until the final admission.
         // Both row counts have already been checked against MAX_ROWS.
+        let generated_mapping = input
+            .canonical_repository_route
+            .and_then(|route| route.weak_generated_mapping(mapping.entries_owner()));
+        let group = generated_mapping.as_ref().and(mapping.compact_group());
         let rows =
             prepared.len() * std::mem::size_of::<(HostGlobLoadingRequest, HostGlobPrepared)>();
         let loads = input.loaded_modules.len() * std::mem::size_of::<LoadOccurrence>();
         let shallow = [
             rows,
             loads,
+            group.map_or(0, str::len),
             input.package_dir.as_os_str().len(),
             input.build_file.as_os_str().len(),
             terminal
@@ -408,11 +475,7 @@ impl BuildGlobPrefixMemo {
             .try_grow(extra_load.checked_add(extra_request).ok_or(Shape)?)
             .map_err(|_| Budget)?;
         for (raw, module) in input.loaded_modules.iter() {
-            loads.push(LoadOccurrence {
-                raw: raw.to_owned(),
-                module: module.module.weak_identity().ok_or(Shape)?,
-                call_sources: module.manifest.reachable.dupe(),
-            });
+            loads.push(LoadOccurrence::new(raw, module)?);
         }
         requests.extend(
             prepared
@@ -428,7 +491,13 @@ impl BuildGlobPrefixMemo {
             source: input.source.dupe(),
             features: input.repository_features.dupe(),
             module_metadata: input.associated_module_metadata.clone(),
-            mapping: mapping.dupe(),
+            mapping: match generated_mapping {
+                Some(owner) => PrefixMapping::Generated {
+                    owner,
+                    compact_group: group.map(Box::from),
+                },
+                None => PrefixMapping::Owned(mapping.dupe()),
+            },
             loads,
             requests,
             terminal: terminal.map(|(projector, apparent, graph)| QueryTerminal {
@@ -456,5 +525,93 @@ impl BuildGlobPrefixMemo {
             credit.shrink_to(bytes).map_err(|_| Budget)?;
         }
         credit.freeze(candidate).map_err(|_| Budget)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity(name: &str) -> BzlModuleIdentity {
+        BzlModuleIdentity {
+            label: CanonicalLabel::parse(&format!("@@//pkg:{name}.bzl")).unwrap(),
+            source: slug_build_api_v2::ModuleSourceOrigin::Workspace(
+                format!("/workspace/pkg/{name}.bzl").into(),
+            ),
+            repository_mapping: Arc::from([]),
+        }
+    }
+
+    fn frozen(manifest: BzlLoadManifest, attach: bool) -> FrozenBzlModule {
+        let module = Module::new();
+        module.set("marker", module.heap().alloc_str("original").to_value());
+        if attach {
+            crate::starlark_label::attach_defining_module_manifest(&module, &manifest).unwrap();
+        }
+        FrozenBzlModule {
+            semantic_inputs: None,
+            module: module.freeze().unwrap(),
+            path: manifest.root.source.diagnostic_path().into_owned(),
+            loads: Vec::new(),
+            bzl_load_visibility: BzlEvaluationContext::from_identity(manifest.root.clone())
+                .bzl_load_visibility(),
+            manifest,
+            retained_bzl_modules: Arc::from([]),
+        }
+    }
+
+    #[test]
+    fn attached_call_sources_are_borrowed_only_from_the_exact_frozen_module() {
+        let child = frozen(
+            BzlLoadManifest::new(
+                identity("child"),
+                [1; 32],
+                std::iter::empty::<&FrozenBzlModule>(),
+            ),
+            true,
+        );
+        let original = frozen(
+            BzlLoadManifest::new(identity("root"), [2; 32], [&child]),
+            true,
+        );
+        let owner = Arc::downgrade(&original.manifest.reachable);
+        let orig_count = owner.strong_count();
+        let saved = LoadOccurrence::new(":root.bzl", &original).unwrap();
+        assert!(saved.retained_call_sources.is_none());
+        assert_eq!(owner.strong_count(), orig_count);
+
+        let mut wrapper = original.clone();
+        let mut rows = wrapper.manifest.reachable.to_vec();
+        wrapper.manifest.reachable = rows.clone().into();
+        assert!(!Arc::ptr_eq(
+            &original.manifest.reachable,
+            &wrapper.manifest.reachable
+        ));
+        assert!(saved.matches(":root.bzl", &wrapper));
+        assert!(!saved.matches(":other.bzl", &wrapper));
+        let foreign = frozen(wrapper.manifest.clone(), true);
+        assert!(!saved.matches(":root.bzl", &foreign));
+
+        rows.swap(0, 1);
+        wrapper.manifest.reachable = rows.clone().into();
+        assert!(!saved.matches(":root.bzl", &wrapper));
+        rows.swap(0, 1);
+        rows[1].source_digest = [9; 32];
+        wrapper.manifest.reachable = rows.into();
+        assert!(!saved.matches(":root.bzl", &wrapper));
+        assert!(
+            LoadOccurrence::new(":root.bzl", &wrapper)
+                .unwrap()
+                .retained_call_sources
+                .is_some()
+        );
+
+        let unattached = frozen(original.manifest.clone(), false);
+        let fallback = LoadOccurrence::new(":root.bzl", &unattached).unwrap();
+        assert!(fallback.retained_call_sources.is_some());
+        assert!(fallback.matches(":root.bzl", &unattached));
+        drop((fallback, unattached, wrapper, original));
+        assert_eq!(owner.strong_count(), 0);
+        assert!(!saved.matches(":root.bzl", &foreign));
     }
 }

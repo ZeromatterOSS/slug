@@ -45,6 +45,7 @@ pub use repository_package_child_probe::repository_package_child_probe_snapshot;
 use sha2::Digest;
 use sha2::Sha256;
 use slug_build_api_v2::RunfilesRepositoryMapping;
+use slug_bzlmod_v2::HostCanonicalRepositoryRoute;
 use slug_bzlmod_v2::HostModuleExtensionUsageScope;
 use slug_bzlmod_v2::HostRepositorySourceFileValue;
 use slug_bzlmod_v2::HostRepositorySourceObservation;
@@ -879,6 +880,7 @@ impl<'a> PackageDirectLoads<'a> {
 
 #[allow(dead_code)]
 struct HostPackageAttemptInput<'a> {
+    canonical_repository_route: Option<&'a HostCanonicalRepositoryRoute>,
     repository_features: Arc<[CompactString]>,
     associated_module_metadata: Option<(CompactString, CompactString)>,
     workspace: NormalizedAbsolutePath,
@@ -6852,6 +6854,7 @@ async fn compute_root_package(
     let attempts = evaluate_host_package_attempts_driver(
         ctx,
         HostPackageAttemptInput {
+            canonical_repository_route: None,
             repository_features: source.repository_features().dupe(),
             associated_module_metadata,
             workspace: key.workspace.dupe(),
@@ -7731,7 +7734,7 @@ fn prepare_repository_package_child_loads(
 }
 
 fn repository_package_attempt_inputs<'a>(
-    key: &RepositoryPackageInventoryKey,
+    key: &'a RepositoryPackageInventoryKey,
     prepared: PreparedRepositoryPackageEvaluation,
     loaded_modules: &'a [(String, ExternalBzlModuleCarrier)],
     capture_events: bool,
@@ -7751,6 +7754,10 @@ fn repository_package_attempt_inputs<'a>(
         ),
     };
     let input = HostPackageAttemptInput {
+        canonical_repository_route: match &key.route {
+            HostRepositorySourceRoute::Canonical(input) => Some(input.view().route()),
+            HostRepositorySourceRoute::Root(_) => None,
+        },
         repository_features: prepared.repository_features,
         associated_module_metadata: match &key.route {
             HostRepositorySourceRoute::Root(route) => route.associated_module_metadata(),

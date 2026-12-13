@@ -359,6 +359,34 @@ fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
 }
 
 #[test]
+fn generated_mapping_guard_prices_only_the_shell_and_does_not_keep_rows_live() {
+    let route = generated(spec(false, false, false), mapping(512, false));
+    assert!(route.weak_generated_mapping(&Arc::from([])).is_none());
+    let ordered = route.checked_runfiles_mapping().unwrap();
+    let rows = ordered.entries_owner();
+    let weak_rows = Arc::downgrade(rows);
+    let guard = route.weak_generated_mapping(rows).unwrap();
+    let mut addresses = [std::ptr::null(); 32];
+    let bytes = allocative::size_of_reachable_up_to(&guard, 1 << 20, 64, &mut addresses).unwrap();
+    assert!(bytes < std::mem::size_of_val(rows.as_ref()));
+    assert!(guard.matches_ordered_entries(rows));
+
+    let mut foreign = rows.to_vec();
+    let equal: Arc<[_]> = foreign.clone().into();
+    assert!(route.weak_generated_mapping(&equal).is_none());
+    assert!(guard.matches_ordered_entries(&equal));
+    foreign.swap(0, 1);
+    assert!(!guard.matches_ordered_entries(&foreign.clone().into()));
+    foreign.swap(0, 1);
+    foreign[1].1 = CanonicalRepoName::new("different+").unwrap();
+    assert!(!guard.matches_ordered_entries(&foreign.into()));
+
+    drop((ordered, route));
+    assert_eq!(weak_rows.strong_count(), 0);
+    assert!(!guard.matches_ordered_entries(&equal));
+}
+
+#[test]
 fn cached_route_hash_collisions_keep_full_structural_equality_and_lookup() {
     let base = generated(spec(false, false, false), mapping(2, false));
     let mut variants = vec![
