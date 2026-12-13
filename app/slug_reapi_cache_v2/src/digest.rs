@@ -9,6 +9,7 @@
  */
 
 use std::fmt;
+use std::io;
 
 use sha2::Digest;
 use sha2::Sha256;
@@ -69,9 +70,64 @@ impl ReapiDigest {
     }
 }
 
+/// Hashes one length-bounded byte stream without retaining its input.
+#[doc(hidden)]
+pub struct ReapiDigestWriter {
+    hash: Sha256,
+    bytes: u64,
+    limit: u64,
+}
+
+impl ReapiDigestWriter {
+    pub fn new(limit: u64) -> Self {
+        Self {
+            hash: Sha256::new(),
+            bytes: 0,
+            limit: limit.min(i64::MAX as u64),
+        }
+    }
+
+    pub fn finish(self) -> ReapiDigest {
+        ReapiDigest {
+            hash: format!("{:x}", self.hash.finalize()),
+            size_bytes: self.bytes,
+        }
+    }
+}
+
+impl io::Write for ReapiDigestWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let total = self
+            .bytes
+            .checked_add(bytes.len() as u64)
+            .filter(|total| *total <= self.limit)
+            .ok_or(io::ErrorKind::InvalidInput)?;
+        self.hash.update(bytes);
+        self.bytes = total;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::io::Write;
+
     use super::ReapiDigest;
+    use super::ReapiDigestWriter;
+
+    #[test]
+    fn digest_writer_limits_each_complete_write_before_mutation() {
+        let mut writer = ReapiDigestWriter::new(3);
+        writer.write_all(b"ab").unwrap();
+        assert!(writer.write_all(b"cx").is_err());
+        writer.write_all(b"c").unwrap();
+        assert!(writer.write_all(b"x").is_err());
+        assert_eq!(writer.finish(), ReapiDigest::of_bytes(b"abc"));
+    }
 
     #[test]
     fn public_digest_values_are_canonical_and_wire_representable() {

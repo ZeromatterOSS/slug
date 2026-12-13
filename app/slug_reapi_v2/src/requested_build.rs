@@ -17,6 +17,7 @@ use crate::ActionChainRemoteResult;
 use crate::ActionChainStepResult;
 use crate::ReapiDigest;
 use crate::RemoteExecutionError;
+use crate::action_chain::bootstrap_output_commitment;
 
 /// Render accepted Build evidence without executing, reading or materializing anything.
 /// Publication groups, rather than producer cooutputs, determine materialized digests.
@@ -71,6 +72,7 @@ struct BootstrapBuildReceipt<'a> {
     // The success line's action_digests array is in the same checked plan order.
     cache_hits: Vec<bool>,
     producer_fingerprints: Vec<[u8; 32]>,
+    producer_outputs: Result<Vec<ReapiDigest>, &'static str>,
     producer: usize,
     output_path: &'a str,
     digest: &'a ReapiDigest,
@@ -110,9 +112,30 @@ fn append_bootstrap_receipt(
                 }
                 json.push('"');
             }
+            json.push(']');
+            match receipt.producer_outputs {
+                Ok(outputs) => {
+                    json.push_str(r#","producer_output_sha256":["#);
+                    for (index, commitment) in outputs.iter().enumerate() {
+                        if index != 0 {
+                            json.push(',');
+                        }
+                        write!(json, "\"{}\"", commitment.hash()).unwrap();
+                    }
+                    json.push(']');
+                }
+                Err(reason) => {
+                    write!(
+                        json,
+                        r#","producer_output_incomplete":"{}""#,
+                        json_escape(reason)
+                    )
+                    .unwrap();
+                }
+            }
             write!(
                 json,
-                r#"],"published_output":{{"producer":{},"owner":"{SLUG_OWNER}","path":"{}","kind":"file","wire_executable":true,"digest":"{}"}}"#,
+                r#","published_output":{{"producer":{},"owner":"{SLUG_OWNER}","path":"{}","kind":"file","wire_executable":true,"digest":"{}"}}"#,
                 receipt.producer,
                 json_escape(receipt.output_path),
                 receipt.digest,
@@ -159,6 +182,15 @@ fn bootstrap_receipt<'a>(
         return Err("bootstrap producer fingerprints are not unique");
     }
 
+    let producer_outputs = plan
+        .actions()
+        .iter()
+        .zip(results)
+        .zip(&producer_fingerprints)
+        .map(|((step, result), producer)| {
+            bootstrap_output_commitment(step.action().outputs(), result, producer)
+        })
+        .collect::<Result<Vec<_>, _>>();
     let publications = bootstrap_publications(
         accepted
             .published_outputs()
@@ -196,6 +228,7 @@ fn bootstrap_receipt<'a>(
     Ok(BootstrapBuildReceipt {
         cache_hits: hits,
         producer_fingerprints,
+        producer_outputs,
         producer,
         output_path: output.path(),
         digest: file.digest(),

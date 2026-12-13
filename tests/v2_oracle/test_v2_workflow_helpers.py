@@ -612,6 +612,7 @@ class PublicBootstrapTest(unittest.TestCase):
         for mode in ("hit", "miss", "refusal"):
             with self.subTest(mode=mode):
                 self._check_bootstrap_warm_retry(mode, warm_republish_only=True)
+        self._check_bootstrap_warm_retry("hit", warm_republish_only=True, output_mismatch="absent")
 
     def test_warm_republish_reports_requested_cas_failure_independently(self) -> None:
         for fault in ("components", "action", "command", "argument_hash"):
@@ -620,6 +621,11 @@ class PublicBootstrapTest(unittest.TestCase):
 
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", cold_identical=False)
+
+    def test_unchanged_requests_do_not_hide_a_producer_output_mismatch(self) -> None:
+        for where in ("cold", "warm"):
+            with self.subTest(where=where):
+                self._check_bootstrap_warm_retry("hit", output_mismatch=where)
 
     def test_plain_graphs_and_warm_hits_do_not_qualify_a_fixed_point(self) -> None:
         self._check_bootstrap_warm_retry("hit")
@@ -675,6 +681,7 @@ class PublicBootstrapTest(unittest.TestCase):
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
         witness_fault=None, graph_cutoff=None, qualify=False, stage1_graph_defect=None,
+        output_mismatch=None,
     ) -> None:
         from tools.v2_oracle import public_bootstrap
         from tools.v2_oracle.bootstrap_action_witness import ROW_BYTES
@@ -755,7 +762,14 @@ class PublicBootstrapTest(unittest.TestCase):
                 sequence.append((stage, "warm_build" if warm else "cold_build"))
                 if warm and (mode == "miss" or result.returncode):
                     raise RuntimeError("warm command did not yield all cache hits")
-                return next(results), output, (), ["a" * 64, "b" * 64]
+                changed = (
+                    output_mismatch == "cold" and stage == "stage2"
+                    or output_mismatch == "warm" and warm
+                )
+                outputs = None if output_mismatch == "absent" else [
+                    "c" * 64, ("e" if changed else "d") * 64,
+                ]
+                return next(results), output, (), ["a" * 64, "b" * 64], outputs
 
             real_graph_capture = public_bootstrap.graph_capture
 
@@ -881,6 +895,8 @@ class PublicBootstrapTest(unittest.TestCase):
                 ])
                 hit = mode == "hit"
                 self.assertEqual(report["warm_republish_passed"], hit)
+                if hit and output_mismatch == "absent":
+                    self.assertIsNone(report["stage"]["warm"]["producer_outputs_match"])
                 self.assertEqual(report["action_cas_witness_passed"], witness_fault is None)
                 self.assertEqual(report["stage"]["retained_hits"], 2 if hit else 0)
                 self.assertNotIn("graphs", report["stage"])
@@ -937,8 +953,10 @@ class PublicBootstrapTest(unittest.TestCase):
             if mode in ("hit", "miss", "refusal"):
                 self.assertEqual(sequence, [*expected, ("stage2", "warm_build"), ("stage2", "graphs")])
                 self.assertEqual(report["cold_matches"]["action_order"], cold_identical)
+                self.assertEqual(report["cold_matches"]["producer_outputs"], output_mismatch != "cold")
+                self.assertTrue(report["cold_matches"]["output_manifest"])
                 self.assertEqual(report["receipt_checks_passed"],
-                                 directory_witness in ("absent", "bounded"))
+                                 directory_witness in ("absent", "bounded") and output_mismatch is None)
                 self.assertEqual(report["typed_graph_witness_passed"], directory_witness is not None)
                 self.assertEqual(report["action_cas_witness_passed"], directory_witness is not None)
                 self.assertFalse(report["exhaustive_post_build_cas_audit_verified"])
@@ -956,9 +974,10 @@ class PublicBootstrapTest(unittest.TestCase):
                     self.assertEqual(directory_compare.call_count,
                                      0 if directory_witness == "capture_error" else 1)
                 stage2 = report["stages"]["stage2"]
-                self.assertEqual(stage2["retained_hits"], 2 if mode == "hit" else 0)
-                self.assertEqual(stage2["warm"]["passed"], mode == "hit")
-                if mode == "hit":
+                replay_passed = mode == "hit" and output_mismatch != "warm"
+                self.assertEqual(stage2["retained_hits"], 2 if replay_passed else 0)
+                self.assertEqual(stage2["warm"]["passed"], replay_passed)
+                if replay_passed:
                     self.assertEqual(stage2["warm"]["action_cache_records_sha256"],
                                      stage2["cold_action_cache_records_sha256"])
                 self.assertEqual(report["graph_matches"]["cquery"], mode == "hit")
@@ -973,7 +992,7 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(sequence, expected)
             reset.assert_called_once()
             expected_cache = [[], cold, [], second]
-            if mode == "hit":
+            if mode == "hit" and output_mismatch != "warm":
                 expected_cache.append(second)
             self.assertEqual([call.args[1] for call in cache_records.call_args_list], expected_cache)
 
@@ -1333,7 +1352,27 @@ class PublicBootstrapTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "producer fingerprints"):
             public_bootstrap.build_receipt(receipt(), warm=True)
         row["bootstrap_receipt"]["producer_sha256"] = ["b" * 64]
-        actions, primary, inventory, producers = public_bootstrap.build_receipt(receipt(), warm=True)
+        for malformed in (None, [], ["not a digest"], ["d" * 64, "e" * 64]):
+            with self.subTest(omitted_or_invalid_output_commitment=malformed):
+                row["bootstrap_receipt"]["producer_output_sha256"] = malformed
+                with self.assertRaisesRegex(RuntimeError, "producer output commitments"):
+                    public_bootstrap.build_receipt(receipt(), warm=True)
+        row["bootstrap_receipt"].pop("producer_output_sha256")
+        self.assertIsNone(public_bootstrap.build_receipt(receipt(), warm=True)[4])
+        with self.assertRaisesRegex(RuntimeError, "producer output commitments absent"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row["bootstrap_receipt"]["producer_output_incomplete"] = "unverified output"
+        self.assertIsNone(public_bootstrap.build_receipt(receipt(), warm=True)[4])
+        with self.assertRaisesRegex(RuntimeError, "unverified output"):
+            public_bootstrap.build_receipt(receipt(), warm=True, require_producer_outputs=True)
+        row["bootstrap_receipt"]["producer_output_sha256"] = ["d" * 64]
+        with self.assertRaisesRegex(RuntimeError, "producer output commitments"):
+            public_bootstrap.build_receipt(receipt(), warm=True)
+        row["bootstrap_receipt"].pop("producer_output_incomplete")
+        actions, primary, inventory, producers, outputs = public_bootstrap.build_receipt(
+            receipt(), warm=True,
+        )
+        self.assertEqual(outputs, ["d" * 64])
         self.assertEqual(actions, [action])
         self.assertEqual((primary["digest"], len(inventory[0])), (executable, 3))
         self.assertEqual(producers, ["b" * 64])

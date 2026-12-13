@@ -6,6 +6,7 @@ use slug_core_v2::runtime::ActionChainOutputTransport;
 use slug_core_v2::runtime::ActionOutputStaging;
 use slug_core_v2::runtime::PlannedActionOutputStaging;
 use slug_reapi_cache_v2::CacheError;
+use slug_reapi_cache_v2::digest::ReapiDigestWriter;
 
 use super::*;
 
@@ -150,6 +151,98 @@ fn reconcile_outputs<'a>(
         return Err(protocol("selected result has undeclared staging outputs"));
     }
     Ok(selected)
+}
+
+/// Commit every verified declared output in declaration order, including
+/// cooutputs that are not requested for physical publication.
+pub(crate) fn bootstrap_output_commitment(
+    declared: &[ActionOutput],
+    result: &ActionChainStepResult,
+    producer: &[u8; 32],
+) -> Result<ReapiDigest, &'static str> {
+    let receipt = result
+        .worker_receipt()
+        .ok_or("planned step lacks worker evidence")?;
+    let outputs = reconcile_step_outputs(declared, result)
+        .map_err(|_| "verified outputs differ from their complete declaration")?;
+    let mut frame = OutputCommitment(ReapiDigestWriter::new(512 * 1024));
+    frame.write(b"slug.bootstrap-outputs\0\x01")?;
+    // The producer commitment binds all exact paths, kinds and occurrences.
+    frame.write(producer)?;
+    frame.write(&(outputs.len() as u64).to_be_bytes())?;
+    for output in outputs {
+        match output {
+            SelectedOutput::File(file) => {
+                frame.write(&[0, u8::from(file.is_executable())])?;
+                frame.digest(file.digest())?;
+            }
+            SelectedOutput::Directory(tree) => {
+                frame.write(&[1])?;
+                // The verified root commits the declared content recursively,
+                // independently of child storage order in the verified Tree.
+                frame.digest(tree.root_digest())?;
+            }
+            SelectedOutput::ArtifactSymlink => {
+                let ActionChainStepResult::ArtifactSymlink(alias) = result else {
+                    return Err("artifact symlink output lacks its typed result");
+                };
+                let link = receipt
+                    .result
+                    .artifact_symlink()
+                    .filter(|link| link.path() == alias.output().path())
+                    .ok_or("artifact symlink output lacks its verified target")?;
+                let target = link.target().as_bytes();
+                frame.write(&[2, u8::from(alias.is_executable())])?;
+                frame.write(&(target.len() as u64).to_be_bytes())?;
+                frame.write(target)?;
+                frame.digest(alias.digest())?;
+            }
+            SelectedOutput::Local(manifest) => {
+                let ActionChainStepResult::NativeSymlinkTree { .. } = result else {
+                    return Err("local output lacks complete worker evidence");
+                };
+                let tree = receipt
+                    .result
+                    .native_symlink_tree()
+                    .ok_or("native SymlinkTree lacks verified output topology")?;
+                frame.write(&[3])?;
+                frame.digest(manifest.digest())?;
+                frame.digest(&tree.root_digest)?;
+            }
+            SelectedOutput::RunfilesTree => {
+                let [metadata] = receipt.result.output_files() else {
+                    return Err("virtual RunfilesTree lacks its verified metadata output");
+                };
+                if !matches!(result, ActionChainStepResult::NativeRunfilesTree { .. })
+                    || metadata.path() != super::runfiles_virtual_worker::RECEIPT_PATH
+                    || metadata.is_executable()
+                {
+                    return Err("virtual RunfilesTree metadata differs from its declaration");
+                }
+                frame.write(&[4])?;
+                // The verified metadata commits the logical routing and modes.
+                // The bound Action input root commits the referenced file bytes.
+                frame.digest(metadata.digest())?;
+                frame.digest(&receipt.action_digest)?;
+            }
+        }
+    }
+    Ok(frame.0.finish())
+}
+
+struct OutputCommitment(ReapiDigestWriter);
+
+impl OutputCommitment {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), &'static str> {
+        self.0
+            .write_all(bytes)
+            .map_err(|_| "bootstrap output commitment exceeds 512 KiB")
+    }
+
+    fn digest(&mut self, digest: &ReapiDigest) -> Result<(), &'static str> {
+        self.write(digest.hash().as_bytes())?;
+        self.write(&digest.size_bytes().to_be_bytes())
+    }
 }
 
 async fn stage_output(

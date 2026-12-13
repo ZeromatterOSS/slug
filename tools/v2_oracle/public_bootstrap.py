@@ -183,7 +183,8 @@ def _check_stage_boundary(active, expected, daemon, generation):
         raise RuntimeError("installed daemon generation changed between checkpoints")
 
 
-def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
+def build_receipt(result, warm, *, report=None, stage=None, seconds=None,
+                  require_producer_outputs=False):
     if result.returncode:
         raise RuntimeError(f"public Build exited {result.returncode}, stderr tail {result.stderr[-3072:]!r}")
     lines = [line for line in result.stderr.splitlines()
@@ -220,6 +221,22 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
             or not all(isinstance(item, str) and PRODUCER_SHA256.fullmatch(item) for item in producers)
             or len(set(producers)) != count):
         raise RuntimeError("public Build is missing valid producer fingerprints")
+    outputs = receipt.get("producer_output_sha256")
+    refusal = receipt.get("producer_output_incomplete")
+    if ("producer_output_sha256" in receipt
+            and (not isinstance(outputs, list) or len(outputs) != count
+                 or not all(isinstance(item, str) and PRODUCER_SHA256.fullmatch(item) for item in outputs)
+                 or len(set(outputs)) != count or "producer_output_incomplete" in receipt)):
+        raise RuntimeError("public Build returned invalid producer output commitments")
+    if ("producer_output_incomplete" in receipt
+            and (not isinstance(refusal, str) or not 0 < len(refusal) <= 256 or not refusal.isprintable())):
+        raise RuntimeError("public Build returned invalid producer output commitment refusal")
+    if outputs is None:
+        reason = refusal or "producer output commitments absent"
+        if report is not None:
+            report("public_bootstrap_producer_outputs_incomplete", stage=stage, warm=warm, reason=reason)
+        if require_producer_outputs:
+            raise RuntimeError(f"public Build lacks required producer output commitments: {reason}")
     output = receipt["published_output"]
     path = output["path"]
     if (output.get("kind") != "file" or output.get("owner") != f"@@{TARGET}"
@@ -231,7 +248,7 @@ def build_receipt(result, warm, *, report=None, stage=None, seconds=None):
     publications = receipt["published_outputs"]
     materialized = row["materialized_outputs"]
     validate_publications(publications, materialized, output, count)
-    return actions, output, (publications, materialized), producers
+    return actions, output, (publications, materialized), producers, outputs
 
 
 def validate_publications(publications, materialized, primary, count):
@@ -672,8 +689,9 @@ def run_stages(
 
             report("public_bootstrap_cold_build_started", stage=name, launch_digest=expected)
             completed, cold_seconds = run_build()
-            actions, receipt, inventory, producers = build_receipt(
+            actions, receipt, inventory, producers, producer_outputs = build_receipt(
                 completed, warm=False, report=report, stage=name, seconds=cold_seconds,
+                require_producer_outputs=qualify,
             )
             generation = daemon.sample()
             (published, image), output = publication(active, receipt, inventory)
@@ -681,6 +699,9 @@ def run_stages(
             cold_digests = _build_digests(actions, output)
             cold_digests["action_cache_records_sha256"] = _json_digest(cache)
             cold_digests["producer_order_sha256"] = _json_digest(producers)
+            cold_digests["producer_outputs_sha256"] = (
+                None if producer_outputs is None else _json_digest(producer_outputs)
+            )
             cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
                    output=output, seconds=cold_seconds, **cold_digests)
@@ -756,6 +777,9 @@ def run_stages(
                 cold_matches = {
                     "action_order": actions == first_actions,
                     "producer_order": producers == first_producers,
+                    "producer_outputs": (
+                        producer_outputs is not None and producer_outputs == first_producer_outputs
+                    ),
                     "output_manifest": output == rows["stage1"]["output"],
                     "publication_inventory": inventory == first_inventory,
                 }
@@ -773,14 +797,23 @@ def run_stages(
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
                 warm = {"passed": False, "retained_hits": 0, "seconds": warm_seconds}
                 try:
-                    hit_actions, hit_receipt, hit_inventory, hit_producers = build_receipt(
+                    hit_actions, hit_receipt, hit_inventory, hit_producers, hit_outputs = build_receipt(
                         completed, warm=True, report=report, stage=name, seconds=warm_seconds,
+                        require_producer_outputs=qualify,
                     )
                     _, hit_output = publication(active, hit_receipt, hit_inventory)
                     warm_digests = _build_digests(hit_actions, hit_output)
+                    warm_digests["producer_outputs_sha256"] = (
+                        None if hit_outputs is None else _json_digest(hit_outputs)
+                    )
+                    warm["producer_outputs_match"] = (
+                        None if hit_outputs is None or producer_outputs is None
+                        else hit_outputs == producer_outputs
+                    )
                     report("public_bootstrap_warm_build_observed", stage=name,
                            actions=len(hit_actions), **warm_digests)
                     if (hit_actions != actions or hit_producers != producers
+                            or warm["producer_outputs_match"] is False
                             or hit_inventory != inventory or hit_output != output):
                         report("public_bootstrap_warm_build_mismatch", cold=cold_digests, warm=warm_digests,
                                actions=_action_difference(actions, hit_actions))
@@ -902,6 +935,7 @@ def run_stages(
                 raise RuntimeError("parked Stage 1 executable differs from its public Build receipt")
             first_actions = actions
             first_producers = producers
+            first_producer_outputs = producer_outputs
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components

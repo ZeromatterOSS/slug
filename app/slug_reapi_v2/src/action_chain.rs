@@ -46,6 +46,7 @@ use binding::validate_paths;
 mod native_support_worker;
 pub use native_support_worker::NativeSupportWorker;
 mod output_staging;
+pub(crate) use output_staging::bootstrap_output_commitment;
 mod runfiles_manifest_worker;
 use runfiles_manifest_worker::RunfilesManifestTemplate;
 mod runfiles_symlink_worker;

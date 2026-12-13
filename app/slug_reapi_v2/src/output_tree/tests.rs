@@ -41,12 +41,19 @@ fn decode(
     tree: &proto::Tree,
     budget: &mut Budget,
 ) -> Result<GeneratedDirectory, RemoteExecutionError> {
+    decode_at_path(tree, "out", budget)
+}
+fn decode_at_path(
+    tree: &proto::Tree,
+    path: &str,
+    budget: &mut Budget,
+) -> Result<GeneratedDirectory, RemoteExecutionError> {
     let bytes = tree.encode_to_vec();
     let digest = ReapiDigest::of_bytes(&bytes);
     budget.tree(digest.size_bytes())?;
     decode_tree(
         &proto::OutputDirectory {
-            path: "out".into(),
+            path: path.into(),
             tree_digest: Some(digest_to_proto(&digest)),
             ..Default::default()
         },
@@ -98,6 +105,55 @@ fn verified_tree_preserves_empty_directories_repeated_subtrees_and_modes() {
         ]),
         crate::ActionCacheStatus::Hit
     );
+}
+
+#[test]
+fn producer_directory_commitment_uses_verified_merkle_content() {
+    use slug_build_api_v2::ActionOutput;
+    use slug_build_api_v2::ActionOutputKind;
+
+    use crate::ActionChainStepResult;
+    use crate::ActionResult;
+    use crate::ExecutionEvidence;
+    use crate::RemoteExecutionResult;
+    use crate::action_chain::bootstrap_output_commitment;
+
+    let output = ActionOutput::new(
+        crate::test_roots::root(),
+        "out",
+        ActionOutputKind::Directory,
+    );
+    let observed = |tree: &proto::Tree| {
+        let out = decode_at_path(tree, output.path(), &mut Budget::default()).unwrap();
+        let root = out.root_digest().clone();
+        let tree = out.tree_digest().clone();
+        let result = ActionChainStepResult::Remote(RemoteExecutionResult {
+            action_digest: ReapiDigest::of_bytes(b"unchanged action"),
+            platform_properties: Default::default(),
+            result: ActionResult::new(vec![]).with_output_directories(vec![out]),
+            output_blobs: Default::default(),
+            evidence: ExecutionEvidence::reapi("test"),
+        });
+        let commitment = bootstrap_output_commitment(
+            std::slice::from_ref(&output),
+            &result,
+            &[1; 32],
+        )
+        .unwrap();
+        (root, tree, commitment)
+    };
+    let before = observed(&tree());
+    let mut reordered = tree();
+    reordered.children.swap(0, 1);
+    let after = observed(&reordered);
+    assert_eq!(before.0, after.0);
+    assert_ne!(before.1, after.1);
+    assert_eq!(before.2, after.2);
+
+    reordered.root.as_mut().unwrap().files[0].is_executable = true;
+    let changed = observed(&reordered);
+    assert_ne!(before.0, changed.0);
+    assert_ne!(before.2, changed.2);
 }
 
 #[test]

@@ -67,6 +67,7 @@ fn bootstrap_cache_hits_require_every_planned_receipt_in_order() {
 #[test]
 fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
     let digest = ReapiDigest::of_bytes(b"binary");
+    let other = ReapiDigest::of_bytes(b"cooutput");
     let prefix = "{\"success\":true}\n";
     let mut success = prefix.to_owned();
     append_bootstrap_receipt(
@@ -74,6 +75,7 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
         Ok(BootstrapBuildReceipt {
             cache_hits: vec![false, true],
             producer_fingerprints: vec![[1; 32], [2; 32]],
+            producer_outputs: Ok(vec![digest.clone(), other.clone()]),
             producer: 1,
             output_path: "escape\"line\n",
             digest: &digest,
@@ -85,6 +87,10 @@ fn bootstrap_receipt_extends_the_success_line_with_bounded_json() {
     let receipt = &parsed["bootstrap_receipt"];
     assert_eq!(receipt["version"], 1);
     assert_eq!(receipt["published_outputs"], serde_json::json!([]));
+    assert_eq!(
+        receipt["producer_output_sha256"],
+        serde_json::json!([digest.hash(), other.hash()])
+    );
     assert_eq!(receipt["planned_actions"], 2);
     assert_eq!(
         receipt["producer_sha256"],
@@ -272,6 +278,50 @@ fn evidence_counts_all_prerequisites_but_only_published_producer_subsets() {
     assert_eq!(json["completed_boundary"], "reapi_native_execution");
     assert!(materialized_digests(&results, [(2, outputs.as_slice())]).is_err());
     assert!(materialized_digests(&results, [(0, outputs.as_slice())]).is_err());
+}
+
+#[test]
+fn verified_producer_commitment_discriminates_an_unpublished_cooutput() {
+    let root = crate::test_roots::root();
+    let requested = ActionOutput::new(root.clone(), "requested", ActionOutputKind::File);
+    let other = ActionOutput::new(root, "other", ActionOutputKind::File);
+    let declared = [requested.clone(), other.clone()];
+    let seen = |bytes: &[u8]| {
+        result(
+            vec![file("other", bytes), file("requested", b"same bytes")],
+            vec![],
+            false,
+        )
+    };
+    let first = seen(b"first");
+    let second = seen(b"other");
+    let producer = [1; 32];
+    let commit = |declaration: &[ActionOutput], result: &ActionChainStepResult| {
+        bootstrap_output_commitment(declaration, result, &producer).unwrap()
+    };
+    assert_eq!(
+        first.worker_receipt().unwrap().action_digest,
+        second.worker_receipt().unwrap().action_digest,
+    );
+    for result in [&first, &second] {
+        assert_eq!(
+            materialized_digests(
+                std::slice::from_ref(result), [(0, std::slice::from_ref(&requested))]
+            ).unwrap(),
+            [&ReapiDigest::of_bytes(b"same bytes")],
+        );
+    }
+    assert_ne!(commit(&declared, &first), commit(&declared, &second));
+    assert_ne!(
+        commit(&declared, &first),
+        commit(&[other, requested], &first),
+    );
+    let reverse_wire = result(
+        vec![file("requested", b"same bytes"), file("other", b"first")],
+        vec![],
+        false,
+    );
+    assert_eq!(commit(&declared, &first), commit(&declared, &reverse_wire));
 }
 
 #[test]
