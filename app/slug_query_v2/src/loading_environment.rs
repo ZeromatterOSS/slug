@@ -370,7 +370,7 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
     reported_query_need: bool,
     evaluation_graph: RecordedQueryGraph,
     loading_receipt: Option<LoadingGraphReceiptCapture>,
-    node_kinds: SmallMap<QueryLabel, CompactString>,
+    node_kinds: SmallMap<QueryLabel, RecordedNodeKind>,
     generated_file_labels: SmallSet<QueryLabel>,
     pub(crate) candidates: QueryCandidateArena,
 }
@@ -1111,9 +1111,13 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 
     fn record_node(&mut self, node: &QueryNode) {
-        self.node_kinds
-            .insert(node.label.clone(), selected_node_kind(node));
+        self.record_node_kind(node);
         self.evaluation_graph.add_node(&node.label);
+    }
+
+    fn record_node_kind(&mut self, node: &QueryNode) {
+        self.node_kinds
+            .insert(node.label.dupe(), RecordedNodeKind::from_node(node));
     }
 
     fn same_package_or_java(owner: &QueryPackageIdentity, target: &QueryLabel) -> bool {
@@ -1543,7 +1547,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 generated_file_labels.insert(label.output_label());
             }
             let kind = if included.get(&label).copied() == Some(true) {
-                self.node_kinds.get(&label).cloned()
+                self.node_kinds.get(&label).map(RecordedNodeKind::render)
             } else {
                 // Load/build provenance candidates have no loadable query
                 // node, but Bazel reports them as input files.
@@ -1588,8 +1592,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 continue;
             }
             let node = self.lookup_single(label).await?;
-            self.node_kinds
-                .insert(node.label.clone(), selected_node_kind(&node));
+            self.record_node_kind(&node);
         }
         Ok(())
     }
@@ -1628,19 +1631,37 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
     }
 }
 
-fn selected_node_kind(node: &QueryNode) -> CompactString {
-    match &node.kind {
-        crate::QueryNodeKind::BuildFile | crate::QueryNodeKind::SourceFile => {
-            CompactString::const_new("source file")
+// Rule classes are already owned compact strings. Delay rendering the
+// suffix until the attempt has settled and the node was selected.
+enum RecordedNodeKind {
+    SourceFile,
+    GeneratedFile,
+    PackageGroup,
+    Rule(CompactString),
+}
+
+impl RecordedNodeKind {
+    fn from_node(node: &QueryNode) -> Self {
+        match &node.kind {
+            crate::QueryNodeKind::BuildFile | crate::QueryNodeKind::SourceFile => Self::SourceFile,
+            crate::QueryNodeKind::GeneratedFile => Self::GeneratedFile,
+            crate::QueryNodeKind::PackageGroup => Self::PackageGroup,
+            crate::QueryNodeKind::Rule(_) | crate::QueryNodeKind::DeferredAlias(_) => {
+                let capability = node
+                    .rule_capability
+                    .as_ref()
+                    .expect("query rule node must retain a RuleCapability");
+                Self::Rule(capability.rule_class.clone())
+            }
         }
-        crate::QueryNodeKind::GeneratedFile => CompactString::const_new("generated file"),
-        crate::QueryNodeKind::PackageGroup => CompactString::const_new("package group"),
-        crate::QueryNodeKind::Rule(_) | crate::QueryNodeKind::DeferredAlias(_) => {
-            let capability = node
-                .rule_capability
-                .as_ref()
-                .expect("query rule node must retain a RuleCapability");
-            CompactString::new(format!("{} rule", capability.rule_class))
+    }
+
+    fn render(&self) -> CompactString {
+        match self {
+            Self::SourceFile => CompactString::const_new("source file"),
+            Self::GeneratedFile => CompactString::const_new("generated file"),
+            Self::PackageGroup => CompactString::const_new("package group"),
+            Self::Rule(class) => compact_str::format_compact!("{class} rule"),
         }
     }
 }
@@ -2228,7 +2249,7 @@ impl QueryEnvironment for LoadingQueryEnvironment<'_, '_> {
                     None => CompactString::const_new("source file"),
                     Some(label) => {
                         let node = self.lookup_single(label).await?;
-                        selected_node_kind(&node)
+                        RecordedNodeKind::from_node(&node).render()
                     }
                 };
                 if regex.find(kind.as_str()).is_some() {
@@ -2415,6 +2436,70 @@ mod tests {
         assert_eq!(graph.edges.len(), 6);
         assert_eq!(std::mem::size_of::<RecordedSuccessors>(), 8);
         assert_eq!(std::mem::size_of::<RecordedEdge>(), 8);
+    }
+
+    #[tokio::test]
+    async fn recorded_node_kinds_keep_first_routing_and_graph_membership() {
+        use slug_identity_v2::ApparentLabel;
+        use slug_loading_v2::RuleCapability;
+
+        let dice = Dice::builder().build(DetectCycles::Enabled);
+        let mut transaction = dice.updater().commit().await;
+        let mut environment = LoadingQueryEnvironment::new(
+            &mut transaction,
+            PathBuf::from("/workspace"),
+            QueryPolicy::default(),
+        );
+        let repo = CanonicalRepoName::new("dep+").unwrap();
+        let apparent = QueryLabel::from_apparent_route(
+            &ApparentLabel::parse("@dep//pkg:probe").unwrap(),
+            &repo,
+        )
+        .unwrap();
+        let canonical = QueryLabel::in_external_package(
+            &repo,
+            None,
+            &PackagePath::parse("pkg").unwrap(),
+            "probe",
+        )
+        .unwrap();
+        assert_eq!(canonical, apparent);
+
+        let mut rule = attr_test_node(crate::QueryNodeKind::Rule("rule".into()), None);
+        rule.label = apparent.dupe();
+        rule.rule_capability = Some(RuleCapability {
+            rule_class: "first".into(),
+            executable: false,
+            test_kind: None,
+        });
+        environment.record_node(&rule);
+        rule.label = canonical;
+        rule.rule_capability.as_mut().unwrap().rule_class = "real_exported_rule_class".into();
+        environment.record_node(&rule);
+        let (first, _) = environment.node_kinds.get_index(0).unwrap();
+        assert_eq!(first.output_label(), "@dep//pkg:probe");
+
+        let mut source = attr_test_node(crate::QueryNodeKind::SourceFile, None);
+        source.label = QueryLabel::parse_root("//pkg:completion-only").unwrap();
+        environment.record_node_kind(&source);
+        let targets = environment.real_delivery([apparent.dupe(), source.label.dupe()]);
+        let output = crate::QueryOutput {
+            labels: Arc::from([apparent.output_label(), source.label.output_label()]),
+            graph: environment.selected_graph(&targets, QueryOutputCompletion::Standard),
+            loading_receipt: None,
+        };
+        assert_eq!(
+            output.graph_stdout(false, true),
+            "digraph mygraph {\n  node [shape=box];\n  \"@dep//pkg:probe\"\n}\n"
+        );
+        let output = crate::QueryOutput {
+            graph: environment.selected_graph(&targets, QueryOutputCompletion::LabelKind),
+            ..output
+        };
+        assert_eq!(
+            output.label_kind_stdout(),
+            "real_exported_rule_class rule @dep//pkg:probe\nsource file //pkg:completion-only\n"
+        );
     }
 
     #[tokio::test]
