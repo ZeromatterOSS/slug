@@ -1074,16 +1074,21 @@ fn resolve_alias(originals: &mut Originals, value: &PublishedValueRef) -> Admiss
     let ordinal = match originals.resolver.identify(value) {
         Ok(Some(ordinal)) => Ok(ordinal.ordinal()),
         Ok(None) => Err("cc_info_occurrence_unavailable"),
-        Err(PublishedValueError::Limit("receipt original occurrence work")) => {
-            Err("cc_info_occurrence_work_limit")
-        }
-        Err(PublishedValueError::Limit("receipt original occurrence bytes")) => {
-            Err("cc_info_occurrence_byte_limit")
-        }
-        Err(PublishedValueError::Limit(_)) => Err("cc_info_occurrence_table_limit"),
+        Err(PublishedValueError::Limit(limit)) => Err(occurrence_limit_reason(limit)),
         Err(_) => return Err(INVALID),
     };
     Ok(ordinal)
+}
+
+fn occurrence_limit_reason(limit: &str) -> &'static str {
+    match limit {
+        "receipt original occurrence work" => "cc_info_occurrence_work_limit",
+        "receipt original occurrence bytes" => "cc_info_occurrence_byte_limit",
+        "receipt original occurrence arenas" => "cc_info_occurrence_arena_limit",
+        "receipt original occurrence entries" => "cc_info_occurrence_ordinal_limit",
+        "receipt original occurrence slots" => "cc_info_occurrence_slot_limit",
+        _ => "cc_info_occurrence_table_limit",
+    }
 }
 
 fn write_set(
@@ -1121,6 +1126,22 @@ fn header_files(header: &CcHeaderInfo) -> [&[AnalysisArtifact]; 8] {
         &model.textual_headers,
         &model.separate_module_headers,
     ]
+}
+
+#[test]
+fn original_occurrence_omissions_distinguish_each_admission_bank() {
+    for (limit, reason) in [
+        ("work", "cc_info_occurrence_work_limit"),
+        ("bytes", "cc_info_occurrence_byte_limit"),
+        ("arenas", "cc_info_occurrence_arena_limit"),
+        ("entries", "cc_info_occurrence_ordinal_limit"),
+        ("slots", "cc_info_occurrence_slot_limit"),
+        ("other", "cc_info_occurrence_table_limit"),
+    ] {
+        let actual = occurrence_limit_reason(&format!("receipt original occurrence {limit}"));
+        assert_eq!(actual, reason);
+        assert!(actual.len() <= 48);
+    }
 }
 
 #[cfg(test)]
