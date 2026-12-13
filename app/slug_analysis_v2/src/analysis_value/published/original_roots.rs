@@ -322,36 +322,41 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
             .alloc(AllocTuple([parent(&early), parent(&late)])),
     );
     let roots = module.freeze().unwrap().owned_extra_value().unwrap();
-    let mut graph = PublishedValueArenaBuilder::new();
-    let first = graph.reserve().unwrap();
-    let first_child = graph.reserve().unwrap();
-    let second = graph.reserve().unwrap();
-    let second_child = graph.reserve().unwrap();
-    for (parent, child, text) in [
-        (first, first_child, "first original"),
-        (second, second_child, "later original"),
-    ] {
-        let edges = graph.compact_edges(&[PublishedEdge::Local(child)]).unwrap();
-        graph.set_node(parent, PublishedNode::Tuple(edges)).unwrap();
-        let leaf = graph.string_leaf(text).unwrap();
-        graph.set_node(child, leaf).unwrap();
-        for id in [parent, child] {
-            graph
-                .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
-                .unwrap();
+    let bind = || {
+        let mut graph = PublishedValueArenaBuilder::new();
+        let first = graph.reserve().unwrap();
+        let first_child = graph.reserve().unwrap();
+        let second = graph.reserve().unwrap();
+        let second_child = graph.reserve().unwrap();
+        for (parent, child, text) in [
+            (first, first_child, "first original"),
+            (second, second_child, "later original"),
+        ] {
+            let edges = graph.compact_edges(&[PublishedEdge::Local(child)]).unwrap();
+            graph.set_node(parent, PublishedNode::Tuple(edges)).unwrap();
+            let leaf = graph.string_leaf(text).unwrap();
+            graph.set_node(child, leaf).unwrap();
+            for id in [parent, child] {
+                graph
+                    .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+                    .unwrap();
+            }
         }
-    }
-    let mut blocks = Vec::new();
-    RootBlock::omit_sparse(&mut blocks, first_child.index());
-    RootBlock::omit_sparse(&mut blocks, second_child.index());
-    let layout = RootLayout {
-        omitted: 2,
-        blocks: blocks.into_boxed_slice(),
-        sparse: true,
+        let mut blocks = Vec::new();
+        RootBlock::omit_sparse(&mut blocks, first_child.index());
+        RootBlock::omit_sparse(&mut blocks, second_child.index());
+        let layout = RootLayout {
+            omitted: 2,
+            blocks: blocks.into_boxed_slice(),
+            sparse: true,
+        };
+        let originals =
+            super::StarlarkPublishedOriginals::with_layout(roots.clone(), layout, Arc::new([])).unwrap();
+        let arena = graph.seal(Arc::new(originals)).unwrap();
+        (arena, first_child, second_child)
     };
-    let originals =
-        super::StarlarkPublishedOriginals::with_layout(roots, layout, Arc::new([])).unwrap();
-    let arena = graph.seal(Arc::new(originals)).unwrap();
+    let (arena, first_child, second_child) = bind();
+    let foreign_child = bind().0.value(first_child).unwrap();
 
     let charge = |remaining: &mut usize, work| {
         *remaining = remaining.checked_sub(work).ok_or(WORK)?;
@@ -365,6 +370,8 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         .unwrap();
     let first_child = arena.value(first_child).unwrap();
     let second_child = arena.value(second_child).unwrap();
+    assert!(arena.originals().anchored_occurrence(first_child.original_slot().unwrap()).is_none());
+    assert_eq!(prefix.resolved_omitted_occurrence(&first_child), None);
     let first_key = prefix
         .omitted_occurrence(&first_child, &mut |work| charge(&mut remaining, work))
         .unwrap();
@@ -373,6 +380,9 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         early.value().unpack_frozen().unwrap().occurrence_key()
     );
     assert_eq!(remaining, 4);
+    assert_eq!(prefix.resolved_omitted_occurrence(&first_child), Some(first_key));
+    assert_eq!(prefix.resolved_omitted_occurrence(&foreign_child), None);
+    assert_eq!(prefix.resolved_omitted_occurrence(&second_child), None);
 
     // The first leaf row succeeds and the later carrier's row is charged,
     // but the phase allowance cannot admit its first child visit.
@@ -390,6 +400,8 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
     ));
     assert_eq!(allowance, 0);
     assert_eq!(remaining, 2);
+    assert_eq!(prefix.resolved_omitted_occurrence(&first_child), Some(first_key));
+    assert_eq!(prefix.resolved_omitted_occurrence(&second_child), None);
     assert_eq!(
         prefix
             .omitted_occurrence(&first_child, &mut |_| unreachable!())
@@ -404,6 +416,20 @@ fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
         .unwrap();
     assert_eq!(key, late.value().unpack_frozen().unwrap().occurrence_key());
     assert_eq!(remaining, 0);
+    assert_eq!(prefix.resolved_omitted_occurrence(&second_child), Some(key));
+
+    let mut resolver = SealedOccurrenceResolver::new(8, 1024, 16 << 10).unwrap();
+    assert_eq!(resolver.existing_resolved_ordinal(&first_child), None);
+    let first_ordinal = resolver.identify(&first_child).unwrap().unwrap();
+    let work = resolver.remaining_work();
+    let ordinals = resolver.ordinal_checkpoint();
+    assert_eq!(resolver.existing_resolved_ordinal(&first_child), Some(first_ordinal));
+    assert_eq!(resolver.existing_resolved_ordinal(&second_child), None);
+    assert_eq!(resolver.existing_resolved_ordinal(&foreign_child), None);
+    assert_eq!(resolver.remaining_work(), work);
+    assert_eq!(resolver.ordinal_checkpoint(), ordinals);
+    resolver.discard_ordinals_after(0);
+    assert_eq!(resolver.existing_resolved_ordinal(&first_child), None);
 }
 
 /// Temporary evidence for one logical original slot. Each omitted original has
@@ -807,6 +833,26 @@ impl ReceiptOccurrencePrefix {
 }
 
 impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
+    fn resolved_omitted_occurrence(
+        &self,
+        value: &PublishedValueRef,
+    ) -> Option<std::num::NonZeroUsize> {
+        let arena = value.arena();
+        // Knowing a candidate cell is insufficient until all its earlier
+        // carriers have been visited, just as for omitted_occurrence.
+        if self.arena != arena.identity()
+            || self.refusal.is_some()
+            || self.decoded.next_row? < value.node_id().index()
+        {
+            return None;
+        }
+        let binding = arena.originals().as_any().downcast_ref::<super::StarlarkPublishedOriginals>()?;
+        let RootPosition::Omitted(rank) = binding.layout.position(value.original_slot()?.index()) else {
+            return None;
+        };
+        self.decoded.slots.get(rank).copied().flatten().map(FrozenValue::occurrence_key)
+    }
+
     fn omitted_occurrence(
         &mut self,
         value: &PublishedValueRef,

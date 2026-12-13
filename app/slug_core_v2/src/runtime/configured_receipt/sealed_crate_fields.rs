@@ -416,6 +416,44 @@ impl SealedCrateFields {
         }
     }
 
+    pub(super) fn write_terminal_build_info_reference(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        provider: &ProviderOccurrence,
+    ) -> Result<bool, GraphReceiptError> {
+        const FRAME: u16 = 19;
+        const VISITS: usize = 5;
+        const BYTES: usize = 32;
+        let (visits, bytes) = writer.finished_usage()?;
+        if budget.0 < VISITS || budget.1 < BYTES
+            || writer.visit_usage().1 - visits < VISITS
+            || writer.encoded_byte_usage().1 - bytes < BYTES
+            || writer.row_usage().0 == writer.row_usage().1
+        {
+            return Ok(false);
+        }
+        let (Some(originals), Some(joint), Some(root)) = (
+            self.0.as_mut(), self.1.as_ref(), provider.original_origin(),
+        ) else {
+            return Ok(false);
+        };
+        let Some(definition) = joint.committed_build_info(originals, root)? else {
+            return Ok(false);
+        };
+        let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        if writer.try_record_within(FRAME, *budget, |row| {
+            super::native_payloads::write_slot_fields(row, node, slot, |value| value.u32(definition))
+        })?.is_err() {
+            return Ok(false);
+        }
+        let (after_visits, after_bytes) = writer.finished_usage()?;
+        budget.0 -= after_visits - visits;
+        budget.1 -= after_bytes - bytes;
+        Ok(true)
+    }
+
     pub(super) fn capture_allocator_archive(
         &mut self,
         provider: &ProviderOccurrence,

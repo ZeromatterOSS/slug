@@ -503,6 +503,18 @@ const DEPSET_BITS: u32 = 12;
 const DEPSET_MASK: u32 = (1 << DEPSET_BITS) - 1;
 // This proof is local to the exact immutable definition and the CrateGroup role.
 const GROUP_MEMBERS_PROVED: u32 = 1 << (ALIAS_BITS + DEPSET_BITS);
+// BuildInfo rows reuse their empty depset ordinal for an intrusive link.
+// The thirteenth link bit and marker are outside the CrateGroup proof bit.
+const BUILD_INFO_INDEXED: u32 = 1 << 31;
+const BUILD_INFO_LINK_HIGH: u32 = GROUP_MEMBERS_PROVED << 1;
+const _: () = assert!(MAX_LATE_DEFINITIONS < 1 << (DEPSET_BITS + 1));
+const BUILD_INFO_BUCKETS: usize = 16;
+type BuildInfoHeads = [u16; BUILD_INFO_BUCKETS];
+
+fn build_info_bucket(alias: u32) -> usize {
+    alias as usize % BUILD_INFO_BUCKETS
+}
+
 const FROZEN_ORIGINALS: usize = CC_ORIGINALS + RUST_ORIGINAL_SUFFIX;
 const _: () = assert!(FROZEN_ORIGINALS < ALIAS_SYNTHETIC as usize);
 const _: () = assert!(MAX_SYNTHETIC < ALIAS_SYNTHETIC as usize);
@@ -547,11 +559,30 @@ impl Definition {
     }
 
     fn depset(self) -> Option<u32> {
+        if self.0 & BUILD_INFO_INDEXED != 0 {
+            return None;
+        }
         ((self.0 >> ALIAS_BITS) & DEPSET_MASK).checked_sub(1)
     }
 
     fn group_members_proved(self) -> bool {
-        self.0 & GROUP_MEMBERS_PROVED != 0
+        self.0 & (GROUP_MEMBERS_PROVED | BUILD_INFO_INDEXED) == GROUP_MEMBERS_PROVED
+    }
+
+    fn set_build_info_link(&mut self, next: u16) {
+        debug_assert!(self.0 <= ALIAS_MASK);
+        let next = u32::from(next);
+        self.0 |= BUILD_INFO_INDEXED | ((next & DEPSET_MASK) << ALIAS_BITS);
+        if next > DEPSET_MASK {
+            self.0 |= BUILD_INFO_LINK_HIGH;
+        }
+    }
+
+    fn build_info_link(self) -> u16 {
+        debug_assert!(self.0 & BUILD_INFO_INDEXED != 0);
+        let low = (self.0 >> ALIAS_BITS) & DEPSET_MASK;
+        let high = u32::from(self.0 & BUILD_INFO_LINK_HIGH != 0) << DEPSET_BITS;
+        (high | low) as u16
     }
 
     fn set_ordinals(
@@ -594,8 +625,12 @@ const FAILED_FRAME_REASONS: [&str; 6] = [
 ];
 // Each cell holds the number, total debit and maximum debit of positive-work refusals.
 type FailedFrameWork = [[[u32; 3]; FAILED_FRAME_REASONS.len()]; FAILED_FRAME_FAMILIES.len()];
+// Pending coordinates and refusal codes, the joint counters and their
+// diagnostic snapshot, and both BuildInfo index heads during a trial.
 const _: () = assert!(
-    size_of::<super::super::PendingBuildInfos>() + 2 * size_of::<FailedFrameWork>()
+    size_of::<super::super::PendingBuildInfos>()
+        + 2 * size_of::<FailedFrameWork>()
+        + 2 * size_of::<BuildInfoHeads>()
         <= super::super::LATE_BUILD_INFO_PROOF_STORAGE
 );
 
@@ -694,6 +729,7 @@ pub(super) struct CcInfos {
     work: Cell<usize>,
     frame_work: [u32; 2],
     failed_frames: FailedFrameWork,
+    build_info_heads: BuildInfoHeads,
     rust_shape_reserved: usize,
     writer_refusal: Option<&'static str>,
 }
@@ -858,6 +894,7 @@ impl CcInfos {
             work: Cell::new(MAX_WORK),
             frame_work: [0; 2],
             failed_frames: FailedFrameWork::default(),
+            build_info_heads: [0; BUILD_INFO_BUCKETS],
             rust_shape_reserved: 0,
             writer_refusal: None,
         })
@@ -996,6 +1033,40 @@ impl CcInfos {
         self.finish_trial_row(writer, budget, before, row)
     }
 
+    pub(super) fn committed_build_info(
+        &self,
+        originals: &mut Originals,
+        root: &PublishedValueRef,
+    ) -> Result<Option<u32>, GraphReceiptError> {
+        if self.build_info_heads.iter().all(|&head| head == 0)
+            || !originals.build_info.probe(1)
+        {
+            return Ok(None);
+        }
+        let Some(alias) = originals.resolver.existing_resolved_ordinal(root) else {
+            return Ok(None);
+        };
+        let alias = alias.ordinal();
+        let mut link = self.build_info_heads[build_info_bucket(alias)];
+        while let Some(index) = link.checked_sub(1) {
+            if !originals.build_info.probe(1) {
+                return Ok(None);
+            }
+            let index = usize::from(index);
+            let definition = self.ordinals[index];
+            if definition.alias() == Some(alias) {
+                let Some(Node::Sealed(committed)) = self.definition_node(index) else {
+                    return Err(INVALID);
+                };
+                if super::build_info::matches_committed_body(originals, root, committed.value())? {
+                    return Ok(Some(index as u32));
+                }
+            }
+            link = definition.build_info_link();
+        }
+        Ok(None)
+    }
+
     fn resolve_and_write(
         &mut self,
         originals: &mut Originals,
@@ -1020,9 +1091,10 @@ impl CcInfos {
                 };
             }
         }
+        let mut build_info_heads = self.build_info_heads;
         for index in frame.fresh.clone() {
             let node = self.definition_node(index).expect("admitted definition");
-            let (alias, occurrence) = match node {
+            let (alias, occurrence, build_info) = match node {
                 Node::Sealed(key) => {
                     let original = key.value();
                     let alias = match resolve_alias(originals, original)? {
@@ -1033,10 +1105,12 @@ impl CcInfos {
                         PublishedNode::Depset(set) => Some(set.occurrence.clone()),
                         _ => None,
                     };
-                    (Some(alias), occurrence)
+                    let build_info = alias & SYNTHETIC_ORIGINAL_BIT == 0
+                        && provider_tag(original) == Some(RUST_BUILD_INFO);
+                    (Some(alias), occurrence, build_info)
                 }
-                Node::NativeSet(set) => (None, Some(set.depset().occurrence())),
-                Node::Header(_) => (None, None),
+                Node::NativeSet(set) => (None, Some(set.depset().occurrence()), false),
+                Node::Header(_) => (None, None, false),
             };
             let depset = if let Some(occurrence) = occurrence {
                 let Some(id) = originals.depset_ordinal(&occurrence) else {
@@ -1046,12 +1120,18 @@ impl CcInfos {
             } else {
                 None
             };
-            self.ordinals[index].set_ordinals(alias, depset)?;
+            let definition = &mut self.ordinals[index];
+            definition.set_ordinals(alias, depset)?;
+            if build_info {
+                let head = &mut build_info_heads[build_info_bucket(alias.expect("sealed alias"))];
+                definition.set_build_info_link(*head);
+                *head = u16::try_from(index + 1).map_err(|_| INVALID)?;
+            }
         }
 
         let (visits, bytes) = writer.finished_usage()?;
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
-        match writer.try_record_within(tag, *budget, |row| {
+        let result = match writer.try_record_within(tag, *budget, |row| {
             write_slot_fields(row, node, slot, |value| {
                 self.write(value, frame, configurations, originals)
             })
@@ -1065,7 +1145,11 @@ impl CcInfos {
             }
             Err(cause) => Err(cause),
             Ok(result) => self.finish_trial_row(writer, budget, (visits, bytes), result),
+        };
+        if matches!(&result, Ok(Ok(()))) {
+            self.build_info_heads = build_info_heads;
         }
+        result
     }
 
     fn finish_trial_row(
@@ -1620,6 +1704,12 @@ fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
     assert!(compact < old);
     assert!(definition_scratch(MAX_NODES, MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
     assert!(Definitions::same_reserved_index_capacity(MAX_NODES, MAX_LATE_DEFINITIONS));
+    let mut build_info = Definition::new(Some(17), None).unwrap();
+    build_info.set_build_info_link(MAX_LATE_DEFINITIONS as u16);
+    assert_eq!(build_info.alias(), Some(17));
+    assert_eq!(build_info.depset(), None);
+    assert!(!build_info.group_members_proved());
+    assert_eq!(build_info.build_info_link(), MAX_LATE_DEFINITIONS as u16);
 
     let empty_header = || CcHeaderInfo::create(Default::default(), false, &[]).unwrap();
     let first = Node::Header(empty_header());

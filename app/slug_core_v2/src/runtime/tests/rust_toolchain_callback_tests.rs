@@ -1326,16 +1326,39 @@ rust_receipt = rule(implementation = _impl, attrs = {
     assert_eq!(status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
     assert_eq!(selected_receipt[0].rows, mixed_receipt[0].rows + 1);
     assert_eq!(selected_receipt[1], mixed_receipt[1]);
-    let short = (
-        selected_receipt[0].visits - direct[0].visits - 1,
-        selected_receipt[0].encoded_bytes - direct[0].encoded_bytes,
+    let full_body = (
+        selected_receipt[0].visits - mixed_receipt[0].visits,
+        selected_receipt[0].encoded_bytes - mixed_receipt[0].encoded_bytes,
     );
-    let (before_late, status) = late(&inputs, &[(5, &mixed_build)], short);
+    assert!(full_body.0 > 5 && full_body.1 > 32);
+    let selected_origin = mixed_build.original_origin().unwrap();
+    let PublishedNode::Provider(build_row) = selected_origin.node() else {
+        panic!("selected pinned BuildInfo");
+    };
+    let optional = selected_origin.arena().edges(build_row.values).unwrap();
+    assert!(build_row.names.iter().zip(optional.iter()).any(|(field, edge)| {
+        let child = selected_origin.arena().resolve(edge).unwrap();
+        field.as_str() != "compile_data"
+            && child.original_slot().is_some_and(|slot| {
+                child.arena().originals().anchored_occurrence(slot).is_none()
+            })
+    }));
+    let compact = (remaining.0 + 5, remaining.1 + 32);
+    let (compact_receipt, compact_status) = late(&inputs, &[(5, &mixed_build)], compact);
+    assert_eq!(compact_status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
+    assert_eq!(compact_receipt[0].visits, mixed_receipt[0].visits + 5);
+    assert_eq!(compact_receipt[0].encoded_bytes, mixed_receipt[0].encoded_bytes + 32);
+    assert_eq!(compact_receipt[1], mixed_receipt[1]);
+    let (before_late, status) = late(&inputs, &[(5, &mixed_build)], (compact.0 - 1, compact.1));
     assert_eq!(
         status,
         [Ok(()), missing_mixed, Ok(()), Err("selected_build_info_late_visit_limit")]
     );
     assert_eq!(before_late, mixed_receipt);
+    let (byte_short, status) = late(&inputs, &[(5, &mixed_build)], (compact.0, compact.1 - 1));
+    assert_eq!(&status[..3], &[Ok(()), missing_mixed, Ok(())]);
+    assert!(status[3].is_err());
+    assert_eq!(byte_short, mixed_receipt);
 
     let malformed = analyze("renamed", None, "bad_out_dir");
     let refused_build = selected(&malformed, "BuildInfo");
@@ -1360,6 +1383,17 @@ rust_receipt = rule(implementation = _impl, attrs = {
         );
         assert_eq!(status, [Ok(()), missing_mixed, Ok(()), Ok(())]);
         assert_ne!(receipt[0], selected_receipt[0]);
+        if mode == "mixed_copy" {
+            let inputs = [(4, &build_info), (5, &changed_build), (6, &changed_deps)];
+            let (prefix, _) = capture(&inputs);
+            let only_compact = (
+                prefix[0].visits - direct[0].visits + 5,
+                prefix[0].encoded_bytes - direct[0].encoded_bytes + 32,
+            );
+            let (refused, status) = late(&inputs, &[(5, &changed_build)], only_compact);
+            assert!(status[3].is_err());
+            assert_eq!(refused, prefix);
+        }
     }
 
     let refused = selected(&malformed, "DepInfo");

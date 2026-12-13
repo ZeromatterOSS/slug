@@ -85,8 +85,21 @@ const BUILD_INFO_LATE_TAG: u16 = BuildInfoRetry::OrdinalEntries as u16;
 const _: () = assert!(TOPOLOGY_NODES <= BUILD_INFO_LATE_TAG as usize);
 const _: () = assert!(std::mem::size_of::<PendingBuildInfos>() <= LATE_BUILD_INFO_PROOF_STORAGE);
 
+const BUILD_INFO_LATE_REFUSALS: [&str; 8] = [
+    "selected_build_info_prior_optional_limit",
+    "selected_build_info_late_row_limit",
+    "selected_build_info_late_visit_limit",
+    "selected_build_info_late_byte_limit",
+    "selected_build_info_late_depth_limit",
+    "selected_build_info_late_unproved",
+    CC_INFO_CONFIGURATION_UNAVAILABLE,
+    CC_INFO_CONFIGURATION_WORK_LIMIT,
+];
+
 struct PendingBuildInfos {
     rows: [u16; MAX_PENDING_BUILD_INFOS],
+    // Zero means no terminal refusal. Other values index BUILD_INFO_LATE_REFUSALS.
+    refusals: [u8; MAX_PENDING_BUILD_INFOS],
     len: usize,
 }
 
@@ -97,6 +110,7 @@ impl PendingBuildInfos {
     fn new() -> Self {
         Self {
             rows: [0; MAX_PENDING_BUILD_INFOS],
+            refusals: [0; MAX_PENDING_BUILD_INFOS],
             len: 0,
         }
     }
@@ -117,6 +131,7 @@ impl PendingBuildInfos {
         Ok(())
     }
 
+    #[cfg(test)]
     fn nodes(&self, retry: BuildInfoRetry) -> impl Iterator<Item = usize> + '_ {
         self.rows[..self.len].iter().filter_map(move |&row| {
             (row & BUILD_INFO_LATE_TAG == retry as u16).then_some((row & !BUILD_INFO_LATE_TAG) as usize)
@@ -1941,6 +1956,7 @@ fn test_joint_payload_receipt(
             &mut writer, node, 2, provider, &mut configurations, &mut budget,
         ).unwrap()
     }).collect();
+    let late_start = outcomes.len();
     for &(node, provider) in late_build_infos {
         outcomes.push(fields.write_late_build_info(
             &mut writer, &mut budget, (node, 2), provider, &mut configurations,
@@ -1951,6 +1967,13 @@ fn test_joint_payload_receipt(
             &mut writer, &mut budget, (node, 2), provider, &mut configurations,
         ).unwrap());
     }
+    for (index, &(node, provider)) in late_build_infos.iter().enumerate() {
+        if outcomes[late_start + index].is_err()
+            && fields.write_terminal_build_info_reference(&mut writer, &mut budget, (node, 2), provider).unwrap()
+        {
+            outcomes[late_start + index] = Ok(());
+        }
+    }
     ([
         writer.finish().unwrap(),
         configurations.finish(GraphReceiptVerb::Cquery).unwrap(),
@@ -1959,14 +1982,13 @@ fn test_joint_payload_receipt(
 
 #[allow(clippy::too_many_arguments)]
 fn write_pending_build_infos(
-    pending: &PendingBuildInfos,
+    pending: &mut PendingBuildInfos,
     pass: BuildInfoRetry,
     evaluation: &CqueryCommandEvaluation,
     writer: &mut CqueryReceiptSection,
     fields: &mut sealed_crate_fields::SealedCrateFields,
     configurations: &mut ReceiptConfigurations,
     budget: &mut (usize, usize),
-    omissions: &mut ProviderOmissions,
     unprojected: &mut usize,
     limit: &mut bool,
 ) -> ReceiptResult<()> {
@@ -1974,10 +1996,14 @@ fn write_pending_build_infos(
     *limit |= fields.optional_writer_exhausted();
     let mut analyses = evaluation.analyses();
     let mut next = 0;
-    for node in pending.nodes(pass) {
+    for (&row, refusal) in pending.rows[..pending.len].iter().zip(&mut pending.refusals[..pending.len]) {
+        if row & BUILD_INFO_LATE_TAG != pass as u16 {
+            continue;
+        }
+        let node = usize::from(row & !BUILD_INFO_LATE_TAG);
         let analysis = analyses.nth(node.checked_sub(next).ok_or_else(invalid)?).ok_or_else(invalid)?;
         next = node + 1;
-        let (slot, (identity, provider)) = analysis.providers().iter()
+        let (slot, (_, provider)) = analysis.providers().iter()
             .enumerate()
             .find(|(_, (identity, _))| is_build_info(identity))
             .ok_or_else(invalid)?;
@@ -2000,8 +2026,42 @@ fn write_pending_build_infos(
                         | "selected_build_info_late_byte_limit"
                         | CC_INFO_CONFIGURATION_WORK_LIMIT
                 );
-                omissions.record(node, slot, identity, reason);
+                let code = BUILD_INFO_LATE_REFUSALS.iter().position(|&known| known == reason)
+                    .ok_or_else(invalid)?;
+                *refusal = (code + 1) as u8;
             }
+        }
+    }
+    Ok(())
+}
+
+fn finish_pending_build_info_references(
+    pending: &PendingBuildInfos,
+    evaluation: &CqueryCommandEvaluation,
+    writer: &mut CqueryReceiptSection,
+    fields: &mut sealed_crate_fields::SealedCrateFields,
+    budget: &mut (usize, usize),
+    omissions: &mut ProviderOmissions,
+    unprojected: &mut usize,
+) -> ReceiptResult<()> {
+    let invalid = || CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, PendingBuildInfos::INVALID);
+    let mut analyses = evaluation.analyses();
+    let mut next = 0;
+    for (&row, &refusal) in pending.rows[..pending.len].iter().zip(&pending.refusals[..pending.len]) {
+        let Some(code) = refusal.checked_sub(1) else { continue };
+        let &reason = BUILD_INFO_LATE_REFUSALS.get(usize::from(code)).ok_or_else(invalid)?;
+        let node = usize::from(row & !BUILD_INFO_LATE_TAG);
+        let analysis = analyses.nth(node.checked_sub(next).ok_or_else(invalid)?).ok_or_else(invalid)?;
+        next = node + 1;
+        let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
+            .find(|(_, (identity, _))| is_build_info(identity)).ok_or_else(invalid)?;
+        let ProviderValue::Occurrence(provider) = provider else { return Err(invalid()) };
+        if writer.write(|writer| fields.write_terminal_build_info_reference(
+            writer, budget, (node as u32, slot), provider,
+        ))? {
+            *unprojected = unprojected.checked_sub(1).ok_or_else(invalid)?;
+        } else {
+            omissions.record(node, slot, identity, reason);
         }
     }
     Ok(())
@@ -2516,14 +2576,13 @@ fn cquery_receipt(
     }
     let mut build_info_writer_exhausted = source_writer_exhausted;
     write_pending_build_infos(
-        &build_info_pending,
+        &mut build_info_pending,
         BuildInfoRetry::Transitive,
         evaluation,
         &mut provider_identities,
         &mut sealed_crate_fields,
         &mut configurations,
         &mut link_payload_budget,
-        &mut provider_omissions,
         &mut provider_payloads_unprojected,
         &mut build_info_writer_exhausted,
     )?;
@@ -2632,16 +2691,24 @@ fn cquery_receipt(
     }
     // Ordinal-entry refusals may retry only after existing optional coverage.
     write_pending_build_infos(
-        &build_info_pending,
+        &mut build_info_pending,
         BuildInfoRetry::OrdinalEntries,
         evaluation,
         &mut provider_identities,
         &mut sealed_crate_fields,
         &mut configurations,
         &mut link_payload_budget,
-        &mut provider_omissions,
         &mut provider_payloads_unprojected,
         &mut build_info_writer_exhausted,
+    )?;
+    finish_pending_build_info_references(
+        &build_info_pending,
+        evaluation,
+        &mut provider_identities,
+        &mut sealed_crate_fields,
+        &mut link_payload_budget,
+        &mut provider_omissions,
+        &mut provider_payloads_unprojected,
     )?;
     provider_omissions.late_rust_shape = sealed_crate_fields.late_rust_shape();
     let provider_identities = provider_identities.finish()?;

@@ -218,6 +218,11 @@ impl std::error::Error for PublishedValueError {
 /// The cursor owns the arena that guards its values.
 #[doc(hidden)]
 pub trait PublishedOccurrencePrefix: Send + Sync {
+    /// Return the omitted slot only if its exact carrier prefix already completed.
+    fn resolved_omitted_occurrence(&self, _value: &PublishedValueRef) -> Option<NonZeroUsize> {
+        None
+    }
+
     fn omitted_occurrence(
         &mut self,
         value: &PublishedValueRef,

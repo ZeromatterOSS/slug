@@ -143,7 +143,7 @@ impl Budget {
         self.probe(PROVIDER_FRAME_PROBES)
     }
 
-    fn probe(&mut self, slots: usize) -> bool {
+    pub(super) fn probe(&mut self, slots: usize) -> bool {
         let Some(remaining) = self.probes.checked_sub(slots) else {
             return false;
         };
@@ -434,14 +434,8 @@ impl BuildInfoBody {
         let mut optional = [const { None }; 6];
         for (slot, edge) in optional_edges.into_iter().enumerate() {
             let leaf = build.arena().resolve(edge).map_err(descriptor_error)?;
-            // The pinned out_dir field is the sole optional tree artifact.
-            let role = if BUILD_INFO_FIELDS[slot + 1] == "out_dir" {
-                ArtifactRole::OutDir
-            } else {
-                ArtifactRole::File
-            };
             optional[slot] = Some(admit!(read_file_with_refusal(
-                originals, &leaf, role, true, refusal,
+                originals, &leaf, optional_role(slot), true, refusal,
             )?));
         }
         Ok(Some(Self {
@@ -505,6 +499,59 @@ impl BuildInfoBody {
             })
         })
     }
+}
+
+// The caller has proved the same frozen BuildInfo and an already written body.
+// Compare the selected descriptor's interpretation in that same ordinal domain.
+pub(super) fn matches_committed_body(
+    originals: &mut Originals,
+    selected: &PublishedValueRef,
+    committed: &PublishedValueRef,
+) -> Result<bool, GraphReceiptError> {
+    if !originals.build_info.admit_provider_frame() {
+        return Ok(false);
+    }
+    let (PublishedNode::Provider(left), PublishedNode::Provider(right)) =
+        (selected.node(), committed.node())
+    else {
+        return Ok(false);
+    };
+    if left.identity != right.identity {
+        return Ok(false);
+    }
+    let Some((left_order, left)) = provider_fields(selected, "BuildInfo", BUILD_INFO_FIELDS)? else {
+        return Ok(false);
+    };
+    let Some((right_order, right)) = provider_fields(committed, "BuildInfo", BUILD_INFO_FIELDS)? else {
+        return Ok(false);
+    };
+    if left_order != right_order {
+        return Ok(false);
+    }
+    for (slot, (left, right)) in left.into_iter().zip(right).enumerate() {
+        let left = selected.arena().resolve(left).map_err(descriptor_error)?;
+        let right = committed.arena().resolve(right).map_err(descriptor_error)?;
+        if left.same_original(&right) {
+            continue;
+        }
+        // Sharing the exact compile_data descriptor binds its complete DAG.
+        if slot == 0 {
+            return Ok(false);
+        }
+        let Some(ordinal) = originals.resolver.existing_resolved_ordinal(&left) else {
+            return Ok(false);
+        };
+        let role = optional_role(slot - 1);
+        let Some(file) = file_view(&left, role, true)? else {
+            return Ok(false);
+        };
+        if originals.resolver.existing_resolved_ordinal(&right) != Some(ordinal)
+            || file_view(&right, role, true)? != Some(file)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn provider_fields<const N: usize>(
@@ -639,6 +686,26 @@ fn read_file_with_refusal(
     } else {
         BuildInfoRefusal::CompileDataFile
     };
+    let artifact = admit!(file_view(node, role, optional)?);
+    Ok(original_ordinal_with_refusal(originals, node, refusal)?.map(|occurrence| File {
+        occurrence,
+        artifact: artifact.cloned(),
+    }))
+}
+
+fn optional_role(slot: usize) -> ArtifactRole {
+    if BUILD_INFO_FIELDS[slot + 1] == "out_dir" {
+        ArtifactRole::OutDir
+    } else {
+        ArtifactRole::File
+    }
+}
+
+fn file_view(
+    node: &PublishedValueRef,
+    role: ArtifactRole,
+    optional: bool,
+) -> Result<Option<Option<&AnalysisArtifact>>, GraphReceiptError> {
     let value = match node.node() {
         PublishedNode::SourceArtifact(source) => {
             Some(node.arena().source_artifact(source).map_err(descriptor_error)?)
@@ -650,14 +717,17 @@ fn read_file_with_refusal(
         None
     } else {
         let Some(value) = value else { return Ok(None) };
-        let Some(file) = artifact(value, role) else { return Ok(None) };
+        let Some(file) = artifact_view(value, role) else { return Ok(None) };
         Some(file)
     };
-    Ok(original_ordinal_with_refusal(originals, node, refusal)?
-        .map(|occurrence| File { occurrence, artifact }))
+    Ok(Some(artifact))
 }
 
 fn artifact(value: &AnalysisValue, role: ArtifactRole) -> Option<AnalysisArtifact> {
+    artifact_view(value, role).cloned()
+}
+
+fn artifact_view(value: &AnalysisValue, role: ArtifactRole) -> Option<&AnalysisArtifact> {
     if value.original_origin().is_some() {
         return None;
     }
@@ -677,5 +747,5 @@ fn artifact(value: &AnalysisValue, role: ArtifactRole) -> Option<AnalysisArtifac
         }
         _ => false,
     };
-    supported.then(|| artifact.clone())
+    supported.then_some(artifact)
 }

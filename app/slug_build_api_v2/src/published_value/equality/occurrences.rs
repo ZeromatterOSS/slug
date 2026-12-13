@@ -206,6 +206,31 @@ impl SealedOccurrenceResolver {
         }
     }
 
+    /// Read an assigned frozen ordinal from an anchor or an already complete
+    /// proof for this exact arena. The caller meters lookup work.
+    #[doc(hidden)]
+    pub fn existing_resolved_ordinal(
+        &self,
+        value: &PublishedValueRef,
+    ) -> Option<SealedOccurrenceOrdinal> {
+        let slot = value.original_slot()?;
+        let arena = value.arena();
+        let frozen = match arena.originals().anchored_occurrence(slot) {
+            Some(frozen) => frozen,
+            None => match self.arenas.get(&arena.identity())? {
+                OccurrenceSlots::Decoded(slots) => slots.get(slot.index()).copied().flatten()?,
+                OccurrenceSlots::Prefix(prefix) => prefix.resolved_omitted_occurrence(value)?,
+                OccurrenceSlots::Anchors | OccurrenceSlots::Synthetic => return None,
+            },
+        };
+        let key = Hashed::new(frozen);
+        if let Some(index) = self.ordinals.get_index_of_hashed(key.as_ref()) {
+            return Some(SealedOccurrenceOrdinal(index as u32));
+        }
+        let index = self.ordinal_suffix.as_ref()?.get_index_of_hashed(key.as_ref())?;
+        Some(SealedOccurrenceOrdinal((self.ordinal_limit + index) as u32))
+    }
+
     /// An absent result indicates that no frozen occurrence is proved by this binding.
     /// A shared ordinal does not admit or equate the stored descriptions.
     pub fn identify(
