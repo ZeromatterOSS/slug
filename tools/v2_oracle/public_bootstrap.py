@@ -482,7 +482,8 @@ class _GraphCaptureAbort(Exception):
 
 
 def graph_capture(run, repositories, configured, *, stage, report, typed=False, verbs=GRAPH_VERBS,
-                  bazel_query_topology=None, stop_on_incomplete=False, verify_result=None):
+                  bazel_query_topology=None, stop_on_incomplete=False, require_complete=False,
+                  verify_result=None):
     # Byte-exact same-tool graph projections. Do not rewrite path/configuration
     # tokens or claim cross-tool typed normalization from text.
     dependency = f"deps({TARGET})"
@@ -577,6 +578,8 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
         if stop_on_incomplete and aborted is not None:
             error, kind = aborted
             raise _GraphCaptureAbort(verb, evidence, kind=kind) from error
+        if require_complete and not _complete_graph(verb, row):
+            break
     return evidence
 
 
@@ -604,6 +607,11 @@ def _typed_graph_coverage(graphs):
         fields = _typed_graph_inputs(graphs.get(verb, {}))
         coverage[verb] = compare_graph_evidence(verb, fields, fields)["coverage_complete"]
     return coverage
+
+
+def _complete_graph(verb, row):
+    fields = _typed_graph_inputs(row)
+    return "sha256" in row and compare_graph_evidence(verb, fields, fields)["coverage_complete"]
 
 
 def run_stages(
@@ -645,6 +653,7 @@ def run_stages(
     cold_matches = {}
     action_component_comparison = None
     action_components_verified = False
+    early_refusal = None
     binary, expected = stage0, options.stage0_digest
 
     for number in (1,) if single_stage else (1, 2):
@@ -757,7 +766,17 @@ def run_stages(
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     parameter = {"error": str(error)[-1200:]}
                 report("public_bootstrap_rustc_parameter", stage=name, receipt=parameter)
-            warm = None
+            stage = {
+                "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
+                "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
+                "cold_actions": len(actions), "output": output,
+                "cold_action_cache_records_sha256": cold_digests["action_cache_records_sha256"],
+                "rustc_parameter": parameter,
+                "action_components": component_receipt,
+                "warm": None, "retained_hits": 0,
+            }
+            if directory_witness:
+                stage["action_directory_sample"] = directory_sample
             if number == 2:
                 if first_components is not None and components is not None:
                     action_component_comparison = compare_components(
@@ -789,6 +808,21 @@ def run_stages(
                        stage1=first_cold_digests, stage2=cold_digests, matches=cold_matches,
                        action_components_verified=action_components_verified if action_harness else None,
                        **({} if cold_equal else {"actions": _action_difference(first_actions, actions)}))
+            if qualify:
+                missing = []
+                if components is None:
+                    missing.append("action_cas")
+                elif number == 2 and not action_components_verified:
+                    missing.append("paired_action_cas")
+                if not isinstance(parameter, dict) or "error" in parameter or "argv_sha256" not in parameter:
+                    missing.append("rustc_parameter_cas")
+                if directory_witness and name not in archives:
+                    missing.append("action_directory")
+                mismatches = [key for key, matches in cold_matches.items() if not matches]
+                if missing or mismatches:
+                    early_refusal = {"missing_witnesses": missing, "cold_mismatches": mismatches}
+                    rows[name] = stage
+                    break
             if number == 2 or single_stage:
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
                 _clear_stage_publication(active, stage_identity[name], scratch)
@@ -831,17 +865,7 @@ def run_stages(
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
                 report("public_bootstrap_warm_build_passed" if warm["passed"]
                        else "public_bootstrap_warm_build_failed", stage=name, **warm)
-            stage = {
-                "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
-                "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
-                "cold_actions": len(actions), "output": output,
-                "cold_action_cache_records_sha256": cold_digests["action_cache_records_sha256"],
-                "rustc_parameter": parameter,
-                "action_components": component_receipt,
-                "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
-            }
-            if directory_witness:
-                stage["action_directory_sample"] = directory_sample
+                stage.update(warm=warm, retained_hits=warm["retained_hits"])
             if warm_republish_only:
                 disk_growth.check()
                 return {
@@ -855,7 +879,7 @@ def run_stages(
             try:
                 graphs = graph_capture(
                     run, repositories, configured, stage=name, report=report, typed=typed,
-                    stop_on_incomplete=True,
+                    stop_on_incomplete=True, require_complete=qualify and number == 1,
                     verify_result=lambda: _check_stage_boundary(active, stage_identity[name], daemon, generation),
                 )
             except _GraphCaptureAbort as error:
@@ -905,18 +929,10 @@ def run_stages(
             }
         if number == 1:
             if qualify:
-                coverage = _typed_graph_coverage(graphs)
                 incomplete_graphs = [
-                    verb for verb, complete in coverage.items()
-                    if not complete or "sha256" not in graphs.get(verb, {})
+                    verb for verb in GRAPH_VERBS if not _complete_graph(verb, graphs.get(verb, {}))
                 ]
-                missing_witnesses = []
-                if components is None:
-                    missing_witnesses.append("action_cas")
-                if not stage.get("rustc_parameter_aquery"):
-                    missing_witnesses.append("rustc_parameter_aquery")
-                if directory_witness and name not in archives:
-                    missing_witnesses.append("action_directory")
+                missing_witnesses = [] if stage.get("rustc_parameter_aquery") else ["rustc_parameter_aquery"]
                 if incomplete_graphs or missing_witnesses:
                     refusal = {
                         "incomplete_graphs": incomplete_graphs,
@@ -939,6 +955,13 @@ def run_stages(
             first_inventory = inventory
             first_cold_digests = cold_digests
             first_components = components
+    if early_refusal is not None:
+        report(f"public_bootstrap_{name}_incomplete", stage=name, **early_refusal)
+        return {
+            "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
+            "cold_matches": cold_matches, f"{name}_refusal": early_refusal,
+            "receipt_checks_passed": False,
+        }
     directory_comparison = None
     directory_sample_collected = False
     if directory_witness:

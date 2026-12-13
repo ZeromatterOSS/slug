@@ -677,6 +677,42 @@ class PublicBootstrapTest(unittest.TestCase):
                 self._check_bootstrap_warm_retry("hit", qualify=True, stage1_graph_defect=defect)
         self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="absent")
 
+    def test_strict_bootstrap_retires_after_known_cold_proof_failure(self) -> None:
+        for fault in ("components", "command", "argument_hash"):
+            with self.subTest(fault=fault):
+                self._check_bootstrap_warm_retry("hit", qualify=True, witness_fault=fault)
+        self._check_bootstrap_warm_retry("hit", qualify=True, directory_witness="capture_error")
+        self._check_bootstrap_warm_retry("hit", qualify=True, cold_identical=False)
+
+    def test_strict_graph_capture_stops_after_incomplete_configured_receipt(self) -> None:
+        from tools.v2_oracle import public_bootstrap, typed_graph_capture as typed
+
+        def observe(args, _limit):
+            verb = args[0]
+            rows = [
+                {"slug_graph_receipt": dict(
+                    version=1, verb=verb, section=section, rows=1, visits=1,
+                    encoded_bytes=1, sha256="0" * 64,
+                )}
+                for section in typed.REQUIRED_SECTIONS[verb]
+            ]
+            if keys := typed.REQUIRED_COVERAGE[verb]:
+                coverage = dict.fromkeys(keys, 0)
+                if verb == "cquery":
+                    coverage["provider_payloads_unprojected"] = 1
+                rows.append({"slug_graph_coverage": dict(version=1, verb=verb, **coverage)})
+            stderr = b"".join(json.dumps(row, separators=(",", ":")).encode() + b"\n" for row in rows)
+            return subprocess.CompletedProcess(args, 0, b"result", stderr)
+
+        for strict, verbs in ((True, ["query", "cquery"]), (False, ["query", "cquery", "aquery"])):
+            run = mock.Mock(side_effect=observe)
+            result = public_bootstrap.graph_capture(
+                run, [], [], stage="stage1", report=mock.Mock(), typed=True, require_complete=strict,
+            )
+            self.assertEqual(list(result), verbs)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], verbs)
+            self.assertEqual(result["cquery"]["typed"]["coverage"]["provider_payloads_unprojected"], 1)
+
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
@@ -702,15 +738,19 @@ class PublicBootstrapTest(unittest.TestCase):
                 finally:
                     if name == "stage1":
                         active.rename(root / "stage1-outputs")
+                    retired.append(name)
 
             image = (7, 9)
             executable = Path(sys.executable)
             custody = SimpleNamespace(scratch=root, checkout=root)
             sequence = []
+            retired = []
 
             def record(phase, **fields):
-                if phase == "public_bootstrap_stage1_incomplete":
+                if phase in ("public_bootstrap_stage1_incomplete", "public_bootstrap_stage2_incomplete"):
                     self.assertTrue((root / "stage1-outputs").is_dir())
+                    self.assertEqual(retired[-1], fields["stage"])
+                    self.assertEqual(public_bootstrap.stop_nativelink.call_count, len(retired))
                     sequence.append((fields["stage"], "qualification_refused"))
                 elif phase == "public_bootstrap_action_components":
                     sequence.append((fields["stage"], "components"))
@@ -784,7 +824,11 @@ class PublicBootstrapTest(unittest.TestCase):
                                 if graph_cutoff == "timeout":
                                     raise subprocess.TimeoutExpired(args, 1)
                                 raise CaptureOutputLimit("stdout", limit)
-                            return subprocess.CompletedProcess([], 0, b"query", b"")
+                            query_receipt = json.dumps({"slug_graph_receipt": dict(
+                                version=1, verb="query", section="loading_query_edges",
+                                rows=1, visits=1, encoded_bytes=1, sha256="0" * 64,
+                            )}, separators=(",", ":")).encode()
+                            return subprocess.CompletedProcess(args, 0, b"query", query_receipt)
 
                         return real_graph_capture(
                             cutoff_after_query, [], [], stage=stage, **_details,
@@ -879,6 +923,26 @@ class PublicBootstrapTest(unittest.TestCase):
                         custody, options, retained_probe=retained_probe,
                         warm_republish_only=warm_republish_only, qualify=qualify,
                     )
+            if qualify and (witness_fault or directory_witness == "capture_error" or not cold_identical):
+                stage = "stage2" if not cold_identical else "stage1"
+                self.assertEqual(list(report["stages"]), retired)
+                self.assertEqual(retired, ["stage1", "stage2"] if stage == "stage2" else ["stage1"])
+                if stage == "stage2":
+                    self.assertEqual(report["stage2_refusal"]["cold_mismatches"], ["action_order"])
+                else:
+                    missing = (
+                        "action_cas" if witness_fault == "components"
+                        else "rustc_parameter_cas" if witness_fault else "action_directory"
+                    )
+                    self.assertIn(missing, report["stage1_refusal"]["missing_witnesses"])
+                self.assertNotIn("graphs", report["stages"][stage])
+                self.assertIsNone(report["stages"][stage]["warm"])
+                self.assertNotIn((stage, "warm_build"), sequence)
+                self.assertEqual(sequence[-1], (stage, "qualification_refused"))
+                self.assertEqual(capture.call_count, len(retired))
+                self.assertFalse(report["receipt_checks_passed"])
+                reset.assert_not_called()
+                return
             if qualify and (graph_cutoff or stage1_graph_defect):
                 self.assertEqual(list(report["stages"]), ["stage1"])
                 self.assertIn("cquery", report["stage1_refusal"]["incomplete_graphs"])
