@@ -278,6 +278,41 @@ impl CreditedEpoch {
         Ok(())
     }
 }
+/// Comparison-only request metadata. Candidate bodies and the canonical
+/// successor request have independent custody.
+struct CreditedIncomingWorkspaceRequest {
+    request: RepositoryWorkspaceRequest,
+    _credit: resources::ResourceCredit,
+}
+
+impl CreditedIncomingWorkspaceRequest {
+    fn compare_and_retire(
+        self,
+        expected: &RepositoryWorkspaceRequest,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &SourceServiceScope,
+        active: &dyn Fn() -> bool,
+    ) -> Result<(), PhysicalRootError> {
+        // Memo aliases retire before the incoming request and its credit,
+        // including a failed comparison or cancellation.
+        let mut comparison = ViewComparison::new(resources, scope, active).map_err(|error| {
+            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
+        })?;
+        if !self
+            .request
+            .try_eq_with_states(expected, &mut |a, b| comparison.state_ref_equal(a, b))
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
+            })?
+        {
+            return Err(PhysicalRootError::Protocol(
+                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
+            ));
+        }
+        Ok(())
+    }
+}
+
 struct NativeRootSlot {
     reservation: Arc<RepositoryWorkspaceReservation>,
     // A logical reservation has no file or mount lease until its first use.
@@ -1631,7 +1666,7 @@ impl RepositoryWorkspaceCommand {
         };
         // Guards precede native canonicalization and the comparison memo's
         // foreign Arc clones. Raw semantic owners retire before these guards.
-        let _incoming_credit = self
+        let incoming_credit = self
             .resources
             .reserve(
                 add(bytes, std::mem::size_of::<RepositoryWorkspaceRequest>())?,
@@ -1641,17 +1676,21 @@ impl RepositoryWorkspaceCommand {
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::IncomingRequest)
             })?;
-        let incoming = sources
-            .canonicalize_request(request, scope, active)
-            .map_err(|error| {
-                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::IncomingRequest)
-            })?;
+        let incoming = CreditedIncomingWorkspaceRequest {
+            request: sources
+                .canonicalize_request(request, scope, active)
+                .map_err(|error| {
+                    error.at_workspace_allocation(scope, WorkspaceAllocationPhase::IncomingRequest)
+                })?,
+            _credit: incoming_credit,
+        };
         incoming
+            .request
             .try_visit_body_allocations(&mut |body| bodies.retain(body, active).map(|_| ()))
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestBodies)
             })?;
-        let _expected_credit = self
+        let expected_credit = self
             .resources
             .reserve(
                 add(
@@ -1667,29 +1706,12 @@ impl RepositoryWorkspaceCommand {
         let expected = self
             .epoch()
             .request_at(
-                incoming.reservation(),
-                incoming.index(),
-                incoming.operation().clone(),
+                incoming.request.reservation(),
+                incoming.request.index(),
+                incoming.request.operation().clone(),
             )
             .map_err(PhysicalRootError::Protocol)?;
-        let mut comparison =
-            ViewComparison::new(&self.resources, scope, active).map_err(|error| {
-                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
-            })?;
-        if !incoming
-            .try_eq_with_states(&expected, &mut |a, b| comparison.state_ref_equal(a, b))
-            .map_err(|error| {
-                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
-            })?
-        {
-            return Err(PhysicalRootError::Protocol(
-                slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
-            ));
-        }
-        // The memo's foreign aliases must retire before temporary candidates
-        // can be consumed by snapshot completion and canonical survivor commit.
-        drop(comparison);
-        drop(incoming);
+        incoming.compare_and_retire(&expected, &self.resources, scope, active)?;
         let request = expected;
         if !sources.dependencies().covers_state(request.predecessor()) {
             return Err(PhysicalRootError::Reservation);
@@ -1825,6 +1847,8 @@ impl RepositoryWorkspaceCommand {
             )?
         };
         drop(accepted);
+        // Progress owns the completed transcript and its retained credit.
+        drop(expected_credit);
         if let Some(lease) = self.roots[slot].lease.take() {
             self.roots[slot].lease = Some(
                 lease

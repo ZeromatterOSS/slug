@@ -165,6 +165,116 @@ fn projected_archive_retires_only_incoming_request_before_initialization() {
 }
 
 #[test]
+fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
+    use slug_bzlmod_v2::RepositoryWorkspaceBody;
+    use slug_bzlmod_v2::RepositoryWorkspaceEntry;
+    use slug_bzlmod_v2::RepositoryWorkspaceResult;
+
+    let reservation = reservation(Path::new("/__slug_repositories__/file_after_archive"), 33);
+    let sampled = || {
+        let history = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
+        let archive = RepositoryWorkspaceOperation::Archive(
+            GeneratedRepositoryArchiveEffect::new(
+                Arc::from(["file:///tmp/retained-fixture.tar.gz".into()]),
+                Some([17; 32]),
+                "".into(),
+                GeneratedRepositoryArchiveFormat::TarGz,
+                "".into(),
+                "".into(),
+            )
+            .unwrap(),
+        );
+        let mut entries = history.current().entries().to_vec();
+        entries.push(
+            RepositoryWorkspaceEntry::new(
+                "subdir".into(),
+                0o755,
+                RepositoryWorkspaceNode::Directory,
+            )
+            .unwrap(),
+        );
+        history
+            .complete(
+                history.request(archive).unwrap(),
+                RepositoryWorkspaceResult::Archive([17; 32]),
+                RepositoryWorkspaceMode::Archive,
+                entries,
+            )
+            .unwrap()
+            .request(RepositoryWorkspaceOperation::File {
+                path: "BUILD.bazel".into(),
+                body: RepositoryWorkspaceBody::from_arc(Arc::from(b"fixture".as_slice())),
+                mode: 0o644,
+            })
+            .unwrap()
+    };
+    let expected = sampled();
+    let foreign = sampled();
+    assert_eq!(expected.index(), 1);
+    assert!(!Arc::ptr_eq(expected.predecessor(), foreign.predecessor()));
+    let weak = Arc::downgrade(foreign.predecessor());
+    let quote = |request: &RepositoryWorkspaceRequest| {
+        request.body_covered_storage_partition().unwrap().owned_bytes()
+            + std::mem::size_of::<RepositoryWorkspaceRequest>()
+    };
+    let foreign_bytes = quote(&foreign);
+    const LIMIT: usize = 2 * 1024 * 1024;
+    const SNAPSHOT_RETAINED: usize = 22_332;
+    const SHORT: usize = 161;
+    let bank = RepositoryRootResources::new(
+        RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap(),
+    )
+    .unwrap();
+    let baseline = bank.snapshot().retained_bytes;
+    let expected_credit = bank.reserve(quote(&expected), 0, 0).unwrap();
+    let incoming = CreditedIncomingWorkspaceRequest {
+        _credit: bank.reserve(foreign_bytes, 0, 0).unwrap(),
+        request: foreign,
+    };
+    let working_bytes = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let pressure = bank
+        .reserve(
+            LIMIT - bank.snapshot().retained_bytes - working_bytes - SNAPSHOT_RETAINED + SHORT,
+            0,
+            0,
+        )
+        .unwrap();
+    // The later decoder allowance is independent. Reproduce the refusal if
+    // the compared request and its charge overlap the continuation.
+    let working = bank.reserve(working_bytes, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(SNAPSHOT_RETAINED, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + SHORT as u64 && requested == SNAPSHOT_RETAINED as u64
+    ));
+    drop(working);
+
+    incoming
+        .compare_and_retire(&expected, &bank, &scope(), &|| true)
+        .unwrap();
+    assert!(weak.upgrade().is_none());
+    assert_eq!(expected_credit.retained_bytes_for_test(), quote(&expected));
+
+    let working = bank.reserve(working_bytes, 0, 0).unwrap();
+    let exact = bank.reserve(foreign_bytes - SHORT, 0, 0).unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        bank.reserve(SNAPSHOT_RETAINED, 0, 0),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1
+    ));
+    drop(extra);
+    let next = bank.reserve(SNAPSHOT_RETAINED, 0, 0).unwrap();
+    assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+    drop((next, exact, working, expected, expected_credit, pressure));
+    assert_eq!(bank.snapshot().retained_bytes, baseline);
+}
+
+#[test]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn process_job_drain_closes_admission_and_wakes_only_after_the_last_job() {
     use std::future::Future;
