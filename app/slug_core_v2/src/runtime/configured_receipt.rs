@@ -215,11 +215,18 @@ struct ProviderOmissions {
     outside_count_slots: usize,
     oversize_identities: usize,
     proof_work: Option<[[usize; 3]; 3]>,
+    dep_info_refusals: [u32; sealed_crate_fields::DEP_INFO_REFUSALS.len()],
 }
 
 impl ProviderOmissions {
     fn record(&mut self, node: usize, slot: usize, identity: &ProviderIdentity, reason: &'static str) {
         let coordinate = (node, slot);
+        // The ordered baseline and late passes record only terminal omissions.
+        if selected_rust_payload_kind(identity) == Some(0) {
+            let reasons = sealed_crate_fields::DEP_INFO_REFUSALS;
+            let bucket = reasons.iter().position(|&name| name == reason).unwrap_or(reasons.len() - 1);
+            self.dep_info_refusals[bucket] += 1;
+        }
         let identity_bytes = match identity {
             ProviderIdentity::Builtin(name) => name.len(),
             ProviderIdentity::User(id) => id.source_label().len().saturating_add(id.exported_name().len()),
@@ -300,6 +307,18 @@ impl ProviderOmissions {
                     stderr.push(',');
                 }
                 write!(stderr, r#""{phase}":[{original},{shape},{definitions}]"#).unwrap();
+            }
+            stderr.push('}');
+        }
+        if self.dep_info_refusals.iter().any(|&count| count != 0) {
+            stderr.push_str(r#","dep_info_refusals":{"#);
+            let mut separator = "";
+            for (name, count) in sealed_crate_fields::DEP_INFO_REFUSALS
+                .into_iter()
+                .zip(self.dep_info_refusals)
+            {
+                write!(stderr, r#"{separator}"{name}":{count}"#).unwrap();
+                separator = ",";
             }
             stderr.push('}');
         }
@@ -2521,6 +2540,12 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(3, 0, &first, "native_wrapper");
     let oversized = "x".repeat(MAX_OMISSION_IDENTITY_BYTES + 1);
     samples.record(0, 0, &ProviderIdentity::builtin(oversized.as_str()), "oversize");
+    let dep_info = ProviderIdentity::user(
+        ProviderId::new("@@rules_rust+//rust/private:providers.bzl", "DepInfo").unwrap(),
+    );
+    samples.record(900, 0, &dep_info, "dep_info_configured_target_payload");
+    samples.record(901, 0, &dep_info, "cc_info_definition_limit");
+    samples.record(902, 0, &dep_info, "rust_info_prior_source_optional_limit");
     for index in samples.counts.len()..MAX_OMISSION_COUNT_KINDS {
         samples.record(1_000 + index, 0, &ProviderIdentity::builtin(format!("filler{index}")), "late");
     }
@@ -2545,6 +2570,18 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "before_cc": [11, 0, 0],
             "before_dep_info": [19, 6, 3],
             "after_source_targets": [23, 8, 4],
+        })
+    );
+    assert_eq!(
+        diagnostic["dep_info_refusals"],
+        serde_json::json!({
+            "dep_info_configured_target_payload": 1,
+            "dep_info_unadmitted_schema": 0,
+            "dep_info_unadmitted_child_role": 0,
+            "cc_info_definition_limit": 1,
+            "cc_info_occurrence_ordinal_limit": 0,
+            "cc_info_traversal_work_limit": 0,
+            "other": 1,
         })
     );
     let counts = &diagnostic["counts"];

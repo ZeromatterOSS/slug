@@ -17,6 +17,7 @@ use slug_build_api_v2::published_value::PublishedDepset;
 use slug_build_api_v2::published_value::PublishedEdgeRange;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedScalar;
+use slug_build_api_v2::published_value::PublishedTargetIdentityRef;
 use slug_build_api_v2::published_value::PublishedValueError;
 use slug_build_api_v2::published_value::PublishedValueIdentity;
 use slug_build_api_v2::published_value::PublishedValueRef;
@@ -56,6 +57,19 @@ const WALK_WORK: &str = "cc_info_traversal_work_limit";
 const DEFINITION_LIMIT: &str = "cc_info_definition_limit";
 const OCCURRENCE_LIMIT: &str = "cc_info_occurrence_ordinal_limit";
 const RICH_SHAPE: &str = "dep_info_extended_shape_deferred";
+const DEP_INFO_TARGET: &str = "dep_info_configured_target_payload";
+const DEP_INFO_SCHEMA: &str = "dep_info_unadmitted_schema";
+const DEP_INFO_ROLE: &str = "dep_info_unadmitted_child_role";
+
+pub(in crate::runtime::configured_receipt) const DEP_INFO_REFUSALS: [&str; 7] = [
+    DEP_INFO_TARGET,
+    DEP_INFO_SCHEMA,
+    DEP_INFO_ROLE,
+    DEFINITION_LIMIT,
+    OCCURRENCE_LIMIT,
+    WALK_WORK,
+    "other",
+];
 
 /// A baseline refusal that can change under the extended Rust vocabulary or limits.
 pub(in crate::runtime::configured_receipt) fn is_late_candidate(reason: &'static str) -> bool {
@@ -816,12 +830,14 @@ impl CcInfos {
     }
 
     fn admit_from(&mut self, root: &PublishedValueRef, start: usize, tag: u16) -> Admission<Frame> {
-        let rust = matches!(tag, DEP_INFO_FRAME | CRATE_GROUP_FRAME);
+        let dep_info = tag == DEP_INFO_FRAME;
+        let rust = dep_info || tag == CRATE_GROUP_FRAME;
         let unsupported = match tag {
             CRATE_GROUP_FRAME => "crate_group_unadmitted_payload",
             DEP_INFO_FRAME => "dep_info_unadmitted_payload",
             _ => UNADMITTED,
         };
+        let child_role = if dep_info { DEP_INFO_ROLE } else { unsupported };
         let mut group_sets = None;
         macro_rules! admit {
             ($result:expr) => {
@@ -839,7 +855,29 @@ impl CcInfos {
                 Node::Sealed(key) => {
                     let original = key.value();
                     let Some(form) = form(original)? else {
-                        return Ok(Err(unsupported));
+                        let reason = if dep_info {
+                            match original.node() {
+                                PublishedNode::ConfiguredTarget { identity, .. }
+                                    if identity.configured().is_some() =>
+                                {
+                                    DEP_INFO_TARGET
+                                }
+                                PublishedNode::FileTarget(target)
+                                    if matches!(
+                                        target.identity(original.arena()),
+                                        Ok(PublishedTargetIdentityRef::Full(identity))
+                                            if identity.configured().is_some()
+                                    ) =>
+                                {
+                                    DEP_INFO_TARGET
+                                }
+                                PublishedNode::Provider(_) => DEP_INFO_SCHEMA,
+                                _ => unsupported,
+                            }
+                        } else {
+                            unsupported
+                        };
+                        return Ok(Err(reason));
                     };
                     let arena = original.arena();
                     match form {
@@ -861,7 +899,7 @@ impl CcInfos {
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
                                 if populated_dictionary(&child)? {
                                     if env_slot != Some(slot) {
-                                        return Ok(Err(unsupported));
+                                        return Ok(Err(child_role));
                                     }
                                     if !self.admits_extended_rust_shapes() {
                                         return Ok(Err(RICH_SHAPE));
@@ -871,7 +909,7 @@ impl CcInfos {
                                     tag == RUST_VARIANT && populated == Some(VARIANT_WITHOUT_GROUP) && slot >= 2,
                                 );
                                 if rust && !admits_rust_child(tag, declared_slot, &child) {
-                                    return Ok(Err(unsupported));
+                                    return Ok(Err(child_role));
                                 }
                                 if !admits_child(tag, slot, &child) {
                                     return Ok(Err("allocator_libraries_unadmitted_payload"));
@@ -888,7 +926,7 @@ impl CcInfos {
                             for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
                                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
                                 if populated_dictionary(&child)? {
-                                    return Ok(Err(unsupported));
+                                    return Ok(Err(child_role));
                                 }
                                 admit!(self.add(Node::Sealed(child.identity())));
                             }

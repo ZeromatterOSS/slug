@@ -39,7 +39,8 @@ from .release_query_topology import compare_release_query_topology
 from .rust_build_compare import NATIVELINK_SHA256
 from .scoped_run import REPO_ROOT, scratch_env
 from .typed_graph_capture import (
-    compare_graph_evidence, decode_crate_info_shapes, decode_native_default_auxiliary,
+    compare_graph_evidence, decode_crate_info_shapes, decode_crate_source_targets,
+    decode_native_default_auxiliary,
     decode_graph_sidecar, decode_omission_samples,
     decode_rustc_parameter_projection, rustc_parameter_matches,
 )
@@ -526,6 +527,7 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                             row["omission_diagnostics"] = omissions
             if typed and verb == "cquery":
                 sections = row.get("typed", {}).get("sections")
+                crate_rows = (sections or {}).get("selected_rules_rust_crate_fields", {}).get("rows")
                 if sections is not None:
                     total = row["typed"]["coverage"].get("native_default_auxiliary_unprojected")
                     try:
@@ -535,10 +537,16 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                     else:
                         if auxiliary is not None:
                             row["native_default_auxiliary_diagnostics"] = auxiliary
+                    try:
+                        source_targets = decode_crate_source_targets(result.stderr, crate_rows)
+                    except ValueError:
+                        row["crate_source_targets_error"] = True
+                    else:
+                        if source_targets is not None:
+                            row["crate_source_targets"] = source_targets
                 refused = (row.get("typed", {}).get("refusal") is not None
                            or result.returncode != 0 and not result.stdout)
                 if sections is not None or refused:
-                    crate_rows = (sections or {}).get("selected_rules_rust_crate_fields", {}).get("rows")
                     try:
                         shapes = decode_crate_info_shapes(result.stderr, crate_rows, diagnostic_only=refused)
                     except ValueError:

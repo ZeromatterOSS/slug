@@ -49,6 +49,25 @@ class PublicBootstrapTest(unittest.TestCase):
         counted = envelope("cquery", [provider], oversize_identity_skipped=True, counts=counts)
         self.assertEqual(typed.decode_omission_samples(counted, "cquery")["counts"], counts)
         self.assertEqual(typed.decode_sections(counted, "cquery"), ({}, {}))
+        dep_info_counts = dict(counts, rows=[
+            dict(identity, source="@@rules_rust+//rust/private:providers.bzl", count=23),
+        ])
+        refusals = {
+            "dep_info_configured_target_payload": 6, "dep_info_unadmitted_schema": 4,
+            "dep_info_unadmitted_child_role": 3, "cc_info_definition_limit": 2,
+            "cc_info_occurrence_ordinal_limit": 1, "cc_info_traversal_work_limit": 2,
+            "other": 5,
+        }
+        for value in (refusals, dict(refusals, other=True), dict(refusals, other=6), {}):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                            counts=dep_info_counts, dep_info_refusals=value)
+            if value == refusals:
+                self.assertEqual(typed.decode_omission_samples(wire, "cquery")["dep_info_refusals"],
+                                 refusals)
+                self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+            else:
+                with self.assertRaises(ValueError):
+                    typed.decode_omission_samples(wire, "cquery")
         proof = {"before_cc": [1, 0, 0], "before_dep_info": [2, 3, 4],
                  "after_source_targets": [262_144, 65_536, 4_096]}
         wire = envelope("cquery", [provider], oversize_identity_skipped=False, proof_work=proof)
@@ -158,8 +177,34 @@ class PublicBootstrapTest(unittest.TestCase):
         self.assertEqual(typed.decode_sections(evidence + valid, "cquery"),
                          typed.decode_sections(evidence, "cquery"))
 
+        source_targets = dict(version=1, verb="cquery", proved=1, unprojected=1)
+
+        def source_census(row):
+            return json_line({"slug_graph_crate_source_targets": row})
+
+        source_line = source_census(source_targets)
+        self.assertEqual(typed.decode_crate_source_targets(b"noise\n" + source_line, 2),
+                         source_targets)
+        self.assertIsNone(typed.decode_crate_source_targets(evidence, 2))
+        self.assertEqual(typed.decode_sections(evidence + source_line, "cquery"),
+                         typed.decode_sections(evidence, "cquery"))
+        for invalid, rows in (
+            (source_line + source_line, 2),
+            (source_line.rstrip() + b" " * 256 + b"\n", 2),
+            (source_line.replace(b'"proved":1', b'"proved":1,"proved":1'), 2),
+            (source_census(dict(source_targets, version=True)), 2),
+            (source_census(dict(source_targets, verb="aquery")), 2),
+            (source_census(dict(source_targets, proved=True)), 2),
+            (source_census(dict(source_targets, unprojected=-1)), 2),
+            (source_census(dict(source_targets, proved=0, unprojected=0)), 2),
+            (source_line, 1),
+            (source_line, None),
+        ):
+            with self.subTest(rows=rows, prefix=invalid[:32]), self.assertRaises(ValueError):
+                typed.decode_crate_source_targets(invalid, rows)
+
         def run(args, _limit):
-            stderr = evidence + valid if args[0] == "cquery" else b""
+            stderr = evidence + valid + source_line if args[0] == "cquery" else b""
             return subprocess.CompletedProcess(args, 0, b"root\n", stderr)
 
         graphs = public_bootstrap.graph_capture(
@@ -167,6 +212,8 @@ class PublicBootstrapTest(unittest.TestCase):
         )
         self.assertEqual(graphs["cquery"]["crate_info_shapes"], shape)
         self.assertNotIn("crate_info_shapes", graphs["aquery"])
+        self.assertEqual(graphs["cquery"]["crate_source_targets"], source_targets)
+        self.assertNotIn("crate_source_targets", graphs["aquery"])
 
         terminal = json_line({"error": "cquery_runtime_error", "message": "late receipt refusal"})
         refused = public_bootstrap.graph_capture(

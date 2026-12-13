@@ -51,7 +51,9 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
 pub(super) use build_info::is_build_info;
-pub(super) use cc_info::{is_late_candidate, is_selected_link_payload, selected_rust_payload_kind};
+pub(super) use cc_info::{
+    DEP_INFO_REFUSALS, is_late_candidate, is_selected_link_payload, selected_rust_payload_kind,
+};
 
 #[derive(Clone, Copy)]
 struct OriginalOrdinalCheckpoint {

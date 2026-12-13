@@ -258,8 +258,8 @@ def decode_omission_samples(stderr, verb):
         keys = {"version", "verb", "samples"}
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
-            if isinstance(record, dict) and "proof_work" in record:
-                keys.add("proof_work")
+            if isinstance(record, dict):
+                keys |= {"proof_work", "dep_info_refusals"} & record.keys()
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
         if (not isinstance(record, dict) or set(record) != keys
@@ -290,6 +290,8 @@ def decode_omission_samples(stderr, verb):
                 _validate_provider_omission_counts(record["counts"], record["oversize_identity_skipped"])
             elif len(line) > 8 << 10:
                 raise ValueError("oversized legacy graph omission diagnostics")
+            if "dep_info_refusals" in record:
+                _validate_dep_info_refusals(record["dep_info_refusals"], record.get("counts"))
         for row in samples:
             if (not isinstance(row.get("reason"), str)
                     or not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", row["reason"])):
@@ -404,6 +406,31 @@ def decode_crate_info_shapes(stderr, expected_rows, *, diagnostic_only=False):
     return record
 
 
+def decode_crate_source_targets(stderr, expected_rows):
+    """Read the late source Target field census outside qualification."""
+    key = "slug_graph_crate_source_targets"
+    prefix = b'{"slug_graph_crate_source_targets":'
+    start = 0 if stderr.startswith(prefix) else stderr.find(b"\n" + prefix) + 1
+    if not stderr.startswith(prefix, start):
+        return None
+    end = stderr.find(b"\n", start, start + 256)
+    if end < 0 or stderr.find(b"\n" + prefix, end) != -1:
+        raise ValueError("duplicate or oversized CrateInfo source Target census")
+    envelope = json.loads(stderr[start:end], object_pairs_hook=_unique_object)
+    if not isinstance(envelope, dict) or set(envelope) != {key}:
+        raise ValueError("invalid CrateInfo source Target census envelope")
+    row = envelope[key]
+    counts = ("proved", "unprojected")
+    if (not isinstance(row, dict) or set(row) != {"version", "verb", *counts}
+            or type(row["version"]) is not int or row["version"] != 1
+            or row["verb"] != "cquery" or type(expected_rows) is not int
+            or not 1 <= expected_rows <= _CRATE_SHAPE_MAX_ROWS
+            or any(type(row[count]) is not int or row[count] < 0 for count in counts)
+            or not 0 < sum(row[count] for count in counts) <= expected_rows):
+        raise ValueError("invalid CrateInfo source Target census bounds")
+    return row
+
+
 def decode_native_default_auxiliary(stderr, expected_total):
     key = "slug_graph_native_default_auxiliary"
     prefix = b'{"slug_graph_native_default_auxiliary":'
@@ -475,6 +502,27 @@ def _validate_provider_omission_counts(counts, skipped):
         total += row["count"]
     if not 1 <= total <= 2_000_000:
         raise ValueError("invalid configured provider count total")
+
+
+def _validate_dep_info_refusals(refusals, counts):
+    reasons = {
+        "dep_info_configured_target_payload", "dep_info_unadmitted_schema",
+        "dep_info_unadmitted_child_role", "cc_info_definition_limit",
+        "cc_info_occurrence_ordinal_limit", "cc_info_traversal_work_limit", "other",
+    }
+    if (counts is None or not isinstance(refusals, dict) or set(refusals) != reasons
+            or any(type(count) is not int or not 0 <= count <= 32_768
+                   for count in refusals.values())
+            or not 0 < sum(refusals.values()) <= 32_768):
+        raise ValueError("invalid DepInfo refusal counts")
+    known = next((row["count"] for row in counts["rows"]
+                  if row["kind"] == "user" and row["name"] == "DepInfo"
+                  and row["source"] == "@@rules_rust+//rust/private:providers.bzl"), None)
+    if known is None:
+        if sum(refusals.values()) > counts["outside_slots"]:
+            raise ValueError("DepInfo refusal counts exceed untracked omissions")
+    elif sum(refusals.values()) != known:
+        raise ValueError("DepInfo refusal counts disagree with provider omissions")
 
 
 def _validate_provider_omission(row):

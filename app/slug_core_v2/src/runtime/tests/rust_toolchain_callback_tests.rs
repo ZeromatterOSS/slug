@@ -1158,7 +1158,7 @@ rust_receipt = rule(implementation = _impl, attrs = {
     assert_ne!(with_other_source[0], with_source[0]);
     assert_eq!(with_other_source[1], with_source[1]);
     let (after_refusal, status) = capture(&[(3, &refused), (4, &source)]);
-    assert_eq!(status, [Err("dep_info_unadmitted_payload"), Ok(())]);
+    assert_eq!(status, [Err("dep_info_configured_target_payload"), Ok(())]);
     assert_eq!(after_refusal, with_source);
     let restored = selected(&analyze("renamed", None, ""), "DepInfo");
     assert_eq!(capture(&[(4, &restored)]), (expected, vec![Ok(())]));
@@ -1218,7 +1218,7 @@ rust_receipt = rule(implementation = _impl, attrs = {
     }
     let wrong_type = env_provider("wrong_type");
     let (after_refusal, status) = capture(&[(3, &wrong_type), (4, &shared)]);
-    assert_eq!(status, [Err("dep_info_unadmitted_payload"), Ok(())]);
+    assert_eq!(status, [Err("dep_info_unadmitted_child_role"), Ok(())]);
     assert_eq!(after_refusal, shared_receipt);
     assert_eq!(
         capture(&[(4, &env_provider("shared"))]),
