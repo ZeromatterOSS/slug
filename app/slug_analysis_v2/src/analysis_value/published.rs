@@ -20,6 +20,7 @@ use slug_build_api_v2::published_value::PublishedFileCoverIndex;
 use slug_build_api_v2::published_value::PublishedImportId;
 use slug_build_api_v2::published_value::PublishedNode;
 use slug_build_api_v2::published_value::PublishedNodeId;
+use slug_build_api_v2::published_value::PublishedOccurrencePrefix;
 use slug_build_api_v2::published_value::PublishedOriginalBinding;
 use slug_build_api_v2::published_value::PublishedProviderIdentity;
 use slug_build_api_v2::published_value::PublishedRootSlot;
@@ -1064,6 +1065,14 @@ impl PublishedOriginalBinding for StarlarkPublishedOriginals {
                 .unpack_frozen()?
                 .occurrence_key(),
         )
+    }
+
+    fn occurrence_prefix(
+        &self,
+        arena: &PublishedValueArena,
+        admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
+        original_roots::ReceiptOccurrencePrefix::admit(arena, self, admit)
     }
 
     fn occurrence_decode_peak_bytes(&self) -> Option<usize> {

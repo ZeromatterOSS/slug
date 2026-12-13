@@ -258,6 +258,8 @@ def decode_omission_samples(stderr, verb):
         keys = {"version", "verb", "samples"}
         if verb == "cquery":
             keys.add("oversize_identity_skipped")
+            if isinstance(record, dict) and "proof_work" in record:
+                keys.add("proof_work")
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
         if (not isinstance(record, dict) or set(record) != keys
@@ -271,6 +273,19 @@ def decode_omission_samples(stderr, verb):
         if verb == "cquery":
             if type(record["oversize_identity_skipped"]) is not bool:
                 raise ValueError("invalid configured omission bound")
+            if "proof_work" in record:
+                phases = ("before_cc", "before_dep_info", "after_source_targets")
+                proof = record["proof_work"]
+                if not isinstance(proof, dict) or set(proof) != set(phases):
+                    raise ValueError("invalid configured proof work phases")
+                previous = [0, 0, 0]
+                for phase in phases:
+                    row = proof[phase]
+                    if (not isinstance(row, list) or len(row) != 3
+                            or any(type(count) is not int or not earlier <= count <= limit
+                                   for count, earlier, limit in zip(row, previous, (262_144, 65_536, 4_096)))):
+                        raise ValueError("invalid configured proof work usage")
+                    previous = row
             if "counts" in record:
                 _validate_provider_omission_counts(record["counts"], record["oversize_identity_skipped"])
             elif len(line) > 8 << 10:

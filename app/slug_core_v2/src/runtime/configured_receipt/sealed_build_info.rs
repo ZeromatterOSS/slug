@@ -158,6 +158,16 @@ impl BuildInfoDeps {
         let variant = origin.arena().resolve(input.edge()).map_err(descriptor_error)?;
         let (variant_order, [build, absent @ ..]) =
             admit!(provider_fields(&variant, "DepVariantInfo", VARIANT_FIELDS)?);
+        // A populated Rust or C++ arm is outside this singleton BuildInfo
+        // proof. Check the fixed schema before requesting any originals.
+        let mut absent_nodes = [const { None }; 4];
+        for (node, edge) in absent_nodes.iter_mut().zip(absent) {
+            let value = variant.arena().resolve(edge).map_err(descriptor_error)?;
+            if value.value_type() != AnalysisValueType::None {
+                return Ok(None);
+            }
+            *node = Some(value);
+        }
         let mut identities = [0; 9];
         identities[..5].copy_from_slice(&[
             admit!(original_ordinal(originals, origin)?),
@@ -166,12 +176,9 @@ impl BuildInfoDeps {
             u32::try_from(deps.depth).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Depth))?,
             admit!(original_ordinal(originals, &variant)?),
         ]);
-        for (slot, edge) in absent.into_iter().enumerate() {
-            let node = variant.arena().resolve(edge).map_err(descriptor_error)?;
-            if node.value_type() != AnalysisValueType::None {
-                return Ok(None);
-            }
-            identities[5 + slot] = admit!(original_ordinal(originals, &node)?);
+        for (identity, node) in identities[5..].iter_mut().zip(absent_nodes) {
+            let node = node.expect("all four absent arms were checked");
+            *identity = admit!(original_ordinal(originals, &node)?);
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
         let body = admit!(BuildInfoBody::capture_prepaid(originals, &build, None)?);
@@ -259,16 +266,18 @@ impl BuildInfoBody {
         let (build_order, [compile_data, optional_edges @ ..]) =
             admit!(provider_fields(build, "BuildInfo", BUILD_INFO_FIELDS)?);
         let mut identities = [0; 7];
-        identities[0] = admit!(original_ordinal(originals, build)?);
         let root = build.arena().resolve(compile_data).map_err(descriptor_error)?;
-        identities[1] = admit!(original_ordinal(originals, &root)?);
         let mut members = Vec::new();
         match root.node() {
             PublishedNode::Depset(files) => {
                 let inputs = root.arena().depset_inputs(files).map_err(descriptor_error)?;
-                if !admit_members(originals, &mut members, inputs.len(), files.element_type)? {
-                    return Ok(None);
-                }
+                identities[..2].copy_from_slice(&admit!(admit_compile_data(
+                    originals,
+                    [build, &root],
+                    &mut members,
+                    inputs.len(),
+                    files.element_type,
+                )?));
                 identities[2..].copy_from_slice(&[
                     1,
                     admit!(originals.depset_ordinal(&files.occurrence)),
@@ -295,9 +304,13 @@ impl BuildInfoBody {
                     return Ok(None);
                 };
                 let inputs = files.successors();
-                if !admit_members(originals, &mut members, inputs.len(), files.element_type())? {
-                    return Ok(None);
-                }
+                identities[..2].copy_from_slice(&admit!(admit_compile_data(
+                    originals,
+                    [build, &root],
+                    &mut members,
+                    inputs.len(),
+                    files.element_type(),
+                )?));
                 identities[2..].copy_from_slice(&[
                     2,
                     admit!(originals.depset_ordinal(&files.occurrence())),
@@ -454,17 +467,24 @@ pub(super) fn original_ordinal(
     Ok(Some((1 << 31) | index as u32))
 }
 
-fn admit_members(
+fn admit_compile_data(
     originals: &mut Originals,
+    [build, root]: [&PublishedValueRef; 2],
     members: &mut Vec<File>,
     count: usize,
     kind: AnalysisValueType,
-) -> Result<bool, GraphReceiptError> {
+) -> Result<Option<[u32; 2]>, GraphReceiptError> {
     if count > MAX_MEMBERS
         || kind != if count == 0 { AnalysisValueType::Empty } else { AnalysisValueType::Artifact }
-        || !originals.build_info.probe(count)
     {
-        return Ok(false);
+        return Ok(None);
+    }
+    let identities = [
+        admit!(original_ordinal(originals, build)?),
+        admit!(original_ordinal(originals, root)?),
+    ];
+    if !originals.build_info.probe(count) {
+        return Ok(None);
     }
     members
         .try_reserve_exact(count)
@@ -472,7 +492,7 @@ fn admit_members(
     if members.capacity() > count {
         return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
     }
-    Ok(true)
+    Ok(Some(identities))
 }
 
 fn read_file(

@@ -281,6 +281,20 @@ fn original_prefix_rejects_conflicting_earlier_carriers() {
             .message(),
         "original carrier replay failed"
     );
+
+    let mut receipt = SealedOccurrenceResolver::new(8, 1024, 16 << 10).unwrap();
+    for _ in 0..2 {
+        assert!(matches!(
+            receipt.identify(&original),
+            Err(PublishedValueError::Invalid("original occurrence bindings"))
+        ));
+    }
+    assert!(
+        receipt
+            .identify(&arena.value(first).unwrap())
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// Temporary evidence for one logical original slot. Each omitted original has
@@ -635,6 +649,103 @@ impl OriginalReplay {
             value?
         };
         Ok(binding.roots.map(|_| value))
+    }
+}
+
+/// The arena guard outlives every FrozenValue retained by this cursor.
+pub(super) struct ReceiptOccurrencePrefix {
+    decoded: DecodedOriginals,
+    refusal: Option<PublishedValueError>,
+    arena: PublishedArenaIdentity,
+}
+
+impl ReceiptOccurrencePrefix {
+    pub(super) fn admit(
+        arena: &PublishedValueArena,
+        binding: &super::StarlarkPublishedOriginals,
+        admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
+        let guarded = arena
+            .originals()
+            .as_any()
+            .downcast_ref::<super::StarlarkPublishedOriginals>()
+            .is_some_and(|guarded| std::ptr::eq(guarded, binding));
+        if !guarded {
+            return Err(PublishedValueError::Invalid(
+                "receipt original occurrence arena",
+            ));
+        }
+        let omitted = binding.layout.omitted;
+        if !binding.layout.sparse || omitted == 0 {
+            return Ok(None);
+        }
+        let bytes = omitted
+            .checked_mul(size_of::<Option<FrozenValue>>())
+            .and_then(|slots| slots.checked_add(size_of::<Self>()))
+            .ok_or(PublishedValueError::Limit(
+                "receipt original occurrence bytes",
+            ))?;
+        admit(omitted, bytes)?;
+        Ok(Some(Box::new(Self {
+            decoded: DecodedOriginals {
+                slots: vec![None; omitted].into_boxed_slice(),
+                next_row: Some(0),
+            },
+            refusal: None,
+            arena: arena.identity(),
+        })))
+    }
+}
+
+impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
+    fn omitted_occurrence(
+        &mut self,
+        value: &PublishedValueRef,
+        charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<std::num::NonZeroUsize, PublishedValueError> {
+        const INVALID: PublishedValueError =
+            PublishedValueError::Invalid("original occurrence bindings");
+        let arena = value.arena();
+        if self.arena != arena.identity() {
+            return Err(INVALID);
+        }
+        if let Some(refusal) = &self.refusal {
+            return Err(refusal.clone());
+        }
+        let binding = arena
+            .originals()
+            .as_any()
+            .downcast_ref::<super::StarlarkPublishedOriginals>()
+            .ok_or(INVALID)?;
+        let slot = value.original_slot().ok_or(INVALID)?.index();
+        let RootPosition::Omitted(rank) = binding.layout.position(slot) else {
+            return Err(INVALID);
+        };
+        // Regional placement proves every owning carrier precedes its child.
+        // Use the same omitted-slot walk and frontier as OriginalReplay.
+        let end = value.node_id().index() + 1;
+        let start = self.decoded.next_row.ok_or(INVALID)?;
+        if start < end {
+            charge_work(end - start)?;
+            let mut refusal = None;
+            let decoded = self
+                .decoded
+                .extend(arena, binding, start..end, &mut |work, _| {
+                    charge_work(work).map_err(|error| {
+                        refusal = Some(error);
+                        ReplayError::Limit(ExecutionLimit::Work)
+                    })
+                });
+            if decoded.is_err() {
+                let error = refusal.unwrap_or(INVALID);
+                self.refusal = Some(error.clone());
+                return Err(error);
+            }
+        }
+        self.decoded
+            .slot(rank)
+            .map(FrozenValue::occurrence_key)
+            .map_err(|_| INVALID)
     }
 }
 

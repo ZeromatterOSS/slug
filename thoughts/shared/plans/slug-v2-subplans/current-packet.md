@@ -87,13 +87,13 @@ Two O3 stages at `9fa2e6c79` match the ELF and manifest with 2,589 cold misses
 each. Four input roots differ. The first traces to Protoc library worker paths.
 The declared Protoc tool removes nine wrapper actions and matches Cargo output.
 `8a3bac4b6` passes O3 cold in 3,879.95 s with 2,571 REAPI misses, zero direct-local actions, the 14-entry publication and the 319-line Rustc CAS witness.
-Cleared-output replay and public Aquery return a repository-session error after rules_rust Execute 1. Warm reaches zero cache hits. The scratch retires and restores the original output root.
+Cleared-output replay and public Aquery return a repository-session error after rules_rust Execute 1, before warm cache hits. The scratch retires and restores the original output root.
 At `8a3bac4b6`, 4,027 action declarations, 385,925 input memberships and the exact 12-byte root RepoMappingManifest match.
 O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurations, including independently verified native NoConfig.
 The Cquery receipt has 3,359 provider and zero runfiles auxiliary omissions. Query hits 1,200 s at 38.75M visits.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Twenty-one O3 controls pass, including phased mirror admission, joint Rust providers and the pinned 257-file CrateInfo proof.
+Nine O3 controls pass for repository replay diagnostics, regional original proofs, joint Rust providers and confined own-root file reads.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

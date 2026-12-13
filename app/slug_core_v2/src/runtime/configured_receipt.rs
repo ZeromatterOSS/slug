@@ -198,6 +198,7 @@ struct ProviderOmissions {
     counts: SmallMap<ProviderIdentity, usize>,
     outside_count_slots: usize,
     oversize_identities: usize,
+    proof_work: Option<[[usize; 3]; 3]>,
 }
 
 impl ProviderOmissions {
@@ -265,8 +266,28 @@ impl ProviderOmissions {
             Self::write_identity(stderr, identity);
             write!(stderr, r#","count":{count}}}"#).unwrap();
         }
-        writeln!(stderr, r#"],"outside_slots":{},"oversize":{}}}}}}}"#,
-                 self.outside_count_slots, self.oversize_identities).unwrap();
+        write!(
+            stderr,
+            r#"],"outside_slots":{},"oversize":{}}}"#,
+            self.outside_count_slots, self.oversize_identities
+        )
+        .unwrap();
+        if let Some(proof_work) = self.proof_work {
+            // Three checkpoints. Each row contains charged original work,
+            // charged shape work, and committed joint definitions.
+            stderr.push_str(r#","proof_work":{"#);
+            let phases = ["before_cc", "before_dep_info", "after_source_targets"];
+            for (index, (phase, [original, shape, definitions])) in
+                phases.into_iter().zip(proof_work).enumerate()
+            {
+                if index != 0 {
+                    stderr.push(',');
+                }
+                write!(stderr, r#""{phase}":[{original},{shape},{definitions}]"#).unwrap();
+            }
+            stderr.push('}');
+        }
+        stderr.push_str("}}\n");
         // The sample envelope stays below 8 KiB. The identity in each of the
         // 32 count rows has at most 160 bytes, with at most 6x JSON escaping.
         debug_assert!(stderr.len() - start <= 48 << 10);
@@ -1382,7 +1403,7 @@ fn write_crate_info_fields<'a>(
 /// CrateInfo has partial field coverage. Effective native OutputGroupInfo
 /// receives full coverage when all named roots have exact native artifact DAGs.
 /// Exact original shells and admitted fields are supplemental evidence.
-/// CrateInfo remains incomplete at the provider boundary.
+/// Whole CrateInfo coverage requires a committed exact joint descriptor.
 #[derive(Debug)]
 pub(super) struct CqueryGraphReceipt {
     pub(super) configurations: GraphReceiptDigest,
@@ -1736,6 +1757,9 @@ pub(super) fn cc_info_receipt_for_test(
     )
     .unwrap();
     let outcomes = providers.iter().map(|&(node, provider)| {
+        if provider.identity() == &rust_crate_info_identity() {
+            return fields.write_committed_crate(&mut writer, &mut budget, (node, 2), provider).unwrap();
+        }
         if provider.identity().user_id().is_some_and(|id| {
             id.source_label() == build_info_shapes::PROVIDERS_SOURCE
                 && id.exported_name() == "BuildInfo"
@@ -1953,16 +1977,8 @@ fn cquery_receipt(
                     GraphReceiptError::Unsupported("CrateInfo must be a provider occurrence"),
                 ));
             };
-            provider_omissions.record(
-                index as usize,
-                ordinal,
-                identity,
-                if provider.original_origin().is_some() {
-                    "crate_info_original_projection_partial"
-                } else {
-                    "crate_info_projection_partial"
-                },
-            );
+            // Whole CrateInfo credit and its omission are decided after the
+            // shared Rust descriptors and optional field rows have committed.
             let mut pending_source_targets = false;
             crate_info_fields
                 .record(1, |row| {
@@ -2057,7 +2073,9 @@ fn cquery_receipt(
         CQUERY_VISITS.saturating_sub(visits + required_tail.iter().map(|row| row.visits).sum::<usize>()),
         CQUERY_BYTES.saturating_sub(bytes + required_tail.iter().map(|row| row.encoded_bytes).sum::<usize>()),
     );
-    for dep_info in [false, true] {
+    let mut proof_work = [[0; 3]; 3];
+    for (checkpoint, dep_info) in [false, true].into_iter().enumerate() {
+        proof_work[checkpoint] = sealed_crate_fields.proof_work();
         for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
                 let selected = if dep_info {
@@ -2089,6 +2107,7 @@ fn cquery_receipt(
             }
         }
     }
+    let mut source_writer_exhausted = false;
     if let Some(source_artifacts) = source_artifacts
         && !sealed_crate_fields.optional_writer_exhausted()
     {
@@ -2115,11 +2134,42 @@ fn cquery_receipt(
             })? {
                 SourceFieldAdmission::Written => source_target_fields.1 += 1,
                 SourceFieldAdmission::Unproved => {}
-                SourceFieldAdmission::Limit => break,
+                SourceFieldAdmission::Limit => {
+                    source_writer_exhausted = true;
+                    break;
+                }
             }
         }
     }
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
+            .providers()
+            .iter()
+            .enumerate()
+            .find(|(_, (id, _))| *id == &crate_info_identity)
+        else {
+            continue;
+        };
+        let outcome = if source_writer_exhausted {
+            Err("crate_info_prior_optional_limit")
+        } else {
+            provider_identities.write(|writer| {
+                sealed_crate_fields.write_committed_crate(
+                    writer,
+                    &mut link_payload_budget,
+                    (node as u32, slot),
+                    provider,
+                )
+            })?
+        };
+        match outcome {
+            Ok(()) => provider_payloads_unprojected -= 1,
+            Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
+        }
+    }
     let provider_identities = provider_identities.finish()?;
+    proof_work[2] = sealed_crate_fields.proof_work();
+    provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
         configurations: configuration_digest,
         topology,
@@ -2283,6 +2333,7 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     samples.record(2_000, 0, &ProviderIdentity::builtin("overflow"), "late");
     let structurally_equal = ProviderIdentity::user(ProviderId::new("@@//:a.bzl", "Same").unwrap());
     samples.record(2_001, 0, &structurally_equal, "late");
+    samples.proof_work = Some([[11, 0, 0], [19, 6, 3], [23, 8, 4]]);
     let mut stderr = String::new();
     samples.write_stderr(&mut stderr);
     let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
@@ -2294,6 +2345,14 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     assert_eq!(rows[1]["source"], "@@//:b.bzl");
     assert_eq!(rows[2]["reason"], "native_wrapper");
     assert_eq!(diagnostic["oversize_identity_skipped"], true);
+    assert_eq!(
+        diagnostic["proof_work"],
+        serde_json::json!({
+            "before_cc": [11, 0, 0],
+            "before_dep_info": [19, 6, 3],
+            "after_source_targets": [23, 8, 4],
+        })
+    );
     let counts = &diagnostic["counts"];
     assert_eq!(counts["outside_slots"], 1);
     assert_eq!(counts["oversize"], 1);

@@ -735,6 +735,8 @@ fn original_roots_follow_ordered_dictionary_set_and_struct_children() {
 
 #[test]
 fn split_originals_promote_only_the_child_with_a_foreign_carrier() {
+    use slug_build_api_v2::published_value::PublishedValueError;
+    use slug_build_api_v2::published_value::SealedOccurrenceResolver;
     use starlark::values::tuple::AllocTuple;
 
     use crate::analysis_value::published::original_roots::OriginalReplay;
@@ -797,6 +799,67 @@ fn split_originals_promote_only_the_child_with_a_foreign_carrier() {
             .value()
             .ptr_eq(TupleRef::from_value(original.value()).unwrap().content()[69])
     );
+
+    let edges = shared.arena().edges(*children).unwrap();
+    let early = shared.arena().resolve(edges.get(0).unwrap()).unwrap();
+    let binding = shared.arena().originals();
+    assert!(matches!(
+        binding.occurrence_prefix(first.arena(), &mut |_, _| unreachable!()),
+        Err(PublishedValueError::Invalid(
+            "receipt original occurrence arena"
+        ))
+    ));
+    let mut cursor = binding
+        .occurrence_prefix(shared.arena(), &mut |_, _| Ok(()))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        cursor.omitted_occurrence(&first, &mut |_| unreachable!()),
+        Err(PublishedValueError::Invalid("original occurrence bindings"))
+    ));
+
+    const WORK: usize = 4096;
+    let resolver = |work| SealedOccurrenceResolver::new(256, work, 256 << 10).unwrap();
+    let mut sparse = resolver(WORK);
+    let early_key = sparse.identify(&early).unwrap().unwrap();
+    let early_work = WORK - sparse.remaining_work();
+    assert_eq!(sparse.identify(&early).unwrap(), Some(early_key));
+    assert_eq!(WORK - sparse.remaining_work(), early_work + 1);
+    let last_key = sparse.identify(&last).unwrap().unwrap();
+    assert_ne!(early_key, last_key);
+    assert!(WORK - sparse.remaining_work() > early_work + 1);
+
+    let mut dense_work = shared.arena().local_nodes().len() + binding.root_count();
+    let dense = binding
+        .decode_occurrences(shared.arena(), &mut |work| {
+            dense_work += work;
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(early_work < dense_work);
+    for value in [&early, &last] {
+        let slot = value.original_slot().unwrap();
+        let exact = replay.owned_root(value, |_, _| unreachable!()).unwrap();
+        assert_eq!(
+            dense[slot.index()],
+            Some(exact.value().unpack_frozen().unwrap().occurrence_key())
+        );
+    }
+    assert_eq!(
+        resolver(early_work).identify(&early).unwrap(),
+        Some(early_key)
+    );
+    let mut short = resolver(early_work - 1);
+    for _ in 0..2 {
+        assert!(matches!(
+            short.identify(&early),
+            Err(PublishedValueError::Limit(
+                "receipt original occurrence work"
+            ))
+        ));
+    }
+    assert!(short.identify(&shared).unwrap().is_some());
 }
 
 #[test]

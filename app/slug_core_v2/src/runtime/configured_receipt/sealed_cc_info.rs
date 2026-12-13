@@ -47,7 +47,7 @@ const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
-const WORK: &str = "cc_info_proof_limit";
+const WALK_WORK: &str = "cc_info_traversal_work_limit";
 
 const ALLOCATOR_LIBRARIES: u16 = 40;
 const ALLOCATOR_IMPL: u16 = 41;
@@ -55,6 +55,7 @@ const RUST_DEP_INFO: u16 = 42;
 const RUST_ALIAS: u16 = 43;
 const RUST_VARIANT: u16 = 44;
 const RUST_CRATE: u16 = 45;
+const COMMITTED_CRATE_FRAME: u16 = 17;
 const RUST_BUILD_INFO: u16 = 46;
 const RUST_CRATE_GROUP: u16 = 47;
 const DEP_INFO_FRAME: u16 = 14;
@@ -476,11 +477,15 @@ pub(super) struct CcInfos {
 }
 
 fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
-    *work = work.checked_sub(count).ok_or(WORK)?;
+    *work = work.checked_sub(count).ok_or(WALK_WORK)?;
     Ok(())
 }
 
 impl CcInfos {
+    pub(super) fn proof_work(&self) -> [usize; 2] {
+        [MAX_WORK - self.work, self.nodes.len()]
+    }
+
     pub(super) fn optional_writer_exhausted(&self) -> bool {
         self.writer_refusal.is_some()
     }
@@ -511,7 +516,7 @@ impl CcInfos {
         }
         let index = self.nodes.len();
         if index == MAX_NODES {
-            return Err(WORK);
+            return Err("cc_info_definition_limit");
         }
         self.nodes.insert(
             key,
@@ -570,6 +575,34 @@ impl CcInfos {
         result
     }
 
+    pub(super) fn write_committed_crate(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        root: &PublishedValueRef,
+    ) -> Admission<()> {
+        if let Some(reason) = self.writer_refusal {
+            return Ok(Err(reason));
+        }
+        // A failed joint frame rolls back all of its fresh definitions.
+        // Reuse only the exact committed descriptor in this same writer.
+        let Some(index) = self
+            .nodes
+            .get_index_of(&Key::Sealed(root.identity()))
+            .filter(|_| provider_tag(root) == Some(RUST_CRATE))
+        else {
+            return Ok(Err("crate_info_original_projection_partial"));
+        };
+        let before = writer.finished_usage()?;
+        let slot = u32::try_from(slot).map_err(|_| INVALID)?;
+        let reference = [node, slot, index as u32].map(u32::to_be_bytes);
+        let row = writer.try_record_within(COMMITTED_CRATE_FRAME, *budget, |row| {
+            row.field(1, |value| value.bytes(reference.as_flattened()))
+        })?;
+        self.finish_trial_row(writer, budget, before, row)
+    }
+
     fn resolve_and_write(
         &mut self,
         originals: &mut Originals,
@@ -616,7 +649,7 @@ impl CcInfos {
             definition.alias = alias;
             if let Some(occurrence) = occurrence {
                 let Some(id) = originals.depset_ordinal(&occurrence) else {
-                    return Ok(Err(WORK));
+                    return Ok(Err("cc_info_depset_occurrence_limit"));
                 };
                 definition.depset = Some(id);
             }
@@ -637,13 +670,25 @@ impl CcInfos {
                 Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
             }
             Err(cause) => Err(cause),
-            Ok(Ok(())) => {
+            Ok(result) => self.finish_trial_row(writer, budget, (visits, bytes), result),
+        }
+    }
+
+    fn finish_trial_row(
+        &mut self,
+        writer: &GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (visits, bytes): (usize, usize),
+        result: Result<(), GraphReceiptLimit>,
+    ) -> Admission<()> {
+        match result {
+            Ok(()) => {
                 let (after_visits, after_bytes) = writer.finished_usage()?;
                 budget.0 -= after_visits - visits;
                 budget.1 -= after_bytes - bytes;
                 Ok(Ok(()))
             }
-            Ok(Err(limit)) => {
+            Err(limit) => {
                 let reason = match limit {
                     GraphReceiptLimit::Rows => "cc_info_receipt_row_limit",
                     GraphReceiptLimit::Visits => "cc_info_receipt_visit_limit",

@@ -214,6 +214,17 @@ impl std::error::Error for PublishedValueError {
         }
     }
 }
+/// Paid phase-local replay of omitted frozen occurrences in one arena.
+/// The cursor owns the arena that guards its values.
+#[doc(hidden)]
+pub trait PublishedOccurrencePrefix: Send + Sync {
+    fn omitted_occurrence(
+        &mut self,
+        value: &PublishedValueRef,
+        charge_work: &mut dyn FnMut(usize) -> Result<(), PublishedValueError>,
+    ) -> Result<NonZeroUsize, PublishedValueError>;
+}
+
 pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
     fn as_any(&self) -> &dyn Any;
     fn root_count(&self) -> usize;
@@ -226,6 +237,16 @@ pub trait PublishedOriginalBinding: Any + fmt::Debug + Send + Sync {
     /// An exact process-local occurrence, guarded by this binding.
     fn anchored_occurrence(&self, _slot: PublishedRootSlot) -> Option<NonZeroUsize> {
         None
+    }
+
+    /// Admit initialized cells and retained cursor bytes before allocation.
+    #[doc(hidden)]
+    fn occurrence_prefix(
+        &self,
+        _arena: &PublishedValueArena,
+        _admit: &mut dyn FnMut(usize, usize) -> Result<(), PublishedValueError>,
+    ) -> Result<Option<Box<dyn PublishedOccurrencePrefix>>, PublishedValueError> {
+        Ok(None)
     }
 
     /// Peak temporary plus output bytes for one dense occurrence decode.

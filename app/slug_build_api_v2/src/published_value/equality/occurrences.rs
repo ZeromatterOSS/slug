@@ -20,6 +20,7 @@ enum OccurrenceSlots {
     #[default]
     Anchors,
     Decoded(Box<[Option<NonZeroUsize>]>),
+    Prefix(Box<dyn PublishedOccurrencePrefix>),
     Synthetic,
 }
 
@@ -42,6 +43,7 @@ impl OccurrenceSlots {
                     PublishedValueError::Invalid("missing original occurrence slot"),
                 )?)
             }
+            Self::Prefix(_) => unreachable!("receipt prefix requires paid lookup"),
             Self::Synthetic => OccurrenceKey::Synthetic(value.key()),
         };
         Ok(Some(key))
@@ -125,6 +127,11 @@ impl SealedOccurrenceResolver {
         })
     }
 
+    #[doc(hidden)]
+    pub fn remaining_work(&self) -> usize {
+        self.remaining_work
+    }
+
     /// Mark the append-only ordinal table before an optional receipt frame.
     #[doc(hidden)]
     pub fn ordinal_checkpoint(&self) -> usize {
@@ -165,9 +172,61 @@ impl SealedOccurrenceResolver {
             .arenas
             .get_mut(&identity)
             .expect("guarded occurrence arena");
-        let mut key = slots.key(value, slot)?;
+        let original = arena.originals();
+        let mut key = match slots {
+            OccurrenceSlots::Prefix(_) => original
+                .anchored_occurrence(slot)
+                .map(OccurrenceKey::Frozen),
+            _ => slots.key(value, slot)?,
+        };
+        if key.is_none() && matches!(slots, OccurrenceSlots::Anchors) {
+            // Count every logical slot, although the cursor stores only omitted values.
+            let mut charge = None;
+            let prefix = original.occurrence_prefix(arena, &mut |initialized, bytes| {
+                if charge.is_some() || initialized > original.root_count() {
+                    return Err(PublishedValueError::Invalid(
+                        "receipt original occurrence prefix admission",
+                    ));
+                }
+                let next = self
+                    .slots
+                    .checked_add(original.root_count())
+                    .filter(|&next| next <= RETAINED_FACT_LIMIT)
+                    .ok_or(PublishedValueError::Limit(
+                        "receipt original occurrence slots",
+                    ))?;
+                if bytes > self.remaining_bytes {
+                    return Err(PublishedValueError::Limit(
+                        "receipt original occurrence bytes",
+                    ));
+                }
+                spend_receipt_work(&mut self.remaining_work, initialized)?;
+                charge = Some((next, bytes));
+                Ok(())
+            })?;
+            match (prefix, charge) {
+                (Some(prefix), Some((next, bytes))) => {
+                    self.slots = next;
+                    self.remaining_bytes -= bytes;
+                    *slots = OccurrenceSlots::Prefix(prefix);
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(PublishedValueError::Invalid(
+                        "receipt original occurrence prefix admission",
+                    ));
+                }
+            }
+        }
+        if key.is_none()
+            && let OccurrenceSlots::Prefix(prefix) = slots
+        {
+            let occurrence = prefix.omitted_occurrence(value, &mut |work| {
+                spend_receipt_work(&mut self.remaining_work, work)
+            })?;
+            key = Some(OccurrenceKey::Frozen(occurrence));
+        }
         if key.is_none() {
-            let original = arena.originals();
             let count = original.root_count();
             let next = self
                 .slots

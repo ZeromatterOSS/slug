@@ -49,6 +49,18 @@ class PublicBootstrapTest(unittest.TestCase):
         counted = envelope("cquery", [provider], oversize_identity_skipped=True, counts=counts)
         self.assertEqual(typed.decode_omission_samples(counted, "cquery")["counts"], counts)
         self.assertEqual(typed.decode_sections(counted, "cquery"), ({}, {}))
+        proof = {"before_cc": [1, 0, 0], "before_dep_info": [2, 3, 4],
+                 "after_source_targets": [262_144, 65_536, 4_096]}
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False, proof_work=proof)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["proof_work"], proof)
+        self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
+        for invalid in (dict(proof, before_cc=[True, 0, 0]),
+                        dict(proof, before_cc=[3, 0, 0]),
+                        dict(proof, after_source_targets=[262_145, 65_536, 4_096]),
+                        dict(proof, before_dep_info=[2, 3]), {}):
+            wire = envelope("cquery", [provider], oversize_identity_skipped=False, proof_work=invalid)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "cquery")
         for invalid in (
             dict(counts, rows=[*counts["rows"], *counts["rows"]]),
             dict(counts, rows=[dict(identity, count=True)]),

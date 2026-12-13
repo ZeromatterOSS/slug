@@ -153,6 +153,15 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
+    pub(super) fn proof_work(&self) -> [usize; 3] {
+        let original = self
+            .0
+            .as_ref()
+            .map_or(0, |proof| MAX_REPLAY_WORK - proof.resolver.remaining_work());
+        let [walk, committed] = self.1.as_ref().map_or([0; 2], cc_info::CcInfos::proof_work);
+        [original, walk, committed]
+    }
+
     pub(super) fn write_selected_link_payload(
         &mut self,
         writer: &mut GraphReceiptWriter,
@@ -175,6 +184,22 @@ impl SealedCrateFields {
             self.0.as_mut().expect("admitted originals"),
             writer, configurations, budget, (node, slot), origin,
         )
+    }
+
+    pub(super) fn write_committed_crate(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        coordinate: (u32, usize),
+        provider: &ProviderOccurrence,
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let Some(original) = provider.original_origin() else {
+            return Ok(Err("crate_info_projection_partial"));
+        };
+        let Some(joint) = &mut self.1 else {
+            return Ok(Err("crate_info_original_projection_partial"));
+        };
+        joint.write_committed_crate(writer, budget, coordinate, original)
     }
 
     pub(super) fn write_selected_build_info(
@@ -792,6 +817,9 @@ mod tests {
 
     #[test]
     fn sealed_build_info_keeps_directory_kind_order_and_descriptor_aliases() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+
         use slug_build_api_v2::ActionOutput;
         use slug_build_api_v2::ActionOutputKind;
         use slug_build_api_v2::AnalysisConfiguredTargetKey;
@@ -848,6 +876,25 @@ mod tests {
         let input = AnalysisValue::artifact(AnalysisArtifact::Source(
             CanonicalLabel::parse("@@//pkg:input").unwrap(),
         ));
+        #[derive(Debug)]
+        struct CountedAnchors(Anchors<9>, Arc<AtomicUsize>);
+
+        impl PublishedOriginalBinding for CountedAnchors {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+            fn root_count(&self) -> usize {
+                self.0.root_count()
+            }
+            fn imported_arenas(&self) -> &[PublishedValueArena] {
+                self.0.imported_arenas()
+            }
+            fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+                self.1.fetch_add(1, Ordering::Relaxed);
+                self.0.anchored_occurrence(slot)
+            }
+        }
+
         let digest = |anchors, reverse, native, foreign_arm, out_kind, body_only| {
             let mut builder = PublishedValueArenaBuilder::new();
             let [deps, variant, build, compile, none, first, second, out, nested_build] =
@@ -907,7 +954,19 @@ mod tests {
                     body,
                     "BuildInfo",
                     super::super::build_info_shapes::BUILD_INFO_FIELDS,
-                    [compile, none, none, none, none, out, none],
+                    [
+                        if foreign_arm && body == nested_build {
+                            first
+                        } else {
+                            compile
+                        },
+                        none,
+                        none,
+                        none,
+                        none,
+                        out,
+                        none,
+                    ],
                 );
             }
             provider(
@@ -938,7 +997,10 @@ mod tests {
                     .set_original_slot(node, PublishedRootSlot::new(node.index()).unwrap())
                     .unwrap();
             }
-            let arena = builder.seal(Arc::new(Anchors(anchors))).unwrap();
+            let probes = Arc::new(AtomicUsize::new(0));
+            let arena = builder
+                .seal(Arc::new(CountedAnchors(Anchors(anchors), probes.clone())))
+                .unwrap();
             let mut shared = SealedCrateFields::default();
             let mut writer = GraphReceiptWriter::new(
                 GraphReceiptVerb::Cquery,
@@ -947,6 +1009,30 @@ mod tests {
             )
             .unwrap();
             let mut configurations = ReceiptConfigurations::default();
+            if foreign_arm {
+                let mut originals = Originals::new().unwrap();
+                let before = probes.load(Ordering::Relaxed);
+                let wrapped = arena.value(deps).unwrap();
+                assert!(
+                    build_info::BuildInfoDeps::capture(&mut originals, &wrapped)
+                        .unwrap()
+                        .is_none()
+                );
+                let wrong_compile_data = arena.value(nested_build).unwrap();
+                assert!(
+                    build_info::BuildInfoBody::capture(&mut originals, &wrong_compile_data)
+                        .unwrap()
+                        .is_none()
+                );
+                assert_eq!(probes.load(Ordering::Relaxed), before);
+                let good = arena.value(build).unwrap();
+                assert!(
+                    build_info::BuildInfoBody::capture(&mut originals, &good)
+                        .unwrap()
+                        .is_some()
+                );
+                assert!(probes.load(Ordering::Relaxed) > before);
+            }
             // A late field mismatch occurs after the compile_data root and
             // members have claimed aliases. The next accepted proof starts
             // with the same ordinals as a registry that never saw that shape.
