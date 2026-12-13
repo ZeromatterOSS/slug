@@ -723,6 +723,31 @@ const FILE_ATTRS: [&str; 11] = [
 
 #[starlark_value(type = "File")]
 impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
+    fn collect_repr(&self, collector: &mut String) {
+        // Bazel 9.2 Artifact.repr uses the artifact root, including the
+        // repository root for a source and the build-data root for status.
+        match self.artifact() {
+            AnalysisArtifact::Source(label) => {
+                collector.push_str("<source file ");
+                let package = label.package().package().as_str();
+                if !package.is_empty() {
+                    collector.push_str(package);
+                    collector.push('/');
+                }
+                collector.push_str(label.target().as_str());
+            }
+            AnalysisArtifact::Derived { output, .. } => {
+                collector.push_str("<generated file ");
+                collector.push_str(output.root_relative_path());
+            }
+            AnalysisArtifact::WorkspaceStatus(status) => {
+                collector.push_str("<generated file ");
+                collector.push_str(status.short_path());
+            }
+        }
+        collector.push('>');
+    }
+
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
         self.artifact().hash(hasher);
         Ok(())

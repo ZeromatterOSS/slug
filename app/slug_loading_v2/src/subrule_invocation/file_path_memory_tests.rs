@@ -144,7 +144,6 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
             .map_or("", |dot| &path[dot + 1..]);
         let expected = vec![
             path.clone(),
-            path.clone(),
             path.rsplit('/').next().unwrap().to_owned(),
             artifact.dirname(),
             artifact.short_path().into_owned(),
@@ -152,7 +151,7 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
         ];
         let value = AnalysisArtifactValue::new(artifact.clone());
         assert_eq!(value.path().as_ref() as &str, path);
-        assert_eq!(value.basename().as_ref() as &str, expected[2]);
+        assert_eq!(value.basename().as_ref() as &str, expected[1]);
         assert_eq!(format!("{value}"), path);
         drop(value);
         let module = Module::new();
@@ -163,7 +162,7 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
                 .alloc_simple(AnalysisArtifactValue::new(artifact)),
         );
         Evaluator::new(&module).eval_module(
-            AstModule::parse("file.bzl", "RESULT=(str(file),file.path,file.basename,file.dirname,file.short_path,file.extension)\nfile=None".to_owned(), &Dialect::Bazel).unwrap(),
+            AstModule::parse("file.bzl", "RESULT=(file.path,file.basename,file.dirname,file.short_path,file.extension)\nfile=None".to_owned(), &Dialect::Bazel).unwrap(),
             &crate::package::loading_globals(),
         ).unwrap();
         let frozen = module.freeze().unwrap();
@@ -189,7 +188,7 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
             fields += 1;
         }
     }
-    assert_eq!(fields, 78);
+    assert_eq!(fields, 65);
     let artifact = AnalysisArtifact::Source(CanonicalLabel::parse("@@//:root.h").unwrap());
     let mut errors = Vec::new();
     for source in [
@@ -218,6 +217,75 @@ fn file_properties_preserve_bytes_type_hash_errors_and_frozen_results() {
         errors.push(error);
     }
     println!("FILE_PATH_ERRORS={errors:?}");
+}
+
+#[test]
+fn file_starlark_string_forms_match_bazel_artifact_roots() {
+    // Bazel 9.2 StarlarkStringRepresentationsTest.testStringRepresentations_files
+    // checks these five forms for a source and a generated File.
+    let label = |value| CanonicalLabel::parse(value).unwrap();
+    let source = |value| AnalysisArtifact::Source(label(value));
+    let generated = |owner, path| AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(label(owner), b"config".as_slice()),
+        output: ActionOutput::new(
+            crate::artifact_root::test_root(),
+            path,
+            ActionOutputKind::File,
+        ),
+    };
+    let status = WorkspaceStatusArtifacts::new(NormalizedAbsolutePath::new("/workspace").unwrap());
+    for (artifact, expected) in [
+        (
+            source("@@//test/starlark:input.txt"),
+            "<source file test/starlark/input.txt>",
+        ),
+        (
+            generated("@@//test/starlark:check", "test/starlark/output.txt"),
+            "<generated file test/starlark/output.txt>",
+        ),
+        (source("@@//:input.txt"), "<source file input.txt>"),
+        (source("@@dep+//:input.txt"), "<source file input.txt>"),
+        (
+            source("@@dep+//pkg:dir/input.txt"),
+            "<source file pkg/dir/input.txt>",
+        ),
+        (
+            generated("@@dep+//pkg:check", "external/dep+/pkg/output.txt"),
+            "<generated file external/dep+/pkg/output.txt>",
+        ),
+        (
+            AnalysisArtifact::WorkspaceStatus(status.stable().clone()),
+            "<generated file stable-status.txt>",
+        ),
+        (
+            AnalysisArtifact::WorkspaceStatus(status.volatile().clone()),
+            "<generated file volatile-status.txt>",
+        ),
+    ] {
+        let path = artifact.path().into_owned();
+        let file = AnalysisArtifactValue::new(artifact.clone());
+        assert_eq!(format!("{file}"), path);
+        assert_eq!(RetainedScalarValue::Artifact(artifact).render(), path);
+        let module = Module::new();
+        module.set("file", module.heap().alloc_simple(file));
+        let ast = AstModule::parse(
+            "file.bzl",
+            r#"(str(file), repr(file), "%s" % file, "%r" % file, "{}".format(file), file.path)"#
+                .to_owned(),
+            &Dialect::Bazel,
+        )
+        .unwrap();
+        let result = Evaluator::new(&module)
+            .eval_module(ast, &crate::package::loading_globals())
+            .unwrap();
+        assert!(
+            TupleRef::from_value(result)
+                .unwrap()
+                .iter()
+                .map(|value| value.unpack_str())
+                .eq([Some(expected); 5].into_iter().chain([Some(path.as_str())]))
+        );
+    }
 }
 
 #[test]
