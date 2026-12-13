@@ -16,17 +16,19 @@ RepoMappingManifest bytes. At `488c76133` the configured output digest and
 action memberships recur. The literal FileWrite check finds differing
 contents at paired action 70. Keep that verdict separate from pairing.
 
-Installed Cquery at `488c76133` has 2,855 provider omissions and all
-74 allocator proofs. Its 6,435 definitions use 65,536 work units, with
-51,029 charged in rolled-back frames, 163 extra index probes and no rebuilds.
-Traversal accounts for 884 DepInfo refusals. Source Target fields remain
-48 proved and 813 pending.
+Installed O3 Cquery at `488c76133` leaves 2,855 provider omissions, with all
+74 allocator proofs. Of 65,536 work units, 51,029 roll back across 6,435
+definitions. At `ae979e9b0`, Cquery takes 1,042.25 s. Reversing CcInfo order
+proves 14 more CcInfo and 34 more source Target fields but increases overall
+provider omissions to 2,866 and rolled-back work to 53,891. `34b779406`
+restores the prior order. Attribute failed work by family before reordering.
 
-Retained Aquery at `488c76133` clears File index 1 with split completion
-reservations. At 397.14 s, Delete index 2 needs 583,120 bytes for request
-comparison with 546,610 free. The supervised scope retires and restores the
-original output root. Qualify the command's prepaid comparison workspace
-and remaining provider and action fields before the isolated REAPI fixed point.
+Retained O3 Aquery at `488c76133` clears File index 1 and refuses Delete
+index 2 at request comparison. At `ae979e9b0`, comparison passes. After
+394.10 s, the same Delete's separate replay reservation needs 582,688 bytes
+with 575,811 free. Both scopes retire and restore the original output root.
+Qualify canonical next-request replay and the remaining provider and action
+fields before the isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
