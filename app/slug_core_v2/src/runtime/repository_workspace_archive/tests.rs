@@ -484,12 +484,10 @@ fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
     const SHORTAGE: usize = 19_251;
     let mode = crate::runtime::repository_process_wire::RunMode::InitializeSelectedRuntime;
     let scratch = IO_SCRATCH + DECODE_CONTROL;
-    const OBSERVED_SEED_SHORTAGE: usize = 10_629;
-    for seed_headroom in [
-        DECODE_CONTROL - 1,
-        DECODE_CONTROL,
-        scratch - OBSERVED_SEED_SHORTAGE,
-    ] {
+    // Genuine e773 projected seed left this exact headroom before the old
+    // 1,282,048-byte blanket decoder debit. Exercise the same occupancy.
+    const OBSERVED_SEED_HEADROOM: usize = 536_870_912 - 535_614_047;
+    for seed_headroom in [DECODE_CONTROL - 1, DECODE_CONTROL, OBSERVED_SEED_HEADROOM] {
         let work = Instant::now() + Duration::from_secs(5);
         let scope = SourceServiceScope::new_command(
             request.reservation().workspace().clone(),

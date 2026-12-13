@@ -23,6 +23,7 @@ use crate::runtime::probe_observer::capture;
 use crate::runtime::probe_observer::workspace_progress::Stage;
 use crate::runtime::repository_archive_http::CAPTURE_LIMIT;
 use crate::runtime::repository_archive_http::verify_scoped_archive;
+use crate::runtime::repository_generated_archive::DECODE_CONTROL;
 
 #[path = "repository_workspace_archive_replay.rs"]
 mod replay;
@@ -37,10 +38,6 @@ const MAX_URL_BYTES: usize = 2048;
 // Conservative acquisition pathname and SHA/stat/syscall scratch.
 // Source-scope transport buffers/codec banks remain separately admitted.
 const CAPTURE_SCRATCH: usize = CHUNK_BYTES + 2 * 4096 + 4 * std::mem::size_of::<Metadata>() + 1024;
-// The existing decoder retains <=1024 names of <=256 bytes and its bounded
-// duplicate-destination set. Prepay old/new table/string peaks conservatively;
-// no new map/hasher or archive policy is introduced by this adapter.
-const DECODE_CONTROL: usize = 4 * 1024 * (256 + std::mem::size_of::<String>() + 32) + 4096;
 
 /// Actual rooted regular-file opens on one exact, exclusively owned predecessor.
 /// The archive producer returns this only after the complete mutation succeeds.
@@ -669,20 +666,20 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
 }
 
 impl FirstArchiveCapture<'_> {
-    pub(super) fn initializer_input(&self) -> ArchiveInitializerInput {
+    pub(super) fn seed_input(&self) -> ArchiveSeedInput {
         let capture = &self.0;
         let format = match &capture.capture {
             ArchiveInput::Compressed(_) => {
-                ArchiveInitializerFormat::Compressed(capture.archive().format())
+                ArchiveSeedFormat::Compressed(capture.archive().format())
             }
             ArchiveInput::Replayed { read, .. } => match read {
-                replay::ReplayReadAdmission::Raw => ArchiveInitializerFormat::ReplayRaw,
+                replay::ReplayReadAdmission::Raw => ArchiveSeedFormat::ReplayRaw,
                 replay::ReplayReadAdmission::Packed { .. } => {
-                    ArchiveInitializerFormat::ReplayPacked
+                    ArchiveSeedFormat::ReplayPacked
                 }
             },
         };
-        ArchiveInitializerInput {
+        ArchiveSeedInput {
             format,
             sha256: capture.capture.digest(),
             ordinal: capture.request.index(),

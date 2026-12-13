@@ -3,7 +3,6 @@
 //! Generated repositories use ordered regular-file replacement and their own
 //! shared decode limits, while BCR retains its stricter extraction policy.
 
-use std::collections::HashSet;
 use std::fs::File;
 use std::fs::FileTimes;
 use std::io::Read;
@@ -139,6 +138,81 @@ pub(in crate::runtime) const AGGREGATE_DECODED_LIMIT: u64 = 1024 * 1024 * 1024;
 const HEADER_LIMIT: usize = 1024;
 const PATH_LIMIT: usize = 256;
 const COMPONENT_LIMIT: usize = 32;
+const DESTINATION_TEXT_BYTES: usize = HEADER_LIMIT * PATH_LIMIT;
+// The two packed arrays never grow after admission. Keep the existing local
+// allowance for header paths, the pending GNU name and diagnostics. TAR
+// transfer buffers, codec memory and rooted I/O are admitted separately.
+#[cfg(any(target_os = "linux", test))]
+pub(super) const DECODE_CONTROL: usize =
+    DESTINATION_TEXT_BYTES + HEADER_LIMIT * std::mem::size_of::<DestinationSpan>() + 4096;
+
+const _: () = {
+    assert!(DESTINATION_TEXT_BYTES <= u32::MAX as usize);
+    assert!(PATH_LIMIT <= u16::MAX as usize);
+};
+
+#[derive(Default)]
+struct TarDestinations {
+    names: Vec<u8>,
+    sorted: Vec<DestinationSpan>,
+}
+
+struct DestinationSpan {
+    start: u32,
+    len: u16,
+}
+
+impl TarDestinations {
+    fn record(&mut self, path: &str) -> Result<(), ArchiveMaterializationError> {
+        let incoming = path.as_bytes();
+        let index = match self.sorted.binary_search_by(|span| {
+            let start = span.start as usize;
+            self.names[start..start + usize::from(span.len)].cmp(incoming)
+        }) {
+            Ok(_) => {
+                return Err(materialization(
+                    "generated tar repeats a stripped destination",
+                ));
+            }
+            Err(index) => index,
+        };
+        let limit = || materialization("generated tar destination storage limit");
+        let start = self.names.len();
+        if self.sorted.len() == HEADER_LIMIT
+            || incoming.len() > PATH_LIMIT
+            || start
+                .checked_add(incoming.len())
+                .is_none_or(|len| len > DESTINATION_TEXT_BYTES)
+        {
+            return Err(limit());
+        }
+        if self.sorted.capacity() == 0 {
+            let mut sorted = Vec::new();
+            let mut names = Vec::new();
+            sorted
+                .try_reserve_exact(HEADER_LIMIT)
+                .map_err(|_| limit())?;
+            names
+                .try_reserve_exact(DESTINATION_TEXT_BYTES)
+                .map_err(|_| limit())?;
+            if sorted.capacity() != HEADER_LIMIT || names.capacity() != DESTINATION_TEXT_BYTES {
+                return Err(limit());
+            }
+            self.sorted = sorted;
+            self.names = names;
+        }
+        self.names.extend_from_slice(incoming);
+        self.sorted.insert(
+            index,
+            DestinationSpan {
+                start: start as u32,
+                len: incoming.len() as u16,
+            },
+        );
+        Ok(())
+    }
+}
+
 // Shared decoder allocation ceiling, independent of archive identity.
 #[cfg(any(
     test,
@@ -510,7 +584,7 @@ fn parse_tar(
     let mut physical_headers = 0usize;
     let mut pending_longname: Option<String> = None;
     let mut prefix_found = strip_prefix.is_empty();
-    let mut seen_stripped_paths = HashSet::<String>::new();
+    let mut seen_stripped_paths = TarDestinations::default();
 
     loop {
         let block = tar.block("reading generated tar header")?;
@@ -613,11 +687,7 @@ fn parse_tar(
                 ));
             }
             prefix_found = true;
-            if !seen_stripped_paths.insert(String::new()) {
-                return Err(materialization(
-                    "generated tar repeats a stripped destination",
-                ));
-            }
+            seen_stripped_paths.record("")?;
             None
         } else if let Some(suffix) = path
             .strip_prefix(strip_prefix)
@@ -629,11 +699,7 @@ fn parse_tar(
             None
         };
         if let Some(path) = stripped {
-            if !seen_stripped_paths.insert(path.to_owned()) {
-                return Err(materialization(
-                    "generated tar repeats a stripped destination",
-                ));
-            }
+            seen_stripped_paths.record(path)?;
             match kind {
                 EntryKind::Directory => root.ensure_directory(path)?,
                 EntryKind::Regular => {

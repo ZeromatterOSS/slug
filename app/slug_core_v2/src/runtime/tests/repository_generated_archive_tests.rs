@@ -8,6 +8,61 @@ use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
 
 use super::extract_selected_generated_archive;
 
+#[test]
+fn packed_tar_destinations_compare_full_paths_with_fixed_capacity() {
+    use super::DECODE_CONTROL;
+    use super::DESTINATION_TEXT_BYTES;
+    use super::DestinationSpan;
+    use super::HEADER_LIMIT;
+    use super::PATH_LIMIT;
+    use super::TarDestinations;
+
+    let path_prefix = format!("{}/{}", "x".repeat(128), "y".repeat(PATH_LIMIT - 133));
+    let mut destinations = TarDestinations::default();
+    for index in (0..HEADER_LIMIT).rev() {
+        let path = format!("{path_prefix}{index:04}");
+        assert_eq!(path.len(), PATH_LIMIT);
+        destinations.record(&path).unwrap();
+    }
+    assert_eq!(destinations.names.len(), DESTINATION_TEXT_BYTES);
+    assert_eq!(destinations.sorted.len(), HEADER_LIMIT);
+    assert_eq!(
+        destinations.names.capacity()
+            + destinations.sorted.capacity() * size_of::<DestinationSpan>()
+            + 4096,
+        DECODE_CONTROL,
+    );
+    let repeated = format!("{path_prefix}0512");
+    assert!(
+        destinations
+            .record(&repeated)
+            .unwrap_err()
+            .message
+            .contains("repeats a stripped destination")
+    );
+    assert!(
+        destinations
+            .record("different")
+            .unwrap_err()
+            .message
+            .contains("destination storage limit")
+    );
+    assert_eq!(destinations.names.len(), DESTINATION_TEXT_BYTES);
+    assert_eq!(destinations.sorted.len(), HEADER_LIMIT);
+
+    let mut marker = TarDestinations::default();
+    marker.record("").unwrap();
+    marker.record("child").unwrap();
+    assert!(
+        marker
+            .record("")
+            .unwrap_err()
+            .message
+            .contains("repeats a stripped destination")
+    );
+    assert_eq!(marker.names, b"child");
+}
+
 pub(super) fn append_entry(
     builder: &mut tar::Builder<Vec<u8>>,
     path: &str,

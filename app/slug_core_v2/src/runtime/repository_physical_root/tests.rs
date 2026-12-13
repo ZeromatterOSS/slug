@@ -48,31 +48,35 @@ fn installed_workspace_allocation_preserves_the_first_site_and_exact_limit() {
     assert!(
         matches!(unlabelled, PhysicalRootError::ResourceLimit { bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit } if (actual_used, actual_request, actual_limit) == (used, requested, limit))
     );
-    let input = ArchiveInitializerInput {
-        format: ArchiveInitializerFormat::ReplayPacked,
+    let input = ArchiveSeedInput {
+        format: ArchiveSeedFormat::ReplayPacked,
         sha256: [0xa5; 32],
         ordinal: 0,
     };
     let labelled = refusal()
         .at_workspace_allocation(&installed, WorkspaceAllocationPhase::CompletionScratch)
         .at_workspace_allocation(&installed, WorkspaceAllocationPhase::SnapshotCapture)
-        .at_archive_initializer(input);
+        .at_archive_seed_input(input);
     assert!(labelled.is_resource());
     assert!(
-        matches!(labelled, PhysicalRootError::ResourceLimitAt { phase: WorkspaceAllocationPhase::CompletionScratch, bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit, archive_initializer: None } if (actual_used, actual_request, actual_limit) == (used, requested, limit))
+        matches!(labelled, PhysicalRootError::ResourceLimitAt { phase: WorkspaceAllocationPhase::CompletionScratch, bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit, archive_input: None } if (actual_used, actual_request, actual_limit) == (used, requested, limit))
     );
-    let phase = WorkspaceAllocationPhase::ProcessTemporary(RunMode::InitializeSelectedRuntime);
-    let initializer = refusal()
-        .at_workspace_allocation(&installed, phase)
-        .at_archive_initializer(input);
-    assert!(initializer.is_resource());
-    assert!(
-        matches!(initializer, PhysicalRootError::ResourceLimitAt { phase: actual_phase, bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit, archive_initializer: Some(_) } if (actual_phase, actual_used, actual_request, actual_limit) == (phase, used, requested, limit))
-    );
-    assert!(format!("{initializer:?}").contains(&format!(
-        "archive_initializer: Some(replay_packed archive_ordinal=0 sha256={})",
-        "a5".repeat(32),
-    )));
+    for phase in [
+        WorkspaceAllocationPhase::ProcessTemporary(RunMode::InitializeSelectedRuntime),
+        WorkspaceAllocationPhase::ArchiveProjectionDecode,
+    ] {
+        let reported = refusal()
+            .at_workspace_allocation(&installed, phase)
+            .at_archive_seed_input(input);
+        assert!(reported.is_resource());
+        assert!(
+            matches!(reported, PhysicalRootError::ResourceLimitAt { phase: actual_phase, bank: NativeResourceBank::RetainedBytes, used: actual_used, requested: actual_request, limit: actual_limit, archive_input: Some(_) } if (actual_phase, actual_used, actual_request, actual_limit) == (phase, used, requested, limit))
+        );
+        assert!(format!("{reported:?}").contains(&format!(
+            "archive_input: Some(replay_packed archive_ordinal=0 sha256={})",
+            "a5".repeat(32),
+        )));
+    }
     assert!(matches!(
         PhysicalRootError::SourceService(SourceServiceError::WorkDeadline)
             .at_workspace_allocation(&installed, WorkspaceAllocationPhase::SemanticWorking),

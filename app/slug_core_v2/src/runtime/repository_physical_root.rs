@@ -260,26 +260,27 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
 }
 
 #[derive(Clone, Copy)]
-enum ArchiveInitializerFormat {
+enum ArchiveSeedFormat {
     Compressed(slug_bzlmod_v2::GeneratedRepositoryArchiveFormat),
     ReplayRaw,
     ReplayPacked,
 }
 
-/// Authenticated input held while the projected archive initializer runs.
+/// Authenticated input carried through initialization and into the seed.
+/// A compressed capture may still select a late replay during extraction.
 #[derive(Clone, Copy)]
-pub(in crate::runtime) struct ArchiveInitializerInput {
-    format: ArchiveInitializerFormat,
+pub(in crate::runtime) struct ArchiveSeedInput {
+    format: ArchiveSeedFormat,
     sha256: [u8; 32],
     ordinal: usize,
 }
 
-impl std::fmt::Debug for ArchiveInitializerInput {
+impl std::fmt::Debug for ArchiveSeedInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self.format {
-            ArchiveInitializerFormat::Compressed(format) => write!(f, "compressed_{format:?}")?,
-            ArchiveInitializerFormat::ReplayRaw => f.write_str("replay_raw")?,
-            ArchiveInitializerFormat::ReplayPacked => f.write_str("replay_packed")?,
+            ArchiveSeedFormat::Compressed(format) => write!(f, "compressed_{format:?}")?,
+            ArchiveSeedFormat::ReplayRaw => f.write_str("replay_raw")?,
+            ArchiveSeedFormat::ReplayPacked => f.write_str("replay_packed")?,
         }
         write!(f, " archive_ordinal={} sha256=", self.ordinal)?;
         for byte in self.sha256 {
@@ -313,7 +314,7 @@ pub(in crate::runtime) enum PhysicalRootError {
         used: u64,
         requested: u64,
         limit: u64,
-        archive_initializer: Option<ArchiveInitializerInput>,
+        archive_input: Option<ArchiveSeedInput>,
     },
     SourceService(SourceServiceError),
     #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -381,18 +382,20 @@ impl PhysicalRootError {
                 used,
                 requested,
                 limit,
-                archive_initializer: None,
+                archive_input: None,
             },
             other => other,
         }
     }
 
-    pub(super) fn at_archive_initializer(mut self, input: ArchiveInitializerInput) -> Self {
+    pub(super) fn at_archive_seed_input(mut self, input: ArchiveSeedInput) -> Self {
         use super::repository_process_wire::RunMode;
 
         if let Self::ResourceLimitAt {
-            phase: WorkspaceAllocationPhase::ProcessTemporary(RunMode::InitializeSelectedRuntime),
-            archive_initializer: slot @ None,
+            phase:
+                WorkspaceAllocationPhase::ProcessTemporary(RunMode::InitializeSelectedRuntime)
+                | WorkspaceAllocationPhase::ArchiveProjectionDecode,
+            archive_input: slot @ None,
             ..
         } = &mut self
         {
