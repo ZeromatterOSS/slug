@@ -183,6 +183,27 @@ fn bounded_evaluator_refuses_frozen_type_and_isinstance_intrinsics() {
 }
 
 #[test]
+fn bounded_repr_admits_modeled_text_and_refuses_legacy_rendering() {
+    let globals = Globals::standard();
+    let budget = strict_budget();
+    let module = Module::new_with_execution_budget(budget.clone());
+    assert_eq!(
+        eval(&module, &globals, "repr(['a', 1])").unwrap().unpack_str(),
+        Some(r#"["a", 1]"#),
+    );
+
+    module.set("probe", module.heap().alloc(ReprProbe));
+    let error = eval(&module, &globals, "repr(probe)").unwrap_err();
+    let limit = ExecutionLimit::UnsupportedText("native_repr_probe");
+    assert!(
+        matches!(error.kind(), crate::ErrorKind::Other(cause)
+            if cause.downcast_ref::<ExecutionLimit>() == Some(&limit)),
+        "{error}"
+    );
+    assert_eq!(budget.check(), Err(limit));
+}
+
+#[test]
 fn admitted_str_and_sorted_validate_reverse_without_legacy_repr() {
     let globals = Globals::standard();
     let budget = strict_budget();

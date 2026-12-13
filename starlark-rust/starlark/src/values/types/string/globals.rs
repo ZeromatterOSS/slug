@@ -120,7 +120,7 @@ pub(crate) fn register_str(globals: &mut GlobalsBuilder) {
     /// repr("x\"y😿 \\'")      == "\"x\\\"y\\U0001f63f \\\\'\""
     /// # "#);
     /// ```
-    #[starlark(speculative_exec_safe)]
+    #[starlark(speculative_exec_safe, bounded_function)]
     fn repr<'v>(
         #[starlark(require = pos)] a: Value<'v>,
         eval: &mut Evaluator<'v, '_, '_>,
