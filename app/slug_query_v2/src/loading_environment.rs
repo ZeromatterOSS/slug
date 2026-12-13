@@ -31,6 +31,7 @@ use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
 use slug_identity_v2::PackagePath;
+use slug_identity_v2::TargetName;
 use slug_identity_v2::TargetPattern;
 use slug_loading_v2::HostCanonicalRepositoryLoadRouteKey;
 use slug_loading_v2::HostCanonicalRepositoryLoadRouteObservationKey;
@@ -79,6 +80,7 @@ use crate::graph::ExternalUnconfiguredPackageGraphObservationKey;
 use crate::graph::QueryEdgeKind;
 use crate::graph::QueryError;
 use crate::graph::QueryLabel;
+use crate::graph::QueryLabelRef;
 use crate::graph::QueryNode;
 use crate::graph::QueryObservationMode;
 use crate::graph::RootUnconfiguredPackageGraphKey;
@@ -122,7 +124,11 @@ enum DependencyVisit {
 
 pub(crate) enum PendingDependency<'a> {
     Candidate(QueryCandidateId),
-    Label(&'a QueryLabel),
+    Packed {
+        package: &'a CanonicalLabel,
+        target: &'a TargetName,
+        apparent: Option<&'a Arc<ApparentRepoName>>,
+    },
 }
 
 pub(crate) struct DiscoveredDependencyRow(Arc<UnconfiguredPackageGraph>, usize);
@@ -820,6 +826,13 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         &mut self,
         label: &QueryLabel,
     ) -> Result<(Arc<UnconfiguredPackageGraph>, usize), QueryError> {
+        self.lookup_row(label.borrowed()).await
+    }
+
+    async fn lookup_row(
+        &mut self,
+        label: QueryLabelRef<'_>,
+    ) -> Result<(Arc<UnconfiguredPackageGraph>, usize), QueryError> {
         let owner = label.owner_ref()?;
         let graph = self
             .package_graph_for_owner(owner)
@@ -843,7 +856,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     error
                 }
             })?;
-        let slot = graph.nodes.get_index_of(label).ok_or_else(|| {
+        let slot = graph.nodes.get_index_of(&label).ok_or_else(|| {
             if label.is_root_repository() {
                 QueryError::target_missing(format!(
                     "no such target '{}': target '{}' not declared in package '{}'",
@@ -1020,7 +1033,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             return Ok(Vec::new());
         };
-        self.visit_real_dependencies(label, Some(target), visit)
+        self.visit_real_dependencies(label.borrowed(), Some((&label, target)), visit)
             .await
             .map(|(recorded, _)| recorded)
     }
@@ -1043,7 +1056,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
 
     pub(crate) async fn discover_dependencies(
         &mut self,
-        label: QueryLabel,
+        label: QueryLabelRef<'_>,
     ) -> Result<DiscoveredDependencyRow, QueryError> {
         let (_, row) = self
             .visit_real_dependencies(label, None, DependencyVisit::Discover)
@@ -1053,8 +1066,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
 
     async fn visit_real_dependencies(
         &mut self,
-        label: QueryLabel,
-        target: Option<QueryCandidateId>,
+        label: QueryLabelRef<'_>,
+        candidate: Option<(&QueryLabel, QueryCandidateId)>,
         visit: DependencyVisit,
     ) -> Result<(Vec<QueryCandidateId>, Option<DiscoveredDependencyRow>), QueryError> {
         let record = visit == DependencyVisit::Record;
@@ -1063,7 +1076,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 .loading_receipt
                 .as_ref()
                 .is_some_and(LoadingGraphReceiptCapture::defers_edges);
-        let (graph, slot) = match self.lookup_single_row(&label).await {
+        let (graph, slot) = match self.lookup_row(label).await {
             Ok(row) => row,
             Err(error) => {
                 if (visit == DependencyVisit::Discover || record && self.loading_receipt.is_some())
@@ -1083,7 +1096,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         };
         let (_, node) = graph.nodes.get_index(slot).expect("resolved package row");
         if record {
-            self.record_resolved_node(&label, node);
+            self.record_resolved_node(candidate.expect("recorded Query candidate").0, node);
         }
         if let Some(error) = deferred_edge_error(node, None)? {
             return Err(error);
@@ -1104,7 +1117,10 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         for edge in node.edges.iter() {
             if is_external_alias_actual_edge(node, edge) {
                 let (destination, slot) = self.lookup_single_row(&edge.target).await?;
-                let (_, destination) = destination.nodes.get_index(slot).expect("resolved alias row");
+                let (_, destination) = destination
+                    .nodes
+                    .get_index(slot)
+                    .expect("resolved alias row");
                 validate_external_alias_actual(node, destination)?;
             } else if alias
                 && edge.kind == QueryEdgeKind::SelectorCondition
@@ -1137,7 +1153,8 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             }
             if record {
                 if !defer_edges {
-                    self.evaluation_graph.record_edge(&label, &edge.target);
+                    self.evaluation_graph
+                        .record_edge(candidate.expect("recorded Query candidate").0, &edge.target);
                 }
                 dependencies.push(
                     self.candidates
@@ -1156,7 +1173,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 let evaluation_graph = &mut self.evaluation_graph;
                 receipt.record_row(
                     &self.candidates,
-                    target.expect("recorded Query candidate"),
+                    candidate.expect("recorded Query candidate").1,
                     graph,
                     slot,
                     |label, node| {
@@ -1189,13 +1206,24 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 break;
             }
             let result = match target {
-                PendingDependency::Candidate(id) => {
-                    self.visit_dependencies(id, DependencyVisit::Probe).await.map(drop)
-                }
-                PendingDependency::Label(label) => self
-                    .visit_real_dependencies(label.dupe(), None, DependencyVisit::Probe)
+                PendingDependency::Candidate(id) => self
+                    .visit_dependencies(id, DependencyVisit::Probe)
                     .await
                     .map(drop),
+                PendingDependency::Packed {
+                    package,
+                    target,
+                    apparent,
+                } => {
+                    let canonical = package.with_target(target.clone());
+                    self.visit_real_dependencies(
+                        QueryLabelRef::from_parts(&canonical, apparent),
+                        None,
+                        DependencyVisit::Probe,
+                    )
+                    .await
+                    .map(drop)
+                }
             };
             let result = match result {
                 Ok(()) => Ok(()),
@@ -1211,7 +1239,9 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 return earlier;
             }
         }
-        window.finish().expect("leading path Need survives lookahead")
+        window
+            .finish()
+            .expect("leading path Need survives lookahead")
     }
 
     fn record_node(&mut self, node: &QueryNode) {

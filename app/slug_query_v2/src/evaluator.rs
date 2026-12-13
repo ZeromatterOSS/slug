@@ -11,6 +11,8 @@
 //! Public loading-query evaluation facade.
 
 use std::fmt;
+use std::hash::Hash;
+use std::hash::Hasher;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -24,6 +26,9 @@ use dupe::Dupe;
 use slug_bzlmod_v2::RootModuleLoadingAnchorKey;
 use slug_bzlmod_v2::RootModuleLoadingAnchorObservationKey;
 use slug_bzlmod_v2::SourcePreparationNeeds;
+use slug_identity_v2::ApparentRepoName;
+use slug_identity_v2::CanonicalLabel;
+use slug_identity_v2::TargetName;
 use slug_identity_v2::TargetPattern;
 use slug_loading_v2::LoadingPreparationOutcome;
 use slug_loading_v2::LoadingQueryCursorDisposition as CursorDisposition;
@@ -42,6 +47,7 @@ use crate::QueryPolicy;
 use crate::generic::QueryEvaluator;
 use crate::graph::QueryError;
 use crate::graph::QueryLabel;
+use crate::graph::QueryLabelRef;
 use crate::loading_environment::LoadingQueryEnvironment;
 use crate::loading_environment::PendingDependency;
 use crate::loading_receipt::admits_loading_graph_receipt;
@@ -172,9 +178,13 @@ impl RootQueryCommandObservationKey {
             completion: self.0.completion,
             literal: Box::from(literal),
             seen: SmallSet::new(),
+            packages: SmallSet::new(),
+            apparent: SmallSet::new(),
             paid_names: SmallSet::new(),
             next: 0,
             seen_backing: 0,
+            package_backing: 0,
+            apparent_backing: 0,
             name_backing: 0,
             credit,
         })
@@ -188,15 +198,60 @@ pub struct QueryPathFrontier {
     policy: QueryPolicy,
     completion: QueryOutputCompletion,
     literal: Box<str>,
-    seen: SmallSet<QueryLabel>,
-    // Entries are usable only while the labels which own them remain in seen.
+    seen: SmallSet<CursorLabel>,
+    packages: SmallSet<CursorPackage>,
+    apparent: SmallSet<Arc<ApparentRepoName>>,
+    // Package prototypes retain the storage behind these addresses.
     paid_names: SmallSet<usize>,
     // New labels append in first-seen order. The unprocessed suffix of
     // the ordered set is the FIFO, including after suspension.
     next: usize,
     seen_backing: usize,
+    package_backing: usize,
+    apparent_backing: usize,
     name_backing: usize,
     credit: ImageDescriptorReservation,
+}
+
+// The first real canonical label in a package supplies validated thin
+// handles and the exact mapping provenance. Its target allocation is paid
+// by that first row and can be replaced on the stack for lookups.
+#[derive(Clone)]
+struct CursorPackage(CanonicalLabel);
+impl Dupe for CursorPackage {}
+
+impl PartialEq for CursorPackage {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.package() == other.0.package() && self.0.mapping_id() == other.0.mapping_id()
+    }
+}
+impl Eq for CursorPackage {}
+impl Hash for CursorPackage {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.package().hash(state);
+        self.0.mapping_id().hash(state);
+    }
+}
+
+#[derive(Clone)]
+struct CursorLabel {
+    package: u32,
+    apparent: Option<std::num::NonZeroU32>,
+    target: TargetName,
+}
+impl Dupe for CursorLabel {}
+
+impl PartialEq for CursorLabel {
+    fn eq(&self, other: &Self) -> bool {
+        self.package == other.package && self.target == other.target
+    }
+}
+impl Eq for CursorLabel {}
+impl Hash for CursorLabel {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.package.hash(state);
+        self.target.hash(state);
+    }
 }
 
 #[derive(Debug)]
@@ -223,29 +278,100 @@ impl QueryPathFrontier {
     // Admission consumes the cursor. Any failure drops its names, labels and
     // credit together instead of exposing a partially admitted append.
     fn enqueue(mut self, label: QueryLabel) -> Result<Self, CursorAdmissionError> {
-        if self.seen.contains(&label) {
+        let label = label.borrowed();
+        let canonical = label.canonical;
+        let package = CursorPackage(canonical.clone());
+        let existing = self.packages.get_index_of(&package);
+        let package_id = u32::try_from(existing.unwrap_or(self.packages.len()))
+            .map_err(|_| CursorAdmissionError::Other)?;
+        let mut row = CursorLabel {
+            package: package_id,
+            apparent: None,
+            target: canonical.target().clone(),
+        };
+        if self.seen.contains(&row) {
             return Ok(self);
         }
-        let (unshared, shared) = label.cursor_storage().ok_or(CursorAdmissionError::Other)?;
-        grow_cursor(&mut self.credit, unshared)?;
-        for (id, bytes) in shared.into_iter().flatten() {
-            if !self.paid_names.contains(&id) {
+        label.owner_ref().map_err(|_| CursorAdmissionError::Other)?;
+        grow_cursor(&mut self.credit, row.target.retained_capacity_bytes())?;
+        if existing.is_none() {
+            let repo = canonical.package().repo();
+            let path = canonical.package().package();
+            for (id, bytes) in [
+                repo.storage_identity()
+                    .map(|id| (id, repo.retained_capacity_bytes())),
+                path.storage_identity()
+                    .map(|id| (id, path.retained_capacity_bytes())),
+                canonical
+                    .mapping_id()
+                    .map(|id| (id.as_str().as_ptr() as usize, id.retained_capacity_bytes())),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !self.paid_names.contains(&id) {
+                    grow_cursor(&mut self.credit, bytes)?;
+                    append_cursor_row(
+                        &mut self.paid_names,
+                        id,
+                        &mut self.name_backing,
+                        &mut self.credit,
+                    )?;
+                }
+            }
+            append_cursor_row(
+                &mut self.packages,
+                package,
+                &mut self.package_backing,
+                &mut self.credit,
+            )?;
+        }
+        if let Some(apparent) = label.apparent_owner() {
+            let existing = self.apparent.get_index_of(apparent.as_ref());
+            row.apparent = u32::try_from(existing.unwrap_or(self.apparent.len()))
+                .ok()
+                .and_then(|id| id.checked_add(1))
+                .and_then(std::num::NonZeroU32::new);
+            if row.apparent.is_none() {
+                return Err(CursorAdmissionError::Other);
+            }
+            if existing.is_none() {
+                let bytes = (std::mem::size_of::<[usize; 2]>()
+                    + std::mem::size_of::<ApparentRepoName>())
+                .checked_add(apparent.retained_capacity_bytes())
+                .ok_or(CursorAdmissionError::Other)?;
                 grow_cursor(&mut self.credit, bytes)?;
                 append_cursor_row(
-                    &mut self.paid_names,
-                    id,
-                    &mut self.name_backing,
+                    &mut self.apparent,
+                    apparent.dupe(),
+                    &mut self.apparent_backing,
                     &mut self.credit,
                 )?;
             }
         }
         append_cursor_row(
             &mut self.seen,
-            label,
+            row,
             &mut self.seen_backing,
             &mut self.credit,
         )?;
         Ok(self)
+    }
+
+    fn package(&self, row: &CursorLabel) -> &CanonicalLabel {
+        &self
+            .packages
+            .get_index(row.package as usize)
+            .expect("retained Query package")
+            .0
+    }
+
+    fn apparent(&self, row: &CursorLabel) -> Option<&Arc<ApparentRepoName>> {
+        row.apparent.map(|id| {
+            self.apparent
+                .get_index(id.get() as usize - 1)
+                .expect("retained Query spelling")
+        })
     }
 
     /// Core may resume a returned cursor only after an exact pure-path append
@@ -314,8 +440,13 @@ impl QueryPathFrontier {
             if cancellations.is_cancelled() {
                 return None;
             }
-            let label = self.seen.get_index(self.next)?.dupe();
-            match environment.discover_dependencies(label).await {
+            let discovered = {
+                let row = self.seen.get_index(self.next)?;
+                let canonical = self.package(row).with_target(row.target.clone());
+                let label = QueryLabelRef::from_parts(&canonical, self.apparent(row));
+                environment.discover_dependencies(label).await
+            };
+            match discovered {
                 Ok(children) => {
                     if cancellations.is_cancelled() {
                         return None;
@@ -346,7 +477,11 @@ impl QueryPathFrontier {
                                 self.seen
                                     .iter()
                                     .skip(self.next + 1)
-                                    .map(PendingDependency::Label),
+                                    .map(|row| PendingDependency::Packed {
+                                        package: self.package(row),
+                                        target: &row.target,
+                                        apparent: self.apparent(row),
+                                    }),
                             )
                             .await
                     } else {
@@ -696,96 +831,165 @@ async fn evaluate_parsed_query(
 #[cfg(test)]
 mod query_cursor_storage_tests {
     use slug_identity_v2::ApparentLabel;
-    use slug_identity_v2::ApparentRepoName;
     use slug_identity_v2::CanonicalRepoName;
     use slug_identity_v2::PackageIdentifier;
     use slug_identity_v2::PackagePath;
+    use slug_identity_v2::RepositoryMapping;
+    use slug_identity_v2::RepositoryMappingId;
     use slug_workspace_v2::ImageDescriptorBudget;
+    use starlark_map::small_map::SmallMap;
 
     use super::*;
 
-    #[test]
-    fn shared_cursor_name_storage_keeps_exact_credit_and_first_route() {
-        let key = RootQueryCommandObservationKey::new(
+    fn cursor_key() -> RootQueryCommandObservationKey {
+        RootQueryCommandObservationKey::new(
             NormalizedAbsolutePath::new("/workspace").unwrap(),
             "deps(//:root)",
             QueryOrder::Auto,
             QueryPolicy::default(),
             QueryOutputCompletion::Standard,
         )
-        .unwrap();
-        let owner = || {
-            PackageIdentifier::new(
-                CanonicalRepoName::new("dep+some_long_canonical_repository").unwrap(),
-                PackagePath::parse("some/long/package").unwrap(),
-            )
-        };
-        let route = || Arc::new(ApparentRepoName::new("first").unwrap());
-        let package = owner();
-        let apparent = route();
-        let first = QueryLabel::in_typed_package(&package, "a", Some(apparent.clone())).unwrap();
-        let second = QueryLabel::in_typed_package(&package, "b", Some(apparent)).unwrap();
-        let alternative = QueryLabel::from_apparent_route(
-            &ApparentLabel::parse("@second//some/long/package:a").unwrap(),
-            package.repo(),
+        .unwrap()
+    }
+
+    fn packed_label(
+        cursor: &QueryPathFrontier,
+        index: usize,
+    ) -> (CanonicalLabel, Option<&Arc<ApparentRepoName>>) {
+        let row = cursor.seen.get_index(index).unwrap();
+        (
+            cursor.package(row).with_target(row.target.clone()),
+            cursor.apparent(row),
+        )
+    }
+
+    #[test]
+    fn packed_cursor_first_routes_and_foreign_mapping_are_exact() {
+        let package = PackageIdentifier::new(
+            CanonicalRepoName::new("dep+real_repository").unwrap(),
+            PackagePath::parse("pkg").unwrap(),
+        );
+        let route = |name| Arc::new(ApparentRepoName::new(name).unwrap());
+        let first = QueryLabel::in_typed_package(&package, "a", Some(route("first"))).unwrap();
+        let alternate =
+            QueryLabel::in_typed_package(&package, "a", Some(route("alternate"))).unwrap();
+        let second = QueryLabel::in_typed_package(&package, "b", Some(route("alternate"))).unwrap();
+        let another = QueryLabel::in_typed_package(&package, "c", Some(route("first"))).unwrap();
+        assert_eq!(first, alternate);
+        let mut mapping = RepositoryMapping::new(RepositoryMappingId::new("foreign-map").unwrap());
+        mapping.insert(
+            ApparentRepoName::new("first").unwrap(),
+            package.repo().clone(),
+        );
+        let foreign = QueryLabel::from_canonical(
+            ApparentLabel::parse("@first//pkg:a")
+                .unwrap()
+                .resolve(&mapping),
+        );
+        assert_ne!(foreign, first);
+        let budget = ImageDescriptorBudget::new(1 << 20);
+        let cursor = cursor_key()
+            .path_frontier(budget.try_reserve(0).unwrap())
+            .unwrap()
+            .enqueue(first.dupe())
+            .unwrap();
+        let charged = budget.used_bytes();
+        let malformed_duplicate = QueryLabel::in_typed_package(
+            &package,
+            "a",
+            Some(Arc::new(ApparentRepoName::root())),
         )
         .unwrap();
-        let distinct = QueryLabel::in_typed_package(&owner(), "b", Some(route())).unwrap();
-        assert_eq!(first, alternative);
-        assert_eq!(second, distinct);
-        assert_eq!(
-            first.cursor_storage().unwrap().1,
-            second.cursor_storage().unwrap().1
-        );
-        assert_ne!(
-            second.cursor_storage().unwrap().1,
-            distinct.cursor_storage().unwrap().1
-        );
+        assert!(malformed_duplicate.owner_ref().is_err());
+        let cursor = cursor.enqueue(alternate).unwrap();
+        let cursor = cursor.enqueue(malformed_duplicate).unwrap();
+        assert_eq!(budget.used_bytes(), charged);
+        let cursor = cursor
+            .enqueue(second.dupe())
+            .unwrap()
+            .enqueue(another)
+            .unwrap()
+            .enqueue(foreign.dupe())
+            .unwrap();
+        assert_eq!(cursor.packages.len(), 2);
+        assert_eq!(cursor.apparent.len(), 2);
+        assert_eq!(cursor.seen.len(), 4);
+        for (index, expected) in [
+            (0, Some("first")),
+            (1, Some("alternate")),
+            (2, Some("first")),
+            (3, None),
+        ] {
+            let (canonical, route) = packed_label(&cursor, index);
+            assert_eq!(
+                QueryLabelRef::from_parts(&canonical, route)
+                    .receipt_routing()
+                    .2,
+                expected
+            );
+        }
+        let mut graph = SmallMap::new();
+        graph.insert(first, 1);
+        graph.insert(second, 2);
+        {
+            let (canonical, route) = packed_label(&cursor, 0);
+            assert_eq!(
+                graph.get(&QueryLabelRef::from_parts(&canonical, route)),
+                Some(&1)
+            );
+        }
+        {
+            let (canonical, route) = packed_label(&cursor, 3);
+            assert!(
+                graph
+                    .get(&QueryLabelRef::from_parts(&canonical, route))
+                    .is_none()
+            );
+            graph.insert(foreign, 3);
+            assert_eq!(
+                graph.get(&QueryLabelRef::from_parts(&canonical, route)),
+                Some(&3)
+            );
+        }
+        drop(cursor);
+        assert_eq!(budget.used_bytes(), 0);
+    }
 
+    #[test]
+    fn packed_cursor_pays_exact_replacement_overlap_and_refunds_on_refusal() {
+        let key = cursor_key();
+        let package = PackageIdentifier::new(
+            CanonicalRepoName::new("dep+real_repository").unwrap(),
+            PackagePath::parse("pkg").unwrap(),
+        );
+        let label = |name| QueryLabel::in_typed_package(&package, name, None).unwrap();
         let create = |budget: &ImageDescriptorBudget| {
             key.path_frontier(budget.try_reserve(0).unwrap()).unwrap()
         };
-        let shared_budget = ImageDescriptorBudget::new(1 << 20);
-        let cursor = create(&shared_budget).enqueue(first.dupe()).unwrap();
-        let charged = shared_budget.used_bytes();
-        let cursor = cursor.enqueue(alternative).unwrap();
-        assert_eq!(shared_budget.used_bytes(), charged);
-        let cursor = cursor.enqueue(second.dupe()).unwrap();
-        assert_eq!(
-            cursor.seen.get_index(0).unwrap().output_label(),
-            "@first//some/long/package:a"
-        );
-        assert_eq!(cursor.paid_names.len(), 3);
-        let exact_peak = shared_budget.peak_reserved_bytes();
-        drop(cursor);
-        assert_eq!(shared_budget.used_bytes(), 0);
+        let fill = |budget: &ImageDescriptorBudget| {
+            create(budget)
+                .enqueue(label("first"))
+                .and_then(|cursor| cursor.enqueue(label("second")))
+        };
 
-        let separate_budget = ImageDescriptorBudget::new(1 << 20);
-        let cursor = create(&separate_budget)
-            .enqueue(first.dupe())
-            .unwrap()
-            .enqueue(distinct)
-            .unwrap();
-        assert_eq!(cursor.paid_names.len(), 6);
-        assert!(separate_budget.peak_reserved_bytes() > exact_peak);
+        let budget = ImageDescriptorBudget::new(1 << 20);
+        let cursor = fill(&budget).unwrap();
+        let exact_peak = budget.peak_reserved_bytes();
+        assert!(exact_peak > budget.used_bytes());
+        assert_eq!(cursor.packages.len(), 1);
         drop(cursor);
-        assert_eq!(separate_budget.used_bytes(), 0);
+        assert_eq!(budget.used_bytes(), 0);
 
         let exact = ImageDescriptorBudget::new(exact_peak);
-        let cursor = create(&exact)
-            .enqueue(first.dupe())
-            .unwrap()
-            .enqueue(second.dupe())
-            .unwrap();
+        let cursor = fill(&exact).unwrap();
         assert_eq!(exact.peak_reserved_bytes(), exact_peak);
         drop(cursor);
         assert_eq!(exact.used_bytes(), 0);
 
         let short = ImageDescriptorBudget::new(exact_peak - 1);
-        let result = create(&short)
-            .enqueue(first)
-            .and_then(|cursor| cursor.enqueue(second));
-        assert!(matches!(result, Err(CursorAdmissionError::Budget(bytes)) if bytes == exact_peak));
+        assert!(
+            matches!(fill(&short), Err(CursorAdmissionError::Budget(bytes)) if bytes == exact_peak)
+        );
         assert_eq!(short.used_bytes(), 0);
     }
 }

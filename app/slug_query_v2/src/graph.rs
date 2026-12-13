@@ -68,6 +68,7 @@ use slug_loading_v2::package::StarlarkRuleImplementation;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::ObservedPathFrontierError;
 use slug_workspace_v2::PathObservationEpoch;
+use starlark_map::Equivalent;
 use starlark_map::small_map::SmallMap;
 use starlark_map::small_set::SmallSet;
 
@@ -85,6 +86,107 @@ enum QueryRepository {
     Unrouted,
     Apparent(Arc<ApparentRepoName>),
     Canonical,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct QueryLabelRef<'a> {
+    pub(crate) canonical: &'a CanonicalLabel,
+    repository: QueryRepositoryRef<'a>,
+}
+
+#[derive(Clone, Copy)]
+enum QueryRepositoryRef<'a> {
+    Unrouted,
+    Apparent(&'a Arc<ApparentRepoName>),
+    Canonical,
+}
+
+impl<'a> QueryLabelRef<'a> {
+    pub(crate) fn from_parts(
+        canonical: &'a CanonicalLabel,
+        apparent: Option<&'a Arc<ApparentRepoName>>,
+    ) -> Self {
+        let repository = match apparent {
+            Some(name) => QueryRepositoryRef::Apparent(name),
+            None if canonical.package().repo().is_root() => QueryRepositoryRef::Unrouted,
+            None => QueryRepositoryRef::Canonical,
+        };
+        Self {
+            canonical,
+            repository,
+        }
+    }
+
+    pub(crate) fn apparent_owner(self) -> Option<&'a Arc<ApparentRepoName>> {
+        match self.repository {
+            QueryRepositoryRef::Apparent(name) => Some(name),
+            QueryRepositoryRef::Unrouted | QueryRepositoryRef::Canonical => None,
+        }
+    }
+
+    pub(crate) fn is_root_repository(self) -> bool {
+        self.canonical.package().repo().is_root()
+    }
+
+    pub(crate) fn package(self) -> &'a str {
+        self.canonical.package().package().as_str()
+    }
+
+    pub(crate) fn target(self) -> &'a str {
+        self.canonical.target().as_str()
+    }
+
+    pub(crate) fn receipt_routing(self) -> (&'a CanonicalLabel, u32, Option<&'a str>) {
+        match self.repository {
+            QueryRepositoryRef::Unrouted => (self.canonical, 1, None),
+            QueryRepositoryRef::Apparent(repo) => (self.canonical, 2, Some(repo.as_str())),
+            QueryRepositoryRef::Canonical => (self.canonical, 3, None),
+        }
+    }
+    pub(crate) fn owner_ref(self) -> Result<QueryPackageRef<'a>, QueryError> {
+        let canonical_repo = self.canonical.package().repo();
+        let package = self.canonical.package().package();
+        match (canonical_repo.is_root(), self.repository) {
+            (true, QueryRepositoryRef::Unrouted) => Ok(QueryPackageRef {
+                canonical_repo: None,
+                apparent_repo: None,
+                package,
+            }),
+            (false, QueryRepositoryRef::Apparent(apparent_repo)) if !apparent_repo.is_root() => {
+                Ok(QueryPackageRef {
+                    canonical_repo: Some(canonical_repo),
+                    apparent_repo: Some(apparent_repo),
+                    package,
+                })
+            }
+            (false, QueryRepositoryRef::Canonical) => Ok(QueryPackageRef {
+                canonical_repo: Some(canonical_repo),
+                apparent_repo: None,
+                package,
+            }),
+            (true, _) => Err(QueryError::evaluation(format!(
+                "root query label unexpectedly retained an external repository route: {self}",
+            ))),
+            (false, QueryRepositoryRef::Unrouted) => Err(QueryError::evaluation(format!(
+                "external query label lost its repository route: {self}",
+            ))),
+            (false, QueryRepositoryRef::Apparent(_)) => Err(QueryError::evaluation(format!(
+                "external query label retained the root apparent repository route: {self}",
+            ))),
+        }
+    }
+}
+
+impl Hash for QueryLabelRef<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.canonical.hash(state);
+    }
+}
+
+impl Equivalent<QueryLabel> for QueryLabelRef<'_> {
+    fn equivalent(&self, key: &QueryLabel) -> bool {
+        self.canonical == key.canonical.as_ref()
+    }
 }
 
 impl PartialEq for QueryLabel {
@@ -213,35 +315,18 @@ impl QueryLabel {
     }
 
     pub(crate) fn owner_ref(&self) -> Result<QueryPackageRef<'_>, QueryError> {
-        let canonical_repo = self.canonical.package().repo();
-        let package = self.canonical.package().package();
-        match (canonical_repo.is_root(), &self.repository) {
-            (true, QueryRepository::Unrouted) => Ok(QueryPackageRef {
-                canonical_repo: None,
-                apparent_repo: None,
-                package,
-            }),
-            (false, QueryRepository::Apparent(apparent_repo)) if !apparent_repo.is_root() => {
-                Ok(QueryPackageRef {
-                    canonical_repo: Some(canonical_repo),
-                    apparent_repo: Some(apparent_repo),
-                    package,
-                })
-            }
-            (false, QueryRepository::Canonical) => Ok(QueryPackageRef {
-                canonical_repo: Some(canonical_repo),
-                apparent_repo: None,
-                package,
-            }),
-            (true, _) => Err(QueryError::evaluation(format!(
-                "root query label unexpectedly retained an external repository route: {self}",
-            ))),
-            (false, QueryRepository::Unrouted) => Err(QueryError::evaluation(format!(
-                "external query label lost its repository route: {self}",
-            ))),
-            (false, QueryRepository::Apparent(_)) => Err(QueryError::evaluation(format!(
-                "external query label retained the root apparent repository route: {self}",
-            ))),
+        self.borrowed().owner_ref()
+    }
+
+    pub(crate) fn borrowed(&self) -> QueryLabelRef<'_> {
+        let repository = match &self.repository {
+            QueryRepository::Unrouted => QueryRepositoryRef::Unrouted,
+            QueryRepository::Apparent(name) => QueryRepositoryRef::Apparent(name),
+            QueryRepository::Canonical => QueryRepositoryRef::Canonical,
+        };
+        QueryLabelRef {
+            canonical: &self.canonical,
+            repository,
         }
     }
 
@@ -297,47 +382,8 @@ impl QueryLabel {
         self.canonical.package().repo().is_root()
     }
 
-    /// The unshared row debit and independently shareable name allocations.
-    /// Returned addresses remain usable only while this label is retained.
-    pub(crate) fn cursor_storage(&self) -> Option<(usize, [Option<(usize, usize)>; 3])> {
-        self.owner_ref().ok()?;
-        let arc_header = std::mem::size_of::<[usize; 2]>();
-        let package = self.canonical.package();
-        let repo = package.repo();
-        let path = package.package();
-        let apparent = match &self.repository {
-            QueryRepository::Apparent(name) => Some((
-                Arc::as_ptr(name) as usize,
-                (arc_header + std::mem::size_of::<ApparentRepoName>())
-                    .checked_add(name.retained_capacity_bytes())?,
-            )),
-            _ => None,
-        };
-        let unshared = (arc_header + std::mem::size_of::<CanonicalLabel>())
-            .checked_add(self.canonical.target().retained_capacity_bytes())?
-            .checked_add(
-                self.canonical
-                    .mapping_id()
-                    .map_or(0, |mapping| mapping.retained_capacity_bytes()),
-            )?;
-        Some((
-            unshared,
-            [
-                repo.storage_identity()
-                    .map(|id| (id, repo.retained_capacity_bytes())),
-                path.storage_identity()
-                    .map(|id| (id, path.retained_capacity_bytes())),
-                apparent,
-            ],
-        ))
-    }
-
     pub(crate) fn receipt_routing(&self) -> (&CanonicalLabel, u32, Option<&str>) {
-        match &self.repository {
-            QueryRepository::Unrouted => (&self.canonical, 1, None),
-            QueryRepository::Apparent(repo) => (&self.canonical, 2, Some(repo.as_str())),
-            QueryRepository::Canonical => (&self.canonical, 3, None),
-        }
+        self.borrowed().receipt_routing()
     }
 
     pub(crate) fn output_label(&self) -> CompactString {
@@ -381,6 +427,12 @@ impl QueryLabel {
 }
 
 impl fmt::Display for QueryLabel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.borrowed(), f)
+    }
+}
+
+impl fmt::Display for QueryLabelRef<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_root_repository() {
             write!(f, "//{}:{}", self.package(), self.target())
