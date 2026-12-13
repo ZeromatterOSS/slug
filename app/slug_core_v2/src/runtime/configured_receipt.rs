@@ -1826,6 +1826,7 @@ fn cquery_receipt(
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
+    let mut has_sealed_rust_payload = false;
     let mut provider_omissions = ProviderOmissions::default();
     let mut native_payloads = native_payloads::NativePayloads::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
@@ -1890,10 +1891,11 @@ fn cquery_receipt(
             }
             // Admit this supplemental subgraph after the existing original
             // proofs have finished using the shared occurrence resolver.
-            if (sealed_crate_fields::is_selected_link_payload(identity)
-                || sealed_crate_fields::is_selected_rust_payload(identity))
-                && matches!(provider, ProviderValue::Occurrence(_))
+            let rust_payload = sealed_crate_fields::is_selected_rust_payload(identity);
+            if let ProviderValue::Occurrence(provider) = provider
+                && (rust_payload || sealed_crate_fields::is_selected_link_payload(identity))
             {
+                has_sealed_rust_payload |= rust_payload && provider.original_origin().is_some();
                 continue;
             }
             if provider_identities
@@ -2073,8 +2075,16 @@ fn cquery_receipt(
         CQUERY_VISITS.saturating_sub(visits + required_tail.iter().map(|row| row.visits).sum::<usize>()),
         CQUERY_BYTES.saturating_sub(bytes + required_tail.iter().map(|row| row.encoded_bytes).sum::<usize>()),
     );
+    if has_sealed_rust_payload {
+        sealed_crate_fields
+            .reserve_selected_rust_shape_work()
+            .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+    }
     let mut proof_work = [[0; 3]; 3];
     for (checkpoint, dep_info) in [false, true].into_iter().enumerate() {
+        if dep_info {
+            sealed_crate_fields.release_selected_rust_shape_work();
+        }
         proof_work[checkpoint] = sealed_crate_fields.proof_work();
         for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {

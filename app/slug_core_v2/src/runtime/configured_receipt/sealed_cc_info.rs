@@ -473,6 +473,7 @@ struct Frame {
 pub(super) struct CcInfos {
     nodes: Definitions,
     work: usize,
+    rust_shape_reserved: usize,
     writer_refusal: Option<&'static str>,
 }
 
@@ -483,7 +484,20 @@ fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
 
 impl CcInfos {
     pub(super) fn proof_work(&self) -> [usize; 2] {
-        [MAX_WORK - self.work, self.nodes.len()]
+        [MAX_WORK - self.work - self.rust_shape_reserved, self.nodes.len()]
+    }
+
+    // Both admitted families use the same definition/alias tables. Reserve
+    // half the existing shape work for the later Rust pass, and let it also
+    // use whatever work the C++/allocator pass leaves.
+    pub(super) fn reserve_rust_shape(&mut self) {
+        debug_assert_eq!(self.rust_shape_reserved, 0);
+        self.rust_shape_reserved = self.work.min(MAX_WORK / 2);
+        self.work -= self.rust_shape_reserved;
+    }
+
+    pub(super) fn release_rust_shape(&mut self) {
+        self.work += std::mem::take(&mut self.rust_shape_reserved);
     }
 
     pub(super) fn optional_writer_exhausted(&self) -> bool {
@@ -504,6 +518,7 @@ impl CcInfos {
         Ok(Self {
             nodes: Definitions::with_capacity(MAX_NODES),
             work: MAX_WORK,
+            rust_shape_reserved: 0,
             writer_refusal: None,
         })
     }
@@ -1106,4 +1121,22 @@ fn header_files(header: &CcHeaderInfo) -> [&[AnalysisArtifact]; 8] {
         &model.textual_headers,
         &model.separate_module_headers,
     ]
+}
+
+#[cfg(test)]
+#[test]
+fn rust_shape_reservation_preserves_late_work_and_exact_shared_cap() {
+    let mut joint = CcInfos::new().unwrap();
+    joint.reserve_rust_shape();
+    assert_eq!(joint.proof_work(), [0, 0]);
+    assert_eq!(take_work(&mut joint.work, MAX_WORK / 2 + 1), Err(WALK_WORK));
+    take_work(&mut joint.work, MAX_WORK / 2 - 1).unwrap();
+    assert_eq!(joint.proof_work(), [MAX_WORK / 2 - 1, 0]);
+
+    joint.release_rust_shape();
+    assert_eq!(joint.proof_work(), [MAX_WORK / 2 - 1, 0]);
+    take_work(&mut joint.work, MAX_WORK / 2 + 1).unwrap();
+    assert_eq!(joint.proof_work(), [MAX_WORK, 0]);
+    joint.release_rust_shape();
+    assert_eq!(take_work(&mut joint.work, 1), Err(WALK_WORK));
 }

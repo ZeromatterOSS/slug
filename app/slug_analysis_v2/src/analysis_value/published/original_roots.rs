@@ -1,5 +1,6 @@
 //! Keep a frozen anchor for each root that cannot be recovered from an earlier
 //! root's exact children. Logical slots and executable roots stay stable.
+use std::cell::Cell;
 use std::mem::size_of;
 use std::num::NonZeroU16;
 use std::ops::Range;
@@ -297,6 +298,114 @@ fn original_prefix_rejects_conflicting_earlier_carriers() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn receipt_original_prefix_keeps_paid_rows_on_work_refusal() {
+    use std::sync::Arc;
+
+    use starlark::environment::Module;
+    use starlark::values::tuple::AllocTuple;
+
+    const WORK: PublishedValueError =
+        PublishedValueError::Limit("receipt original occurrence work");
+    let module = Module::new();
+    let early = OwnedFrozenValue::alloc("first original");
+    let late = OwnedFrozenValue::alloc("later original");
+    let parent = |value: &OwnedFrozenValue| {
+        module
+            .heap()
+            .alloc(AllocTuple([value.owned_value(module.frozen_heap())]))
+    };
+    module.set_extra_value(
+        module
+            .heap()
+            .alloc(AllocTuple([parent(&early), parent(&late)])),
+    );
+    let roots = module.freeze().unwrap().owned_extra_value().unwrap();
+    let mut graph = PublishedValueArenaBuilder::new();
+    let first = graph.reserve().unwrap();
+    let first_child = graph.reserve().unwrap();
+    let second = graph.reserve().unwrap();
+    let second_child = graph.reserve().unwrap();
+    for (parent, child, text) in [
+        (first, first_child, "first original"),
+        (second, second_child, "later original"),
+    ] {
+        let edges = graph.compact_edges(&[PublishedEdge::Local(child)]).unwrap();
+        graph.set_node(parent, PublishedNode::Tuple(edges)).unwrap();
+        let leaf = graph.string_leaf(text).unwrap();
+        graph.set_node(child, leaf).unwrap();
+        for id in [parent, child] {
+            graph
+                .set_original_slot(id, PublishedRootSlot::new(id.index()).unwrap())
+                .unwrap();
+        }
+    }
+    let mut blocks = Vec::new();
+    RootBlock::omit_sparse(&mut blocks, first_child.index());
+    RootBlock::omit_sparse(&mut blocks, second_child.index());
+    let layout = RootLayout {
+        omitted: 2,
+        blocks: blocks.into_boxed_slice(),
+        sparse: true,
+    };
+    let originals =
+        super::StarlarkPublishedOriginals::with_layout(roots, layout, Arc::new([])).unwrap();
+    let arena = graph.seal(Arc::new(originals)).unwrap();
+
+    let charge = |remaining: &mut usize, work| {
+        *remaining = remaining.checked_sub(work).ok_or(WORK)?;
+        Ok(())
+    };
+    let mut remaining = 8;
+    let mut prefix = arena
+        .originals()
+        .occurrence_prefix(&arena, &mut |work, _| charge(&mut remaining, work))
+        .unwrap()
+        .unwrap();
+    let first_child = arena.value(first_child).unwrap();
+    let second_child = arena.value(second_child).unwrap();
+    let first_key = prefix
+        .omitted_occurrence(&first_child, &mut |work| charge(&mut remaining, work))
+        .unwrap();
+    assert_eq!(
+        first_key,
+        early.value().unpack_frozen().unwrap().occurrence_key()
+    );
+    assert_eq!(remaining, 4);
+
+    // The first leaf row succeeds and the later carrier's row is charged,
+    // but the phase allowance cannot admit its first child visit.
+    let mut allowance = 2usize;
+    assert!(matches!(
+        prefix.omitted_occurrence(&second_child, &mut |work| {
+            let next = allowance.checked_sub(work).ok_or(WORK)?;
+            charge(&mut remaining, work)?;
+            allowance = next;
+            Ok(())
+        }),
+        Err(PublishedValueError::Limit(
+            "receipt original occurrence work"
+        ))
+    ));
+    assert_eq!(allowance, 0);
+    assert_eq!(remaining, 2);
+    assert_eq!(
+        prefix
+            .omitted_occurrence(&first_child, &mut |_| unreachable!())
+            .unwrap(),
+        first_key
+    );
+
+    // Only the uncommitted carrier is retried. Its row and child consume
+    // the remaining global work exactly.
+    let key = prefix
+        .omitted_occurrence(&second_child, &mut |work| charge(&mut remaining, work))
+        .unwrap();
+    assert_eq!(key, late.value().unpack_frozen().unwrap().occurrence_key());
+    assert_eq!(remaining, 0);
+}
+
 /// Temporary evidence for one logical original slot. Each omitted original has
 /// one earlier row whose frozen value exposes that exact child occurrence.
 #[derive(Clone, Copy)]
@@ -559,12 +668,12 @@ impl DecodedOriginals {
         &mut self,
         arena: &PublishedValueArena,
         binding: &super::StarlarkPublishedOriginals,
-        rows: Range<usize>,
+        mut rows: Range<usize>,
         charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
     ) -> Result<(), ReplayError> {
         let end = rows.end;
         self.next_row = None;
-        decode_rows::<false>(arena, binding, rows, &mut self.slots, charge)?;
+        decode_rows::<false, false>(arena, binding, &mut rows, &mut self.slots, charge)?;
         self.next_row = Some(end);
         Ok(())
     }
@@ -726,20 +835,36 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
         let end = value.node_id().index();
         let start = self.decoded.next_row.ok_or(INVALID)?;
         if start < end {
-            charge_work(end - start)?;
+            let mut rows = start..end;
             let mut refusal = None;
-            let decoded = self
-                .decoded
-                .extend(arena, binding, start..end, &mut |work, _| {
+            let decoded = decode_rows::<false, true>(
+                arena,
+                binding,
+                &mut rows,
+                &mut self.decoded.slots,
+                &mut |work, _| {
                     charge_work(work).map_err(|error| {
                         refusal = Some(error);
                         ReplayError::Limit(ExecutionLimit::Work)
                     })
-                });
-            if decoded.is_err() {
-                let error = refusal.unwrap_or(INVALID);
-                self.refusal = Some(error.clone());
-                return Err(error);
+                },
+            );
+            match (decoded, refusal) {
+                (Ok(()), None) => self.decoded.next_row = Some(rows.start),
+                (
+                    Err(ReplayError::Limit(ExecutionLimit::Work)),
+                    Some(error @ PublishedValueError::Limit(_)),
+                ) => {
+                    // No slot from the blocked row was changed. Keep the
+                    // previous rows and all work paid for the attempted row.
+                    self.decoded.next_row = Some(rows.start);
+                    return Err(error);
+                }
+                (_, refusal) => {
+                    let error = refusal.unwrap_or(INVALID);
+                    self.refusal = Some(error.clone());
+                    return Err(error);
+                }
             }
         }
         self.decoded
@@ -756,26 +881,32 @@ pub(super) fn decode(
     charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
 ) -> Result<Box<[Option<FrozenValue>]>, ReplayError> {
     let mut values = vec![None; binding.root_count].into_boxed_slice();
-    decode_rows::<true>(
+    decode_rows::<true, false>(
         arena,
         binding,
-        0..arena.local_nodes().len(),
+        &mut (0..arena.local_nodes().len()),
         &mut values,
         charge,
     )?;
     Ok(values)
 }
 
-fn decode_rows<const DENSE: bool>(
+fn decode_rows<const DENSE: bool, const RECEIPT: bool>(
     arena: &PublishedValueArena,
     binding: &super::StarlarkPublishedOriginals,
-    rows: Range<usize>,
+    rows: &mut Range<usize>,
     values: &mut [Option<FrozenValue>],
     charge: &mut impl FnMut(usize, usize) -> Result<(), ReplayError>,
 ) -> Result<(), ReplayError> {
     let anchors = TupleRef::from_value(binding.roots.value()).expect("checked frozen tuple");
     for (id, row) in arena.local_nodes().skip(rows.start).take(rows.len()) {
+        if RECEIPT {
+            charge(1, 0)?;
+        }
         let Some(slot) = arena.original_slot(id).map(PublishedRootSlot::index) else {
+            if RECEIPT {
+                rows.start = id.index() + 1;
+            }
             continue;
         };
         let parent = match binding.layout.position(slot) {
@@ -793,7 +924,21 @@ fn decode_rows<const DENSE: bool>(
         if DENSE {
             values[slot] = Some(frozen);
         }
-        visit_children(arena, row, parent, charge, |edge, child, _| {
+        // Charges must precede child callbacks for the receipt to leave
+        // this row pending without retaining any partial writes.
+        let visiting = Cell::new(false);
+        let mut pay_row = |work, bytes| {
+            if RECEIPT && visiting.get() {
+                return Err("receipt replay charged after visiting a child"
+                    .to_owned()
+                    .into());
+            }
+            charge(work, bytes)
+        };
+        visit_children(arena, row, parent, &mut pay_row, |edge, child, _| {
+            if RECEIPT {
+                visiting.set(true);
+            }
             let PublishedEdge::Local(id) = edge else {
                 return Ok(());
             };
@@ -815,6 +960,9 @@ fn decode_rows<const DENSE: bool>(
             }
             Ok(())
         })?;
+        if RECEIPT {
+            rows.start = id.index() + 1;
+        }
     }
     Ok(())
 }

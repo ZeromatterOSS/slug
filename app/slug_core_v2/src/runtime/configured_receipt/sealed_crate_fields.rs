@@ -153,6 +153,20 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
+    pub(super) fn reserve_selected_rust_shape_work(&mut self) -> Result<(), GraphReceiptError> {
+        if self.1.is_none() {
+            self.1 = Some(cc_info::CcInfos::new()?);
+        }
+        self.1.as_mut().expect("admitted joint proof").reserve_rust_shape();
+        Ok(())
+    }
+
+    pub(super) fn release_selected_rust_shape_work(&mut self) {
+        if let Some(joint) = &mut self.1 {
+            joint.release_rust_shape();
+        }
+    }
+
     pub(super) fn proof_work(&self) -> [usize; 3] {
         let original = self
             .0
