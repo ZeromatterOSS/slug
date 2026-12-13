@@ -12,17 +12,18 @@ The same image matches all 18,006 configured nodes and 68,895 edges across
 five configurations. Independent evidence pairs 4,027 action declarations
 and their input memberships, with exact RepoMappingManifest bytes.
 
-The Cquery receipt has 2,933 provider omissions, down from 3,025. DepInfo
-omissions fall from 967 to 887, with 885 at the definition limit and zero
-at the traversal limit. The late pass uses 55,746 visits and 6,143
-definitions with zero index rebuilds. Source Target proof covers 48 fields
-with 813 pending.
+The `75b8afd10` Cquery receipt has 2,933 omissions, including 887 DepInfo.
+The 6,144-definition frontier uses 55,746 visits and commits 6,143 definitions
+with zero index rebuilds. The wider trial at `4cff7bc68` reproduces stdout
+but spends 21,111 visits on one rebuild and regresses to 3,002 omissions.
+All 74 allocator refusals are ordinal limits. Source Target proof covers 48
+fields with 813 pending.
 
-Retained Aquery clears Archive preflight and stops in trusted Archive
-initialization at 395.36 s. The Host mirror table needs 416 bytes with
-371 free. Both lanes retire and restore the original output root.
-Close the remaining provider and action-field proofs before qualifying the
-isolated REAPI fixed point.
+At `4cff7bc68`, retained Aquery clears Archive initialization and reaches
+trusted File index 1 at 393.84 s. The snapshot needs 22,332 bytes with
+22,171 free. Both scopes retire and restore the original output root.
+Keep accepted provider coverage while repairing the index and snapshot
+custody, then qualify full action fields and the isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
