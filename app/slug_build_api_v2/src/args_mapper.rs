@@ -156,12 +156,59 @@ pub enum RetainedArgsInputs {
     /// with callable captures and providers after the evaluator closes.
     Sequence(Arc<[AnalysisValue]>),
     Depset(AnalysisDepset),
+    PublishedDepset(RetainedPublishedArgsDepset),
 }
+
+/// A mapped input whose projected depset and original share one validated value.
+#[derive(Debug, Clone, Allocative)]
+pub struct RetainedPublishedArgsDepset(AnalysisValue);
+
+impl RetainedPublishedArgsDepset {
+    pub fn depset(&self) -> &AnalysisDepset {
+        let AnalysisValueKind::Depset(depset) = self.0.kind() else {
+            unreachable!("retained published Args depset")
+        };
+        depset
+    }
+
+    pub fn original(&self) -> &PublishedValueRef {
+        self.0
+            .original_origin()
+            .expect("published Args depset origin")
+    }
+}
+
 impl RetainedArgsInputs {
+    /// Retain the exact original already authenticated by the projection.
+    pub fn from_projected_depset(value: AnalysisValue) -> Option<Self> {
+        let AnalysisValueKind::Depset(depset) = value.kind() else {
+            return None;
+        };
+        let Some(original) = value.original_origin() else {
+            return Some(Self::Depset(depset.clone()));
+        };
+        // A generic native projection can match equal values. Require the
+        // exact sealed native backing when retaining its original for Args.
+        let exact = match original.node() {
+            crate::PublishedNode::Depset(_) => true,
+            crate::PublishedNode::Native(atom) => matches!(
+                atom.value().kind(),
+                AnalysisValueKind::Depset(sealed) if depset.pointer() == sealed.pointer()
+            ),
+            _ => false,
+        };
+        if exact {
+            Some(Self::PublishedDepset(RetainedPublishedArgsDepset(value)))
+        } else {
+            Some(Self::Depset(depset.clone()))
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         match self {
             Self::Sequence(s) => s.is_empty(),
             Self::Depset(s) => s.is_empty(),
+            Self::PublishedDepset(s) => s.depset().is_empty(),
         }
     }
     pub fn values(&self) -> Result<Vec<AnalysisValue>, ArgsExpansionError> {
@@ -191,6 +238,7 @@ impl RetainedArgsInputs {
                 }
             }
             Self::Depset(s) => s.visit(add)?,
+            Self::PublishedDepset(s) => s.depset().visit(add)?,
         }
         Ok((values, budget.bytes()))
     }
@@ -203,6 +251,10 @@ impl RetainedArgsInputs {
                         .all(|(l, r)| l.publication_eq_with(r, state))
             }
             (Self::Depset(l), Self::Depset(r)) => l.publication_eq_with(r, state),
+            (Self::PublishedDepset(l), Self::PublishedDepset(r)) => {
+                l.depset().publication_eq_with(r.depset(), state)
+                    && l.original().publication_eq_with(r.original(), state)
+            }
             _ => false,
         }
     }

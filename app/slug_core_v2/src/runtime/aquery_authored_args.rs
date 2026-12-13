@@ -225,7 +225,7 @@ fn write_vector(
                         omission.note(BlockedRecipe::MappedSequence);
                         value.present(|value| value.u64(values.len() as u64))
                     }
-                    RetainedArgsInputs::Depset(_) => {
+                    RetainedArgsInputs::Depset(_) | RetainedArgsInputs::PublishedDepset(_) => {
                         omission.note(BlockedRecipe::MappedDepset);
                         value.absent()
                     }

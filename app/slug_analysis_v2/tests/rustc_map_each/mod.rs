@@ -510,6 +510,11 @@ async fn pinned_rustc_file_dirnames_preserve_order_and_generated_root() {
 
 #[tokio::test]
 async fn pinned_rustc_dependencies_select_aliases_metadata_and_restore() {
+    use slug_build_api_v2::RetainedArgCall;
+    use slug_build_api_v2::RetainedArgsInputs;
+    use slug_build_api_v2::RetainedVectorSource;
+    use slug_build_api_v2::published_value::PublishedNode;
+
     let workspace = workspace();
     let files = [
         "deps/a/liba.rlib",
@@ -582,6 +587,31 @@ async fn pinned_rustc_dependencies_select_aliases_metadata_and_restore() {
         else {
             panic!("missing rustc Args")
         };
+        let search_dirs = rustc.recipe().calls().iter().find_map(|call| match call {
+            RetainedArgCall::AddAll(vector)
+                if vector.options().format_each.as_deref() == Some("-Ldependency=%s") =>
+            {
+                Some(vector.source())
+            }
+            _ => None,
+        });
+        let Some(RetainedVectorSource::Mapped {
+            inputs: RetainedArgsInputs::PublishedDepset(input),
+            ..
+        }) = search_dirs
+        else {
+            panic!("missing retained transitive-crate mapper input");
+        };
+        let original = input.original();
+        let PublishedNode::Depset(set) = original.node() else {
+            panic!("missing original evaluator depset");
+        };
+        assert!(original.original_slot().is_some());
+        assert!(input.depset().occurrence().shares_with(&set.occurrence));
+        let edges = original.arena().depset_inputs(set).unwrap();
+        assert_eq!(edges.len(), 2);
+        assert!(edges.iter().any(|edge| edge.is_transitive()));
+        assert!(edges.iter().any(|edge| !edge.is_transitive()));
         let text = rustc.recipe().render_write_content().unwrap();
         for flag in expected {
             assert!(text.contains(&format!("\n{flag}\n")), "{text}");

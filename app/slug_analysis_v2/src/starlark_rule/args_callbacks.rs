@@ -512,10 +512,8 @@ impl FrozenPublisher {
                 ),
                 DraftInputs::Depset(id) => {
                     let value = self.value(id).map_err(anyhow::Error::msg)?;
-                    let AnalysisValueKind::Depset(value) = value.kind() else {
-                        anyhow::bail!("callback input is not a depset");
-                    };
-                    RetainedArgsInputs::Depset(value.clone())
+                    RetainedArgsInputs::from_projected_depset(value)
+                        .ok_or_else(|| anyhow::anyhow!("callback input is not a depset"))?
                 }
             };
             Ok(RetainedVectorArg::new(

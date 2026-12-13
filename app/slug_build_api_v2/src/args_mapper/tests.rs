@@ -131,6 +131,96 @@ fn input_capture_native_container_aliases_share_one_publication_state() {
 }
 
 #[test]
+fn mapped_depset_unproved_native_origin_keeps_expansion() {
+    use crate::DepsetOrder;
+    use crate::PublishedNode;
+    use crate::PublishedRootSlot;
+    use crate::PublishedValueArenaBuilder;
+
+    let sealed = AnalysisDepset::new(
+        DepsetOrder::Default,
+        vec![AnalysisValue::string("sealed")],
+        Vec::new(),
+    )
+    .unwrap();
+    let projected = AnalysisDepset::new_with_occurrence(
+        sealed.occurrence(),
+        sealed.order(),
+        vec![AnalysisValue::string("projected")],
+        Vec::new(),
+    )
+    .unwrap();
+    assert_ne!(sealed.node_identity(), projected.node_identity());
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    let root = builder.reserve().unwrap();
+    let atom = builder.depset_atom_borrowed(&sealed).unwrap();
+    builder.set_node(root, PublishedNode::Native(atom)).unwrap();
+    builder
+        .set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+        .unwrap();
+    let original = builder
+        .seal(Arc::new(TestOriginals(1)))
+        .unwrap()
+        .value(root)
+        .unwrap();
+    let input = AnalysisValue::with_original_origin(AnalysisValue::depset(projected), original)
+        .unwrap();
+    let retained = RetainedArgsInputs::from_projected_depset(input).unwrap();
+    assert!(matches!(&retained, RetainedArgsInputs::Depset(_)));
+    assert_eq!(retained.values().unwrap(), [AnalysisValue::string("projected")]);
+}
+
+#[test]
+fn mapped_depset_preserves_its_original_alias_across_inputs() {
+    use crate::AnalysisValueType;
+    use crate::DepsetOrder;
+    use crate::PublishedRootSlot;
+    use crate::PublishedValueArenaBuilder;
+
+    let make = || {
+        let depset = AnalysisDepset::empty(DepsetOrder::Default);
+        let mut builder = PublishedValueArenaBuilder::new();
+        let root = builder.reserve().unwrap();
+        builder
+            .set_depset(
+                root,
+                depset.order(),
+                AnalysisValueType::Empty,
+                depset.depth(),
+                depset.occurrence(),
+                &[],
+            )
+            .unwrap();
+        builder
+            .set_original_slot(root, PublishedRootSlot::new(0).unwrap())
+            .unwrap();
+        let original = builder
+            .seal(Arc::new(TestOriginals(1)))
+            .unwrap()
+            .value(root)
+            .unwrap();
+        AnalysisValue::with_original_origin(AnalysisValue::depset(depset), original).unwrap()
+    };
+    let left = make();
+    let right = make();
+    let independent = make();
+    let left_depset = RetainedArgsInputs::from_projected_depset(left.clone()).unwrap();
+    let right_depset = RetainedArgsInputs::from_projected_depset(right.clone()).unwrap();
+    assert_eq!(
+        left_depset,
+        RetainedArgsInputs::from_projected_depset(independent.clone()).unwrap()
+    );
+    let left_seq = RetainedArgsInputs::Sequence(Arc::from([left]));
+    let right_seq = RetainedArgsInputs::Sequence(Arc::from([right]));
+    let split_seq = RetainedArgsInputs::Sequence(Arc::from([independent]));
+    let mut state = PublicationEqState::default();
+    assert!(left_depset.publication_eq_with(&right_depset, &mut state));
+    assert!(left_seq.publication_eq_with(&right_seq, &mut state));
+    assert!(!left_seq.publication_eq_with(&split_seq, &mut state));
+}
+
+#[test]
 fn args_projection_reuses_sealed_file_atoms_and_preserves_other_bindings() {
     use slug_configuration_v2::SlugConfiguration;
     use slug_configuration_v2::native::host::AutoCpuToken;

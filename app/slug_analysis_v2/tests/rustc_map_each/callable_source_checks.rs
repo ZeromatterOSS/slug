@@ -228,6 +228,15 @@ impl Check {
                         self.left_native.push(AnalysisValue::depset(l.clone()));
                         self.right_native.push(AnalysisValue::depset(r.clone()));
                     }
+                    (
+                        RetainedArgsInputs::PublishedDepset(l),
+                        RetainedArgsInputs::PublishedDepset(r),
+                    ) => {
+                        self.left_native
+                            .push(AnalysisValue::depset(l.depset().clone()));
+                        self.right_native
+                            .push(AnalysisValue::depset(r.depset().clone()));
+                    }
                     _ => panic!("mapped input kind changed"),
                 }
                 assert_eq!(lm.root(), rm.root());
