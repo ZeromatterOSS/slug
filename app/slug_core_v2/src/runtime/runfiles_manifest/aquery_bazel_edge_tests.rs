@@ -33,6 +33,8 @@ use super::edges::SourceSymlink;
 use super::inventory;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::repo_mapping;
+#[cfg(feature = "installed-cquery-diagnostic")]
+use super::rustc_crate_root;
 
 const MAX_GRAPH_BYTES: usize = 16 << 20;
 
@@ -568,14 +570,15 @@ pub(super) fn collect_bazel_edges_with_configurations(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<EdgeGraph, String> {
-    collect_bazel_projection(bytes, false, configuration_tokens, None, None).map(|(graph, _)| graph)
+    collect_bazel_projection(bytes, false, configuration_tokens, None, None, None)
+        .map(|(graph, _)| graph)
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) fn collect_bazel_cargo_fields(
     bytes: &[u8],
 ) -> Result<(EdgeGraph, Result<cargo_fields::CapturedSpawnFields, String>), String> {
-    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None)?;
+    let (graph, capture) = collect_bazel_projection(bytes, true, None, None, None, None)?;
     Ok((
         graph,
         capture.unwrap_or_else(|| Err("Bazel cache-leaf target action is absent".into())),
@@ -590,7 +593,8 @@ pub(super) fn collect_bazel_repo_mapping(
     bytes: &[u8],
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<(EdgeGraph, RepoMappingCapture), String> {
-    let (graph, manifest, _) = collect_bazel_file_fields(bytes, configuration_tokens, true, false)?;
+    let (graph, manifest, _) =
+        collect_bazel_file_fields(bytes, configuration_tokens, true, false, None)?;
     Ok((
         graph,
         manifest.expect("repository mapping capture requested"),
@@ -636,6 +640,7 @@ pub(super) fn collect_bazel_file_fields(
     configuration_tokens: Option<&mut ConfigurationTokens>,
     compare_manifest: bool,
     compare_file_write: bool,
+    crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -652,6 +657,7 @@ pub(super) fn collect_bazel_file_fields(
         configuration_tokens,
         compare_manifest.then_some(&mut manifest),
         file_write.as_mut(),
+        crate_root,
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
@@ -752,6 +758,7 @@ fn collect_bazel_projection(
     configuration_tokens: Option<&mut ConfigurationTokens>,
     mut manifest: Option<&mut Option<RepoMappingCapture>>,
     mut file_write: Option<&mut FileWriteCapture>,
+    mut crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -909,7 +916,7 @@ fn collect_bazel_projection(
     let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
     let mut file_write_bytes_left = 1 << 20;
-    for (ordinal, (raw, action)) in originals.into_iter().zip(&mut actions).enumerate() {
+    for (ordinal, (raw, action)) in originals.iter().copied().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
             &index.sets,
@@ -917,6 +924,24 @@ fn collect_bazel_projection(
             MAX_ACTION_INPUT_MEMBERSHIPS,
             |work| debit(&mut work_left, work, "Bazel edge input work limit"),
         )?;
+        if let Some(capture) = crate_root.as_deref_mut()
+            && action.owner == rustc_crate_root::OWNER
+            && action.family == "Rustc"
+            && action.role == inventory::ConfigurationRole::Target
+            && let Some(coordinates) = capture_rustc_crate_root(
+                raw,
+                ordinal,
+                &index,
+                &raw_inputs,
+                &originals,
+                &producers,
+                capture.witness,
+                &mut work_left,
+            )?
+            && capture.coordinates.replace(coordinates).is_some()
+        {
+            return Err("ambiguous Bazel Rustc crate-root action".into());
+        }
         let mut inputs = Vec::new();
         let mut source_inputs = Vec::new();
         let mut only_input_source = None;
@@ -1048,6 +1073,78 @@ fn collect_bazel_projection(
         },
         capture,
     ))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[allow(clippy::too_many_arguments)]
+fn capture_rustc_crate_root(
+    rustc: &Value,
+    action: usize,
+    index: &BazelGraph<'_>,
+    inputs: &HashSet<u32>,
+    originals: &[&Value],
+    producers: &HashMap<u32, (usize, usize)>,
+    witness: &rustc_crate_root::BazelWitness<'_>,
+    work_left: &mut usize,
+) -> Result<Option<rustc_crate_root::Coordinates>, String> {
+    let mut path = |artifact_id| {
+        let artifact = lookup(&index.artifacts, artifact_id, "artifact")?;
+        let components = metered_artifact_components(
+            &index.fragments,
+            id(&artifact["pathFragmentId"])?,
+            inventory::MAX_PATH_BYTES,
+            || debit(work_left, 1, "Bazel crate-root fragment work limit"),
+        )?;
+        Ok::<_, String>((components, flag(artifact, "isTreeArtifact")?))
+    };
+    let Some(primary) = optional_id(rustc, "primaryOutputId")? else {
+        return Ok(None);
+    };
+    let (primary_path, tree) = path(primary)?;
+    if primary_path.join("/") != witness.primary {
+        return Ok(None);
+    }
+    if tree {
+        return Err("selected Bazel Rustc declares a tree primary".into());
+    }
+
+    let wrong_input = "selected Bazel Rustc lacks its exact crate-root input";
+    let mut selected = None;
+    for input in inputs {
+        let (components, tree) = path(*input)?;
+        if !witness.matches_word(&components.join("/")) {
+            continue;
+        }
+        let &(producer, output) = producers.get(input).ok_or(wrong_input)?;
+        let producer_row = originals[producer];
+        if tree
+            || text(producer_row, "mnemonic")? != "Symlink"
+            || producer_row["targetId"] != rustc["targetId"]
+            || producer_row["configurationId"] != rustc["configurationId"]
+        {
+            return Err(wrong_input.into());
+        }
+        let [sole] = rows(producer_row, "outputIds")? else {
+            return Err(wrong_input.into());
+        };
+        if id(sole)? != *input
+            || optional_id(producer_row, "primaryOutputId")? != Some(*input)
+            || producer_row.get("unresolvedSymlinkTarget").is_some()
+        {
+            return Err(wrong_input.into());
+        }
+        if selected
+            .replace(rustc_crate_root::Coordinates {
+                action,
+                producer,
+                output,
+            })
+            .is_some()
+        {
+            return Err("ambiguous Bazel Rustc crate-root input".into());
+        }
+    }
+    selected.map(Some).ok_or_else(|| wrong_input.into())
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -1550,6 +1647,71 @@ fn bazel_environment_defaults_only_omitted_values_to_empty() {
     ] {
         assert!(environment_pair(&pair).is_err());
     }
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_rustc_crate_root_refuses_another_input_id_at_the_same_path() {
+    use sha2::Digest;
+    let graph = serde_json::json!({
+        "actions": [
+            {"targetId": 1, "configurationId": 1, "mnemonic": "Symlink",
+             "inputDepSetIds": [1], "outputIds": [2], "primaryOutputId": 2},
+            {"targetId": 1, "configurationId": 1, "mnemonic": "Rustc",
+             "inputDepSetIds": [2], "outputIds": [3], "primaryOutputId": 3}
+        ],
+        "targets": [{"id": 1, "label": "//app/slug_cli_v2:slug"}],
+        "configuration": [{"id": 1, "checksum": "target"}],
+        "artifacts": [
+            {"id": 1, "pathFragmentId": 3}, {"id": 2, "pathFragmentId": 9},
+            {"id": 3, "pathFragmentId": 10}
+        ],
+        "depSetOfFiles": [
+            {"id": 1, "directArtifactIds": [1]}, {"id": 2, "directArtifactIds": [2]}
+        ],
+        "pathFragments": [
+            {"id": 1, "label": "app"}, {"id": 2, "label": "slug_cli_v2", "parentId": 1},
+            {"id": 3, "label": "bootstrap_main.rs", "parentId": 2},
+            {"id": 4, "label": "bazel-out"}, {"id": 5, "label": "opt", "parentId": 4},
+            {"id": 6, "label": "bin", "parentId": 5}, {"id": 7, "label": "app", "parentId": 6},
+            {"id": 8, "label": "slug_cli_v2", "parentId": 7},
+            {"id": 9, "label": "bootstrap_main.rs", "parentId": 8},
+            {"id": 10, "label": "slug", "parentId": 8}
+        ]
+    });
+    let bytes = serde_json::to_vec(&graph).unwrap();
+    let word = "bazel-out/opt/bin/app/slug_cli_v2/bootstrap_main.rs";
+    let witness_json = serde_json::json!({
+        "target": "//app/slug_cli_v2:slug", "runner": "local", "spawn_rows": 1,
+        "output_digest": format!("{}/4", "ef".repeat(32)),
+        "primary": "bazel-out/opt/bin/app/slug_cli_v2/slug",
+        "param_path": "bazel-out/opt/bin/app/slug_cli_v2/slug-0.params", "param_argv_index": 1,
+        "param_digest": format!("{}/{}", "a".repeat(64), word.len()+1), "param_lines": 1,
+        "param_first_word_digest": format!("{:x}/{}", sha2::Sha256::digest(word), word.len()),
+    });
+    let witness = rustc_crate_root::BazelWitness::read(&witness_json).unwrap();
+    let mut capture = rustc_crate_root::BazelCapture {
+        witness: &witness,
+        coordinates: None,
+    };
+    collect_bazel_file_fields(&bytes, None, false, false, Some(&mut capture)).unwrap();
+    assert_eq!(
+        capture.coordinates,
+        Some(rustc_crate_root::Coordinates {
+            action: 1,
+            producer: 0,
+            output: 0
+        })
+    );
+    let alternate = with_another_bazel_input_id(&bytes, "app/slug_cli_v2/bootstrap_main.rs");
+    capture.coordinates = None;
+    let error = collect_bazel_file_fields(&alternate, None, false, false, Some(&mut capture))
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "selected Bazel Rustc lacks its exact crate-root input"
+    );
 }
 
 #[test]

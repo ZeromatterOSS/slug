@@ -26,6 +26,9 @@ mod inventory;
 #[path = "aquery_repo_mapping_qualification.rs"]
 mod repo_mapping;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_rustc_crate_root.rs"]
+mod rustc_crate_root;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_slug_edges.rs"]
 mod slug_edges;
 
@@ -219,16 +222,28 @@ fn installed_production_generated_edges() {
                 .as_bool()
                 .expect("compare_file_write_fields must be a boolean")
         });
+    let crate_root = fixture
+        .get("rustc_crate_root")
+        .map(rustc_crate_root::Fixture::read)
+        .transpose()
+        .unwrap();
     assert!(
-        bootstrap || !(compare_manifest || compare_file_write),
-        "file action fields require the bootstrap profile"
+        bootstrap || !(compare_manifest || compare_file_write || crate_root.is_some()),
+        "action fields require the bootstrap profile"
     );
+    let mut bazel_crate_root = crate_root
+        .as_ref()
+        .map(|fixture| rustc_crate_root::BazelCapture {
+            witness: &fixture.bazel,
+            coordinates: None,
+        });
     let mut bazel_tokens = edges::ConfigurationTokens::default();
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
         compare_manifest,
         compare_file_write,
+        bazel_crate_root.as_mut(),
     )
     .unwrap();
     assert!(
@@ -289,6 +304,24 @@ fn installed_production_generated_edges() {
             serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
         };
         report["literal_file_write_fields"] = verdict;
+    }
+    if let Some((fixture, capture)) = crate_root.as_ref().zip(bazel_crate_root) {
+        report["rustc_crate_root"] = if report["configuration_pairs"].is_array()
+            && report["edges_equal"].as_bool() == Some(true)
+            && report["source_exec_paths"]["edges_equal"].as_bool() == Some(true)
+        {
+            fixture
+                .compare(
+                    evaluation,
+                    &bazel_graph,
+                    &slug_graph,
+                    &counterparts,
+                    capture.coordinates,
+                )
+                .unwrap_or_else(|error| serde_json::json!({"matched": false, "error": error}))
+        } else {
+            serde_json::json!({"matched": false, "error": "complete edge pairing unavailable"})
+        };
     }
     println!("\nSLUG_GENERATED_EDGE_REPORT {report}");
     if let Some(error) = error {

@@ -42,7 +42,8 @@ from .typed_graph_capture import (
     compare_graph_evidence, decode_crate_info_shapes, decode_crate_source_targets,
     decode_native_default_auxiliary,
     decode_graph_sidecar, decode_omission_samples,
-    decode_rustc_parameter_projection, rustc_parameter_matches,
+    decode_rustc_crate_root_projection, decode_rustc_parameter_projection,
+    rustc_parameter_matches,
 )
 
 
@@ -536,6 +537,17 @@ def graph_capture(run, repositories, configured, *, stage, report, typed=False, 
                         except ValueError as error:
                             row["rustc_parameter_projection_error"] = True
                             row["rustc_parameter_projection_reason"] = str(error)[-96:]
+                        declarations = row["typed"].get("sections", {}).get("aquery_declarations")
+                        try:
+                            crate_root = decode_rustc_crate_root_projection(
+                                result.stderr, declarations, row.get("rustc_parameter_projection"),
+                            )
+                        except ValueError as error:
+                            row["rustc_crate_root_projection_error"] = True
+                            row["rustc_crate_root_projection_reason"] = str(error)[-96:]
+                        else:
+                            if crate_root is not None:
+                                row["rustc_crate_root_projection"] = crate_root
                     try:
                         omissions = decode_omission_samples(result.stderr, verb)
                     except ValueError:

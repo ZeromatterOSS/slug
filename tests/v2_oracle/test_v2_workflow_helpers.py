@@ -572,6 +572,67 @@ class PublicBootstrapTest(unittest.TestCase):
             typed.decode_rustc_parameter_projection(terminal + refusal)
         self.assertEqual(typed.decode_sections(refusal, "aquery"), ({}, {}))
 
+    def test_rustc_crate_root_projection_binds_typed_aquery_without_adding_coverage(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        def line(key, value):
+            return json.dumps({key: value}, separators=(",", ":")).encode() + b"\n"
+
+        primary = "bazel-out/opt/bin/app/slug_cli_v2/slug"
+        parameter = {
+            "version": 1, "primary": primary, "path": f"{primary}-0.params",
+            "argument": 7, "digest": f"{'a' * 64}/12", "lines": 3, "argv_sha256": "b" * 64,
+        }
+        declaration = {
+            "version": 1, "verb": "aquery", "section": "aquery_declarations",
+            "sha256": "c" * 64, "rows": 11, "visits": 14, "encoded_bytes": 100,
+        }
+        root = {
+            "version": 1, "action_count": 5, "action": 4, "producer": 2, "output": 0,
+            "argument": 7, "param_digest": parameter["digest"],
+            "first_word_digest": f"{'d' * 64}/8", "declarations_sha256": declaration["sha256"],
+        }
+        prefix = line("slug_graph_receipt", declaration)
+        parameter_line = line("slug_rustc_parameter_projection", parameter)
+
+        def capture(stderr):
+            runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, b"graph", stderr))
+            return public_bootstrap.graph_capture(
+                runner, [], [], stage="stage1", report=mock.Mock(), typed=True, verbs=("aquery",),
+            )["aquery"]
+
+        legacy = capture(prefix + parameter_line)
+        self.assertNotIn("rustc_crate_root_projection", legacy)
+        self.assertNotIn("rustc_crate_root_projection_error", legacy)
+        root_line = line("slug_rustc_crate_root_projection", root)
+        observed = capture(prefix + parameter_line + root_line)
+        self.assertEqual(observed["rustc_crate_root_projection"], root)
+        self.assertEqual(observed["typed"], legacy["typed"])
+        self.assertFalse(public_bootstrap._complete_graph("aquery", observed))
+
+        for field, value in (
+            ("action", 5), ("producer", True), ("producer", 4), ("output", 1),
+            ("action_count", 6), ("argument", 8), ("param_digest", f"{'a' * 64}/13"),
+            ("declarations_sha256", "e" * 64), ("first_word_digest", f"{'d' * 64}/10"),
+        ):
+            with self.subTest(field=field, value=value):
+                invalid = line("slug_rustc_crate_root_projection", {**root, field: value})
+                self.assertTrue(
+                    capture(prefix + parameter_line + invalid)["rustc_crate_root_projection_error"]
+                )
+        missing_count = {key: value for key, value in root.items() if key != "action_count"}
+        for invalid in (
+            prefix + parameter_line + line("slug_rustc_crate_root_projection", missing_count),
+            prefix + parameter_line + root_line * 2,
+            prefix + root_line,
+            parameter_line + root_line,
+        ):
+            with self.subTest(stderr=invalid[:28]):
+                result = capture(invalid)
+                self.assertNotIn("rustc_crate_root_projection", result)
+                self.assertTrue(result["rustc_crate_root_projection_error"])
+                self.assertFalse(public_bootstrap._complete_graph("aquery", result))
+
     def test_action_components_report_changed_slots_and_selected_root(self) -> None:
         from tools.v2_oracle.bootstrap_action_witness import compare_components, summarize_components
 

@@ -12,6 +12,7 @@ NO_CONFIG_PREFIX = b'{"slug_cquery_no_config":'
 CQUERY_REFUSAL_COVERAGE = "configured_graph_receipt_unprojected"
 RUSTC_PARAMETER_PREFIX = b'{"slug_rustc_parameter_projection":'
 RUSTC_PARAMETER_COVERAGE_PREFIX = b'{"slug_rustc_parameter_coverage":'
+RUSTC_CRATE_ROOT_PREFIX = b'{"slug_rustc_crate_root_projection":'
 RUSTC_PARAMETER_REFUSALS = {
     "selected_rustc_missing", "ambiguous_selected_rustc", "segment_offsets_unavailable",
     "forced_multiline_unavailable", "action_count_mismatch",
@@ -170,6 +171,60 @@ def decode_rustc_parameter_projection(stderr):
             or type(row["lines"]) is not int or not 0 < row["lines"] <= 65_536
             or not isinstance(row["argv_sha256"], str) or not SHA256.fullmatch(row["argv_sha256"])):
         raise ValueError("malformed Rustc parameter projection")
+    return row
+
+
+def decode_rustc_crate_root_projection(stderr, declaration, parameter):
+    record = None
+    for line in BytesIO(stderr):
+        if line.startswith(RUSTC_CRATE_ROOT_PREFIX):
+            if record is not None or len(line) > 1024:
+                raise ValueError("duplicate or oversized Rustc crate-root projection")
+            record = line
+    if record is None:
+        return None
+    envelope = json.loads(record, object_pairs_hook=_unique_object)
+    if set(envelope) != {"slug_rustc_crate_root_projection"}:
+        raise ValueError("invalid Rustc crate-root projection envelope")
+    row = envelope["slug_rustc_crate_root_projection"]
+    if (
+        not isinstance(row, dict)
+        or set(row) != {
+            "version", "action_count", "action", "producer", "output", "argument",
+            "param_digest", "first_word_digest", "declarations_sha256",
+        }
+        or type(row["version"]) is not int or row["version"] != 1
+        or type(row["action_count"]) is not int or not 2 <= row["action_count"] <= 8192
+        or any(type(row[key]) is not int or not 0 <= row[key] < row["action_count"]
+               for key in ("action", "producer"))
+        or row["action"] == row["producer"]
+        or type(row["output"]) is not int or row["output"] != 0
+        or type(row["argument"]) is not int
+        or not isinstance(row["declarations_sha256"], str)
+        or not SHA256.fullmatch(row["declarations_sha256"])
+        or not isinstance(row["first_word_digest"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}/[1-9][0-9]{0,3}", row["first_word_digest"])
+    ):
+        raise ValueError("malformed Rustc crate-root projection")
+    if (
+        declaration is None
+        or row["declarations_sha256"] != declaration["sha256"]
+        # Each action writes two rows. Further Runfiles DAG rows are not actions.
+        or 2 * row["action_count"] > declaration["rows"]
+    ):
+        raise ValueError("Rustc crate-root declaration binding differs")
+    if (
+        parameter is None
+        or row["argument"] != parameter["argument"]
+        or row["param_digest"] != parameter["digest"]
+    ):
+        raise ValueError("Rustc crate-root parameter binding differs")
+    first_word_bytes = int(row["first_word_digest"].split("/")[1])
+    if (
+        first_word_bytes > 4096
+        or first_word_bytes + parameter["lines"] > int(parameter["digest"].split("/")[1])
+    ):
+        raise ValueError("Rustc crate-root first word exceeds its bound")
     return row
 
 

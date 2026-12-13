@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use compact_str::CompactString;
+use sha2::Digest;
+use sha2::Sha256;
 use slug_analysis_v2::ConfiguredAction;
 use slug_analysis_v2::ConfiguredCppCompileActionView;
 use slug_build_api_v2::ActionKind;
@@ -14,9 +16,15 @@ use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::ActionOutputMetadata;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisConfiguredTargetKey;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::CallableNode;
 use slug_build_api_v2::CppCompileConstruction;
 use slug_build_api_v2::CppCompileData;
+use slug_build_api_v2::RetainedArgCall;
+use slug_build_api_v2::RetainedArgsInputs;
+use slug_build_api_v2::RetainedCommandLineSegment;
 use slug_build_api_v2::RetainedCppFragment;
+use slug_build_api_v2::RetainedVectorSource;
 use slug_build_api_v2::RunfilesSupport;
 use slug_build_api_v2::RunfilesSupportActionSpec;
 use slug_build_api_v2::SpawnSpec;
@@ -58,6 +66,7 @@ use super::spawn_query_inputs::DeclaredInputSource;
 use super::spawn_query_inputs::DeclaredSpawnRole;
 use super::spawn_query_inputs::visit_declared_artifact_sources;
 use super::spawn_query_inputs::visit_declared_spawn_inputs;
+use super::symlink_action_equivalence::admitted_artifact_symlink;
 use super::symlink_action_equivalence::equivalent_artifact_symlinks;
 
 #[path = "aquery_authored_args.rs"]
@@ -124,6 +133,11 @@ pub(super) struct AqueryDeclarationReceipt<'a> {
 }
 
 impl<'a> AqueryDeclarationReceipt<'a> {
+    #[cfg(all(test, feature = "installed-cquery-diagnostic"))]
+    pub(super) fn identity(&self) -> (&[u8; 32], usize) {
+        (&self.declarations.sha256, self.action_count)
+    }
+
     pub(super) fn action_fields(&self) -> ActionFields<'a> {
         let writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
@@ -243,7 +257,11 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             r#""other_action_fields_unprojected":{}}}}}"#,
         ), GRAPH_RECEIPT_VERSION, self.input_roles_unprojected,
            coverage.spawn_recipe, coverage.inherited, coverage.resources, coverage.manifests, coverage.callbacks, coverage.other).unwrap();
-        rustc_parameter.append_terminal(&mut output);
+        rustc_parameter.append_terminal(
+            &mut output,
+            &self.declarations.sha256,
+            self.action_count,
+        );
         samples.append(
             &mut output,
             evaluation.analyses().flat_map(|node| node.actions()),
@@ -474,33 +492,68 @@ enum RustcParameterProjection {
     #[default]
     Unseen,
     Refused(&'static str),
-    Observed(ForcedMultilineParamCommitment),
+    Observed(
+        ForcedMultilineParamCommitment,
+        Option<RustcCrateRootProjection>,
+    ),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+struct RustcCrateRootProjection {
+    action: u32,
+    producer: u32,
+    output: u32,
+    first_word: [u8; 32],
+    word_bytes: usize,
 }
 
 impl RustcParameterProjection {
-    fn observe(&mut self, spec: &SpawnSpec, argv: &[String], segment_ends: Option<&[usize]>) {
+    fn observe(
+        &mut self,
+        spec: &SpawnSpec,
+        argv: &[String],
+        segment_ends: Option<&[usize]>,
+        producers: &Producers<'_>,
+    ) {
         *self = if !matches!(self, Self::Unseen) {
             Self::Refused("ambiguous_selected_rustc")
         } else if let Some(ends) = segment_ends {
             spec.observe_forced_multiline_param(argv, ends)
-                .map(Self::Observed)
+                .map(|parameter| {
+                    let crate_root =
+                        RustcCrateRootProjection::observe(spec, argv, ends, &parameter, producers);
+                    Self::Observed(parameter, crate_root)
+                })
                 .unwrap_or(Self::Refused("forced_multiline_unavailable"))
         } else {
             Self::Refused("segment_offsets_unavailable")
         };
     }
 
-    fn append_terminal(self, output: &mut String) {
+    fn append_terminal(
+        self,
+        output: &mut String,
+        declarations_sha256: &[u8; 32],
+        action_count: usize,
+    ) {
         let reason = match self {
             Self::Unseen => "selected_rustc_missing",
             Self::Refused(reason) => reason,
-            Self::Observed(parameter) => {
+            Self::Observed(parameter, crate_root) => {
                 // The producer admits only exec-relative ASCII path characters.
                 writeln!(output, concat!(
                     r#"{{"slug_rustc_parameter_projection":{{"version":1,"primary":"{}","path":"{}","#,
                     r#""argument":{},"digest":"{}","lines":{},"argv_sha256":"{}"}}}}"#,
                 ), parameter.primary, parameter.path, parameter.argument, parameter.digest,
                    parameter.lines, parameter.argv_sha256).unwrap();
+                if let Some(crate_root) = crate_root {
+                    writeln!(output, concat!(
+                        r#"{{"slug_rustc_crate_root_projection":{{"version":1,"action_count":{},"action":{},"producer":{},"output":{},"#,
+                        r#""argument":{},"param_digest":"{}","first_word_digest":"{}/{}","declarations_sha256":"{}"}}}}"#,
+                    ), action_count, crate_root.action, crate_root.producer, crate_root.output, parameter.argument,
+                       parameter.digest, hex::encode(crate_root.first_word), crate_root.word_bytes,
+                       hex::encode(declarations_sha256)).unwrap();
+                }
                 return;
             }
         };
@@ -510,6 +563,150 @@ impl RustcParameterProjection {
         )
         .unwrap();
     }
+}
+
+impl RustcCrateRootProjection {
+    fn observe(
+        spec: &SpawnSpec,
+        argv: &[String],
+        ends: &[usize],
+        parameter: &ForcedMultilineParamCommitment,
+        producers: &Producers<'_>,
+    ) -> Option<Self> {
+        // The parameter witness already proved there is exactly one spill.
+        let args =
+            spec.command_line()
+                .segments()
+                .iter()
+                .zip(ends)
+                .find_map(|(segment, start)| match segment {
+                    RetainedCommandLineSegment::ArgsSnapshot(args)
+                        if args.param_file().is_some() && *start == parameter.argument =>
+                    {
+                        Some(args)
+                    }
+                    _ => None,
+                })?;
+        let RetainedArgCall::AddAll(first) = args.recipe().calls().first()? else {
+            return None;
+        };
+        let options = first.options();
+        if options.arg_name.is_some()
+            || options.format_each.is_some()
+            || options.before_each.is_some()
+            || options.join_with.is_some()
+            || options.format_joined.is_some()
+            || options.terminate_with.is_some()
+            || options.uniquify
+        {
+            return None;
+        }
+        let RetainedVectorSource::Mapped {
+            inputs: RetainedArgsInputs::Sequence(values),
+            mapper,
+            ..
+        } = first.source()
+        else {
+            return None;
+        };
+        let [value] = values.as_ref() else {
+            return None;
+        };
+        let AnalysisValueKind::Tuple([file, root_path]) = value.kind() else {
+            return None;
+        };
+        if !matches!(root_path.kind(), AnalysisValueKind::String("")) {
+            return None;
+        }
+        let AnalysisValueKind::Artifact(root @ AnalysisArtifact::Derived { owner, .. }) =
+            file.kind()
+        else {
+            return None;
+        };
+        let CallableNode::Function(function) = mapper.published_callable().node() else {
+            return None;
+        };
+        if !pinned_rustc_crate_root_mapper(&function.code) {
+            return None;
+        }
+
+        let primary = producers.get(&(owner.clone(), spec.outputs().first()?))?;
+        if primary.slot != 0 || !std::ptr::eq(primary.declaration.spawn_spec()?, spec) {
+            return None;
+        }
+        let mut declared = false;
+        visit_declared_artifact_sources(spec.inputs(), |input| {
+            declared |= input.artifact == Some(root)
+        })
+        .ok()?;
+        if !declared {
+            return None;
+        }
+        let word = argv.get(parameter.argument)?;
+        let (producer, output) = rustc_crate_root_producer(producers, root, word)?;
+        Some(Self {
+            action: primary.ordinal,
+            producer,
+            output,
+            first_word: Sha256::digest(word.as_bytes()).into(),
+            word_bytes: word.len(),
+        })
+    }
+}
+
+fn pinned_rustc_crate_root_mapper(code: &slug_build_api_v2::CallableCode) -> bool {
+    // rules_rust 0.73.0 archive 2d0c8b967b619d5717be8210f52a24c5aa624e3229a38dc4071712db1dd522f2.
+    // DefP::signature_span covers the name through the last parameter.
+    const SOURCE_SHA256: [u8; 32] = [
+        0xa7, 0x71, 0x25, 0x08, 0xf5, 0x0e, 0x59, 0x52, 0xf3, 0xf5, 0x1e, 0x33, 0xc9, 0x8a, 0xcb,
+        0xe8, 0xba, 0x39, 0x55, 0x4e, 0x9c, 0x6f, 0x6e, 0xdc, 0x26, 0xf1, 0x68, 0x20, 0xd7, 0xc2,
+        0xa9, 0xe4,
+    ];
+    let source = code.source.data();
+    let Ok(label) = CanonicalLabel::parse("@@rules_rust+//rust/private:rustc.bzl") else {
+        return false;
+    };
+    code.name == "_get_crate_root_path"
+        && code.definition.start == 133_272
+        && code.definition.end == 133_297
+        && source.root.label == label
+        && source.root.source.archive_coordinate()
+            == Some((
+                label.package().repo(),
+                std::path::Path::new("rust/private/rustc.bzl"),
+            ))
+        && source
+            .reachable
+            .iter()
+            .any(|row| row.identity == source.root && row.source_digest == SOURCE_SHA256)
+}
+
+fn rustc_crate_root_producer(
+    producers: &Producers<'_>,
+    root: &AnalysisArtifact,
+    word: &str,
+) -> Option<(u32, u32)> {
+    let AnalysisArtifact::Derived { owner, output } = root else {
+        return None;
+    };
+    let producer = producers.get(&(owner.clone(), output))?;
+    let link = admitted_artifact_symlink(producer.declaration)?;
+    let SymlinkTarget::Artifact {
+        input: AnalysisArtifact::Source(source),
+        require_executable: false,
+        use_exec_root_for_source: false,
+    } = link.target()
+    else {
+        return None;
+    };
+    if source != &CanonicalLabel::parse("@@//app/slug_cli_v2:bootstrap_main.rs").ok()?
+        || word.len() > MAX_PATH_BYTES
+        || !word.is_ascii()
+        || root.path() != word
+    {
+        return None;
+    }
+    Some((producer.ordinal, producer.slot))
 }
 
 /// Actions that can be credited only by a complete authored receipt. An
@@ -594,7 +791,8 @@ impl ActionFields<'_> {
         let argv = observed.map_or(argv, ObservedSpawnArguments::argv);
         let segment_ends = observed.map(ObservedSpawnArguments::segment_ends);
         if selected_rustc {
-            self.rustc_parameter.observe(spec, argv, segment_ends);
+            self.rustc_parameter
+                .observe(spec, argv, segment_ends, &self.producers);
         }
         self.record(|writer, ordinal, coverage| {
             let resource = spec.resource_set().map(|set| coverage.resource_witnesses.capture(set));
@@ -1640,9 +1838,9 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
     )
     .with_action_specs(
         vec![
-            link("@@//pkg:input", "first"),
-            link("@@//pkg:input", "second"),
-            link("@@//:pkg/input", "foreign"),
+            link("@@//app/slug_cli_v2:bootstrap_main.rs", "first"),
+            link("@@//app/slug_cli_v2:bootstrap_main.rs", "second"),
+            link("@@//app:slug_cli_v2/bootstrap_main.rs", "foreign"),
         ],
         vec![context],
     )
@@ -1658,7 +1856,38 @@ fn same_owner_equivalent_symlink_keeps_first_exact_producer() {
     register_producer(&mut producers, &owner, &output, producer(1)).unwrap();
     assert_eq!(producers[&(owner.clone(), &output)].ordinal, 0);
     assert!(register_producer(&mut producers, &owner, &output, producer(2)).is_err());
-    assert_eq!(producers[&(owner, &output)].ordinal, 0);
+    assert_eq!(producers[&(owner.clone(), &output)].ordinal, 0);
+
+    let root = AnalysisArtifact::Derived {
+        owner: owner.clone(),
+        output: output.clone(),
+    };
+    let word = root.path();
+    assert_eq!(
+        rustc_crate_root_producer(&producers, &root, &word),
+        Some((0, 0))
+    );
+    assert_eq!(
+        rustc_crate_root_producer(&producers, &root, "different"),
+        None
+    );
+    let wrong_owner = AnalysisArtifact::Derived {
+        owner: AnalysisConfiguredTargetKey::new(
+            parse("@@//:foreign"),
+            output.root().configuration().canonical_bytes(),
+        ),
+        output: output.clone(),
+    };
+    assert_eq!(wrong_owner.path(), word);
+    assert_eq!(
+        rustc_crate_root_producer(&producers, &wrong_owner, &word),
+        None,
+    );
+    // The identical rendered input path under the wrong source owner is not
+    // the declared Symlink to the checked-in bootstrap source.
+    let mut foreign = Producers::new();
+    register_producer(&mut foreign, &owner, &output, producer(2)).unwrap();
+    assert_eq!(rustc_crate_root_producer(&foreign, &root, &word), None);
 }
 
 #[test]
@@ -2056,7 +2285,7 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
         coverage.samples.rows[Omission::FieldRefusal as usize],
         Some((Some(0), OmissionReason::Fixed("byte_limit"))),
     );
-    let RustcParameterProjection::Observed(projection) = projection else {
+    let RustcParameterProjection::Observed(projection, None) = projection else {
         panic!("the independently observed Rustc parameter was lost");
     };
     assert_eq!(projection.primary, primary.path());
@@ -2070,8 +2299,8 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     );
 
     let mut duplicate = RustcParameterProjection::default();
-    duplicate.observe(&spec, argv, Some(ends));
-    duplicate.observe(&spec, argv, None);
+    duplicate.observe(&spec, argv, Some(ends), &Producers::new());
+    duplicate.observe(&spec, argv, None, &Producers::new());
     assert!(matches!(
         duplicate,
         RustcParameterProjection::Refused("ambiguous_selected_rustc"),
