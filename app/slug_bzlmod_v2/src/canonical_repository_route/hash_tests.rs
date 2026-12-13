@@ -102,7 +102,7 @@ fn mapping(count: usize, reverse: bool) -> SmallMap<ApparentRepoName, CanonicalR
 }
 fn generated(
     spec: RepoSpec,
-    mapping: SmallMap<ApparentRepoName, CanonicalRepoName>,
+    mapping: impl Into<HostGeneratedRepositoryMappingEntries>,
 ) -> HostCanonicalRepositoryRoute {
     let canonical = CanonicalRepoName::new("generated+").unwrap();
     HostCanonicalRepositoryRoute::generated(
@@ -275,6 +275,47 @@ fn selected_route_reuses_the_ordered_rows_for_its_mapping_owner() {
 }
 
 #[test]
+fn generated_mapping_routing_hash_is_lazy_and_fixed_width() {
+    let empty = HostGeneratedRepositoryMappingEntries::from(mapping(0, false));
+    let (_, empty_bytes) = empty.ordered_fingerprint_and_retained_bytes().unwrap();
+    assert_eq!(
+        empty_bytes,
+        std::mem::size_of::<GeneratedRepositoryMapping>()
+            + 4 * std::mem::size_of::<usize>()
+            + empty.as_ref().retained_storage_bytes_upper_bound().unwrap()
+    );
+    assert!(empty.0.routing_hash.get().is_none());
+
+    let wide = HostGeneratedRepositoryMappingEntries::from(mapping(512, false));
+    let reversed = HostGeneratedRepositoryMappingEntries::from(mapping(512, true));
+    let ordered_before = wide.ordered_fingerprint_and_retained_bytes().unwrap();
+    assert!(wide.0.routing_hash.get().is_none());
+    assert!(wide.0.ordered.get().is_none());
+
+    let empty_route = generated(spec(false, false, false), empty);
+    let wide_route = generated(spec(false, false, false), wide.clone());
+    let reversed_route = generated(spec(false, false, false), reversed.clone());
+    assert_eq!(wide_route, reversed_route);
+    assert_eq!(digest(&wide_route), digest(&reversed_route));
+    assert_eq!(wide.0.routing_hash.get(), reversed.0.routing_hash.get());
+    assert!(wide.0.routing_hash.get().is_some());
+    assert!(wide.0.ordered.get().is_none());
+    assert_eq!(
+        wide.ordered_fingerprint_and_retained_bytes(),
+        Some(ordered_before)
+    );
+
+    let mut empty_work = HashWork::default();
+    let mut wide_work = HashWork::default();
+    empty_route.hash_fields(&mut empty_work);
+    wide_route.hash_fields(&mut wide_work);
+    assert_eq!(
+        (wide_work.writes, wide_work.bytes),
+        (empty_work.writes, empty_work.bytes),
+    );
+}
+
+#[test]
 fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
     let entries = mapping(3, true);
     let expected: Vec<_> = entries
@@ -297,8 +338,11 @@ fn sibling_generated_routes_share_ordered_namespace_with_separate_contexts() {
         )
         .unwrap()
     };
+    assert!(mapping.0.routing_hash.get().is_none());
     let a = route(0, "a");
+    let first_hash = mapping.0.routing_hash.get().copied().unwrap();
     let b = route(1, "b");
+    assert_eq!(mapping.0.routing_hash.get(), Some(&first_hash));
     assert_ne!(a, b);
     assert_ne!(a.view().mapping_context(), b.view().mapping_context());
     let rows = a.bzl_repository_mapping();

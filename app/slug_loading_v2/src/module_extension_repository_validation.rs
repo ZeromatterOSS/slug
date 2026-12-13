@@ -10,7 +10,6 @@ use std::fmt;
 use std::mem::size_of;
 use std::mem::size_of_val;
 use std::sync::Arc;
-use std::sync::OnceLock;
 
 use allocative::Allocative;
 use async_trait::async_trait;
@@ -29,7 +28,6 @@ use slug_bzlmod_v2::ModuleExtensionRepositorySelection;
 use slug_bzlmod_v2::SourcePreparationOutcome;
 use slug_identity_v2::ApparentRepoName;
 use slug_identity_v2::CanonicalRepoName;
-use slug_identity_v2::CheckedRepositoryMappingEntries;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathObservationEpoch;
 use starlark_map::small_map::SmallMap;
@@ -217,7 +215,8 @@ fn replay_certificate_retained_bytes(result: &OwnerCertificateResult) -> Option<
         return None;
     };
     let (request, repositories) = instantiated.parts();
-    let mapping = instantiated.mapping_entries().as_ref();
+    let mapping_owner = instantiated.mapping_entries();
+    let mapping = mapping_owner.as_ref();
     type MappingEntry = (ApparentRepoName, CanonicalRepoName);
     // Include the generated mapping's lazily allocated ordered view.
     let mapping_bytes = mapping.iter().try_fold(
@@ -245,8 +244,7 @@ fn replay_certificate_retained_bytes(result: &OwnerCertificateResult) -> Option<
         5 * 3 * size_of::<usize>(), // Certificate, pure clone, mapping, ordered view, repositories.
         size_of_val(result.as_ref()),
         size_of_val(pure.as_ref()),
-        size_of_val(mapping),
-        size_of::<OnceLock<CheckedRepositoryMappingEntries>>(),
+        mapping_owner.owner_inline_bytes(),
         allocative::size_of_unique_allocated_data(pure.as_ref()),
         allocative::size_of_unique_allocated_data(request),
         mapping_bytes,

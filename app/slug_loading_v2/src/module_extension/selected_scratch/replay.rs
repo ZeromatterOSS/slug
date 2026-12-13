@@ -865,6 +865,13 @@ mod tests {
         assert!(memo.shared_generated_mapping(&second).is_none());
         assert_eq!(memo.descriptor_usage().0, shell);
 
+        let exact = SelectedExtensionReplayMemo::new(&resources, admitted).unwrap();
+        assert!(exact.shared_generated_mapping(&first).is_none());
+        assert!(exact.shared_generated_mapping(&second).is_some());
+        assert_eq!(exact.descriptor_usage().0, admitted);
+        exact.retire();
+        assert_eq!(exact.descriptor_usage().0, shell);
+
         let limited = SelectedExtensionReplayMemo::new(&resources, admitted - 1).unwrap();
         assert!(limited.shared_generated_mapping(&first).is_none());
         assert!(limited.shared_generated_mapping(&second).is_none());

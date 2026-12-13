@@ -78,6 +78,7 @@ pub struct HostGeneratedRepositoryMappingEntries(Arc<GeneratedRepositoryMapping>
 struct GeneratedRepositoryMapping {
     entries: SmallMap<ApparentRepoName, CanonicalRepoName>,
     ordered: OnceLock<CheckedRepositoryMappingEntries>,
+    routing_hash: OnceLock<u64>,
 }
 
 impl fmt::Debug for HostGeneratedRepositoryMappingEntries {
@@ -91,6 +92,7 @@ impl From<SmallMap<ApparentRepoName, CanonicalRepoName>> for HostGeneratedReposi
         Self(Arc::new(GeneratedRepositoryMapping {
             entries,
             ordered: OnceLock::new(),
+            routing_hash: OnceLock::new(),
         }))
     }
 }
@@ -112,13 +114,30 @@ impl PartialEq for HostGeneratedRepositoryMappingEntries {
 impl Eq for HostGeneratedRepositoryMappingEntries {}
 
 impl HostGeneratedRepositoryMappingEntries {
+    /// Inline storage of the shared owner, excluding its Arc header and rows.
+    #[doc(hidden)]
+    pub fn owner_inline_bytes(&self) -> usize {
+        std::mem::size_of_val(self.0.as_ref())
+    }
+
+    fn routing_hash(&self) -> u64 {
+        // The first generated route performs the existing unordered hash pass.
+        // Sibling routes have the same mapping but distinct mapping contexts.
+        *self.0.routing_hash.get_or_init(|| {
+            let mut hasher = StarlarkHasher::new();
+            hash_mapping(self.as_ref().iter(), &mut hasher);
+            hasher.finish()
+        })
+    }
+
     /// Include both the lookup table and its eventual ordered projection.
     /// The fingerprint only selects a candidate for ordered comparison.
     #[doc(hidden)]
     pub fn ordered_fingerprint_and_retained_bytes(&self) -> Option<(u64, usize)> {
         type Entry = (ApparentRepoName, CanonicalRepoName);
         let entries = self.as_ref();
-        let mut bytes = std::mem::size_of::<GeneratedRepositoryMapping>()
+        let mut bytes = self
+            .owner_inline_bytes()
             .checked_add(4 * std::mem::size_of::<usize>())?
             .checked_add(entries.retained_storage_bytes_upper_bound()?)?
             .checked_add(entries.len().checked_mul(std::mem::size_of::<Entry>())?)?;
@@ -552,7 +571,7 @@ impl HostCanonicalRepositoryRoute {
                 generated.internal_name.hash(state);
                 hash_repo_spec(&generated.repo_spec, state);
                 generated.mapping_context.hash(state);
-                hash_mapping(generated.mapping.as_ref().iter(), state);
+                generated.mapping.routing_hash().hash(state);
             }
         }
     }
