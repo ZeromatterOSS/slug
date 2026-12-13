@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use slug_workspace_v2::AnchoredResolvedPathObservationKey;
 use slug_workspace_v2::MaterializationPathAnchor;
+use slug_workspace_v2::MaterializationTerminalAnchor;
 use slug_workspace_v2::NeedPathObservations;
 use slug_workspace_v2::NormalizedAbsolutePath;
 use slug_workspace_v2::PathLstat;
@@ -111,6 +112,26 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
         file_read_generation_root(&closed, &workspace, request, &base, None, None)
             .expect("a closed immutable generation can continue its authored read");
     let verified = epoch("/repo", 1, VerifiedSelectedRegistryArchive);
+    let with_source = AnchoredResolvedPathObservationKey::new(
+        anchor_with_declared_source(1, Path::new("/repo")),
+        "/repo/link",
+    )
+    .unwrap();
+    let request_with_source =
+        with_source.prepare_file_read(NeedPathObservations::singleton(demand("/repo", Lstat)));
+    let request_with_source = request_with_source.file_read().unwrap();
+    assert!(request_with_source.requires_general_workspace());
+    assert_eq!(
+        file_read_generation_root(
+            &verified,
+            &workspace,
+            request_with_source,
+            &base,
+            None,
+            None
+        ),
+        None,
+    );
     assert_eq!(
         file_read_generation_root(&verified, &workspace, request, &base, None, None),
         Some(generation_root)
@@ -175,6 +196,160 @@ async fn coalesced_link_and_read_replay_individual_dice_facts() {
         panic!("terminal FileBytes is already available")
     };
     assert_eq!(observed, bytes);
+}
+
+fn anchor_with_declared_source(instance: u64, root: &Path) -> MaterializationPathAnchor {
+    let namespace = |instance| {
+        PathObservationNamespace::Materialization(PathObservationInstanceId::new(instance))
+    };
+    let source = MaterializationTerminalAnchor::new(
+        namespace(1000),
+        NormalizedAbsolutePath::new("/source").unwrap(),
+    )
+    .unwrap();
+    MaterializationPathAnchor::new(
+        namespace(instance),
+        NormalizedAbsolutePath::new(root).unwrap(),
+    )
+    .unwrap()
+    .with_source_anchors(vec![source])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn general_workspace_own_read_keeps_source_boundary_and_exact_first_demand() {
+    use PathNodeKind::Directory;
+    use PathNodeKind::RegularFile;
+    use PathNodeKind::Symlink;
+    use PathObservationOperation::FileBytes;
+    use PathObservationOperation::Lstat;
+    use PathObservationOperation::ReadLink;
+    use slug_workspace_v2::PathDirectoryListingObservationKey;
+    use slug_workspace_v2::PathIoErrorKind;
+    use slug_workspace_v2::PathObservationError;
+
+    let dir = demand("/repo/pkg", Lstat);
+    let leaf = demand("/repo/pkg/BUILD.bazel", Lstat);
+    let body = demand("/repo/pkg/BUILD.bazel", FileBytes);
+    let anchor = anchor_with_declared_source(1, Path::new("/repo"));
+    let key =
+        AnchoredResolvedPathObservationKey::new(anchor.clone(), leaf.path().as_path()).unwrap();
+    let prior = PathObservationEpoch::new([(demand("/repo", Lstat), stat(Directory))]).unwrap();
+    let first = PathObservationEpoch::new([(dir.clone(), stat(Directory))]).unwrap();
+    let dice = dice::Dice::builder().build(dice::DetectCycles::Enabled);
+    let mut updater = dice.updater();
+    updater
+        .changed_to([(PathObservationEpochKey, prior.clone())])
+        .unwrap();
+    let mut tx = updater.commit().await;
+    let PathOutcome::Need(missing) = tx.compute(&key).await.unwrap() else {
+        panic!("the ordinary anchored key first needs its package directory")
+    };
+    assert_eq!(missing.demands(), std::slice::from_ref(&dir));
+    assert!(
+        key.prepare_metadata_read(missing.clone())
+            .file_read()
+            .is_none()
+    );
+    let listing =
+        PathDirectoryListingObservationKey::new_anchored(anchor, dir.path().as_path()).unwrap();
+    let PathOutcome::Need(listing) = tx.compute(&listing).await.unwrap() else {
+        panic!("listing also needs its package directory");
+    };
+    assert!(listing.file_read().is_none());
+
+    let read = key.prepare_file_read(missing);
+    let read = read.file_read().unwrap();
+    assert!(read.requires_general_workspace());
+    assert!(read.anchor().unwrap().source_anchors().is_empty());
+    let bytes = Arc::new(PathObservationResult::FileBytes(
+        PathOperationResult::Present(Arc::from(&b"own BUILD"[..])),
+    ));
+    let run = |observed: &PathObservationEpoch,
+               facts: &[(PathObservationDemand, Arc<PathObservationResult>)]| {
+        let mut facts = facts.iter();
+        let extra = continue_read(
+            read,
+            Path::new("/repo"),
+            &prior,
+            observed,
+            |next| {
+                let (expected, result) = facts.next().expect("no I/O outside the authored prefix");
+                assert_eq!(next, expected);
+                Ok(result.clone())
+            },
+            || Ok(()),
+        )
+        .unwrap();
+        assert!(facts.next().is_none());
+        observed
+            .try_union(&PathObservationEpoch::from_shared(extra).unwrap())
+            .unwrap()
+    };
+    let own = run(
+        &first,
+        &[
+            (leaf.clone(), Arc::new(stat(RegularFile))),
+            (body.clone(), bytes.clone()),
+        ],
+    );
+    let source_link = run(
+        &first,
+        &[
+            (leaf.clone(), Arc::new(stat(Symlink))),
+            (
+                demand("/repo/pkg/BUILD.bazel", ReadLink),
+                Arc::new(PathObservationResult::ReadLink(
+                    PathOperationResult::Present(Arc::new(PathBuf::from("/source/BUILD.bazel"))),
+                )),
+            ),
+        ],
+    );
+    assert!(source_link.get(&body).is_none());
+    let error = PathObservationEpoch::new([(
+        dir,
+        PathObservationResult::Lstat(PathOperationResult::Error(PathObservationError::Io {
+            kind: PathIoErrorKind::PermissionDenied,
+            raw_os_error: Some(13),
+        })),
+    )])
+    .unwrap();
+    assert!(run(&error, &[]).shares_observations(&error));
+
+    let mut updater = tx.into_updater();
+    updater
+        .changed_to([(PathObservationEpochKey, prior.try_union(&own).unwrap())])
+        .unwrap();
+    let mut tx = updater.commit().await;
+    let PathOutcome::Complete(Ok(value)) = tx.compute(&key).await.unwrap() else {
+        panic!("the original anchored key consumes the own-root result");
+    };
+    assert_eq!(value.result().as_ref().unwrap().real_path(), leaf.path());
+    let PathOutcome::Complete(value) = tx.compute(&PathObservationKey::new(body)).await.unwrap()
+    else {
+        panic!("the exact terminal bytes arrive in the same round");
+    };
+    assert!(Arc::ptr_eq(&value, &bytes));
+
+    let mut updater = tx.into_updater();
+    updater
+        .changed_to([(
+            PathObservationEpochKey,
+            prior.try_union(&source_link).unwrap(),
+        )])
+        .unwrap();
+    let PathOutcome::Need(foreign) = updater.commit().await.compute(&key).await.unwrap() else {
+        panic!("the unchanged full resolver continues into its declared Source");
+    };
+    assert_eq!(
+        foreign.demands(),
+        &[PathObservationDemand::new(
+            PathObservationNamespace::Materialization(PathObservationInstanceId::new(1000)),
+            NormalizedAbsolutePath::new("/source").unwrap(),
+            Lstat,
+        )]
+    );
+    assert!(key.prepare_file_read(foreign).file_read().is_none());
 }
 
 #[tokio::test]
@@ -474,6 +649,25 @@ fn late_general_file_read_uses_only_the_installed_publication_window() {
     let wide = epoch(1);
     let limit = NonZeroUsize::new(LATE as usize);
     let census = QueryPathCensus::default();
+    let with_source = AnchoredResolvedPathObservationKey::new(
+        anchor_with_declared_source(LATE, &generation),
+        generation.join("file"),
+    )
+    .unwrap();
+    let projected = with_source.prepare_file_read(NeedPathObservations::singleton(
+        request.first_missing().clone(),
+    ));
+    assert_eq!(
+        file_read_generation_root(
+            &wide,
+            &workspace,
+            projected.file_read().unwrap(),
+            &observed,
+            limit,
+            None
+        ),
+        Some(generation.as_path())
+    );
     assert_eq!(
         file_read_generation_root(&wide, &workspace, request, &observed, limit, None),
         Some(generation.as_path())

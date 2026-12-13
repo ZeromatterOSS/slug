@@ -249,6 +249,19 @@ impl AnchoredResolvedPathKey {
         &self.logical_path
     }
 
+    /// Scheduling may use the same prefix up to the first link outside this
+    /// root. The original DICE key still resolves the complete source context.
+    pub(crate) fn own_root_read_prefix(&self) -> Self {
+        Self {
+            anchor: MaterializationPathAnchor {
+                namespace: self.anchor.namespace,
+                root: self.anchor.root.dupe(),
+                sources: None,
+            },
+            logical_path: self.logical_path.dupe(),
+        }
+    }
+
     /// Drive the same resolution machine without DICE. Modeled callers retain
     /// only the computed result; native callers must supply actual FD facts.
     /// This adapter publishes no observation epoch or filesystem authority.

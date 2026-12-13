@@ -472,7 +472,8 @@ fn file_read_generation_root<'a>(
             root == anchor.root().as_path()
         }
         (Some(anchor), RepositoryMaterializationKind::Immutable)
-            if current.path_policy().has_closed_generation_root()
+            if !request.requires_general_workspace()
+                && current.path_policy().has_closed_generation_root()
                 && anchor.source_anchors().is_empty() =>
         {
             root == anchor.root().as_path()

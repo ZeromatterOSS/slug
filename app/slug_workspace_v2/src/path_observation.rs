@@ -129,7 +129,10 @@ pub(crate) enum PathContinuationRead {
 
 #[derive(Debug, PartialEq, Eq, Allocative)]
 enum FileReadRoute {
-    Anchored(AnchoredResolvedPathKey),
+    Anchored {
+        route: AnchoredResolvedPathKey,
+        requires_general_workspace: bool,
+    },
     CheckoutFile(NormalizedAbsolutePath),
     Materialized {
         namespace: PathObservationNamespace,
@@ -140,7 +143,7 @@ enum FileReadRoute {
 impl FileReadProgress {
     pub fn namespace(&self) -> PathObservationNamespace {
         match &self.route {
-            FileReadRoute::Anchored(route) => route.anchor().namespace(),
+            FileReadRoute::Anchored { route, .. } => route.anchor().namespace(),
             FileReadRoute::CheckoutFile(_) => PathObservationNamespace::Host,
             FileReadRoute::Materialized { namespace, .. } => *namespace,
         }
@@ -148,7 +151,7 @@ impl FileReadProgress {
 
     pub fn logical_path(&self) -> &NormalizedAbsolutePath {
         match &self.route {
-            FileReadRoute::Anchored(route) => route.logical_path(),
+            FileReadRoute::Anchored { route, .. } => route.logical_path(),
             FileReadRoute::CheckoutFile(_) => self.first_missing.path(),
             FileReadRoute::Materialized { path, .. } => path,
         }
@@ -156,7 +159,7 @@ impl FileReadProgress {
 
     pub fn anchor(&self) -> Option<&MaterializationPathAnchor> {
         match &self.route {
-            FileReadRoute::Anchored(route) => Some(route.anchor()),
+            FileReadRoute::Anchored { route, .. } => Some(route.anchor()),
             FileReadRoute::CheckoutFile(_) | FileReadRoute::Materialized { .. } => None,
         }
     }
@@ -167,6 +170,17 @@ impl FileReadProgress {
             FileReadRoute::CheckoutFile(workspace) => Some(workspace),
             _ => None,
         }
+    }
+
+    #[doc(hidden)]
+    pub fn requires_general_workspace(&self) -> bool {
+        matches!(
+            &self.route,
+            FileReadRoute::Anchored {
+                requires_general_workspace: true,
+                ..
+            }
+        )
     }
 
     pub fn terminal_operation(&self) -> Option<PathObservationOperation> {
@@ -220,13 +234,27 @@ impl NeedPathObservations {
         let [demand] = self.demands() else {
             return self;
         };
-        if !anchor.source_anchors().is_empty()
-            || !demand.path().as_path().starts_with(anchor.root().as_path())
+        if !demand.path().as_path().starts_with(anchor.root().as_path())
             || (terminal == PathContinuationRead::Metadata && route.logical_path() == anchor.root())
         {
             return self;
         }
-        self.with_read(FileReadRoute::Anchored(route.dupe()), terminal)
+        let requires_general_workspace = !anchor.source_anchors().is_empty();
+        let route = if requires_general_workspace {
+            if terminal != PathContinuationRead::FileBytes {
+                return self;
+            }
+            route.own_root_read_prefix()
+        } else {
+            route.dupe()
+        };
+        self.with_read(
+            FileReadRoute::Anchored {
+                route,
+                requires_general_workspace,
+            },
+            terminal,
+        )
     }
 
     pub(crate) fn with_materialized_file_read(
@@ -272,7 +300,7 @@ impl NeedPathObservations {
 
     fn with_read(mut self, route: FileReadRoute, terminal: PathContinuationRead) -> Self {
         // The immediate resolver frontier has one exact missing leaf or parent
-        // operation. Routes with declared Source links use their separate owner.
+        // operation. An anchored continuation never retains a Source table.
         let [demand] = self.demands() else {
             return self;
         };
@@ -293,7 +321,9 @@ impl NeedPathObservations {
         }
         let storage_bytes = || {
             let root_bytes = match &read.route {
-                FileReadRoute::Anchored(route) => route.anchor().root().retained_storage_bytes()?,
+                FileReadRoute::Anchored { route, .. } => {
+                    route.anchor().root().retained_storage_bytes()?
+                }
                 FileReadRoute::CheckoutFile(workspace) => workspace.retained_storage_bytes()?,
                 FileReadRoute::Materialized { .. } => 0,
             };
