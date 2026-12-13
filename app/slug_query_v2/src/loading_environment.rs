@@ -74,11 +74,13 @@ use crate::generic::TargetSet;
 use crate::generic::TestSuiteAttribute;
 use crate::generic::TestTargetInfo;
 use crate::generic::TestTargetKind;
+use crate::graph::DependencyPackageGraphKey;
 use crate::graph::ExternalQueryRoute;
 use crate::graph::ExternalUnconfiguredPackageGraphKey;
 use crate::graph::ExternalUnconfiguredPackageGraphObservationKey;
 use crate::graph::QueryEdgeKind;
 use crate::graph::QueryError;
+use crate::graph::QueryGraphProjection;
 use crate::graph::QueryLabel;
 use crate::graph::QueryLabelRef;
 use crate::graph::QueryNode;
@@ -387,6 +389,7 @@ pub(crate) struct LoadingQueryEnvironment<'a, 'd> {
         QUERY_PACKAGE_MEMO_BYTES,
     >,
     policy: QueryPolicy,
+    graph_projection: QueryGraphProjection,
     pub(crate) query_work: Option<Arc<Work>>,
     reported_query_need: bool,
     evaluation_graph: RecordedQueryGraph,
@@ -413,6 +416,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             repository_memo: QueryLookupMemo::default(),
             package_memo: QueryLookupMemo::default(),
             policy,
+            graph_projection: QueryGraphProjection::Full,
             query_work: None,
             reported_query_need: false,
             evaluation_graph: RecordedQueryGraph::default(),
@@ -439,6 +443,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             repository_memo: QueryLookupMemo::default(),
             package_memo: QueryLookupMemo::default(),
             policy,
+            graph_projection: QueryGraphProjection::Full,
             query_work: None,
             reported_query_need: false,
             evaluation_graph: RecordedQueryGraph::default(),
@@ -511,6 +516,11 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
         QueryError::preparation_restart()
     }
 
+    pub(crate) fn with_graph_projection(mut self, projection: QueryGraphProjection) -> Self {
+        self.graph_projection = projection;
+        self
+    }
+
     async fn package_graph(
         &mut self,
         package: &str,
@@ -520,7 +530,11 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
             return match self.observation_mode {
                 QueryObservationMode::Legacy => match self
                     .ctx
-                    .compute(&RootUnconfiguredPackageGraphKey::new(workspace, package))
+                    .compute(&RootUnconfiguredPackageGraphKey::new(
+                        workspace,
+                        package,
+                        self.graph_projection,
+                    ))
                     .await
                     .expect("root query graph DICE invariant")
                 {
@@ -532,7 +546,9 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     Phase::RootPackage,
                     self.ctx
                         .compute(&RootUnconfiguredPackageGraphObservationKey::new(
-                            workspace, package,
+                            workspace,
+                            package,
+                            self.graph_projection,
                         )),
                 )
                 .await
@@ -551,15 +567,19 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 },
             };
         }
-        self.ctx
-            .compute(&UnconfiguredPackageGraphKey {
-                workspace: self.workspace.clone(),
-                package: PathBuf::from(package),
-            })
-            .await
-            .map_err(|error| QueryError::evaluation(error.to_string()))?
-            .as_ref()
-            .clone()
+        let key = UnconfiguredPackageGraphKey {
+            workspace: self.workspace.clone(),
+            package: PathBuf::from(package),
+        };
+        match self.graph_projection {
+            QueryGraphProjection::Full => self.ctx.compute(&key).await,
+            QueryGraphProjection::Dependencies => {
+                self.ctx.compute(&DependencyPackageGraphKey(key)).await
+            }
+        }
+        .map_err(|error| QueryError::evaluation(error.to_string()))?
+        .as_ref()
+        .clone()
     }
 
     async fn repository_route(
@@ -779,6 +799,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                 .compute(&ExternalUnconfiguredPackageGraphKey::new(
                     route,
                     owner.package.clone(),
+                    self.graph_projection,
                 ))
                 .await
                 .expect("external query graph DICE invariant")
@@ -793,6 +814,7 @@ impl<'a, 'd> LoadingQueryEnvironment<'a, 'd> {
                     .compute(&ExternalUnconfiguredPackageGraphObservationKey::new(
                         route,
                         owner.package.clone(),
+                        self.graph_projection,
                     )),
             )
             .await

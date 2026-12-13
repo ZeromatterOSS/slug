@@ -535,10 +535,26 @@ pub struct UnconfiguredPackageGraphKey {
     pub package: PathBuf,
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Allocative)]
+pub(crate) enum QueryGraphProjection {
+    Full,
+    Dependencies,
+}
+
+impl QueryGraphProjection {
+    fn retains_attributes(self) -> bool {
+        self == Self::Full
+    }
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
+pub(crate) struct DependencyPackageGraphKey(pub(crate) UnconfiguredPackageGraphKey);
+
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
 pub(crate) struct RootUnconfiguredPackageGraphKey {
     workspace: NormalizedAbsolutePath,
     package: PackagePath,
+    projection: QueryGraphProjection,
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Hash, Allocative)]
@@ -577,6 +593,7 @@ impl ExternalQueryRoute {
 pub(crate) struct ExternalUnconfiguredPackageGraphKey {
     route: ExternalQueryRoute,
     package: PackagePath,
+    projection: QueryGraphProjection,
 }
 
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
@@ -610,26 +627,54 @@ impl ObservedUnconfiguredPackageGraph {
 }
 
 impl RootUnconfiguredPackageGraphKey {
-    pub(crate) fn new(workspace: NormalizedAbsolutePath, package: PackagePath) -> Self {
-        Self { workspace, package }
+    pub(crate) fn new(
+        workspace: NormalizedAbsolutePath,
+        package: PackagePath,
+        projection: QueryGraphProjection,
+    ) -> Self {
+        Self {
+            workspace,
+            package,
+            projection,
+        }
     }
 }
 
 impl RootUnconfiguredPackageGraphObservationKey {
-    pub(crate) fn new(workspace: NormalizedAbsolutePath, package: PackagePath) -> Self {
-        Self(RootUnconfiguredPackageGraphKey::new(workspace, package))
+    pub(crate) fn new(
+        workspace: NormalizedAbsolutePath,
+        package: PackagePath,
+        projection: QueryGraphProjection,
+    ) -> Self {
+        Self(RootUnconfiguredPackageGraphKey::new(
+            workspace, package, projection,
+        ))
     }
 }
 
 impl ExternalUnconfiguredPackageGraphKey {
-    pub(crate) fn new(route: ExternalQueryRoute, package: PackagePath) -> Self {
-        Self { route, package }
+    pub(crate) fn new(
+        route: ExternalQueryRoute,
+        package: PackagePath,
+        projection: QueryGraphProjection,
+    ) -> Self {
+        Self {
+            route,
+            package,
+            projection,
+        }
     }
 }
 
 impl ExternalUnconfiguredPackageGraphObservationKey {
-    pub(crate) fn new(route: ExternalQueryRoute, package: PackagePath) -> Self {
-        Self(ExternalUnconfiguredPackageGraphKey::new(route, package))
+    pub(crate) fn new(
+        route: ExternalQueryRoute,
+        package: PackagePath,
+        projection: QueryGraphProjection,
+    ) -> Self {
+        Self(ExternalUnconfiguredPackageGraphKey::new(
+            route, package, projection,
+        ))
     }
 }
 
@@ -669,6 +714,12 @@ impl fmt::Display for ExternalUnconfiguredPackageGraphObservationKey {
 impl fmt::Display for UnconfiguredPackageGraphKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "unconfigured-package-graph:{}", self.package.display())
+    }
+}
+
+impl fmt::Display for DependencyPackageGraphKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "dependency-{}", self.0)
     }
 }
 
@@ -860,7 +911,12 @@ impl Key for UnconfiguredPackageGraphKey {
         _cancellations: &CancellationContext,
     ) -> Self::Value {
         Arc::new(
-            compute_package_graph(ctx, &self.workspace, &self.package)
+            compute_package_graph(
+                ctx,
+                &self.workspace,
+                &self.package,
+                QueryGraphProjection::Full,
+            )
                 .await
                 .map(Arc::new),
         )
@@ -872,6 +928,36 @@ impl Key for UnconfiguredPackageGraphKey {
 
     fn validity(value: &Self::Value) -> bool {
         value.is_ok()
+    }
+}
+
+#[async_trait]
+impl Key for DependencyPackageGraphKey {
+    type Value = GraphValue;
+
+    async fn compute(
+        &self,
+        ctx: &mut DiceComputations,
+        _cancellations: &CancellationContext,
+    ) -> Self::Value {
+        Arc::new(
+            compute_package_graph(
+                ctx,
+                &self.0.workspace,
+                &self.0.package,
+                QueryGraphProjection::Dependencies,
+            )
+            .await
+            .map(Arc::new),
+        )
+    }
+
+    fn equality(x: &Self::Value, y: &Self::Value) -> bool {
+        UnconfiguredPackageGraphKey::equality(x, y)
+    }
+
+    fn validity(value: &Self::Value) -> bool {
+        UnconfiguredPackageGraphKey::validity(value)
     }
 }
 
@@ -963,10 +1049,11 @@ async fn compute_root_unconfigured_package_graph(
             .as_ref()
             .map_err(|error| QueryError::root_package_loading(error, mode))
             .and_then(|loaded| {
-                package_graph_from_loaded(
+                project_package_graph_from_loaded(
                     key.workspace.as_path(),
                     Path::new(key.package.as_str()),
                     loaded,
+                    key.projection,
                 )
                 .map(Arc::new)
             }),
@@ -1014,13 +1101,17 @@ impl Key for ExternalUnconfiguredPackageGraphObservationKey {
             key.route.source().clone(),
             key.package.clone(),
         );
-        if let Some(projection) = load
-            .project_query_graph::<ExternalQueryGraphProjector>(
-                ctx,
-                key.route.apparent_repo.as_ref(),
-            )
-            .await?
-        {
+        // The projector type is part of the optional retained graph identity.
+        let apparent = key.route.apparent_repo.as_ref();
+        let graph = match key.projection {
+            QueryGraphProjection::Full => load
+                .project_query_graph::<ExternalQueryGraphProjector<true>>(ctx, apparent)
+                .await?,
+            QueryGraphProjection::Dependencies => load
+                .project_query_graph::<ExternalQueryGraphProjector<false>>(ctx, apparent)
+                .await?,
+        };
+        if let Some(projection) = graph {
             return Ok(projection.map(|result| {
                 result.map(|(result, observations)| ObservedUnconfiguredPackageGraph {
                     result: Arc::new(result),
@@ -1083,11 +1174,12 @@ async fn compute_external_unconfigured_package_graph(
             }
         },
     };
-    let result = Arc::new(ExternalQueryGraphProjector::project(
+    let result = Arc::new(project_external_package_graph(
         key.route.source().canonical_repo(),
         key.route.apparent_repo.as_ref(),
         &key.package,
         loaded.as_ref().as_ref(),
+        key.projection,
     ));
     LoadingPreparationOutcome::Complete(Ok(ObservedUnconfiguredPackageGraph {
         result,
@@ -1095,9 +1187,11 @@ async fn compute_external_unconfigured_package_graph(
     }))
 }
 
-struct ExternalQueryGraphProjector;
+struct ExternalQueryGraphProjector<const RETAIN_ATTRIBUTES: bool>;
 
-impl RepositoryQueryGraphProjector for ExternalQueryGraphProjector {
+impl<const RETAIN_ATTRIBUTES: bool> RepositoryQueryGraphProjector
+    for ExternalQueryGraphProjector<RETAIN_ATTRIBUTES>
+{
     type Graph = UnconfiguredPackageGraph;
     type Error = QueryError;
 
@@ -1107,30 +1201,47 @@ impl RepositoryQueryGraphProjector for ExternalQueryGraphProjector {
         package: &PackagePath,
         loaded: Result<&LoadedPackage, &slug_loading_v2::RepositoryPackageLoadError>,
     ) -> Result<Arc<UnconfiguredPackageGraph>, QueryError> {
-        let loaded = loaded.map_err(|error| {
-            if error.is_unsupported_feature() {
-                QueryError::unsupported_feature(error.to_string())
-            } else {
-                QueryError::package_loading(error.to_string())
-            }
-        })?;
-        external_package_graph_from_targets(
-            canonical_repo,
-            apparent,
-            package,
-            &loaded.build_file,
-            &loaded.default_visibility,
-            &loaded.targets,
-            Some(&loaded.native_attributes),
-        )
-        .map(Arc::new)
+        let projection = if RETAIN_ATTRIBUTES {
+            QueryGraphProjection::Full
+        } else {
+            QueryGraphProjection::Dependencies
+        };
+        project_external_package_graph(canonical_repo, apparent, package, loaded, projection)
     }
+}
+
+fn project_external_package_graph(
+    canonical_repo: &CanonicalRepoName,
+    apparent: Option<&ApparentRepoName>,
+    package: &PackagePath,
+    loaded: Result<&LoadedPackage, &slug_loading_v2::RepositoryPackageLoadError>,
+    projection: QueryGraphProjection,
+) -> Result<Arc<UnconfiguredPackageGraph>, QueryError> {
+    let loaded = loaded.map_err(|error| {
+        if error.is_unsupported_feature() {
+            QueryError::unsupported_feature(error.to_string())
+        } else {
+            QueryError::package_loading(error.to_string())
+        }
+    })?;
+    project_external_package_graph_from_targets(
+        canonical_repo,
+        apparent,
+        package,
+        &loaded.build_file,
+        &loaded.default_visibility,
+        &loaded.targets,
+        Some(&loaded.native_attributes),
+        projection,
+    )
+    .map(Arc::new)
 }
 
 async fn compute_package_graph(
     ctx: &mut DiceComputations<'_>,
     workspace: &Path,
     package: &Path,
+    projection: QueryGraphProjection,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     let package_dir = workspace.join(package);
     let loaded = ctx
@@ -1144,13 +1255,23 @@ async fn compute_package_graph(
         .as_ref()
         .as_ref()
         .map_err(|error| QueryError::package_loading(error.to_string()))?;
-    package_graph_from_loaded(workspace, package, loaded)
+    project_package_graph_from_loaded(workspace, package, loaded, projection)
 }
 
+#[cfg(test)]
 fn package_graph_from_loaded(
     workspace: &Path,
     package: &Path,
     loaded: &PackageEvaluation,
+) -> Result<UnconfiguredPackageGraph, QueryError> {
+    project_package_graph_from_loaded(workspace, package, loaded, QueryGraphProjection::Full)
+}
+
+fn project_package_graph_from_loaded(
+    workspace: &Path,
+    package: &Path,
+    loaded: &PackageEvaluation,
+    projection: QueryGraphProjection,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     let package_name = path_to_package(package)?;
     let package_owner = PackageIdentifier::new(
@@ -1169,6 +1290,7 @@ fn package_graph_from_loaded(
         .to_string_lossy();
     let build_file: Arc<str> = Arc::from(build_file.as_ref());
     let mut nodes = SmallMap::with_capacity(loaded.targets.len() + 1);
+    let empty_attributes: Arc<[QueryAttribute]> = Arc::from([]);
 
     for (target_index, target) in loaded.targets.iter().enumerate() {
         let native_attributes = loaded.native_attributes_at(target_index);
@@ -1395,13 +1517,16 @@ fn package_graph_from_loaded(
                 )
             }
             PackageTargetKind::StarlarkRule(implementation) => {
-                let mut attributes =
-                    project_attributes(implementation, raw_visibility(&target.visibility), None)?
-                        .to_vec();
+                let mut attributes = project_attributes(
+                    implementation,
+                    raw_visibility(&target.visibility),
+                    None,
+                    projection,
+                )?;
                 let mut edges = visibility_edges;
                 append_starlark_dependency_edges(&mut edges, implementation, &attributes);
                 edges.extend(starlark_nodep_edges(&attributes));
-                let hidden = project_literal_hidden_attributes(implementation, None)?;
+                let hidden = project_literal_hidden_attributes(implementation, None, projection)?;
                 edges.extend(hidden_dependency_edges(&hidden));
                 edges.extend(
                     implementation
@@ -1470,12 +1595,15 @@ fn package_graph_from_loaded(
                 visibility_source,
                 package_group_contents,
                 edges: edges.into(),
-                attributes: attributes.into(),
+                attributes: if projection.retains_attributes() {
+                    attributes.into()
+                } else {
+                    empty_attributes.dupe()
+                },
             },
         );
     }
 
-    let empty_attributes: Arc<[QueryAttribute]> = Arc::from([]);
     let shared_default_edges = std::cell::OnceCell::new();
     let default_edges = || {
         shared_default_edges
@@ -1546,6 +1674,7 @@ fn package_graph_from_loaded(
     })
 }
 
+#[cfg(test)]
 fn external_package_graph_from_targets<'a>(
     canonical_repo: &CanonicalRepoName,
     apparent_repo: impl Into<Option<&'a ApparentRepoName>>,
@@ -1554,6 +1683,28 @@ fn external_package_graph_from_targets<'a>(
     default_visibility: &RuleVisibility,
     targets: &[slug_loading_v2::PackageTarget],
     native_attributes: Option<&[slug_loading_v2::NativeTargetAttributes]>,
+) -> Result<UnconfiguredPackageGraph, QueryError> {
+    project_external_package_graph_from_targets(
+        canonical_repo,
+        apparent_repo,
+        package,
+        build_path,
+        default_visibility,
+        targets,
+        native_attributes,
+        QueryGraphProjection::Full,
+    )
+}
+
+fn project_external_package_graph_from_targets<'a>(
+    canonical_repo: &CanonicalRepoName,
+    apparent_repo: impl Into<Option<&'a ApparentRepoName>>,
+    package: &PackagePath,
+    build_path: &Path,
+    default_visibility: &RuleVisibility,
+    targets: &[slug_loading_v2::PackageTarget],
+    native_attributes: Option<&[slug_loading_v2::NativeTargetAttributes]>,
+    projection: QueryGraphProjection,
 ) -> Result<UnconfiguredPackageGraph, QueryError> {
     let apparent_repo = apparent_repo.into();
     let package_owner = PackageIdentifier::new(canonical_repo.clone(), package.clone());
@@ -1993,11 +2144,12 @@ fn external_package_graph_from_targets<'a>(
                     implementation,
                     raw_visibility(&visibility_source),
                     Some((canonical_repo, apparent_repo)),
-                )?
-                .to_vec();
+                    projection,
+                )?;
                 let hidden = project_literal_hidden_attributes(
                     implementation,
                     Some((canonical_repo, apparent_repo)),
+                    projection,
                 )?;
                 let mut edges = visibility_query_edges(&effective_visibility).to_vec();
                 append_starlark_dependency_edges(&mut edges, implementation, &attributes);
@@ -2070,7 +2222,11 @@ fn external_package_graph_from_targets<'a>(
                     _ => None,
                 },
                 edges,
-                attributes,
+                attributes: if projection.retains_attributes() {
+                    attributes
+                } else {
+                    empty_attributes.dupe()
+                },
             },
         );
     }
@@ -2563,7 +2719,8 @@ fn project_attributes(
     implementation: &StarlarkRuleImplementation,
     raw_visibility: &[CanonicalLabel],
     external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
-) -> Result<Arc<[QueryAttribute]>, QueryError> {
+    projection: QueryGraphProjection,
+) -> Result<Vec<QueryAttribute>, QueryError> {
     implementation
         .schema()
         .iter()
@@ -2573,44 +2730,59 @@ fn project_attributes(
             // In particular, an explicit @@// label is main-repository while
             // :sibling is the external owner; rebinding root labels loses that
             // distinction in both attr() values and dependency edges.
-            let projected_value = (*value.value).clone();
             debug_assert_eq!(value.declaration_name, schema.declaration_name());
             let visibility = schema.is_builtin() && schema.query_name() == "visibility";
-            let mut labels = Vec::new();
-            if visibility {
-                labels.extend_from_slice(raw_visibility);
-            } else {
-                projected_value.labels(&mut labels);
-            }
-            let labels = labels
-                .into_iter()
-                .map(|label| match external_route {
+            let labels = route_attribute_labels(
+                &value.value,
+                visibility.then_some(raw_visibility),
+                |label| match external_route {
                     Some((canonical_repo, apparent_repo))
                         if !visibility && !schema.ordinary_dependency() =>
                     {
-                        external_starlark_label(label, canonical_repo, apparent_repo)
+                        external_starlark_label(label.clone(), canonical_repo, apparent_repo)
                     }
-                    owner => Ok(resolved_dependency_label(label, owner)),
-                })
-                .collect::<Result<Vec<_>, QueryError>>()?;
+                    owner => Ok(resolved_dependency_label(label.clone(), owner)),
+                },
+            )?;
             Ok(QueryAttribute {
                 name: CompactString::new(schema.query_name()),
                 labels: labels.into(),
                 explicit: value.provenance == AttributeProvenance::Explicit,
-                value: Some(AttributeQueryValue {
+                value: projection.retains_attributes().then(|| AttributeQueryValue {
                     kind: schema.kind(),
                     provenance: value.provenance,
-                    value: projected_value,
+                    value: (*value.value).clone(),
                 }),
             })
         })
-        .collect::<Result<Vec<_>, QueryError>>()
-        .map(Into::into)
+        .collect()
+}
+
+fn route_attribute_labels(
+    value: &CoercedAttributeValue,
+    raw_visibility: Option<&[CanonicalLabel]>,
+    mut route: impl FnMut(&CanonicalLabel) -> Result<QueryLabel, QueryError>,
+) -> Result<Vec<QueryLabel>, QueryError> {
+    let mut labels = Vec::new();
+    let mut failure = Ok(());
+    let mut visit = |label: &CanonicalLabel| {
+        if failure.is_ok() {
+            failure = route(label).map(|label| labels.push(label));
+        }
+    };
+    if let Some(raw_visibility) = raw_visibility {
+        raw_visibility.iter().for_each(visit);
+    } else {
+        value.visit_labels(&mut visit);
+    }
+    failure?;
+    Ok(labels)
 }
 
 fn project_literal_hidden_attributes(
     implementation: &StarlarkRuleImplementation,
     external_route: Option<(&CanonicalRepoName, Option<&ApparentRepoName>)>,
+    projection: QueryGraphProjection,
 ) -> Result<Vec<QueryAttribute>, QueryError> {
     let mut projected = Vec::new();
     for attribute in implementation
@@ -2620,22 +2792,17 @@ fn project_literal_hidden_attributes(
         let ConfiguredDependencyDefault::Literal(value) = attribute.default() else {
             continue;
         };
-        let mut labels = Vec::new();
-        value.labels(&mut labels);
-        let labels = labels
-            .into_iter()
-            .map(|label| match external_route {
-                Some((canonical_repo, apparent_repo)) => {
-                    external_starlark_label(label, canonical_repo, apparent_repo)
-                }
-                None => Ok(QueryLabel::from_canonical(label)),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let labels = route_attribute_labels(value, None, |label| match external_route {
+            Some((canonical_repo, apparent_repo)) => {
+                external_starlark_label(label.clone(), canonical_repo, apparent_repo)
+            }
+            None => Ok(QueryLabel::from_canonical(label.clone())),
+        })?;
         projected.push(QueryAttribute {
             name: attribute.name().into(),
             labels: labels.into(),
             explicit: false,
-            value: Some(AttributeQueryValue {
+            value: projection.retains_attributes().then(|| AttributeQueryValue {
                 kind: attribute.kind(),
                 provenance: AttributeProvenance::Implicit,
                 value: value.clone(),
@@ -3805,6 +3972,34 @@ subject = rule(
             Some(&external_native_attributes),
         )
         .unwrap();
+
+        let dependencies = super::project_external_package_graph_from_targets(
+            &canonical_repo,
+            &apparent_repo,
+            &package,
+            &loaded.build_file,
+            &loaded.default_visibility,
+            &external_targets,
+            Some(&external_native_attributes),
+            super::QueryGraphProjection::Dependencies,
+        )
+        .unwrap();
+        assert!(external.nodes.values().any(|node| !node.attributes.is_empty()));
+        assert_eq!(external.nodes.len(), dependencies.nodes.len());
+        for ((full_label, full), (label, node)) in
+            external.nodes.iter().zip(dependencies.nodes.iter())
+        {
+            assert!(node.attributes.is_empty());
+            assert_eq!(full_label.receipt_routing(), label.receipt_routing());
+            assert_eq!(full.build_file, node.build_file);
+            assert_eq!(full.kind, node.kind);
+            assert_eq!(full.rule_capability, node.rule_capability);
+            assert!(full
+                .edges
+                .iter()
+                .map(|edge| (edge.kind, edge.target.receipt_routing()))
+                .eq(node.edges.iter().map(|edge| (edge.kind, edge.target.receipt_routing()))));
+        }
 
         for (graph, label, prefix) in [
             (&root, QueryLabel::parse_root("//:selected").unwrap(), "//"),

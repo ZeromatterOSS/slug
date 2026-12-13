@@ -46,6 +46,7 @@ use starlark_map::small_set::SmallSet;
 use crate::QueryPolicy;
 use crate::generic::QueryEvaluator;
 use crate::graph::QueryError;
+use crate::graph::QueryGraphProjection;
 use crate::graph::QueryLabel;
 use crate::graph::QueryLabelRef;
 use crate::loading_environment::LoadingQueryEnvironment;
@@ -156,15 +157,7 @@ impl RootQueryCommandObservationKey {
         mut credit: ImageDescriptorReservation,
     ) -> Option<QueryPathFrontier> {
         let expression = parse_query_expression(&self.0.source).ok()?;
-        let deps = expression.cquery_deps_spec()?;
-        if deps.depth().is_some()
-            || !matches!(
-                TargetPattern::parse(deps.target()).ok()?,
-                TargetPattern::Single(_)
-            )
-        {
-            return None;
-        }
+        let deps = depthless_single_deps(&expression)?;
         let literal = deps.target();
         let fixed = self
             .0
@@ -188,6 +181,21 @@ impl RootQueryCommandObservationKey {
             name_backing: 0,
             credit,
         })
+    }
+}
+
+fn depthless_single_deps(expression: &crate::QueryExpression) -> Option<crate::expr::CqueryDepsSpec> {
+    let deps = expression.cquery_deps_spec()?;
+    (deps.depth().is_none()
+        && matches!(TargetPattern::parse(deps.target()).ok()?, TargetPattern::Single(_)))
+        .then_some(deps)
+}
+
+fn graph_projection(expression: &crate::QueryExpression) -> QueryGraphProjection {
+    if depthless_single_deps(expression).is_some() {
+        QueryGraphProjection::Dependencies
+    } else {
+        QueryGraphProjection::Full
     }
 }
 
@@ -416,7 +424,8 @@ impl QueryPathFrontier {
             workspace,
             self.policy,
             anchor.observations().dupe(),
-        );
+        )
+        .with_graph_projection(QueryGraphProjection::Dependencies);
         environment.query_work = query_work.clone();
         if self.seen.is_empty() {
             match environment.discover_literal_label(&self.literal).await {
@@ -701,7 +710,8 @@ async fn compute_root_query_command(
             key.policy,
             observations,
         ),
-    };
+    }
+    .with_graph_projection(graph_projection(&expression));
     environment.query_work = query_work;
     let mut evaluator = QueryEvaluator::new(environment);
     let result =
@@ -776,7 +786,9 @@ pub async fn evaluate_loading_query_with_policy_and_output_completion(
     let expression =
         parse_query_expression(source).map_err(|error| QueryError::syntax(error.to_string()))?;
     validate_loading_query(&expression).map_err(|error| QueryError::syntax(error.to_string()))?;
-    let mut evaluator = QueryEvaluator::new(LoadingQueryEnvironment::new(ctx, workspace, policy));
+    let environment = LoadingQueryEnvironment::new(ctx, workspace, policy)
+        .with_graph_projection(graph_projection(&expression));
+    let mut evaluator = QueryEvaluator::new(environment);
     evaluate_parsed_query(&mut evaluator, &expression, order, completion).await
 }
 

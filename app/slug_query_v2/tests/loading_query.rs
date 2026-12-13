@@ -7733,11 +7733,8 @@ async fn external_starlark_transitive_configs_are_visible_nodep_edges() {
         Arc::new(RootAnchorTracker::default()),
     )
     .await;
+    let mut dependency_dot = None;
     for (source, expected) in [
-        (
-            "labels(transitive_configs, @dep//rule:nodep)",
-            &["@dep//rule:first_cfg", "@dep//rule:second_cfg"][..],
-        ),
         (
             "deps(@dep//rule:nodep)",
             &[
@@ -7745,6 +7742,14 @@ async fn external_starlark_transitive_configs_are_visible_nodep_edges() {
                 "@dep//rule:first_cfg",
                 "@dep//rule:second_cfg",
             ][..],
+        ),
+        (
+            "deps(@dep//rule:nodep, 99)",
+            &["@dep//rule:nodep", "@dep//rule:first_cfg", "@dep//rule:second_cfg"][..],
+        ),
+        (
+            "labels(transitive_configs, @dep//rule:nodep)",
+            &["@dep//rule:first_cfg", "@dep//rule:second_cfg"][..],
         ),
     ] {
         let QueryPreparationOutcome::Complete(result) =
@@ -7762,6 +7767,12 @@ async fn external_starlark_transitive_configs_are_visible_nodep_edges() {
         let mut expected = expected.to_vec();
         expected.sort_unstable();
         assert_eq!(labels, expected, "{source}");
+        let dot = actual.graph_stdout(false, true);
+        if source == "deps(@dep//rule:nodep)" {
+            dependency_dot = Some(dot);
+        } else if source.starts_with("deps(") {
+            assert_eq!(dependency_dot.as_ref(), Some(&dot));
+        }
     }
 }
 
