@@ -1485,6 +1485,23 @@ class PublicBootstrapTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "file changed before read"):
                     public_bootstrap.publication(*args)
 
+            generated = active / f"{main}.generated"
+            generated.mkdir()
+            first, second = generated / "a", generated / "b"
+            first.write_bytes(b"first")
+            second.write_bytes(b"other")
+            tree_row = {
+                "path": f"bazel-out/{main}.generated", "kind": "directory",
+                "physical_kind": "directory", "materialized_start": 1, "materialized_count": 2,
+            }
+            leaves = [f"{hashlib.sha256(data).hexdigest()}/{len(data)}" for data in (b"first", b"other")]
+            inventory = [*rows, tree_row], [digest, *leaves]
+            public_bootstrap.publication(active, received, inventory)
+            first.write_bytes(b"other")
+            second.write_bytes(b"first")
+            with self.assertRaisesRegex(RuntimeError, "ordered physical file digests"):
+                public_bootstrap.publication(active, received, inventory)
+
     def test_bootstrap_receipt_requires_per_action_cache_disposition(self) -> None:
         from tools.v2_oracle import public_bootstrap
 

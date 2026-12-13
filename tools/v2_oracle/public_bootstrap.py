@@ -431,12 +431,14 @@ def publication(active, received, inventory):
                 raise RuntimeError("published file does not match its physical digest")
         elif item["kind"] == "directory":
             prefix = entry["path"] + "/"
-            actual = Counter(f"{leaf['digest']}/{leaf['size']}" for leaf in manifest
-                             if leaf["type"] == "file" and leaf["path"].startswith(prefix))
+            # Both walks order ordinary directory leaves by relative path.
+            # Preserve that association when checking the physical publication.
+            actual = [f"{leaf['digest']}/{leaf['size']}" for leaf in manifest
+                      if leaf["type"] == "file" and leaf["path"].startswith(prefix)]
             start = item["materialized_start"]
-            expected = Counter(digests[start:start + item["materialized_count"]])
+            expected = digests[start:start + item["materialized_count"]]
             if actual != expected:
-                raise RuntimeError("published directory does not match its physical file digests")
+                raise RuntimeError("published directory does not match its ordered physical file digests")
     return (path, image), {
         **received, "mode": mode, "manifest_entries": len(manifest),
         "manifest_sha256": _json_digest(manifest), "publication_rows": len(rows),
