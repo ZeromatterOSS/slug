@@ -812,6 +812,7 @@ fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
     use slug_build_api_v2::published_value::SealedOccurrenceResolver;
 
     use crate::runtime::configured_receipt::cc_info_receipt_for_test;
+    use crate::runtime::configured_receipt::cquery_baseline_payload_receipt_for_test;
 
     let (root, _archives) = workspace();
     let rules = r#"
@@ -1125,6 +1126,20 @@ rust_receipt = rule(implementation = _impl, attrs = {
     let changed = selected(&analyze("different", None, ""), "DepInfo");
     let source = selected(&analyze("renamed", Some("@@//:rustc"), ""), "DepInfo");
     let changed_source = selected(&analyze("renamed", Some("@@//:rustdoc"), ""), "DepInfo");
+
+    // A richer row first in selected order cannot spend the budget reserved
+    // for a complete baseline DepInfo and its corresponding CrateInfo link.
+    let (baseline, outcomes) = cquery_baseline_payload_receipt_for_test(
+        &[(1, &source), (4, &whole_deps), (5, &whole_crate)],
+        config,
+        budget,
+    );
+    assert_eq!(
+        outcomes,
+        [Err("dep_info_extended_shape_deferred"), Ok(()), Ok(())]
+    );
+    assert_eq!(baseline, whole_receipt);
+
     let refused = selected(
         &analyze("renamed", Some(":receipt_build_data"), ""),
         "DepInfo",

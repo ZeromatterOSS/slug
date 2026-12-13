@@ -1,7 +1,5 @@
 //! Exact frozen CrateInfo shells and edge-free fields from the sealed provider.
 
-use std::num::NonZeroUsize;
-
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -37,7 +35,6 @@ pub(super) use source_targets::SourceFieldAdmission;
 
 const MAX_ORIGINALS: usize = 8_192;
 const CC_ORIGINALS: usize = MAX_ORIGINALS + cc_info::MAX_NODES;
-const RUST_ORIGINALS: usize = CC_ORIGINALS + cc_info::RUST_DEFINITION_SUFFIX;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
 const MAX_SCRATCH: usize = 3 << 20;
@@ -53,7 +50,7 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
-pub(super) use cc_info::{is_selected_link_payload, is_selected_rust_payload};
+pub(super) use cc_info::{is_late_candidate, is_selected_link_payload, selected_rust_payload_kind};
 
 #[derive(Clone, Copy)]
 struct OriginalOrdinalCheckpoint {
@@ -171,6 +168,26 @@ impl SealedCrateFields {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn prepare_extended_rust_for_test(&mut self) -> Result<(), GraphReceiptError> {
+        let mut originals = Originals::new()?;
+        originals.resolver.open_reserved_ordinal_prefix(CC_ORIGINALS).map_err(descriptor_error)?;
+        self.0 = Some(originals);
+        self.begin_extended_rust()
+    }
+
+    pub(super) fn begin_extended_rust(&mut self) -> Result<(), GraphReceiptError> {
+        self.1
+            .as_mut()
+            .expect("admitted joint proof")
+            .open_rust_definition_suffix();
+        let originals = self.0.as_mut().expect("baseline sealed provider visited");
+        originals
+            .resolver
+            .allow_late_ordinal_suffix(cc_info::RUST_DEFINITION_SUFFIX)
+            .map_err(descriptor_error)
+    }
+
     pub(super) fn proof_work(&self) -> [usize; 3] {
         let original = self
             .0
@@ -200,14 +217,10 @@ impl SealedCrateFields {
         }
         let originals = self.0.as_mut().expect("admitted originals");
         let joint = self.1.as_mut().expect("admitted CcInfo table");
-        if joint.rust_definition_suffix_is_open() {
-            originals.resolver.open_reserved_ordinal_frontier();
-        } else {
-            originals
-                .resolver
-                .open_reserved_ordinal_prefix(CC_ORIGINALS)
-                .map_err(descriptor_error)?;
-        }
+        originals
+            .resolver
+            .open_reserved_ordinal_prefix(CC_ORIGINALS)
+            .map_err(descriptor_error)?;
         joint.write_selected(originals, writer, configurations, budget, (node, slot), origin)
     }
 
@@ -439,15 +452,11 @@ impl Originals {
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
-        if !SmallMap::<NonZeroUsize, ()>::same_reserved_index_capacity(CC_ORIGINALS, RUST_ORIGINALS)
-        {
-            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
-        }
-        // Each fresh sealed joint definition can require a frozen ordinal.
-        // Early proofs and Cc keep their original effective frontiers.
+        // Keep baseline proof and decoder headroom unchanged. Extended frozen
+        // ordinals reserve their own exact table only on first overflow.
         let resolver = SealedOccurrenceResolver::with_reserved_ordinal_frontier(
             MAX_ORIGINALS,
-            RUST_ORIGINALS,
+            CC_ORIGINALS,
             MAX_REPLAY_WORK,
             bytes,
         )

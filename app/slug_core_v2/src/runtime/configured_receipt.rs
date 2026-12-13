@@ -54,6 +54,7 @@ mod native_default;
 mod native_payloads;
 mod sealed_crate_fields;
 use artifact_depsets::ArtifactDepsets;
+use sealed_crate_fields::selected_rust_payload_kind;
 
 mod build_setting;
 
@@ -69,6 +70,19 @@ const TOPOLOGY_NODES: usize = 32_768;
 // Cquery sections share 2M visits and 64 MiB of emitted bytes.
 const CQUERY_VISITS: usize = 2_000_000;
 const CQUERY_BYTES: usize = 64 << 20;
+// Each exact Rust provider identity occurs at most once per selected node.
+type PendingProofs = [u64; TOPOLOGY_NODES.div_ceil(64)];
+// Two deferred Rust provider kinds and one pending CrateInfo link per node.
+const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 3]>();
+
+fn mark_pending(pending: &mut PendingProofs, node: usize) {
+    pending[node / 64] |= 1 << (node % 64);
+}
+
+fn is_pending(pending: &PendingProofs, node: usize) -> bool {
+    pending[node / 64] & (1 << (node % 64)) != 0
+}
+
 const TOPOLOGY_VISITS: usize = 1_150_000;
 const TOPOLOGY_BYTES: usize = 34 << 20;
 const PROVIDER_IDENTITY_SECTION: &str = "selected_provider_identities";
@@ -1743,7 +1757,26 @@ fn write_run_environment_payload(
 pub(super) fn cc_info_receipt_for_test(
     providers: &[(u32, &ProviderOccurrence)],
     config: Option<&ConfiguredTargetKey>,
+    budget: (usize, usize),
+) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
+    test_joint_payload_receipt(providers, config, budget, true)
+}
+
+#[cfg(test)]
+pub(super) fn cquery_baseline_payload_receipt_for_test(
+    providers: &[(u32, &ProviderOccurrence)],
+    config: &ConfiguredTargetKey,
+    budget: (usize, usize),
+) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
+    test_joint_payload_receipt(providers, Some(config), budget, false)
+}
+
+#[cfg(test)]
+fn test_joint_payload_receipt(
+    providers: &[(u32, &ProviderOccurrence)],
+    config: Option<&ConfiguredTargetKey>,
     mut budget: (usize, usize),
+    allow_extended: bool,
 ) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
     let mut fields = sealed_crate_fields::SealedCrateFields::default();
     let mut configurations = ReceiptConfigurations::default();
@@ -1756,6 +1789,15 @@ pub(super) fn cc_info_receipt_for_test(
         GraphReceiptLimits::new(32, 8192, 65536, 12),
     )
     .unwrap();
+    if providers.iter().any(|(_, provider)| {
+        selected_rust_payload_kind(provider.identity()).is_some() && provider.original_origin().is_some()
+    }) {
+        fields.reserve_selected_rust_shape_work().unwrap();
+        fields.release_selected_rust_shape_work();
+        if allow_extended {
+            fields.prepare_extended_rust_for_test().unwrap();
+        }
+    }
     let outcomes = providers.iter().map(|&(node, provider)| {
         if provider.identity() == &rust_crate_info_identity() {
             return fields.write_committed_crate(&mut writer, &mut budget, (node, 2), provider).unwrap();
@@ -1891,7 +1933,7 @@ fn cquery_receipt(
             }
             // Admit this supplemental subgraph after the existing original
             // proofs have finished using the shared occurrence resolver.
-            let rust_payload = sealed_crate_fields::is_selected_rust_payload(identity);
+            let rust_payload = selected_rust_payload_kind(identity).is_some();
             if let ProviderValue::Occurrence(provider) = provider
                 && (rust_payload || sealed_crate_fields::is_selected_link_payload(identity))
             {
@@ -2081,6 +2123,8 @@ fn cquery_receipt(
             .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
     }
     let mut proof_work = [[0; 3]; 3];
+    let mut extended = [[0u64; TOPOLOGY_NODES.div_ceil(64)]; 2];
+    let mut has_extended = false;
     for (checkpoint, dep_info) in [false, true].into_iter().enumerate() {
         if dep_info {
             sealed_crate_fields.release_selected_rust_shape_work();
@@ -2088,8 +2132,9 @@ fn cquery_receipt(
         proof_work[checkpoint] = sealed_crate_fields.proof_work();
         for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+                let rust_kind = selected_rust_payload_kind(identity);
                 let selected = if dep_info {
-                    sealed_crate_fields::is_selected_rust_payload(identity)
+                    rust_kind.is_some()
                 } else {
                     sealed_crate_fields::is_selected_link_payload(identity)
                 };
@@ -2112,6 +2157,10 @@ fn cquery_receipt(
                     )
                 })? {
                     Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(reason) if dep_info && sealed_crate_fields::is_late_candidate(reason) => {
+                        mark_pending(&mut extended[rust_kind.expect("selected Rust payload")], node);
+                        has_extended = true;
+                    }
                     Err(reason) => provider_omissions.record(node, slot, identity, reason),
                 }
             }
@@ -2151,6 +2200,7 @@ fn cquery_receipt(
             }
         }
     }
+    let mut crate_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     for (node, analysis) in evaluation.analyses().enumerate() {
         let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
             .providers()
@@ -2174,11 +2224,78 @@ fn cquery_receipt(
         };
         match outcome {
             Ok(()) => provider_payloads_unprojected -= 1,
+            Err("crate_info_original_projection_partial") if has_extended => {
+                mark_pending(&mut crate_pending, node);
+            }
             Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
         }
     }
-    let provider_identities = provider_identities.finish()?;
+    // Keep the existing three-checkpoint diagnostic's original baseline domain.
     proof_work[2] = sealed_crate_fields.proof_work();
+    if has_extended {
+        if !source_writer_exhausted {
+            sealed_crate_fields
+                .begin_extended_rust()
+                .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+        }
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            if !extended.iter().any(|pending| is_pending(pending, node)) {
+                continue;
+            }
+            for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+                let Some(kind) = selected_rust_payload_kind(identity) else {
+                    continue;
+                };
+                if !is_pending(&extended[kind], node) {
+                    continue;
+                }
+                let ProviderValue::Occurrence(provider) = provider else {
+                    unreachable!("a pending proof belongs to an exact Rust occurrence");
+                };
+                let result = if source_writer_exhausted {
+                    Err("rust_info_prior_source_optional_limit")
+                } else {
+                    provider_identities.write(|writer| {
+                        sealed_crate_fields.write_selected_link_payload(
+                            writer,
+                            node as u32,
+                            slot,
+                            provider,
+                            &mut configurations,
+                            &mut link_payload_budget,
+                        )
+                    })?
+                };
+                match result {
+                    Ok(()) => provider_payloads_unprojected -= 1,
+                    Err(reason) => provider_omissions.record(node, slot, identity, reason),
+                }
+            }
+        }
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            if !is_pending(&crate_pending, node) {
+                continue;
+            }
+            let (slot, (_, provider)) = analysis.providers().iter().enumerate()
+                .find(|(_, (id, _))| *id == &crate_info_identity)
+                .expect("pending CrateInfo slot is unchanged");
+            let ProviderValue::Occurrence(provider) = provider else {
+                unreachable!("pending CrateInfo occurrence is unchanged");
+            };
+            match provider_identities.write(|writer| {
+                sealed_crate_fields.write_committed_crate(
+                    writer,
+                    &mut link_payload_budget,
+                    (node as u32, slot),
+                    provider,
+                )
+            })? {
+                Ok(()) => provider_payloads_unprojected -= 1,
+                Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
+            }
+        }
+    }
+    let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
         configurations: configuration_digest,

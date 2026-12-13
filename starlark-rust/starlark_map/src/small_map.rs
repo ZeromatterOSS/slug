@@ -298,7 +298,9 @@ impl<K, V> SmallMap<K, V> {
         Self::fresh_allocation(count).map(|(_, bytes)| bytes)
     }
 
-    fn try_with_capacity_bounded<E>(
+    /// Reserve an empty map after admitting its exact allocation and initialization.
+    #[doc(hidden)]
+    pub fn try_with_capacity_bounded<E>(
         count: usize,
         charge: &mut impl FnMut(usize, usize) -> Result<(), E>,
     ) -> Result<Self, BoundedMapError<E>> {

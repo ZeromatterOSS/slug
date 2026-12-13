@@ -45,14 +45,22 @@ use super::build_info::original_ordinal;
 use super::source_target_parts;
 
 pub(super) const MAX_NODES: usize = 4096;
-// 12,288 existing frozen ordinals plus 2,048 reach the 7/8 load bound of
-// their 16,384-bucket index. Definitions also stay in their existing index class.
+// Extended Rust definitions stay in the existing index class. Frozen
+// ordinals use their own lazily admitted suffix after the baseline proofs.
 pub(super) const RUST_DEFINITION_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
 const UNADMITTED: &str = "cc_info_unadmitted_payload";
 const WALK_WORK: &str = "cc_info_traversal_work_limit";
+const DEFINITION_LIMIT: &str = "cc_info_definition_limit";
+const OCCURRENCE_LIMIT: &str = "cc_info_occurrence_ordinal_limit";
+const RICH_SHAPE: &str = "dep_info_extended_shape_deferred";
+
+/// A baseline refusal that can change under the extended Rust vocabulary or limits.
+pub(in crate::runtime::configured_receipt) fn is_late_candidate(reason: &'static str) -> bool {
+    matches!(reason, RICH_SHAPE | DEFINITION_LIMIT | OCCURRENCE_LIMIT)
+}
 
 const ALLOCATOR_LIBRARIES: u16 = 40;
 const ALLOCATOR_IMPL: u16 = 41;
@@ -116,10 +124,14 @@ pub(in crate::runtime::configured_receipt) fn is_selected_link_payload(
     matches!(selected_tag(identity), Some(12 | 13))
 }
 
-pub(in crate::runtime::configured_receipt) fn is_selected_rust_payload(
+pub(in crate::runtime::configured_receipt) fn selected_rust_payload_kind(
     identity: &ProviderIdentity,
-) -> bool {
-    matches!(selected_tag(identity), Some(DEP_INFO_FRAME | CRATE_GROUP_FRAME))
+) -> Option<usize> {
+    match selected_tag(identity) {
+        Some(DEP_INFO_FRAME) => Some(0),
+        Some(CRATE_GROUP_FRAME) => Some(1),
+        _ => None,
+    }
 }
 
 fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])> {
@@ -513,10 +525,13 @@ impl CcInfos {
 
     pub(super) fn release_rust_shape(&mut self) {
         self.work += std::mem::take(&mut self.rust_shape_reserved);
+    }
+
+    pub(super) fn open_rust_definition_suffix(&mut self) {
         self.definition_limit = self.nodes.capacity();
     }
 
-    pub(super) fn rust_definition_suffix_is_open(&self) -> bool {
+    fn admits_extended_rust_shapes(&self) -> bool {
         self.definition_limit > MAX_NODES
     }
 
@@ -547,6 +562,14 @@ impl CcInfos {
                 // BuildInfo definitions, one body at a time.
                 definitions.checked_add(groups.max(files))
             })
+            .and_then(|bytes| {
+                let pending = if capacity > initial {
+                    super::super::LATE_RUST_PROOF_STORAGE
+                } else {
+                    0
+                };
+                bytes.checked_add(pending)
+            })
             .filter(|&bytes| bytes <= MAX_SCRATCH)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
@@ -566,14 +589,14 @@ impl CcInfos {
         }
         let index = self.nodes.len();
         if index == self.definition_limit {
-            return Err("cc_info_definition_limit");
+            return Err(DEFINITION_LIMIT);
         }
         // Rollback can leave tombstones. Keep the prepaid index allocation.
         self.nodes
             .prepare_reserved_append(|work| take_work(&mut self.work, work))
             .map_err(|error| match error {
                 BoundedMapError::Operation(reason) => reason,
-                _ => "cc_info_definition_limit",
+                _ => DEFINITION_LIMIT,
             })?;
         self.nodes
             .insert_hashed_unique_unchecked(key, Definition::default());
@@ -836,8 +859,13 @@ impl CcInfos {
                             };
                             for (slot, edge) in edges.iter().enumerate() {
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
-                                if env_slot != Some(slot) && populated_dictionary(&child)? {
-                                    return Ok(Err(unsupported));
+                                if populated_dictionary(&child)? {
+                                    if env_slot != Some(slot) {
+                                        return Ok(Err(unsupported));
+                                    }
+                                    if !self.admits_extended_rust_shapes() {
+                                        return Ok(Err(RICH_SHAPE));
+                                    }
                                 }
                                 let declared_slot = slot + usize::from(
                                     tag == RUST_VARIANT && populated == Some(VARIANT_WITHOUT_GROUP) && slot >= 2,
@@ -851,7 +879,7 @@ impl CcInfos {
                                 let child = admit!(self.add(Node::Sealed(child.identity())));
                                 if tag == RUST_CRATE_GROUP {
                                     group_sets
-                                        .get_or_insert_with(|| GroupSets::with_capacity(self.nodes.capacity()))
+                                        .get_or_insert_with(|| GroupSets::with_capacity(self.definition_limit))
                                         .insert(child, ());
                                 }
                             }
@@ -865,8 +893,14 @@ impl CcInfos {
                                 admit!(self.add(Node::Sealed(child.identity())));
                             }
                         }
-                        Form::Native(_, RUST_SOURCE_TARGET) if !rust => {
-                            return Ok(Err(unsupported));
+                        Form::Native(node, RUST_SOURCE_TARGET) => {
+                            if !rust {
+                                return Ok(Err(unsupported));
+                            }
+                            if !self.admits_extended_rust_shapes() {
+                                return Ok(Err(RICH_SHAPE));
+                            }
+                            admit!(self.add(node));
                         }
                         Form::Native(node, _) => {
                             admit!(self.add(node));
@@ -1150,7 +1184,7 @@ fn occurrence_limit_reason(limit: &str) -> &'static str {
         "receipt original occurrence work" => "cc_info_occurrence_work_limit",
         "receipt original occurrence bytes" => "cc_info_occurrence_byte_limit",
         "receipt original occurrence arenas" => "cc_info_occurrence_arena_limit",
-        "receipt original occurrence entries" => "cc_info_occurrence_ordinal_limit",
+        "receipt original occurrence entries" => OCCURRENCE_LIMIT,
         "receipt original occurrence slots" => "cc_info_occurrence_slot_limit",
         _ => "cc_info_occurrence_table_limit",
     }
@@ -1253,11 +1287,13 @@ fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
     assert_eq!(joint.proof_work(), [4, 2]);
 
     joint.release_rust_shape();
+    assert_eq!(joint.add(fresh()), limit);
+    joint.open_rust_definition_suffix();
     assert_eq!(joint.add(fresh()), Ok(2));
     assert_eq!(joint.add(fresh()), Ok(3));
     assert_eq!(joint.add(fresh()), limit);
     assert_eq!(joint.add(repeat), Ok(0));
-    assert_eq!(joint.proof_work(), [8, 4]);
+    assert_eq!(joint.proof_work(), [9, 4]);
     assert_eq!(joint.nodes.capacity(), 4);
 }
 

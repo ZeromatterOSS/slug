@@ -82,6 +82,8 @@ impl SealedOccurrenceOrdinal {
 pub struct SealedOccurrenceResolver {
     arenas: SmallMap<PublishedArenaIdentity, OccurrenceSlots>,
     ordinals: SmallMap<NonZeroUsize, ()>,
+    ordinal_suffix: Option<SmallMap<NonZeroUsize, ()>>,
+    suffix_limit: usize,
     slots: usize,
     arena_limit: usize,
     ordinal_limit: usize,
@@ -135,6 +137,8 @@ impl SealedOccurrenceResolver {
         Ok(Self {
             arenas: SmallMap::with_capacity(arenas),
             ordinals: SmallMap::with_capacity(ordinals),
+            ordinal_suffix: None,
+            suffix_limit: 0,
             slots: 0,
             arena_limit: arenas,
             ordinal_limit: arenas,
@@ -162,6 +166,20 @@ impl SealedOccurrenceResolver {
         Ok(())
     }
 
+    /// Permit optional late ordinals after the existing physical frontier.
+    /// Allocation and initialization are charged only when that frontier fills.
+    #[doc(hidden)]
+    pub fn allow_late_ordinal_suffix(&mut self, entries: usize) -> Result<(), PublishedValueError> {
+        if self.ordinal_limit != self.ordinals.capacity()
+            || self.suffix_limit != 0
+            || self.ordinal_limit.checked_add(entries).is_none_or(|total| total > RETAINED_FACT_LIMIT)
+        {
+            return Err(PublishedValueError::Invalid("receipt original occurrence frontier"));
+        }
+        self.suffix_limit = entries;
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn remaining_work(&self) -> usize {
         self.remaining_work
@@ -170,13 +188,19 @@ impl SealedOccurrenceResolver {
     /// Mark the append-only ordinal table before an optional receipt frame.
     #[doc(hidden)]
     pub fn ordinal_checkpoint(&self) -> usize {
-        self.ordinals.len()
+        self.ordinals.len() + self.ordinal_suffix.as_ref().map_or(0, SmallMap::len)
     }
 
     /// Discard uncommitted ordinals. Decoded arena proofs remain cached and
     /// all work already spent on validating them stays charged.
     #[doc(hidden)]
     pub fn discard_ordinals_after(&mut self, checkpoint: usize) {
+        if let Some(suffix) = &mut self.ordinal_suffix {
+            let keep = checkpoint.saturating_sub(self.ordinals.len());
+            while suffix.len() > keep {
+                let _ = suffix.pop();
+            }
+        }
         while self.ordinals.len() > checkpoint {
             let _ = self.ordinals.pop();
         }
@@ -304,32 +328,102 @@ impl SealedOccurrenceResolver {
         let Some(OccurrenceKey::Frozen(key)) = key else {
             return Ok(None);
         };
-        let key = Hashed::new(key);
-        let ordinal = match self.ordinals.get_index_of_hashed(key.as_ref()) {
-            Some(index) => index,
-            None => {
-                let index = self.ordinals.len();
-                if index == self.ordinal_limit {
-                    return Err(PublishedValueError::Limit(
-                        "receipt original occurrence entries",
-                    ));
-                }
-                // Rolled-back rows can leave tombstones. Rebuild in place
-                // rather than letting an append grow the prepaid index.
-                self.ordinals
-                    .prepare_reserved_append(|work| {
-                        spend_receipt_work(&mut self.remaining_work, work)
-                    })
-                    .map_err(|error| match error {
-                        BoundedMapError::Operation(error) => error,
-                        _ => PublishedValueError::Invalid("receipt original occurrence index"),
-                    })?;
-                self.ordinals.insert_hashed_unique_unchecked(key, ());
-                index
-            }
-        };
-        Ok(Some(SealedOccurrenceOrdinal(ordinal as u32)))
+        self.frozen_ordinal(key).map(Some)
     }
+
+    fn frozen_ordinal(
+        &mut self,
+        key: NonZeroUsize,
+    ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
+        let key = Hashed::new(key);
+        if let Some(index) = self.ordinals.get_index_of_hashed(key.as_ref()) {
+            return Ok(SealedOccurrenceOrdinal(index as u32));
+        }
+        if self.ordinals.len() < self.ordinal_limit {
+            return Self::append_ordinal(&mut self.ordinals, key, 0, &mut self.remaining_work);
+        }
+        let limit = "receipt original occurrence entries";
+        if self.suffix_limit == 0 {
+            return Err(PublishedValueError::Limit(limit));
+        }
+        if self.ordinal_suffix.is_none() {
+            let mut debit = 0;
+            let suffix = SmallMap::try_with_capacity_bounded(self.suffix_limit, &mut |work, bytes| {
+                if bytes > self.remaining_bytes {
+                    return Err(PublishedValueError::Limit("receipt original occurrence bytes"));
+                }
+                spend_receipt_work(&mut self.remaining_work, work)?;
+                debit = bytes;
+                Ok(())
+            })
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                _ => PublishedValueError::Limit("receipt original occurrence bytes"),
+            })?;
+            self.remaining_bytes -= debit;
+            self.ordinal_suffix = Some(suffix);
+        }
+        let suffix = self.ordinal_suffix.as_mut().expect("admitted late ordinal suffix");
+        spend_receipt_work(&mut self.remaining_work, 1)?;
+        let base = self.ordinal_limit;
+        if let Some(index) = suffix.get_index_of_hashed(key.as_ref()) {
+            return Ok(SealedOccurrenceOrdinal((base + index) as u32));
+        }
+        if suffix.len() == self.suffix_limit {
+            return Err(PublishedValueError::Limit(limit));
+        }
+        Self::append_ordinal(suffix, key, base, &mut self.remaining_work)
+    }
+
+    fn append_ordinal(
+        table: &mut SmallMap<NonZeroUsize, ()>,
+        key: Hashed<NonZeroUsize>,
+        base: usize,
+        work: &mut usize,
+    ) -> Result<SealedOccurrenceOrdinal, PublishedValueError> {
+        let index = table.len();
+        // Tombstones from rolled-back rows must never grow either paid index.
+        table.prepare_reserved_append(|charge| spend_receipt_work(work, charge))
+            .map_err(|error| match error {
+                BoundedMapError::Operation(error) => error,
+                _ => PublishedValueError::Invalid("receipt original occurrence index"),
+            })?;
+        table.insert_hashed_unique_unchecked(key, ());
+        Ok(SealedOccurrenceOrdinal((base + index) as u32))
+    }
+}
+
+#[test]
+fn lazy_late_ordinal_suffix_keeps_old_headroom_and_rolls_back_exactly() {
+    let mut table = SealedOccurrenceResolver::new(2, 100, 4096).unwrap();
+    let fresh = |value| NonZeroUsize::new(value).unwrap();
+    let base_headroom = table.remaining_bytes;
+    table.allow_late_ordinal_suffix(2).unwrap();
+    assert_eq!(table.remaining_bytes, base_headroom);
+    assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
+    let checkpoint = table.ordinal_checkpoint();
+    assert_eq!(table.frozen_ordinal(fresh(2)).unwrap().ordinal(), 1);
+    let debit = SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(2).unwrap();
+    table.remaining_bytes = debit - 1;
+    assert!(matches!(
+        table.frozen_ordinal(fresh(3)),
+        Err(PublishedValueError::Limit("receipt original occurrence bytes")),
+    ));
+    assert!(table.ordinal_suffix.is_none());
+    table.remaining_bytes = debit;
+    assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
+    assert_eq!(table.remaining_bytes, 0);
+    assert_eq!(table.frozen_ordinal(fresh(4)).unwrap().ordinal(), 3);
+    assert!(matches!(
+        table.frozen_ordinal(fresh(5)),
+        Err(PublishedValueError::Limit("receipt original occurrence entries")),
+    ));
+    table.discard_ordinals_after(checkpoint);
+    assert!(table.ordinal_suffix.as_ref().unwrap().is_empty());
+    assert_eq!(table.remaining_bytes, 0);
+    assert_eq!(table.frozen_ordinal(fresh(1)).unwrap().ordinal(), 0);
+    assert_eq!(table.frozen_ordinal(fresh(5)).unwrap().ordinal(), 1);
+    assert_eq!(table.frozen_ordinal(fresh(3)).unwrap().ordinal(), 2);
 }
 
 #[derive(Default)]
