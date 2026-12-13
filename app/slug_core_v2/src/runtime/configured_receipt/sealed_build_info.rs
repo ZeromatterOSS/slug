@@ -57,6 +57,16 @@ impl Budget {
             .checked_add(std::mem::size_of::<BuildInfoDeps>())
     }
 
+    pub(super) fn synthetic_checkpoint(&self) -> usize {
+        self.synthetic.len()
+    }
+
+    pub(super) fn discard_synthetic_after(&mut self, checkpoint: usize) {
+        while self.synthetic.len() > checkpoint {
+            let _ = self.synthetic.pop();
+        }
+    }
+
     fn admit_provider_frame(&mut self) -> bool {
         self.probe(PROVIDER_FRAME_PROBES)
     }
@@ -342,7 +352,7 @@ fn provider_fields<const N: usize>(
     Ok(Some((order, fields.map(|field| field.expect("exact unique schema")))))
 }
 
-fn original_ordinal(
+pub(super) fn original_ordinal(
     originals: &mut Originals,
     node: &PublishedValueRef,
 ) -> Result<Option<u32>, GraphReceiptError> {

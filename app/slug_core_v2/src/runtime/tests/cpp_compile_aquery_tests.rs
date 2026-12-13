@@ -51,6 +51,9 @@ mod original_sources {
 const CPP_DEFS: &str = r#"load('//cc/common:cc_common.bzl','cc_common')
 load('//cc/private:cc_internal.bzl','cc_internal')
 load('//cc/private:toolchain_proof.bzl','make_compile_toolchain')
+load('//cc/private:cc_info.bzl','CcInfo')
+load('//cc/private/link:create_library_to_link.bzl','make_library_to_link')
+load('//cc/private/compile:lto_compilation_context.bzl','create_lto_compilation_context')
 load('//cc:cc_toolchain_config_lib.bzl','feature','flag_set','flag_group','env_set','env_entry')
 def _file(target):
     return target[DefaultInfo].files.to_list()[0]
@@ -93,6 +96,45 @@ def _wrapper(ctx):
     ctx.actions.write(out,'wrapper')
     return [DefaultInfo(files=depset([out]))]
 wrapper=rule(implementation=_wrapper,attrs={'dep':attr.label(cfg='exec')})
+# The two dependency boundaries freeze library and linker-input providers
+# before their consumers put them into depsets.
+ProbeLibraryPair=provider(fields=['one','two'])
+ProbeLinkerPair=provider(fields=['one','two'])
+def _probe_libraries(ctx):
+    archive=ctx.actions.declare_file('link-input.a')
+    ctx.actions.write(archive,'archive')
+    def library():
+        if ctx.attr.lto:
+            lto=create_lto_compilation_context(objects={archive:(None,[])})
+            return make_library_to_link(static_library=archive,_library_identifier='static',
+                _lto_compilation_context=lto)
+        return cc_common.create_library_to_link(actions=ctx.actions,static_library=archive,
+            alwayslink=ctx.attr.alwayslink)
+    first=library()
+    second=library() if ctx.attr.split else first
+    return [DefaultInfo(files=depset([archive])),ProbeLibraryPair(one=first,two=second)]
+probe_libraries=rule(implementation=_probe_libraries,attrs={
+    'split':attr.bool(),'alwayslink':attr.bool(),'lto':attr.bool()})
+def _probe_linker_inputs(ctx):
+    libraries=ctx.attr.libraries[ProbeLibraryPair]
+    header=_file(ctx.attr.header)
+    one=cc_common.create_linker_input(owner=ctx.label,libraries=depset([libraries.one]),
+        additional_inputs=depset([header]),user_link_flags=['-pthread','-pthread'])
+    two=cc_common.create_linker_input(owner=ctx.label,libraries=depset([libraries.two]))
+    return [ProbeLinkerPair(one=one,two=two)]
+probe_linker_inputs=rule(implementation=_probe_linker_inputs,attrs={
+    'header':attr.label(allow_single_file=True),'libraries':attr.label()})
+def _link_probe(ctx):
+    inputs=ctx.attr.inputs[ProbeLinkerPair]
+    linking=cc_common.create_linking_context(
+        linker_inputs=depset([inputs.two],transitive=[depset([inputs.one])]))
+    header=_file(ctx.attr.header)
+    context=cc_common.create_compilation_context(headers=depset([header]),defines=depset(['PROBE']))
+    out=ctx.actions.declare_file('link-proof')
+    ctx.actions.write(out,'unused')
+    return [DefaultInfo(files=depset([out])), CcInfo(compilation_context=context,linking_context=linking)]
+link_probe=rule(implementation=_link_probe,attrs={
+    'header':attr.label(allow_single_file=True),'inputs':attr.label()})
 "#;
 
 // Genuine builtin mapping, with the same finite Local dependency completion used
@@ -733,6 +775,81 @@ fn cpp_replaced(
 }
 fn cpp_spec(data: CppCompileData) -> ActionSpec {
     ActionSpec::cpp_compile(CppCompileSpec::new(data).unwrap())
+}
+
+#[tokio::test]
+async fn cquery_cc_info_wire_proof_preserves_public_linker_bodies_and_aliases() {
+    use crate::runtime::configured_receipt::cc_info_receipt_for_test;
+
+    let dice = cpp_dice();
+    let capture = |revision, split, alwayslink, lto| {
+        let dice = dice.clone();
+        async move {
+            let build = format!(
+                "load('@rules_cc//cc/private:query_compile.bzl','link_probe','probe_libraries','probe_linker_inputs')\nplatform(name='platform')\nexports_files(['header.h'])\nprobe_libraries(name='libraries',split={split},alwayslink={alwayslink},lto={lto})\nprobe_linker_inputs(name='inputs',header='header.h',libraries=':libraries')\nlink_probe(name='compile',header='header.h',inputs=':inputs')\n"
+            );
+            let epoch = cpp_epoch_with(revision, "A", &[], Some(&build));
+            let mut tx = cpp_transaction_for_epoch(&dice, epoch).await;
+            let outcome = tx.compute(&cpp_key("//:compile")).await.unwrap();
+            let owner = cpp_evaluation(&outcome).sole_requested_analysis().unwrap();
+            let (_, provider) = owner
+                .providers()
+                .iter()
+                .find(|(identity, _)| identity.user_id().is_some_and(|id| {
+                    id.source_label() == "@@rules_cc+//cc/private:cc_info.bzl"
+                        && id.exported_name() == "CcInfo"
+                }))
+                .unwrap();
+            let slug_build_api_v2::ProviderValue::Occurrence(provider) = provider else {
+                panic!("real CcInfo publication must have a retained original");
+            };
+            (owner.configured_target_key().unwrap().clone(), provider.clone())
+        }
+    };
+    let (config, first) = capture(61, "False", "False", "False").await;
+    let (_, split) = capture(62, "True", "False", "False").await;
+    let (_, changed) = capture(63, "False", "True", "False").await;
+    let (_, unsupported) = capture(64, "False", "False", "True").await;
+    let (_, restored) = capture(65, "False", "False", "False").await;
+    let budget = (8192, 65536);
+    let (empty, _) = cc_info_receipt_for_test(&[], Some(&config), budget);
+    let check = |provider| cc_info_receipt_for_test(&[(9, provider)], Some(&config), budget);
+    let (first_receipt, first_status) = check(&first);
+    assert_eq!(first_status, [Ok(())]);
+    assert_eq!(first_receipt[1], empty[1]);
+    for candidate in [&split, &changed] {
+        let (receipt, status) = check(candidate);
+        assert_eq!(status, [Ok(())]);
+        assert_ne!(receipt[0], first_receipt[0]);
+        assert_eq!(receipt[1], empty[1]);
+    }
+    assert_eq!(check(&restored), (first_receipt, first_status.clone()));
+    assert_eq!(
+        cc_info_receipt_for_test(&[(4, &unsupported), (9, &first)], Some(&config), budget),
+        (first_receipt, vec![Err("cc_info_unadmitted_payload"), Ok(())]),
+    );
+    assert_eq!(
+        cc_info_receipt_for_test(&[(9, &first)], None, budget).1,
+        [Err("cc_info_configuration_unavailable")],
+    );
+
+    let row = (
+        first_receipt[0].visits - empty[0].visits,
+        first_receipt[0].encoded_bytes - empty[0].encoded_bytes,
+    );
+    assert_eq!(
+        cc_info_receipt_for_test(&[(9, &first)], Some(&config), row),
+        (first_receipt, first_status),
+    );
+    for (budget, reason) in [
+        ((row.0 - 1, row.1), "cc_info_receipt_visit_limit"),
+        ((row.0, row.1 - 1), "cc_info_receipt_byte_limit"),
+    ] {
+        assert_eq!(
+            cc_info_receipt_for_test(&[(9, &first), (10, &first)], Some(&config), budget),
+            (empty, vec![Err(reason), Err(reason)]),
+        );
+    }
 }
 
 #[tokio::test]

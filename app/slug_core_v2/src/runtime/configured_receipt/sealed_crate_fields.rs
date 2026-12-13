@@ -26,6 +26,8 @@ use super::write_crate_label;
 
 #[path = "sealed_build_info.rs"]
 mod build_info;
+#[path = "sealed_cc_info.rs"]
+mod cc_info;
 
 const MAX_ORIGINALS: usize = 8_192;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
@@ -41,7 +43,9 @@ const MAX_SOURCE_FRAME_BYTES: usize =
     MAX_SOURCE_MEMBERS_PER_FIELD * std::mem::size_of::<SourceTarget>();
 
 #[derive(Default)]
-pub(super) struct SealedCrateFields(Option<Originals>);
+pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
+
+pub(super) use cc_info::is_cc_info;
 
 struct Originals {
     resolver: SealedOccurrenceResolver,
@@ -137,6 +141,30 @@ impl AllocatorArchive {
 }
 
 impl SealedCrateFields {
+    pub(super) fn write_selected_cc_info(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        node: u32,
+        slot: usize,
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+        budget: &mut (usize, usize),
+    ) -> Result<Result<(), &'static str>, GraphReceiptError> {
+        let Some(origin) = provider.original_origin() else {
+            return Ok(Err("cc_info_original_unavailable"));
+        };
+        if self.0.is_none() {
+            self.0 = Some(Originals::new()?);
+        }
+        if self.1.is_none() {
+            self.1 = Some(cc_info::CcInfos::new()?);
+        }
+        self.1.as_mut().expect("admitted CcInfo table").write_selected(
+            self.0.as_mut().expect("admitted originals"),
+            writer, configurations, budget, (node, slot), origin,
+        )
+    }
+
     pub(super) fn write_selected_build_info(
         &mut self,
         writer: &mut GraphReceiptWriter,

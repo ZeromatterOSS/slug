@@ -125,6 +125,21 @@ impl SealedOccurrenceResolver {
         })
     }
 
+    /// Mark the append-only ordinal table before an optional receipt frame.
+    #[doc(hidden)]
+    pub fn ordinal_checkpoint(&self) -> usize {
+        self.ordinals.len()
+    }
+
+    /// Discard uncommitted ordinals. Decoded arena proofs remain cached and
+    /// all work already spent on validating them stays charged.
+    #[doc(hidden)]
+    pub fn discard_ordinals_after(&mut self, checkpoint: usize) {
+        while self.ordinals.len() > checkpoint {
+            let _ = self.ordinals.pop();
+        }
+    }
+
     /// An absent result indicates that no frozen occurrence is proved by this binding.
     /// A shared ordinal does not admit or equate the stored descriptions.
     pub fn identify(

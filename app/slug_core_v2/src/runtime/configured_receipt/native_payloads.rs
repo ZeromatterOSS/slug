@@ -4,6 +4,7 @@ use slug_build_api_v2::ProviderValue;
 use slug_build_api_v2::TemplateVariableInfo;
 use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptRecord;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
 use starlark_map::small_map::SmallMap;
@@ -159,12 +160,19 @@ pub(super) fn write_slot(
 ) -> Result<(), GraphReceiptError> {
     let slot =
         u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
-    writer.record(tag, |row| {
-        row.field(1, |value| {
-            value.bytes_parts([&node.to_be_bytes(), &slot.to_be_bytes()])
-        })?;
-        row.field(2, body)
-    })
+    writer.record(tag, |row| write_slot_fields(row, node, slot, body))
+}
+
+pub(super) fn write_slot_fields(
+    row: &mut GraphReceiptRecord<'_>,
+    node: u32,
+    slot: u32,
+    body: impl FnOnce(GraphReceiptValue<'_>) -> Written,
+) -> Result<(), GraphReceiptError> {
+    row.field(1, |value| {
+        value.bytes_parts([&node.to_be_bytes(), &slot.to_be_bytes()])
+    })?;
+    row.field(2, body)
 }
 
 fn write_pairs<'a>(

@@ -297,7 +297,43 @@ pub(super) struct ReceiptConfigurations {
     work_bytes: usize,
 }
 
+const CC_INFO_CONFIGURATION_UNAVAILABLE: &str = "cc_info_configuration_unavailable";
+const CC_INFO_CONFIGURATION_WORK_LIMIT: &str = "cc_info_configuration_work_limit";
+
 impl ReceiptConfigurations {
+    fn admitted_id(&mut self, bytes: &Arc<[u8]>) -> Result<u32, GraphReceiptError> {
+        if let Some((known, id)) = self.by_backing.get(&(bytes.as_ptr() as usize))
+            && Arc::ptr_eq(known, bytes)
+        {
+            return Ok(*id);
+        }
+        // This optional lane uses the already sealed configuration table.
+        let digest = self.configuration_digest(bytes).map_err(|_| {
+            GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT)
+        })?;
+        let Some(&id) = self.by_digest.get(&digest) else {
+            return Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_UNAVAILABLE));
+        };
+        self.check_configuration_bytes(id, bytes)?;
+        Ok(id)
+    }
+
+    fn configuration_digest(&mut self, bytes: &[u8]) -> Result<[u8; 32], GraphReceiptError> {
+        self.work_bytes = self
+            .work_bytes
+            .checked_add(bytes.len().saturating_mul(2))
+            .filter(|total| *total <= CONFIGURATION_WORK_BYTES)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        Ok(Sha256::digest(bytes).into())
+    }
+
+    fn check_configuration_bytes(&self, id: u32, bytes: &[u8]) -> Result<(), GraphReceiptError> {
+        if self.rows[id as usize].as_ref() != bytes {
+            return Err(GraphReceiptError::Unsupported("ambiguous configuration digest"));
+        }
+        Ok(())
+    }
+
     pub(super) fn register(&mut self, bytes: &Arc<[u8]>) -> Result<u32, GraphReceiptError> {
         if bytes.is_empty() {
             return Err(GraphReceiptError::Unsupported(
@@ -310,18 +346,9 @@ impl ReceiptConfigurations {
         {
             return Ok(*id);
         }
-        self.work_bytes = self
-            .work_bytes
-            .checked_add(bytes.len().saturating_mul(2))
-            .filter(|total| *total <= CONFIGURATION_WORK_BYTES)
-            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
-        let digest: [u8; 32] = Sha256::digest(bytes.as_ref()).into();
+        let digest = self.configuration_digest(bytes)?;
         let id = if let Some(&id) = self.by_digest.get(&digest) {
-            if self.rows[id as usize].as_ref() != bytes.as_ref() {
-                return Err(GraphReceiptError::Unsupported(
-                    "ambiguous configuration digest",
-                ));
-            }
+            self.check_configuration_bytes(id, bytes)?;
             id
         } else {
             if self.rows.len() == CONFIGURATIONS {
@@ -348,7 +375,7 @@ impl ReceiptConfigurations {
     }
 
     pub(super) fn finish(
-        self,
+        &self,
         verb: GraphReceiptVerb,
     ) -> Result<GraphReceiptDigest, GraphReceiptError> {
         let mut writer = GraphReceiptWriter::new(
@@ -875,15 +902,22 @@ fn write_artifact(
     artifact: &AnalysisArtifact,
     configurations: &mut ReceiptConfigurations,
 ) -> Written {
+    write_artifact_with(value, artifact, |bytes| configurations.register(bytes))
+}
+
+fn write_artifact_with(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    mut configuration_id: impl FnMut(&Arc<[u8]>) -> Result<u32, GraphReceiptError>,
+) -> Written {
     match artifact {
         AnalysisArtifact::Source(label) => {
             value.record(1, |row| row.field(1, |value| write_label(value, label)))
         }
         AnalysisArtifact::Derived { owner, output } => {
-            let owner_id = configurations.register(owner.configuration_backing())?;
+            let owner_id = configuration_id(owner.configuration_backing())?;
             let root = output.root();
-            let root_id =
-                configurations.register(root.configuration().canonical_bytes_backing())?;
+            let root_id = configuration_id(root.configuration().canonical_bytes_backing())?;
             value.record(2, |row| {
                 row.field(1, |value| write_artifact_owner(value, owner, owner_id))?;
                 row.field(2, |value| value.u32(root_id))?;
@@ -1665,6 +1699,34 @@ fn write_run_environment_payload(
     })
 }
 
+#[cfg(test)]
+pub(super) fn cc_info_receipt_for_test(
+    providers: &[(u32, &ProviderOccurrence)],
+    config: Option<&ConfiguredTargetKey>,
+    mut budget: (usize, usize),
+) -> ([GraphReceiptDigest; 2], Vec<Result<(), &'static str>>) {
+    let mut fields = sealed_crate_fields::SealedCrateFields::default();
+    let mut configurations = ReceiptConfigurations::default();
+    if let Some(config) = config {
+        register_node_configuration(config, &mut configurations).unwrap();
+    }
+    let mut writer = GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        PROVIDER_IDENTITY_SECTION,
+        GraphReceiptLimits::new(32, 8192, 65536, 12),
+    )
+    .unwrap();
+    let outcomes = providers.iter().map(|&(node, provider)| {
+        fields.write_selected_cc_info(
+            &mut writer, node, 2, provider, &mut configurations, &mut budget,
+        ).unwrap()
+    }).collect();
+    ([
+        writer.finish().unwrap(),
+        configurations.finish(GraphReceiptVerb::Cquery).unwrap(),
+    ], outcomes)
+}
+
 fn cquery_receipt(
     evaluation: &CqueryCommandEvaluation,
     completed_shapes: &mut Option<CrateInfoShapes>,
@@ -1768,6 +1830,13 @@ fn cquery_receipt(
                     write_run_environment_payload(writer, index, slot, info)
                 })?;
                 unprojected -= 1;
+                continue;
+            }
+            // Admit this supplemental subgraph after the existing original
+            // proofs have finished using the shared occurrence resolver.
+            if sealed_crate_fields::is_cc_info(identity)
+                && matches!(provider, ProviderValue::Occurrence(_))
+            {
                 continue;
             }
             if provider_identities
@@ -1898,18 +1967,19 @@ fn cquery_receipt(
         &topology,
         &configurations.rows[..selected_configurations],
     )?;
-    let provider_identities = provider_identities.finish()?;
+    let (provider_visits, provider_bytes) = provider_identities.writer.finished_usage()
+        .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause)
+            .with_visits("writer", provider_identities.writer.visit_usage()))?;
     let crate_info_fields = crate_info_shapes.seal(crate_info_fields, completed_shapes)?;
     let output_group_roots = output_group_roots.finish()?;
     let sealed = [
         topology,
         filtered_topology,
-        provider_identities,
         crate_info_fields,
         output_group_roots,
     ];
-    let visits = sealed.iter().map(|row| row.visits).sum::<usize>();
-    let bytes = sealed.iter().map(|row| row.encoded_bytes).sum::<usize>();
+    let visits = provider_visits + sealed.iter().map(|row| row.visits).sum::<usize>();
+    let bytes = provider_bytes + sealed.iter().map(|row| row.encoded_bytes).sum::<usize>();
     // Keep room for the configuration and shared artifact tables, which are
     // sealed only after every native provider root has registered.
     let visit_limit = CQUERY_VISITS - CONFIGURATION_VISITS - artifact_depsets::MAX_ENCODED_VISITS;
@@ -1937,10 +2007,43 @@ fn cquery_receipt(
         &mut provider_omissions,
     )?;
     let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
+    let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
+        .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
+    // Give CcInfo the actual joint slack after sealing the required slices.
+    // The provider section already includes its trailer in the base usage.
+    let required_tail = [native_default.digest, artifact_depsets, configuration_digest];
+    let mut cc_info_budget = (
+        CQUERY_VISITS.saturating_sub(visits + required_tail.iter().map(|row| row.visits).sum::<usize>()),
+        CQUERY_BYTES.saturating_sub(bytes + required_tail.iter().map(|row| row.encoded_bytes).sum::<usize>()),
+    );
+    for (node, analysis) in evaluation.analyses().enumerate() {
+        for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
+            if !sealed_crate_fields::is_cc_info(identity) {
+                continue;
+            }
+            let ProviderValue::Occurrence(cc_info) = provider else {
+                continue;
+            };
+            match provider_identities.write(|writer| {
+                let node = u32::try_from(node)
+                    .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+                sealed_crate_fields.write_selected_cc_info(
+                    writer,
+                    node,
+                    slot,
+                    cc_info,
+                    &mut configurations,
+                    &mut cc_info_budget,
+                )
+            })? {
+                Ok(()) => provider_payloads_unprojected -= 1,
+                Err(reason) => provider_omissions.record(node, slot, identity, reason),
+            }
+        }
+    }
+    let provider_identities = provider_identities.finish()?;
     Ok(CqueryGraphReceipt {
-        configurations: configurations
-            .finish(GraphReceiptVerb::Cquery)
-            .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?,
+        configurations: configuration_digest,
         topology,
         filtered_topology,
         provider_identities,
@@ -2129,6 +2232,15 @@ fn configuration_receipt_reuses_only_equal_complete_bytes() {
     let distinct: Arc<[u8]> = Arc::from(b"dbg".as_slice());
     assert!(!Arc::ptr_eq(&first, &equal));
     assert_eq!(configurations.register(&first).unwrap(), 0);
+    let sealed = configurations.finish(GraphReceiptVerb::Cquery).unwrap();
+    let same_backing: Arc<[u8]> = Arc::from(b"opt".as_slice());
+    assert!(!Arc::ptr_eq(&same_backing, &first));
+    assert_eq!(configurations.admitted_id(&same_backing).unwrap(), 0);
+    assert_eq!(
+        configurations.admitted_id(&distinct),
+        Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_UNAVAILABLE)),
+    );
+    assert_eq!(configurations.finish(GraphReceiptVerb::Cquery).unwrap(), sealed);
     let first_work = configurations.work_bytes;
     assert_eq!(configurations.register(&first).unwrap(), 0);
     assert_eq!(configurations.work_bytes, first_work);

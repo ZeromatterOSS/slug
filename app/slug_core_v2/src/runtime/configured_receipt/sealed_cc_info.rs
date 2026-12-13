@@ -1,0 +1,800 @@
+//! Complete non-LTO CcInfo frames from the selected provider's sealed closure.
+
+use std::ops::Range;
+
+use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisDepset;
+use slug_build_api_v2::AnalysisDepsetNodeIdentity;
+use slug_build_api_v2::AnalysisDepsetSuccessor;
+use slug_build_api_v2::AnalysisValue;
+use slug_build_api_v2::AnalysisValueKind;
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::CcHeaderInfo;
+use slug_build_api_v2::CcHeaderInfoOccurrence;
+use slug_build_api_v2::DepsetOrder;
+use slug_build_api_v2::ProviderIdentity;
+use slug_build_api_v2::published_value::PublishedDepset;
+use slug_build_api_v2::published_value::PublishedEdgeRange;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedScalar;
+use slug_build_api_v2::published_value::PublishedValueError;
+use slug_build_api_v2::published_value::PublishedValueIdentity;
+use slug_build_api_v2::published_value::PublishedValueRef;
+use slug_identity_v2::CanonicalLabel;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptLimit;
+use slug_query_v2::receipt::GraphReceiptValue;
+use slug_query_v2::receipt::GraphReceiptWriter;
+use starlark_map::small_map::SmallMap;
+
+use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
+use super::super::CC_INFO_CONFIGURATION_WORK_LIMIT;
+use super::super::native_payloads::write_slot_fields;
+use super::super::write_artifact_with;
+use super::super::write_crate_label;
+use super::Originals;
+use super::ReceiptConfigurations;
+use super::Written;
+use super::build_info::original_ordinal;
+
+const MAX_NODES: usize = 4096;
+const MAX_WORK: usize = 65_536;
+const MAX_SCRATCH: usize = 1 << 20;
+const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
+const UNADMITTED: &str = "cc_info_unadmitted_payload";
+const WORK: &str = "cc_info_proof_limit";
+
+pub(in crate::runtime::configured_receipt) fn is_cc_info(identity: &ProviderIdentity) -> bool {
+    identity.user_id().is_some_and(|id| {
+        id.source_label() == "@@rules_cc+//cc/private:cc_info.bzl" && id.exported_name() == "CcInfo"
+    })
+}
+
+fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])> {
+    let id = identity.user_id()?;
+    Some(match (id.source_label(), id.exported_name()) {
+        ("@@rules_cc+//cc/private:cc_info.bzl", "CcInfo") => (
+            32,
+            &[
+                "_debug_context",
+                "_legacy_transitive_native_libraries",
+                "compilation_context",
+                "linking_context",
+            ],
+        ),
+        ("@@rules_cc+//cc/private:cc_info.bzl", "CcCompilationContextInfo") => (
+            33,
+            &[
+                "_direct_module_maps",
+                "_exporting_module_map_files",
+                "_exporting_module_maps",
+                "_header_info",
+                "_module_files",
+                "_module_map",
+                "_modules_info_files",
+                "_non_code_inputs",
+                "_pic_module_files",
+                "_pic_modules_info_files",
+                "_transitive_modules",
+                "_transitive_pic_modules",
+                "_virtual_to_original_headers",
+                "defines",
+                "direct_headers",
+                "direct_private_headers",
+                "direct_public_headers",
+                "direct_textual_headers",
+                "external_includes",
+                "framework_includes",
+                "headers",
+                "includes",
+                "local_defines",
+                "quote_includes",
+                "system_includes",
+                "validation_artifacts",
+            ],
+        ),
+        ("@@rules_cc+//cc/private:cc_info.bzl", "CcLinkingContextInfo") => {
+            (34, &["_extra_link_time_libraries", "linker_inputs"])
+        }
+        ("@@rules_cc+//cc/private:cc_info.bzl", "CcDebugContextInfo") => {
+            (35, &["files", "pic_files"])
+        }
+        ("@@rules_cc+//cc/private/link:create_library_to_link.bzl", "LibraryToLinkInfo") => (
+            36,
+            &[
+                "_contains_objects",
+                "_disable_whole_archive",
+                "_library_identifier",
+                "_lto_compilation_context",
+                "_must_keep_debug",
+                "_pic_lto_compilation_context",
+                "_pic_shared_non_lto_backends",
+                "_shared_non_lto_backends",
+                "alwayslink",
+                "dynamic_library",
+                "interface_library",
+                "lto_bitcode_files",
+                "objects",
+                "pic_lto_bitcode_files",
+                "pic_objects",
+                "pic_static_library",
+                "resolved_symlink_dynamic_library",
+                "resolved_symlink_interface_library",
+                "static_library",
+            ],
+        ),
+        ("@@rules_cc+//cc/private/link:create_linker_input.bzl", "_LinkerInputInfo") => (
+            37,
+            &[
+                "additional_inputs",
+                "libraries",
+                "linkstamps",
+                "owner",
+                "user_link_flags",
+            ],
+        ),
+        (
+            "@@rules_cc+//cc/private/link:create_extra_link_time_library.bzl",
+            "ExtraLinkTimeLibrariesInfo",
+        ) => (38, &["libraries"]),
+        (
+            "@@rules_cc+//cc/private/compile:lto_compilation_context.bzl",
+            "LtoCompilationContextInfo",
+        ) => (39, &["lto_bitcode_inputs"]),
+        _ => return None,
+    })
+}
+
+#[derive(Clone)]
+enum Node {
+    Sealed(PublishedValueRef),
+    NativeSet(AnalysisDepset),
+    Header(CcHeaderInfo),
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum Key {
+    Sealed(PublishedValueIdentity),
+    NativeSet(AnalysisDepsetNodeIdentity),
+    Header(CcHeaderInfoOccurrence),
+}
+
+impl Node {
+    fn key(&self) -> Key {
+        match self {
+            Self::Sealed(value) => Key::Sealed(value.identity()),
+            Self::NativeSet(set) => Key::NativeSet(set.node_identity()),
+            Self::Header(header) => Key::Header(header.occurrence().clone()),
+        }
+    }
+}
+
+enum Scalar<'a> {
+    Literal(PublishedScalar<'a>),
+    Label(&'a CanonicalLabel),
+    File(&'a AnalysisArtifact),
+}
+
+fn plain(value: &AnalysisValue) -> Option<Scalar<'_>> {
+    if value.original_origin().is_some() {
+        return None;
+    }
+    Some(match value.kind() {
+        AnalysisValueKind::None => Scalar::Literal(PublishedScalar::None),
+        AnalysisValueKind::Boolean(value) => Scalar::Literal(PublishedScalar::Boolean(value)),
+        AnalysisValueKind::String(value) => Scalar::Literal(PublishedScalar::String(value)),
+        AnalysisValueKind::Label(label) => Scalar::Label(label),
+        AnalysisValueKind::Artifact(file)
+            if !matches!(file, AnalysisArtifact::WorkspaceStatus(_)) =>
+        {
+            Scalar::File(file)
+        }
+        _ => return None,
+    })
+}
+
+impl Scalar<'_> {
+    fn write(self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
+        match self {
+            Self::Literal(PublishedScalar::None) => value.absent(),
+            Self::Literal(PublishedScalar::Boolean(boolean)) => value.boolean(boolean),
+            Self::Literal(PublishedScalar::String(text)) => value.text(text),
+            Self::Label(label) => value.record(1, |row| {
+                row.field(1, |value| write_crate_label(value, label))
+            }),
+            Self::File(file) => value.record(2, |row| {
+                row.field(1, |value| write_admitted_artifact(value, file, configs))
+            }),
+        }
+    }
+}
+
+enum Form<'a> {
+    Plain(Scalar<'a>),
+    Edges(u16, PublishedEdgeRange),
+    EmptyDict,
+    Set(&'a PublishedDepset),
+    Native(Node, u16),
+}
+
+fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptError> {
+    let arena = original.arena();
+    let form = match original.node() {
+        PublishedNode::Leaf(leaf) => leaf
+            .scalar()
+            .map(|literal| Form::Plain(Scalar::Literal(literal))),
+        PublishedNode::SourceArtifact(file) => {
+            let value = arena.source_artifact(file).map_err(|_| INVALID)?;
+            plain(value).map(Form::Plain)
+        }
+        PublishedNode::Native(atom) => match atom.value().kind() {
+            AnalysisValueKind::CcHeaderInfo(header) if atom.value().original_origin().is_none() => {
+                Some(Form::Native(Node::Header(header.clone()), 8))
+            }
+            AnalysisValueKind::Depset(set) if atom.value().original_origin().is_none() => {
+                Some(Form::Native(Node::NativeSet(set.clone()), 9))
+            }
+            _ => plain(atom.value()).map(Form::Plain),
+        },
+        PublishedNode::Provider(row) => {
+            let Some((tag, names)) = schema(row.identity.as_ref()) else {
+                return Ok(None);
+            };
+            if !row.has_schema
+                || row.files_to_run.is_some()
+                || !row
+                    .names
+                    .iter()
+                    .map(|name| name.as_str())
+                    .eq(names.iter().copied())
+            {
+                return Ok(None);
+            }
+            if arena.edges(row.values).map_err(|_| INVALID)?.len() != names.len() {
+                return Err(INVALID);
+            }
+            Some(Form::Edges(tag, row.values))
+        }
+        PublishedNode::List(edges) => Some(Form::Edges(3, *edges)),
+        PublishedNode::Tuple(edges) => Some(Form::Edges(4, *edges)),
+        // Populated LTO/backends and extra-link callback providers are outside
+        // this closed vocabulary. Preserve the empty dictionary occurrence.
+        PublishedNode::Dictionary(edges)
+            if arena.edges(*edges).map_err(|_| INVALID)?.is_empty() =>
+        {
+            Some(Form::EmptyDict)
+        }
+        PublishedNode::Depset(set) => Some(Form::Set(set)),
+        _ => None,
+    };
+    Ok(form)
+}
+
+struct Definition {
+    node: Node,
+    alias: Option<u32>,
+    depset: Option<u32>,
+}
+
+type Definitions = SmallMap<Key, Definition>;
+type Admission<T> = Result<Result<T, &'static str>, GraphReceiptError>;
+
+fn write_admitted_artifact(
+    value: GraphReceiptValue<'_>,
+    file: &AnalysisArtifact,
+    configs: &mut ReceiptConfigurations,
+) -> Written {
+    write_artifact_with(value, file, |bytes| configs.admitted_id(bytes))
+}
+
+struct Frame {
+    root: u32,
+    fresh: Range<usize>,
+}
+
+pub(super) struct CcInfos {
+    nodes: Definitions,
+    work: usize,
+    writer_refusal: Option<&'static str>,
+}
+
+fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
+    *work = work.checked_sub(count).ok_or(WORK)?;
+    Ok(())
+}
+
+impl CcInfos {
+    pub(super) fn new() -> Result<Self, GraphReceiptError> {
+        Definitions::storage_bytes_for_capacity(MAX_NODES)
+            .filter(|&bytes| bytes <= MAX_SCRATCH)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        Ok(Self {
+            nodes: Definitions::with_capacity(MAX_NODES),
+            work: MAX_WORK,
+            writer_refusal: None,
+        })
+    }
+
+    fn add(&mut self, node: Node) -> Result<u32, &'static str> {
+        take_work(&mut self.work, 1)?;
+        let key = node.key();
+        if let Some(index) = self.nodes.get_index_of(&key) {
+            return Ok(index as u32);
+        }
+        let index = self.nodes.len();
+        if index == MAX_NODES {
+            return Err(WORK);
+        }
+        self.nodes.insert(
+            key,
+            Definition {
+                node,
+                alias: None,
+                depset: None,
+            },
+        );
+        Ok(index as u32)
+    }
+
+    pub(super) fn write_selected(
+        &mut self,
+        originals: &mut Originals,
+        writer: &mut GraphReceiptWriter,
+        configurations: &mut ReceiptConfigurations,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        root: &PublishedValueRef,
+    ) -> Admission<()> {
+        if let Some(reason) = self.writer_refusal {
+            return Ok(Err(reason));
+        }
+        let PublishedNode::Provider(provider) = root.node() else {
+            return Err(INVALID);
+        };
+        if !is_cc_info(provider.identity.as_ref()) {
+            return Err(INVALID);
+        }
+        let start = self.nodes.len();
+        // Check the entire fresh shape before assigning shared ordinals.
+        let result = match self.admit_from(root, start) {
+            Ok(Ok(frame)) => {
+                let original = originals.resolver.ordinal_checkpoint();
+                let synthetic = originals.build_info.synthetic_checkpoint();
+                let depsets = originals.depsets.len();
+                let result = self.resolve_and_write(
+                    originals,
+                    writer,
+                    configurations,
+                    budget,
+                    (node, slot),
+                    frame,
+                );
+                if !matches!(&result, Ok(Ok(()))) {
+                    originals.resolver.discard_ordinals_after(original);
+                    originals.build_info.discard_synthetic_after(synthetic);
+                    while originals.depsets.len() > depsets {
+                        let _ = originals.depsets.pop();
+                    }
+                }
+                result
+            }
+            Ok(Err(reason)) => Ok(Err(reason)),
+            Err(cause) => Err(cause),
+        };
+        if !matches!(&result, Ok(Ok(()))) {
+            while self.nodes.len() > start {
+                let _ = self.nodes.pop();
+            }
+        }
+        result
+    }
+
+    fn resolve_and_write(
+        &mut self,
+        originals: &mut Originals,
+        writer: &mut GraphReceiptWriter,
+        configurations: &mut ReceiptConfigurations,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        frame: Frame,
+    ) -> Admission<()> {
+        for index in frame.fresh.clone() {
+            if let Err(cause) = self.check_configuration(index, configurations) {
+                return match cause {
+                    GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_UNAVAILABLE) => {
+                        Ok(Err(CC_INFO_CONFIGURATION_UNAVAILABLE))
+                    }
+                    GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT) => {
+                        self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
+                        Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
+                    }
+                    _ => Err(cause),
+                };
+            }
+        }
+        for index in frame.fresh.clone() {
+            let (_, definition) = self.nodes.get_index(index).expect("admitted definition");
+            let key = definition.node.key();
+            let (alias, occurrence) = match &definition.node {
+                Node::Sealed(original) => {
+                    let alias = match resolve_alias(originals, original)? {
+                        Ok(alias) => alias,
+                        Err(reason) => return Ok(Err(reason)),
+                    };
+                    let occurrence = match original.node() {
+                        PublishedNode::Depset(set) => Some(set.occurrence.clone()),
+                        _ => None,
+                    };
+                    (Some(alias), occurrence)
+                }
+                Node::NativeSet(set) => (None, Some(set.occurrence())),
+                Node::Header(_) => (None, None),
+            };
+            let definition = self.nodes.get_mut(&key).expect("admitted definition");
+            definition.alias = alias;
+            if let Some(occurrence) = occurrence {
+                let Some(id) = originals.depset_ordinal(&occurrence) else {
+                    return Ok(Err(WORK));
+                };
+                definition.depset = Some(id);
+            }
+        }
+
+        let (visits, bytes) = writer.finished_usage()?;
+        let slot = u32::try_from(slot).map_err(|_| INVALID)?;
+        match writer.try_record_within(12, *budget, |row| {
+            write_slot_fields(row, node, slot, |value| {
+                self.write(value, frame, configurations)
+            })
+        }) {
+            Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT)) => {
+                self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
+                Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
+            }
+            Err(cause) => Err(cause),
+            Ok(Ok(())) => {
+                let (after_visits, after_bytes) = writer.finished_usage()?;
+                budget.0 -= after_visits - visits;
+                budget.1 -= after_bytes - bytes;
+                Ok(Ok(()))
+            }
+            Ok(Err(limit)) => {
+                let reason = match limit {
+                    GraphReceiptLimit::Rows => "cc_info_receipt_row_limit",
+                    GraphReceiptLimit::Visits => "cc_info_receipt_visit_limit",
+                    GraphReceiptLimit::Bytes => "cc_info_receipt_byte_limit",
+                    GraphReceiptLimit::Depth => "cc_info_receipt_depth_limit",
+                };
+                self.writer_refusal = Some(reason);
+                Ok(Err(reason))
+            }
+        }
+    }
+
+    fn check_configuration(
+        &self,
+        index: usize,
+        configs: &mut ReceiptConfigurations,
+    ) -> Result<(), GraphReceiptError> {
+        let (_, definition) = self.nodes.get_index(index).expect("admitted definition");
+        let mut check = |file: &AnalysisArtifact| -> Result<(), GraphReceiptError> {
+            if let AnalysisArtifact::Derived { owner, output } = file {
+                configs.admitted_id(owner.configuration_backing())?;
+                configs.admitted_id(output.root().configuration().canonical_bytes_backing())?;
+            }
+            Ok(())
+        };
+        match &definition.node {
+            Node::Sealed(original) => {
+                if let Some(Form::Plain(Scalar::File(file))) = form(original)? {
+                    check(file)?;
+                }
+            }
+            Node::NativeSet(set) => {
+                for input in set.successors() {
+                    if let AnalysisDepsetSuccessor::Direct(leaf) = input
+                        && let Some(Scalar::File(file)) = plain(leaf)
+                    {
+                        check(file)?;
+                    }
+                }
+            }
+            Node::Header(header) => {
+                for file in header_files(header).into_iter().flatten() {
+                    check(file)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_from(&mut self, root: &PublishedValueRef, start: usize) -> Admission<Frame> {
+        macro_rules! admit {
+            ($result:expr) => {
+                match $result {
+                    Ok(value) => value,
+                    Err(reason) => return Ok(Err(reason)),
+                }
+            };
+        }
+        let root = admit!(self.add(Node::Sealed(root.clone())));
+        let mut index = start;
+        while let Some((_, definition)) = self.nodes.get_index(index) {
+            let node = definition.node.clone();
+            match &node {
+                Node::Sealed(original) => {
+                    let Some(form) = form(original)? else {
+                        return Ok(Err(UNADMITTED));
+                    };
+                    let arena = original.arena();
+                    match form {
+                        Form::Plain(_) | Form::EmptyDict => {}
+                        Form::Edges(_, range) => {
+                            for edge in arena.edges(range).map_err(|_| INVALID)?.iter() {
+                                let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                admit!(self.add(Node::Sealed(child)));
+                            }
+                        }
+                        Form::Set(set) => {
+                            for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
+                                let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
+                                admit!(self.add(Node::Sealed(child)));
+                            }
+                        }
+                        Form::Native(node, _) => {
+                            admit!(self.add(node));
+                        }
+                    }
+                }
+                Node::NativeSet(set) => {
+                    if !matches!(
+                        set.element_type(),
+                        AnalysisValueType::Empty
+                            | AnalysisValueType::Artifact
+                            | AnalysisValueType::Label
+                            | AnalysisValueType::String
+                    ) {
+                        return Ok(Err(UNADMITTED));
+                    }
+                    for child in set.successors() {
+                        match child {
+                            AnalysisDepsetSuccessor::Transitive(child) => {
+                                admit!(self.add(Node::NativeSet(child)));
+                            }
+                            AnalysisDepsetSuccessor::Direct(leaf) => {
+                                admit!(take_work(&mut self.work, 1));
+                                if plain(leaf).is_none() {
+                                    return Ok(Err(UNADMITTED));
+                                }
+                            }
+                        }
+                    }
+                }
+                Node::Header(header) => {
+                    let model = header.model();
+                    for child in &model.deps {
+                        admit!(self.add(Node::Header(child.clone())));
+                    }
+                    for files in header_files(header) {
+                        admit!(take_work(&mut self.work, files.len()));
+                        if files
+                            .iter()
+                            .any(|file| matches!(file, AnalysisArtifact::WorkspaceStatus(_)))
+                        {
+                            return Ok(Err(UNADMITTED));
+                        }
+                    }
+                }
+            }
+            index += 1;
+        }
+        Ok(Ok(Frame {
+            root,
+            fresh: start..index,
+        }))
+    }
+
+    fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        frame: Frame,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Written {
+        value.record(1, |row| {
+            row.field(1, |value| value.u32(frame.root))?;
+            row.field(2, |value| {
+                value.sequence(frame.fresh.len(), |items| {
+                    for index in frame.fresh {
+                        let (_, definition) =
+                            self.nodes.get_index(index).expect("admitted definition");
+                        items.item(|value| {
+                            value.record(1, |row| {
+                                row.field(1, |value| value.u32(index as u32))?;
+                                if let Some(alias) = definition.alias {
+                                    row.field(2, |value| value.u32(alias))?;
+                                }
+                                row.field(3, |value| {
+                                    self.write_definition(value, definition, configurations)
+                                })
+                            })
+                        })?;
+                    }
+                    Ok(())
+                })
+            })
+        })
+    }
+
+    fn ordinal(&self, node: Node) -> Result<u32, GraphReceiptError> {
+        self.nodes
+            .get_index_of(&node.key())
+            .map(|id| id as u32)
+            .ok_or(INVALID)
+    }
+
+    fn write_definition(
+        &self,
+        value: GraphReceiptValue<'_>,
+        definition: &Definition,
+        configs: &mut ReceiptConfigurations,
+    ) -> Written {
+        let depset = || definition.depset.ok_or(INVALID);
+        match &definition.node {
+            Node::Sealed(original) => {
+                let arena = original.arena();
+                match form(original)?.ok_or(INVALID)? {
+                    Form::Plain(scalar) => scalar.write(value, configs),
+                    Form::EmptyDict => value.record(5, |_| Ok(())),
+                    Form::Edges(tag, range) => value.record(tag, |row| {
+                        let edges = arena.edges(range).map_err(|_| INVALID)?;
+                        row.field(1, |value| {
+                            value.sequence(edges.len(), |items| {
+                                for edge in edges.iter() {
+                                    let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                    items.item(|value| {
+                                        value.u32(self.ordinal(Node::Sealed(child))?)
+                                    })?;
+                                }
+                                Ok(())
+                            })
+                        })
+                    }),
+                    Form::Set(set) => {
+                        let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
+                        write_set(
+                            value,
+                            6,
+                            depset()?,
+                            set.order,
+                            set.element_type,
+                            set.depth,
+                            |value| {
+                                value.sequence(inputs.len(), |items| {
+                                    for edge in inputs.iter() {
+                                        let child =
+                                            arena.resolve(edge.edge()).map_err(|_| INVALID)?;
+                                        let id = self.ordinal(Node::Sealed(child))?;
+                                        items.item(|value| {
+                                            value.bytes_parts([
+                                                &[u8::from(edge.is_transitive())],
+                                                &id.to_be_bytes(),
+                                            ])
+                                        })?;
+                                    }
+                                    Ok(())
+                                })
+                            },
+                        )
+                    }
+                    Form::Native(node, tag) => value.record(tag, |row| {
+                        row.field(1, |value| value.u32(self.ordinal(node)?))
+                    }),
+                }
+            }
+            Node::NativeSet(set) => write_set(
+                value,
+                10,
+                depset()?,
+                set.order(),
+                set.element_type(),
+                set.depth(),
+                |value| {
+                    let inputs = set.successors();
+                    value.sequence(inputs.len(), |items| {
+                        for input in inputs {
+                            items.item(|value| match input {
+                                AnalysisDepsetSuccessor::Direct(leaf) => {
+                                    plain(leaf).ok_or(INVALID)?.write(value, configs)
+                                }
+                                AnalysisDepsetSuccessor::Transitive(child) => {
+                                    value.u32(self.ordinal(Node::NativeSet(child))?)
+                                }
+                            })?;
+                        }
+                        Ok(())
+                    })
+                },
+            ),
+            Node::Header(header) => value.record(11, |row| {
+                for (index, files) in header_files(header).into_iter().enumerate() {
+                    row.field(index as u16 + 1, |value| {
+                        value.sequence(files.len(), |items| {
+                            for file in files {
+                                items
+                                    .item(|value| write_admitted_artifact(value, file, configs))?;
+                            }
+                            Ok(())
+                        })
+                    })?;
+                }
+                let deps = &header.model().deps;
+                row.field(9, |value| {
+                    value.sequence(deps.len(), |items| {
+                        for child in deps {
+                            items.item(|value| {
+                                value.u32(self.ordinal(Node::Header(child.clone()))?)
+                            })?;
+                        }
+                        Ok(())
+                    })
+                })
+            }),
+        }
+    }
+}
+
+fn resolve_alias(originals: &mut Originals, value: &PublishedValueRef) -> Admission<u32> {
+    if value.original_slot().is_none() {
+        return Ok(original_ordinal(originals, value)?.ok_or("cc_info_synthetic_ordinal_limit"));
+    }
+    let ordinal = match originals.resolver.identify(value) {
+        Ok(Some(ordinal)) => Ok(ordinal.ordinal()),
+        Ok(None) => Err("cc_info_occurrence_unavailable"),
+        Err(PublishedValueError::Limit("receipt original occurrence work")) => {
+            Err("cc_info_occurrence_work_limit")
+        }
+        Err(PublishedValueError::Limit("receipt original occurrence bytes")) => {
+            Err("cc_info_occurrence_byte_limit")
+        }
+        Err(PublishedValueError::Limit(_)) => Err("cc_info_occurrence_table_limit"),
+        Err(_) => return Err(INVALID),
+    };
+    Ok(ordinal)
+}
+
+fn write_set(
+    value: GraphReceiptValue<'_>,
+    tag: u16,
+    occurrence: u32,
+    order: DepsetOrder,
+    element_type: AnalysisValueType,
+    depth: usize,
+    members: impl FnOnce(GraphReceiptValue<'_>) -> Written,
+) -> Written {
+    let depth = u32::try_from(depth).map_err(|_| INVALID)?;
+    value.record(tag, |row| {
+        row.field(1, |value| {
+            value.bytes_parts([
+                &occurrence.to_be_bytes(),
+                &[super::order_tag(order) as u8],
+                &depth.to_be_bytes(),
+            ])
+        })?;
+        row.field(2, |value| value.text(element_type.as_str()))?;
+        row.field(3, members)
+    })
+}
+
+fn header_files(header: &CcHeaderInfo) -> [&[AnalysisArtifact]; 8] {
+    let model = header.model();
+    [
+        model.header_module.as_slice(),
+        model.pic_header_module.as_slice(),
+        model.separate_module.as_slice(),
+        model.separate_pic_module.as_slice(),
+        &model.modular_public_headers,
+        &model.modular_private_headers,
+        &model.textual_headers,
+        &model.separate_module_headers,
+    ]
+}

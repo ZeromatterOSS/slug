@@ -95,6 +95,16 @@ impl PublishedLeaf {
         }
     }
 
+    #[doc(hidden)]
+    pub fn scalar(&self) -> Option<PublishedScalar<'_>> {
+        match &self.0 {
+            Leaf::None => Some(PublishedScalar::None),
+            Leaf::Boolean(value) => Some(PublishedScalar::Boolean(*value)),
+            Leaf::String(value) => Some(PublishedScalar::String(value.as_str())),
+            Leaf::EmptyRunfiles(_) => None,
+        }
+    }
+
     pub fn project(&self) -> AnalysisValue {
         match &self.0 {
             Leaf::None => AnalysisValue::none(),

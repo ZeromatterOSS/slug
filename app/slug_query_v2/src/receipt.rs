@@ -162,6 +162,8 @@ enum Wire {
     EndStreamSequence = 14,
 }
 
+const SECTION_TRAILER_BYTES: usize = 1 + std::mem::size_of::<u64>();
+
 pub struct GraphReceiptWriter {
     hash: Sha256,
     limits: GraphReceiptLimits,
@@ -223,6 +225,50 @@ impl GraphReceiptWriter {
 
     pub fn encoded_byte_usage(&self) -> (usize, usize) {
         (self.encoded_bytes, self.limits.encoded_bytes)
+    }
+
+    /// Account for the section trailer without changing the hash.
+    pub fn finished_usage(&self) -> Result<(usize, usize), GraphReceiptError> {
+        self.check()?;
+        let bytes = self.encoded_bytes
+            .checked_add(SECTION_TRAILER_BYTES)
+            .filter(|&bytes| bytes <= self.limits.encoded_bytes)
+            .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        Ok((self.visits, bytes))
+    }
+
+    /// Write one optional row if it fits the live section and caller's budget.
+    /// Only the fixed-size hash state and counters are copied. The caller
+    /// stops the optional sequence on a limit without retrying the row.
+    pub fn try_record_within(
+        &mut self,
+        tag: u16,
+        remaining: (usize, usize),
+        fields: impl FnOnce(&mut GraphReceiptRecord<'_>) -> Result<(), GraphReceiptError>,
+    ) -> Result<Result<(), GraphReceiptLimit>, GraphReceiptError> {
+        self.finished_usage()?;
+        let mut trial = Self {
+            hash: self.hash.clone(),
+            limits: GraphReceiptLimits {
+                visits: self.limits.visits.min(self.visits.saturating_add(remaining.0)),
+                encoded_bytes: (self.limits.encoded_bytes - SECTION_TRAILER_BYTES)
+                    .min(self.encoded_bytes.saturating_add(remaining.1)),
+                ..self.limits
+            },
+            rows: self.rows,
+            visits: self.visits,
+            encoded_bytes: self.encoded_bytes,
+            failure: None,
+        };
+        match trial.record(tag, fields) {
+            Ok(()) => {
+                trial.limits = self.limits;
+                *self = trial;
+                Ok(Ok(()))
+            }
+            Err(GraphReceiptError::Limit(limit)) => Ok(Err(limit)),
+            Err(error) => Err(error),
+        }
     }
 
     pub fn finish(mut self) -> Result<GraphReceiptDigest, GraphReceiptError> {
@@ -519,6 +565,44 @@ impl GraphReceiptValue<'_> {
         self.writer.write(pieces)?;
         Ok(WrittenGraphValue(()))
     }
+}
+
+#[test]
+fn optional_record_keeps_the_sealed_prefix_on_hard_byte_limit() {
+    let make = |bytes| {
+        GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "optional_section",
+            GraphReceiptLimits::new(2, 32, bytes, 8),
+        )
+        .unwrap()
+    };
+    let mut expected = make(1024);
+    expected.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+    let prefix = expected.finished_usage().unwrap();
+    expected.record(2, |row| row.field(1, |value| value.text("optional"))).unwrap();
+    let expected = expected.finish().unwrap();
+
+    let mut exact = make(expected.encoded_bytes);
+    exact.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+    let remaining = (expected.visits - prefix.0, expected.encoded_bytes - prefix.1);
+    assert_eq!(
+        exact.try_record_within(2, remaining, |row| row.field(1, |value| value.text("optional"))),
+        Ok(Ok(())),
+    );
+    assert_eq!(exact.finish().unwrap(), expected);
+
+    let make_prefix = || {
+        let mut receipt = make(expected.encoded_bytes - 1);
+        receipt.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+        receipt
+    };
+    let mut short = make_prefix();
+    assert_eq!(
+        short.try_record_within(2, remaining, |row| row.field(1, |value| value.text("optional"))),
+        Ok(Err(GraphReceiptLimit::Bytes)),
+    );
+    assert_eq!(short.finish().unwrap(), make_prefix().finish().unwrap());
 }
 
 fn count_bytes(count: usize) -> [u8; 8] {
