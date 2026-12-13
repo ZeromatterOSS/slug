@@ -11,6 +11,8 @@
 #[cfg(feature = "native-probe-observer")]
 mod repository_package_child_probe;
 pub(crate) mod build_glob_prefix;
+
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fmt;
@@ -796,6 +798,20 @@ struct HostPackageAttemptCompletion {
     terminal: HostPackageAttemptTerminal,
     observations: PathObservationEpoch,
     events: package_events::PackageEvents,
+    quiet_query_globs: Option<QuietQueryGlobs>,
+}
+
+struct QuietQueryGlobs {
+    prepared: Arc<SmallMap<HostGlobLoadingRequest, HostGlobPrepared>>,
+    remember_bare: bool,
+}
+
+enum ProjectedHostPackageAttempt<T> {
+    Evaluated(HostPackageAttemptCompletion),
+    Reused {
+        graph: Arc<T>,
+        observations: PathObservationEpoch,
+    },
 }
 
 #[allow(dead_code)]
@@ -1095,8 +1111,43 @@ async fn evaluate_host_package_attempts_driver(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     boundary_scope: HostGlobBoundaryScope,
     capture_origin: bool,
-    mut first_ast: Option<AstModule>,
+    first_ast: Option<AstModule>,
 ) -> CancellableResult<HostPackageAttemptDriverOutcome> {
+    Ok(evaluate_query_projectable_package::<()>(
+        ctx,
+        &input,
+        mode,
+        &repository_mapping,
+        boundary_scope,
+        capture_origin,
+        first_ast,
+        None,
+    )
+    .await?
+    .map(|result| {
+        result.map(|result| match result {
+            ProjectedHostPackageAttempt::Evaluated(result) => result,
+            ProjectedHostPackageAttempt::Reused { .. } => {
+                unreachable!("the ordinary attempt offers no graph projection")
+            }
+        })
+    }))
+}
+
+/// The outer option admits the Query projection. The projector and apparent
+/// spelling identify the pure projection of the checked package.
+async fn evaluate_query_projectable_package<T: build_glob_prefix::QueryGraphBody>(
+    ctx: &mut DiceComputations<'_>,
+    input: &HostPackageAttemptInput<'_>,
+    mode: HostPackageLoadMode,
+    repository_mapping: &Arc<RunfilesRepositoryMapping>,
+    boundary_scope: HostGlobBoundaryScope,
+    capture_origin: bool,
+    mut first_ast: Option<AstModule>,
+    query_projection: Option<(TypeId, Option<&ApparentRepoName>)>,
+) -> CancellableResult<
+    SourcePreparationOutcome<Result<ProjectedHostPackageAttempt<T>, ObservedPathFrontierError>>,
+> {
     use crate::query_qualification::LoadingQueryPhase as Phase;
     use crate::query_qualification::LoadingQueryWork as Work;
     use crate::query_qualification::PackageAttemptDisposition;
@@ -1121,7 +1172,10 @@ async fn evaluate_host_package_attempts_driver(
     let candidate = memo.and_then(|memo| memo.find(&input, &repository_mapping));
     let mut prefix = candidate.as_ref().map(|row| row.get().requests.iter());
     // The optional AST cannot span an asynchronous glob traversal.
-    if prefix.is_some() {
+    if candidate
+        .as_ref()
+        .is_some_and(|row| !row.get().requests.is_empty())
+    {
         first_ast = None;
     }
     let mut synchronous_steps = 0u64;
@@ -1141,6 +1195,30 @@ async fn evaluate_host_package_attempts_driver(
                 event_batch: EventBatch::empty(),
             }
         } else {
+            // The same loop handles every demand and observes each glob
+            // before moving to the next request. A drift clears `prefix`.
+            if let Some((projector, apparent)) = query_projection
+                && prefix.is_some()
+                && let Some(row) = &candidate
+                && row.get().requests.len() == prepared.len()
+                && let Some(graph) = row.get().query_graph(projector, apparent)
+            {
+                if let Some(work) = &work {
+                    work.record_detached_query_hit();
+                    work.record_package_attempt(
+                        external,
+                        PackageAttemptDisposition::Complete,
+                        0,
+                        0,
+                    );
+                }
+                return Ok(SourcePreparationOutcome::Complete(Ok(
+                    ProjectedHostPackageAttempt::Reused {
+                        graph,
+                        observations,
+                    },
+                )));
+            }
             let step_timer = Work::timer(work.as_ref(), Phase::PackageStep);
             let step = match first_ast.take() {
                 Some(ast) => evaluate_parsed_host_package_attempt(
@@ -1172,11 +1250,22 @@ async fn evaluate_host_package_attempts_driver(
         match step {
             HostPackageAttemptStep::Terminal(terminal) => {
                 record(PackageAttemptDisposition::Complete);
-                if terminal.result.is_ok()
-                    && let Some(memo) = memo
+                let remember_bare = terminal.result.is_ok()
                     && (prefix.is_none()
-                        || candidate.as_ref().is_some_and(|row| row.get().requests.len() != prepared.len()))
-                    && !prepared.is_empty()
+                        || candidate
+                            .as_ref()
+                            .is_some_and(|row| row.get().requests.len() != prepared.len()))
+                    && !prepared.is_empty();
+                let quiet_query_globs = (query_projection.is_some()
+                    && terminal.result.is_ok()
+                    && terminal.event_batch.events().is_empty())
+                .then(|| QuietQueryGlobs {
+                    prepared: prepared.dupe(),
+                    remember_bare,
+                });
+                if quiet_query_globs.is_none()
+                    && remember_bare
+                    && let Some(memo) = memo
                 {
                     let outcome = memo.remember(&input, &repository_mapping, &prepared);
                     if let Some(work) = &work {
@@ -1191,7 +1280,9 @@ async fn evaluate_host_package_attempts_driver(
                     observations,
                     None,
                     capture_origin,
-                ));
+                    quiet_query_globs,
+                )
+                .map(|result| result.map(ProjectedHostPackageAttempt::Evaluated)));
             }
             HostPackageAttemptStep::Pending {
                 request,
@@ -1230,7 +1321,9 @@ async fn evaluate_host_package_attempts_driver(
                             observations,
                             Some((&request, &error)),
                             capture_origin,
-                        ));
+                            None,
+                        )
+                        .map(|result| result.map(ProjectedHostPackageAttempt::Evaluated)));
                     }
                 };
                 match outcome {
@@ -1279,6 +1372,7 @@ fn complete_host_package_attempt(
     observations: PathObservationEpoch,
     input_error: Option<(&HostGlobLoadingRequest, &HostGlobRequestInputError)>,
     capture_origin: bool,
+    quiet_query_globs: Option<QuietQueryGlobs>,
 ) -> HostPackageAttemptDriverOutcome {
     let events = if capture_origin {
         package_events::capture(
@@ -1295,6 +1389,7 @@ fn complete_host_package_attempt(
         terminal,
         observations,
         events,
+        quiet_query_globs,
     }))
 }
 
@@ -6784,6 +6879,7 @@ async fn compute_root_package(
         terminal,
         observations: incoming,
         events,
+        ..
     } = match attempts {
         SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
@@ -7634,16 +7730,16 @@ fn prepare_repository_package_child_loads(
         .collect()
 }
 
-async fn evaluate_repository_package(
-    ctx: &mut DiceComputations<'_>,
+fn repository_package_attempt_inputs<'a>(
     key: &RepositoryPackageInventoryKey,
     prepared: PreparedRepositoryPackageEvaluation,
-    loaded_modules: &[(String, ExternalBzlModuleCarrier)],
-    mode: RepositoryPackageInventoryMode,
-    observations: PathObservationEpoch,
+    loaded_modules: &'a [(String, ExternalBzlModuleCarrier)],
     capture_events: bool,
-    event_batch: &mut package_events::PackageEvents,
-) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+) -> (
+    HostPackageAttemptInput<'a>,
+    HostGlobBoundaryScope,
+    Option<AstModule>,
+) {
     let (logical_package_root, boundary_scope) = match &prepared.glob_source {
         RepositoryPackageGlobSource::Host(root) => (
             root.dupe(),
@@ -7677,6 +7773,21 @@ async fn evaluate_repository_package(
         loaded_modules: PackageDirectLoads::Repository(loaded_modules),
         capture_events,
     };
+    (input, boundary_scope, prepared.first_ast)
+}
+
+async fn evaluate_repository_package(
+    ctx: &mut DiceComputations<'_>,
+    key: &RepositoryPackageInventoryKey,
+    prepared: PreparedRepositoryPackageEvaluation,
+    loaded_modules: &[(String, ExternalBzlModuleCarrier)],
+    mode: RepositoryPackageInventoryMode,
+    observations: PathObservationEpoch,
+    capture_events: bool,
+    event_batch: &mut package_events::PackageEvents,
+) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+    let (input, boundary_scope, first_ast) =
+        repository_package_attempt_inputs(key, prepared, loaded_modules, capture_events);
     let host_mode = match mode {
         RepositoryPackageInventoryMode::Legacy => HostPackageLoadMode::Legacy,
         RepositoryPackageInventoryMode::Observed => HostPackageLoadMode::Observed,
@@ -7688,13 +7799,14 @@ async fn evaluate_repository_package(
         external_runfiles_repository_mapping(&key.route),
         boundary_scope,
         capture_events,
-        prepared.first_ast,
+        first_ast,
     )
     .await?;
     let HostPackageAttemptCompletion {
         terminal,
         observations: incoming,
         events,
+        ..
     } = match attempts {
         SourcePreparationOutcome::Need(need) => return Ok(SourcePreparationOutcome::Need(need)),
         SourcePreparationOutcome::Complete(Err(error)) => {
@@ -7763,30 +7875,35 @@ fn validate_loaded_repository_package(
     Ok(())
 }
 
+struct PreparedRepositoryPackageTerminal {
+    evaluation: PreparedRepositoryPackageEvaluation,
+    loaded_modules: Vec<(String, ExternalBzlModuleCarrier)>,
+    observations: PathObservationEpoch,
+}
+
 impl RepositoryPackageInventoryKey {
-    async fn compute_mode(
+    async fn prepare_terminal(
         &self,
         ctx: &mut DiceComputations<'_>,
         mode: RepositoryPackageInventoryMode,
-        capture_events: bool,
-        event_batch: &mut package_events::PackageEvents,
-    ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+        work: Option<&Arc<crate::LoadingQueryWork>>,
+    ) -> ControlFlow<RepositoryPackageInventoryDriverOutcome, PreparedRepositoryPackageTerminal>
+    {
         use crate::query_qualification::LoadingQueryPhase as Phase;
         use crate::query_qualification::LoadingQueryWork as Work;
 
-        let work = Work::from_ctx(ctx);
-        let source_timer = Work::timer(work.as_ref(), Phase::ExternalSource);
+        let source_timer = Work::timer(work, Phase::ExternalSource);
         let (source, observations) = match compute_repository_package_source(ctx, self, mode).await
         {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return Ok(value),
+            ControlFlow::Break(value) => return ControlFlow::Break(value),
         };
         let mut prepared = match prepare_repository_package_evaluation(self, source, observations) {
             Ok(prepared) => prepared,
-            Err(outcome) => return Ok(outcome),
+            Err(outcome) => return ControlFlow::Break(outcome),
         };
         drop(source_timer);
-        let loads_timer = Work::timer(work.as_ref(), Phase::ExternalLoads);
+        let loads_timer = Work::timer(work, Phase::ExternalLoads);
         let child_loads = std::mem::take(&mut prepared.child_loads);
         let children = {
             let mut children = std::pin::pin!(compute_repository_package_children(
@@ -7812,14 +7929,40 @@ impl RepositoryPackageInventoryKey {
         };
         let (loaded_modules, observations) = match children {
             ControlFlow::Continue(value) => value,
-            ControlFlow::Break(value) => return Ok(value),
+            ControlFlow::Break(value) => return ControlFlow::Break(value),
         };
         drop(loads_timer);
+        ControlFlow::Continue(PreparedRepositoryPackageTerminal {
+            evaluation: prepared,
+            loaded_modules,
+            observations,
+        })
+    }
+
+    async fn compute_mode(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        mode: RepositoryPackageInventoryMode,
+        capture_events: bool,
+        event_batch: &mut package_events::PackageEvents,
+    ) -> CancellableResult<RepositoryPackageInventoryDriverOutcome> {
+        use crate::query_qualification::LoadingQueryPhase as Phase;
+        use crate::query_qualification::LoadingQueryWork as Work;
+
+        let work = Work::from_ctx(ctx);
+        let PreparedRepositoryPackageTerminal {
+            evaluation,
+            loaded_modules,
+            observations,
+        } = match self.prepare_terminal(ctx, mode, work.as_ref()).await {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(outcome) => return Ok(outcome),
+        };
         let _eval_timer = Work::timer(work.as_ref(), Phase::ExternalEvaluation);
         evaluate_repository_package(
             ctx,
             self,
-            prepared,
+            evaluation,
             &loaded_modules,
             mode,
             observations,
@@ -7827,6 +7970,189 @@ impl RepositoryPackageInventoryKey {
             event_batch,
         )
         .await
+    }
+}
+
+#[doc(hidden)]
+pub type ObservedQueryPackageProjection<T, E> = SourcePreparationOutcome<
+    Result<(Result<Arc<T>, E>, PathObservationEpoch), ObservedPathFrontierError>,
+>;
+
+/// A pure, stateless data projection with a separate memo identity per codec.
+#[doc(hidden)]
+pub trait RepositoryQueryGraphProjector: 'static {
+    type Graph: Allocative + fmt::Debug + Send + Sync + 'static;
+    type Error;
+
+    fn project(
+        canonical_repo: &CanonicalRepoName,
+        apparent: Option<&ApparentRepoName>,
+        package: &PackagePath,
+        loaded: Result<&LoadedPackage, &RepositoryPackageLoadError>,
+    ) -> Result<Arc<Self::Graph>, Self::Error>;
+}
+
+impl RepositoryPackageLoadObservationKey {
+    /// Walk current source and load dependencies before consulting the optional
+    /// graph body. Only the caller's pure Query projection crosses the budget.
+    #[doc(hidden)]
+    pub async fn project_query_graph<P: RepositoryQueryGraphProjector>(
+        &self,
+        ctx: &mut DiceComputations<'_>,
+        apparent: Option<&ApparentRepoName>,
+    ) -> CancellableResult<Option<ObservedQueryPackageProjection<P::Graph, P::Error>>> {
+        use crate::query_qualification::LoadingQueryPhase as Phase;
+        use crate::query_qualification::LoadingQueryWork as Work;
+
+        if self.0.projection != RepositoryPackageProjection::UnconfiguredQuery
+            || ctx
+                .per_transaction_data()
+                .data
+                .get::<CaptureEvaluationEvents>()
+                .is_err()
+        {
+            return Ok(None);
+        }
+        let Some(owner) = ctx
+            .per_transaction_data()
+            .data
+            .get::<crate::SelectedExtensionReplayMemo>()
+            .ok()
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let Some(memo) = owner.build_glob_prefix() else {
+            return Ok(None);
+        };
+        let key = &self.0.inventory;
+        let projector = TypeId::of::<P>();
+        let work = Work::from_ctx(ctx);
+        let prepared = match key
+            .prepare_terminal(ctx, RepositoryPackageInventoryMode::Observed, work.as_ref())
+            .await
+        {
+            ControlFlow::Continue(value) => value,
+            ControlFlow::Break(outcome) => {
+                return Ok(Some(outcome.map(|result| {
+                    result.map(|(loaded, observations)| {
+                        store_loading_event_batch(ctx, None);
+                        let graph = P::project(
+                            key.route.canonical_repo(),
+                            apparent,
+                            &key.package,
+                            loaded.as_ref().as_ref(),
+                        );
+                        (graph, observations)
+                    })
+                })));
+            }
+        };
+        let (input, boundary, ast) = repository_package_attempt_inputs(
+            key,
+            prepared.evaluation,
+            &prepared.loaded_modules,
+            true,
+        );
+        let repository_mapping = external_runfiles_repository_mapping(&key.route);
+        let _timer = Work::timer(work.as_ref(), Phase::ExternalEvaluation);
+        let result = evaluate_query_projectable_package::<P::Graph>(
+            ctx,
+            &input,
+            HostPackageLoadMode::Observed,
+            &repository_mapping,
+            boundary,
+            true,
+            ast,
+            Some((projector, apparent)),
+        )
+        .await?;
+        // Nonempty terminal events must still belong to the normal Loading
+        // key. Multiple apparent graph routes can share that event owner.
+        if matches!(
+            &result,
+            SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(value)))
+                if !value.terminal.event_batch.events().is_empty()
+        ) {
+            return Ok(None);
+        }
+        Ok(Some(result.map(|result| {
+            let (graph, observations) = match result? {
+                ProjectedHostPackageAttempt::Reused {
+                    graph,
+                    observations,
+                } => (Ok(graph), observations),
+                ProjectedHostPackageAttempt::Evaluated(value) => {
+                    let remember_bare = |globs: &QuietQueryGlobs| {
+                        if globs.remember_bare {
+                            let outcome =
+                                memo.remember(&input, &repository_mapping, &globs.prepared);
+                            if let Some(work) = &work {
+                                work.record_glob_prefix_admission(outcome);
+                            }
+                        }
+                    };
+                    let observations = match merge_repository_package_observations(
+                        &prepared.observations,
+                        &value.observations,
+                    ) {
+                        Ok(observations) => observations,
+                        Err(error) => {
+                            if let Some(globs) = &value.quiet_query_globs {
+                                remember_bare(globs);
+                            }
+                            return Err(error);
+                        }
+                    };
+                    store_loading_event_batch(ctx, value.events);
+                    let loaded = value
+                        .terminal
+                        .result
+                        .map_err(|error| {
+                            RepositoryPackageLoadError::new(
+                                RepositoryPackageLoadErrorInner::Attempt(error),
+                            )
+                        })
+                        .and_then(|loaded| {
+                            validate_loaded_repository_package(&self.0, &loaded)?;
+                            Ok(loaded)
+                        });
+                    let eligible = loaded.is_ok();
+                    let graph = P::project(
+                        key.route.canonical_repo(),
+                        apparent,
+                        &key.package,
+                        loaded.as_ref(),
+                    );
+                    if let Some(globs) = value.quiet_query_globs {
+                        if eligible && let Ok(graph) = &graph {
+                            let outcome = memo.remember_query_graph(
+                                &input,
+                                &repository_mapping,
+                                &globs.prepared,
+                                projector,
+                                apparent,
+                                graph.dupe(),
+                                globs.remember_bare,
+                            );
+                            if let Some(work) = &work {
+                                work.record_detached_query_admission(outcome);
+                                if globs.remember_bare {
+                                    work.record_glob_prefix_admission(outcome.map(|_| ()));
+                                }
+                            }
+                        } else {
+                            remember_bare(&globs);
+                        }
+                    }
+                    return Ok((graph, observations));
+                }
+            };
+            let observations =
+                merge_repository_package_observations(&prepared.observations, &observations)?;
+            store_loading_event_batch(ctx, None);
+            Ok((graph, observations))
+        })))
     }
 }
 

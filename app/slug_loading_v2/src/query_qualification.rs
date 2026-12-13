@@ -68,6 +68,7 @@ pub struct LoadingQueryWork {
     // Intermediate VM steps avoided for root/external, then admission/refusal.
     glob_prefix: [AtomicU64; 4],
     glob_prefix_refused: [AtomicU64; AdmissionRefusal::COUNT],
+    detached_query: [AtomicU64; 4],
     fifo_retry: Mutex<FifoRetry>,
 }
 
@@ -243,6 +244,19 @@ impl LoadingQueryWork {
         }
     }
 
+    pub(crate) fn record_detached_query_hit(&self) {
+        self.detached_query[0].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_detached_query_admission(&self, outcome: Result<bool, AdmissionRefusal>) {
+        let index = match outcome {
+            Ok(true) => 1,
+            Ok(false) => 2,
+            Err(_) => 3,
+        };
+        self.detached_query[index].fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn record_glob_prefix_replay(&self, external: bool) {
         self.glob_prefix[usize::from(external)].fetch_add(1, Ordering::Relaxed);
     }
@@ -309,6 +323,7 @@ impl LoadingQueryWork {
         format!(
             concat!(
                 ", build_step_ms(sync/glob)={:?}, ",
+                "build_query_graph(hit/attached/bare_fallback/refused)={:?}, ",
                 "query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
                 "query_visits={}, query_attempt_visits(current/peak)={:?}, ",
@@ -322,8 +337,12 @@ impl LoadingQueryWork {
                 "other_need/root_terminal/external_terminal)={:?}",
             ),
             &elapsed[LoadingQueryPhase::PackageStep as usize..],
+            self.detached_query
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
             &elapsed[..LoadingQueryPhase::RootSource as usize],
-            &elapsed[LoadingQueryPhase::RootSource as usize..LoadingQueryPhase::PackageStep as usize],
+            &elapsed
+                [LoadingQueryPhase::RootSource as usize..LoadingQueryPhase::PackageStep as usize],
             visits,
             [attempt_visits, peak_attempt_visits],
             leading,

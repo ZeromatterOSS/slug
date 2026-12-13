@@ -21,6 +21,7 @@ use std::sync::Arc;
 use allocative::Allocative;
 use async_trait::async_trait;
 use compact_str::CompactString;
+use dice::CancellableResult;
 use dice::CancellationContext;
 use dice::DiceComputations;
 use dice::Key;
@@ -55,6 +56,7 @@ use slug_loading_v2::RuleCapability;
 use slug_loading_v2::RuleVisibility;
 use slug_loading_v2::TestMetadata;
 use slug_loading_v2::VisibilitySource;
+use slug_loading_v2::bzl_module::RepositoryQueryGraphProjector;
 use slug_loading_v2::keys::PackageLoadKey;
 use slug_loading_v2::keys::WorkspaceDirectoryEntryKind;
 use slug_loading_v2::keys::WorkspaceDirectoryKey;
@@ -892,17 +894,37 @@ impl Key for ExternalUnconfiguredPackageGraphKey {
     }
 }
 
-#[async_trait]
 impl Key for ExternalUnconfiguredPackageGraphObservationKey {
     type Value = ObservedGraphValue;
 
-    async fn compute(
+    async fn compute_cancellable(
         &self,
-        ctx: &mut DiceComputations,
+        ctx: &mut DiceComputations<'_>,
         _cancellations: &CancellationContext,
-    ) -> Self::Value {
-        compute_external_unconfigured_package_graph(&self.0, ctx, QueryObservationMode::Observed)
-            .await
+    ) -> CancellableResult<Self::Value> {
+        let key = &self.0;
+        let load = RepositoryPackageLoadObservationKey::for_unconfigured_query(
+            key.route.source().clone(),
+            key.package.clone(),
+        );
+        if let Some(projection) = load
+            .project_query_graph::<ExternalQueryGraphProjector>(
+                ctx,
+                key.route.apparent_repo.as_ref(),
+            )
+            .await?
+        {
+            return Ok(projection.map(|result| {
+                result.map(|(result, observations)| ObservedUnconfiguredPackageGraph {
+                    result: Arc::new(result),
+                    observations,
+                })
+            }));
+        }
+        Ok(
+            compute_external_unconfigured_package_graph(key, ctx, QueryObservationMode::Observed)
+                .await,
+        )
     }
 
     fn equality(x: &Self::Value, y: &Self::Value) -> bool {
@@ -954,25 +976,48 @@ async fn compute_external_unconfigured_package_graph(
             }
         },
     };
-    let result = Arc::new(
-        loaded
-            .as_ref()
-            .as_ref()
-            .map_err(|error| {
-                if error.is_unsupported_feature() {
-                    QueryError::unsupported_feature(error.to_string())
-                } else {
-                    QueryError::package_loading(error.to_string())
-                }
-            })
-            .and_then(|loaded| {
-                external_package_graph_from_loaded(&key.route, &key.package, loaded).map(Arc::new)
-            }),
-    );
+    let result = Arc::new(ExternalQueryGraphProjector::project(
+        key.route.source().canonical_repo(),
+        key.route.apparent_repo.as_ref(),
+        &key.package,
+        loaded.as_ref().as_ref(),
+    ));
     LoadingPreparationOutcome::Complete(Ok(ObservedUnconfiguredPackageGraph {
         result,
         observations,
     }))
+}
+
+struct ExternalQueryGraphProjector;
+
+impl RepositoryQueryGraphProjector for ExternalQueryGraphProjector {
+    type Graph = UnconfiguredPackageGraph;
+    type Error = QueryError;
+
+    fn project(
+        canonical_repo: &CanonicalRepoName,
+        apparent: Option<&ApparentRepoName>,
+        package: &PackagePath,
+        loaded: Result<&LoadedPackage, &slug_loading_v2::RepositoryPackageLoadError>,
+    ) -> Result<Arc<UnconfiguredPackageGraph>, QueryError> {
+        let loaded = loaded.map_err(|error| {
+            if error.is_unsupported_feature() {
+                QueryError::unsupported_feature(error.to_string())
+            } else {
+                QueryError::package_loading(error.to_string())
+            }
+        })?;
+        external_package_graph_from_targets(
+            canonical_repo,
+            apparent,
+            package,
+            &loaded.build_file,
+            &loaded.default_visibility,
+            &loaded.targets,
+            Some(&loaded.native_attributes),
+        )
+        .map(Arc::new)
+    }
 }
 
 async fn compute_package_graph(
@@ -1381,22 +1426,6 @@ fn package_graph_from_loaded(
         package: package_name,
         nodes,
     })
-}
-
-fn external_package_graph_from_loaded(
-    route: &ExternalQueryRoute,
-    package: &PackagePath,
-    loaded: &LoadedPackage,
-) -> Result<UnconfiguredPackageGraph, QueryError> {
-    external_package_graph_from_targets(
-        route.source().canonical_repo(),
-        route.apparent_repo.as_ref(),
-        package,
-        &loaded.build_file,
-        &loaded.default_visibility,
-        &loaded.targets,
-        Some(&loaded.native_attributes),
-    )
 }
 
 fn external_package_graph_from_targets<'a>(

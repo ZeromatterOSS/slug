@@ -1551,3 +1551,290 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
         retries
     );
 }
+
+#[tokio::test]
+async fn detached_query_terminal_observes_exact_globs_before_reuse() {
+    use slug_bzlmod_v2::SelectedScratchPayloadBudget;
+    use slug_bzlmod_v2::SelectedScratchResources;
+    use slug_workspace_v2::ImageDescriptorBudget;
+
+    use super::build_glob_prefix::AdmissionRefusal;
+
+    const BUILD: &str = "filegroup(name='files', srcs=glob(['*.out']))";
+    struct FixtureProjector;
+
+    #[derive(Clone, Copy)]
+    enum Offer {
+        Bare,
+        Graph(Result<bool, AdmissionRefusal>),
+    }
+    let attached = Offer::Graph(Ok(true));
+
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let resources = SelectedScratchResources::new(
+        SelectedScratchPayloadBudget::new(0),
+        ImageDescriptorBudget::new(0),
+    );
+    let memo = crate::SelectedExtensionReplayMemo::new_with_build_glob_prefix(&resources, 1 << 20)
+        .unwrap();
+    let projection = memo.build_glob_prefix().unwrap();
+
+    async fn attempt(
+        dice: &Arc<Dice>,
+        memo: &crate::SelectedExtensionReplayMemo,
+        source: &str,
+        name: &str,
+        observe_file: bool,
+        offer: Offer,
+    ) -> SourcePreparationOutcome<
+        Result<ProjectedHostPackageAttempt<Vec<String>>, ObservedPathFrontierError>,
+    > {
+        let mut facts = prelude();
+        facts.push(present("/workspace/pkg", PathNodeKind::Directory));
+        if observe_file {
+            facts.push(listing(
+                "/workspace/pkg",
+                vec![(name.as_bytes(), PathDirectoryEntryKind::File)],
+            ));
+            facts.push(present(
+                &format!("/workspace/pkg/{name}"),
+                PathNodeKind::RegularFile,
+            ));
+        }
+        let epoch = PathObservationEpoch::new(facts).unwrap();
+        let mut updater = dice.updater();
+        inject_root_package_policy_inputs(&mut updater, policy()).unwrap();
+        slug_workspace_v2::inject_path_observation_inputs(
+            &mut updater,
+            &epoch,
+            ["a.out", "b.out"]
+                .into_iter()
+                .map(|name| {
+                    demand(
+                        path(&format!("/workspace/pkg/{name}")),
+                        PathObservationOperation::Lstat,
+                    )
+                })
+                .chain(std::iter::once(demand(
+                    path("/workspace/pkg"),
+                    PathObservationOperation::DirectoryEntries,
+                ))),
+        )
+        .unwrap();
+        let mut data = dice::UserComputationData::default();
+        data.data.set(crate::SelectedExtensionReplayMemo::clone(memo));
+        let mut tx = updater.commit_with_data(data).await;
+        let package = PackagePath::parse("pkg").unwrap();
+        let input = HostPackageAttemptInput {
+            repository_features: Arc::from([]),
+            associated_module_metadata: None,
+            workspace: path("/workspace"),
+            logical_package_root: path("/workspace"),
+            package: package.clone(),
+            package_identifier: PackageIdentifier::new(CanonicalRepoName::root(), package),
+            package_dir: PathBuf::from("/workspace/pkg"),
+            build_file: PathBuf::from("/workspace/pkg/BUILD.bazel"),
+            source: Arc::from(source.as_bytes()),
+            package_label: "pkg".into(),
+            loaded_modules: PackageDirectLoads::Modules(&[]),
+            capture_events: true,
+        };
+        let mapping = Arc::new(RunfilesRepositoryMapping::empty());
+        let result = evaluate_query_projectable_package(
+            &mut tx,
+            &input,
+            HostPackageLoadMode::Observed,
+            &mapping,
+            HostGlobBoundaryScope::Root,
+            false,
+            None,
+            Some((TypeId::of::<FixtureProjector>(), None)),
+        )
+        .await
+        .unwrap();
+
+        if let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(
+            result,
+        ))) = &result
+            && let Some(globs) = &result.quiet_query_globs
+        {
+            let mut graph = filegroup_srcs(result.terminal.result.as_ref().unwrap(), "files");
+            if source == BUILD && name == "b.out" {
+                graph.push("x".repeat(8192));
+            }
+            let prefix = memo.build_glob_prefix().unwrap();
+            match offer {
+                Offer::Bare => {
+                    assert!(globs.remember_bare);
+                    prefix.remember(&input, &mapping, &globs.prepared).unwrap();
+                }
+                Offer::Graph(expected) => {
+                    let admission = prefix.remember_query_graph(
+                        &input,
+                        &mapping,
+                        &globs.prepared,
+                        TypeId::of::<FixtureProjector>(),
+                        None,
+                        Arc::new(graph),
+                        globs.remember_bare,
+                    );
+                    assert_eq!(admission, expected);
+                }
+            }
+        }
+        result
+    }
+
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(first))) =
+        attempt(&dice, &memo, BUILD, "a.out", true, attached).await
+    else {
+        panic!("the initial projection must evaluate normally");
+    };
+    assert_eq!(first.quiet_query_globs.as_ref().unwrap().prepared.len(), 1);
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Reused {
+        graph,
+        observations,
+    })) = attempt(&dice, &memo, BUILD, "a.out", true, attached).await
+    else {
+        panic!("an exact current glob result should reuse the projected graph");
+    };
+    assert_eq!(graph.as_ref(), &["@@//pkg:a.out".to_owned()]);
+    assert_eq!(observations, first.observations);
+    let SourcePreparationOutcome::Need(need) =
+        attempt(&dice, &memo, BUILD, "a.out", false, attached).await
+    else {
+        panic!("the saved graph must not bypass a missing current glob fact");
+    };
+    let demands = need.only_path_observations().unwrap();
+    assert!(demands.demands().iter().any(|demand| {
+        demand.path() == &path("/workspace/pkg")
+            && demand.operation() == PathObservationOperation::DirectoryEntries
+    }));
+
+    let pressure = projection.limit_measurement_for_test(0);
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(changed))) =
+        attempt(
+            &dice,
+            &memo,
+            BUILD,
+            "b.out",
+            true,
+            Offer::Graph(Err(AdmissionRefusal::Budget)),
+        )
+        .await
+    else {
+        panic!("changed glob membership must evaluate normally");
+    };
+    assert_eq!(
+        filegroup_srcs(changed.terminal.result.as_ref().unwrap(), "files"),
+        ["@@//pkg:b.out"]
+    );
+    drop(pressure);
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Reused {
+        graph, ..
+    })) = attempt(&dice, &memo, BUILD, "a.out", true, attached).await
+    else {
+        panic!("refusing a new publication must preserve the exact old prefix and graph");
+    };
+    assert_eq!(graph.as_ref(), &["@@//pkg:a.out".to_owned()]);
+
+    let fresh_memo =
+        crate::SelectedExtensionReplayMemo::new_with_build_glob_prefix(&resources, 1 << 20)
+            .unwrap();
+    let quiet = "filegroup(name='files', srcs=['a.out'])";
+    let noisy = "print('authored'); filegroup(name='files', srcs=['a.out'])";
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(noisy))) =
+        attempt(&dice, &fresh_memo, noisy, "a.out", true, attached).await
+    else {
+        panic!("authored events must reach the ordinary terminal");
+    };
+    assert!(noisy.quiet_query_globs.is_none());
+    assert_eq!(events(&noisy.terminal), ["authored"]);
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(empty))) =
+        attempt(&dice, &fresh_memo, quiet, "a.out", true, attached).await
+    else {
+        panic!("a quiet no-glob terminal may be admitted");
+    };
+    assert!(
+        empty
+            .quiet_query_globs
+            .as_ref()
+            .unwrap()
+            .prepared
+            .is_empty()
+    );
+    let SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Reused {
+        graph, ..
+    })) = attempt(&dice, &fresh_memo, quiet, "b.out", false, attached).await
+    else {
+        panic!("a proved empty frontier should not look for unrelated directory facts");
+    };
+    let weak = Arc::downgrade(&graph);
+    let prefix = fresh_memo.build_glob_prefix().unwrap();
+    let charged = prefix.usage();
+    fresh_memo.retire();
+    assert!(prefix.usage() < charged);
+    assert_eq!(graph.as_ref(), &["@@//pkg:a.out".to_owned()]);
+    assert_eq!(weak.strong_count(), 1, "only the returned graph owns the payload");
+    drop(graph);
+    assert!(weak.upgrade().is_none());
+
+    // An independent ordinary admission determines the body charge. The
+    // pressure helper preserves that exact charge plus the existing scratch.
+    let new_memo = || {
+        crate::SelectedExtensionReplayMemo::new_with_build_glob_prefix(&resources, 1 << 20).unwrap()
+    };
+    let package = PackageIdentifier::new(
+        CanonicalRepoName::root(),
+        PackagePath::parse("pkg").unwrap(),
+    );
+    let bare = new_memo();
+    assert!(matches!(
+        attempt(&dice, &bare, BUILD, "b.out", true, Offer::Bare).await,
+        SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
+    ));
+    let body = bare
+        .build_glob_prefix()
+        .unwrap()
+        .bare_body_bytes_for_test(&package)
+        .unwrap();
+    for (headroom, expected, installed) in [
+        (body, Ok(false), Some(body)),
+        (body - 1, Err(AdmissionRefusal::FullBody), None),
+    ] {
+        let candidate = new_memo();
+        let prefix = candidate.build_glob_prefix().unwrap();
+        let pressure = prefix.limit_measurement_for_test(headroom);
+        assert!(matches!(
+            attempt(
+                &dice,
+                &candidate,
+                BUILD,
+                "b.out",
+                true,
+                Offer::Graph(expected)
+            )
+            .await,
+            SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
+        ));
+        assert_eq!(prefix.bare_body_bytes_for_test(&package), installed);
+        drop(pressure);
+        if installed.is_some() {
+            // A changed ordinary body can replace this prefix even though
+            // graph readmission for the same slot remains suppressed.
+            assert!(matches!(
+                attempt(
+                    &dice,
+                    &candidate,
+                    BUILD,
+                    "a.out",
+                    true,
+                    Offer::Graph(Ok(false))
+                )
+                .await,
+                SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
+            ));
+            assert!(prefix.bare_body_bytes_for_test(&package).is_some());
+        }
+    }
+}

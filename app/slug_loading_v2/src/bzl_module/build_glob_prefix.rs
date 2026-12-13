@@ -1,7 +1,9 @@
-//! Optional BUILD continuation proof. Retains only immutable operands and
-//! successful glob results. Every hit replays traversal through the current DICE
-//! context and runs the terminal BUILD attempt normally.
+//! Optional BUILD continuation proof from immutable operands and glob results.
+//! Every hit replays glob traversal in the current DICE context. Quiet Query
+//! can then reuse a validated data-only graph under the same allowance.
 
+use std::any::Any;
+use std::any::TypeId;
 use std::sync::Mutex;
 
 use slug_workspace_v2::BudgetedImageBlock;
@@ -49,6 +51,7 @@ struct Slots {
     // Inline storage paid by the memo block. Lookup uses the existing row
     // even if a replacement failed or is being measured.
     refused: [u64; SLOTS.div_ceil(64)],
+    graph_refused: [u64; SLOTS.div_ceil(64)],
     measuring: [u64; SLOTS.div_ceil(64)],
     _credit: ImageDescriptorReservation,
 }
@@ -66,7 +69,26 @@ pub(super) struct Prefix {
     mapping: Arc<RunfilesRepositoryMapping>,
     loads: Vec<LoadOccurrence>,
     pub(super) requests: Vec<(HostGlobLoadingRequest, HostGlobPrepared)>,
+    terminal: Option<QueryTerminal>,
 }
+
+/// The concrete payload is projected before memo admission. The original
+/// BUILD result, executable Starlark heaps, and observation epoch stay out.
+pub(super) trait QueryGraphBody: Any + Allocative + fmt::Debug + Send + Sync {}
+impl<T: Any + Allocative + fmt::Debug + Send + Sync> QueryGraphBody for T {}
+
+#[derive(Debug, Allocative)]
+struct QueryTerminal {
+    projector: TypeId,
+    apparent: Option<ApparentRepoName>,
+    graph: Arc<dyn QueryGraphBody>,
+}
+
+type TerminalOffer<'a> = (
+    TypeId,
+    Option<&'a ApparentRepoName>,
+    Arc<dyn QueryGraphBody>,
+);
 
 #[derive(Debug, Allocative)]
 struct LoadOccurrence {
@@ -76,6 +98,19 @@ struct LoadOccurrence {
 }
 
 impl Prefix {
+    pub(super) fn query_graph<T: QueryGraphBody>(
+        &self,
+        projector: TypeId,
+        apparent: Option<&ApparentRepoName>,
+    ) -> Option<Arc<T>> {
+        let terminal = self.terminal.as_ref()?;
+        if terminal.projector != projector || terminal.apparent.as_ref() != apparent {
+            return None;
+        }
+        let graph: Arc<dyn Any + Send + Sync> = terminal.graph.dupe();
+        Arc::downcast(graph).ok()
+    }
+
     fn matches(
         &self,
         input: &HostPackageAttemptInput<'_>,
@@ -127,6 +162,7 @@ impl BuildGlobPrefixMemo {
                 rows: Mutex::new(Some(Slots {
                     rows,
                     refused: [0; SLOTS.div_ceil(64)],
+                    graph_refused: [0; SLOTS.div_ceil(64)],
                     measuring: [0; SLOTS.div_ceil(64)],
                     _credit: credit,
                 })),
@@ -147,6 +183,22 @@ impl BuildGlobPrefixMemo {
         self.budget
             .try_reserve(self.budget.limit_bytes() - self.usage() - ADDRESS_BYTES - after_scratch)
             .unwrap()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bare_body_bytes_for_test(&self, package: &PackageIdentifier) -> Option<usize> {
+        let prefix = self.rows.lock().unwrap().as_ref()?.rows[Self::slot(package)]
+            .as_ref()?
+            .dupe();
+        assert_eq!(&prefix.get().package, package);
+        assert!(prefix.get().terminal.is_none());
+        let mut addresses = [std::ptr::null(); ADDRESS_SLOTS];
+        allocative::size_of_reachable_up_to(
+            prefix.get(),
+            MAX_RETAINED_ENTRY,
+            1 << 15,
+            &mut addresses,
+        )
     }
 
     pub(crate) fn retire(&self) {
@@ -192,11 +244,42 @@ impl BuildGlobPrefixMemo {
         mapping: &Arc<RunfilesRepositoryMapping>,
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
     ) -> Result<(), AdmissionRefusal> {
+        self.remember_slot(input, mapping, prepared, None, true)
+            .map(|_| ())
+    }
+
+    pub(super) fn remember_query_graph<T: QueryGraphBody>(
+        &self,
+        input: &HostPackageAttemptInput<'_>,
+        mapping: &Arc<RunfilesRepositoryMapping>,
+        prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
+        projector: TypeId,
+        apparent: Option<&ApparentRepoName>,
+        graph: Arc<T>,
+        remember_bare: bool,
+    ) -> Result<bool, AdmissionRefusal> {
+        self.remember_slot(
+            input,
+            mapping,
+            prepared,
+            Some((projector, apparent, graph)),
+            remember_bare,
+        )
+    }
+
+    fn remember_slot(
+        &self,
+        input: &HostPackageAttemptInput<'_>,
+        mapping: &Arc<RunfilesRepositoryMapping>,
+        prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
+        terminal: Option<TerminalOffer<'_>>,
+        remember_bare: bool,
+    ) -> Result<bool, AdmissionRefusal> {
         use AdmissionRefusal::*;
 
         let index = Self::slot(&input.package_identifier);
         let (word, mask) = (index / 64, 1u64 << (index % 64));
-        {
+        let offer_graph = {
             let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
             let slots = rows.as_mut().ok_or(Retired)?;
             if slots.rows[index]
@@ -208,28 +291,44 @@ impl BuildGlobPrefixMemo {
             if slots.refused[word] & mask != 0 {
                 return Err(Cached);
             }
+            let offer_graph = terminal.is_some() && slots.graph_refused[word] & mask == 0;
+            if !offer_graph && !remember_bare {
+                return Err(Cached);
+            }
             if slots.measuring[word] & mask != 0 {
                 return Err(Busy);
             }
             slots.measuring[word] |= mask;
+            offer_graph
+        };
+        // Only one paid replacement can reach the slot. A failed combined
+        // candidate releases its scratch and credit before a bare retry.
+        let offered = if offer_graph { terminal } else { None };
+        let mut candidate = self.measure_candidate(input, mapping, prepared, offered);
+        let graph_refused = offer_graph && candidate.is_err();
+        let offered_bare = !offer_graph || graph_refused && remember_bare;
+        if offer_graph && offered_bare {
+            candidate = self.measure_candidate(input, mapping, prepared, None);
         }
-        // All work is synchronous and outside the lock. Do not retain the
-        // offered operands or evict an existing row on any failed attempt.
-        let candidate = self.measure_candidate(input, mapping, prepared);
         let replaced = {
             let mut rows = self.rows.lock().expect("BUILD glob prefix memo poisoned");
             let slots = rows.as_mut().ok_or(Retired)?;
             slots.measuring[word] &= !mask;
+            if graph_refused {
+                slots.graph_refused[word] |= mask;
+            }
             match candidate {
                 Ok(candidate) => slots.rows[index].replace(candidate),
                 Err(refused) => {
-                    slots.refused[word] |= mask;
+                    if offered_bare {
+                        slots.refused[word] |= mask;
+                    }
                     return Err(refused);
                 }
             }
         };
         drop(replaced);
-        Ok(())
+        Ok(!offered_bare)
     }
 
     fn measure_candidate(
@@ -237,10 +336,11 @@ impl BuildGlobPrefixMemo {
         input: &HostPackageAttemptInput<'_>,
         mapping: &Arc<RunfilesRepositoryMapping>,
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
+        terminal: Option<TerminalOffer<'_>>,
     ) -> Result<BudgetedImageBlock<Prefix>, AdmissionRefusal> {
         use AdmissionRefusal::*;
 
-        if prepared.is_empty()
+        if (terminal.is_none() && prepared.is_empty())
             || prepared.len() > MAX_ROWS
             || input.loaded_modules.len() > MAX_ROWS
             || prepared.values().any(|outcome| outcome.is_err())
@@ -258,6 +358,10 @@ impl BuildGlobPrefixMemo {
             loads,
             input.package_dir.as_os_str().len(),
             input.build_file.as_os_str().len(),
+            terminal
+                .as_ref()
+                .and_then(|(_, apparent, _)| *apparent)
+                .map_or(0, |name| name.as_str().len()),
         ]
         .into_iter()
         .chain(input.loaded_modules.iter().map(|(raw, _)| raw.len()))
@@ -327,6 +431,11 @@ impl BuildGlobPrefixMemo {
             mapping: mapping.dupe(),
             loads,
             requests,
+            terminal: terminal.map(|(projector, apparent, graph)| QueryTerminal {
+                projector,
+                apparent: apparent.cloned(),
+                graph,
+            }),
         };
         // The scratch debit is live while the meter reads the body. Only
         // credit already held for this candidate augments the free headroom.
