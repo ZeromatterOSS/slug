@@ -1,6 +1,7 @@
 //! Exact authored Spawn call operands and options. No Args callback is evaluated here.
 
 use slug_build_api_v2::AnalysisArtifact;
+use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::RetainedArgCall;
 use slug_build_api_v2::RetainedArgsInputs;
 use slug_build_api_v2::RetainedCommandLineSegment;
@@ -22,12 +23,51 @@ use super::MAX_ACTIONS;
 pub(super) const SECTION: &str = "aquery_authored_args";
 type Written = Result<WrittenGraphValue, GraphReceiptError>;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub(super) enum BlockedRecipe {
+    FileDepset,
+    EmptyDepset,
+    StringDepset,
+    IntegerDepset,
+    OtherDepset,
+    MappedSequence,
+    MappedDepset,
+    WorkspaceStatus,
+}
+
+pub(super) const BLOCKED_RECIPE_KEYS: [&str; 8] = [
+    "file_depset_origin_unknown",
+    "empty_depset_origin_unknown",
+    "string_depset",
+    "integer_depset",
+    "other_depset",
+    "map_each_sequence",
+    "map_each_depset",
+    "workspace_status_argument",
+];
+
+impl BlockedRecipe {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::FileDepset
+            | Self::EmptyDepset
+            | Self::StringDepset
+            | Self::IntegerDepset
+            | Self::OtherDepset => "retained_args_depset",
+            Self::MappedSequence => "map_each_sequence",
+            Self::MappedDepset => "map_each_depset",
+            Self::WorkspaceStatus => "workspace_status_argument",
+        }
+    }
+}
+
 pub(super) fn capture(
     evaluation: &BuildCommandEvaluation,
     visits: usize,
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    mut observe: impl FnMut(u32, Option<&'static str>),
+    mut observe: impl FnMut(u32, Option<BlockedRecipe>),
 ) -> Result<GraphReceiptDigest, (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
@@ -88,7 +128,7 @@ fn write_call(
     value: GraphReceiptValue<'_>,
     call: &RetainedArgCall,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<&'static str>,
+    omission: &mut Option<BlockedRecipe>,
 ) -> Written {
     match call {
         RetainedArgCall::Scalar(arg) => value.record(1, |row| {
@@ -107,7 +147,7 @@ fn write_vector(
     tag: u16,
     arg: &RetainedVectorArg,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<&'static str>,
+    omission: &mut Option<BlockedRecipe>,
 ) -> Written {
     let options = arg.options();
     value.record(tag, |row| {
@@ -140,18 +180,26 @@ fn write_vector(
             }),
             // Distinct typed omissions. No allocation addresses, flattened
             // values, evaluated callback outputs or rendered Debug strings.
-            RetainedVectorSource::Depset(_) => {
-                omission.get_or_insert("retained_args_depset");
+            RetainedVectorSource::Depset(depset) => {
+                // The retained wrapper carries element type, but cannot distinguish
+                // raw evaluator depsets from restored or unwrapped originals.
+                omission.get_or_insert_with(|| match depset.element_type() {
+                    AnalysisValueType::Artifact => BlockedRecipe::FileDepset,
+                    AnalysisValueType::Empty => BlockedRecipe::EmptyDepset,
+                    AnalysisValueType::String => BlockedRecipe::StringDepset,
+                    AnalysisValueType::Integer => BlockedRecipe::IntegerDepset,
+                    _ => BlockedRecipe::OtherDepset,
+                });
                 value.record(2, |row| row.field(1, |value| value.absent()))
             }
             RetainedVectorSource::Mapped { inputs, .. } => value.record(3, |row| {
                 row.field(1, |value| match inputs {
                     RetainedArgsInputs::Sequence(values) => {
-                        omission.get_or_insert("map_each_sequence");
+                        omission.get_or_insert(BlockedRecipe::MappedSequence);
                         value.present(|value| value.u64(values.len() as u64))
                     }
                     RetainedArgsInputs::Depset(_) => {
-                        omission.get_or_insert("map_each_depset");
+                        omission.get_or_insert(BlockedRecipe::MappedDepset);
                         value.absent()
                     }
                 })
@@ -164,7 +212,7 @@ fn write_scalar(
     value: GraphReceiptValue<'_>,
     atom: &RetainedScalarValue,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<&'static str>,
+    omission: &mut Option<BlockedRecipe>,
 ) -> Written {
     match atom {
         RetainedScalarValue::String(text) => {
@@ -183,11 +231,11 @@ fn write_artifact(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<&'static str>,
+    omission: &mut Option<BlockedRecipe>,
 ) -> Written {
     if matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)) {
         // Status input roles are covered separately in aquery_declarations.
-        omission.get_or_insert("workspace_status_argument");
+        omission.get_or_insert(BlockedRecipe::WorkspaceStatus);
         return value.absent();
     }
     value.present(|value| write_field_artifact_reference(value, artifact, coordinate))
@@ -268,12 +316,14 @@ fn authored_artifact_uses_only_exact_declared_coordinates() {
 #[test]
 fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
     use slug_build_api_v2::AnalysisDepset;
+    use slug_build_api_v2::AnalysisValue;
     use slug_build_api_v2::DepsetOrder;
     use slug_build_api_v2::RetainedArgsDepset;
     use slug_build_api_v2::RetainedArgsRecipe;
     use slug_build_api_v2::RetainedParamFileFormat;
     use slug_build_api_v2::RetainedScalarArg;
     use slug_build_api_v2::RetainedVectorOptions;
+    use slug_identity_v2::CanonicalLabel;
 
     let digest = |call: RetainedArgCall| {
         let recipe = RetainedArgsRecipe::new(vec![call], RetainedParamFileFormat::Multiline);
@@ -333,5 +383,17 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
     let depset = digest(vector(RetainedVectorSource::Depset(depset), false));
     assert_eq!(empty_sequence.0, depset.0);
     assert_eq!(empty_sequence.2, None);
-    assert_eq!(depset.2, Some("retained_args_depset"));
+    assert_eq!(depset.2, Some(BlockedRecipe::EmptyDepset));
+
+    let file = AnalysisValue::artifact(AnalysisArtifact::Source(
+        CanonicalLabel::parse("@@//:input").unwrap(),
+    ));
+    let files = AnalysisDepset::new(DepsetOrder::Default, vec![file], Vec::new()).unwrap();
+    let files = RetainedArgsDepset::new(files).unwrap();
+    let files = digest(vector(RetainedVectorSource::Depset(files), false));
+    assert_eq!(
+        files.1, depset.1,
+        "the census must not change the authored digest"
+    );
+    assert_eq!(files.2, Some(BlockedRecipe::FileDepset));
 }

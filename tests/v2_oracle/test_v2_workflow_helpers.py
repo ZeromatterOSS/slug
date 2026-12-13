@@ -64,12 +64,26 @@ class PublicBootstrapTest(unittest.TestCase):
         aquery = envelope("aquery", [action])
         self.assertEqual(typed.decode_omission_samples(aquery, "aquery")["samples"], [action])
         self.assertIsNone(typed.decode_omission_samples(b"ordinary stderr", "aquery"))
+        authored = dict(action, reason="retained_args_depset")
+        counts = {
+            "file_depset_origin_unknown": 17, "empty_depset_origin_unknown": 0,
+            "string_depset": 0, "integer_depset": 0, "other_depset": 0,
+            "map_each_sequence": 0, "map_each_depset": 3, "workspace_status_argument": 0,
+        }
+        counted = envelope("aquery", [authored], counts=counts)
+        self.assertEqual(typed.decode_omission_samples(counted, "aquery")["counts"], counts)
+        self.assertEqual(typed.decode_sections(counted, "aquery"), ({}, {}))
+        refused = dict(authored, category="authored_args_refusal", reason="visit_limit")
 
         for wire, verb in (
             (cquery * 2, "cquery"),
             (envelope("cquery", [dict(provider, name="x" * 161)], oversize_identity_skipped=False), "cquery"),
             (envelope("aquery", [dict(action, ordinal=False)]), "aquery"),
             (envelope("aquery", [action] * 11), "aquery"),
+            (envelope("aquery", [authored], counts=dict(counts, raw_file_depset=1)), "aquery"),
+            (envelope("aquery", [authored], counts=dict(counts, map_each_depset=True)), "aquery"),
+            (envelope("aquery", [authored], counts=dict(counts, map_each_depset=8192)), "aquery"),
+            (envelope("aquery", [authored, refused], counts=counts), "aquery"),
             (aquery, "cquery"),
         ):
             with self.subTest(verb=verb, wire=wire[:80]), self.assertRaises(ValueError):

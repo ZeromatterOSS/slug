@@ -443,6 +443,12 @@ impl RetainedArgsDepset {
         }
     }
 
+    /// Retained element type for authored diagnostics. It has no origin provenance.
+    #[doc(hidden)]
+    pub fn element_type(&self) -> AnalysisValueType {
+        self.0.element_type()
+    }
+
     fn render(&self) -> Vec<String> {
         let mut values = Vec::new();
         self.0

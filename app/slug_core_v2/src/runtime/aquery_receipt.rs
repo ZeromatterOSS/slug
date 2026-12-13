@@ -189,6 +189,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             );
             let mut completed = 0;
             let mut first_partial = None;
+            let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
             let coordinate =
                 |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
             let authored = authored_args::capture(
@@ -199,7 +200,8 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 |ordinal, omission| {
                     if coverage.pending_authored.contains(ordinal) {
                         if let Some(reason) = omission {
-                            first_partial.get_or_insert((ordinal, reason));
+                            blocked[reason as usize] += 1;
+                            first_partial.get_or_insert((ordinal, reason.reason()));
                         } else {
                             completed += 1;
                         }
@@ -213,6 +215,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                             .terminal_json(GraphReceiptVerb::Aquery, authored_args::SECTION)?,
                     );
                     coverage.spawn_recipe -= completed;
+                    samples.authored_counts = blocked;
                     if let Some((ordinal, reason)) = first_partial {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
@@ -294,7 +297,10 @@ impl std::fmt::Display for OmissionReason {
 }
 
 #[derive(Default)]
-struct OmissionSamples([Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()]);
+struct OmissionSamples {
+    rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
+    authored_counts: [u32; authored_args::BLOCKED_RECIPE_KEYS.len()],
+}
 
 impl OmissionSamples {
     fn note(&mut self, category: Omission, ordinal: Option<u32>, reason: &'static str) {
@@ -312,7 +318,7 @@ impl OmissionSamples {
     }
 
     fn note_reason(&mut self, category: Omission, ordinal: Option<u32>, reason: OmissionReason) {
-        let slot = &mut self.0[category as usize];
+        let slot = &mut self.rows[category as usize];
         if slot.is_none_or(|(previous, _)| ordinal < previous) {
             *slot = Some((ordinal, reason));
         }
@@ -321,7 +327,7 @@ impl OmissionSamples {
     fn append<'a>(self, output: &mut String, actions: impl Iterator<Item = &'a ConfiguredAction>) {
         let mut samples = SAMPLE_CATEGORIES
             .into_iter()
-            .zip(self.0)
+            .zip(self.rows)
             .filter_map(|(category, sample)| {
                 sample.map(|(ordinal, reason)| (ordinal, category, reason))
             })
@@ -365,7 +371,22 @@ impl OmissionSamples {
                 output.push_str("null,\"family\":null}");
             }
         }
-        output.push_str("]}}\n");
+        output.push(']');
+        if self.authored_counts.iter().any(|&count| count != 0) {
+            output.push_str(r#","counts":{"#);
+            for (index, (key, count)) in authored_args::BLOCKED_RECIPE_KEYS
+                .into_iter()
+                .zip(self.authored_counts)
+                .enumerate()
+            {
+                if index != 0 {
+                    output.push(',');
+                }
+                write!(output, r#""{key}":{count}"#).unwrap();
+            }
+            output.push('}');
+        }
+        output.push_str("}}\n");
         if output.len() - start > 2_048 {
             output.truncate(start);
         }
@@ -843,7 +864,7 @@ impl ActionFields<'_> {
                     ..Default::default()
                 };
                 let index = Omission::FieldRefusal as usize;
-                coverage.samples.0[index] = self.coverage.samples.0[index];
+                coverage.samples.rows[index] = self.coverage.samples.rows[index];
                 (None, coverage, rustc_parameter)
             }
         }
@@ -2014,7 +2035,7 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
     assert!(digest.is_none());
     assert_eq!(coverage.other, 2);
     assert_eq!(
-        coverage.samples.0[Omission::FieldRefusal as usize],
+        coverage.samples.rows[Omission::FieldRefusal as usize],
         Some((Some(0), OmissionReason::Fixed("byte_limit"))),
     );
     let RustcParameterProjection::Observed(projection) = projection else {
@@ -2045,12 +2066,12 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     samples.note(Omission::SpawnRecipe, Some(17), "segment_offsets");
     samples.note(Omission::SpawnRecipe, Some(23), "retained_args_depset");
     assert_eq!(
-        samples.0[Omission::SpawnRecipe as usize],
+        samples.rows[Omission::SpawnRecipe as usize],
         Some((Some(17), OmissionReason::Fixed("segment_offsets")))
     );
     samples.note(Omission::SpawnRecipe, Some(13), "map_each_sequence");
     assert_eq!(
-        samples.0[Omission::SpawnRecipe as usize],
+        samples.rows[Omission::SpawnRecipe as usize],
         Some((Some(13), OmissionReason::Fixed("map_each_sequence")))
     );
 
