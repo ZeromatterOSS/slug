@@ -710,6 +710,71 @@ impl ActivationTracker for ChildCarrierTracker {
 }
 
 #[tokio::test]
+async fn observed_external_build_retains_child_carrier_across_later_need() {
+    let later = EpochBuilder::demand(
+        "/workspace/dep/right.bzl",
+        PathObservationOperation::FileBytes,
+    );
+    let tracker = Arc::new(ChildCarrierTracker {
+        inner: FrontierTracker::default(),
+        later: later.dupe(),
+        carrier: Mutex::new(Weak::new()),
+        observed_count: Mutex::new(None),
+    });
+    let dice = host_fixture_dice();
+    let mut epoch = EpochBuilder::external_sources(
+        &[
+            (
+                "BUILD.bazel",
+                b"load(':left.bzl', 'LEFT')\nload(':right.bzl', 'RIGHT')\nfilegroup(name=LEFT + RIGHT)\n",
+            ),
+            ("left.bzl", b"LEFT = 'left'\n"),
+            ("right.bzl", b"RIGHT = 'right'\n"),
+        ],
+        879,
+    );
+    epoch.file("/workspace/dep/REPO.bazel", b"", 879);
+    assert!(epoch.entries.shift_remove(&later).is_some());
+    let mut data = UserComputationData {
+        cycle_detector: Some(bzl_load_cycle_detector()),
+        activation_tracker: Some(tracker.dupe()),
+        ..Default::default()
+    };
+    data.data.set(CaptureEvaluationEvents);
+    let mut tx = transaction(&dice, epoch.build(), true, None)
+        .await
+        .into_updater()
+        .commit_with_data(data)
+        .await;
+    let route = external_route(&mut tx).await;
+    let left = tx
+        .compute(&observed_external_bzl_key(route.clone(), "", "left.bzl"))
+        .await
+        .unwrap();
+    let weak = Arc::downgrade(observed_external(&left).result());
+    drop(left);
+    dice.wait_for_idle().await;
+    let baseline = weak.strong_count();
+    assert!(baseline > 0);
+    *tracker.carrier.lock().unwrap() = weak.clone();
+    *tracker.observed_count.lock().unwrap() = Some((baseline + 1, 0, 0));
+
+    let outcome = tx
+        .compute(&RepositoryPackageLoadObservationKey::new(
+            route,
+            PackagePath::root(),
+        ))
+        .await
+        .unwrap();
+    let LoadingPreparationOutcome::Need(need) = outcome else {
+        panic!("later BUILD child needs bytes");
+    };
+    assert_eq!(need.path_observations().unwrap().demands(), &[later]);
+    assert!(tracker.observed_count.lock().unwrap().unwrap().1 > 0);
+    assert_eq!(weak.strong_count(), baseline);
+}
+
+#[tokio::test]
 async fn external_bzl_child_prefix_retains_original_carriers_until_settlement() {
     let later = EpochBuilder::demand(
         "/workspace/dep/right.bzl",

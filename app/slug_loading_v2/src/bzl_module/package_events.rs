@@ -41,7 +41,7 @@ pub(super) fn capture(
 
     let mut memo = EventOriginMemo::default();
     writer.count(input.loaded_modules.len());
-    for (raw_load, module) in input.loaded_modules {
+    for (raw_load, module) in input.loaded_modules.iter() {
         writer.text(raw_load);
         let actual = module
             .semantic_input_facts()

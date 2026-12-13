@@ -205,8 +205,14 @@ async fn host_load_keys_preserve_raw_alias_order_and_retained_exports() {
             borrowed.path.as_os_str().as_encoded_bytes().as_ptr(),
             independent.path.as_os_str().as_encoded_bytes().as_ptr()
         );
-        let scratch = vec![(":leaf.bzl", Arc::clone(carrier))];
-        let projected = successful_host_bzl_module(&scratch[0].1);
+        let raw = String::from(":leaf.bzl");
+        let scratch = [(
+            raw.as_str(),
+            DefinitionBzlModuleCarrier::Root(Arc::clone(carrier)),
+        )];
+        let loads = PackageDirectLoads::Root(&scratch);
+        let (projected_raw, projected) = loads.iter().next().unwrap();
+        assert!(std::ptr::eq(projected_raw, raw.as_str()));
         assert!(std::ptr::eq(projected, borrowed));
         assert_eq!(projected.loads[0].as_ptr(), borrowed.loads[0].as_ptr());
         assert_eq!(

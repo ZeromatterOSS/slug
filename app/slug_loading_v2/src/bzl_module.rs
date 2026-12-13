@@ -814,6 +814,53 @@ enum HostPackageLoadMode {
 #[cfg(test)]
 struct ForceRootPackageObservationOuter(ObservedPathFrontierError);
 
+/// BUILD load rows borrow modules from their checked, original DICE carriers.
+#[derive(Clone, Copy)]
+enum PackageDirectLoads<'a> {
+    Root(&'a [(&'a str, DefinitionBzlModuleCarrier)]),
+    Repository(&'a [(String, ExternalBzlModuleCarrier)]),
+    Modules(&'a [(String, FrozenBzlModule)]),
+}
+
+impl<'a> PackageDirectLoads<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Root(rows) => rows.len(),
+            Self::Repository(rows) => rows.len(),
+            Self::Modules(rows) => rows.len(),
+        }
+    }
+
+    fn iter(self) -> impl ExactSizeIterator<Item = (&'a str, &'a FrozenBzlModule)> + Clone {
+        (0..self.len()).map(move |index| match self {
+            Self::Root(rows) => {
+                let (raw, carrier) = &rows[index];
+                let module = match carrier {
+                    DefinitionBzlModuleCarrier::Root(carrier) => {
+                        successful_host_bzl_module(carrier)
+                    }
+                    DefinitionBzlModuleCarrier::Selected(carrier) => {
+                        successful_external_bzl_module(carrier)
+                    }
+                };
+                (*raw, module)
+            }
+            Self::Repository(rows) => {
+                let (raw, carrier) = &rows[index];
+                (raw.as_str(), successful_external_bzl_module(carrier))
+            }
+            Self::Modules(rows) => {
+                let (raw, module) = &rows[index];
+                (raw.as_str(), module)
+            }
+        })
+    }
+
+    fn modules(self) -> impl ExactSizeIterator<Item = &'a FrozenBzlModule> + Clone {
+        self.iter().map(|(_, module)| module)
+    }
+}
+
 #[allow(dead_code)]
 struct HostPackageAttemptInput<'a> {
     repository_features: Arc<[CompactString]>,
@@ -826,7 +873,7 @@ struct HostPackageAttemptInput<'a> {
     build_file: PathBuf,
     source: Arc<[u8]>,
     package_label: CompactString,
-    loaded_modules: &'a [(String, FrozenBzlModule)],
+    loaded_modules: PackageDirectLoads<'a>,
     capture_events: bool,
 }
 
@@ -929,9 +976,10 @@ fn evaluate_parsed_host_package_attempt(
     repository_mapping: Arc<RunfilesRepositoryMapping>,
     call_sources: &mut PackageBzlCallSourcesSlot,
 ) -> HostPackageAttemptStep {
-    if let Err(error) =
-        validate_direct_bzl_load_visibilities(&input.package_identifier, input.loaded_modules)
-    {
+    if let Err(error) = validate_module_bzl_load_visibilities(
+        &input.package_identifier,
+        input.loaded_modules.modules(),
+    ) {
         return host_package_terminal(
             Err(HostPackageAttemptError::Loading(LoadingError::new(
                 error.to_string(),
@@ -958,7 +1006,7 @@ fn evaluate_parsed_host_package_attempt(
         modules: input
             .loaded_modules
             .iter()
-            .map(|(load, module)| (load.as_str(), &module.module)),
+            .map(|(load, module)| (load, &module.module)),
     };
     let globals = build_file_loading_globals();
     let evaluation = {
@@ -6120,7 +6168,7 @@ fn merge_root_package_observations(
     }
 }
 
-type RootPackageModuleOutcome = Result<FrozenBzlModule, RootPackageLoadDriverOutcome>;
+type RootPackageModuleOutcome = Result<DefinitionBzlModuleCarrier, RootPackageLoadDriverOutcome>;
 
 struct RootPackageChildBreak(RootPackageLoadDriverOutcome);
 
@@ -6161,7 +6209,7 @@ async fn load_root_package_host_bzl(
             ))
             .await,
         )
-        .map(|result| Ok((result.as_ref().clone(), PathObservationEpoch::empty()))),
+        .map(|result| Ok((result, PathObservationEpoch::empty()))),
         HostPackageLoadMode::Observed => host_dice_invariant(
             ctx.compute(&HostBzlModuleObservationKey::new(
                 key.workspace.dupe(),
@@ -6170,7 +6218,7 @@ async fn load_root_package_host_bzl(
             .await,
         )
         .map(|value| {
-            value.map(|observed| (observed.result().clone(), observed.observations().dupe()))
+            value.map(|observed| (observed.result.dupe(), observed.observations().dupe()))
         }),
     };
     let (child, incoming) = match child {
@@ -6184,17 +6232,18 @@ async fn load_root_package_host_bzl(
     };
     *observations = merge_root_package_observations(mode, observations.dupe(), &incoming)
         .map_err(|error| SourcePreparationOutcome::Complete(Err(error)))?;
-    child.map_err(|error| {
-        root_package_load_terminal(
+    match child.as_ref() {
+        Ok(_) => Ok(DefinitionBzlModuleCarrier::Root(child)),
+        Err(error) => Err(root_package_load_terminal(
             RootPackageLoadErrorInner::Bzl {
                 origin,
                 load: Arc::from(load),
                 label,
-                error: Arc::new(error),
+                error: Arc::new(error.clone()),
             },
             observations,
-        )
-    })
+        )),
+    }
 }
 
 async fn load_root_package_external_route(
@@ -6313,7 +6362,7 @@ async fn load_root_package_external_bzl(
             Ok(SourcePreparationOutcome::Need(need)) => {
                 return Err(SourcePreparationOutcome::Need(need));
             }
-            Ok(SourcePreparationOutcome::Complete(result)) => result.as_ref().clone(),
+            Ok(SourcePreparationOutcome::Complete(result)) => result,
             Err(error) => {
                 return Err(root_package_load_terminal(
                     RootPackageLoadErrorInner::ExternalInfrastructure {
@@ -6345,7 +6394,7 @@ async fn load_root_package_external_bzl(
                     observed.observations(),
                 )
                 .map_err(|error| SourcePreparationOutcome::Complete(Err(error)))?;
-                observed.result().as_ref().clone()
+                observed.result().dupe()
             }
             Err(error) => {
                 return Err(root_package_load_terminal(
@@ -6358,17 +6407,18 @@ async fn load_root_package_external_bzl(
             }
         },
     };
-    child.map_err(|error| {
-        root_package_load_terminal(
+    match child.as_ref() {
+        Ok(_) => Ok(DefinitionBzlModuleCarrier::Selected(child)),
+        Err(error) => Err(root_package_load_terminal(
             RootPackageLoadErrorInner::ExternalBzl {
                 origin,
                 load: Arc::from(load),
                 label: canonical,
-                error: Arc::new(error),
+                error: Arc::new(error.clone()),
             },
             observations,
-        )
-    })
+        )),
+    }
 }
 
 async fn load_root_runfiles_repository_mapping(
@@ -6689,11 +6739,6 @@ async fn compute_root_package(
             Ok(mapping) => mapping,
             Err(outcome) => return Ok(outcome),
         };
-    // Independently owned evaluator inputs are needed only after every frontier settles.
-    let loaded_modules: Vec<_> = loaded_modules
-        .into_iter()
-        .map(|(load, module)| (load.to_owned(), module))
-        .collect();
     let package_dir = source.package_root().as_path().join(key.package.as_str());
     let attempts = evaluate_host_package_attempts_driver(
         ctx,
@@ -6711,7 +6756,7 @@ async fn compute_root_package(
             build_file: source.logical_path().as_path().to_path_buf(),
             source: source.bytes().dupe(),
             package_label: CompactString::new(key.package.as_str()),
-            loaded_modules: &loaded_modules,
+            loaded_modules: PackageDirectLoads::Root(&loaded_modules),
             capture_events,
         },
         mode,
@@ -7110,7 +7155,10 @@ async fn compute_repository_package_child(
     raw_load: &str,
     build_origin: &Arc<str>,
     mut observations: PathObservationEpoch,
-) -> ControlFlow<RepositoryPackageInventoryDriverOutcome, (FrozenBzlModule, PathObservationEpoch)> {
+) -> ControlFlow<
+    RepositoryPackageInventoryDriverOutcome,
+    (ExternalBzlModuleCarrier, PathObservationEpoch),
+> {
     let canonical_label = resolved.label.canonical_label(&resolved.route);
     let child_result = match mode {
         RepositoryPackageInventoryMode::Legacy => {
@@ -7186,7 +7234,7 @@ async fn compute_repository_package_child(
         }
     };
     match child_result.as_ref() {
-        Ok(module) => ControlFlow::Continue((module.clone(), observations)),
+        Ok(_) => ControlFlow::Continue((child_result, observations)),
         Err(error) => ControlFlow::Break(repository_package_driver_complete(
             Err(RepositoryPackageLoadError::new(
                 RepositoryPackageLoadErrorInner::Bzl {
@@ -7246,7 +7294,10 @@ async fn compute_repository_package_children(
     mut observations: PathObservationEpoch,
 ) -> ControlFlow<
     RepositoryPackageInventoryDriverOutcome,
-    (Vec<(String, FrozenBzlModule)>, PathObservationEpoch),
+    (
+        Vec<(String, ExternalBzlModuleCarrier)>,
+        PathObservationEpoch,
+    ),
 > {
     #[cfg(feature = "native-probe-observer")]
     repository_package_child_probe::entered();
@@ -7573,7 +7624,7 @@ async fn evaluate_repository_package(
     ctx: &mut DiceComputations<'_>,
     key: &RepositoryPackageInventoryKey,
     prepared: PreparedRepositoryPackageEvaluation,
-    loaded_modules: &[(String, FrozenBzlModule)],
+    loaded_modules: &[(String, ExternalBzlModuleCarrier)],
     mode: RepositoryPackageInventoryMode,
     observations: PathObservationEpoch,
     capture_events: bool,
@@ -7609,7 +7660,7 @@ async fn evaluate_repository_package(
         build_file: prepared.logical_build_file,
         source: prepared.source,
         package_label: CompactString::new(key.package.as_str()),
-        loaded_modules,
+        loaded_modules: PackageDirectLoads::Repository(loaded_modules),
         capture_events,
     };
     let host_mode = match mode {
@@ -8478,7 +8529,9 @@ impl Key for PackageLoadKey {
                     .map_err(|error| LoadingError::new(error.to_string()))?;
                 let print_capture = capture_events.then(|| Rc::new(LoadingPrintCapture::default()));
                 let recorder = PackageRecorder::new(listing, package_label)
-                    .with_bzl_call_sources(package_bzl_call_sources(&loaded_modules))
+                    .with_bzl_call_sources(package_bzl_call_sources(PackageDirectLoads::Modules(
+                        &loaded_modules,
+                    )))
                     .with_print_capture(print_capture.clone());
                 let module = Module::new();
                 let loader = LocalBzlLoader {
@@ -8501,12 +8554,16 @@ impl Key for PackageLoadKey {
                         .map(LoadingPrintCapture::drain_batch);
                     evaluation.map_err(|error| LoadingError::new(error.to_string()))?;
                 }
-                let direct_load_roots = first_seen_direct_roots(&loaded_modules);
-                let reachable_loads = package_load_provenance(&loaded_modules)
-                    .map(|source| source.identity.clone())
-                    .collect();
-                let retained_bzl_modules = flattened_lifetime_closure(&loaded_modules);
-                let load_fingerprint = package_load_fingerprint(&loaded_modules);
+                let direct_load_roots =
+                    first_seen_direct_roots(PackageDirectLoads::Modules(&loaded_modules));
+                let reachable_loads =
+                    package_load_provenance(PackageDirectLoads::Modules(&loaded_modules))
+                        .map(|source| source.identity.clone())
+                        .collect();
+                let retained_bzl_modules =
+                    flattened_lifetime_closure(PackageDirectLoads::Modules(&loaded_modules));
+                let load_fingerprint =
+                    package_load_fingerprint(PackageDirectLoads::Modules(&loaded_modules));
                 Ok(recorder.finish_legacy(
                     self.package.clone(),
                     build_file,
@@ -8731,11 +8788,11 @@ fn manifest_fingerprint(
     hasher.finalize().into()
 }
 
-fn package_load_fingerprint<'a>(direct_loads: &'a [(String, FrozenBzlModule)]) -> [u8; 32] {
+fn package_load_fingerprint(direct_loads: PackageDirectLoads<'_>) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"slug-v2-package-load-manifest\0");
     let mut seen_labels = SmallSet::with_capacity(direct_loads.len());
-    for (_, module) in direct_loads {
+    for module in direct_loads.modules() {
         if seen_labels.insert(&module.manifest.root.label) {
             fingerprint_identity(&mut hasher, &module.manifest.root);
             hasher.update(module.manifest.fingerprint);
@@ -8814,11 +8871,11 @@ pub(crate) fn fingerprint_complete_identity(hasher: &mut Sha256, identity: &BzlM
     }
 }
 
-fn first_seen_direct_roots(loaded_modules: &[(String, FrozenBzlModule)]) -> Vec<BzlModuleIdentity> {
+fn first_seen_direct_roots(loaded_modules: PackageDirectLoads<'_>) -> Vec<BzlModuleIdentity> {
     let mut seen_labels = SmallSet::with_capacity(loaded_modules.len());
     loaded_modules
-        .iter()
-        .filter_map(|(_, module)| {
+        .modules()
+        .filter_map(|module| {
             seen_labels
                 .insert(&module.manifest.root.label)
                 .then(|| module.manifest.root.clone())
@@ -8828,17 +8885,17 @@ fn first_seen_direct_roots(loaded_modules: &[(String, FrozenBzlModule)]) -> Vec<
 
 // Each direct module's raw manifest is already in lexical DFS order.
 fn package_load_provenance(
-    loaded_modules: &[(String, FrozenBzlModule)],
+    loaded_modules: PackageDirectLoads<'_>,
 ) -> impl Iterator<Item = &BzlModuleSourceProvenance> {
     let mut seen_labels = SmallSet::new();
     loaded_modules
-        .iter()
-        .flat_map(|(_, module)| module.manifest.reachable.iter())
+        .modules()
+        .flat_map(|module| module.manifest.reachable.iter())
         .filter(move |&source| seen_labels.insert(&source.identity.label))
 }
 
 fn package_bzl_call_sources(
-    loaded_modules: &[(String, FrozenBzlModule)],
+    loaded_modules: PackageDirectLoads<'_>,
 ) -> Option<Arc<[(CompactString, BzlModuleSourceProvenance)]>> {
     let sources = package_load_provenance(loaded_modules)
         .map(|identity| {
@@ -8856,9 +8913,9 @@ fn retained_module_closure<K>(
 }
 
 fn flattened_lifetime_closure(
-    loaded_modules: &[(String, FrozenBzlModule)],
+    loaded_modules: PackageDirectLoads<'_>,
 ) -> Vec<FrozenBzlLifetimeEntry> {
-    flattened_module_lifetime_closure(loaded_modules.iter().map(|(_, module)| module))
+    flattened_module_lifetime_closure(loaded_modules.modules())
 }
 
 fn flattened_module_lifetime_closure<'a>(

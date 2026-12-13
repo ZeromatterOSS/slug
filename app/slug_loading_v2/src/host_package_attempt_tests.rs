@@ -94,7 +94,7 @@ impl Key for HostPackageAttemptTestKey {
                 build_file: package_dir(&self.package).join("BUILD.bazel"),
                 source: Arc::from(self.source.as_bytes()),
                 package_label: self.package.as_str().into(),
-                loaded_modules: &loaded_modules,
+                loaded_modules: PackageDirectLoads::Modules(&loaded_modules),
                 capture_events: true,
             },
         )
@@ -126,7 +126,7 @@ fn build_module_metadata_accepts_empty_root_projection() {
             b"filegroup(name='empty_' + module_name() + module_version())\n".as_slice(),
         ),
         package_label: package.as_str().into(),
-        loaded_modules: &[],
+        loaded_modules: PackageDirectLoads::Modules(&[]),
         capture_events: false,
     };
     let HostPackageAttemptStep::Terminal(terminal) = evaluate_host_package_attempt(
@@ -169,7 +169,7 @@ fn build_module_metadata_calls_fail_closed_for_generated_and_builtin_repositorie
                 build_file: PathBuf::from("/workspace/BUILD.bazel"),
                 source: Arc::from(format!("filegroup(name={call})\n").into_bytes()),
                 package_label: package.as_str().into(),
-                loaded_modules: &[],
+                loaded_modules: PackageDirectLoads::Modules(&[]),
                 capture_events: false,
             };
             let HostPackageAttemptStep::Terminal(terminal) = evaluate_host_package_attempt(
@@ -493,7 +493,7 @@ async fn identical_build_print_origin_tracks_consumed_glob_a_b_a() {
             build_file: package_dir(&package).join("BUILD.bazel"),
             source: sources.dupe(),
             package_label: "pkg".into(),
-            loaded_modules: &[],
+            loaded_modules: PackageDirectLoads::Modules(&[]),
             capture_events: true,
         };
         let Ok(SourcePreparationOutcome::Complete(Ok(completed))) =
@@ -573,7 +573,7 @@ async fn observed_build_glob_prefix_keeps_retry_order_and_terminal_prints() {
                 build_file: PathBuf::from("/workspace/pkg/BUILD.bazel"),
                 source: Arc::from(source.as_bytes()),
                 package_label: "pkg".into(),
-                loaded_modules: modules,
+                loaded_modules: PackageDirectLoads::Modules(modules),
                 capture_events: true,
             },
             HostPackageLoadMode::Observed,
@@ -1313,7 +1313,7 @@ async fn package_attempt_call_sources_share_within_driver_scope() {
             build_file: package_dir(&package).join("BUILD.bazel"),
             source: Arc::from(source.as_bytes()),
             package_label: package.as_str().into(),
-            loaded_modules: modules,
+            loaded_modules: PackageDirectLoads::Modules(modules),
             capture_events: true,
         }
     }

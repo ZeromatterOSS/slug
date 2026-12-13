@@ -93,8 +93,8 @@ impl Prefix {
             && self.module_metadata == input.associated_module_metadata
             && self.mapping.as_ref() == mapping
             && self.loads.len() == input.loaded_modules.len()
-            && self.loads.iter().zip(input.loaded_modules).all(|(saved, (raw, current))| {
-                saved.raw == *raw
+            && self.loads.iter().zip(input.loaded_modules.iter()).all(|(saved, (raw, current))| {
+                saved.raw == raw
                     && saved.module.matches(&current.module)
                     && saved.call_sources == current.manifest.reachable
             })
@@ -178,9 +178,9 @@ impl BuildGlobPrefixMemo {
         // Compare and check visibility outside the lock. A miss still follows
         // normal parse/visibility ordering, including any input error.
         (candidate.get().matches(input, mapping)
-            && validate_direct_bzl_load_visibilities(
+            && validate_module_bzl_load_visibilities(
                 &input.package_identifier,
-                input.loaded_modules,
+                input.loaded_modules.modules(),
             )
             .is_ok())
         .then_some(candidate)
@@ -303,9 +303,9 @@ impl BuildGlobPrefixMemo {
         credit
             .try_grow(extra_load.checked_add(extra_request).ok_or(Shape)?)
             .map_err(|_| Budget)?;
-        for (raw, module) in input.loaded_modules {
+        for (raw, module) in input.loaded_modules.iter() {
             loads.push(LoadOccurrence {
-                raw: raw.clone(),
+                raw: raw.to_owned(),
                 module: module.module.weak_identity().ok_or(Shape)?,
                 call_sources: module.manifest.reachable.dupe(),
             });

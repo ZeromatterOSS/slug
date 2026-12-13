@@ -79,7 +79,7 @@ fn manifest_helpers_preserve_first_seen_diamonds_and_owned_results() {
         ("duplicate".to_owned(), duplicate_left.clone()),
         ("root".to_owned(), repeated_root.clone()),
     ];
-    let roots = first_seen_direct_roots(&loaded);
+    let roots = first_seen_direct_roots(PackageDirectLoads::Modules(&loaded));
     let expected_roots = [
         left.manifest.root.clone(),
         right.manifest.root.clone(),
@@ -108,16 +108,16 @@ fn manifest_helpers_preserve_first_seen_diamonds_and_owned_results() {
     );
     let unique = vec![loaded[0].clone(), loaded[1].clone(), loaded[3].clone()];
     assert_eq!(
-        package_load_fingerprint(&loaded),
-        package_load_fingerprint(&unique)
+        package_load_fingerprint(PackageDirectLoads::Modules(&loaded)),
+        package_load_fingerprint(PackageDirectLoads::Modules(&unique))
     );
     let mut reversed = unique.clone();
     reversed.swap(0, 1);
     assert_ne!(
-        package_load_fingerprint(&loaded),
-        package_load_fingerprint(&reversed)
+        package_load_fingerprint(PackageDirectLoads::Modules(&loaded)),
+        package_load_fingerprint(PackageDirectLoads::Modules(&reversed))
     );
-    let sources = package_bzl_call_sources(&loaded).unwrap();
+    let sources = package_bzl_call_sources(PackageDirectLoads::Modules(&loaded)).unwrap();
     let expected_sources = [
         left.manifest.reachable[0].clone(),
         a.manifest.reachable[0].clone(),
@@ -141,7 +141,7 @@ fn manifest_helpers_preserve_first_seen_diamonds_and_owned_results() {
                 .unwrap()
         );
     }
-    let lifetimes = flattened_lifetime_closure(&loaded);
+    let lifetimes = flattened_lifetime_closure(PackageDirectLoads::Modules(&loaded));
     assert_eq!(
         lifetimes
             .iter()
@@ -207,21 +207,32 @@ fn mapping_identity_and_existing_fingerprint_projection_stay_distinct() {
     // project label spelling and mapping entries, not the separate mapping ID.
     let singles = |m: &FrozenBzlModule| vec![("load".to_owned(), m.clone())];
     assert_eq!(
-        package_load_fingerprint(&singles(&a)),
-        package_load_fingerprint(&singles(&b))
+        package_load_fingerprint(PackageDirectLoads::Modules(&singles(&a))),
+        package_load_fingerprint(PackageDirectLoads::Modules(&singles(&b)))
     );
     // Pinned pre-origin Workspace encoding at aaac0fc70.
     assert_eq!(
-        package_load_fingerprint(&singles(&a)),
+        package_load_fingerprint(PackageDirectLoads::Modules(&singles(&a))),
         [
             171, 221, 150, 96, 211, 109, 235, 124, 231, 216, 208, 45, 241, 58, 49, 67, 145, 182,
             210, 5, 27, 171, 242, 209, 209, 203, 246, 253, 221, 116, 14, 199
         ]
     );
     let loaded = vec![("a".to_owned(), a.clone()), ("b".to_owned(), b.clone())];
-    assert_eq!(first_seen_direct_roots(&loaded), [first.clone(), second]);
-    assert_eq!(package_bzl_call_sources(&loaded).unwrap().len(), 2);
-    assert_eq!(flattened_lifetime_closure(&loaded).len(), 2);
+    assert_eq!(
+        first_seen_direct_roots(PackageDirectLoads::Modules(&loaded)),
+        [first.clone(), second]
+    );
+    assert_eq!(
+        package_bzl_call_sources(PackageDirectLoads::Modules(&loaded))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        flattened_lifetime_closure(PackageDirectLoads::Modules(&loaded)).len(),
+        2
+    );
     let manifest = BzlLoadManifest::new(
         identity("@@//:root.bzl", "/manifest/root.bzl"),
         digest("root"),
@@ -230,8 +241,8 @@ fn mapping_identity_and_existing_fingerprint_projection_stay_distinct() {
     assert_eq!(manifest.direct_children.len(), 2);
     assert_eq!(manifest.reachable.len(), 3);
     assert_ne!(
-        package_load_fingerprint(&loaded),
-        package_load_fingerprint(&singles(&a))
+        package_load_fingerprint(PackageDirectLoads::Modules(&loaded)),
+        package_load_fingerprint(PackageDirectLoads::Modules(&singles(&a)))
     );
     for change in 0..4 {
         let mut changed = first.clone();
@@ -258,8 +269,8 @@ fn mapping_identity_and_existing_fingerprint_projection_stay_distinct() {
             changed.manifest.fingerprint[0] ^= 1;
         }
         assert_ne!(
-            package_load_fingerprint(&singles(&a)),
-            package_load_fingerprint(&singles(&changed))
+            package_load_fingerprint(PackageDirectLoads::Modules(&singles(&a))),
+            package_load_fingerprint(PackageDirectLoads::Modules(&singles(&changed)))
         );
     }
     assert_ne!(
@@ -282,11 +293,11 @@ fn empty_manifest_helpers_preserve_root_and_absent_sources() {
         manifest.reachable.as_ref(),
         [BzlModuleSourceProvenance::new(root, digest("root"))]
     );
-    assert!(first_seen_direct_roots(&[]).is_empty());
-    assert!(package_bzl_call_sources(&[]).is_none());
-    assert!(flattened_lifetime_closure(&[]).is_empty());
+    assert!(first_seen_direct_roots(PackageDirectLoads::Modules(&[])).is_empty());
+    assert!(package_bzl_call_sources(PackageDirectLoads::Modules(&[])).is_none());
+    assert!(flattened_lifetime_closure(PackageDirectLoads::Modules(&[])).is_empty());
     assert_eq!(
-        package_load_fingerprint(&[]),
-        package_load_fingerprint(&Vec::new())
+        package_load_fingerprint(PackageDirectLoads::Modules(&[])),
+        package_load_fingerprint(PackageDirectLoads::Modules(&Vec::new()))
     );
 }

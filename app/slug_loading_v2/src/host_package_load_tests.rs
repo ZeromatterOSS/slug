@@ -3778,10 +3778,10 @@ async fn external_bzl_module_evaluates_recursive_bazel_keyword_only_structs() {
         .await
         .unwrap();
     let terminal = external_terminal(&outcome);
-    let sources = super::package_bzl_call_sources(&[
+    let sources = super::package_bzl_call_sources(super::PackageDirectLoads::Modules(&[
         (":root.bzl".to_owned(), terminal.clone()),
         (":duplicate.bzl".to_owned(), terminal.clone()),
-    ])
+    ]))
     .unwrap();
     assert_eq!(
         sources
@@ -3790,7 +3790,7 @@ async fn external_bzl_module_evaluates_recursive_bazel_keyword_only_structs() {
             .collect::<Vec<_>>(),
         ["root.bzl", "support.bzl"]
     );
-    assert!(super::package_bzl_call_sources(&[]).is_none());
+    assert!(super::package_bzl_call_sources(super::PackageDirectLoads::Modules(&[])).is_none());
     let module = &terminal.module;
     assert_eq!(module.get("CHECKED").unwrap().unpack_bool(), Some(true));
     let exported_value = module.get("EXPORTED").unwrap();
@@ -39635,8 +39635,10 @@ async fn observed_external_bzl_source_provenance_tracks_helper_revision() {
                 .collect::<Vec<_>>(),
             provenance.as_ref()
         );
-        let package_sources =
-            super::package_bzl_call_sources(&[(":root.bzl".to_owned(), module.clone())]).unwrap();
+        let package_sources = super::package_bzl_call_sources(super::PackageDirectLoads::Modules(
+            &[(":root.bzl".to_owned(), module.clone())],
+        ))
+        .unwrap();
         assert_eq!(sources, &package_sources);
         // Existing runtime transport shares the immutable carrier, including digests.
         let runtime = BzlEvaluationContext::macro_runtime_context(
