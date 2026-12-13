@@ -187,13 +187,34 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         }
     };
     let provisional = capture();
-    let decoder_bytes = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
-    let room = successor - reused + scratch + decoder_bytes;
+    let working = scratch + 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
+    let incremental = successor - reused;
+    let room = working.max(incremental);
+    assert!(working.min(incremental) >= 11_852);
     let limit = 256 * 1024 * 1024;
     let _fill = bank
         .reserve(limit - bank.snapshot().retained_bytes - room, 0, 0)
         .unwrap();
-    let failure = provisional.complete_with_previous_credit(
+    let one_short = bank.reserve(1, 0, 0).unwrap();
+    let refusal = provisional.complete_with_previous_credit(
+        &transcript,
+        request.clone(),
+        result.clone(),
+        None,
+        &|| true,
+        Some(&mut previous),
+        |_| panic!("validation must follow both admissions"),
+    );
+    assert!(matches!(
+        refusal,
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1
+    ));
+    drop(one_short);
+    assert_eq!(previous.bytes.charged_bytes(), original);
+
+    let failure = capture().complete_with_previous_credit(
         &transcript,
         request.clone(),
         result.clone(),
@@ -201,23 +222,14 @@ fn completed_snapshot_transfers_shared_history_only_after_validation() {
         &|| true,
         Some(&mut previous),
         |_| {
-            // The complete operation filled the bank. Both workspaces must
-            // have retired before validation can refuse the successor.
-            assert_eq!(bank.snapshot().retained_bytes, limit - scratch - decoder_bytes);
+            assert_eq!(bank.snapshot().peak_retained_bytes, limit);
+            assert_eq!(bank.snapshot().retained_bytes, limit - room + incremental);
             Err(PhysicalRootError::Reservation)
         },
     );
     assert!(matches!(failure, Err(PhysicalRootError::Reservation)));
     assert_eq!(previous.bytes.charged_bytes(), original);
 
-    let full_charge = capture().complete(&transcript, request.clone(), result.clone());
-    assert!(matches!(
-        full_charge,
-        Err(PhysicalRootError::ResourceLimit {
-            bank: NativeResourceBank::RetainedBytes,
-            ..
-        })
-    ));
     let next = capture()
         .complete_with_previous_credit(
             &transcript,

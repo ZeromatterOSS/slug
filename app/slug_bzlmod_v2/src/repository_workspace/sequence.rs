@@ -380,6 +380,53 @@ impl PartialEq for RepositoryWorkspaceTranscript {
 }
 impl Eq for RepositoryWorkspaceTranscript {}
 
+/// A validated successor with canonical body handles and its original input
+/// allocations. Preparing it retires both body indexes before construction.
+#[must_use]
+#[doc(hidden)]
+pub struct PreparedRepositoryWorkspaceCompletion<'a> {
+    previous: &'a RepositoryWorkspaceTranscript,
+    request: RepositoryWorkspaceRequest,
+    result: RepositoryWorkspaceResult,
+    mode: RepositoryWorkspaceMode,
+    entries: Vec<RepositoryWorkspaceEntry>,
+    retention: RepositoryWorkspaceRetention,
+}
+
+impl PreparedRepositoryWorkspaceCompletion<'_> {
+    /// Construct the immutable successor after its retained storage is admitted.
+    pub fn finish(self) -> Result<RepositoryWorkspaceTranscript, RepositoryWorkspaceError> {
+        let Self {
+            previous,
+            request,
+            result,
+            mode,
+            entries,
+            retention,
+        } = self;
+        let sources = state_sources::BindingSelection::for_request(&request, &entries)?.into_vec();
+        let next = Arc::new(RepositoryWorkspaceState::from_admitted_with_sources(
+            previous.reservation.clone(),
+            mode,
+            entries,
+            sources,
+        ));
+        let mut records = Vec::with_capacity(previous.records.len() + 1);
+        records.extend(previous.records.iter().cloned());
+        records.push(Arc::new(RepositoryWorkspaceRecord {
+            request,
+            result,
+            next,
+        }));
+        Ok(RepositoryWorkspaceTranscript {
+            reservation: previous.reservation.clone(),
+            initial: previous.initial.clone(),
+            records: records.into(),
+            retention,
+        })
+    }
+}
+
 impl RepositoryWorkspaceTranscript {
     /// Exact comparison whose every state edge uses the caller's bounded
     /// comparator. No digest substitutes for structural equality.
@@ -828,7 +875,7 @@ impl RepositoryWorkspaceTranscript {
     }
 
     /// Split the successor forecast from its operation-local body lookup tables.
-    /// The two amounts must both be admitted before constructing the successor.
+    /// Native callers may admit them across the two phases of completion.
     #[doc(hidden)]
     pub fn completion_storage_parts(
         &self,
@@ -917,12 +964,45 @@ impl RepositoryWorkspaceTranscript {
     fn complete_with_budget(
         &self,
         request: RepositoryWorkspaceRequest,
+        result: RepositoryWorkspaceResult,
+        mode: RepositoryWorkspaceMode,
+        entries: Vec<RepositoryWorkspaceEntry>,
+        budget: RepositoryWorkspaceRetentionLimits,
+        process_body_limit: u64,
+    ) -> Result<Self, RepositoryWorkspaceError> {
+        self.prepare_completion_with_budget(request, result, mode, entries, budget, process_body_limit)?
+            .finish()
+    }
+
+    /// Validate and canonicalize already credited inputs using the admitted
+    /// comparison workspaces. The successor arrays are created only by `finish`.
+    #[doc(hidden)]
+    pub fn prepare_completion(
+        &self,
+        request: RepositoryWorkspaceRequest,
+        result: RepositoryWorkspaceResult,
+        mode: RepositoryWorkspaceMode,
+        entries: Vec<RepositoryWorkspaceEntry>,
+    ) -> Result<PreparedRepositoryWorkspaceCompletion<'_>, RepositoryWorkspaceError> {
+        self.prepare_completion_with_budget(
+            request,
+            result,
+            mode,
+            entries,
+            self.reservation.limits,
+            REPOSITORY_WORKSPACE_PROCESS_BODY_BYTES,
+        )
+    }
+
+    fn prepare_completion_with_budget(
+        &self,
+        request: RepositoryWorkspaceRequest,
         mut result: RepositoryWorkspaceResult,
         mode: RepositoryWorkspaceMode,
         mut entries: Vec<RepositoryWorkspaceEntry>,
         budget: RepositoryWorkspaceRetentionLimits,
         process_body_limit: u64,
-    ) -> Result<Self, RepositoryWorkspaceError> {
+    ) -> Result<PreparedRepositoryWorkspaceCompletion<'_>, RepositoryWorkspaceError> {
         let mut request = self
             .bind_next_request(request)?
             .ok_or(RepositoryWorkspaceError::WrongIndex)?;
@@ -1009,24 +1089,12 @@ impl RepositoryWorkspaceTranscript {
                 canonicalize(body)?;
             }
         }
-        let sources = state_sources::BindingSelection::for_request(&request, &entries)?.into_vec();
-        let next = Arc::new(RepositoryWorkspaceState::from_admitted_with_sources(
-            self.reservation.clone(),
-            mode,
-            entries,
-            sources,
-        ));
-        let mut records = Vec::with_capacity(self.records.len() + 1);
-        records.extend(self.records.iter().cloned());
-        records.push(Arc::new(RepositoryWorkspaceRecord {
+        Ok(PreparedRepositoryWorkspaceCompletion {
+            previous: self,
             request,
             result,
-            next,
-        }));
-        Ok(Self {
-            reservation: self.reservation.clone(),
-            initial: self.initial.clone(),
-            records: records.into(),
+            mode,
+            entries,
             retention,
         })
     }

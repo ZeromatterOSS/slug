@@ -294,25 +294,27 @@ impl CapturedWorkspaceSnapshot<'_> {
             incremental,
             std::mem::size_of::<CreditedWorkspaceTranscript>(),
         )?;
-        let mut permanent = snapshot.resources.reserve(new_storage, 0, 0).map_err(|error| {
-            error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::SnapshotRetained)
-        })?;
         let completion_scratch = snapshot.resources.reserve(scratch, 0, 0).map_err(|error| {
             error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::CompletionScratch)
         })?;
         let entries = std::mem::take(&mut input.snapshot.entries);
-        let mut completed = transcript
-            .complete(
+        let prepared = transcript
+            .prepare_completion(
                 input.request.take().unwrap(),
                 input.result.take().unwrap(),
                 input.snapshot.mode,
                 entries,
             )
             .map_err(PhysicalRootError::Protocol)?;
+        // Preparation retired the lookup tables and finished decoding. The
+        // original input and candidate credits still cover the prepared owners.
         drop(completion_scratch);
-        // Completion owns the last decoder use. The following ledger admission
-        // visits allocation identities, so its tables need no decoder credit.
         drop(input.body_working.take());
+        let snapshot = &input.snapshot;
+        let mut permanent = snapshot.resources.reserve(new_storage, 0, 0).map_err(|error| {
+            error.at_workspace_allocation(&snapshot.scope, WorkspaceAllocationPhase::SnapshotRetained)
+        })?;
+        let mut completed = prepared.finish().map_err(PhysicalRootError::Protocol)?;
         if previous_credit.is_some() && !transcript.shares_completed_history(&completed) {
             return Err(PhysicalRootError::Reservation);
         }
