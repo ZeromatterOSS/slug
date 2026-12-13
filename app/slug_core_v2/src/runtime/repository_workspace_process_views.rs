@@ -284,12 +284,14 @@ impl RepositoryWorkspaceCommand {
         let RepositoryWorkspaceOperation::Execute(execute) = incoming.request.operation() else {
             unreachable!()
         };
+        let resources = self.resources.clone();
         sources.validate_manifest(
             execute.read_views(),
             incoming.request.reservation(),
-            &self.resources,
+            &resources,
             scope,
             active,
+            &mut self,
         )?;
         let count = execute.read_views().views().len();
         let _selection = self.resources.reserve(

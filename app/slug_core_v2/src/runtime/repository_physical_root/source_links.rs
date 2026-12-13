@@ -185,9 +185,7 @@ impl SourceLinkSet {
                     .projection()
                     .source_state()
                     .ok_or(PhysicalRootError::Reservation)?;
-                if !ViewComparison::new(&self.resources, scope, active)?
-                    .source_state_equal(raw, canonical)?
-                {
+                if !ViewComparison::source_state_equal_once(raw, canonical, scope, active)? {
                     return Err(PhysicalRootError::Reservation);
                 }
                 owner.projection().clone()

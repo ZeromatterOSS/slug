@@ -1084,6 +1084,29 @@ impl RepositoryWorkspaceCommand {
         )?;
         check(scope, active)
     }
+    /// Lend the writer's decoder allowance for one synchronous comparison.
+    /// Local memo allocations retain their own credit and retire before return.
+    pub(in crate::runtime) fn with_view_comparison<T>(
+        &mut self,
+        lease: u64,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+        active: &dyn Fn() -> bool,
+        compare: impl FnOnce(&mut ViewComparison<'_>) -> Result<T, PhysicalRootError>,
+    ) -> Result<T, PhysicalRootError> {
+        self.check_scope(scope, active)?;
+        if !Arc::ptr_eq(resources, &self.resources) || self.epoch().lease() != Some(lease) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        let mut comparison = ViewComparison::with_command_workspace(
+            resources,
+            scope,
+            active,
+            &mut self.comparison_workspace,
+        )?;
+        compare(&mut comparison)
+    }
+
     /// Publish only the logical path and its empty initial state.
     pub(in crate::runtime) fn reserve_claimed_root(
         self,
@@ -1415,29 +1438,25 @@ impl RepositoryWorkspaceCommand {
             .epoch()
             .publish_body_index_scratch_bytes(progress.transcript())
             .map_err(PhysicalRootError::Protocol)?;
-        let _history_index = if index_bytes == 0 {
-            None
-        } else {
-            Some(self.resources.reserve(
-                add(
-                    index_bytes,
-                    2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-                )?,
-                0,
-                0,
-            )?)
-        };
-        let live = || active() && scope.check().is_ok();
-        let forecast = self.epoch().publish_body_covered_epoch_transition(
-            progress.transcript(),
-            progress.completion_scratch_bytes(),
-            &live,
-        );
+        let _history_index = (index_bytes != 0)
+            .then(|| self.resources.reserve(index_bytes, 0, 0))
+            .transpose()?;
         self.check_scope(scope, active)?;
-        let forecast = forecast.map_err(PhysicalRootError::Protocol)?;
-        let result = self.epoch.replace(&self.resources, forecast, |epoch| {
-            epoch.publish_completed_while(progress.transcript().dupe(), &live)
-        });
+        let live = || active() && scope.check().is_ok();
+        let result = {
+            // Forecast and construction compare one history at a time.
+            let _working = self.comparison_workspace.loan(&self.resources)?;
+            let forecast = self.epoch.epoch.publish_body_covered_epoch_transition(
+                progress.transcript(),
+                progress.completion_scratch_bytes(),
+                &live,
+            );
+            check(scope, active)?;
+            let forecast = forecast.map_err(PhysicalRootError::Protocol)?;
+            self.epoch.replace(&self.resources, forecast, |epoch| {
+                epoch.publish_completed_while(progress.transcript().dupe(), &live)
+            })
+        };
         self.check_scope(scope, active)?;
         result
     }
@@ -2097,7 +2116,7 @@ impl RepositoryWorkspaceCommand {
             .checked_sub(shared_transcript.unwrap_or(0))
             .ok_or(PhysicalRootError::Reservation)?;
         let credit = self.resources.reserve(add(bytes, envelope_bytes)?, 0, 0)?;
-        let admission = MaterializationSealAdmission {
+        let mut admission = MaterializationSealAdmission {
             request,
             command: self,
             bodies,
@@ -2115,8 +2134,13 @@ impl RepositoryWorkspaceCommand {
                 .progress
                 .as_ref()
                 .ok_or(PhysicalRootError::Reservation)?;
-            if !ViewComparison::new(&admission.command.resources, scope, active)?
-                .transcript_equal(expected.transcript(), progress.transcript())?
+            if !ViewComparison::with_command_workspace(
+                &admission.command.resources,
+                scope,
+                active,
+                &mut admission.command.comparison_workspace,
+            )?
+            .transcript_equal(expected.transcript(), progress.transcript())?
             {
                 return Err(PhysicalRootError::Protocol(
                     slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,
@@ -2226,7 +2250,7 @@ impl MaterializationSealAdmission {
         } else {
             // A foreign but equal request needs separately admitted
             // construction and full replacement credit.
-            let comparison = ViewComparison::new(&resources, scope, active)?;
+            check(scope, active)?;
             let terminal_copy = if Arc::ptr_eq(
                 expected.transcript().current(),
                 progress.transcript().current(),
@@ -2260,10 +2284,12 @@ impl MaterializationSealAdmission {
             let _construction = resources.reserve(canonical_bytes, 0, 0)?;
             // Complete structural equality still controls rehoming, including
             // the pure fallback that reads distinct packed allocations.
-            let canonical = expected
-                .canonicalized_for(progress.transcript())
-                .map_err(PhysicalRootError::Protocol)?;
-            drop(comparison);
+            let canonical = {
+                let _working = command.comparison_workspace.loan(&resources)?;
+                expected
+                    .canonicalized_for(progress.transcript())
+                    .map_err(PhysicalRootError::Protocol)?
+            };
             let request = Arc::new(slug_bzlmod_v2::RepositoryMaterializationRequest {
                 id: self.request.id.clone(),
                 repo_spec: self.request.repo_spec.clone(),
@@ -2349,7 +2375,12 @@ impl MaterializationSealAdmission {
             )?;
             root
         } else {
-            progress.seal_realization(expected, scope, active)?
+            progress.seal_realization(
+                expected,
+                scope,
+                active,
+                Some(&mut command.comparison_workspace),
+            )?
         };
         let sealed = super::super::SealedWorkspaceMaterialization::from_command(
             retained.request,

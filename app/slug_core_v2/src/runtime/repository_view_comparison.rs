@@ -143,6 +143,10 @@ pub(in crate::runtime) struct ViewComparison<'a> {
     _command_workspace: Option<&'a mut CommandComparisonWorkspace>,
 }
 impl<'a> ViewComparison<'a> {
+    pub(in crate::runtime) const fn control_bytes() -> usize {
+        std::mem::size_of::<Self>() + 256
+    }
+
     pub(in crate::runtime) fn new(
         resources: &Arc<RepositoryRootResources>,
         scope: &'a SourceServiceScope,
@@ -174,7 +178,7 @@ impl<'a> ViewComparison<'a> {
         } else {
             comparison_working_bytes()
         };
-        let credit = resources.reserve(add(std::mem::size_of::<Self>() + 256, working)?, 0, 0)?;
+        let credit = resources.reserve(add(Self::control_bytes(), working)?, 0, 0)?;
         Ok(Self {
             states: Memo::default(),
             bodies: Memo::default(),

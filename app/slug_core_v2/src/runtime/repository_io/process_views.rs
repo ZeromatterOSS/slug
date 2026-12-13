@@ -12,6 +12,7 @@ use crate::runtime::repository_physical_root::RepositoryPhysicalRoot;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
 use crate::runtime::repository_physical_root::ResourceCredit;
+use crate::runtime::repository_physical_root::ViewComparison;
 use crate::runtime::repository_physical_root::WorkspaceAllocationPhase;
 
 /// Credited copies presented to the actor for exact association validation.
@@ -41,6 +42,7 @@ impl OperationSelection {
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        command: &mut RepositoryWorkspaceCommand,
     ) -> Result<SelectedProcessSources, PhysicalRootError> {
         let mut snapshot = actor.selected_process_sources(
             token,
@@ -49,6 +51,7 @@ impl OperationSelection {
             declared_sources,
             scope,
             active,
+            Some(command),
         )?;
         // The actor snapshot owns and charges its selected roots and rows.
         // Retire the no-longer-read input copies before the next phase.
@@ -90,6 +93,19 @@ pub(in crate::runtime) struct SelectedProcessSources {
     _credit: crate::runtime::repository_physical_root::ResourceCredit,
 }
 impl SelectedProcessSources {
+    fn with_comparison<T>(
+        &self,
+        active: &dyn Fn() -> bool,
+        command: Option<&mut RepositoryWorkspaceCommand>,
+        compare: impl FnOnce(&mut ViewComparison<'_>) -> Result<T, PhysicalRootError>,
+    ) -> Result<T, PhysicalRootError> {
+        if let Some(command) = command {
+            command.with_view_comparison(self.lease, &self.resources, &self.scope, active, compare)
+        } else {
+            compare(&mut ViewComparison::new(&self.resources, &self.scope, active)?)
+        }
+    }
+
     pub(in crate::runtime) fn validate_manifest(
         &self,
         manifest: &RepositoryWorkspaceReadViewManifest,
@@ -97,6 +113,7 @@ impl SelectedProcessSources {
         resources: &Arc<RepositoryRootResources>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        command: &mut RepositoryWorkspaceCommand,
     ) -> Result<(), PhysicalRootError> {
         if self.lease != executor.lease()
             || self.request_lease != executor.request_lease()
@@ -109,40 +126,39 @@ impl SelectedProcessSources {
         manifest
             .validate_for(executor)
             .map_err(PhysicalRootError::Protocol)?;
-        let mut comparison = crate::runtime::repository_physical_root::ViewComparison::new(
-            resources, scope, active,
-        )?;
-        for view in manifest.views() {
-            if let Some(state) = view.source_state() {
-                let row = self
-                    .source_rows
-                    .iter()
-                    .find(|row| row.root.reservation().instance() == view.instance())
-                    .ok_or(PhysicalRootError::Reservation)?;
-                if !comparison.source_state_equal(row.root.state(), state)? {
-                    return Err(PhysicalRootError::Reservation);
-                }
-            } else {
-                let row = self
-                    .rows
-                    .iter()
-                    .find(|row| row.observation_instance == view.instance())
-                    .ok_or(PhysicalRootError::Reservation)?;
-                let RetainedRootOwner::Physical(root) = &row.root else {
-                    return Err(PhysicalRootError::UnsupportedOperation);
-                };
-                let state = view
-                    .workspace_state()
-                    .ok_or(PhysicalRootError::Reservation)?;
-                if Some(&row.request.repo_spec) != view.repo_spec()
-                    || !comparison.state_equal(root.state(), state)?
-                    || root.reservation() != state.reservation()
-                {
-                    return Err(PhysicalRootError::Reservation);
+        self.with_comparison(active, Some(command), |comparison| {
+            for view in manifest.views() {
+                if let Some(state) = view.source_state() {
+                    let row = self
+                        .source_rows
+                        .iter()
+                        .find(|row| row.root.reservation().instance() == view.instance())
+                        .ok_or(PhysicalRootError::Reservation)?;
+                    if !comparison.source_state_equal(row.root.state(), state)? {
+                        return Err(PhysicalRootError::Reservation);
+                    }
+                } else {
+                    let row = self
+                        .rows
+                        .iter()
+                        .find(|row| row.observation_instance == view.instance())
+                        .ok_or(PhysicalRootError::Reservation)?;
+                    let RetainedRootOwner::Physical(root) = &row.root else {
+                        return Err(PhysicalRootError::UnsupportedOperation);
+                    };
+                    let state = view
+                        .workspace_state()
+                        .ok_or(PhysicalRootError::Reservation)?;
+                    if Some(&row.request.repo_spec) != view.repo_spec()
+                        || !comparison.state_equal(root.state(), state)?
+                        || root.reservation() != state.reservation()
+                    {
+                        return Err(PhysicalRootError::Reservation);
+                    }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
     pub(in crate::runtime) fn matches_data(&self, data: &Arc<NativeReadViewData>) -> bool {
         if data.source_root().is_some() {
@@ -235,6 +251,7 @@ impl RepositoryMaterializer {
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        command: Option<&mut RepositoryWorkspaceCommand>,
     ) -> Result<SelectedProcessSources, PhysicalRootError> {
         if !active() {
             return Err(PhysicalRootError::Inactive);
@@ -361,28 +378,26 @@ impl RepositoryMaterializer {
         };
         // Supplied requests are borrowed semantic values. Only the current,
         // fully guarded actor allocations leave the mutex in the snapshot.
-        let mut comparison = crate::runtime::repository_physical_root::ViewComparison::new(
-            &snapshot.resources,
-            scope,
-            active,
-        )?;
-        for (entry, requested) in snapshot.entries.iter().zip(selected) {
-            if !comparison.request_equal(&entry.request, requested)? {
-                return Err(PhysicalRootError::Reservation);
+        snapshot.with_comparison(active, command, |comparison| {
+            for (entry, requested) in snapshot.entries.iter().zip(selected) {
+                if !comparison.request_equal(&entry.request, requested)? {
+                    return Err(PhysicalRootError::Reservation);
+                }
             }
-        }
-        for (row, declared) in snapshot.source_rows.iter().zip(declared_sources) {
-            self.source_row_current(token, row, scope)
+            for (row, declared) in snapshot.source_rows.iter().zip(declared_sources) {
+                self.source_row_current(token, row, scope)
+                    .map_err(|_| PhysicalRootError::Reservation)?;
+                if !comparison.source_state_equal(row.root.state(), declared)? {
+                    return Err(PhysicalRootError::Reservation);
+                }
+            }
+            let expected = complete_epoch(&self.workspace, &snapshot.entries)
                 .map_err(|_| PhysicalRootError::Reservation)?;
-            if !comparison.source_state_equal(row.root.state(), declared)? {
+            if !comparison.epoch_equal(&expected, results)? {
                 return Err(PhysicalRootError::Reservation);
             }
-        }
-        let expected = complete_epoch(&self.workspace, &snapshot.entries)
-            .map_err(|_| PhysicalRootError::Reservation)?;
-        if !comparison.epoch_equal(&expected, results)? {
-            return Err(PhysicalRootError::Reservation);
-        }
+            Ok(())
+        })?;
         snapshot.recheck(self)?;
         Ok(snapshot)
     }
@@ -521,7 +536,7 @@ impl RepositoryMaterializer {
     pub(in crate::runtime) fn apply_workspace_with_sources(
         &self,
         token: RepositorySessionToken,
-        command: RepositoryWorkspaceCommand,
+        mut command: RepositoryWorkspaceCommand,
         request: RepositoryWorkspaceRequest,
         selection: OperationSelection,
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
@@ -542,7 +557,7 @@ impl RepositoryMaterializer {
         // Filesystem links use exact, guarded Source data from this request.
         // Execute still selects its separate current-writer mount handles.
         let mut snapshot = selection
-            .into_workspace_snapshot(self, token, &[], scope, active)
+            .into_workspace_snapshot(self, token, &[], scope, active, &mut command)
             .map_err(|error| {
                 error.at_workspace_allocation(scope, WorkspaceAllocationPhase::SelectedSources)
             })?;
@@ -677,7 +692,7 @@ impl RepositoryMaterializer {
     async fn execute_workspace_impl(
         &self,
         token: RepositorySessionToken,
-        command: RepositoryWorkspaceCommand,
+        mut command: RepositoryWorkspaceCommand,
         request: RepositoryWorkspaceRequest,
         selection: ExecuteSelection<'_>,
         declared_sources: &[slug_bzlmod_v2::RepositorySourceSnapshotState],
@@ -712,11 +727,17 @@ impl RepositoryMaterializer {
                     declared_sources,
                     scope,
                     active,
+                    Some(&mut command),
                 )?
             }
-            ExecuteSelection::Owned(selection) => {
-                selection.into_workspace_snapshot(self, token, declared_sources, scope, active)?
-            }
+            ExecuteSelection::Owned(selection) => selection.into_workspace_snapshot(
+                self,
+                token,
+                declared_sources,
+                scope,
+                active,
+                &mut command,
+            )?,
         };
         snapshot.validate_manifest(
             execute.read_views(),
@@ -724,6 +745,7 @@ impl RepositoryMaterializer {
             &snapshot.resources,
             scope,
             active,
+            &mut command,
         )?;
         snapshot.current_sources = current;
         before_launch();

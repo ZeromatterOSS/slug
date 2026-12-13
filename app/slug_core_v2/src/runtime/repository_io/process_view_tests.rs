@@ -23,6 +23,7 @@ use crate::runtime::repository_physical_root::PhysicalRootError;
 use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
 use crate::runtime::repository_physical_root::RepositoryRootResources;
 use crate::runtime::repository_physical_root::RepositoryWorkspaceCommand;
+use crate::runtime::repository_physical_root::ViewComparison;
 use crate::runtime::repository_physical_root::SourceLinkSet;
 
 const ARCHIVE: u64 = 2 * 1024 * 1024 * 1024;
@@ -967,14 +968,14 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
     let actor = RepositoryMaterializer::new_scoped(workspace.clone(), scope.clone()).unwrap();
     let token = actor.begin().unwrap();
     actor.preflight_native(token, []).unwrap();
-    actor
-        .begin_general_workspace(
-            token,
-            bank.clone(),
-            RepositoryWorkspaceRetentionLimits::new(128, 16 * 1024 * 1024, ARCHIVE).unwrap(),
-            &scope,
-        )
+    let limits = RepositoryWorkspaceRetentionLimits::new(128, 16 * 1024 * 1024, ARCHIVE).unwrap();
+    let lease = actor
+        .begin_general_workspace(token, bank.clone(), limits, &scope)
         .unwrap();
+    let mut command = RepositoryWorkspaceCommand::new(
+        workspace.clone(), lease, limits, bank.clone(), scope.clone(), &|| true,
+    )
+    .unwrap();
     let baseline = bank.snapshot().retained_bytes;
 
     let selection = |workspace| {
@@ -986,14 +987,56 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
     };
     let foreign = selection(NormalizedAbsolutePath::new("/foreign-selection").unwrap());
     assert!(matches!(
-        foreign.into_workspace_snapshot(&actor, token, &[], &scope, &|| true),
+        foreign.into_workspace_snapshot(&actor, token, &[], &scope, &|| true, &mut command),
         Err(PhysicalRootError::Reservation)
     ));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 
-    let selected = selection(workspace);
+    let selected = selection(workspace.clone());
     assert_eq!(bank.snapshot().retained_bytes, baseline + SELECTION_BYTES);
     let snapshot_bytes = std::mem::size_of::<SelectedProcessSources>();
+    let comparison_bytes = ViewComparison::control_bytes();
+    let comparison_debit = comparison_bytes as u64;
+    let selection_peak = SELECTION_BYTES + snapshot_bytes + 4096 + comparison_bytes;
+    let pressure = bank.reserve(BANK - baseline - selection_peak, 0, 0).unwrap();
+    let extra = bank.reserve(1, 0, 0).unwrap();
+    let checked = |command: Option<&mut RepositoryWorkspaceCommand>| {
+        actor.selected_process_sources(
+            token, &selected.requests, &selected.epoch, &[], &scope, &|| true, command,
+        )
+    };
+    assert!(matches!(
+        checked(Some(&mut command)),
+        Err(PhysicalRootError::ResourceLimit { used, requested, limit, .. })
+            if requested == comparison_debit && used + requested == limit + 1
+    ));
+    drop(extra);
+    assert!(matches!(
+        checked(None),
+        Err(PhysicalRootError::ResourceLimit { used, requested, limit, .. })
+            if used + comparison_debit == limit && requested > comparison_debit
+    ));
+    let exact = checked(Some(&mut command)).unwrap();
+    exact.recheck(&actor).unwrap();
+    assert_eq!(bank.snapshot().peak_retained_bytes, BANK);
+    drop((exact, pressure));
+
+    let foreign_scope = SourceServiceScope::new_for_test(
+        workspace,
+        work,
+        work + Duration::from_secs(1),
+        SourceServiceLimits::default(),
+    )
+    .unwrap();
+    assert!(command.with_view_comparison(
+        lease, &bank, &foreign_scope, &|| true, |_| -> Result<(), PhysicalRootError> {
+            panic!("foreign scope must not obtain a decoder loan");
+        },
+    ).is_err());
+    assert!(matches!(
+        command.with_view_comparison(lease + 1, &bank, &scope, &|| true, |_| Ok(())),
+        Err(PhysicalRootError::Reservation)
+    ));
     let borrowed = actor
         .selected_process_sources(
             token,
@@ -1002,6 +1045,7 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
             &[],
             &scope,
             &|| true,
+            None,
         )
         .unwrap();
     let combined = bank.snapshot().retained_bytes;
@@ -1010,7 +1054,7 @@ fn workspace_snapshot_retires_selection_credit_before_followup_admission() {
     drop(borrowed);
 
     let snapshot = selected
-        .into_workspace_snapshot(&actor, token, &[], &scope, &|| true)
+        .into_workspace_snapshot(&actor, token, &[], &scope, &|| true, &mut command)
         .unwrap();
     let retained = bank.snapshot().retained_bytes;
     assert_eq!(retained, baseline + snapshot_bytes);
@@ -1044,6 +1088,7 @@ fn native_selected_execute_renews_the_adopted_layered_read_view() {
             &[],
             &fixture.scope,
             &|| true,
+            None,
         )
         .unwrap();
     let RetainedRootOwner::Physical(root) = &selected.rows[0].root else {

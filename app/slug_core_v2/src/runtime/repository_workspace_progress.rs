@@ -757,9 +757,16 @@ impl RepositoryWorkspaceProgress {
         realization: &RepositoryWorkspaceRealization,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
+        workspace: Option<&mut CommandComparisonWorkspace>,
     ) -> Result<Arc<RepositoryPhysicalRoot>, PhysicalRootError> {
         self.check_scope(scope)?;
-        let mut comparison = ViewComparison::new(&self.builder.resources, scope, active)?;
+        let resources = &self.builder.resources;
+        let mut comparison = match workspace {
+            Some(workspace) => {
+                ViewComparison::with_command_workspace(resources, scope, active, workspace)?
+            }
+            None => ViewComparison::new(resources, scope, active)?,
+        };
         if !comparison.transcript_equal(self.transcript(), realization.transcript())? {
             return Err(PhysicalRootError::Protocol(
                 slug_bzlmod_v2::RepositoryWorkspaceError::ForeignPredecessor,

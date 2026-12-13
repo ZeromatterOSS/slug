@@ -91,10 +91,14 @@ impl SelectedSourceSnapshots {
         }
         let _credit = bank.reserve(bytes, 0, 0)?;
         let mut owners = Vec::with_capacity(declared.len());
-        let mut comparison = ViewComparison::new(bank, scope, active)?;
+        scope.check()?;
+        if !active() {
+            return Err(PhysicalRootError::Inactive);
+        }
         for state in declared {
             let row = row_for(state)?;
-            if !comparison.source_state_equal(row.root.state(), state)? {
+            // Captured Source states compare immutable metadata and digests.
+            if !ViewComparison::source_state_equal_once(row.root.state(), state, scope, active)? {
                 return Err(PhysicalRootError::Reservation);
             }
             owners.push(row.data.clone());

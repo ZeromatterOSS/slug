@@ -189,7 +189,7 @@ fn native_progress_closed_realization_keeps_canonical_owners_and_record_validati
             .source_identity()
             .clone();
         assert_eq!(foreign.source_identity(), &identity);
-        let result = progress.seal_realization(&foreign, &scope, &|| true);
+        let result = progress.seal_realization(&foreign, &scope, &|| true, None);
         if extra_history {
             assert!(matches!(
                 result,

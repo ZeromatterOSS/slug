@@ -1870,7 +1870,10 @@ mod native {
             for demand in needs.workspace_operations().values() {
                 let request = demand.request();
                 let operation = Some(operation_context(request.operation(), request.index()));
-                let preflight_error = self.stage_error("frontier_preflight", operation);
+                let scope = &self.scope;
+                let preflight_error = |error| {
+                    physical_at(scope, "frontier_preflight", operation, error)
+                };
                 self.ticket(demand.request().reservation())?;
                 self.command
                     .as_ref()
@@ -1888,6 +1891,10 @@ mod native {
                         return Err(NativeDemandSessionError::ExecuteEnvironmentMismatch);
                     }
                     let selected = self.selected(demand, operation)?;
+                    let command = self
+                        .command
+                        .as_mut()
+                        .ok_or_else(|| refusal("workspace command was consumed"))?;
                     let checked = runtime
                         .repository_materializer
                         .selected_process_sources(
@@ -1895,8 +1902,9 @@ mod native {
                             &selected.requests,
                             &selected.epoch,
                             demand.declared_sources(),
-                            &self.scope,
-                            &|| runtime.repository_materializer.session_is_active(token),
+                            scope,
+                            &active,
+                            Some(&mut *command),
                         )
                         .map_err(&preflight_error)?;
                     checked
@@ -1904,8 +1912,9 @@ mod native {
                             execute.read_views(),
                             demand.request().reservation(),
                             &self.resources,
-                            &self.scope,
-                            &|| runtime.repository_materializer.session_is_active(token),
+                            scope,
+                            &active,
+                            command,
                         )
                         .map_err(preflight_error)?;
                 }
