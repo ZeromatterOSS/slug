@@ -8,6 +8,7 @@ use slug_workspace_v2::NormalizedAbsolutePath;
 use starlark::environment::Globals;
 use starlark::syntax::AstModule;
 use starlark::syntax::Dialect;
+use starlark::values::BoundedText;
 
 use super::*;
 
@@ -267,7 +268,19 @@ fn file_starlark_string_forms_match_bazel_artifact_roots() {
         assert_eq!(format!("{file}"), path);
         assert_eq!(RetainedScalarValue::Artifact(artifact).render(), path);
         let module = Module::new();
-        module.set("file", module.heap().alloc_simple(file));
+        let file = module.heap().alloc_simple(file);
+        module.set("file", file);
+        for mode in [ValueTextMode::Str, ValueTextMode::Repr, ValueTextMode::Display] {
+            let budget = ExecutionBudget::new(1024, 1024, 8);
+            let mut exact = BoundedText::new(&budget, expected.len());
+            exact.write_value(file, mode).unwrap();
+            assert_eq!(exact.finish().unwrap(), expected);
+
+            let budget = ExecutionBudget::new(1024, 1024, 8);
+            let mut short = BoundedText::new(&budget, expected.len() - 1);
+            assert_eq!(short.write_value(file, mode), Err(ExecutionLimit::TextBytes));
+            assert_eq!(short.finish(), Err(ExecutionLimit::TextBytes));
+        }
         let ast = AstModule::parse(
             "file.bzl",
             r#"(str(file), repr(file), "%s" % file, "%r" % file, "{}".format(file), file.path)"#

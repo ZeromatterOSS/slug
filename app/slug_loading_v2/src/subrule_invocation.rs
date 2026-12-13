@@ -57,6 +57,7 @@ use starlark::values::StarlarkValue;
 use starlark::values::Trace;
 use starlark::values::UnpackValue;
 use starlark::values::Value;
+use starlark::values::ValueTextMode;
 use starlark::values::ValueLike;
 use starlark::values::dict::DictRef;
 use starlark::values::list::ListRef;
@@ -697,6 +698,31 @@ impl AnalysisArtifactValue {
     fn dirname(&self) -> String {
         self.artifact().dirname()
     }
+
+    fn write_starlark_repr(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        // Bazel 9.2 Artifact.repr uses the artifact root, including the
+        // repository root for a source and the build-data root for status.
+        match self.artifact() {
+            AnalysisArtifact::Source(label) => {
+                out.write_str("<source file ")?;
+                let package = label.package().package().as_str();
+                if !package.is_empty() {
+                    out.write_str(package)?;
+                    out.write_char('/')?;
+                }
+                out.write_str(label.target().as_str())?;
+            }
+            AnalysisArtifact::Derived { output, .. } => {
+                out.write_str("<generated file ")?;
+                out.write_str(output.root_relative_path())?;
+            }
+            AnalysisArtifact::WorkspaceStatus(status) => {
+                out.write_str("<generated file ")?;
+                out.write_str(status.short_path())?;
+            }
+        }
+        out.write_char('>')
+    }
 }
 
 impl fmt::Display for AnalysisArtifactValue {
@@ -724,28 +750,15 @@ const FILE_ATTRS: [&str; 11] = [
 #[starlark_value(type = "File")]
 impl<'v> StarlarkValue<'v> for AnalysisArtifactValue {
     fn collect_repr(&self, collector: &mut String) {
-        // Bazel 9.2 Artifact.repr uses the artifact root, including the
-        // repository root for a source and the build-data root for status.
-        match self.artifact() {
-            AnalysisArtifact::Source(label) => {
-                collector.push_str("<source file ");
-                let package = label.package().package().as_str();
-                if !package.is_empty() {
-                    collector.push_str(package);
-                    collector.push('/');
-                }
-                collector.push_str(label.target().as_str());
-            }
-            AnalysisArtifact::Derived { output, .. } => {
-                collector.push_str("<generated file ");
-                collector.push_str(output.root_relative_path());
-            }
-            AnalysisArtifact::WorkspaceStatus(status) => {
-                collector.push_str("<generated file ");
-                collector.push_str(status.short_path());
-            }
-        }
-        collector.push('>');
+        self.write_starlark_repr(collector).unwrap();
+    }
+
+    fn write_bounded_text(
+        &self,
+        _mode: ValueTextMode,
+        output: &mut dyn fmt::Write,
+    ) -> Option<fmt::Result> {
+        Some(self.write_starlark_repr(output))
     }
 
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
