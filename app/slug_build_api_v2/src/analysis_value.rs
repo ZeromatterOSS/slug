@@ -359,16 +359,54 @@ impl AnalysisConfiguredTargetKey {
     }
 }
 
-/// Collision-free retained identity for a target-shaped analysis value.
-///
-/// Configured rule/generated targets keep their complete structural key. A
-/// source file is a Null configured-graph node and therefore carries no
-/// invented configuration bytes. Both variants stay pointer-sized so adding
-/// the Null case does not copy canonical-label strings into every value.
-#[derive(Debug, Clone, Dupe, Eq, PartialEq, Hash, Allocative)]
+/// Resolved Target identity plus its authenticated Bazel display class.
+/// Keep the direct source/configured cases pointer-sized within this enum.
+/// An alias alone retains one additional shared declaration-label owner.
+#[derive(Debug, Clone, Dupe, Allocative)]
 pub enum AnalysisTargetIdentity {
     Configured(AnalysisConfiguredTargetKey),
     Null(Arc<CanonicalLabel>),
+    Rule(AnalysisConfiguredTargetKey),
+    GeneratedFile(AnalysisConfiguredTargetKey),
+    Unknown(AnalysisConfiguredTargetKey),
+    UnknownNull(Arc<CanonicalLabel>),
+    Alias(Arc<AnalysisAliasTargetIdentity>),
+}
+
+#[derive(Debug, Allocative)]
+pub struct AnalysisAliasTargetIdentity {
+    declared: CanonicalLabel,
+    identity: AnalysisTargetIdentity,
+}
+
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Allocative)]
+pub enum AnalysisTargetReprKind {
+    Unclassified,
+    Rule,
+    SourceFile,
+    GeneratedFile,
+    Unknown,
+    Alias,
+}
+
+// Keep the established value equality and hash domain independent of repr.
+// Publication equality below also preserves the new observable provenance.
+#[derive(PartialEq, Hash)]
+enum ResolvedTargetIdentity<'a> {
+    Configured(&'a AnalysisConfiguredTargetKey),
+    Null(&'a CanonicalLabel),
+}
+
+impl PartialEq for AnalysisTargetIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.resolved() == other.resolved()
+    }
+}
+impl Eq for AnalysisTargetIdentity {}
+impl Hash for AnalysisTargetIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.resolved().hash(state);
+    }
 }
 
 impl AnalysisTargetIdentity {
@@ -387,17 +425,80 @@ impl AnalysisTargetIdentity {
         Ok(Self::null(label.clone()))
     }
 
-    pub fn label(&self) -> &CanonicalLabel {
+    pub fn with_repr_kind(
+        self,
+        kind: AnalysisTargetReprKind,
+        declared: &CanonicalLabel,
+    ) -> Result<Self, &'static str> {
+        use AnalysisTargetReprKind as Kind;
+        match (kind, self) {
+            (Kind::Unclassified, actual) => Ok(actual),
+            (Kind::SourceFile, actual @ Self::Null(_)) => Ok(actual),
+            (Kind::Rule, Self::Configured(key)) => Ok(Self::Rule(key)),
+            (Kind::GeneratedFile, Self::Configured(key)) => Ok(Self::GeneratedFile(key)),
+            (Kind::Unknown, Self::Configured(key)) => Ok(Self::Unknown(key)),
+            (Kind::Unknown, Self::Null(label)) => Ok(Self::UnknownNull(label)),
+            (Kind::Alias, actual @ (Self::Configured(_) | Self::Null(_))) => {
+                Ok(Self::Alias(Arc::new(AnalysisAliasTargetIdentity {
+                    declared: declared.clone(),
+                    identity: actual,
+                })))
+            }
+            _ => Err("target repr class differs from configured declaration"),
+        }
+    }
+
+    pub fn repr_kind(&self) -> AnalysisTargetReprKind {
         match self {
-            Self::Configured(key) => key.label(),
-            Self::Null(label) => label,
+            Self::Configured(_) => AnalysisTargetReprKind::Unclassified,
+            Self::Null(_) => AnalysisTargetReprKind::SourceFile,
+            Self::Rule(_) => AnalysisTargetReprKind::Rule,
+            Self::GeneratedFile(_) => AnalysisTargetReprKind::GeneratedFile,
+            Self::Unknown(_) | Self::UnknownNull(_) => AnalysisTargetReprKind::Unknown,
+            Self::Alias(_) => AnalysisTargetReprKind::Alias,
+        }
+    }
+
+    pub fn alias_label(&self) -> Option<&CanonicalLabel> {
+        match self {
+            Self::Alias(alias) => Some(&alias.declared),
+            _ => None,
+        }
+    }
+
+    pub fn alias_backing_bytes() -> usize {
+        arc_allocation_bytes::<AnalysisAliasTargetIdentity>()
+    }
+
+    pub fn publication_eq(&self, other: &Self) -> bool {
+        self == other
+            && self.repr_kind() == other.repr_kind()
+            && self.alias_label() == other.alias_label()
+    }
+
+    fn resolved(&self) -> ResolvedTargetIdentity<'_> {
+        use ResolvedTargetIdentity as Resolved;
+        match self {
+            Self::Configured(key)
+            | Self::Rule(key)
+            | Self::GeneratedFile(key)
+            | Self::Unknown(key) => Resolved::Configured(key),
+            Self::Null(label) | Self::UnknownNull(label) => Resolved::Null(label),
+            Self::Alias(alias) => alias.identity.resolved(),
+        }
+    }
+
+    pub fn label(&self) -> &CanonicalLabel {
+        match self.resolved() {
+            ResolvedTargetIdentity::Configured(key) => key.label(),
+            ResolvedTargetIdentity::Null(label) => label,
         }
     }
 
     pub fn configured(&self) -> Option<&AnalysisConfiguredTargetKey> {
-        match self {
-            Self::Configured(key) => Some(key),
-            Self::Null(_) => None,
+        match self.resolved() {
+            ResolvedTargetIdentity::Configured(key) => Some(key),
+            ResolvedTargetIdentity::Null(_) => None,
         }
     }
 }
@@ -1786,7 +1887,8 @@ impl AnalysisValue {
                     PublishedTargetIdentityRef::Full(identity) => identity.clone(),
                     PublishedTargetIdentityRef::SourceFile(label) => source_identity
                         .filter(|identity| {
-                            identity.configured().is_none() && identity.label() == label
+                            identity.repr_kind() == AnalysisTargetReprKind::SourceFile
+                                && identity.label() == label
                         })
                         .ok_or_else(|| invalid("target projection"))?,
                 };
@@ -2319,7 +2421,7 @@ impl AnalysisValue {
                 AnalysisValueData::ConfiguredTarget(left),
                 AnalysisValueData::ConfiguredTarget(right),
             ) => {
-                left.identity == right.identity
+                left.identity.publication_eq(&right.identity)
                     && left.providers.publication_eq_with(&right.providers, state)
             }
             (AnalysisValueData::Artifact(left, _), AnalysisValueData::Artifact(right, _)) => {

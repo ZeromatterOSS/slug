@@ -37,6 +37,7 @@ fn dependency_rows_preserve_aliases_across_provider_executable_and_attribute() {
                 &[PreparedDependency {
                     key: ConfiguredNodeKey::null(label.clone()),
                     requested: label.clone(),
+                    repr_kind: slug_build_api_v2::AnalysisTargetReprKind::SourceFile,
                     providers,
                     attribute: "tool".into(),
                     filtered: false,

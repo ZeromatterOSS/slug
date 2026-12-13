@@ -135,6 +135,33 @@ fn source_target(field: &str) -> AnalysisValue {
 }
 
 #[test]
+fn target_repr_metadata_preserves_value_identity_and_affects_publication() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::Hash;
+    use std::hash::Hasher;
+
+    use slug_build_api_v2::AnalysisTargetReprKind;
+
+    let label = label("@@//pkg:dep");
+    let identity = AnalysisTargetIdentity::null(label.clone());
+    let alias_label = slug_identity_v2::CanonicalLabel::parse("@@//pkg:alias").unwrap();
+    let alias = identity
+        .clone()
+        .with_repr_kind(AnalysisTargetReprKind::Alias, &alias_label)
+        .unwrap();
+    let hash = |identity: &AnalysisTargetIdentity| {
+        let mut hash = DefaultHasher::new();
+        identity.hash(&mut hash);
+        hash.finish()
+    };
+    assert_eq!(alias, identity);
+    assert_eq!(hash(&alias), hash(&identity));
+    assert_eq!(alias.label(), &label);
+    assert_eq!(alias.alias_label(), Some(&alias_label));
+    assert!(!alias.publication_eq(&identity));
+}
+
+#[test]
 fn null_and_configured_target_identities_are_compact_and_collision_free() {
     assert!(size_of::<AnalysisTargetIdentity>() <= 2 * size_of::<usize>());
     assert!(size_of::<ConfiguredTargetValue>() <= 3 * size_of::<usize>());

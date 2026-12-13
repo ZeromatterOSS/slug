@@ -33,6 +33,7 @@ use starlark::values::dict::AllocDict;
 use crate::ConfiguredNodeResult;
 use crate::analysis_value::AnalysisConfiguredTargetValue;
 use crate::analysis_value::AnalysisValueMaterializer;
+use crate::analysis_value::target_repr_kind;
 
 pub const CQUERY_STARLARK_SOURCE_MAX_BYTES: usize = 64 * 1024;
 const HEAP_BYTES: usize = 64 * 1024 * 1024;
@@ -263,7 +264,11 @@ fn render_with_budget<'a>(
             check_limits(&module, start, budget)?;
             let row =
                 AnalysisValueMaterializer::new_with_budget(module.frozen_heap(), Some(budget))
-                    .budgeted_cquery_target(target.key(), target.providers())
+                    .budgeted_cquery_target(
+                        target.actual_target(),
+                        target.providers(),
+                        Some((target_repr_kind(*target.kind()), target.key().label())),
+                    )
                     .map_err(|error| bounded_formatter_error(error, budget))?
                     .to_value();
             let function = function.owned_value_budgeted(module.frozen_heap(), budget)?;
@@ -340,11 +345,11 @@ mod tests {
             };
             let target = if let Some(budget) = module.heap().execution_budget() {
                 AnalysisValueMaterializer::new_with_budget(module.frozen_heap(), Some(budget))
-                    .budgeted_cquery_target(&key, &providers)
+                    .budgeted_cquery_target(&key, &providers, None)
                     .unwrap()
             } else {
                 AnalysisValueMaterializer::new(module.frozen_heap())
-                    .configured_dependency_target(&key, providers.clone())
+                    .configured_dependency_target(&key, providers.clone(), None)
                     .unwrap()
             };
             module.set("target", target.to_value());
@@ -521,6 +526,49 @@ def format(target):
         assert_eq!(
             stderr,
             "setup\nERROR: Starlark evaluation error for //pkg:skip: fail: row failure\n"
+        );
+    }
+
+    #[test]
+    fn cquery_starlark_alias_uses_actual_label_and_requested_row() {
+        use crate::ConfigurationKey;
+        use crate::ConfiguredTargetKey;
+
+        // Bazel 9.2 AliasConfiguredTarget.getValue and repr expose the actual
+        // label. Formatter diagnostics still identify the queried row.
+        let actual = target("@@//pkg:source.txt");
+        let requested = ConfiguredTargetKey::new(
+            CanonicalLabel::parse("@@//pkg:alias").unwrap(),
+            ConfigurationKey::target("target").unwrap(),
+        );
+        let alias = ConfiguredNodeResult::new_native(
+            requested.into(),
+            ConfiguredNodeKind::Alias,
+            actual.providers().clone(),
+            None,
+            RunfilesPackageDepset::empty(),
+        )
+        .with_actual_target(actual.key().clone());
+        let rows = || std::iter::once((&alias, "//pkg:alias"));
+        for (expression, expected) in [
+            ("str(target.label)", "@@//pkg:source.txt\n"),
+            ("str(target)", "<alias target //pkg:alias of //pkg:source.txt>\n"),
+            ("repr(target)", "<alias target //pkg:alias of //pkg:source.txt>\n"),
+        ] {
+            let source = format!("def format(target): return {expression}\n");
+            let (stdout, stderr) = render_cquery_starlark("format.star", &source, rows()).unwrap();
+            assert_eq!(stdout, expected, "{expression}");
+            assert!(stderr.is_empty());
+        }
+        let (_, stderr) = render_cquery_starlark(
+            "format.star",
+            "def format(target): fail(str(target.label))",
+            rows(),
+        )
+        .unwrap();
+        assert_eq!(
+            stderr,
+            "ERROR: Starlark evaluation error for //pkg:alias: fail: @@//pkg:source.txt\n"
         );
     }
 

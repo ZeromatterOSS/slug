@@ -41,9 +41,10 @@ fn target_identity(
 
 pub(super) fn target_identity_facts(identity: &crate::AnalysisTargetIdentity) -> usize {
     // A complete label, plus any configuration and execution-platform label.
-    1 + identity.configured().map_or(0, |key| {
-        1 + usize::from(key.toolchain_execution_platform().is_some())
-    })
+    1 + usize::from(identity.alias_label().is_some())
+        + identity.configured().map_or(0, |key| {
+            1 + usize::from(key.toolchain_execution_platform().is_some())
+        })
 }
 
 pub(super) fn constructor_names(schema: &PublishedProviderSchema) -> &[compact_str::CompactString] {

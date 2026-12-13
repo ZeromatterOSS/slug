@@ -628,6 +628,20 @@ pub struct SourceFileTarget<'a> {
 
 impl<'a> SourceFileTarget<'a> {
     pub fn from_target(target: &'a crate::ConfiguredTargetValue) -> Option<Self> {
+        if target.identity().repr_kind() != crate::AnalysisTargetReprKind::SourceFile {
+            return None;
+        }
+        Self::source_backing(target)
+    }
+
+    /// Aliases of source files delegate source-backed DefaultInfo, while
+    /// their Target identity remains outside compact source rows.
+    #[doc(hidden)]
+    pub fn has_source_file_defaults(target: &'a crate::ConfiguredTargetValue) -> bool {
+        Self::source_backing(target).is_some()
+    }
+
+    fn source_backing(target: &'a crate::ConfiguredTargetValue) -> Option<Self> {
         let identity = target.identity();
         if identity.configured().is_some() || target.providers().len() != 1 {
             return None;
@@ -661,11 +675,12 @@ pub enum PublishedTargetIdentityRef<'a> {
 impl PublishedTargetIdentityRef<'_> {
     pub(super) fn matches(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Full(left), Self::Full(right)) => left == right,
+            (Self::Full(left), Self::Full(right)) => left.publication_eq(right),
             (Self::SourceFile(left), Self::SourceFile(right)) => left == right,
             (Self::SourceFile(file), Self::Full(identity))
             | (Self::Full(identity), Self::SourceFile(file)) => {
-                identity.configured().is_none() && identity.label() == *file
+                identity.repr_kind() == crate::AnalysisTargetReprKind::SourceFile
+                    && identity.label() == *file
             }
         }
     }

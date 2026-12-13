@@ -22,6 +22,14 @@ impl Audit {
             self.native.charge_visit().map_err(|e| e.to_string())?;
             self.node_key(&dependency.key)?;
             self.text(&dependency.attribute)?;
+            let alias = if dependency.repr_kind == slug_build_api_v2::AnalysisTargetReprKind::Alias
+            {
+                self.label(&dependency.requested)?;
+                self.bytes(2 * size_of::<usize>())?;
+                Some(Arc::new(dependency.requested.clone()))
+            } else {
+                None
+            };
             let providers = self
                 .native
                 .snapshot_owner_dependency_providers(&dependency.providers)
@@ -33,6 +41,8 @@ impl Audit {
             }
             validity.push(DependencyValidity {
                 key: dependency.key.clone(),
+                repr_kind: dependency.repr_kind,
+                alias,
                 providers,
                 attribute: dependency.attribute.clone(),
                 filtered: dependency.filtered,

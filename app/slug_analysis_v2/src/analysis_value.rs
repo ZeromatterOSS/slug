@@ -31,6 +31,7 @@ use slug_build_api_v2::AnalysisDepsetGraphRow;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisNumber;
 use slug_build_api_v2::AnalysisTargetIdentity;
+use slug_build_api_v2::AnalysisTargetReprKind;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::ConfiguredTargetValue;
@@ -84,6 +85,7 @@ use starlark::values::UnpackValue;
 use starlark::values::Value;
 use starlark::values::ValueIdentity;
 use starlark::values::ValueLike;
+use starlark::values::ValueTextMode;
 use starlark::values::dict::AllocDict;
 use starlark::values::dict::DictRef;
 use starlark::values::float::StarlarkFloat;
@@ -704,6 +706,55 @@ impl AnalysisConfiguredTargetValue {
     }
 }
 
+impl AnalysisConfiguredTargetValue {
+    fn write_starlark_repr(&self, out: &mut dyn fmt::Write) -> fmt::Result {
+        use AnalysisTargetReprKind as Kind;
+        fn label(
+            out: &mut dyn fmt::Write,
+            label: &slug_identity_v2::CanonicalLabel,
+        ) -> fmt::Result {
+            if label.package().repo().is_root() {
+                write!(out, "//{}:{}", label.package().package(), label.target())
+            } else {
+                write!(out, "{label}")
+            }
+        }
+        let identity = self.retained.identity();
+        let prefix = match identity.repr_kind() {
+            Kind::Unclassified => return write!(out, "{}", identity.label()),
+            Kind::Rule => "<target ",
+            Kind::SourceFile => "<input file target ",
+            Kind::GeneratedFile => "<output file target ",
+            Kind::Unknown => "<unknown target ",
+            Kind::Alias => "<alias target ",
+        };
+        out.write_str(prefix)?;
+        if let Some(declared) = identity.alias_label() {
+            label(out, declared)?;
+            out.write_str(" of ")?;
+        }
+        label(out, identity.label())?;
+        out.write_char('>')
+    }
+}
+
+pub(crate) fn target_repr_kind(kind: crate::ConfiguredNodeKind) -> AnalysisTargetReprKind {
+    use crate::ConfiguredNodeKind as Node;
+    match kind {
+        Node::Rule
+        | Node::Platform
+        | Node::ConstraintValue
+        | Node::ConstraintSetting
+        | Node::ToolchainType
+        | Node::ToolchainDeclaration
+        | Node::ConfigSetting => AnalysisTargetReprKind::Rule,
+        Node::SourceFile => AnalysisTargetReprKind::SourceFile,
+        Node::GeneratedFile => AnalysisTargetReprKind::GeneratedFile,
+        Node::PackageGroup => AnalysisTargetReprKind::Unknown,
+        Node::Alias => AnalysisTargetReprKind::Alias,
+    }
+}
+
 impl fmt::Display for AnalysisConfiguredTargetValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.retained.identity().label().fmt(f)
@@ -713,6 +764,19 @@ impl fmt::Display for AnalysisConfiguredTargetValue {
 starlark::starlark_simple_value!(AnalysisConfiguredTargetValue);
 #[starlark_value(type = "Target")]
 impl<'v> StarlarkValue<'v> for AnalysisConfiguredTargetValue {
+    fn collect_repr(&self, collector: &mut String) {
+        self.write_starlark_repr(collector).unwrap();
+    }
+
+    fn write_bounded_text(
+        &self,
+        _mode: ValueTextMode,
+        output: &mut dyn fmt::Write,
+    ) -> Option<fmt::Result> {
+        (self.retained.identity().repr_kind() != AnalysisTargetReprKind::Unclassified)
+            .then(|| self.write_starlark_repr(output))
+    }
+
     fn write_hash(&self, hasher: &mut StarlarkHasher) -> starlark::Result<()> {
         self.retained.identity().hash(hasher);
         Ok(())
@@ -1382,7 +1446,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         // fields of their delegating DefaultInfo return the same Runfiles.EMPTY.
         static EMPTY_SOURCE_RUNFILES: LazyLock<OwnedFrozenValue> =
             LazyLock::new(|| OwnedFrozenValue::alloc(AllocEmptySourceRunfiles));
-        let source_runfiles = if SourceFileTarget::from_target(target).is_some() {
+        let source_runfiles = if SourceFileTarget::has_source_file_defaults(target) {
             let value = match self.budget {
                 Some(budget) => EMPTY_SOURCE_RUNFILES.owned_value_budgeted(self.heap, budget)?,
                 None => EMPTY_SOURCE_RUNFILES.owned_value(self.heap),
@@ -1692,11 +1756,16 @@ impl<'a> AnalysisValueMaterializer<'a> {
         &mut self,
         key: &ConfiguredNodeKey,
         providers: ProviderCollection,
+        repr: Option<(AnalysisTargetReprKind, &slug_identity_v2::CanonicalLabel)>,
     ) -> Result<FrozenValue, String> {
         let identity = key.configured_target().map_or_else(
             || AnalysisTargetIdentity::null(key.label().clone()),
             |configured| analysis_configured_key(configured).into(),
         );
+        let identity = match repr {
+            Some((kind, declared)) => identity.with_repr_kind(kind, declared)?,
+            None => identity,
+        };
         self.target(&ConfiguredTargetValue::new(identity, providers))
     }
 
@@ -1704,6 +1773,7 @@ impl<'a> AnalysisValueMaterializer<'a> {
         &mut self,
         key: &ConfiguredNodeKey,
         providers: &ProviderCollection,
+        repr: Option<(AnalysisTargetReprKind, &slug_identity_v2::CanonicalLabel)>,
     ) -> starlark::Result<FrozenValue> {
         let budget = self
             .budget
@@ -1733,6 +1803,20 @@ impl<'a> AnalysisValueMaterializer<'a> {
             .into()
         } else {
             AnalysisTargetIdentity::try_null_from_borrowed(key.label(), admit)?
+        };
+        let identity = match repr {
+            Some((kind, declared)) => {
+                if kind == AnalysisTargetReprKind::Alias {
+                    admit(
+                        AnalysisTargetIdentity::alias_backing_bytes(),
+                        declared.cloned_text_lengths(),
+                    )?;
+                }
+                identity
+                    .with_repr_kind(kind, declared)
+                    .map_err(projection_error)?
+            }
+            None => identity,
         };
         self.project_target(&ConfiguredTargetValue::new(identity, providers.clone()))
     }

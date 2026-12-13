@@ -202,6 +202,10 @@ pub(super) fn configured_target(
     } else {
         label(b, target.identity().label())?;
     }
+    if let Some(alias) = target.identity().alias_label() {
+        b.charge_bytes(crate::AnalysisTargetIdentity::alias_backing_bytes())?;
+        label(b, alias)?;
+    }
     if b.owner_audit {
         return b.audit_owner_provider_collection(target.providers(), depth + 1, false);
     }

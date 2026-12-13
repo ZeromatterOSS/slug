@@ -1514,6 +1514,26 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     let other = b.file_target(&other_identity, descriptor).unwrap();
     let other = row(&mut b, other);
     let expanded = row(&mut b, target(native));
+    let alias_identity = identity
+        .clone()
+        .with_repr_kind(
+            crate::AnalysisTargetReprKind::Alias,
+            &CanonicalLabel::parse("@@//pkg:alias").unwrap(),
+        )
+        .unwrap();
+    let alias_row = b.file_target(&alias_identity, descriptor).unwrap();
+    let alias_row = row(&mut b, alias_row);
+    let wrap = |identity| {
+        crate::AnalysisValue::configured_target(crate::ConfiguredTargetValue::new(
+            identity,
+            crate::ProviderCollection::new(vec![ProviderValue::DefaultInfo(default.clone())])
+                .unwrap(),
+        ))
+    };
+    let direct_value = wrap(identity.clone());
+    let alias_value = wrap(alias_identity.clone());
+    let tuple_edges = b.append_edges(&[PublishedEdge::Local(compact)]).unwrap();
+    let tuple = row(&mut b, PublishedNode::Tuple(tuple_edges));
     let arena = finish(b).unwrap();
     assert_eq!(arena.file_rows(), ArenaFileRows::FileTargets);
     let ProviderValue::DefaultInfo(projected) = descriptor.project(&arena).unwrap() else {
@@ -1541,6 +1561,42 @@ fn typed_default_uses_the_view_only_for_the_same_file_nodes() {
     assert!(compact.publication_eq(&expanded));
     assert!(expanded.publication_eq(&compact));
     assert!(!compact.publication_eq(&other));
+    let alias_row = arena.value(alias_row).unwrap();
+    assert!(!compact.publication_eq(&alias_row));
+    let crate::AnalysisValueKind::ConfiguredTarget(alias) = alias_value.kind() else {
+        panic!("expected a Target");
+    };
+    assert!(SourceFileTarget::has_source_file_defaults(alias));
+    assert!(SourceFileTarget::from_target(alias).is_none());
+    assert_eq!(alias_value, direct_value);
+    assert!(
+        crate::AnalysisValue::with_original_origin(alias_value.clone(), compact.clone()).is_err()
+    );
+    assert!(
+        crate::AnalysisValue::project_exact_target::<()>(
+            compact.clone(),
+            Some(identity.clone()),
+            |_| unreachable!(),
+        )
+        .is_ok()
+    );
+    assert!(
+        crate::AnalysisValue::project_exact_target::<()>(
+            compact.clone(),
+            Some(alias_identity),
+            |_| unreachable!(),
+        )
+        .is_err()
+    );
+
+    let source = crate::AnalysisValue::with_original_origin(direct_value, compact.clone()).unwrap();
+    let alias = crate::AnalysisValue::with_original_origin(alias_value, alias_row).unwrap();
+    let source = crate::AnalysisValue::tuple([source]);
+    let alias = crate::AnalysisValue::tuple([alias]);
+    let tuple = arena.value(tuple).unwrap();
+    assert_eq!(source, alias);
+    assert!(crate::AnalysisValue::with_original_origin(source, tuple.clone()).is_ok());
+    assert!(crate::AnalysisValue::with_original_origin(alias, tuple).is_err());
 
     let target = crate::ConfiguredTargetValue::new(
         identity,

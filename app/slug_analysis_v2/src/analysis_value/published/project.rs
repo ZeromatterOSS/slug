@@ -347,7 +347,10 @@ impl Projector {
                         let (target, _) = super::configured_target_view(frozen.value())
                             .ok_or("file target original is missing its native identity")?;
                         let identity = target.identity();
-                        if identity.configured().is_some() || identity.label() != label {
+                        if identity.repr_kind()
+                            != slug_build_api_v2::AnalysisTargetReprKind::SourceFile
+                            || identity.label() != label
+                        {
                             return Err("file target original identity mismatch".into());
                         }
                         Some(identity.clone())

@@ -63,6 +63,8 @@ struct ResolvedAttributeMetadata {
 #[derive(Debug, Allocative)]
 struct DependencyValidity {
     key: ConfiguredNodeKey,
+    repr_kind: slug_build_api_v2::AnalysisTargetReprKind,
+    alias: Option<Arc<slug_identity_v2::CanonicalLabel>>,
     providers: OwnerDependencyProviderWitnesses,
     attribute: CompactString,
     filtered: bool,
@@ -120,6 +122,8 @@ fn dependency_inputs_eq(
     left.len() == right.len()
         && pairs.clone().all(|(left, right)| {
             left.key == right.key
+                && left.repr_kind == right.repr_kind
+                && left.alias == right.alias
                 && left.attribute == right.attribute
                 && left.filtered == right.filtered
         })

@@ -34,7 +34,7 @@ fn budgeted_target_projects_native_providers_with_shared_fields_and_files() {
     let heap = FrozenHeap::new();
     let budget = ExecutionBudget::new(50_000, 1 << 20, 32);
     let result = AnalysisValueMaterializer::new_with_budget(&heap, Some(&budget))
-        .budgeted_cquery_target(&key, &providers)
+        .budgeted_cquery_target(&key, &providers, None)
         .unwrap();
     let target = AnalysisConfiguredTargetValue::from_value(result.to_value()).unwrap();
     assert_eq!(target.retained.identity().label(), key.label());
@@ -61,7 +61,7 @@ fn budgeted_target_projects_native_providers_with_shared_fields_and_files() {
         "files_to_run",
     ]));
     let second = AnalysisValueMaterializer::new_with_budget(&heap, Some(&budget))
-        .budgeted_cquery_target(&key, &providers)
+        .budgeted_cquery_target(&key, &providers, None)
         .unwrap();
     let second = AnalysisConfiguredTargetValue::from_value(second.to_value()).unwrap();
     let second_default = second.providers.get(&default_identity).unwrap().to_value();
@@ -79,7 +79,7 @@ fn budgeted_target_projects_native_providers_with_shared_fields_and_files() {
     let short_heap = FrozenHeap::new();
     let short = ExecutionBudget::new(50_000, 1, 32);
     let error = AnalysisValueMaterializer::new_with_budget(&short_heap, Some(&short))
-        .budgeted_cquery_target(&key, &providers)
+        .budgeted_cquery_target(&key, &providers, None)
         .unwrap_err();
     assert!(matches!(error.kind(), starlark::ErrorKind::Other(cause)
         if cause.downcast_ref::<ExecutionLimit>() == Some(&ExecutionLimit::AllocationBytes)));

@@ -28,13 +28,27 @@ impl Drop for Workspace {
 }
 
 const DEFINITIONS: &str = r#"
-Capture = provider(fields = ["target", "file", "files"])
+Capture = provider(fields = ["target", "file", "files", "spellings"])
+def _spellings(target):
+    return (str(target), repr(target), "%s" % target, "%r" % target, "{}".format(target))
+def _format_target(target):
+    return "{}".format(target)
+def _replay_target(ctx):
+    target = ctx.attr.capture[Capture].target
+    out = ctx.actions.declare_file(ctx.label.name + ".txt")
+    ctx.actions.write(out, "\n".join(_spellings(target)))
+    args = ctx.actions.args()
+    args.add_all([target], map_each = _format_target)
+    run_out = ctx.actions.declare_file(ctx.label.name + ".argv")
+    ctx.actions.run_shell(outputs = [run_out], command = "true", arguments = [args])
+    return []
+replay_target = rule(implementation = _replay_target, attrs = {"capture": attr.label()})
 def _capture(ctx):
     if type(ctx.attr.dep.files) != "depset" or ctx.attr.dep.files.to_list() != ctx.attr.dep[DefaultInfo].files.to_list() or ctx.attr.dep.files.to_list() != ctx.files.dep:
         fail("Target.files differs from effective DefaultInfo files")
     if ctx.attr.single.files.to_list() != ctx.attr.single[DefaultInfo].files.to_list():
         fail("single File Target.files differs from DefaultInfo")
-    return [Capture(target = ctx.attr.dep, file = ctx.attr.single[DefaultInfo].files.to_list()[0], files = ctx.attr.dep.files)]
+    return [Capture(target = ctx.attr.dep, file = ctx.attr.single[DefaultInfo].files.to_list()[0], files = ctx.attr.dep.files, spellings = _spellings(ctx.attr.dep))]
 capture = rule(implementation = _capture, attrs = {
     "dep": attr.label(allow_files = True),
     "single": attr.label(allow_single_file = True),
@@ -62,7 +76,7 @@ generator = rule(implementation = _generator, cfg = change, attrs = {
 "#;
 
 const BUILD: &str = r#"
-load(":defs.bzl", "capture", "suffix", "skip_suffix", "generator", "setting")
+load(":defs.bzl", "capture", "suffix", "skip_suffix", "generator", "setting", "replay_target")
 exports_files(["source.txt", "peer.txt"])
 alias(name = "source_inner", actual = ":source.txt")
 alias(name = "source_alias.rs", actual = ":source_inner")
@@ -76,6 +90,12 @@ generator(name = "producer", out = "generated.txt")
 alias(name = "generated_alias", actual = ":generated.txt")
 capture(name = "generated_consumer", dep = ":generated_alias", single = ":generated_alias")
 capture(name = "producer_consumer", dep = ":producer", single = ":generated_alias")
+capture(name = "direct_generated_consumer", dep = ":generated.txt", single = ":generated.txt")
+replay_target(name = "replay_source", capture = ":direct_source_consumer")
+replay_target(name = "replay_source_alias", capture = ":source_consumer")
+replay_target(name = "replay_generated", capture = ":direct_generated_consumer")
+replay_target(name = "replay_generated_alias", capture = ":generated_consumer")
+replay_target(name = "replay_rule", capture = ":producer_consumer")
 "#;
 
 fn key(name: &str) -> ConfiguredTargetKey {
@@ -158,6 +178,69 @@ async fn source_and_alias_publish_canonical_singleton_providers() {
         assert!(
             matches!(capture.field("file").unwrap().kind(), AnalysisValueKind::Artifact(artifact) if artifact == &singleton(&source))
         );
+    }
+}
+
+#[tokio::test]
+async fn pinned_bazel_target_spellings_survive_provider_and_args_callback_replay() {
+    // Bazel 9.2 StarlarkStringRepresentationsTest.testStringRepresentations_targets
+    // defines these forms and the terminal actual label of an alias.
+    let workspace = Workspace::new();
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    for (capture, replay, expected) in [
+        (
+            "direct_source_consumer",
+            "replay_source",
+            "<input file target //:source.txt>",
+        ),
+        (
+            "source_consumer",
+            "replay_source_alias",
+            "<alias target //:source_alias.rs of //:source.txt>",
+        ),
+        (
+            "direct_generated_consumer",
+            "replay_generated",
+            "<output file target //:generated.txt>",
+        ),
+        (
+            "generated_consumer",
+            "replay_generated_alias",
+            "<alias target //:generated_alias of //:generated.txt>",
+        ),
+        ("producer_consumer", "replay_rule", "<target //:producer>"),
+    ] {
+        let result = analyze_request(&dice, &workspace.0, &key(capture), None, false)
+            .await
+            .unwrap();
+        let provider = result
+            .providers()
+            .user(&ProviderId::new("//:defs.bzl", "Capture").unwrap())
+            .unwrap();
+        let AnalysisValueKind::Tuple(spellings) = provider.field("spellings").unwrap().kind()
+        else {
+            panic!("live Target string forms must be a tuple");
+        };
+        assert_eq!(spellings.len(), 5);
+        for value in spellings {
+            assert!(
+                matches!(value.kind(), AnalysisValueKind::String(text) if text == expected),
+                "{capture}: {value:?}"
+            );
+        }
+        drop(result);
+        let replayed = analyze_request(&dice, &workspace.0, &key(replay), None, false)
+            .await
+            .unwrap();
+        let [write, run] = replayed.actions() else {
+            panic!("Target replay must produce the string and callback actions");
+        };
+        assert!(
+            matches!(write.kind(), slug_build_api_v2::ActionKind::Write { content, .. }
+            if content.as_str() == [expected; 5].join("\n"))
+        );
+        let argv = run.spawn_spec().unwrap().render_argv().unwrap();
+        assert_eq!(argv.last().map(String::as_str), Some(expected), "{replay}");
     }
 }
 

@@ -430,7 +430,7 @@ pub(crate) fn validate_value(
                 providers,
             },
         ) => {
-            if t.identity() != identity || t.providers().len() != providers.len() {
+            if !t.identity().publication_eq(identity) || t.providers().len() != providers.len() {
                 return Err(PublishedValueError::Invalid("target projection"));
             }
             let mut state = crate::analysis_value::PublicationEqState::default();

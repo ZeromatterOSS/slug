@@ -574,6 +574,7 @@ fn analysis_context_methods(builder: &mut MethodsBuilder) {
 pub(crate) struct PreparedDependency {
     pub(crate) key: ConfiguredNodeKey,
     pub(crate) requested: slug_identity_v2::CanonicalLabel,
+    pub(crate) repr_kind: slug_build_api_v2::AnalysisTargetReprKind,
     pub(crate) providers: ProviderCollection,
     pub(crate) attribute: CompactString,
     pub(crate) filtered: bool,
@@ -2468,6 +2469,7 @@ pub(crate) fn evaluate_loaded_rule(
                     Some(materializer.configured_dependency_target(
                         &dependency.key,
                         dependency.providers.clone(),
+                        Some((dependency.repr_kind, &dependency.requested)),
                     )?)
                 };
                 Ok(AnalysisDependency {

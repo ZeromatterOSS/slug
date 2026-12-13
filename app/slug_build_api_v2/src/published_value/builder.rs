@@ -391,7 +391,7 @@ impl PublishedValueArenaBuilder {
         let files = self
             .file_default_view(default)
             .ok_or(PublishedValueError::Invalid("file target default view"))?;
-        let borrows_label = identity.configured().is_none()
+        let borrows_label = identity.repr_kind() == crate::AnalysisTargetReprKind::SourceFile
             && PublishedFileTarget::source_label(files) == Some(identity.label());
         Ok(PublishedNode::FileTarget(PublishedFileTarget {
             identity: (!borrows_label).then(|| identity.clone()),

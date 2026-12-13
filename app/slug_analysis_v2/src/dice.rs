@@ -2284,6 +2284,12 @@ fn configured_target_analysis_value(
         || AnalysisTargetIdentity::null(result.actual_target().label().clone()),
         |key| AnalysisTargetIdentity::from(crate::analysis_value::analysis_configured_key(key)),
     );
+    let identity = identity
+        .with_repr_kind(
+            crate::analysis_value::target_repr_kind(*result.kind()),
+            result.key().label(),
+        )
+        .map_err(AnalysisError::message)?;
     Ok(AnalysisValue::configured_target(
         ConfiguredTargetValue::new(identity, result.providers().clone()),
     ))
@@ -2530,6 +2536,7 @@ where
             dependencies.push(PreparedDependency {
                 key: result.result().actual_target().clone(),
                 requested: result.result().key().label().clone(),
+                repr_kind: crate::analysis_value::target_repr_kind(*result.result().kind()),
                 providers: result.result().providers().clone(),
                 attribute: dependency.attribute.clone(),
                 filtered,
