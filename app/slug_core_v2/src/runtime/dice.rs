@@ -1013,6 +1013,15 @@ pub(in crate::runtime) enum NativeDemandSessionError {
         site: source_service::RetainedSourceReservationSite,
         caller: &'static std::panic::Location<'static>,
     },
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    InstalledRepositoryAbort {
+        cleanup: Box<NativeDemandSessionError>,
+        principal: String,
+    },
     TerminalBuildAt {
         error: Box<NativeDemandSessionError>,
         progress: String,
@@ -1032,6 +1041,108 @@ pub(in crate::runtime) enum NativeDemandSessionError {
     Restoration(anyhow::Error),
 }
 
+#[cfg(any(
+    test,
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )
+))]
+fn fmt_repository_session_diagnostic(
+    error: &super::repository_io::RepositorySessionError,
+    f: &mut fmt::Formatter<'_>,
+) -> fmt::Result {
+    use super::path_observation::PathObservationKernelError;
+    use super::repository_io::RepositorySessionError as E;
+    if let E::SourceService(error)
+    | E::NativeObservation(PathObservationKernelError::SourceService(error)) = error
+    {
+        return write!(f, "repository session failed (source_service: {error})");
+    }
+    if let E::NativeWorkspace(message) = error {
+        // Only fixed observation-frontier categories are exposed;
+        // arbitrary native error payloads remain redacted.
+        if matches!(
+            message.as_ref(),
+            "missing physical selection domain"
+                | "physical observation storage overflow"
+                | "physical observation association differs"
+                | "physical observation path limit"
+                | "physical demand refused before IO"
+                | "physical batch refused before IO"
+                | "physical path escapes anchor"
+                | "physical path exceeds root bounds"
+                | "physical observation requires original scope"
+                | "physical root observation refused"
+                | "mixed native observation epoch refused"
+                | "physical observation association changed"
+                | "physical observation lacks command scope"
+                | "native observation demand limit"
+                | "native request comparison refused"
+                | "general request comparison lacks original native scope/resources"
+                | "selected epoch storage overflow"
+                | "selected general epoch lacks native history guard"
+                | "selected general epoch has ambiguous native owner"
+                | "selected epoch guard storage unavailable"
+                | "selected epoch association changed during comparison"
+                | "missing native observation merge domain"
+                | "kernel returned a different certificate demand set"
+                | "selected immutable result lacks native owner"
+                | "selected immutable result has ambiguous owner"
+                | "selected association changed during acceptance"
+        ) {
+            return write!(f, "repository session failed (native_workspace: {message})");
+        }
+    }
+    let code = match error {
+        E::Busy => "busy",
+        E::StaleToken { .. } => "stale_token",
+        E::TokenExhausted => "token_exhausted",
+        E::InstanceExhausted => "instance_exhausted",
+        E::WrongWorkspace => "wrong_workspace",
+        E::KindMismatch => "kind_mismatch",
+        E::ConflictingRequest(_) => "conflicting_request",
+        E::NonSuccessSelection(_) => "non_success_selection",
+        E::UnknownSelection(_) => "unknown_selection",
+        E::DuplicateSelection(_) => "duplicate_selection",
+        E::InvalidValidation(_) => "invalid_validation",
+        E::ValidationAlreadyStarted => "validation_already_started",
+        E::ValidationIncomplete => "validation_incomplete",
+        E::InvalidRetainedRoot(_) => "invalid_retained_root",
+        E::NativeObservation(_) => "native_observation",
+        E::NativeWorkspace(_) => "native_workspace",
+        E::InvalidImageAuthority => "invalid_image_authority",
+        E::SourceService(_) => unreachable!(),
+    };
+    write!(f, "repository session failed ({code})")
+}
+
+#[cfg(any(
+    test,
+    all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    )
+))]
+fn installed_repository_step_detail(error: &NativeDemandSessionError) -> impl fmt::Display + '_ {
+    struct Detail<'a>(&'a NativeDemandSessionError);
+
+    impl fmt::Display for Detail<'_> {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match self.0 {
+                NativeDemandSessionError::Repository(error) => {
+                    fmt_repository_session_diagnostic(error, f)
+                }
+                error => fmt::Display::fmt(error, f),
+            }
+        }
+    }
+
+    Detail(error)
+}
+
 impl fmt::Display for NativeDemandSessionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -1041,55 +1152,7 @@ impl fmt::Display for NativeDemandSessionError {
             Self::Repository(error) => {
                 #[cfg(test)]
                 {
-                    use super::repository_io::RepositorySessionError as E;
-                    if let E::SourceService(error) = error {
-                        return write!(f, "repository session failed (source_service: {error})");
-                    }
-                    if let E::NativeWorkspace(message) = error {
-                        // Only fixed observation-frontier categories are exposed;
-                        // arbitrary native error payloads remain redacted.
-                        if matches!(
-                            message.as_ref(),
-                            "missing physical selection domain"
-                                | "physical observation storage overflow"
-                                | "physical observation association differs"
-                                | "physical observation path limit"
-                                | "physical demand refused before IO"
-                                | "physical batch refused before IO"
-                                | "physical path escapes anchor"
-                                | "physical path exceeds root bounds"
-                                | "physical observation requires original scope"
-                                | "physical root observation refused"
-                                | "mixed native observation epoch refused"
-                                | "physical observation association changed"
-                        ) {
-                            return write!(
-                                f,
-                                "repository session failed (native_workspace: {message})"
-                            );
-                        }
-                    }
-                    let code = match error {
-                        E::Busy => "busy",
-                        E::StaleToken { .. } => "stale_token",
-                        E::TokenExhausted => "token_exhausted",
-                        E::InstanceExhausted => "instance_exhausted",
-                        E::WrongWorkspace => "wrong_workspace",
-                        E::KindMismatch => "kind_mismatch",
-                        E::ConflictingRequest(_) => "conflicting_request",
-                        E::NonSuccessSelection(_) => "non_success_selection",
-                        E::UnknownSelection(_) => "unknown_selection",
-                        E::DuplicateSelection(_) => "duplicate_selection",
-                        E::InvalidValidation(_) => "invalid_validation",
-                        E::ValidationAlreadyStarted => "validation_already_started",
-                        E::ValidationIncomplete => "validation_incomplete",
-                        E::InvalidRetainedRoot(_) => "invalid_retained_root",
-                        E::NativeObservation(_) => "native_observation",
-                        E::NativeWorkspace(_) => "native_workspace",
-                        E::InvalidImageAuthority => "invalid_image_authority",
-                        E::SourceService(_) => unreachable!(),
-                    };
-                    write!(f, "repository session failed ({code})")
+                    fmt_repository_session_diagnostic(error, f)
                 }
                 #[cfg(not(test))]
                 {
@@ -1216,6 +1279,16 @@ impl fmt::Display for NativeDemandSessionError {
                 let file = caller.file().rsplit('/').next().unwrap_or_default();
                 write!(f, " at {file}:{})", caller.line())
             }
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Self::InstalledRepositoryAbort { cleanup, principal } => write!(
+                f,
+                "{} (repository restoration failed; principal: {principal})",
+                installed_repository_step_detail(cleanup)
+            ),
             Self::TerminalBuildAt { error, progress } => write!(f, "{error} ({progress})"),
             Self::MissingSelectedPath(_) => {
                 f.write_str("a selected path observation was not materialized")
@@ -1256,7 +1329,8 @@ impl std::error::Error for NativeDemandSessionError {
                 target_arch = "x86_64",
                 target_pointer_width = "64"
             ))]
-            Self::RetainedSourceReservationAt { error, .. } => Some(error.as_ref()),
+            Self::RetainedSourceReservationAt { error, .. }
+            | Self::InstalledRepositoryAbort { cleanup: error, .. } => Some(error.as_ref()),
             Self::Computation(error) => Some(error.as_ref()),
             _ => None,
         }
@@ -1287,6 +1361,31 @@ impl NativeDemandSessionError {
         }
     }
 
+    fn with_installed_repository_abort_principal(self, original: &Self) -> Self {
+        let principal = if let Self::Repository(_) = original {
+            installed_repository_step_detail(original).to_string()
+        } else if let Some(error) = original.source_service_cause() {
+            error.to_string()
+        } else {
+            match original {
+                Self::RepositoryWorkspace(_) | Self::RepositoryWorkspaceAt { .. } => {
+                    "repository_workspace"
+                }
+                Self::Revision(_) => "request_revision",
+                Self::Computation(_) => "command_computation",
+                Self::Injection(_) => "command_injection",
+                Self::Restoration(_) => "command_restoration",
+                Self::Effect(_) => "command_effect",
+                _ => "native_command",
+            }
+            .into()
+        };
+        Self::InstalledRepositoryAbort {
+            cleanup: Box::new(self),
+            principal,
+        }
+    }
+
     fn source_service_cause(&self) -> Option<&source_service::SourceServiceError> {
         use super::path_observation::PathObservationKernelError;
         use super::repository_io::RepositorySessionError;
@@ -1305,7 +1404,8 @@ impl NativeDemandSessionError {
                 error: PhysicalRootError::SourceService(error),
                 ..
             } => Some(error),
-            Self::RetainedSourceReservationAt { error, .. } => error.source_service_cause(),
+            Self::RetainedSourceReservationAt { error, .. }
+            | Self::InstalledRepositoryAbort { cleanup: error, .. } => error.source_service_cause(),
             Self::Computation(error) => error
                 .downcast_ref::<source_service::SourceServiceError>()
                 .or_else(|| {
@@ -11320,6 +11420,18 @@ impl<'a> NativeDemandAbortGuard<'a> {
                     abort: Box::new(abort),
                 })
             }
+            #[cfg(all(
+                target_os = "linux",
+                target_arch = "x86_64",
+                target_pointer_width = "64"
+            ))]
+            Some(error @ NativeDemandSessionError::Repository(_))
+                if self.qualification_graph.is_some() =>
+            {
+                // Repository cleanup remains the returned cause. Retain only a
+                // bounded description of the error that initiated the abort.
+                Err(error.with_installed_repository_abort_principal(&original))
+            }
             Some(error) => Err(error),
         }
     }
@@ -12116,6 +12228,70 @@ mod tests {
     use super::*;
     use crate::runtime::ProcessHostOwner;
     use crate::runtime::events::CommandEffectOwner;
+
+    #[test]
+    fn installed_repository_step_diagnostic_preserves_safe_causes_and_redacts_payloads() {
+        use super::source_service::SourceServiceError;
+        use crate::runtime::path_observation::PathObservationKernelError;
+        use crate::runtime::repository_io::RepositorySessionError;
+
+        let detail = |error| {
+            installed_repository_step_detail(&NativeDemandSessionError::Repository(error))
+                .to_string()
+        };
+        assert_eq!(
+            detail(RepositorySessionError::NativeObservation(
+                PathObservationKernelError::SourceService(SourceServiceError::RetainedBytes {
+                    used: 9,
+                    requested: 2,
+                    limit: 10,
+                }),
+            )),
+            "repository session failed (source_service: source service refused: RetainedBytes { used: 9, requested: 2, limit: 10 })"
+        );
+        assert_eq!(
+            detail(RepositorySessionError::NativeWorkspace(
+                "native request comparison refused".into()
+            )),
+            "repository session failed (native_workspace: native request comparison refused)"
+        );
+        assert_eq!(
+            detail(RepositorySessionError::NativeWorkspace(
+                "native request comparison refused: /private/untrusted-sentinel".into()
+            )),
+            "repository session failed (native_workspace)"
+        );
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_pointer_width = "64"
+    ))]
+    #[test]
+    fn installed_repository_abort_preserves_cleanup_precedence_and_redacts_principal() {
+        use crate::runtime::repository_io::RepositorySessionError;
+
+        let original = NativeDemandSessionError::Computation(anyhow::anyhow!(
+            "/private/untrusted-computation"
+        ));
+        let error = NativeDemandSessionError::Repository(RepositorySessionError::NativeWorkspace(
+            "native request comparison refused".into(),
+        ))
+        .with_installed_repository_abort_principal(&original);
+        assert_eq!(
+            error.to_string(),
+            "repository session failed (native_workspace: native request comparison refused) (repository restoration failed; principal: command_computation)"
+        );
+        let cleanup = std::error::Error::source(&error)
+            .and_then(|error| error.downcast_ref::<NativeDemandSessionError>());
+        assert!(matches!(
+            cleanup,
+            Some(NativeDemandSessionError::Repository(
+                RepositorySessionError::NativeWorkspace(message)
+            )) if message.as_ref() == "native request comparison refused"
+        ));
+    }
 
     fn test_string_option(label: &str, value: &str) -> StarlarkOption {
         StarlarkOption::string(

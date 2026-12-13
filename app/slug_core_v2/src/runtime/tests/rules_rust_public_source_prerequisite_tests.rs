@@ -91,7 +91,10 @@ fn native_kind(error: &NativeDemandSessionError) -> &'static str {
             target_arch = "x86_64",
             target_pointer_width = "64"
         ))]
-        NativeDemandSessionError::RetainedSourceReservationAt { error, .. } => native_kind(error),
+        NativeDemandSessionError::RetainedSourceReservationAt { error, .. }
+        | NativeDemandSessionError::InstalledRepositoryAbort { cleanup: error, .. } => {
+            native_kind(error)
+        }
         NativeDemandSessionError::TerminalBuildAt { error, .. } => native_kind(error),
         NativeDemandSessionError::AfterOutputPublication(_) => "after_output_publication",
         NativeDemandSessionError::OutputPublicationAbort { .. } => "output_publication_abort",

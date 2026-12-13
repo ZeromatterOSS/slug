@@ -825,8 +825,11 @@ impl WorkspaceRuntime {
             let owner = prefix.owner().dupe();
             let ordinal = prefix.process_index();
             let step_error = |step: &str, error: NativeDemandSessionError| {
-                let message =
-                    format!("{step} Execute {ordinal} for {}: {error}", owner.unique_name());
+                let message = format!(
+                    "{step} Execute {ordinal} for {}: {}",
+                    owner.unique_name(),
+                    installed_repository_step_detail(&error)
+                );
                 NativeDemandSessionError::Computation(anyhow::Error::new(error).context(message))
             };
             let mut previous = claim
