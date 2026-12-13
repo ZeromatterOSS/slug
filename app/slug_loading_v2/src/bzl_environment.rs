@@ -23,6 +23,7 @@ use crate::bzl_module::semantic_evaluation::budget::peak_context::PeakContext;
 use crate::bzl_module::semantic_evaluation::budget::peak_context::PeakOwner;
 use crate::bzl_module::semantic_evaluation::budget::peak_context::PeakPhase;
 use crate::bzl_module::semantic_evaluation::facts::LocalFacts;
+use crate::function_owner::portable_witness::{BzlWitnessError, BzlWitnessWriter};
 mod catalog;
 mod catalog_parse;
 mod load;
@@ -117,6 +118,40 @@ impl BzlEnvironmentInputs {
             writer.text(&export.global);
             writer.text(&export.export);
             writer.identity(&export.module);
+        }
+    }
+
+    pub(crate) fn write_witness_descriptor(
+        &self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        writer.tag(match self.mode {
+            BzlEnvironmentMode::Build => 0,
+            BzlEnvironmentMode::Bzlmod => 1,
+            BzlEnvironmentMode::BzlmodBootstrap => 2,
+            BzlEnvironmentMode::Builtin => 3,
+        })?;
+        writer.count(self.native_revision as usize)?;
+        writer.count(self.selections.len())?;
+        for selection in &*self.selections {
+            writer.text(&selection.global)?;
+            writer.text(&selection.export)?;
+            writer.identity(&selection.module)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_witness_environment(
+        &self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        self.write_witness_descriptor(writer)?;
+        match self.payload() {
+            Some(payload) => {
+                writer.tag(1)?;
+                payload.write_witness(writer)
+            }
+            None => writer.tag(0),
         }
     }
 

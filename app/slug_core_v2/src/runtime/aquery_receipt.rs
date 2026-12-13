@@ -68,6 +68,8 @@ mod cpp_features;
 mod cpp_values;
 #[path = "aquery_runfiles_dag.rs"]
 mod runfiles_dag;
+#[path = "aquery_spawn_resource_witness.rs"]
+mod resource_witness;
 
 const MAX_ACTIONS: usize = 8_192;
 const MAX_OUTPUTS: usize = 32_768;
@@ -421,6 +423,7 @@ struct FieldCoverage {
     pending_authored: PendingAuthoredArgs,
     inherited: usize,
     resources: usize,
+    resource_witnesses: resource_witness::ResourceSetWitnesses,
     manifests: usize,
     callbacks: usize,
     other: usize,
@@ -555,6 +558,7 @@ impl ActionFields<'_> {
             self.rustc_parameter.observe(spec, argv, segment_ends);
         }
         self.record(|writer, ordinal, coverage| {
+            let resource = spec.resource_set().map(|set| coverage.resource_witnesses.capture(set));
             let missing = write_spawn_fields(
                 writer,
                 ordinal,
@@ -562,6 +566,7 @@ impl ActionFields<'_> {
                 argv,
                 segment_ends,
                 min_param_file_size,
+                resource.as_ref().and_then(|result| result.as_ref().ok()),
                 || {
                     // Configured execution resolves this option even when forced.
                     min_param_file_size?;
@@ -598,7 +603,8 @@ impl ActionFields<'_> {
                 coverage.resources += 1;
                 coverage
                     .samples
-                    .note(Omission::Resources, Some(ordinal), "resource_set_callback");
+                    .note(Omission::Resources, Some(ordinal),
+                        resource.and_then(Result::err).unwrap_or("resource_set_callback"));
             }
             Ok(())
         });
@@ -1985,7 +1991,7 @@ fn aquery_rustc_parameter_survives_field_writer_refusal() {
             GraphReceiptLimits::new(1, 128, 2048, 16),
         )
         .unwrap();
-        let missing = write_spawn_fields(&mut writer, 0, &spec, argv, Some(ends), Some(0), || {
+        let missing = write_spawn_fields(&mut writer, 0, &spec, argv, Some(ends), Some(0), None, || {
             if prove_placement {
                 observed.forced_param_placement(&spec)
             } else {

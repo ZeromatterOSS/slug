@@ -231,6 +231,10 @@ impl PartialEq for BzlInputValidity {
 impl Eq for BzlInputValidity {}
 mod environment_publication;
 mod key_publication;
+pub(crate) mod portable_witness;
+pub use portable_witness::{
+    BzlWitnessBudget, BzlWitnessError, portable_bzl_owner_witness, portable_bzl_source_witness,
+};
 pub(crate) mod reference_coverage;
 mod stable_owner;
 use stable_owner::BzlStableOwner;

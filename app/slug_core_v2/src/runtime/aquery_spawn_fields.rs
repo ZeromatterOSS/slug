@@ -32,6 +32,7 @@ pub(super) fn write_spawn_fields(
     all_arguments: &[String],
     segment_ends: Option<&[usize]>,
     min_param_file_size: Option<i32>,
+    resource_witness: Option<&[u8; 32]>,
     placement: impl FnOnce() -> Option<ForcedParamPlacement>,
 ) -> Result<SpawnFieldOmissions, GraphReceiptError> {
     let environment = spawn.environment();
@@ -39,7 +40,7 @@ pub(super) fn write_spawn_fields(
     let mut omissions = SpawnFieldOmissions {
         args_segment_boundaries: segment_ends.is_none(),
         inherited_values: environment.inherited().iter().len() != 0,
-        resource_set_value: spawn.resource_set().is_some(),
+        resource_set_value: spawn.resource_set().is_some() && resource_witness.is_none(),
         unused_inputs_artifact: spawn.unused_inputs_list().is_some(),
         ..SpawnFieldOmissions::default()
     };
@@ -78,7 +79,10 @@ pub(super) fn write_spawn_fields(
                 Ok(())
             })
         })?;
-        row.field(8, |value| value.boolean(omissions.resource_set_value))?;
+        row.field(8, |value| match resource_witness {
+            Some(witness) => value.bytes(witness),
+            None => value.boolean(omissions.resource_set_value),
+        })?;
         row.field(9, |value| value.boolean(omissions.unused_inputs_artifact))?;
         row.field(10, |value| {
             let Some(ends) = segment_ends else {
@@ -293,7 +297,7 @@ mod tests {
         )
         .unwrap();
         let omitted =
-            write_spawn_fields(&mut writer, 9, spawn, argv, ends, Some(1024), || None).unwrap();
+            write_spawn_fields(&mut writer, 9, spawn, argv, ends, Some(1024), None, || None).unwrap();
         (writer.finish().unwrap(), omitted)
     }
 

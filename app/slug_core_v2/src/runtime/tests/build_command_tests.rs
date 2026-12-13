@@ -3,6 +3,171 @@ use super::*;
 #[path = "../source_staging/test_workspace.rs"]
 mod external_source_fixture;
 
+#[cfg(target_os = "linux")]
+#[test]
+fn aquery_verified_archive_resource_witness_changes_only_action_fields() {
+    use base64::Engine;
+    use sha2::Digest;
+    use slug_build_api_v2::published_value::PublishedNode;
+    use slug_bzlmod_v2::RepositoryMaterializationPathPolicy::VerifiedSelectedRegistryArchive;
+    use slug_bzlmod_v2::RepositoryMaterializationResult;
+    use slug_bzlmod_v2::RepositoryMaterializationSuccess;
+    use slug_query_v2::AqueryScope;
+
+    use crate::runtime::aquery_receipt::declarations;
+    use crate::runtime::aquery_text::render_aquery_text_with_fields;
+
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path();
+    external_source_fixture::write(root);
+    let module = root.join("MODULE.bazel");
+    fs::write(
+        &module,
+        fs::read_to_string(&module).unwrap()
+            + "bazel_dep(name='resource_probe', version='1.0.0')\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("BUILD.bazel"),
+        "load('@resource_probe//:callback.bzl', 'stage')\nplatform(name='platform')\nexports_files(['tool','input'])\nstage(name='one', input='input', tool='tool')\n",
+    )
+    .unwrap();
+
+    let registry = root.join("registry");
+    let selected = registry.join("modules/resource_probe/1.0.0");
+    fs::create_dir_all(&selected).unwrap();
+    fs::write(registry.join("bazel_registry.json"), "{}").unwrap();
+    fs::write(
+        selected.join("MODULE.bazel"),
+        "module(name='resource_probe', version='1.0.0')",
+    )
+    .unwrap();
+    let registry_urls = [url::Url::from_file_path(&registry).unwrap().to_string()];
+    let archive = root.join("resource.tar.gz");
+    let archive_url = url::Url::from_file_path(&archive).unwrap();
+    // The observed multi-root command authenticates repository observations
+    // alongside root sources. The singleton package wildcard is path-only.
+    let targets = ["//:one", "//:input"].map(|label| TargetPattern::parse(label).unwrap());
+    let repository = slug_identity_v2::CanonicalRepoName::new("resource_probe+").unwrap();
+
+    let stage = external_source_fixture::DEFS.replace(
+        "arguments = [args]",
+        "arguments = [args], resource_set = resources",
+    );
+    let capture = |cpu: u8| {
+        let callback = format!(
+            "def resources(os, count):\n    return {{'cpu': {cpu}, 'memory': 8}}\n\n{stage}"
+        );
+        let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        let mut tar = tar::Builder::new(encoder);
+        for (path, bytes) in [
+            ("pkg/BUILD.bazel", b"".as_slice()),
+            ("pkg/callback.bzl", callback.as_bytes()),
+        ] {
+            let mut header = tar::Header::new_ustar();
+            header.set_mode(0o644);
+            header.set_size(bytes.len() as u64);
+            tar.append_data(&mut header, path, bytes).unwrap();
+        }
+        let bytes = tar.into_inner().unwrap().finish().unwrap();
+        let integrity = format!(
+            "sha256-{}",
+            base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(&bytes))
+        );
+        fs::write(&archive, bytes).unwrap();
+        fs::write(
+            selected.join("source.json"),
+            serde_json::json!({
+                "url": archive_url.as_str(),
+                "strip_prefix": "pkg",
+                "integrity": integrity,
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        // A fresh ordinary driver realizes the authenticated archive. No
+        // materialization row, source observation, or callable is injected.
+        let runtime = test_runtime(root).unwrap();
+        let accepted = runtime
+            .build_command_with_bzlmod_inputs(
+                &targets,
+                BzlmodCommandPolicyKey::from_flags(None, false).unwrap(),
+                BzlmodEnvironmentPolicyKey::from_bzlmod_allow_yanked_versions(None).unwrap(),
+                LockfileMode::Off,
+                &registry_urls,
+                Default::default(),
+            )
+            .unwrap();
+        let evaluation = accepted.terminal_for_test().as_ref().as_ref().unwrap();
+        let snapshot = accepted_native_snapshot(&runtime);
+        let selected = snapshot
+            .repository_results
+            .entry_for_repository(&repository)
+            .unwrap();
+        assert!(matches!(
+            selected.result,
+            RepositoryMaterializationResult::Success(RepositoryMaterializationSuccess::Immutable {
+                path_policy: VerifiedSelectedRegistryArchive,
+                ..
+            })
+        ));
+        let mut actions = evaluation.analyses().flat_map(|node| node.actions());
+        let action = actions.next().unwrap();
+        assert!(actions.next().is_none());
+        let spawn = action.spawn_spec().unwrap();
+        let callback = spawn.resource_set().unwrap().published_callable();
+        assert!(callback.original_slot().is_some());
+        let PublishedNode::Function(function) = callback.node() else {
+            panic!("expected the actual frozen resource callback");
+        };
+        assert_eq!(
+            function.code.source.data().root.source.archive_coordinate(),
+            Some((&repository, Path::new("callback.bzl"))),
+        );
+
+        let receipt = declarations(evaluation).unwrap();
+        let mut fields = receipt.action_fields();
+        let output = render_aquery_text_with_fields(
+            evaluation,
+            AqueryScope::Deps,
+            Default::default(),
+            &slug_build_api_v2::NoopArgsDirectoryContext,
+            None,
+            Some(&mut fields),
+        )
+        .unwrap();
+        let terminal = receipt.terminal_json(fields, evaluation).unwrap();
+        assert!(
+            terminal.contains(r#""spawn_resources_unprojected":0"#),
+            "{terminal}"
+        );
+        let section = |name| {
+            terminal
+                .lines()
+                .find_map(|line| {
+                    let json: serde_json::Value = serde_json::from_str(line).unwrap();
+                    let row = json.get("slug_graph_receipt")?;
+                    (row["section"].as_str() == Some(name))
+                        .then(|| row["sha256"].as_str().unwrap().to_owned())
+                })
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        (
+            output,
+            section("aquery_declarations"),
+            section("aquery_action_fields"),
+        )
+    };
+
+    let a = capture(1);
+    let b = capture(2);
+    assert_eq!(a.0, b.0);
+    assert_eq!(a.1, b.1);
+    assert_ne!(a.2, b.2);
+    assert_eq!(a, capture(1));
+}
+
 fn finalize_epoch_for_test(
     runtime: &WorkspaceRuntime,
     token: crate::runtime::repository_io::RepositorySessionToken,

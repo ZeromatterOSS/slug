@@ -30,6 +30,22 @@ pub(crate) enum PayloadRef<'a> {
     Sources(&'a Arc<super::source_facts::EnvironmentSourceFacts>),
 }
 impl PayloadRef<'_> {
+    pub(crate) fn write_witness(
+        self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        match self {
+            Self::Catalog(catalog) => {
+                writer.tag(0)?;
+                catalog.write_witness(writer)
+            }
+            Self::Sources(source) => {
+                writer.tag(1)?;
+                source.write_witness(writer)
+            }
+        }
+    }
+
     pub(crate) fn pointer(self) -> (u8, usize) {
         match self {
             Self::Catalog(v) => (0, Arc::as_ptr(v) as usize),
@@ -185,6 +201,32 @@ impl Hash for EnvironmentReferencePlan {
     }
 }
 impl EnvironmentReferencePlan {
+    pub(crate) fn write_witness(
+        &self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        writer.count(self.payloads.len())?;
+        for payload in &*self.payloads {
+            payload.borrowed().write_witness(writer)?;
+        }
+        writer.count(self.descriptors.len())?;
+        for descriptor in &*self.descriptors {
+            match descriptor.payload {
+                Some(id) => {
+                    writer.tag(1)?;
+                    writer.count(id)?;
+                }
+                None => writer.tag(0)?,
+            }
+            descriptor.environment.write_witness_descriptor(writer)?;
+        }
+        writer.count(self.ordinals.len())?;
+        for ordinal in &*self.ordinals {
+            writer.count(*ordinal)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn write_event_origin<'a>(
         &'a self,
         writer: &mut EventOriginWriter,

@@ -38,6 +38,19 @@ impl PreparedSourcePublication {
     }
 }
 impl EnvironmentSourceFacts {
+    pub(super) fn write_witness(
+        &self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        // This is the private Builtin proof constructor's closed leaf plan.
+        // Refuse an unexpected nested source proof before following it.
+        if !self.plan.builtin_catalog_only() {
+            return Err(BzlWitnessError::InvalidOwner);
+        }
+        writer.semantic_rows(&self.rows)?;
+        self.plan.write_witness(writer)
+    }
+
     pub(super) fn event_stamp<'a>(&'a self, memo: &mut EventOriginMemo<'a>) -> [u8; 32] {
         memo.stamp(EventOperand::BuiltinSource, self, |memo, writer| {
             facts::write_event_rows(&self.rows, writer);

@@ -43,6 +43,23 @@ impl std::hash::Hash for BuiltinSourceCatalog {
     }
 }
 impl BuiltinSourceCatalog {
+    pub(super) fn write_witness(
+        &self,
+        writer: &mut BzlWitnessWriter<'_>,
+    ) -> Result<(), BzlWitnessError> {
+        writer.text(&self.tag)?;
+        writer.count(self.entries.len())?;
+        for entry in &*self.entries {
+            writer.text(&entry.path)?;
+            writer.bytes(&entry.source)?;
+            writer.count(entry.loads.len())?;
+            for load in &*entry.loads {
+                writer.text(load)?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn event_stamp<'a>(&'a self, memo: &mut EventOriginMemo<'a>) -> [u8; 32] {
         memo.stamp(EventOperand::BuiltinCatalog, self, |_, writer| {
             writer.text(&self.tag);
