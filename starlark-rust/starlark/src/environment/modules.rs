@@ -64,6 +64,7 @@ use crate::values::Trace;
 use crate::values::Tracer;
 use crate::values::Value;
 use crate::values::layout::heap::heap_type::HeapKind;
+use crate::values::layout::heap::heap_type::WeakFrozenHeapIdentity;
 use crate::values::layout::heap::profile::aggregated::AggregateHeapProfileInfo;
 use crate::values::layout::heap::profile::aggregated::RetainedHeapProfile;
 
@@ -99,6 +100,22 @@ pub struct FrozenModule {
     /// * freezing and optimizations during freezing
     /// * does not include parsing time
     pub(crate) eval_duration: Duration,
+}
+
+/// A non-owning witness of one exact frozen module allocation and data slot.
+#[doc(hidden)]
+#[derive(Debug, Allocative)]
+pub struct WeakFrozenModuleIdentity {
+    heap: WeakFrozenHeapIdentity,
+    slot: usize,
+}
+
+impl WeakFrozenModuleIdentity {
+    /// Check a freshly held module against this exact allocation and slot.
+    pub fn matches(&self, module: &FrozenModule) -> bool {
+        self.heap.matches(&module.heap)
+            && self.slot == std::ptr::from_ref(module.module.as_ref()).addr()
+    }
 }
 
 #[derive(Debug, Allocative)]
@@ -273,6 +290,15 @@ impl FrozenModule {
     /// Obtain the [`FrozenHeapRef`] which owns the storage of all values defined in this module.
     pub fn frozen_heap(&self) -> &FrozenHeapRef {
         &self.heap
+    }
+
+    /// The weak shell prevents address reuse without retaining any module values.
+    #[doc(hidden)]
+    pub fn weak_identity(&self) -> Option<WeakFrozenModuleIdentity> {
+        Some(WeakFrozenModuleIdentity {
+            heap: self.heap.weak_identity()?,
+            slot: std::ptr::from_ref(self.module.as_ref()).addr(),
+        })
     }
 
     /// Print out some approximation of the module definitions.
@@ -771,6 +797,33 @@ mod tests {
     use crate::syntax::AstModule;
     use crate::syntax::Dialect;
     use crate::values::list::ListRef;
+
+    #[test]
+    fn weak_frozen_module_identity_does_not_retain_values_or_accept_rebuilt_module() {
+        let original = Module::new().freeze().unwrap();
+        let independent = Module::new().freeze().unwrap();
+        let alias = original.clone();
+        let identity = original.weak_identity().unwrap();
+        assert!(identity.matches(&original));
+        assert!(identity.matches(&alias));
+        assert!(!identity.matches(&independent));
+        drop(original);
+        assert!(identity.heap.is_live());
+        drop(alias);
+        assert!(!identity.heap.is_live());
+        assert!(!identity.matches(&independent));
+        let expected =
+            std::mem::size_of_val(&identity) + super::WeakFrozenHeapIdentity::shell_bytes();
+        let mut addresses = [std::ptr::null(); 8];
+        assert_eq!(
+            allocative::size_of_reachable_up_to(&identity, expected, 64, &mut addresses),
+            Some(expected)
+        );
+        assert_eq!(
+            allocative::size_of_reachable_up_to(&identity, expected - 1, 64, &mut addresses),
+            None
+        );
+    }
 
     #[test]
     fn test_gen_heap_summary_profile() {

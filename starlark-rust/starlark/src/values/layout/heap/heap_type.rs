@@ -31,6 +31,7 @@ use std::mem::MaybeUninit;
 use std::ops::Deref;
 use std::ptr;
 use std::sync::Arc;
+use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
 
 use allocative::Allocative;
@@ -270,7 +271,53 @@ impl PartialEq<FrozenHeapRef> for FrozenHeapRef {
 
 impl Eq for FrozenHeapRef {}
 
+/// Allocation identity only. This keeps the reference-counted shell allocated,
+/// without keeping the arena, its payload or its referenced heaps alive.
+#[derive(Debug)]
+pub(crate) struct WeakFrozenHeapIdentity(Weak<FrozenFrozenHeap>);
+
+impl WeakFrozenHeapIdentity {
+    pub(crate) fn matches(&self, heap: &FrozenHeapRef) -> bool {
+        heap.0
+            .as_ref()
+            .is_some_and(|heap| self.0.as_ptr() == Arc::as_ptr(heap))
+    }
+
+    pub(crate) fn shell_bytes() -> usize {
+        std::mem::size_of::<FrozenFrozenHeap>()
+            + 2 * std::mem::size_of::<AtomicUsize>()
+            + std::mem::align_of::<FrozenFrozenHeap>()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_live(&self) -> bool {
+        self.0.strong_count() != 0
+    }
+}
+
+impl Allocative for WeakFrozenHeapIdentity {
+    fn visit<'a, 'b: 'a>(&self, visitor: &'a mut allocative::Visitor<'b>) {
+        let mut visitor = visitor.enter_self_sized::<Self>();
+        // The standard Arc shell has two counters followed by the aligned
+        // payload. Quote its inline storage even after the payload is dropped.
+        // Charging each weak token independently is conservative for aliases.
+        visitor
+            .enter_unique(
+                allocative::Key::new("weak_frozen_heap_shell"),
+                Self::shell_bytes(),
+            )
+            .exit();
+        visitor.exit();
+    }
+}
+
 impl FrozenHeapRef {
+    pub(crate) fn weak_identity(&self) -> Option<WeakFrozenHeapIdentity> {
+        self.0
+            .as_ref()
+            .map(|heap| WeakFrozenHeapIdentity(Arc::downgrade(heap)))
+    }
+
     /// Number of bytes allocated on this heap, not including any memory
     /// allocated outside of the starlark heap.
     pub fn allocated_bytes(&self) -> usize {

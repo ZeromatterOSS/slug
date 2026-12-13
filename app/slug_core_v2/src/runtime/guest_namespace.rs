@@ -915,10 +915,13 @@ impl WorkspaceRuntime {
         );
         // Optional reuse must leave the source image ledger available for mandatory inputs.
         const EXTENSION_REPLAY_MEMO_BYTES: usize = 8 * 1024 * 1024;
-        command.extension_replay_memo = slug_loading_v2::SelectedExtensionReplayMemo::new(
-            &self.scratch_resources,
-            EXTENSION_REPLAY_MEMO_BYTES,
-        );
+        let make_memo = if root.uses_build_glob_prefix() {
+            slug_loading_v2::SelectedExtensionReplayMemo::new_with_build_glob_prefix
+        } else {
+            slug_loading_v2::SelectedExtensionReplayMemo::new
+        };
+        command.extension_replay_memo =
+            make_memo(&self.scratch_resources, EXTENSION_REPLAY_MEMO_BYTES);
         self.drive_guarded_command_attempts(root, guard, None, None, None)
     }
 

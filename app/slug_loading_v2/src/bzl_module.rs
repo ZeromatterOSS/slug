@@ -10,6 +10,7 @@
 
 #[cfg(feature = "native-probe-observer")]
 mod repository_package_child_probe;
+pub(crate) mod build_glob_prefix;
 use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fmt;
@@ -1059,32 +1060,62 @@ async fn evaluate_host_package_attempts_driver(
     let mut observations = PathObservationEpoch::empty();
     let source_text = input.source_text();
     let external = !matches!(&boundary_scope, HostGlobBoundaryScope::Root);
+    let memo_owner = (mode == HostPackageLoadMode::Observed && input.capture_events)
+        .then(|| {
+            ctx.per_transaction_data()
+                .data
+                .get::<crate::SelectedExtensionReplayMemo>()
+                .ok()
+                .cloned()
+        })
+        .flatten();
+    let memo = memo_owner.as_ref().and_then(|memo| memo.build_glob_prefix());
+    let candidate = memo.and_then(|memo| memo.find(&input, &repository_mapping));
+    let mut prefix = candidate.as_ref().map(|row| row.get().requests.iter());
+    // The optional AST cannot span an asynchronous glob traversal.
+    if prefix.is_some() {
+        first_ast = None;
+    }
     let mut synchronous_steps = 0u64;
     let mut synchronous_ns = 0u64;
     loop {
         // The synchronous attempt returns only compact terminal state or one
         // request, so no evaluator/module/recorder borrow can cross this await.
-        let step_timer = Work::timer(work.as_ref(), Phase::PackageStep);
-        let step = match first_ast.take() {
-            Some(ast) => evaluate_parsed_host_package_attempt(
-                &input,
-                ast,
-                prepared.dupe(),
-                repository_mapping.dupe(),
-                &mut call_sources,
-            ),
-            None => evaluate_host_package_attempt_with_call_sources(
-                &input,
-                source_text,
-                prepared.dupe(),
-                repository_mapping.dupe(),
-                &mut call_sources,
-            ),
+        let prior = prefix.as_mut().and_then(Iterator::next);
+        let step = if let Some((request, _)) = prior {
+            if let Some(work) = &work {
+                work.record_glob_prefix_replay(external);
+            }
+            // Each prior success reached the next request with these exact
+            // preceding results. A Need/outer error discards local prints.
+            HostPackageAttemptStep::Pending {
+                request: request.dupe(),
+                event_batch: EventBatch::empty(),
+            }
+        } else {
+            let step_timer = Work::timer(work.as_ref(), Phase::PackageStep);
+            let step = match first_ast.take() {
+                Some(ast) => evaluate_parsed_host_package_attempt(
+                    &input,
+                    ast,
+                    prepared.dupe(),
+                    repository_mapping.dupe(),
+                    &mut call_sources,
+                ),
+                None => evaluate_host_package_attempt_with_call_sources(
+                    &input,
+                    source_text,
+                    prepared.dupe(),
+                    repository_mapping.dupe(),
+                    &mut call_sources,
+                ),
+            };
+            if let Some(mut timer) = step_timer {
+                synchronous_steps += 1;
+                synchronous_ns = synchronous_ns.saturating_add(timer.finish());
+            }
+            step
         };
-        if let Some(mut timer) = step_timer {
-            synchronous_steps += 1;
-            synchronous_ns = synchronous_ns.saturating_add(timer.finish());
-        }
         let record = |disposition| {
             if let Some(work) = &work {
                 work.record_package_attempt(external, disposition, synchronous_steps, synchronous_ns);
@@ -1093,6 +1124,17 @@ async fn evaluate_host_package_attempts_driver(
         match step {
             HostPackageAttemptStep::Terminal(terminal) => {
                 record(PackageAttemptDisposition::Complete);
+                if terminal.result.is_ok()
+                    && let Some(memo) = memo
+                    && (prefix.is_none()
+                        || candidate.as_ref().is_some_and(|row| row.get().requests.len() != prepared.len()))
+                    && !prepared.is_empty()
+                {
+                    let admitted = memo.remember(&input, &repository_mapping, &prepared).is_some();
+                    if let Some(work) = &work {
+                        work.record_glob_prefix_admission(admitted);
+                    }
+                }
                 return Ok(complete_host_package_attempt(
                     &input,
                     &repository_mapping,
@@ -1121,6 +1163,12 @@ async fn evaluate_host_package_attempts_driver(
                 drop(glob_timer);
                 let outcome = match outcome {
                     Ok(outcome) => outcome,
+                    Err(_) if prior.is_some() => {
+                        // Construction failed before computing a traversal.
+                        // Reproduce the VM print/error at the original point.
+                        prefix = None;
+                        continue;
+                    }
                     Err(error) => {
                         record(PackageAttemptDisposition::Complete);
                         return Ok(complete_host_package_attempt(
@@ -1161,6 +1209,11 @@ async fn evaluate_host_package_attempts_driver(
                                     return Ok(SourcePreparationOutcome::Complete(Err(error)));
                                 }
                             };
+                        if prior.is_some_and(|(_, old)| old != &value) {
+                            // The certified prefix proves this request alone.
+                            // An unequal result gives no authority for another.
+                            prefix = None;
+                        }
                         let replaced = Arc::make_mut(&mut prepared).insert(request, value);
                         debug_assert!(replaced.is_none());
                     }

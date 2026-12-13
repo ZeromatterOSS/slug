@@ -1871,6 +1871,11 @@ impl NativeCommandCompletionContext<'_, '_> {
 trait NativeCommandRoot: Clone {
     type Terminal: Clone;
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn uses_build_glob_prefix(&self) -> bool {
+        false
+    }
+
     fn uses_protected_terminal_clock(&self) -> bool {
         false
     }
@@ -2382,6 +2387,11 @@ impl NativeCommandRoot for RootQueryCommandKey {
 #[async_trait]
 impl NativeCommandRoot for RootQueryCommandObservationKey {
     type Terminal = ObservedRootQueryCommand;
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    fn uses_build_glob_prefix(&self) -> bool {
+        true
+    }
 
     fn observations<'a>(&self, terminal: &'a Self::Terminal) -> Option<&'a PathObservationEpoch> {
         Some(terminal.observations())

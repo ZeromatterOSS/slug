@@ -63,6 +63,8 @@ pub struct LoadingQueryWork {
     memo_saturations: [AtomicU64; 3],
     // Returns, synchronous steps, and elapsed time in those steps.
     package_attempts: [[AtomicU64; 3]; 7],
+    // Intermediate VM steps avoided for root/external, then admission/refusal.
+    glob_prefix: [AtomicU64; 4],
     fifo_retry: Mutex<FifoRetry>,
 }
 
@@ -238,6 +240,14 @@ impl LoadingQueryWork {
         }
     }
 
+    pub(crate) fn record_glob_prefix_replay(&self, external: bool) {
+        self.glob_prefix[usize::from(external)].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn record_glob_prefix_admission(&self, admitted: bool) {
+        self.glob_prefix[2 + usize::from(!admitted)].fetch_add(1, Ordering::Relaxed);
+    }
+
     /// Stage the actual first FIFO lookup failure for Core to resolve after progress.
     pub fn note_fifo_lookup_need(
         &self,
@@ -259,6 +269,11 @@ impl LoadingQueryWork {
             .lock()
             .expect("query FIFO metric")
             .finish(appended);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn root_terminal_build_steps_for_test(&self) -> u64 {
+        self.package_attempts[5][1].load(Ordering::Relaxed)
     }
 
     pub fn summary(&self) -> String {
@@ -289,6 +304,7 @@ impl LoadingQueryWork {
                 "query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}, ",
+                "build_glob_prefix(skipped_root/skipped_external/admitted/refused)={:?}, ",
                 "package_attempts(returns/steps/sync_ms;",
                 "root_first_path/root_later_path/external_first_path/external_later_path/",
                 "other_need/root_terminal/external_terminal)={:?}",
@@ -306,6 +322,7 @@ impl LoadingQueryWork {
                 .each_ref()
                 .map(|count| count.load(Ordering::Relaxed)),
             fifo_counts,
+            self.glob_prefix.each_ref().map(|count| count.load(Ordering::Relaxed)),
             package_attempts,
         )
     }

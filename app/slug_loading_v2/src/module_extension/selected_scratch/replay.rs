@@ -9,6 +9,7 @@ use slug_bzlmod_v2::SelectedScratchProcessResult;
 use slug_workspace_v2::FileContentDigest;
 
 use super::*;
+use crate::bzl_module::build_glob_prefix::BuildGlobPrefixMemo;
 use crate::module_extension::guest_namespace::GuestNamespaceNodeKind;
 use crate::module_extension::guest_namespace::GuestNamespaceOperation;
 use crate::module_extension::guest_namespace::ObservedGuestNamespaceFacts;
@@ -229,7 +230,10 @@ impl Eq for SelectedExtensionCommandOrigin {}
 /// Optional command-local mapping reuse and live-stage result reuse.
 #[doc(hidden)]
 #[derive(Debug, Clone, Allocative, Dupe)]
-pub struct SelectedExtensionReplayMemo(BudgetedImageBlock<ReplayMemo>);
+pub struct SelectedExtensionReplayMemo(
+    BudgetedImageBlock<ReplayMemo>,
+    Option<BudgetedImageBlock<BuildGlobPrefixMemo>>,
+);
 
 /// Disjoint local work intervals of authorized ordinary replay observations.
 #[doc(hidden)]
@@ -397,7 +401,28 @@ enum MemoRefusal {
 
 impl SelectedExtensionReplayMemo {
     pub fn new(resources: &SelectedScratchResources, capacity: usize) -> Option<Self> {
+        Self::new_inner(resources, capacity, false)
+    }
+
+    /// Add a separately bounded optional BUILD continuation owner. Neither
+    /// the original replay allowance nor any source bank pays for this table.
+    #[doc(hidden)]
+    pub fn new_with_build_glob_prefix(
+        resources: &SelectedScratchResources,
+        capacity: usize,
+    ) -> Option<Self> {
+        Self::new_inner(resources, capacity, true)
+    }
+
+    fn new_inner(
+        resources: &SelectedScratchResources,
+        capacity: usize,
+        use_build_glob_prefix: bool,
+    ) -> Option<Self> {
         let budget = ImageDescriptorBudget::new(capacity);
+        let build_glob_prefix = use_build_glob_prefix
+            .then(BuildGlobPrefixMemo::new)
+            .flatten();
         Some(Self(
             budget
                 .try_reserve(0)
@@ -408,10 +433,18 @@ impl SelectedExtensionReplayMemo {
                     state: Mutex::new(MemoState::default()),
                 })
                 .ok()?,
+            build_glob_prefix,
         ))
     }
 
+    pub(crate) fn build_glob_prefix(&self) -> Option<&BuildGlobPrefixMemo> {
+        self.1.as_ref().map(BudgetedImageBlock::get)
+    }
+
     pub fn retire(&self) {
+        if let Some(prefix) = self.build_glob_prefix() {
+            prefix.retire();
+        }
         let (stage, mappings) = {
             let mut state = self.0.get().state.lock().expect("replay memo poisoned");
             state.retired = true;

@@ -523,6 +523,274 @@ async fn identical_build_print_origin_tracks_consumed_glob_a_b_a() {
 }
 
 #[tokio::test]
+async fn observed_build_glob_prefix_keeps_retry_order_and_terminal_prints() {
+    use slug_bzlmod_v2::SelectedScratchPayloadBudget;
+    use slug_bzlmod_v2::SelectedScratchResources;
+    use slug_workspace_v2::ImageDescriptorBudget;
+
+    use crate::LoadingQueryWork;
+    use crate::SelectedExtensionReplayMemo;
+
+    async fn attempt(
+        dice: &Arc<Dice>,
+        script: Vec<ScriptEntry>,
+        source: &str,
+        modules: &[(String, FrozenBzlModule)],
+        memo: Option<&SelectedExtensionReplayMemo>,
+        work: &Arc<LoadingQueryWork>,
+    ) -> HostPackageAttemptDriverOutcome {
+        let epoch = PathObservationEpoch::new(script).unwrap();
+        let mut updater = dice.updater();
+        inject_root_package_policy_inputs(&mut updater, policy()).unwrap();
+        let possible = [
+            "a.choice", "b.choice", "c.chosen", "a.out", "b.out", "c.out",
+        ]
+        .into_iter()
+        .map(|name| {
+            demand(
+                path(&format!("/workspace/pkg/{name}")),
+                PathObservationOperation::Lstat,
+            )
+        });
+        slug_workspace_v2::inject_path_observation_inputs(&mut updater, &epoch, possible).unwrap();
+        let mut data = dice::UserComputationData::default();
+        data.data.set(Arc::clone(work));
+        if let Some(memo) = memo {
+            data.data.set(SelectedExtensionReplayMemo::clone(memo));
+        }
+        let mut tx = updater.commit_with_data(data).await;
+        let package = PackagePath::parse("pkg").unwrap();
+        evaluate_host_package_attempts_driver(
+            &mut tx,
+            HostPackageAttemptInput {
+                repository_features: Arc::from([]),
+                associated_module_metadata: None,
+                workspace: path("/workspace"),
+                logical_package_root: path("/workspace"),
+                package: package.clone(),
+                package_identifier: PackageIdentifier::new(CanonicalRepoName::root(), package),
+                package_dir: PathBuf::from("/workspace/pkg"),
+                build_file: PathBuf::from("/workspace/pkg/BUILD.bazel"),
+                source: Arc::from(source.as_bytes()),
+                package_label: "pkg".into(),
+                loaded_modules: modules,
+                capture_events: true,
+            },
+            HostPackageLoadMode::Observed,
+            Arc::new(RunfilesRepositoryMapping::empty()),
+            HostGlobBoundaryScope::Root,
+            false, // Synthetic frozen module lacks the separate diagnostic origin key.
+            None,
+        )
+        .await
+        .unwrap()
+    }
+
+    const MODULE: &str = r"def files():
+    selected = glob(['*.choice'])[0][0]
+    print(selected)
+    return glob([selected + '.out'])
+";
+    const BUILD: &str = r"load(':defs.bzl', 'files')
+print('start')
+filegroup(name='files', srcs=files())
+print('done')
+";
+
+    fn facts(base: &str, suffix: &str, output: Option<ScriptEntry>) -> Vec<ScriptEntry> {
+        let selection = format!("{base}.{suffix}");
+        let mut script = prelude();
+        script.extend([
+            present("/workspace/pkg", PathNodeKind::Directory),
+            listing(
+                "/workspace/pkg",
+                vec![(selection.as_bytes(), PathDirectoryEntryKind::File)],
+            ),
+            present(
+                &format!("/workspace/pkg/{selection}"),
+                PathNodeKind::RegularFile,
+            ),
+        ]);
+        script.extend(output);
+        script
+    }
+
+    let dice = Dice::builder().build(DetectCycles::Enabled);
+    let resources = SelectedScratchResources::new(
+        SelectedScratchPayloadBudget::new(0),
+        ImageDescriptorBudget::new(0),
+    );
+    let memo =
+        SelectedExtensionReplayMemo::new_with_build_glob_prefix(&resources, 1 << 20).unwrap();
+    let observed = Some(&memo);
+    let prefix = memo.build_glob_prefix().unwrap();
+    let unfilled_usage = prefix.usage();
+    let replay_usage = memo.descriptor_usage();
+    let work = Arc::new(LoadingQueryWork::default());
+    let module = [(":defs.bzl".to_owned(), frozen_macro(MODULE))];
+    let a = || {
+        facts(
+            "a",
+            "choice",
+            Some(present("/workspace/pkg/a.out", PathNodeKind::RegularFile)),
+        )
+    };
+
+    let mut unrelated = a();
+    unrelated.push(missing("/workspace/unrelated-glob-proof"));
+    for (script, source, modules, expected_src, expected_steps, final_print) in [
+        (a(), BUILD.to_owned(), &module, "a.out", 3, "done"),
+        (unrelated, BUILD.to_owned(), &module, "a.out", 1, "done"),
+        (
+            facts(
+                "b",
+                "choice",
+                Some(present("/workspace/pkg/b.out", PathNodeKind::RegularFile)),
+            ),
+            BUILD.to_owned(),
+            &module,
+            "b.out",
+            2,
+            "done",
+        ),
+        // Same-length BUILD change forces a real miss even with equal glob results.
+        (
+            facts(
+                "b",
+                "choice",
+                Some(present("/workspace/pkg/b.out", PathNodeKind::RegularFile)),
+            ),
+            BUILD.replace("done", "DONE"),
+            &module,
+            "b.out",
+            3,
+            "DONE",
+        ),
+    ] {
+        let before = work.root_terminal_build_steps_for_test();
+        let SourcePreparationOutcome::Complete(Ok(result)) =
+            attempt(&dice, script, &source, modules, observed, &work).await
+        else {
+            panic!("the newly selected glob branch must complete without asking for a stale branch")
+        };
+        assert_eq!(
+            work.root_terminal_build_steps_for_test() - before,
+            expected_steps
+        );
+        let selected = &expected_src[..1];
+        assert_eq!(events(&result.terminal), ["start", selected, final_print]);
+        assert_eq!(
+            filegroup_srcs(result.terminal.result.as_ref().unwrap(), "files"),
+            [format!("@@//pkg:{expected_src}")],
+        );
+    }
+
+    let changed = [(
+        ":defs.bzl".to_owned(),
+        frozen_macro(&MODULE.replace("choice", "chosen")),
+    )];
+    let before = work.root_terminal_build_steps_for_test();
+    let source = BUILD.replace("done", "DONE");
+    let SourcePreparationOutcome::Complete(Ok(result)) = attempt(
+        &dice,
+        facts(
+            "c",
+            "chosen",
+            Some(present("/workspace/pkg/c.out", PathNodeKind::RegularFile)),
+        ),
+        &source,
+        &changed,
+        observed,
+        &work,
+    )
+    .await
+    else {
+        panic!("the newly loaded macro must own its new first request")
+    };
+    assert_eq!(work.root_terminal_build_steps_for_test() - before, 3);
+    assert_eq!(events(&result.terminal), ["start", "c", "DONE"]);
+
+    let SourcePreparationOutcome::Need(need) = attempt(
+        &dice,
+        facts("c", "chosen", None),
+        &source,
+        &changed,
+        observed,
+        &work,
+    )
+    .await
+    else {
+        panic!("the verified prefix must expose the same absent c.out demand")
+    };
+    let SourcePreparationOutcome::Need(ordinary_need) = attempt(
+        &dice,
+        facts("c", "chosen", None),
+        &source,
+        &changed,
+        None,
+        &work,
+    )
+    .await
+    else {
+        panic!("the ordinary VM must request the same path")
+    };
+    assert_eq!(need, ordinary_need);
+    assert_eq!(
+        need.only_path_observations().unwrap().demands()[0].path(),
+        &path("/workspace/pkg/c.out"),
+    );
+
+    let SourcePreparationOutcome::Complete(Ok(result)) = attempt(
+        &dice,
+        facts("c", "chosen", Some(lstat_error("/workspace/pkg/c.out"))),
+        &source,
+        &changed,
+        observed,
+        &work,
+    )
+    .await
+    else {
+        panic!("fresh traversal errors must still run the failing VM step")
+    };
+    assert!(matches!(
+        &result.terminal.result,
+        Err(HostPackageAttemptError::Glob(_))
+    ));
+    assert_eq!(events(&result.terminal), ["start", "c"]);
+
+    let refused = prefix.exhaust_for_test();
+    let changed_source = source.replace("DONE", "FINE");
+    for _ in 0..2 {
+        let before = work.root_terminal_build_steps_for_test();
+        let SourcePreparationOutcome::Complete(Ok(result)) = attempt(
+            &dice,
+            facts(
+                "c",
+                "chosen",
+                Some(present("/workspace/pkg/c.out", PathNodeKind::RegularFile)),
+            ),
+            &changed_source,
+            &changed,
+            observed,
+            &work,
+        )
+        .await
+        else {
+            panic!("optional memo refusal must leave ordinary evaluation available")
+        };
+        assert_eq!(work.root_terminal_build_steps_for_test() - before, 3);
+        assert_eq!(events(&result.terminal), ["start", "c", "FINE"]);
+    }
+    drop(refused);
+    assert_eq!(memo.descriptor_usage(), replay_usage);
+    assert_eq!(resources.descriptor_budget().used_bytes(), 0);
+    assert!(prefix.usage() > unfilled_usage);
+    memo.retire();
+    assert!(prefix.usage() < unfilled_usage);
+    assert_eq!(memo.descriptor_usage(), replay_usage);
+}
+
+#[tokio::test]
 async fn callable_recursive_patterns_and_in_memory_excludes_share_host_traversal() {
     let mut script = prelude();
     script.extend([
