@@ -124,6 +124,31 @@ pub(super) fn finish_external_bzl_source(
                 )),
             }
         }
+        ExternalBzlSourceChild::VerifiedGeneratedFile(bytes, coordinate, observations) => {
+            let origin = (coordinate.repository() == label.package().repo())
+                .then(|| {
+                    slug_build_api_v2::ModuleSourceOrigin::generated_repository_file(
+                        coordinate.repository().clone(),
+                        coordinate.relative_path().dupe(),
+                    )
+                })
+                .and_then(Result::ok);
+            match origin {
+                Some(origin) => Ok(ExternalBzlSourceValue {
+                    bytes,
+                    source_name: origin_starlark_source_name(&origin),
+                    origin,
+                    observations,
+                }),
+                None => Err(external_bzl_complete(
+                    Err(ExternalBzlModuleError::SourceCompute {
+                        label,
+                        message: "verified generated source coordinate mismatch".into(),
+                    }),
+                    observations,
+                )),
+            }
+        }
         ExternalBzlSourceChild::DependencyCycle(cycle) => Err(external_bzl_complete(
             Err(ExternalBzlModuleError::DependencyCycle(cycle)),
             PathObservationEpoch::empty(),

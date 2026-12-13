@@ -7261,7 +7261,7 @@ fn verified_archive_coordinate(
 
 async fn drive_host_repository_source_from_resolved(
     ctx: &mut DiceComputations<'_>,
-    resolved: ResolvedPath,
+    resolved: &ResolvedPath,
     repo_relative_path: Arc<PathBuf>,
     mode: HostRepositoryObservationMode,
     mut observations: PathObservationEpoch,
@@ -7321,7 +7321,7 @@ async fn drive_host_repository_source_from_resolved(
             if let Some((materialization, issued)) = archive
                 && matches!(mode, HostRepositoryObservationMode::Observed)
             {
-                match verified_archive_coordinate(materialization, &resolved, &repo_relative_path) {
+                match verified_archive_coordinate(materialization, resolved, &repo_relative_path) {
                     Ok(coordinate) => *issued = coordinate,
                     Err(error) => return host_repository_complete(Err(error), observations),
                 }
@@ -7473,7 +7473,7 @@ async fn drive_host_repository_source(
     };
     drive_host_repository_source_from_resolved(
         ctx,
-        path.resolved().dupe(),
+        path.resolved(),
         repo_relative_path,
         mode,
         observations,
@@ -7770,7 +7770,7 @@ async fn drive_repository_source_file(
     };
     match drive_host_repository_source_from_resolved(
         ctx,
-        resolved,
+        &resolved,
         repo_relative_path,
         mode,
         observations,

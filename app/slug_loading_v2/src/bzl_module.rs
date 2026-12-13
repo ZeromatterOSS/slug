@@ -1828,7 +1828,7 @@ pub(crate) fn starlark_source_name(path: &Path) -> Option<String> {
 }
 
 fn origin_starlark_source_name(source: &slug_build_api_v2::ModuleSourceOrigin) -> String {
-    match source.archive_filename() {
+    match source.repository_filename() {
         Some(filename) => filename.to_owned(),
         None => starlark_source_name(source.diagnostic_path().as_ref())
             .expect("manifest paths were accepted as Starlark source names"),
@@ -5105,6 +5105,11 @@ enum ExternalBzlSourceChild {
         slug_bzlmod_v2::VerifiedArchiveSourceCoordinate,
         PathObservationEpoch,
     ),
+    VerifiedGeneratedFile(
+        Arc<[u8]>,
+        slug_bzlmod_v2::source_preparation::VerifiedGeneratedFileSourceCoordinate,
+        PathObservationEpoch,
+    ),
     Compute(Arc<str>),
     DependencyCycle(DependencyCycle),
 }
@@ -5234,11 +5239,20 @@ async fn compute_external_bzl_source(
                     Ok(outcome) => match external_bzl_observed_child(outcome) {
                         ControlFlow::Continue(source) => {
                             let observed = source.observations().dupe();
-                            let child = match source.verified_archive_source() {
-                                Some((bytes, coordinate)) => ExternalBzlSourceChild::VerifiedArchive(
+                            let child = if let Some((bytes, coordinate)) =
+                                source.verified_archive_source()
+                            {
+                                ExternalBzlSourceChild::VerifiedArchive(
                                     bytes.dupe(), coordinate.clone(), observed,
-                                ),
-                                None => ExternalBzlSourceChild::Observation(source.result().dupe(), observed),
+                                )
+                            } else if let Some((bytes, coordinate)) =
+                                source.verified_generated_file_source()
+                            {
+                                ExternalBzlSourceChild::VerifiedGeneratedFile(
+                                    bytes.dupe(), coordinate.dupe(), observed,
+                                )
+                            } else {
+                                ExternalBzlSourceChild::Observation(source.result().dupe(), observed)
                             };
                             SourcePreparationOutcome::Complete(Ok(child))
                         }
@@ -8830,8 +8844,18 @@ pub(crate) fn fingerprint_complete_identity(hasher: &mut Sha256, identity: &BzlM
     let label = label.as_bytes();
     let path = identity.source.diagnostic_path();
     let path = path.as_os_str().as_encoded_bytes();
-    if let Some((repository, relative)) = identity.source.archive_coordinate() {
-        hasher.update([2]);
+    let repository_file = identity
+        .source
+        .archive_coordinate()
+        .map(|coordinate| (2u8, coordinate))
+        .or_else(|| {
+            identity
+                .source
+                .generated_file_coordinate()
+                .map(|coordinate| (4, coordinate))
+        });
+    if let Some((tag, (repository, relative))) = repository_file {
+        hasher.update([tag]);
         let repository = repository.as_str().as_bytes();
         hasher.update((repository.len() as u64).to_be_bytes());
         hasher.update(repository);

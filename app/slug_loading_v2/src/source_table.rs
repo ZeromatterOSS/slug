@@ -110,7 +110,7 @@ fn projected_filename(source: &BzlModuleSourceProvenance) -> Option<&str> {
     match origin.workspace_path() {
         Some(path) => path.to_str(),
         None => origin
-            .archive_filename()
+            .repository_filename()
             .or_else(|| {
                 origin
                     .builtin_repository_coordinate()

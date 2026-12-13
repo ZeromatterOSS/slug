@@ -141,6 +141,10 @@ impl<'a> BzlWitnessWriter<'a> {
             self.tag(2)?;
             self.text(repo.as_str())?;
             self.bytes(path.as_os_str().as_encoded_bytes())?;
+        } else if let Some((repo, path)) = key.source.generated_file_coordinate() {
+            self.tag(4)?;
+            self.text(repo.as_str())?;
+            self.bytes(path.as_os_str().as_encoded_bytes())?;
         } else if let Some((catalog, path, filename)) = key.source.builtin_repository_coordinate() {
             self.tag(3)?;
             self.text(catalog)?;
@@ -317,6 +321,53 @@ fn portable_bzl_witness_matches_private_equality_fields_and_refuses_workspace() 
     assert_eq!(
         portable_bzl_owner_witness(&first, &mut BzlWitnessBudget::new(used.0, used.1 - 1)),
         Err(BzlWitnessError::Limit),
+    );
+}
+
+#[test]
+fn generated_file_witness_and_source_table_keep_a_distinct_stable_origin() {
+    use slug_build_api_v2::CallableSourceAuthorityData;
+    use slug_build_api_v2::ModuleSourceOrigin;
+    use slug_identity_v2::CanonicalLabel;
+
+    use crate::bzl_environment::BzlEnvironmentMode;
+    use crate::bzl_environment::PreparedBzlEnvironment;
+
+    let repository = CanonicalRepoName::new("generated+").unwrap();
+    let relative = Arc::new(std::path::PathBuf::from("symbols.bzl"));
+    let mut manifest = super::tests::manifest();
+    manifest.root.label = CanonicalLabel::parse("@@generated+//:symbols.bzl").unwrap();
+    let generated =
+        ModuleSourceOrigin::generated_repository_file(repository.clone(), relative.clone())
+            .unwrap();
+    let archive = ModuleSourceOrigin::registry_archive(repository, relative).unwrap();
+    let name = "@@generated+//symbols.bzl";
+    let workspace = ModuleSourceOrigin::Workspace(name.into());
+
+    let witness = |manifest: &mut crate::BzlLoadManifest, origin| {
+        manifest.root.source = origin;
+        manifest.reachable = Arc::from([crate::BzlModuleSourceProvenance::new(
+            manifest.root.clone(),
+            [42; 32],
+        )]);
+        let authority = CallableSourceAuthority::new(CallableSourceAuthorityData {
+            root: manifest.root.clone(),
+            direct_children: manifest.direct_children.clone(),
+            environment_bindings: Arc::from([]),
+            reachable: manifest.reachable.clone(),
+            fingerprint: manifest.fingerprint,
+        })
+        .unwrap();
+        portable_bzl_source_witness(&authority, &mut BzlWitnessBudget::new(2048, 16 << 10))
+    };
+    let generated_digest = witness(&mut manifest, generated).unwrap();
+    let env = PreparedBzlEnvironment::uninjected(BzlEnvironmentMode::BzlmodBootstrap).unwrap();
+    let context = crate::BzlModuleSourceContext::new(&manifest, &env, std::iter::empty()).unwrap();
+    assert_eq!(context.sources().iter().next().unwrap().0, name);
+    assert_ne!(witness(&mut manifest, archive).unwrap(), generated_digest);
+    assert_eq!(
+        witness(&mut manifest, workspace),
+        Err(BzlWitnessError::UnsupportedOrigin)
     );
 }
 

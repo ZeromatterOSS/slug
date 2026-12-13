@@ -14,7 +14,7 @@ fn validated_snapshot_visitor_is_the_complete_verbatim_pinned_catalog() {
                 assert!(std::ptr::eq(bytes.as_ptr(), entry.bytes.as_ptr()));
                 assert_eq!(executable, entry.executable);
                 assert_eq!(hex::encode(digest), entry.expected_sha256);
-                let ordinary = lookup(path.into()).unwrap();
+                let ordinary = lookup(snapshot, path.into()).unwrap();
                 assert_eq!(bytes, ordinary.bytes());
                 assert_eq!(digest, ordinary.sha256());
                 assert_eq!(executable, ordinary.executable());

@@ -198,7 +198,7 @@ impl<'a> Plan<'a> {
         let origin = &source.identity.source;
         if let Some(path) = origin.workspace_path() {
             work.charge(1, path.as_os_str().len())?;
-        } else if let Some(filename) = origin.archive_filename() {
+        } else if let Some(filename) = origin.repository_filename() {
             work.charge(1, filename.len())?;
         } else if let Some((_, _, filename)) = origin.builtin_repository_coordinate() {
             work.charge(1, filename.len())?;

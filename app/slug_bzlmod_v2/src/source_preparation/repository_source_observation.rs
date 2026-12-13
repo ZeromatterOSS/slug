@@ -13,7 +13,10 @@ use slug_workspace_v2::MaterializationPathAnchor;
 
 use super::*;
 
+mod generated_file;
 mod registration_diagnostic;
+
+pub use generated_file::VerifiedGeneratedFileSourceCoordinate;
 
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
@@ -169,7 +172,13 @@ pub struct HostRepositorySourceObservationEpochKey(HostRepositorySourceObservati
 pub struct ObservedHostRepositorySourceObservation {
     result: Arc<HostRepositorySourceObservationResult>,
     observations: PathObservationEpoch,
+    proofs: SourceCoordinates,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Allocative, Dupe)]
+struct SourceCoordinates {
     archive: Option<VerifiedArchiveSourceCoordinate>,
+    generated_file: Option<VerifiedGeneratedFileSourceCoordinate>,
 }
 
 impl HostRepositorySourceObservationKey {
@@ -247,7 +256,20 @@ impl ObservedHostRepositorySourceObservation {
         else {
             return None;
         };
-        verified_archive_source(result, self.archive.as_ref())
+        verified_archive_source(result, self.proofs.archive.as_ref())
+    }
+
+    #[doc(hidden)]
+    pub fn verified_generated_file_source(
+        &self,
+    ) -> Option<(&Arc<[u8]>, &VerifiedGeneratedFileSourceCoordinate)> {
+        let HostRepositorySourceObservation::Request(HostRepositorySourceFileValue::Present {
+            bytes, ..
+        }) = self.result.as_ref().as_ref().ok()?
+        else {
+            return None;
+        };
+        Some((bytes, self.proofs.generated_file.as_ref()?))
     }
 }
 
@@ -339,7 +361,7 @@ pub(super) fn source_observation_epoch_compute_error(
     SourcePreparationOutcome::Complete(Ok(ObservedHostRepositorySourceObservation {
         result,
         observations,
-        archive: None,
+        proofs: SourceCoordinates::default(),
     }))
 }
 
@@ -490,13 +512,15 @@ async fn resolve_source_path(
 async fn drive_request_source(
     ctx: &mut DiceComputations<'_>,
     key: &HostRepositorySourceObservationKey,
-    request: Arc<RepositoryMaterializationRequest>,
+    request: &Arc<RepositoryMaterializationRequest>,
     mode: HostRepositoryObservationMode,
-    archive: &mut Option<VerifiedArchiveSourceCoordinate>,
+    proofs: &mut SourceCoordinates,
 ) -> SourceObservationDriverOutcome {
     let repo_relative_path = key.relative_path.path_arc().clone();
     let materialization = match ctx
-        .compute(&RepositoryMaterializationResultKey { request })
+        .compute(&RepositoryMaterializationResultKey {
+            request: request.dupe(),
+        })
         .await
     {
         Ok(SourcePreparationOutcome::Need(need)) => return SourcePreparationOutcome::Need(need),
@@ -567,11 +591,11 @@ async fn drive_request_source(
     };
     match drive_host_repository_source_from_resolved(
         ctx,
-        resolved,
+        &resolved,
         repo_relative_path,
         mode,
         observations,
-        Some((materialization, archive)),
+        Some((materialization, &mut proofs.archive)),
     )
     .await
     {
@@ -580,6 +604,17 @@ async fn drive_request_source(
             SourcePreparationOutcome::Complete(Err(error))
         }
         SourcePreparationOutcome::Complete(Ok((result, observations))) => {
+            if matches!(mode, HostRepositoryObservationMode::Observed)
+                && let Ok(HostRepositorySourceFileValue::Present { bytes, .. }) = &result
+            {
+                proofs.generated_file = generated_file::verify(
+                    request,
+                    materialization,
+                    &resolved,
+                    key.relative_path.path_arc(),
+                    bytes,
+                );
+            }
             source_observation_complete(
                 key,
                 result
@@ -595,7 +630,7 @@ async fn drive_source_observation(
     ctx: &mut DiceComputations<'_>,
     key: &HostRepositorySourceObservationKey,
     mode: HostRepositoryObservationMode,
-    archive: &mut Option<VerifiedArchiveSourceCoordinate>,
+    proofs: &mut SourceCoordinates,
 ) -> SourceObservationDriverOutcome {
     match key.input.disposition() {
         HostRepositorySourceInputDispositionView::Builtin(identity) => {
@@ -632,7 +667,7 @@ async fn drive_source_observation(
             }
         }
         HostRepositorySourceInputDispositionView::Request(request) => {
-            drive_request_source(ctx, key, request.clone(), mode, archive).await
+            drive_request_source(ctx, key, request, mode, proofs).await
         }
     }
 }
@@ -642,8 +677,13 @@ impl Key for HostRepositorySourceObservationKey {
     type Value = HostRepositorySourceObservationOutcome;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        match drive_source_observation(ctx, self, HostRepositoryObservationMode::Legacy, &mut None)
-            .await
+        match drive_source_observation(
+            ctx,
+            self,
+            HostRepositoryObservationMode::Legacy,
+            &mut SourceCoordinates::default(),
+        )
+        .await
         {
             SourcePreparationOutcome::Need(need) => SourcePreparationOutcome::Need(need),
             SourcePreparationOutcome::Complete(Ok((result, observations))) => {
@@ -672,12 +712,12 @@ impl Key for HostRepositorySourceObservationEpochKey {
     >;
 
     async fn compute(&self, ctx: &mut DiceComputations, _: &CancellationContext) -> Self::Value {
-        let mut archive = None;
+        let mut proofs = SourceCoordinates::default();
         drive_source_observation(
             ctx,
             &self.0,
             HostRepositoryObservationMode::Observed,
-            &mut archive,
+            &mut proofs,
         )
         .await
         .map(|value| {
@@ -685,7 +725,7 @@ impl Key for HostRepositorySourceObservationEpochKey {
                 |(result, observations)| ObservedHostRepositorySourceObservation {
                     result,
                     observations,
-                    archive,
+                    proofs,
                 },
             )
         })
