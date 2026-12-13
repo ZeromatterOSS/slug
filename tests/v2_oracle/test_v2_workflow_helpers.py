@@ -1082,43 +1082,81 @@ class PublicBootstrapTest(unittest.TestCase):
                             storage.cleanup.assert_not_called()
                         storage.cleanup.assert_called_once_with()
 
-    def test_bootstrap_publication_refuses_an_unreported_physical_output(self) -> None:
+    def test_bootstrap_publication_checks_rooted_paths_before_reading(self) -> None:
+        from tools.v2_oracle import bootstrap_publication_manifest as manifest
         from tools.v2_oracle import public_bootstrap
 
         main = "opt/bin/app/slug_cli_v2/slug"
         tree = main + ".runfiles"
-        digest = f"{'b' * 64}/2"
+        image = b"\x7fELF\x02\x01\x01" + b"\x00" * 9 + b"\x02\x00\x3e\x00"
+        digest = f"{hashlib.sha256(image).hexdigest()}/{len(image)}"
         rows = [
             {"path": f"bazel-out/{main}", "physical_kind": "file", "materialized_start": 0},
             {"path": f"bazel-out/{tree}", "kind": "runfiles_tree", "physical_kind": "directory"},
         ]
-        manifest = [
-            {"path": parent, "type": "directory"}
-            for parent in ["opt", "opt/bin", "opt/bin/app", "opt/bin/app/slug_cli_v2"]
-        ] + [
-            {"path": main, "type": "file", "digest": "b" * 64, "size": 2},
-            {"path": tree, "type": "directory"},
-            {"path": tree + "/_main", "type": "directory"},
-            {"path": tree + "/_main/data", "type": "symlink"},
-        ]
-        args = (Path("/active"), {"path": f"bazel-out/{main}", "digest": digest}, (rows, [digest]))
-
-        with mock.patch.object(public_bootstrap, "verified_elf", return_value=((1, 2), 0o555)), \
-             mock.patch.object(public_bootstrap, "collect_manifest", return_value=manifest):
+        received = {"path": f"bazel-out/{main}", "digest": digest}
+        with tempfile.TemporaryDirectory() as temporary:
+            active = Path(temporary)
+            published = active / main
+            runfiles = active / tree
+            (runfiles / "_main").mkdir(parents=True)
+            published.write_bytes(image)
+            published.chmod(0o555)
+            (runfiles / "_main/data").symlink_to("missing-outside")
+            claims = active / public_bootstrap.CONFIGURATION_MARKERS
+            claims.mkdir()
+            os.mkfifo(claims / "unread-control")
+            args = active, received, (rows, [digest])
             _, output = public_bootstrap.publication(*args)
-            self.assertEqual(output["manifest_entries"], len(manifest))
-            for extra in (
-                {"path": main + "-unexpected", "type": "file"},
-                {"path": tree + "-unclaimed", "type": "directory"},
-                {"path": main + "/child", "type": "symlink"},
+            self.assertEqual(output["manifest_entries"], 8)
+            for extra, message in (
+                (published.with_name("undeclared"), "outside the publication inventory"),
+                (runfiles / "special", "unsupported bootstrap publication entry type"),
             ):
-                with self.subTest(extra=extra):
-                    manifest.append(extra)
+                with self.subTest(extra=extra.name):
+                    os.mkfifo(extra)
                     try:
-                        with self.assertRaisesRegex(RuntimeError, "outside the publication inventory"):
+                        with self.assertRaisesRegex(RuntimeError, message):
                             public_bootstrap.publication(*args)
                     finally:
-                        manifest.pop()
+                        extra.unlink()
+            with mock.patch.object(manifest, "MAX_ENTRIES", 8):
+                public_bootstrap.publication(*args)
+            with mock.patch.object(manifest, "MAX_ENTRIES", 7):
+                with self.assertRaisesRegex(RuntimeError, "metadata limit"):
+                    public_bootstrap.publication(*args)
+            with mock.patch.object(manifest, "MAX_FILE_BYTES", len(image) - 1):
+                with self.assertRaisesRegex(RuntimeError, "file byte limit"):
+                    public_bootstrap.publication(*args)
+
+            with (mock.patch.object(public_bootstrap, "MAX_ELF_BYTES", len(image) - 1),
+                  mock.patch.object(manifest, "_read_file") as read):
+                with self.assertRaisesRegex(ValueError, "executable size exceeds its bound"):
+                    public_bootstrap.publication(*args)
+                read.assert_not_called()
+
+            published.chmod(0o755)
+            published.write_bytes(image + b"x")
+            with mock.patch.object(manifest, "_read_file") as read:
+                with self.assertRaisesRegex(ValueError, "size differs from its reviewed receipt"):
+                    public_bootstrap.publication(*args)
+                read.assert_not_called()
+            published.write_bytes(image)
+            published.chmod(0o555)
+
+            replacement = claims / "replacement"
+            replacement.write_bytes(image)
+            replacement.chmod(0o555)
+            real_open = os.open
+
+            def replace_before_open(name, flags, *a, **kw):
+                if name == "slug" and kw.get("dir_fd") is not None:
+                    os.replace(replacement, published)
+                return real_open(name, flags, *a, **kw)
+
+            with mock.patch.object(manifest.os, "open", side_effect=replace_before_open):
+                with self.assertRaisesRegex(RuntimeError, "file changed before read"):
+                    public_bootstrap.publication(*args)
 
     def test_bootstrap_receipt_requires_per_action_cache_disposition(self) -> None:
         from tools.v2_oracle import public_bootstrap

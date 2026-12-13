@@ -25,7 +25,6 @@ import time
 from tools.v2_oracle_lib.bounded_process import (
     CaptureOutputLimit, DiskGrowthExceeded, DiskGrowthGuard, capture,
 )
-from tools.v2_oracle_lib.manifest import collect_manifest
 from tools.v2_oracle_lib.nativelink import start_nativelink, stop_nativelink
 
 from .bootstrap_action_witness import (
@@ -33,6 +32,7 @@ from .bootstrap_action_witness import (
     capture_rustc_parameter, compare_components, compare_directory_archives, summarize_components,
 )
 from .bootstrap_profile import RELEASE_FLAGS
+from .bootstrap_publication_manifest import collect_publication_manifest
 from .installed_daemon_witness import InstalledDaemon
 from .output_custody import DIRECTORY_FLAGS, checkout_output_scratch
 from .release_query_topology import compare_release_query_topology
@@ -55,6 +55,7 @@ PRODUCER_SHA256 = re.compile(r"[0-9a-f]{64}")
 NATIVELINK_DIGEST_FILE = re.compile(r"([0-9a-f]{64})-([1-9][0-9]{0,18})-(0|[1-9][0-9]{0,19})")
 MAX_ACTION_CACHE_BYTES = 1_000_000_000  # The isolated AC store's configured byte allowance.
 MAX_PUBLISHED_OUTPUTS = 4096
+MAX_ELF_BYTES = 1 << 30
 MAX_PUBLISHED_PATH_BYTES = 512 << 10
 CONFIGURATION_MARKERS = ".slug-configurations"
 MAX_BUILD_LOG = 8 << 20
@@ -85,9 +86,24 @@ def identity(info):
     return info.st_dev, info.st_ino
 
 
-def verified_elf(path, expected):
+def _elf_digest(expected):
     if not isinstance(expected, str) or not DIGEST.fullmatch(expected):
         raise ValueError("expected an explicit REAPI image digest")
+    digest, size = expected.split("/")
+    size = int(size)
+    if size > MAX_ELF_BYTES:
+        raise ValueError("executable size exceeds its bound")
+    return digest, size
+
+
+def _elf_header(header):
+    if (header[:7] != b"\x7fELF\x02\x01\x01"
+            or header[16:20] not in (b"\x02\x00\x3e\x00", b"\x03\x00\x3e\x00")):
+        raise ValueError("expected one executable Linux x86-64 ELF")
+
+
+def verified_elf(path, expected):
+    expected_hash, size = _elf_digest(expected)
     if path.resolve(strict=True) != path:
         raise ValueError("expected a canonical regular executable path")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -95,13 +111,9 @@ def verified_elf(path, expected):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             raise ValueError("expected a regular executable")
-        header = stream.read(20)
-        if (header[:7] != b"\x7fELF\x02\x01\x01"
-                or header[16:20] not in (b"\x02\x00\x3e\x00", b"\x03\x00\x3e\x00")):
-            raise ValueError("expected one executable Linux x86-64 ELF")
-        expected_hash, size = expected.split("/")
-        if not 0 < info.st_size == int(size) <= 1 << 30:
+        if info.st_size != size:
             raise ValueError("executable size differs from its reviewed receipt")
+        _elf_header(stream.read(20))
         stream.seek(0)
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
         end = os.fstat(stream.fileno())
@@ -374,43 +386,22 @@ def _report_checkpoint(phase, **fields):
     print(json.dumps({"phase": phase, **fields}, sort_keys=True), file=sys.stderr, flush=True)
 
 
-def _require_declared_output_namespace(manifest, rows):
-    # Empty path components are forbidden in receipts. The empty key records
-    # the exact physical kind at that declared path in the prefix tree.
-    roots = {}
-    for row in rows:
-        node = roots
-        for part in row["path"].split("/")[1:]:
-            node = node.setdefault(part, {})
-        node[""] = row["physical_kind"]
-
-    for entry in manifest:
-        node = roots
-        for part in entry["path"].split("/"):
-            kind = node.get("")
-            if kind == "directory":
-                # The directory's verified publication owns its descendants.
-                break
-            if kind is not None or part not in node:
-                raise RuntimeError("physical stage output is outside the publication inventory")
-            node = node[part]
-        else:
-            # Undeclared prefixes can only be directories leading to a
-            # declared output. A leaf must match its reported physical kind.
-            if entry["type"] != node.get("", "directory"):
-                raise RuntimeError("physical stage output is outside the publication inventory")
-
-
 def publication(active, received, inventory):
-    path = active / received["path"].partition("/")[2]
-    image, mode = verified_elf(path, received["digest"])
-    manifest = [
-        entry for entry in collect_manifest(active)
-        if entry["path"].partition("/")[0] != CONFIGURATION_MARKERS
-    ]
+    primary = received["path"].partition("/")[2]
     rows, digests = inventory
-    _require_declared_output_namespace(manifest, rows)
+    expected_hash, primary_size = _elf_digest(received["digest"])
+    manifest, (info, header) = collect_publication_manifest(
+        active, rows, primary, primary_size, CONFIGURATION_MARKERS,
+    )
+    if not info.st_mode & 0o111:
+        raise ValueError("expected a regular executable")
+    _elf_header(header)
+    image, mode = identity(info), stat.S_IMODE(info.st_mode)
+    path = active / primary
     by_path = {entry["path"]: entry for entry in manifest}
+    selected = by_path[primary]
+    if selected["digest"] != expected_hash:
+        raise RuntimeError("published executable digest differs from its receipt")
     for item in rows:
         entry = by_path.get(item["path"].partition("/")[2])
         if entry is None or entry["type"] != item["physical_kind"]:
