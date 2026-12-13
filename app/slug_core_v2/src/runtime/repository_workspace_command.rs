@@ -887,27 +887,42 @@ impl RepositoryWorkspaceCommand {
 
     /// Pure complete-frontier preadmission. Future snapshots remain actual
     /// per-operation work; this validates every currently knowable replay fact.
-    pub(in crate::runtime) fn validate_frontier_request(
+    pub(in crate::runtime) fn validate_frontier_request<'a>(
         &self,
         request: &RepositoryWorkspaceRequest,
-        scope: &Arc<SourceServiceScope>,
-        active: &dyn Fn() -> bool,
-        comparison: &mut ViewComparison<'_>,
+        scope: &'a Arc<SourceServiceScope>,
+        active: &'a dyn Fn() -> bool,
+        comparison: &mut Option<ViewComparison<'a>>,
     ) -> Result<(), PhysicalRootError> {
         self.check_scope(scope, active)?;
         let slot = self.reservation_slot(request.reservation())?;
         if self.roots[slot].progress.is_none() && self.roots[slot].pending_claim.is_none() {
             return Err(PhysicalRootError::Reservation);
         }
-        comparison.prepare_workspace_coverage()?;
+        let comparison = if self
+            .epoch()
+            .validate_borrowed_next_request(request)
+            .map_err(PhysicalRootError::Protocol)?
+        {
+            None
+        } else {
+            let comparison = match comparison {
+                Some(comparison) => comparison,
+                vacant => vacant.insert(ViewComparison::new(&self.resources, scope, active)?),
+            };
+            comparison.prepare_workspace_coverage()?;
+            Some(comparison)
+        };
         let mut bodies = self.request_body_candidates_at(slot, request, scope, active)?;
         let storage = request
             .body_covered_storage_partition()
             .map_err(PhysicalRootError::Protocol)?;
-        let bytes = if self.source_dependencies.covers_request(request) {
-            storage.owned_bytes()
-        } else {
-            storage.total_bytes().map_err(PhysicalRootError::Protocol)?
+        let bytes =
+            body_admission::partition_bytes(storage, self.source_dependencies.covers_request(request))?;
+        let Some(comparison) = comparison else {
+            // The frontier still checks independent operation bodies and the
+            // exact storage partition. No memo retains the borrowed request.
+            return self.check_scope(scope, active);
         };
         struct ExpectedRequest {
             request: RepositoryWorkspaceRequest,

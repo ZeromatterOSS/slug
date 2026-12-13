@@ -1866,12 +1866,7 @@ mod native {
                 dispatch,
             )?;
             let active = || runtime.repository_materializer.session_is_active(token);
-            let mut comparison = crate::runtime::repository_physical_root::ViewComparison::new(
-                &self.resources,
-                &self.scope,
-                &active,
-            )
-            .map_err(self.stage_error("frontier_preflight", None))?;
+            let mut comparison = None;
             for demand in needs.workspace_operations().values() {
                 let request = demand.request();
                 let operation = Some(operation_context(request.operation(), request.index()));

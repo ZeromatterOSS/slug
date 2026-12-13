@@ -1356,6 +1356,78 @@ fn native_frontier_refuses_foreign_predecessor_and_future_index_before_new_root_
         .clone();
     assert_eq!(resources.snapshot().native_fds, 0);
     assert_eq!(resources.snapshot().backing_bytes, 0);
+    {
+        use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
+        use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
+
+        let demand_command = guard.command();
+        let scope = demand_command.command_source_scope().unwrap();
+        let command = demand_command
+            .workspace_progress
+            .as_ref()
+            .unwrap()
+            .command
+            .as_ref()
+            .unwrap();
+        let operation = RepositoryWorkspaceOperation::Archive(
+            GeneratedRepositoryArchiveEffect::new(
+                Arc::from(["file:///unread-frontier-fixture.tar.gz".into()]),
+                Some([7; 32]),
+                "".into(),
+                GeneratedRepositoryArchiveFormat::TarGz,
+                "".into(),
+                "".into(),
+            )
+            .unwrap(),
+        );
+        let request = initial.request(operation.clone()).unwrap();
+        let equal_foreign = RepositoryWorkspaceTranscript::new(initial.reservation().clone(), 0o755)
+            .unwrap()
+            .request(operation)
+            .unwrap();
+        assert_eq!(request, equal_foreign);
+        assert!(!Arc::ptr_eq(request.predecessor(), equal_foreign.predecessor()));
+        let active = || {
+            runtime
+                .repository_materializer
+                .session_is_active(demand_command.repository_session)
+        };
+        let mut comparison = None;
+        const OCCUPIED: usize = 536_867_434;
+        let before = resources.snapshot();
+        let pressure = resources
+            .reserve(OCCUPIED - before.retained_bytes, 0, 0)
+            .unwrap();
+        assert_eq!(
+            resources.retained_descriptor_budget().limit_bytes() - OCCUPIED,
+            3_478,
+        );
+        command
+            .validate_frontier_request(&request, scope, &active, &mut comparison)
+            .unwrap();
+        assert!(comparison.is_none());
+        assert_eq!(resources.snapshot().retained_bytes, OCCUPIED);
+        assert!(matches!(
+            command.validate_frontier_request(
+                &equal_foreign,
+                scope,
+                &active,
+                &mut comparison,
+            ),
+            Err(error) if error.is_resource()
+        ));
+        assert!(comparison.is_none());
+        assert_eq!(resources.snapshot().retained_bytes, OCCUPIED);
+        drop(pressure);
+        command
+            .validate_frontier_request(&equal_foreign, scope, &active, &mut comparison)
+            .unwrap();
+        assert!(comparison.is_some());
+        drop(comparison);
+        assert_eq!(resources.snapshot().retained_bytes, before.retained_bytes);
+        assert_eq!(resources.snapshot().peak_native_fds, before.peak_native_fds);
+        assert_eq!(resources.snapshot().backing_bytes, before.backing_bytes);
+    }
     let foreign_transcript =
         RepositoryWorkspaceTranscript::new(initial.reservation().clone(), 0o700).unwrap();
     let foreign = foreign_transcript

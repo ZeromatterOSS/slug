@@ -249,21 +249,24 @@ impl RepositoryWorkspaceRequest {
             return Err(RepositoryWorkspaceError::InvalidOperation);
         }
         *slot = Some(source);
-        self.validate_symlink()?;
+        Self::validate_symlink(&self.reservation, &self.operation)?;
         Ok(self)
     }
-    fn validate_symlink(&self) -> Result<(), RepositoryWorkspaceError> {
-        let RepositoryWorkspaceOperation::Symlink { target, source, .. } = &self.operation else {
+    fn validate_symlink(
+        reservation: &RepositoryWorkspaceReservation,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<(), RepositoryWorkspaceError> {
+        let RepositoryWorkspaceOperation::Symlink { target, source, .. } = operation else {
             return Ok(());
         };
         if let Some(view) = source {
-            state_sources::BindingSelection::new(&self.reservation, &[], std::iter::once(view))?;
+            state_sources::BindingSelection::new(reservation, &[], std::iter::once(view))?;
             if !target.as_path().starts_with(view.display_root().as_path()) {
                 return Err(RepositoryWorkspaceError::InvalidPath);
             }
         } else if !target
             .as_path()
-            .starts_with(self.reservation.display_root().as_path())
+            .starts_with(reservation.display_root().as_path())
         {
             return Err(RepositoryWorkspaceError::InvalidPath);
         }
@@ -499,6 +502,19 @@ impl RepositoryWorkspaceTranscript {
         index: usize,
         operation: RepositoryWorkspaceOperation,
     ) -> Result<RepositoryWorkspaceRequest, RepositoryWorkspaceError> {
+        let predecessor = self.validate_request_at(index, &operation)?;
+        Ok(RepositoryWorkspaceRequest {
+            reservation: self.reservation.clone(),
+            index,
+            predecessor: predecessor.clone(),
+            operation,
+        })
+    }
+    fn validate_request_at(
+        &self,
+        index: usize,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<&Arc<RepositoryWorkspaceState>, RepositoryWorkspaceError> {
         operation.validate()?;
         let predecessor = if index == 0 {
             &self.initial
@@ -512,7 +528,7 @@ impl RepositoryWorkspaceTranscript {
         if index > self.records.len() {
             return Err(RepositoryWorkspaceError::WrongIndex);
         }
-        let path = match &operation {
+        let path = match operation {
             RepositoryWorkspaceOperation::File { path, .. }
             | RepositoryWorkspaceOperation::Template { path, .. }
             | RepositoryWorkspaceOperation::Symlink { path, .. }
@@ -542,7 +558,7 @@ impl RepositoryWorkspaceTranscript {
                 return Err(RepositoryWorkspaceError::StateLimit);
             }
         }
-        if let RepositoryWorkspaceOperation::Execute(execute) = &operation {
+        if let RepositoryWorkspaceOperation::Execute(execute) = operation {
             execute.read_views().validate_for(&self.reservation)?;
             let cwd = execute.working_directory();
             if cwd.namespace()
@@ -603,14 +619,8 @@ impl RepositoryWorkspaceTranscript {
             // Check ALL retained history, not just the latest body lengths.
             self.retention.check(self.reservation.limits, true)?;
         }
-        let request = RepositoryWorkspaceRequest {
-            reservation: self.reservation.clone(),
-            index,
-            predecessor: predecessor.clone(),
-            operation,
-        };
-        request.validate_symlink()?;
-        Ok(request)
+        RepositoryWorkspaceRequest::validate_symlink(&self.reservation, operation)?;
+        Ok(predecessor)
     }
     pub fn replay(
         &self,
@@ -1696,6 +1706,35 @@ impl RepositoryWorkspaceEpoch {
         index: usize,
         operation: RepositoryWorkspaceOperation,
     ) -> Result<RepositoryWorkspaceRequest, RepositoryWorkspaceError> {
+        let (slot, transcript) = self.request_transcript(reservation)?;
+        self.validate_request_admission(slot, transcript, index, &operation)?;
+        transcript.request_at(index, operation)
+    }
+
+    /// Validate a fresh frontier request borrowing this epoch's exact state.
+    /// A replay or equal foreign predecessor still needs ordinary comparison.
+    #[doc(hidden)]
+    pub fn validate_borrowed_next_request(
+        &self,
+        request: &RepositoryWorkspaceRequest,
+    ) -> Result<bool, RepositoryWorkspaceError> {
+        let Ok((slot, transcript)) = self.request_transcript(request.reservation()) else {
+            return Ok(false);
+        };
+        if request.index() != transcript.records().len()
+            || !Arc::ptr_eq(request.predecessor(), transcript.current())
+        {
+            return Ok(false);
+        }
+        self.validate_request_admission(slot, transcript, request.index(), request.operation())?;
+        transcript.validate_request_at(request.index(), request.operation())?;
+        Ok(true)
+    }
+
+    fn request_transcript(
+        &self,
+        reservation: &RepositoryWorkspaceReservation,
+    ) -> Result<(usize, &RepositoryWorkspaceTranscript), RepositoryWorkspaceError> {
         let active = self
             .active
             .as_ref()
@@ -1705,9 +1744,18 @@ impl RepositoryWorkspaceEpoch {
             .iter()
             .position(|t| t.reservation.as_ref() == reservation)
             .ok_or(RepositoryWorkspaceError::ForeignReservation)?;
-        let transcript = &active.transcripts[slot];
+        Ok((slot, &active.transcripts[slot]))
+    }
+
+    fn validate_request_admission(
+        &self,
+        slot: usize,
+        transcript: &RepositoryWorkspaceTranscript,
+        index: usize,
+        operation: &RepositoryWorkspaceOperation,
+    ) -> Result<(), RepositoryWorkspaceError> {
         if index == transcript.records.len()
-            && matches!(&operation, RepositoryWorkspaceOperation::Execute(_))
+            && matches!(operation, RepositoryWorkspaceOperation::Execute(_))
         {
             self.check_new_execute()?;
             let (_, process_limit) = self.remaining_budget(Some(slot))?;
@@ -1715,7 +1763,7 @@ impl RepositoryWorkspaceEpoch {
                 return Err(RepositoryWorkspaceError::RetentionLimit);
             }
         }
-        transcript.request_at(index, operation)
+        Ok(())
     }
     pub fn complete(
         &self,

@@ -1038,6 +1038,48 @@ fn state_versions_metadata_and_retained_bodies_have_exact_plus_one_policies() {
 }
 
 #[test]
+fn borrowed_frontier_requires_the_exact_fresh_predecessor_without_a_replay() {
+    let reservation = reservation_with(7, 11, limits());
+    let epoch = RepositoryWorkspaceEpoch::fresh(
+        reservation.workspace().clone(),
+        reservation.lease(),
+        reservation.limits(),
+    )
+    .unwrap()
+    .reserve(reservation.clone(), 0o755)
+    .unwrap();
+    let operation = RepositoryWorkspaceOperation::Exists("".into());
+    let request = epoch.request_at(&reservation, 0, operation.clone()).unwrap();
+    assert!(epoch.validate_borrowed_next_request(&request).unwrap());
+    let foreign = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755)
+        .unwrap()
+        .request(operation)
+        .unwrap();
+    assert_eq!(request, foreign);
+    assert!(!Arc::ptr_eq(request.predecessor(), foreign.predecessor()));
+    assert!(!epoch.validate_borrowed_next_request(&foreign).unwrap());
+
+    let completed = epoch
+        .complete(
+            request.clone(),
+            RepositoryWorkspaceResult::Exists(true),
+            RepositoryWorkspaceMode::Archive,
+            vec![root()],
+        )
+        .unwrap();
+    assert!(!completed.validate_borrowed_next_request(&request).unwrap());
+    let mismatch = completed
+        .request_at(&reservation, 0, RepositoryWorkspaceOperation::Exists("other".into()))
+        .unwrap();
+    assert!(Arc::ptr_eq(request.predecessor(), mismatch.predecessor()));
+    assert!(!completed.validate_borrowed_next_request(&mismatch).unwrap());
+    assert_eq!(
+        completed.transcripts().unwrap()[0].replay(&mismatch).unwrap_err(),
+        RepositoryWorkspaceError::ReplayConflict,
+    );
+}
+
+#[test]
 fn fresh_empty_revoked_epochs_reject_stale_reservations() {
     let a = RepositoryWorkspaceEpoch::fresh(
         NormalizedAbsolutePath::new("/workspace").unwrap(),
