@@ -28,27 +28,36 @@ const ADMISSION_BYTES: u64 = 64 * 1024;
 const BAZEL_GRAPH_BYTES: u64 = 12 * 1024 * 1024;
 
 fn read_bounded(path: &Path, field: &str, limit: u64) -> Vec<u8> {
-    assert!(path.is_absolute(), "{field} must be an absolute path");
+    try_read_bounded(path, field, limit).unwrap_or_else(|error| panic!("{error}"))
+}
+
+fn try_read_bounded(path: &Path, field: &str, limit: u64) -> Result<Vec<u8>, String> {
+    if !path.is_absolute() {
+        return Err(format!("{field} must be an absolute path"));
+    }
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)
-        .unwrap_or_else(|error| panic!("opening {field}: {error}"));
+        .map_err(|error| format!("opening {field}: {error}"))?;
     let metadata = file
         .metadata()
-        .unwrap_or_else(|error| panic!("reading {field} metadata: {error}"));
-    assert!(
-        metadata.is_file() && (1..=limit).contains(&metadata.len()),
-        "{field} must be a nonempty regular file at most {limit} bytes"
-    );
+        .map_err(|error| format!("reading {field} metadata: {error}"))?;
+    if !metadata.is_file() || !(1..=limit).contains(&metadata.len()) {
+        return Err(format!(
+            "{field} must be a nonempty regular file at most {limit} bytes"
+        ));
+    }
     let mut bytes = vec![0; metadata.len() as usize];
     file.read_exact(&mut bytes)
-        .unwrap_or_else(|error| panic!("reading {field}: {error}"));
+        .map_err(|error| format!("reading {field}: {error}"))?;
     let trailing = file
         .read(&mut [0])
-        .unwrap_or_else(|error| panic!("checking {field} EOF: {error}"));
-    assert_eq!(trailing, 0, "{field} grew after the metadata check");
-    bytes
+        .map_err(|error| format!("checking {field} EOF: {error}"))?;
+    if trailing != 0 {
+        return Err(format!("{field} grew after the metadata check"));
+    }
+    Ok(bytes)
 }
 
 fn string<'a>(fixture: &'a Value, field: &str) -> &'a str {
@@ -118,7 +127,47 @@ fn installed_bootstrap_bazel_graph_refuses_changed_bytes() {
 #[test]
 #[should_panic(expected = "bazel_graph_sha256 must be a string")]
 fn installed_bootstrap_bazel_graph_requires_captured_sha256() {
-    drop(bazel_graph(&serde_json::json!({ "production_edge_profile": "installed_bootstrap" })));
+    drop(bazel_graph(
+        &serde_json::json!({ "production_edge_profile": "installed_bootstrap" }),
+    ));
+}
+
+pub(super) fn bazel_file_write_text(fixture: &Value) -> Option<Result<Vec<u8>, String>> {
+    fixture.get("bazel_file_write_text").map(|value| {
+        let fields = value
+            .as_object()
+            .ok_or("invalid Bazel FileWrite witness manifest")?;
+        if fixture["production_edge_profile"].as_str() != Some("installed_bootstrap")
+            || fixture["compare_file_write_fields"].as_bool() != Some(true)
+            || fields.len() != 5
+            || value["scope"].as_str() != Some("installed_bootstrap_file_write_v1")
+            || value["configuration_flags"].as_array().is_none()
+            || value["configuration_flags"] != fixture["configuration_flags"]
+            || value["bazel_graph_sha256"].as_str().is_none()
+            || value["bazel_graph_sha256"] != fixture["bazel_graph_sha256"]
+        {
+            return Err("Bazel FileWrite witness differs from the protected graph scope".into());
+        }
+        let mut expected = [0; 32];
+        let digest = value["sha256"]
+            .as_str()
+            .ok_or("missing Bazel FileWrite text digest")?;
+        hex::decode_to_slice(digest, &mut expected)
+            .map_err(|_| "invalid Bazel FileWrite text digest")?;
+        let path = value["path"]
+            .as_str()
+            .ok_or("missing Bazel FileWrite text path")?;
+        let bytes = try_read_bounded(
+            Path::new(path),
+            "Bazel FileWrite text",
+            super::file_write_text::MAX_BYTES as u64,
+        )?;
+        let actual: [u8; 32] = Sha256::digest(&bytes).into();
+        if actual != expected {
+            return Err("Bazel FileWrite text SHA-256 differs from the fixture".into());
+        }
+        Ok(bytes)
+    })
 }
 
 pub(super) fn prepared_aquery(

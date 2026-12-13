@@ -17,6 +17,9 @@ mod declared_args;
 #[path = "aquery_edges.rs"]
 mod edges;
 #[cfg(feature = "installed-cquery-diagnostic")]
+#[path = "aquery_file_write_text.rs"]
+mod file_write_text;
+#[cfg(feature = "installed-cquery-diagnostic")]
 #[path = "aquery_edge_fixture.rs"]
 mod fixture;
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -238,12 +241,17 @@ fn installed_production_generated_edges() {
             coordinates: None,
         });
     let mut bazel_tokens = edges::ConfigurationTokens::default();
+    let file_write_text = fixture::bazel_file_write_text(&fixture);
+    let file_write_text = file_write_text
+        .as_ref()
+        .map(|bytes| bytes.as_ref().map(Vec::as_slice).map_err(String::as_str));
     let (bazel_graph, manifest, file_writes) = bazel::collect_bazel_file_fields(
         &fixture::bazel_graph(&fixture),
         bootstrap.then_some(&mut bazel_tokens),
         compare_manifest,
         compare_file_write,
         bazel_crate_root.as_mut(),
+        file_write_text,
     )
     .unwrap();
     assert!(
@@ -360,12 +368,13 @@ fn compare_literal_file_write_fields(
                 "matched": false,
                 "error": error,
                 "bazel_action": ordinal,
-                "slug_action": counterparts.get(ordinal),
+                "slug_action": ordinal.and_then(|ordinal| counterparts.get(ordinal)),
             }));
         }
     };
     let mut by_counterpart = BTreeMap::new();
-    for (ordinal, fields) in captures {
+    let includes_empty = captures.includes_empty;
+    for (ordinal, fields) in captures.fields {
         let right = *counterparts
             .get(ordinal)
             .ok_or("Bazel FileWrite lacks a paired action")?;
@@ -387,7 +396,7 @@ fn compare_literal_file_write_fields(
         else {
             continue;
         };
-        if spec.mnemonic() != "FileWrite" || content.is_empty() {
+        if spec.mnemonic() != "FileWrite" || (content.is_empty() && !includes_empty) {
             continue;
         }
         let view = ConfiguredActionView::from_configured_action(action)?;
@@ -397,7 +406,7 @@ fn compare_literal_file_write_fields(
         }
         let fields = by_counterpart.remove(&ordinal);
         let comparison = fields.as_ref().map_or_else(
-            || Err("a nonempty Slug FileWrite has no paired Bazel content"),
+            || Err("a Slug literal FileWrite has no paired Bazel content"),
             |fields| fields.compare(content, *is_executable, view.execution_platform().label()),
         );
         if let Err(error) = comparison {
@@ -420,12 +429,12 @@ fn compare_literal_file_write_fields(
         }
     }
     if count == 0 || !by_counterpart.is_empty() {
-        return Err("Bazel and Slug lack a complete nonempty literal FileWrite pairing".into());
+        return Err("Bazel and Slug lack a complete literal FileWrite pairing".into());
     }
     Ok(serde_json::json!({
         "matched": true,
         "mnemonic": "FileWrite",
-        "scope": "nonempty scalar content",
+        "scope": if includes_empty { "scalar content" } else { "nonempty scalar content" },
         "paired_actions": count,
         "action_key_compared": false,
         "action_key_deferral": "FileWrite exact Bazel ActionKey projection is deferred to M9",

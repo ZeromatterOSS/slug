@@ -30,6 +30,8 @@ use super::edges::SourcePaths;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::edges::SourceSymlink;
 #[cfg(feature = "installed-cquery-diagnostic")]
+use super::file_write_text;
+#[cfg(feature = "installed-cquery-diagnostic")]
 use super::inventory;
 #[cfg(feature = "installed-cquery-diagnostic")]
 use super::repo_mapping;
@@ -391,7 +393,7 @@ fn metered_artifact_components<'a>(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
-fn bazel_owner_label(label: &str) -> String {
+pub(super) fn bazel_owner_label(label: &str) -> String {
     // ActionGraphDump uses Label.toString(), which omits the main repo's
     // canonical prefix. There is no mapping for other spellings here.
     if label.starts_with("//") {
@@ -594,7 +596,7 @@ pub(super) fn collect_bazel_repo_mapping(
     configuration_tokens: Option<&mut ConfigurationTokens>,
 ) -> Result<(EdgeGraph, RepoMappingCapture), String> {
     let (graph, manifest, _) =
-        collect_bazel_file_fields(bytes, configuration_tokens, true, false, None)?;
+        collect_bazel_file_fields(bytes, configuration_tokens, true, false, None, None)?;
     Ok((
         graph,
         manifest.expect("repository mapping capture requested"),
@@ -602,7 +604,19 @@ pub(super) fn collect_bazel_repo_mapping(
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
-pub(super) type FileWriteCapture = Result<BTreeMap<usize, FileWriteFields>, (usize, String)>;
+pub(super) type FileWriteCapture = Result<LiteralFileWrites, (Option<usize>, String)>;
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+pub(super) struct LiteralFileWrites {
+    pub(super) fields: BTreeMap<usize, FileWriteFields>,
+    pub(super) includes_empty: bool,
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+struct FileWriteObservation<'a> {
+    capture: FileWriteCapture,
+    text: Option<file_write_text::FileWriteText<'a>>,
+}
 
 #[cfg(feature = "installed-cquery-diagnostic")]
 pub(super) struct FileWriteFields {
@@ -645,6 +659,7 @@ pub(super) fn collect_bazel_file_fields(
     compare_manifest: bool,
     compare_file_write: bool,
     crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
+    file_write_text: Option<Result<&[u8], &str>>,
 ) -> Result<
     (
         EdgeGraph,
@@ -654,7 +669,29 @@ pub(super) fn collect_bazel_file_fields(
     String,
 > {
     let mut manifest = None;
-    let mut file_write = compare_file_write.then(|| Ok(BTreeMap::new()));
+    let mut file_write = (compare_file_write || file_write_text.is_some()).then(|| {
+        let text = file_write_text
+            .map(|bytes| {
+                let bytes = bytes.map_err(str::to_owned)?;
+                file_write_text::FileWriteText::parse(bytes).map_err(str::to_owned)
+            })
+            .transpose();
+        let (text, capture) = match text {
+            Ok(text) if compare_file_write => {
+                let capture = Ok(LiteralFileWrites {
+                    fields: BTreeMap::new(),
+                    includes_empty: text.is_some(),
+                });
+                (text, capture)
+            }
+            Ok(_) => (
+                None,
+                Err((None, "Bazel FileWrite witness was not requested".into())),
+            ),
+            Err(error) => (None, Err((None, error))),
+        };
+        FileWriteObservation { capture, text }
+    });
     let (graph, _) = collect_bazel_projection(
         bytes,
         false,
@@ -665,7 +702,85 @@ pub(super) fn collect_bazel_file_fields(
     )?;
     let manifest = compare_manifest
         .then(|| manifest.unwrap_or_else(|| Err("Bazel root repository mapping is absent".into())));
+    let file_write = file_write.map(|observation| {
+        if observation.text.is_some_and(|text| !text.is_complete()) && observation.capture.is_ok() {
+            Err((None, "unknown or excess Bazel FileWrite text row".into()))
+        } else {
+            observation.capture
+        }
+    });
     Ok((graph, manifest, file_write))
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+fn join_file_write_text(
+    raw: &Value,
+    index: &BazelGraph<'_>,
+    owner: &str,
+    rows: &mut file_write_text::FileWriteText<'_>,
+    work_left: &mut usize,
+) -> Result<Option<String>, String> {
+    let [sole] = self::rows(raw, "outputIds")? else {
+        return Err("Bazel FileWrite text join requires a sole output".into());
+    };
+    let output = id(sole)?;
+    if optional_id(raw, "primaryOutputId")? != Some(output) {
+        return Err("Bazel FileWrite text join requires the primary output ID".into());
+    }
+    let artifact = lookup(&index.artifacts, output, "artifact")?;
+    if flag(artifact, "isTreeArtifact")? {
+        return Err("Bazel FileWrite text join requires a regular output".into());
+    }
+    let path = metered_artifact_components(
+        &index.fragments,
+        id(&artifact["pathFragmentId"])?,
+        inventory::MAX_PATH_BYTES,
+        || debit(work_left, 1, "Bazel FileWrite text join path work limit"),
+    )?
+    .join("/");
+    let row = rows
+        .take(owner, &path)
+        .ok_or("missing or ambiguous Bazel FileWrite text counterpart")?;
+    let config = optional_id(raw, "configurationId")?
+        .ok_or("Bazel FileWrite text join requires a configuration ID")?;
+    let config = lookup(&index.configs, config, "configuration")?;
+    let mut checksum = [0; 32];
+    let raw_checksum = text(config, "checksum")?;
+    if raw_checksum.bytes().any(|byte| byte.is_ascii_uppercase())
+        || hex::decode_to_slice(raw_checksum, &mut checksum).is_err()
+        || row.configuration != text(config, "mnemonic")?
+        || row.key != text(raw, "actionKey")?
+    {
+        return Err("Bazel FileWrite text configuration or ActionKey differs".into());
+    }
+    let platform = raw
+        .get("executionPlatform")
+        .map(|value| {
+            let label = value
+                .as_str()
+                .ok_or("invalid Bazel FileWrite jsonproto execution platform")?;
+            file_write_text::label(label)
+        })
+        .transpose()?;
+    if platform != row.platform {
+        return Err("Bazel FileWrite text execution platform differs".into());
+    }
+    let body = raw
+        .get("fileContents")
+        .map(|_| text(raw, "fileContents"))
+        .transpose()?;
+    let executable = flag(raw, "isExecutable")?;
+    let Some((encoded, text_executable)) = row.contents else {
+        if body.is_some_and(|body| !body.is_empty()) || executable {
+            return Err("Bazel FileWrite text omits expected provider facts".into());
+        }
+        return Ok(None);
+    };
+    let decoded = file_write_text::decode_body(encoded)?;
+    if body.unwrap_or("") != decoded || executable != text_executable {
+        return Err("Bazel FileWrite text provider body or mode differs".into());
+    }
+    Ok(Some(decoded))
 }
 
 #[cfg(feature = "installed-cquery-diagnostic")]
@@ -673,16 +788,20 @@ fn capture_file_write(
     raw: &Value,
     artifacts: &Index<'_>,
     bytes_left: &mut usize,
+    witnessed_contents: Option<&str>,
 ) -> Result<Option<FileWriteFields>, String> {
-    if raw.get("fileContents").is_none() {
-        return Ok(None);
-    }
-    let contents = text(raw, "fileContents")?;
-    // The pinned printer can omit a default empty string. This slice requires
-    // nonempty provider evidence, which excludes same-mnemonic Args writes.
-    if contents.is_empty() {
-        return Ok(None);
-    }
+    let contents = match witnessed_contents {
+        Some(contents) => contents,
+        None if raw.get("fileContents").is_some() => {
+            let contents = text(raw, "fileContents")?;
+            if contents.is_empty() {
+                return Ok(None);
+            }
+            contents
+        }
+        // Without text an omitted default string does not prove a literal.
+        None => return Ok(None),
+    };
     let [sole] = rows(raw, "outputIds")? else {
         return Err("Bazel literal FileWrite requires a sole output".into());
     };
@@ -761,7 +880,7 @@ fn collect_bazel_projection(
     capture_cargo: bool,
     configuration_tokens: Option<&mut ConfigurationTokens>,
     mut manifest: Option<&mut Option<RepoMappingCapture>>,
-    mut file_write: Option<&mut FileWriteCapture>,
+    mut file_write: Option<&mut FileWriteObservation<'_>>,
     mut crate_root: Option<&mut rustc_crate_root::BazelCapture<'_>>,
 ) -> Result<
     (
@@ -920,6 +1039,7 @@ fn collect_bazel_projection(
     let mut membership_storage = MembershipStorage::default();
     let mut capture = None;
     let mut file_write_bytes_left = 1 << 20;
+    let mut file_write_work_left = 65_536;
     for (ordinal, (raw, action)) in originals.iter().copied().zip(&mut actions).enumerate() {
         let raw_inputs = bounded_input_artifacts(
             raw,
@@ -1052,14 +1172,32 @@ fn collect_bazel_projection(
         }
         if let Some(file_write) = file_write.as_deref_mut()
             && action.family == "FileWrite"
-            && let Ok(fields) = file_write
+            && let Ok(fields) = &mut file_write.capture
         {
-            match capture_file_write(raw, &index.artifacts, &mut file_write_bytes_left) {
+            let captured = if let Some(text) = file_write.text.as_mut() {
+                join_file_write_text(raw, &index, &action.owner, text, &mut file_write_work_left)
+                    .and_then(|contents| {
+                        contents
+                            .map(|contents| {
+                                capture_file_write(
+                                    raw,
+                                    &index.artifacts,
+                                    &mut file_write_bytes_left,
+                                    Some(&contents),
+                                )
+                            })
+                            .transpose()
+                            .map(Option::flatten)
+                    })
+            } else {
+                capture_file_write(raw, &index.artifacts, &mut file_write_bytes_left, None)
+            };
+            match captured {
                 Ok(Some(captured)) => {
-                    fields.insert(ordinal, captured);
+                    fields.fields.insert(ordinal, captured);
                 }
                 Ok(None) => (),
-                Err(error) => *file_write = Err((ordinal, error)),
+                Err(error) => file_write.capture = Err((Some(ordinal), error)),
             }
         }
         if capture_cargo
@@ -1617,7 +1755,7 @@ fn bazel_literal_file_write_rejects_changes_at_the_same_primary_output() {
         "executionPlatform": "//:platform", "actionKey": "bazel-file-write-key",
     });
     let platform = slug_identity_v2::CanonicalLabel::parse("@@//:platform").unwrap();
-    let read = |raw: &Value| capture_file_write(raw, &artifacts, &mut 128).unwrap();
+    let read = |raw: &Value| capture_file_write(raw, &artifacts, &mut 128, None).unwrap();
     assert!(
         read(&original)
             .unwrap()
@@ -1658,12 +1796,69 @@ fn invalid_bazel_file_write_payload_preserves_the_declared_graph() {
     });
     let bytes = serde_json::to_vec(&graph).unwrap();
     let (declarations, _, fields) =
-        collect_bazel_file_fields(&bytes, None, false, true, None).unwrap();
+        collect_bazel_file_fields(&bytes, None, false, true, None, None).unwrap();
     assert_eq!(declarations.actions.len(), 1);
     assert_eq!(declarations.actions[0].owner, "@@//:write");
     assert!(
-        matches!(fields, Some(Err((0, error))) if error == "invalid Bazel fileContents string")
+        matches!(fields, Some(Err((Some(0), error))) if error == "invalid Bazel fileContents string")
     );
+}
+
+#[cfg(feature = "installed-cquery-diagnostic")]
+#[test]
+fn bazel_file_write_empty_text_must_join_the_exact_json_action() {
+    let path = "bazel-out/opt/bin/output";
+    let key = "1".repeat(64);
+    let graph = serde_json::json!({
+        "actions": [{
+            "targetId": 1, "configurationId": 1, "mnemonic": "FileWrite",
+            "outputIds": [1], "primaryOutputId": 1, "actionKey": key,
+            "executionPlatform": "//:platform"
+        }],
+        "targets": [{"id": 1, "label": "//:write"}],
+        "configuration": [{"id": 1, "checksum": "2".repeat(64), "mnemonic": "opt"}],
+        "artifacts": [{"id": 1, "pathFragmentId": 4}],
+        "pathFragments": [
+            {"id": 1, "label": "bazel-out"},
+            {"id": 2, "label": "opt", "parentId": 1},
+            {"id": 3, "label": "bin", "parentId": 2},
+            {"id": 4, "label": "output", "parentId": 3}
+        ]
+    });
+    let graph = serde_json::to_vec(&graph).unwrap();
+    let key = "1".repeat(64);
+    let read = |text: &str| {
+        let (edges, _, fields) =
+            collect_bazel_file_fields(&graph, None, false, true, None, Some(Ok(text.as_bytes())))
+                .unwrap();
+        assert_eq!(edges.actions.len(), 1);
+        fields.unwrap()
+    };
+    let empty = file_write_text::control_row(
+        path,
+        &key,
+        "  IsExecutable: false\n  FileWriteContents: []\n",
+    );
+    let fields = read(&empty).unwrap();
+    assert!(fields.includes_empty);
+    assert_eq!(fields.fields[&0].contents(), "");
+    let absent = file_write_text::control_row(path, &key, "");
+    assert!(read(&absent).unwrap().fields.is_empty());
+    for invalid in [
+        empty.replace(&key, &"3".repeat(64)),
+        empty.replace("Configuration: opt", "Configuration: fastbuild"),
+        empty.replace("Target: @@//:write", "Target: @@//:foreign"),
+        empty.replace(path, "bazel-out/opt/bin/foreign"),
+        empty.replace("IsExecutable: false", "IsExecutable: true"),
+        empty.replace("FileWriteContents: []", "FileWriteContents: [YQ==]"),
+        format!(
+            "{}{}",
+            empty,
+            file_write_text::control_row("foreign", &key, "")
+        ),
+    ] {
+        assert!(read(&invalid).is_err());
+    }
 }
 
 #[test]
@@ -1729,7 +1924,7 @@ fn bazel_rustc_crate_root_refuses_another_input_id_at_the_same_path() {
         witness: &witness,
         coordinates: None,
     };
-    collect_bazel_file_fields(&bytes, None, false, false, Some(&mut capture)).unwrap();
+    collect_bazel_file_fields(&bytes, None, false, false, Some(&mut capture), None).unwrap();
     assert_eq!(
         capture.coordinates,
         Some(rustc_crate_root::Coordinates {
@@ -1740,7 +1935,7 @@ fn bazel_rustc_crate_root_refuses_another_input_id_at_the_same_path() {
     );
     let alternate = with_another_bazel_input_id(&bytes, "app/slug_cli_v2/bootstrap_main.rs");
     capture.coordinates = None;
-    let error = collect_bazel_file_fields(&alternate, None, false, false, Some(&mut capture))
+    let error = collect_bazel_file_fields(&alternate, None, false, false, Some(&mut capture), None)
         .err()
         .unwrap();
     assert_eq!(
