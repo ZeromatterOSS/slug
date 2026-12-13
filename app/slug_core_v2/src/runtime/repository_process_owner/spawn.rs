@@ -1202,7 +1202,7 @@ mod metadata_budget_tests {
         ));
 
         let fixed = SPARSE_METADATA_CONTROL_BYTES;
-        assert_eq!(fixed, 702_464);
+        assert_eq!(fixed + wire::MOUNTINFO_BYTES, 702_464);
         let mut credit = bank
             .reserve_process_temporary(fixed, CONTROL_FDS, mode)
             .unwrap();
@@ -1270,7 +1270,24 @@ mod metadata_budget_tests {
         drop(one);
         let scratch = bank.reserve(quote, 0, 0).unwrap();
         assert_eq!(bank.snapshot().retained_bytes, LIMIT);
-        drop((scratch, exact_fill, argv, wire, mirror, plan, inherited, captures, credit));
+        drop((scratch, exact_fill, argv, wire, mirror));
+
+        let slab = wire::ProcMountQuote::from_words([2, 20, 7, 1, 2, 3, 4, 0]).unwrap();
+        let used = bank.snapshot().retained_bytes;
+        let tight = bank
+            .reserve(LIMIT - used - slab.slab_bytes(), 0, 0)
+            .unwrap();
+        let one = bank.reserve(1, 0, 0).unwrap();
+        assert!(matches!(
+            bank.reserve(slab.slab_bytes(), 0, 0),
+            Err(PhysicalRootError::ResourceLimit {
+                bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+            }) if used + requested == limit + 1 && requested == slab.slab_bytes() as u64
+        ));
+        drop(one);
+        let admitted = bank.reserve(slab.slab_bytes(), 0, 0).unwrap();
+        assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        drop((admitted, tight, plan, inherited, captures, credit));
 
         let boundary = bank.reserve(HEADROOM - fixed, 0, 0).unwrap();
         let excess = bank.reserve(1, 0, 0).unwrap();

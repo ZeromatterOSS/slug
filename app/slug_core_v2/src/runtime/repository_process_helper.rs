@@ -28,8 +28,6 @@ mod selected_workspace;
 #[path = "repository_process_helper/setup.rs"]
 mod setup;
 
-pub(in crate::runtime::repository_physical_root) const PROC_MOUNT_HEAP_BYTES: usize =
-    setup::PROC_MOUNT_HEAP_BYTES;
 pub(in crate::runtime::repository_physical_root) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize =
     setup::PRIOR_PROC_MOUNT_HEAP_BYTES;
 #[path = "repository_process_helper/supervisor.rs"]
@@ -175,7 +173,12 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
     send(plan, Kind::Hello, [0; 8], &[pidfd.as_fd()])?;
     // Receipt of the sender's packet is not acceptance. No setup mutation or
     // selected-root creation occurs until the worker has retained this pidfd.
-    receive(plan, Kind::HelloAck, 0, deadline)?;
+    let (ack, _) = receive_frame(plan, Kind::HelloAck, 0, deadline)?;
+    let quoted_proc = match ack.words {
+        [0, 0, 0, 0, 0, 0, 0, 0] => false,
+        [1, 0, 0, 0, 0, 0, 0, 0] if plan.mode.metadata_plan() => true,
+        _ => return Err(invalid(8)),
+    };
     drop(pidfd);
 
     // The outer worker pays the complete plan/setup allowance before spawning.
@@ -199,9 +202,14 @@ fn run_checked(plan: &RunPlan) -> Result<()> {
         deadline + Duration::from_secs(2),
     )
     .map_err(|_| invalid(1))?;
-    setup::host_view(plan)?;
+    let proc_quote = setup::host_view(plan, quoted_proc, deadline)?;
     setup::mountpoint(plan)?;
-    send(plan, Kind::Ready, [0; 8], &[])?;
+    send(
+        plan,
+        Kind::Ready,
+        proc_quote.map_or([0; 8], wire::ProcMountQuote::words),
+        &[],
+    )?;
     if plan.mode == RunMode::PackArchiveReadGroup {
         return pack_archive_read_group(plan, deadline);
     }

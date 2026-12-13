@@ -2,9 +2,11 @@
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 
+use sha2::Digest;
+use sha2::Sha256;
+
 use super::*;
-const MOUNTINFO_BYTES: usize = 256 * 1024;
-const MOUNT_PATH_BYTES: usize = 4096;
+use wire::{MOUNTINFO_BYTES, MOUNT_PATH_BYTES, PROC_MOUNT_ROW_BYTES, ProcMountQuote};
 const MOUNT_PATH_WIRE_BYTES: usize = 4 * MOUNT_PATH_BYTES;
 
 pub(super) fn single_thread() -> Result<()> {
@@ -133,7 +135,11 @@ fn top(name: &CStr) -> Result<CString> {
     cpath(&bytes)
 }
 
-pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
+pub(super) fn host_view(
+    plan: &RunPlan,
+    quoted_proc: bool,
+    deadline: Instant,
+) -> Result<Option<ProcMountQuote>> {
     // No propagation from a concurrent Host mount may enter after inventory.
     checked(3, unsafe {
         libc::mount(
@@ -228,7 +234,7 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
     if seen != plan.mirrors.len() {
         return Err(invalid(3));
     }
-    protect_proc()?;
+    let quote = protect_proc(quoted_proc.then_some((plan, deadline)))?;
     devices()?;
     attributes(c"/tmp", true, NOSUID | NODEV, 0)?;
     // Source Host pins are setup-only and must not survive READY. No target
@@ -241,24 +247,22 @@ pub(super) fn host_view(plan: &RunPlan) -> Result<()> {
             0u32,
         )
     } as i32)?;
-    Ok(())
+    Ok(quote)
 }
 
 // Paths and their fixed offset/length/original-order rows share one heap
 // allocation. An accepted proc row contains at least seven field separators,
 // an ID, a dash and "proc" aside from the mount path. Decoding never expands
 // that path, and the stored row and NUL use only nine of those wire bytes.
-pub(super) const PROC_MOUNT_HEAP_BYTES: usize = MOUNTINFO_BYTES;
 // Preserve the non-proc part of the original two-table control allowance.
 pub(super) const PRIOR_PROC_MOUNT_HEAP_BYTES: usize = MOUNTINFO_BYTES
     + wire::MOUNTINFO_ROWS * (1 + size_of::<usize>() + 2 * size_of::<CString>());
 const _: () = assert!(PRIOR_PROC_MOUNT_HEAP_BYTES < 384 * 1024);
 
-const PROC_MOUNT_ROW_BYTES: usize = 8;
 type ProcMountRow = [u8; PROC_MOUNT_ROW_BYTES];
 const _: () = assert!(MOUNT_PATH_BYTES < u16::MAX as usize);
 const _: () = assert!(wire::MOUNTINFO_ROWS <= u16::MAX as usize);
-const _: () = assert!(PROC_MOUNT_HEAP_BYTES <= u32::MAX as usize);
+const _: () = assert!(MOUNTINFO_BYTES <= u32::MAX as usize);
 
 struct ProcMounts {
     bytes: Vec<u8>,
@@ -267,15 +271,16 @@ struct ProcMounts {
 }
 
 impl ProcMounts {
-    fn new() -> Result<Self> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(PROC_MOUNT_HEAP_BYTES)
-            .map_err(|_| invalid(3))?;
-        if bytes.capacity() != PROC_MOUNT_HEAP_BYTES {
+    fn new(capacity: usize) -> Result<Self> {
+        if capacity > MOUNTINFO_BYTES {
             return Err(invalid(3));
         }
-        bytes.resize(PROC_MOUNT_HEAP_BYTES, 0);
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(capacity).map_err(|_| invalid(3))?;
+        if bytes.capacity() != capacity {
+            return Err(invalid(3));
+        }
+        bytes.resize(capacity, 0);
         Ok(Self {
             bytes,
             path_bytes: 0,
@@ -290,7 +295,11 @@ impl ProcMounts {
         let path = path.to_bytes_with_nul();
         let start = self.path_bytes;
         let end = start + path.len();
-        let row_start = self.bytes.len() - (self.rows + 1) * PROC_MOUNT_ROW_BYTES;
+        let row_start = self
+            .bytes
+            .len()
+            .checked_sub((self.rows + 1) * PROC_MOUNT_ROW_BYTES)
+            .ok_or_else(|| invalid(3))?;
         if end > row_start {
             return Err(invalid(3));
         }
@@ -574,7 +583,53 @@ fn beneath(path: &[u8], parent: &[u8]) -> bool {
             .strip_prefix(parent)
             .is_some_and(|tail| tail.starts_with(b"/"))
 }
-fn protect_proc() -> Result<()> {
+fn proc_mount_quote(
+    input: impl Read,
+    private: u64,
+    mut alias: impl FnMut(&CStr) -> Result<()>,
+) -> Result<ProcMountQuote> {
+    let mut hash = Sha256::new();
+    hash.update(b"slug-proc-mount-quote-v1");
+    let mut rows = 0;
+    let mut path_bytes = 0;
+    let mut seen_private = false;
+    visit_proc_mounts(input, |id, path| {
+        let bytes = path.to_bytes_with_nul();
+        hash.update(id.to_le_bytes());
+        hash.update((bytes.len() as u16).to_le_bytes());
+        hash.update(bytes);
+        if id == private && path == c"/proc" {
+            if std::mem::replace(&mut seen_private, true) {
+                return Err(invalid(3));
+            }
+        } else {
+            rows += 1;
+            path_bytes += bytes.len();
+            alias(path)?;
+        }
+        Ok(())
+    })?;
+    if !seen_private {
+        return Err(invalid(3));
+    }
+    ProcMountQuote::new(rows, path_bytes, private, hash.finalize().into())
+        .map_err(|error| failure(3, error))
+}
+
+fn read_quoted_proc_mounts(
+    input: impl Read,
+    private: u64,
+    quote: ProcMountQuote,
+) -> Result<ProcMounts> {
+    let mut mounts = ProcMounts::new(quote.slab_bytes())?;
+    let observed = proc_mount_quote(input, private, |path| mounts.push(path))?;
+    if observed != quote {
+        return Err(invalid(3));
+    }
+    Ok(mounts)
+}
+
+fn protect_proc(grant: Option<(&RunPlan, Instant)>) -> Result<Option<ProcMountQuote>> {
     let mut own = [0u8; 32];
     let count =
         unsafe { libc::readlink(c"/proc/self".as_ptr(), own.as_mut_ptr().cast(), own.len()) };
@@ -582,19 +637,30 @@ fn protect_proc() -> Result<()> {
         return Err(invalid(3));
     }
     let private = mount_id(c"/proc")?;
-    let mut mounts = ProcMounts::new()?;
-    let mut seen_private = false;
-    visit_proc_mounts(mountinfo()?, |id, path| {
-        if id == private && path == c"/proc" {
-            seen_private = true;
-        } else {
-            mounts.push(path)?;
+    let (mut mounts, quote) = if let Some((plan, deadline)) = grant {
+        let quote = proc_mount_quote(mountinfo()?, private, |_| Ok(()))?;
+        send(plan, Kind::ProcMountQuote, quote.words(), &[])?;
+        receive_words(plan, Kind::ProcMountGrant, 0, quote.words(), deadline)?;
+        (
+            read_quoted_proc_mounts(mountinfo()?, private, quote)?,
+            Some(quote),
+        )
+    } else {
+        let mut mounts = ProcMounts::new(MOUNTINFO_BYTES)?;
+        let mut seen_private = false;
+        visit_proc_mounts(mountinfo()?, |id, path| {
+            if id == private && path == c"/proc" {
+                seen_private = true;
+            } else {
+                mounts.push(path)?;
+            }
+            Ok(())
+        })?;
+        if !seen_private {
+            return Err(invalid(3));
         }
-        Ok(())
-    })?;
-    if !seen_private {
-        return Err(invalid(3));
-    }
+        (mounts, None)
+    };
     let (paths, rows) = mounts.sorted();
     let mut kept = 0;
     for next in 0..rows.len() {
@@ -656,7 +722,7 @@ fn protect_proc() -> Result<()> {
     if mount_id(c"/proc")? != private {
         return Err(invalid(3));
     }
-    Ok(())
+    Ok(quote)
 }
 fn devices() -> Result<()> {
     let devices = [
@@ -1032,9 +1098,9 @@ mod proc_mount_stream_tests {
             .as_bytes()
             .repeat(wire::MOUNTINFO_ROWS);
         assert_eq!(input.len(), MOUNTINFO_BYTES);
-        let mut table = ProcMounts::new().unwrap();
+        let mut table = ProcMounts::new(MOUNTINFO_BYTES).unwrap();
         visit_proc_mounts(Fragmented(&input, 257, true), |_, path| table.push(path)).unwrap();
-        assert_eq!(table.bytes.capacity(), PROC_MOUNT_HEAP_BYTES);
+        assert_eq!(table.bytes.capacity(), MOUNTINFO_BYTES);
         let (paths, rows) = table.sorted();
         assert_eq!(rows.len(), wire::MOUNTINFO_ROWS);
         assert_eq!(paths.len(), rows.len() * 115);
@@ -1051,7 +1117,7 @@ mod proc_mount_stream_tests {
         assert!(visit_proc_mounts(too_many.as_slice(), |_, _| Ok(())).is_err());
 
         let original = b"2    /a/child  - proc\n3    /b  - proc\n4    /a  - proc";
-        let mut table = ProcMounts::new().unwrap();
+        let mut table = ProcMounts::new(MOUNTINFO_BYTES).unwrap();
         visit_proc_mounts(original.as_slice(), |_, path| table.push(path)).unwrap();
         let (paths, rows) = table.sorted();
         assert_eq!(
@@ -1060,6 +1126,45 @@ mod proc_mount_stream_tests {
         );
         assert!(proc_mount_covers(paths, &rows[1], b"/a/child"));
         assert!(!proc_mount_covers(paths, &rows[1], b"/ab/child"));
+    }
+
+    #[test]
+    fn quoted_proc_mount_slab_refuses_equal_extent_drift_and_short_claims() {
+        const PRIVATE: &[u8] = b"7 0 0 / /proc rw - proc proc rw\n";
+        const FIRST: &[u8] = b"8 0 0 / /run/left rw - proc proc rw\n";
+        const SECOND: &[u8] = b"9 0 0 / /run/west rw - proc proc rw\n";
+        let input = [PRIVATE, FIRST, SECOND].concat();
+        let quote = proc_mount_quote(Fragmented(&input, 3, true), 7, |_| Ok(())).unwrap();
+        let path_bytes =
+            c"/run/left".to_bytes_with_nul().len() + c"/run/west".to_bytes_with_nul().len();
+        assert_eq!(quote.slab_bytes(), path_bytes + 2 * PROC_MOUNT_ROW_BYTES);
+        assert_eq!(ProcMountQuote::from_words(quote.words()).unwrap(), quote);
+        let mut verified = read_quoted_proc_mounts(&input[..], 7, quote).unwrap();
+        assert_eq!(verified.bytes.capacity(), quote.slab_bytes());
+        assert_eq!(verified.sorted().1.len(), 2);
+
+        let drift = [PRIVATE, SECOND, FIRST].concat();
+        assert_eq!(drift.len(), input.len());
+        assert!(read_quoted_proc_mounts(&drift[..], 7, quote).is_err());
+        let mut short = quote.words();
+        short[1] -= 1;
+        let short = ProcMountQuote::from_words(short).unwrap();
+        assert!(read_quoted_proc_mounts(&input[..], 7, short).is_err());
+        let mut foreign = quote.words();
+        foreign[7] = 1;
+        assert!(ProcMountQuote::from_words(foreign).is_err());
+        assert!(proc_mount_quote(&input[..], 6, |_| Ok(())).is_err());
+
+        let empty = proc_mount_quote(PRIVATE, 7, |_| Ok(())).unwrap();
+        assert_eq!(empty.slab_bytes(), 0);
+        assert_eq!(
+            read_quoted_proc_mounts(PRIVATE, 7, empty)
+                .unwrap()
+                .bytes
+                .capacity(),
+            0
+        );
+        assert!(read_quoted_proc_mounts(&input[..], 7, empty).is_err());
     }
 
     #[test]

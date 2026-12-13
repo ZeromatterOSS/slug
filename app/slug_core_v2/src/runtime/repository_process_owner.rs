@@ -168,14 +168,13 @@ const THREAD_STACK: usize = 256 * 1024;
 const FIXED_CONTROL_BYTES: usize = 512 * 1024;
 const POST_REAP_CONTROL_BYTES: usize = THREAD_STACK + FIXED_CONTROL_BYTES;
 const PRIOR_PROC_HEAP_BYTES: usize = super::mount_lease::helper::PRIOR_PROC_MOUNT_HEAP_BYTES;
-const PROC_HEAP_BYTES: usize = super::mount_lease::helper::PROC_MOUNT_HEAP_BYTES;
 // Keep the full previous non-proc residual, including worker/oneshot control,
 // fixed helper scaffolding, and short paths. The mirror tables/pins, mode
 // wire, argv, spawn action peak, and stream capture have independent charges.
 const METADATA_CONTROL_RESIDUAL_BYTES: usize = FIXED_CONTROL_BYTES - PRIOR_PROC_HEAP_BYTES;
 const _: () = assert!(METADATA_CONTROL_RESIDUAL_BYTES >= 128 * 1024);
-const SPARSE_METADATA_CONTROL_BYTES: usize =
-    THREAD_STACK + METADATA_CONTROL_RESIDUAL_BYTES + PROC_HEAP_BYTES;
+// The child obtains a separate exact proc slab debit before allocation.
+const SPARSE_METADATA_CONTROL_BYTES: usize = THREAD_STACK + METADATA_CONTROL_RESIDUAL_BYTES;
 
 fn control_bytes(mode: RunMode) -> usize {
     POST_REAP_CONTROL_BYTES + mode.plan_retained_bytes()
@@ -882,6 +881,7 @@ struct Driver<L: ProcessLaunch> {
     credit: resources::ResourceCredit,
     selected_broker: Option<selected_broker::SelectedBroker>,
     helper_mirrors: Option<resources::ResourceCredit>,
+    proc_slab: Option<(wire::ProcMountQuote, resources::ResourceCredit)>,
     monitor_mirrors: Option<resources::ResourceCredit>,
 }
 impl<L: ProcessLaunch> Drop for Driver<L> {
@@ -905,6 +905,7 @@ impl<L: ProcessLaunch> Drop for Driver<L> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Hello,
+    ProcMountQuote,
     Ready,
     Successor,
     AfterQuota,
@@ -983,6 +984,7 @@ fn drive<L: ProcessLaunch>(
         credit,
         selected_broker: None,
         helper_mirrors: None,
+        proc_slab: None,
         monitor_mirrors: None,
     };
     let attempt_nonce = nonce()?;
@@ -1032,6 +1034,7 @@ fn drive<L: ProcessLaunch>(
         interval.finish();
     }
     let mut control_bytes = POST_REAP_CONTROL_BYTES;
+    let mut quote_proc = false;
     if let Some(paths) = metadata_paths {
         if stop.load(Ordering::Acquire) {
             return Err(PhysicalRootError::Inactive);
@@ -1041,6 +1044,7 @@ fn drive<L: ProcessLaunch>(
             match spawn::closed_metadata_plan_bytes(paths, &rows, platform.launcher_path()) {
                 Some(allowance) => {
                     control_bytes = SPARSE_METADATA_CONTROL_BYTES;
+                    quote_proc = true;
                     allowance
                 }
                 None => mode.plan_retained_bytes(),
@@ -1151,17 +1155,50 @@ fn drive<L: ProcessLaunch>(
                         if phase == Phase::Hello && rights.len() == 1 && zero(&frame.words) =>
                     {
                         life.hello(rights.pop().unwrap())?;
-                        wire::send(
-                            child.control.as_fd(),
-                            &Frame::new(Kind::HelloAck, frame.nonce, frame.index),
-                            &[],
-                        )?;
+                        let mut ack = Frame::new(Kind::HelloAck, frame.nonce, frame.index);
+                        ack.words[0] = u64::from(quote_proc);
+                        wire::send(child.control.as_fd(), &ack, &[])?;
+                        phase = if quote_proc {
+                            Phase::ProcMountQuote
+                        } else {
+                            Phase::Ready
+                        };
+                    }
+                    Kind::ProcMountQuote if phase == Phase::ProcMountQuote && rights.is_empty() => {
+                        let quote = wire::ProcMountQuote::from_words(frame.words)?;
+                        if stop.load(Ordering::Acquire) {
+                            return Err(PhysicalRootError::Inactive);
+                        }
+                        owner.scope().check()?;
+                        let credit = owner
+                            .resources()
+                            .reserve(quote.slab_bytes(), 0, 0)
+                            .map_err(|error| {
+                                error.at_workspace_allocation(
+                                    owner.scope(),
+                                    WorkspaceAllocationPhase::ProcessTemporary(mode),
+                                )
+                            })?;
+                        driver.proc_slab = Some((quote, credit));
+                        let grant = Frame {
+                            kind: Kind::ProcMountGrant,
+                            ..frame
+                        };
+                        wire::send(child.control.as_fd(), &grant, &[])?;
                         phase = Phase::Ready;
                     }
                     Kind::Ready
-                        if phase == Phase::Ready && rights.is_empty() && zero(&frame.words) =>
+                        if phase == Phase::Ready
+                            && rights.is_empty()
+                            && frame.words
+                                == driver
+                                    .proc_slab
+                                    .as_ref()
+                                    .map_or([0; 8], |(quote, _)| quote.words()) =>
                     {
-                        // host_view closes all mirror FDs before sending READY.
+                        // host_view releases both before sending READY. The
+                        // Driver retains them through reaping on any refusal.
+                        drop(driver.proc_slab.take());
                         drop(driver.helper_mirrors.take());
                         if !owner.mode().is_initialize() {
                             life.sent_authority()?;

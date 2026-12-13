@@ -22,6 +22,9 @@ pub(super) const ARCHIVE_READ_GROUP_ROOT: &str = "/__slug_archive_read_group";
 pub(super) const MAX_ARCHIVE_READ_GROUP_MEMBERS: usize = 32;
 pub(super) const MAX_PLAN: usize = 2 * 1024 * 1024;
 pub(super) const MOUNTINFO_ROWS: usize = 2048;
+pub(super) const MOUNTINFO_BYTES: usize = 256 * 1024;
+pub(super) const MOUNT_PATH_BYTES: usize = 4096;
+pub(super) const PROC_MOUNT_ROW_BYTES: usize = 8;
 pub(super) const MAX_ITEMS: usize = 8192;
 pub(super) const MAX_TIMEOUT_MILLIS: u64 = 27_000;
 // Includes encoded+decoded overlap, CString/vector headers and cursor scratch.
@@ -1036,6 +1039,8 @@ pub(super) enum Kind {
     ArchiveSealQuota = 22,
     ArchiveLowerQuota = 23,
     ArchiveGrowthQuota = 24,
+    ProcMountQuote = 25,
+    ProcMountGrant = 26,
 }
 impl TryFrom<u8> for Kind {
     type Error = io::Error;
@@ -1065,10 +1070,61 @@ impl TryFrom<u8> for Kind {
             22 => Ok(Self::ArchiveSealQuota),
             23 => Ok(Self::ArchiveLowerQuota),
             24 => Ok(Self::ArchiveGrowthQuota),
+            25 => Ok(Self::ProcMountQuote),
+            26 => Ok(Self::ProcMountGrant),
             _ => Err(invalid()),
         }
     }
 }
+/// Exact setup charge for the helper's packed proc alias table. The digest
+/// commits the private proc mount and all rows in their encounter order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ProcMountQuote {
+    words: [u64; 8],
+    slab_bytes: usize,
+}
+
+impl ProcMountQuote {
+    pub(super) fn new(
+        rows: usize,
+        path_bytes: usize,
+        private: u64,
+        digest: [u8; 32],
+    ) -> io::Result<Self> {
+        let mut words = [rows as u64, path_bytes as u64, private, 0, 0, 0, 0, 0];
+        for (word, bytes) in words[3..7].iter_mut().zip(digest.as_chunks::<8>().0) {
+            *word = u64::from_le_bytes(*bytes);
+        }
+        Self::from_words(words)
+    }
+
+    pub(super) fn from_words(words: [u64; 8]) -> io::Result<Self> {
+        let rows = usize::try_from(words[0]).map_err(|_| invalid())?;
+        let path_bytes = usize::try_from(words[1]).map_err(|_| invalid())?;
+        // The full stream also contains the private /proc row.
+        if rows >= MOUNTINFO_ROWS
+            || words[2] == 0
+            || words[7] != 0
+            || !(2 * rows..=rows * (MOUNT_PATH_BYTES + 1)).contains(&path_bytes)
+        {
+            return Err(invalid());
+        }
+        let slab_bytes = path_bytes
+            .checked_add(rows * PROC_MOUNT_ROW_BYTES)
+            .filter(|&bytes| bytes <= MOUNTINFO_BYTES)
+            .ok_or_else(invalid)?;
+        Ok(Self { words, slab_bytes })
+    }
+
+    pub(super) fn words(self) -> [u64; 8] {
+        self.words
+    }
+
+    pub(super) fn slab_bytes(self) -> usize {
+        self.slab_bytes
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Frame {
     pub kind: Kind,
