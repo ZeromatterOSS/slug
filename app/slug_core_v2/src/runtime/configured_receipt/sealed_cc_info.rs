@@ -50,10 +50,9 @@ use super::build_info::original_ordinal;
 use super::source_target_parts;
 
 pub(super) const MAX_NODES: usize = 4096;
-// A 4096-row baseline reserves 8192 buckets in the pinned SmallMap index.
-// Use its full 7/8 entry allowance for the late phase. A larger index
-// would change baseline probing and rollback/rebuild charges.
-const MAX_LATE_DEFINITIONS: usize = (MAX_NODES * 2 / 8) * 7;
+// Keep the previously qualified frontier while failed trials share the
+// committed index's tombstone growth credit.
+const MAX_LATE_DEFINITIONS: usize = MAX_NODES + 2048;
 pub(super) const RUST_ORIGINAL_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
@@ -1380,14 +1379,14 @@ fn original_occurrence_omissions_distinguish_each_admission_bank() {
 fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
     type LegacyDefinitions = SmallMap<Node, [u32; 2]>;
 
-    assert_eq!(MAX_LATE_DEFINITIONS, 7_168);
+    assert_eq!(MAX_LATE_DEFINITIONS, 6_144);
     let old = LegacyDefinitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap();
     let compact = Definitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap()
         + MAX_LATE_DEFINITIONS * size_of::<Definition>()
         + size_of::<Vec<Definition>>();
     assert!(compact < old);
     assert!(definition_scratch(MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
-    assert!(!Definitions::same_reserved_index_capacity(MAX_NODES, MAX_LATE_DEFINITIONS + 1));
+    assert!(Definitions::same_reserved_index_capacity(MAX_NODES, MAX_LATE_DEFINITIONS));
 
     let empty_header = || CcHeaderInfo::create(Default::default(), false, &[]).unwrap();
     let first = Node::Header(empty_header());
@@ -1442,7 +1441,7 @@ fn packed_definition_ordinals_keep_the_existing_wire_domain() {
 #[test]
 fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
     assert!(CcInfos::with_reserved_rust_definitions().is_ok());
-    assert!(CcInfos::with_definition_frontier(MAX_NODES, MAX_LATE_DEFINITIONS + 1).is_err());
+    assert!(CcInfos::with_definition_frontier(MAX_NODES, 7_169).is_err());
 
     let fresh = || Node::Header(CcHeaderInfo::create(Default::default(), false, &[]).unwrap());
     let repeat = fresh();

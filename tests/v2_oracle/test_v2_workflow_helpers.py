@@ -120,13 +120,13 @@ class PublicBootstrapTest(unittest.TestCase):
                         proof_work=late_start, late_rust_shape=late)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], late)
         self.assertEqual(typed.decode_sections(wire, "cquery"), ({}, {}))
-        maximum = dict(late, definitions=7_168, rebuilt=0, rebuild_work=0,
+        maximum = dict(late, definitions=6_144, rebuilt=0, rebuild_work=0,
                        rebuild_refusals=0, first_refusal=None)
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=maximum)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], maximum)
         for invalid in (
-            dict(late, rebuilt=True), dict(maximum, definitions=7_169),
+            dict(late, rebuilt=True), dict(maximum, definitions=6_145),
             dict(late, rebuild_work=25_000), dict(late, first_refusal=[9_000, 11_000]),
             dict(late, first_refusal=[19_000, 10_000]), dict(late, rebuild_refusals=0),
         ):
