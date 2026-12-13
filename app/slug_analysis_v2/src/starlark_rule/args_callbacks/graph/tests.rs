@@ -638,6 +638,88 @@ async fn packed_original_roots_replay_exact_provider_and_sequence_occurrences() 
     assert_eq!(last.value().unpack_str(), Some("69"));
 }
 
+#[tokio::test]
+async fn exact_shared_provider_subset_replays_field_slots_without_name_work() {
+    use std::num::NonZeroU64;
+
+    use slug_build_api_v2::published_value::PublishedProviderNames;
+    use slug_loading_v2::provider::provider_instance_header;
+
+    use crate::analysis_value::published::original_roots::OriginalReplay;
+    use crate::analysis_value::published::original_roots::visit_children;
+
+    let loaded = support::LoadedSource::new(concat!(
+        "P = provider(fields=['a', 'b', 'c', 'd'])\n",
+        "def entry(ctx):\n",
+        "    return P(d=40, b=20)\n",
+    ))
+    .await;
+    let module = Module::new();
+    let value = loaded.invoke(&module, Value::new_none());
+    let mut lowerer = AnalysisValueLowerer::default();
+    let mut publisher = super::super::Publisher::new(&module);
+    publisher.track_retention_regions().unwrap();
+    let id = publisher.capture_provider(value, &mut lowerer, 0).unwrap();
+    let draft = publisher.seal_regions(&mut lowerer, &[&[id]]).unwrap();
+    drop(lowerer);
+    let module = module.freeze().unwrap();
+    let published =
+        super::super::FrozenPublisher::from_draft(draft, module.owned_extra_value().unwrap())
+            .unwrap();
+    let root = published.published(id).unwrap();
+    let original = OriginalReplay::default()
+        .owned_root(&root, |_, _| unreachable!())
+        .unwrap();
+    let (schema, mask) = provider_instance_header(original.value())
+        .unwrap()
+        .field_selection
+        .unwrap();
+    let PublishedNode::Provider(row) = root.node() else {
+        panic!("expected schemaful user provider");
+    };
+    assert_eq!(mask.get(), 0b1010);
+
+    let replay = |row| {
+        let mut work = 0;
+        let mut result = Vec::new();
+        visit_children(
+            root.arena(),
+            &PublishedNode::Provider(row),
+            original.value(),
+            &mut |visits, _| {
+                work += visits;
+                Ok(())
+            },
+            |edge, value, _| {
+                result.push((edge, value.unpack_i32().unwrap()));
+                Ok(())
+            },
+        )?;
+        Ok::<_, crate::analysis_value::published::original_roots::ReplayError>((work, result))
+    };
+    let (indexed_work, indexed) = replay(row.clone()).unwrap();
+    let mut copied = row.clone();
+    copied.names =
+        std::sync::Arc::<[_]>::from(row.names.iter().cloned().collect::<Vec<_>>()).into();
+    let (lookup_work, ordinary) = replay(copied).unwrap();
+    let edges = root.arena().edges(row.values).unwrap();
+    assert_eq!(
+        indexed,
+        [(edges.get(1).unwrap(), 40), (edges.get(0).unwrap(), 20)]
+    );
+    assert_eq!(indexed, ordinary);
+    assert_eq!((indexed_work, lookup_work), (2, 14));
+
+    let mut wrong_subset = row.clone();
+    wrong_subset.names =
+        PublishedProviderNames::from_schema(schema.clone(), NonZeroU64::new(0b0101).unwrap())
+            .unwrap();
+    assert!(matches!(
+        replay(wrong_subset),
+        Err(crate::analysis_value::published::original_roots::ReplayError::Invalid(_))
+    ));
+}
+
 #[test]
 fn original_roots_follow_ordered_dictionary_set_and_struct_children() {
     use crate::analysis_value::published::original_roots::OriginalReplay;

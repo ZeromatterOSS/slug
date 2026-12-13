@@ -515,6 +515,13 @@ impl Originals {
         &mut self,
         root: &PublishedValueRef,
     ) -> Result<Option<SourceTargets>, GraphReceiptError> {
+        self.try_capture(|originals| originals.capture_source_targets_body(root))
+    }
+
+    fn capture_source_targets_body(
+        &mut self,
+        root: &PublishedValueRef,
+    ) -> Result<Option<SourceTargets>, GraphReceiptError> {
         let PublishedNode::Depset(depset) = root.node() else {
             return Ok(None);
         };
@@ -530,20 +537,21 @@ impl Originals {
             || count > MAX_SOURCE_MEMBERS_PER_FIELD
             || count > self.source_probes
             || count > self.source_members
+            || self.resolver.remaining_work() == 0
         {
             return Ok(None);
         }
         self.source_probes -= count;
-        let Some(original) = self.ordinal(root)? else {
-            return Ok(None);
-        };
-        let Some(occurrence) = self.depset_ordinal(&depset.occurrence) else {
-            return Ok(None);
-        };
         let mut members = Vec::new();
         members
             .try_reserve_exact(count)
             .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        if members.capacity() > count {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
+        // A configured (non-source) Target or transitive slot makes the whole
+        // direct proof unavailable. Check every member with the existing
+        // bounded scratch before starting any original replay.
         let mut remaining_bytes = self.source_bytes;
         for input in inputs.iter() {
             if input.is_transitive() {
@@ -565,7 +573,18 @@ impl Originals {
                 return Ok(None);
             };
             remaining_bytes = after;
-            let Some(original) = self.ordinal(&target)? else {
+            let coordinates = [0, 0, 0, order_tag(files.order()), files.depth() as u32];
+            members.push(SourceTarget { target, coordinates });
+        }
+        let Some(original) = self.ordinal(root)? else {
+            return Ok(None);
+        };
+        let Some(occurrence) = self.depset_ordinal(&depset.occurrence) else {
+            return Ok(None);
+        };
+        for member in &mut members {
+            let (_, files) = source_target_parts(&member.target).expect("checked source Target");
+            let Some(original) = self.ordinal(&member.target)? else {
                 return Ok(None);
             };
             let Some(occurrence) = self.depset_ordinal(&files.occurrence()) else {
@@ -574,17 +593,7 @@ impl Originals {
             let Some(node) = self.file_node_ordinal(files.node_identity()) else {
                 return Ok(None);
             };
-            let coordinates = [
-                original,
-                occurrence,
-                node,
-                order_tag(files.order()),
-                files.depth() as u32,
-            ];
-            members.push(SourceTarget {
-                target,
-                coordinates,
-            });
+            member.coordinates[..3].copy_from_slice(&[original, occurrence, node]);
         }
         self.source_members -= count;
         self.source_bytes = remaining_bytes;
@@ -770,10 +779,21 @@ mod tests {
                     .unwrap();
             }
             let arena = builder.seal(Arc::new(Anchors(anchors))).unwrap();
-            let evidence = Originals::new()
-                .unwrap()
+            let mut originals = Originals::new().unwrap();
+            let before = originals.resolver.remaining_work();
+            let evidence = originals
                 .capture_source_targets(&arena.value(root).unwrap())
-                .unwrap()?;
+                .unwrap();
+            if unsupported {
+                assert_eq!(originals.resolver.remaining_work(), before);
+                assert_eq!(originals.source_probes, MAX_SOURCE_PROBES - 2);
+            }
+            if evidence.is_none() {
+                assert_eq!(originals.resolver.ordinal_checkpoint(), 0);
+                assert!(originals.depsets.is_empty());
+                assert!(originals.file_nodes.is_empty());
+            }
+            let evidence = evidence?;
             let mut writer = GraphReceiptWriter::new(
                 GraphReceiptVerb::Cquery,
                 "source_targets_test",

@@ -14,6 +14,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::hash::Hash;
 use std::mem::size_of;
+use std::num::NonZeroU64;
 #[cfg(test)]
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -42,6 +43,7 @@ use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::ProviderOccurrence;
 use slug_build_api_v2::build_depset;
 use slug_build_api_v2::published_value::PublishedBuiltinProviderId;
+use slug_build_api_v2::published_value::PublishedProvider;
 use slug_build_api_v2::traverse_depset;
 use slug_identity_v2::CanonicalLabel;
 use starlark::__macro_refs::Either;
@@ -991,6 +993,64 @@ pub fn visit_starlark_provider_fields<'v>(
         return Ok(true);
     }
     StarlarkOutputGroupInfo::visit_fields(value, visitor)
+}
+
+/// Borrow frozen user fields keyed by their exact published slot when the
+/// published row kept their schema backing and present-field mask.
+#[doc(hidden)]
+pub fn indexed_frozen_published_provider_fields<'v>(
+    value: Value<'v>,
+    row: &PublishedProvider,
+) -> Result<
+    Option<impl Iterator<Item = Result<(usize, Value<'v>), &'static str>> + use<'v>>,
+    &'static str,
+> {
+    const INVALID: &str = "original provider indexed fields changed during freeze";
+    let Some(Either::Right(provider)) = LoadingStarlarkUserProvider::from_value(value) else {
+        return Ok(None);
+    };
+    let LoadingProviderFieldsGen::Schemaful {
+        schema,
+        values,
+        field_mask,
+    } = &provider.fields
+    else {
+        return Ok(None);
+    };
+    let selection = if values.len() == schema.len() {
+        None
+    } else {
+        let Some(mask) =
+            NonZeroU64::new(*field_mask).filter(|_| schema.len() <= u64::BITS as usize)
+        else {
+            return Ok(None);
+        };
+        Some(mask)
+    };
+    if !row.shares_user_schema_storage(&provider.id, schema, selection) {
+        return Ok(None);
+    }
+    if !row.has_schema || row.names.len() != values.len() {
+        return Err(INVALID);
+    }
+    let width = schema.len();
+    Ok(Some(values.iter().map(move |(&index, child)| {
+        let index = index as usize;
+        if index >= width {
+            return Err(INVALID);
+        }
+        let slot = match selection {
+            None => index,
+            Some(mask) => {
+                let bit = 1 << index;
+                if mask.get() & bit == 0 {
+                    return Err(INVALID);
+                }
+                (mask.get() & (bit - 1)).count_ones() as usize
+            }
+        };
+        Ok((slot, child.to_value()))
+    })))
 }
 
 /// Borrowed actual provider instance identity and field count.

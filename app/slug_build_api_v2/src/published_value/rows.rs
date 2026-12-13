@@ -262,6 +262,24 @@ pub struct PublishedProvider {
 }
 
 impl PublishedProvider {
+    /// Prove the numeric field slots share the original user declaration,
+    /// schema storage and exact present-field subset.
+    #[doc(hidden)]
+    pub fn shares_user_schema_storage(
+        &self,
+        identity: &ProviderId,
+        schema: &Arc<[CompactString]>,
+        selection: Option<std::num::NonZeroU64>,
+    ) -> bool {
+        self.names.selection == selection
+            && Arc::ptr_eq(&self.names.backing, schema)
+            && self
+                .identity
+                .as_ref()
+                .user_id()
+                .is_some_and(|id| id.storage_identity() == identity.storage_identity())
+    }
+
     pub(super) fn has_fixed_names(&self) -> bool {
         self.identity.fixed_names().is_some_and(|names| {
             !self.names.has_selection() && Arc::ptr_eq(names, &self.names.backing)

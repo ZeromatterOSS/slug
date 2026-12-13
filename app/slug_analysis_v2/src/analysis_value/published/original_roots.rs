@@ -721,9 +721,9 @@ impl PublishedOccurrencePrefix for ReceiptOccurrencePrefix {
         let RootPosition::Omitted(rank) = binding.layout.position(slot) else {
             return Err(INVALID);
         };
-        // Regional placement proves every owning carrier precedes its child.
-        // Use the same omitted-slot walk and frontier as OriginalReplay.
-        let end = value.node_id().index() + 1;
+        // Every carrier for this original precedes its row. Leave that row's
+        // outgoing edges for a later lookup that actually needs them.
+        let end = value.node_id().index();
         let start = self.decoded.next_row.ok_or(INVALID)?;
         if start < end {
             charge_work(end - start)?;
@@ -819,7 +819,7 @@ fn decode_rows<const DENSE: bool>(
     Ok(())
 }
 
-pub(super) fn visit_children<'v, Charge>(
+pub(crate) fn visit_children<'v, Charge>(
     arena: &PublishedValueArena,
     row: &PublishedNode,
     parent: Value<'v>,
@@ -878,6 +878,19 @@ where
         PublishedNode::Provider(provider) => {
             let edges = edges(provider.values)?;
             charge(edges.len(), 0)?;
+            if let Some(fields) =
+                slug_loading_v2::provider::indexed_frozen_published_provider_fields(parent, provider)
+                    .map_err(str::to_owned)?
+            {
+                for field in fields {
+                    let (index, child) = field.map_err(str::to_owned)?;
+                    let edge = edges
+                        .get(index)
+                        .ok_or_else(|| "original provider edge missing".to_owned())?;
+                    visit(edge, child, charge)?;
+                }
+                return Ok(());
+            }
             let comparisons = 2 + provider.names.backing_len().max(1).ilog2() as usize;
             let work = provider
                 .names
