@@ -1588,6 +1588,173 @@ fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
 
 #[cfg(test)]
 #[test]
+fn cc_child_first_reuses_only_exact_header_bodies_under_the_same_work_bound() {
+    use std::any::Any;
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::CcHeaderInfoInput;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    #[derive(Debug)]
+    struct ExactOriginalSlots(usize);
+    impl PublishedOriginalBinding for ExactOriginalSlots {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            self.0
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(slot.index() + 1).filter(|index| index.get() <= self.0)
+        }
+    }
+
+    let provider = |draft: &mut PublishedValueArenaBuilder, name, children: &[PublishedNodeId]| {
+        let identity = ProviderIdentity::user(
+            ProviderId::new("@@rules_cc+//cc/private:cc_info.bzl", name).unwrap(),
+        );
+        let names = schema(&identity).map_or(&[][..], |(_, names)| names);
+        let edges: Vec<_> = children.iter().copied().map(PublishedEdge::Local).collect();
+        let values = draft.append_edges(&edges).unwrap();
+        let id = draft.reserve().unwrap();
+        draft.set_node(
+            id,
+            PublishedNode::Provider(PublishedProvider {
+                identity: identity.into(),
+                has_schema: true,
+                names: names
+                    .iter()
+                    .map(|&name| compact_str::CompactString::from(name))
+                    .collect::<Arc<[_]>>()
+                    .into(),
+                values,
+                files_to_run: None,
+            }),
+        ).unwrap();
+        id
+    };
+    let wrap_list = |draft: &mut PublishedValueArenaBuilder, inner| {
+        let edges = draft.append_edges(&[PublishedEdge::Local(inner)]).unwrap();
+        let id = draft.reserve().unwrap();
+        draft.set_node(id, PublishedNode::List(edges)).unwrap();
+        id
+    };
+    let store_header = |draft: &mut PublishedValueArenaBuilder, header| {
+        let atom = draft.native_atom(AnalysisValue::cc_header_info(header)).unwrap();
+        let id = draft.reserve().unwrap();
+        draft.set_node(id, PublishedNode::Native(atom)).unwrap();
+        id
+    };
+    let make_child = || {
+        let files = (0..16).map(|index| AnalysisArtifact::Source(
+            CanonicalLabel::parse(&format!("@@//pkg:header{index}.h")).unwrap(),
+        ));
+        CcHeaderInfo::create(
+            CcHeaderInfoInput {
+                textual_headers: files.collect(),
+                ..Default::default()
+            },
+            false,
+            &[],
+        ).unwrap()
+    };
+    let exact = make_child();
+    let independent = make_child();
+    assert_ne!(exact, independent);
+    let parent = CcHeaderInfo::create(
+        CcHeaderInfoInput {
+            deps: Box::new([exact.clone()]),
+            ..Default::default()
+        },
+        false,
+        &[],
+    ).unwrap();
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let none = draft.reserve().unwrap();
+    let none_row = draft.none_leaf().unwrap();
+    draft.set_node(none, none_row).unwrap();
+    let write_cc = |draft: &mut PublishedValueArenaBuilder, header, linking| {
+        let mut fields = [none; 26];
+        fields[3] = header;
+        let compilation = provider(draft, "CcCompilationContextInfo", &fields);
+        provider(draft, "CcInfo", &[none, none, compilation, linking])
+    };
+    let exact = store_header(&mut draft, exact);
+    let independent = store_header(&mut draft, independent);
+    let parent = store_header(&mut draft, parent);
+    let unsupported = provider(&mut draft, "Unsupported", &[]);
+    // The earlier Cc frame reaches the shared header before the unsupported leaf.
+    let unsupported = wrap_list(&mut draft, unsupported);
+    let unsupported = wrap_list(&mut draft, unsupported);
+    let failed = write_cc(&mut draft, exact, unsupported);
+    let parent = write_cc(&mut draft, parent, none);
+    let child = write_cc(&mut draft, exact, none);
+    let foreign = write_cc(&mut draft, independent, none);
+    let original_count = foreign.index() + 1;
+    for index in 0..original_count {
+        draft
+            .set_original_slot(
+                PublishedNodeId::new(index).unwrap(),
+                PublishedRootSlot::new(index).unwrap(),
+            )
+            .unwrap();
+    }
+    let arena = draft.seal(Arc::new(ExactOriginalSlots(original_count))).unwrap();
+    assert!(arena.value(child).unwrap().publication_eq(&arena.value(foreign).unwrap()));
+
+    let run = |order: &[(u32, PublishedNodeId)], allowance| {
+        let mut joint = CcInfos::new().unwrap();
+        take_work(&joint.work, MAX_WORK - allowance).unwrap();
+        let mut originals = Originals::new().unwrap();
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "cc_info_order_test",
+            GraphReceiptLimits::new(8, 8_192, 65_536, 12),
+        ).unwrap();
+        let mut budget = (8_192, 65_536);
+        let outcomes: Vec<_> = order.iter().map(|&(node, id)| {
+            joint.write_selected(
+                &mut originals, &mut writer, &mut configurations, &mut budget,
+                (node, 2), &arena.value(id).unwrap(),
+            ).unwrap()
+        }).collect();
+        (writer.finish().unwrap(), allowance - joint.work.get(), outcomes)
+    };
+
+    let exact_pair = [(2, child), (1, parent)];
+    let (expected, allowance, outcomes) = run(&exact_pair, MAX_WORK);
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+    let (forward, _, outcomes) = run(&[(0, failed), (1, parent), (2, child)], allowance);
+    assert_eq!(outcomes, [Err(UNADMITTED), Err(WALK_WORK), Err(WALK_WORK)]);
+    assert_eq!(forward, run(&[], allowance).0);
+    let (reversed, used, outcomes) = run(&[(2, child), (1, parent), (0, failed)], allowance);
+    assert_eq!(outcomes, [Ok(()), Ok(()), Err(WALK_WORK)]);
+    assert_eq!(used, allowance);
+    assert_eq!(reversed, expected);
+    let (_, _, outcomes) = run(&[(2, foreign), (1, parent)], allowance);
+    assert_eq!(outcomes, [Ok(()), Err(WALK_WORK)]);
+}
+
+#[cfg(test)]
+#[test]
 fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure() {
     use std::any::Any;
     use std::num::NonZeroUsize;
