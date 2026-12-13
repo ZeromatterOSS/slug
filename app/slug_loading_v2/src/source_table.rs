@@ -111,6 +111,11 @@ fn projected_filename(source: &BzlModuleSourceProvenance) -> Option<&str> {
         Some(path) => path.to_str(),
         None => origin
             .archive_filename()
+            .or_else(|| {
+                origin
+                    .builtin_repository_coordinate()
+                    .map(|(_, _, filename)| filename)
+            })
             .or_else(|| origin.catalog_relative_path()),
     }
 }

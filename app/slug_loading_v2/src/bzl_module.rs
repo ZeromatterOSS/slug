@@ -8838,6 +8838,12 @@ pub(crate) fn fingerprint_complete_identity(hasher: &mut Sha256, identity: &BzlM
         let relative = relative.as_os_str().as_encoded_bytes();
         hasher.update((relative.len() as u64).to_be_bytes());
         hasher.update(relative);
+    } else if let Some((catalog, relative, _)) = identity.source.builtin_repository_coordinate() {
+        hasher.update([3]);
+        hasher.update((catalog.len() as u64).to_be_bytes());
+        hasher.update(catalog.as_bytes());
+        hasher.update((relative.len() as u64).to_be_bytes());
+        hasher.update(relative.as_bytes());
     } else {
         match identity.source.builtin_catalog() {
             Some(catalog) => {

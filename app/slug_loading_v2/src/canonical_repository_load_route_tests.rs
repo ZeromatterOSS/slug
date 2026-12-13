@@ -1789,9 +1789,15 @@ compatibility=module_extension(implementation=impl)
     async fn original_cache_zero_import_has_one_complete_defining_mapping_on_root_and_canonical_routes()
      {
         use sha2::Digest;
+        use slug_build_api_v2::CallableSourceAuthority;
+        use slug_build_api_v2::CallableSourceAuthorityData;
+        use slug_build_api_v2::ModuleSourceOrigin;
 
         use crate::bzl_environment::BzlEnvironmentMode;
         use crate::bzl_environment::PreparedBzlEnvironment;
+        use crate::function_owner::BzlWitnessBudget;
+        use crate::function_owner::BzlWitnessError;
+        use crate::function_owner::portable_bzl_source_witness;
         use crate::starlark_label::defining_module_function_owner;
         use crate::starlark_label::defining_module_source_context;
 
@@ -1862,6 +1868,45 @@ compatibility=module_extension(implementation=impl)
                 "root/canonical original cache mapping differs; bzlmod={bzlmod}"
             );
             assert_eq!(root.manifest, canonical.manifest);
+            let source = &root.manifest.root.source;
+            let name = "@@bazel_tools//tools/build_defs/repo:cache.bzl";
+            assert_eq!(
+                source.builtin_repository_coordinate(),
+                Some((
+                    "bazel-9.2.0-8220c6198837d5c13d53fea211cf3282aa12408a",
+                    "tools/build_defs/repo/cache.bzl",
+                    name,
+                ))
+            );
+            assert_eq!(source.workspace_path(), None);
+            let data = CallableSourceAuthorityData {
+                root: root.manifest.root.clone(),
+                direct_children: root.manifest.direct_children.clone(),
+                environment_bindings: Arc::from([]),
+                reachable: root.manifest.reachable.clone(),
+                fingerprint: root.manifest.fingerprint,
+            };
+            let witness = |data| {
+                portable_bzl_source_witness(
+                    &CallableSourceAuthority::new(data).unwrap(),
+                    &mut BzlWitnessBudget::new(2048, 16 << 10),
+                )
+            };
+            assert!(witness(data.clone()).is_ok());
+
+            // The same label, filename, mapping and bytes do not prove a catalog read.
+            let mut workspace = data;
+            workspace.root.source = ModuleSourceOrigin::Workspace(name.into());
+            assert_eq!(
+                source.diagnostic_path(),
+                workspace.root.source.diagnostic_path()
+            );
+            workspace.reachable = Arc::from([crate::BzlModuleSourceProvenance::new(
+                workspace.root.clone(),
+                expected_digest,
+            )]);
+            assert_eq!(witness(workspace), Err(BzlWitnessError::UnsupportedOrigin));
+
             let root_data = root.module.client_data().unwrap().to_value();
             let canonical_data = canonical.module.client_data().unwrap().to_value();
             let root_owner =
@@ -1872,6 +1917,10 @@ compatibility=module_extension(implementation=impl)
             let root_context = defining_module_source_context(root_data).unwrap();
             let canonical_context = defining_module_source_context(canonical_data).unwrap();
             assert_eq!(root_context, canonical_context);
+            assert_eq!(
+                root_context.sources().iter().next().unwrap().0,
+                name,
+            );
             let env =
                 PreparedBzlEnvironment::uninjected(BzlEnvironmentMode::BzlmodBootstrap).unwrap();
             let union = crate::BzlModuleSourceContext::new(

@@ -54,15 +54,28 @@ pub(super) fn finish_external_bzl_source(
         },
         ExternalBzlSourceChild::Observation(result, observations) => match result.as_ref() {
             Ok(HostRepositorySourceObservation::Builtin(value)) => {
-                // Builtin has no Host reader logical_path. Its existing
-                // canonical-label presentation and catalog identity are kept.
-                let source_name = label.to_string();
+                let origin = (label.package().repo().as_str() == "bazel_tools")
+                    .then(|| {
+                        slug_build_api_v2::ModuleSourceOrigin::builtin_repository(
+                            value.catalog_tag(),
+                            value.path(),
+                            &label,
+                        )
+                    })
+                    .and_then(Result::ok);
+                let Some(origin) = origin else {
+                    return Err(external_bzl_complete(
+                        Err(ExternalBzlModuleError::SourceCompute {
+                            label,
+                            message: "builtin source coordinate mismatch".into(),
+                        }),
+                        observations,
+                    ));
+                };
                 Ok(ExternalBzlSourceValue {
                     bytes: value.bytes_arc().dupe(),
-                    origin: slug_build_api_v2::ModuleSourceOrigin::Workspace(PathBuf::from(
-                        &source_name,
-                    )),
-                    source_name,
+                    source_name: label.to_string(),
+                    origin,
                     observations,
                 })
             }

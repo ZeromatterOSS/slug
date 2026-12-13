@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use allocative::Allocative;
 use compact_str::CompactString;
+use slug_identity_v2::CanonicalLabel;
 use slug_identity_v2::CanonicalRepoName;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -13,6 +14,7 @@ pub enum ModuleSourceOrigin {
     /// Existing source observers own normalization and filesystem admission.
     Workspace(PathBuf),
     Builtin(BuiltinSourceOrigin),
+    BuiltinRepository(Arc<BuiltinRepositorySourceOrigin>),
     RegistryArchive(Arc<RegistryArchiveSourceOrigin>),
 }
 
@@ -20,6 +22,12 @@ pub enum ModuleSourceOrigin {
 pub struct BuiltinSourceOrigin {
     catalog: CompactString,
     path: CompactString,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
+pub struct BuiltinRepositorySourceOrigin {
+    source: BuiltinSourceOrigin,
+    filename: CompactString,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Allocative)]
@@ -72,7 +80,7 @@ impl ModuleSourceOrigin {
             Self::RegistryArchive(archive) => {
                 Some((&archive.repository, archive.relative.as_path()))
             }
-            Self::Builtin(_) | Self::Workspace(_) => None,
+            Self::Builtin(_) | Self::BuiltinRepository(_) | Self::Workspace(_) => None,
         }
     }
 
@@ -80,7 +88,7 @@ impl ModuleSourceOrigin {
     pub fn archive_filename(&self) -> Option<&str> {
         match self {
             Self::RegistryArchive(archive) => Some(archive.filename.as_str()),
-            Self::Builtin(_) | Self::Workspace(_) => None,
+            Self::Builtin(_) | Self::BuiltinRepository(_) | Self::Workspace(_) => None,
         }
     }
 
@@ -104,10 +112,49 @@ impl ModuleSourceOrigin {
         }))
     }
 
+    /// The loader must authenticate the catalog row before recording it.
+    /// Its canonical label remains the Starlark filename.
+    pub fn builtin_repository(
+        catalog: &str,
+        path: &str,
+        label: &CanonicalLabel,
+    ) -> Result<Self, String> {
+        let package = label.package().package().as_str();
+        let relative_target = if package.is_empty() {
+            Some(path)
+        } else {
+            path.strip_prefix(package)
+                .and_then(|tail| tail.strip_prefix('/'))
+        };
+        if label.package().repo().is_root() || relative_target != Some(label.target().as_str()) {
+            return Err("builtin repository source coordinate mismatch".into());
+        }
+        let Self::Builtin(source) = Self::builtin(catalog, path)? else {
+            unreachable!()
+        };
+        Ok(Self::BuiltinRepository(Arc::new(
+            BuiltinRepositorySourceOrigin {
+                source,
+                filename: label.to_string().into(),
+            },
+        )))
+    }
+
+    pub fn builtin_repository_coordinate(&self) -> Option<(&str, &str, &str)> {
+        let Self::BuiltinRepository(repository) = self else {
+            return None;
+        };
+        Some((
+            repository.source.catalog.as_str(),
+            repository.source.path.as_str(),
+            repository.filename.as_str(),
+        ))
+    }
+
     pub fn workspace_path(&self) -> Option<&Path> {
         match self {
             Self::Workspace(path) => Some(path),
-            Self::Builtin(_) | Self::RegistryArchive(_) => None,
+            Self::Builtin(_) | Self::BuiltinRepository(_) | Self::RegistryArchive(_) => None,
         }
     }
 
@@ -115,6 +162,7 @@ impl ModuleSourceOrigin {
         match self {
             Self::Workspace(_) | Self::RegistryArchive(_) => None,
             Self::Builtin(source) => Some(&source.catalog),
+            Self::BuiltinRepository(source) => Some(&source.source.catalog),
         }
     }
 
@@ -122,6 +170,7 @@ impl ModuleSourceOrigin {
         match self {
             Self::Workspace(_) | Self::RegistryArchive(_) => None,
             Self::Builtin(source) => Some(&source.path),
+            Self::BuiltinRepository(source) => Some(&source.source.path),
         }
     }
 
@@ -130,6 +179,7 @@ impl ModuleSourceOrigin {
         Cow::Borrowed(match self {
             Self::Workspace(path) => path,
             Self::Builtin(source) => Path::new(source.path.as_str()),
+            Self::BuiltinRepository(source) => Path::new(source.filename.as_str()),
             Self::RegistryArchive(source) => Path::new(source.filename.as_str()),
         })
     }
@@ -144,6 +194,16 @@ impl ModuleSourceOrigin {
                 .catalog
                 .capacity()
                 .checked_add(source.path.capacity()),
+            Self::BuiltinRepository(source) => source
+                .source
+                .catalog
+                .capacity()
+                .checked_add(source.source.path.capacity())?
+                .checked_add(source.filename.capacity())?
+                .checked_add(
+                    std::mem::size_of::<BuiltinRepositorySourceOrigin>()
+                        + 2 * std::mem::size_of::<usize>(),
+                ),
             Self::RegistryArchive(source) => source
                 .repository
                 .retained_capacity_bytes()

@@ -776,6 +776,7 @@ pub enum BuiltinBazelToolsSourceKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Allocative)]
 pub struct BuiltinBazelToolsSourceFileValue {
+    snapshot: BuiltinBazelToolsSnapshot,
     path: CompactString,
     bytes: Arc<[u8]>,
     sha256: [u8; 32],
@@ -783,6 +784,11 @@ pub struct BuiltinBazelToolsSourceFileValue {
 }
 
 impl BuiltinBazelToolsSourceFileValue {
+    /// Coordinate of the snapshot that supplied and validated these bytes.
+    pub fn catalog_tag(&self) -> &'static str {
+        self.snapshot.tag()
+    }
+
     pub fn path(&self) -> &str {
         self.path.as_str()
     }
@@ -874,6 +880,7 @@ impl fmt::Display for BuiltinBazelToolsSourceFileKey {
 }
 
 fn validated_file(
+    snapshot: BuiltinBazelToolsSnapshot,
     path: CompactString,
     bytes: &'static [u8],
     expected_sha256: &'static str,
@@ -889,6 +896,7 @@ fn validated_file(
         });
     }
     Ok(BuiltinBazelToolsSourceFileValue {
+        snapshot,
         path,
         bytes: Arc::from(bytes),
         sha256,
@@ -897,13 +905,20 @@ fn validated_file(
 }
 
 fn lookup(
+    snapshot: BuiltinBazelToolsSnapshot,
     path: CompactString,
 ) -> Result<BuiltinBazelToolsSourceFileValue, BuiltinBazelToolsSourceFileError> {
     if !valid_relative_path(path.as_str()) {
         return Err(BuiltinBazelToolsSourceFileError::InvalidPath { path });
     }
     if let Some(entry) = CATALOG.iter().find(|entry| entry.path == path.as_str()) {
-        return validated_file(path, entry.bytes, entry.expected_sha256, entry.executable);
+        return validated_file(
+            snapshot,
+            path,
+            entry.bytes,
+            entry.expected_sha256,
+            entry.executable,
+        );
     }
     let prefix = format!("{path}/");
     if CATALOG.iter().any(|entry| entry.path.starts_with(&prefix)) {
@@ -925,7 +940,9 @@ impl Key for BuiltinBazelToolsSourceFileKey {
         _cancellations: &CancellationContext,
     ) -> Self::Value {
         match self.snapshot {
-            BuiltinBazelToolsSnapshot::Bazel9_2 => Arc::new(lookup(self.path.clone())),
+            snapshot @ BuiltinBazelToolsSnapshot::Bazel9_2 => {
+                Arc::new(lookup(snapshot, self.path.clone()))
+            }
         }
     }
 
@@ -970,10 +987,12 @@ impl fmt::Display for BuiltinBazelToolsDirectoryListingKey {
 }
 
 fn builtin_directory_listing(
+    snapshot: BuiltinBazelToolsSnapshot,
     directory: &PackagePath,
 ) -> Result<PathDirectoryListing, BuiltinBazelToolsDirectoryListingError> {
     for entry in CATALOG {
         validated_file(
+            snapshot,
             CompactString::new(entry.path),
             entry.bytes,
             entry.expected_sha256,
@@ -1051,8 +1070,8 @@ impl Key for BuiltinBazelToolsDirectoryListingKey {
         _cancellations: &CancellationContext,
     ) -> Self::Value {
         match self.snapshot {
-            BuiltinBazelToolsSnapshot::Bazel9_2 => {
-                Arc::new(builtin_directory_listing(&self.directory))
+            snapshot @ BuiltinBazelToolsSnapshot::Bazel9_2 => {
+                Arc::new(builtin_directory_listing(snapshot, &self.directory))
             }
         }
     }
@@ -1209,12 +1228,13 @@ mod tests {
     }
 
     fn module_source() -> BuiltinBazelToolsSourceFileValue {
-        lookup(CompactString::new("MODULE.bazel")).unwrap()
+        lookup(BuiltinBazelToolsSnapshot::Bazel9_2, CompactString::new("MODULE.bazel")).unwrap()
     }
 
     fn listing_rows(directory: &str) -> Vec<(String, PathDirectoryEntryKind)> {
         let directory = PackagePath::parse(directory).unwrap();
-        let PathDirectoryListing::Present(entries) = builtin_directory_listing(&directory).unwrap()
+        let PathDirectoryListing::Present(entries) =
+            builtin_directory_listing(BuiltinBazelToolsSnapshot::Bazel9_2, &directory).unwrap()
         else {
             panic!("expected present built-in directory {directory}")
         };
@@ -1444,8 +1464,10 @@ mod tests {
             [("py_test_alias.bzl".to_owned(), PathDirectoryEntryKind::File)]
         );
         assert_eq!(
-            builtin_directory_listing(&PackagePath::parse("tools/python/runfiles").unwrap())
-                .unwrap(),
+            builtin_directory_listing(
+                BuiltinBazelToolsSnapshot::Bazel9_2,
+                &PackagePath::parse("tools/python/runfiles").unwrap(),
+            ).unwrap(),
             PathDirectoryListing::Missing,
         );
         assert_eq!(
@@ -1517,7 +1539,7 @@ mod tests {
     #[test]
     fn function_transition_allowlist_catalog_bytes_and_direct_listing_are_exact() {
         let path = "tools/allowlists/function_transition_allowlist/BUILD";
-        let file = lookup(CompactString::new(path)).unwrap();
+        let file = lookup(BuiltinBazelToolsSnapshot::Bazel9_2, CompactString::new(path)).unwrap();
         assert_eq!(file.path(), path);
         assert_eq!(
             hex::encode(file.sha256()),
@@ -1542,13 +1564,15 @@ mod tests {
             "tools/allowlists/function_transition_allowlist/BUILD.bazel",
         ] {
             assert!(matches!(
-                lookup(CompactString::new(path)),
+                lookup(BuiltinBazelToolsSnapshot::Bazel9_2, CompactString::new(path)),
                 Err(BuiltinBazelToolsSourceFileError::UnsupportedCatalog { .. })
             ));
         }
         assert_eq!(
-            builtin_directory_listing(&PackagePath::parse("tools/allowlists/absent").unwrap())
-                .unwrap(),
+            builtin_directory_listing(
+                BuiltinBazelToolsSnapshot::Bazel9_2,
+                &PackagePath::parse("tools/allowlists/absent").unwrap(),
+            ).unwrap(),
             PathDirectoryListing::Missing
         );
     }
@@ -1567,7 +1591,7 @@ mod tests {
                 765,
             ),
         ] {
-            let file = lookup(path.into()).unwrap();
+            let file = lookup(BuiltinBazelToolsSnapshot::Bazel9_2, path.into()).unwrap();
             assert_eq!(hex::encode(file.sha256()), sha);
             assert_eq!(file.bytes().len(), length);
             assert!(!file.executable());
@@ -1580,7 +1604,7 @@ mod tests {
             ]
         );
         assert!(matches!(
-            lookup("tools/sh/BUILD.tools".into()),
+            lookup(BuiltinBazelToolsSnapshot::Bazel9_2, "tools/sh/BUILD.tools".into()),
             Err(BuiltinBazelToolsSourceFileError::UnsupportedCatalog { .. })
         ));
     }
@@ -1588,11 +1612,17 @@ mod tests {
     #[test]
     fn builtin_directory_listing_distinguishes_missing_and_file() {
         assert_eq!(
-            builtin_directory_listing(&PackagePath::parse("absent").unwrap()).unwrap(),
+            builtin_directory_listing(
+                BuiltinBazelToolsSnapshot::Bazel9_2,
+                &PackagePath::parse("absent").unwrap(),
+            ).unwrap(),
             PathDirectoryListing::Missing
         );
         assert!(matches!(
-            builtin_directory_listing(&PackagePath::parse("MODULE.bazel").unwrap()),
+            builtin_directory_listing(
+                BuiltinBazelToolsSnapshot::Bazel9_2,
+                &PackagePath::parse("MODULE.bazel").unwrap(),
+            ),
             Err(BuiltinBazelToolsDirectoryListingError::Source(
                 BuiltinBazelToolsSourceFileError::WrongKind {
                     actual: BuiltinBazelToolsSourceKind::File,
@@ -1606,6 +1636,7 @@ mod tests {
     fn integrity_failure_is_exercised_through_validation() {
         let entry = &CATALOG[0];
         let error = validated_file(
+            BuiltinBazelToolsSnapshot::Bazel9_2,
             CompactString::new(entry.path),
             b"changed",
             entry.expected_sha256,
@@ -1810,6 +1841,7 @@ mod tests {
     #[test]
     fn builtin_bazel_tools_module_preserves_typed_errors() {
         let invalid = BuiltinBazelToolsSourceFileValue {
+            snapshot: BuiltinBazelToolsSnapshot::Bazel9_2,
             path: "MODULE.bazel".into(),
             bytes: Arc::from(b"module(".as_slice()),
             sha256: file_sha256(b"module("),

@@ -141,6 +141,11 @@ impl<'a> BzlWitnessWriter<'a> {
             self.tag(2)?;
             self.text(repo.as_str())?;
             self.bytes(path.as_os_str().as_encoded_bytes())?;
+        } else if let Some((catalog, path, filename)) = key.source.builtin_repository_coordinate() {
+            self.tag(3)?;
+            self.text(catalog)?;
+            self.text(path)?;
+            self.text(filename)?;
         } else if let Some((catalog, path)) = key
             .source
             .builtin_catalog()
