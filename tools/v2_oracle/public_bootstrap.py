@@ -615,7 +615,7 @@ def run_stages(
     typed_matches = {}
     cold_matches = {}
     action_component_comparison = None
-    action_components_verified = action_harness is None
+    action_components_verified = False
     binary, expected = stage0, options.stage0_digest
 
     for number in (1,) if single_stage else (1, 2):
@@ -667,6 +667,7 @@ def run_stages(
             (published, image), output = publication(active, receipt, inventory)
             cache = _cache_records(backend.root, actions)
             cold_digests = _build_digests(actions, output)
+            cold_digests["action_cache_records_sha256"] = _json_digest(cache)
             cold_digests["producer_order_sha256"] = _json_digest(producers)
             cold_digests["selected_producer_sha256"] = producers[receipt["producer"]]
             report("public_bootstrap_cold_build_passed", stage=name, actions=len(actions),
@@ -685,6 +686,7 @@ def run_stages(
                 except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
                     component_receipt = {"error": str(error)[-1200:]}
                 report("public_bootstrap_action_components", stage=name, receipt=component_receipt)
+            directory_sample = None
             if directory_witness and components is not None:
                 archive = ActionDirectoryArchive(
                     scratch / f"{name}-directory-witness.bin",
@@ -701,7 +703,8 @@ def run_stages(
                     summary = {"error": str(error)[-600:]}
                 else:
                     archives[name] = replace(archive, archive_sha256=summary["sha256"])
-                report("public_bootstrap_directory_witness", stage=name, receipt=summary)
+                directory_sample = summary
+                report("public_bootstrap_directory_witness", stage=name, receipt=directory_sample)
             parameter = None
             if action_harness is not None:
                 try:
@@ -778,7 +781,8 @@ def run_stages(
                 except (OSError, KeyError, TypeError, ValueError, RuntimeError) as error:
                     warm["error"] = str(error)[-1024:]
                 else:
-                    warm.update(passed=True, retained_hits=len(hit_actions))
+                    warm.update(passed=True, retained_hits=len(hit_actions),
+                                action_cache_records_sha256=cold_digests["action_cache_records_sha256"])
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
                 report("public_bootstrap_warm_build_passed" if warm["passed"]
                        else "public_bootstrap_warm_build_failed", stage=name, **warm)
@@ -786,10 +790,13 @@ def run_stages(
                 "launch_digest": expected, "launch_mode": launch_mode, "generation": generation,
                 "launch_file_identity": launch_identity, "output_root_identity": stage_identity[name],
                 "cold_actions": len(actions), "output": output,
+                "cold_action_cache_records_sha256": cold_digests["action_cache_records_sha256"],
                 "rustc_parameter": parameter,
                 "action_components": component_receipt,
                 "warm": warm, "retained_hits": warm["retained_hits"] if warm else 0,
             }
+            if directory_witness:
+                stage["action_directory_sample"] = directory_sample
             if warm_republish_only:
                 disk_growth.check()
                 return {
@@ -870,7 +877,7 @@ def run_stages(
             first_cold_digests = cold_digests
             first_components = components
     directory_comparison = None
-    directory_witness_completed = False
+    directory_sample_collected = False
     if directory_witness:
         try:
             if len(archives) != 2:
@@ -884,9 +891,9 @@ def run_stages(
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             directory_comparison = {"error": str(error)[-600:]}
         else:
-            # A bounded frontier is diagnostic data. A missing or failed
-            # capture or comparison cannot satisfy the requested witness.
-            directory_witness_completed = (
+            # A sampled archive can have an explicit unexplored frontier,
+            # even when the two declared root digest strings agree.
+            directory_sample_collected = (
                 "selected_rustc" in directory_comparison
                 and all(isinstance(row, dict) and "error" not in row
                         and isinstance(row.get("rows"), list)
@@ -907,20 +914,28 @@ def run_stages(
             graph_matches["rustc_parameter_aquery"] = all(
                 rows[name]["rustc_parameter_aquery"] for name in ("stage1", "stage2")
             )
+    typed_graph_witness_passed = typed and all(typed_matches.get(verb) is True for verb in GRAPH_VERBS)
+    action_cas_witness_passed = action_components_verified and all(
+        graph_matches.get(key) is True
+        for key in ("rustc_parameter", "rustc_parameter_placement", "rustc_parameter_aquery")
+    )
     return {
         "profile_sha256": profile_digest, "worker_pin": worker, "stages": rows,
         "cold_matches": cold_matches, "graph_matches": graph_matches,
+        "typed_graph_witness_passed": typed_graph_witness_passed,
+        "action_cas_witness_passed": action_cas_witness_passed,
+        "exhaustive_post_build_cas_audit_verified": False,
         "typed_graph_matches": typed_matches,
         "action_component_comparison": action_component_comparison,
         **({
             "action_directory_comparison": directory_comparison,
-            "action_directory_witness_completed": directory_witness_completed,
+            "action_directory_sample_collected": directory_sample_collected,
         } if directory_witness else {}),
         "receipt_checks_passed": (
-            all(cold_matches.values()) and all(graph_matches.values()) and action_components_verified
+            all(cold_matches.values()) and all(graph_matches.values())
             and rows["stage2"]["warm"]["passed"]
-            and (not directory_witness or directory_witness_completed)
-            and (not typed or all(typed_matches.get(verb) is True for verb in GRAPH_VERBS))
+            and typed_graph_witness_passed and action_cas_witness_passed
+            and (not directory_witness or directory_sample_collected)
         ),
     }
 
@@ -947,10 +962,13 @@ def main() -> int:
     parser.add_argument("--cas-retention-bytes", type=int, default=3 << 30)
     parser.add_argument("--disk-growth-bytes", type=int, default=8 << 30)
     parser.add_argument("--action-directory-witness", action="store_true",
-                        help="require the bounded Directory witness from both cold builds")
+                        help="collect and compare bounded input Directory samples from both cold builds")
     options = parser.parse_args()
     if min(options.timeout, options.cas_retention_bytes, options.disk_growth_bytes) <= 0:
         parser.error("all resource limits must be positive")
+    if (not options.retained_probe and not options.warm_republish_only
+            and (not options.typed_graphs or options.action_witness_harness is None)):
+        parser.error("two-stage qualification requires --typed-graphs and --action-witness-harness")
     try:
         with checkout_output_scratch(REPO_ROOT, options.scratch_parent, options.disk_growth_bytes) as custody:
             result = run_stages(

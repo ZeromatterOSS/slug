@@ -508,6 +508,24 @@ class PublicBootstrapTest(unittest.TestCase):
     def test_cold_divergence_still_checks_stage_two_retained_replay(self) -> None:
         self._check_bootstrap_warm_retry("hit", cold_identical=False)
 
+    def test_plain_graphs_and_warm_hits_do_not_qualify_a_fixed_point(self) -> None:
+        self._check_bootstrap_warm_retry("hit")
+
+    def test_fixed_point_cli_requires_typed_graphs_and_action_cas(self) -> None:
+        from tools.v2_oracle import public_bootstrap
+
+        required = [
+            "--stage0", "image", "--stage0-digest", "digest", "--profile", "profile",
+            "--nativelink", "native", "--repo-env", "PATH=/usr/bin", "--scratch-parent", ".",
+        ]
+        for flags in (["--typed-graphs"], ["--action-witness-harness", "witness"]):
+            with self.subTest(flags=flags), mock.patch.object(sys, "argv", ["bootstrap", *required, *flags]):
+                with mock.patch.object(public_bootstrap, "checkout_output_scratch") as custody:
+                    with self.assertRaises(SystemExit) as stopped:
+                        public_bootstrap.main()
+                    self.assertEqual(stopped.exception.code, 2)
+                    custody.assert_not_called()
+
     def test_warm_bootstrap_receipt_and_graph_failures_remain_independent(self) -> None:
         for mode in ("miss", "refusal"):
             with self.subTest(mode=mode):
@@ -784,20 +802,28 @@ class PublicBootstrapTest(unittest.TestCase):
                 self.assertEqual(report["cold_matches"]["action_order"], cold_identical)
                 self.assertEqual(report["receipt_checks_passed"],
                                  directory_witness in ("absent", "bounded"))
+                self.assertEqual(report["typed_graph_witness_passed"], directory_witness is not None)
+                self.assertEqual(report["action_cas_witness_passed"], directory_witness is not None)
+                self.assertFalse(report["exhaustive_post_build_cas_audit_verified"])
                 if directory_witness in (None, "absent"):
-                    self.assertNotIn("action_directory_witness_completed", report)
+                    self.assertNotIn("action_directory_sample_collected", report)
                     directory_capture.assert_not_called()
                     directory_compare.assert_not_called()
                 else:
                     self.assertTrue(all(report["typed_graph_matches"].values()))
-                    self.assertEqual(report["action_directory_witness_completed"],
+                    self.assertEqual(report["action_directory_sample_collected"],
                                      directory_witness == "bounded")
+                    if directory_witness == "bounded":
+                        self.assertEqual(report["stages"]["stage2"]["action_directory_sample"]["selected_missing"], 1)
                     self.assertEqual(directory_capture.call_count, 2)
                     self.assertEqual(directory_compare.call_count,
                                      0 if directory_witness == "capture_error" else 1)
                 stage2 = report["stages"]["stage2"]
                 self.assertEqual(stage2["retained_hits"], 2 if mode == "hit" else 0)
                 self.assertEqual(stage2["warm"]["passed"], mode == "hit")
+                if mode == "hit":
+                    self.assertEqual(stage2["warm"]["action_cache_records_sha256"],
+                                     stage2["cold_action_cache_records_sha256"])
                 self.assertEqual(report["graph_matches"]["cquery"], mode == "hit")
                 self.assertTrue(report["graph_matches"]["aquery"])
                 self.assertTrue(report["graph_matches"]["rustc_parameter"])

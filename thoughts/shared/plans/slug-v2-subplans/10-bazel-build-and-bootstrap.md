@@ -796,6 +796,17 @@ it identifies exact fields/outputs, reason and positive/negative tests. If no
 normalization is named, comparison is byte exact. Record raw manifests/digests
 as well as any admitted normalized comparison, and verify every raw CAS digest.
 
+Cold public Build verifies the bound Action, Command, and complete Merkle
+input tree in CAS before Execute, and verifies declared outputs on both
+cold execution and retained replay. The two-stage runner independently
+reads each reported Action and the selected Rustc parameter from CAS,
+then checks the parameter against both typed Aquery projections.
+The optional bounded post-Build Directory sample reports its unexplored
+frontier. An exhaustive independent audit would verify every reachable
+Command, Directory, Tree, and file through the verified Action and
+ActionResult tables while each store is live. The sample does not establish
+that coverage.
+
 ### Required comparator evidence
 
 Before Stage 10.3 implementation, freeze the schema and reuse accepted Bazel
