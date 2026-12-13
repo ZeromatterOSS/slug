@@ -376,9 +376,11 @@ impl ProviderOmissions {
                 stderr,
                 concat!(
                     r#","late_rust_shape":{{"work":{},"definitions":{},"rebuilt":{},"#,
-                    r#""rebuild_work":{},"rebuild_refusals":{},"probe_work":{},"first_refusal":"#,
+                    r#""rebuild_work":{},"rebuild_refusals":{},"probe_work":{},"#,
+                    r#""frame_work":[{},{}],"first_refusal":"#,
                 ),
                 work, definitions, index.rebuilt, index.charged, index.refused, index.probe_work,
+                index.frame_work[0], index.frame_work[1],
             )
             .unwrap();
             if let Some([quote, available]) = index.first_refusal {
@@ -2841,10 +2843,17 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
     let structurally_equal = ProviderIdentity::user(ProviderId::new("@@//:a.bzl", "Same").unwrap());
     samples.record(2_001, 0, &structurally_equal, "late");
     samples.proof_work = Some([[11, 0, 0], [19, 6, 3], [23, 8, 4]]);
+    samples.late_rust_shape = Some(([9, 4], sealed_crate_fields::LateIndexWork {
+        probe_work: 1,
+        frame_work: [5, 3],
+        ..Default::default()
+    }));
     let mut stderr = String::new();
     samples.write_stderr(&mut stderr);
     let envelope: serde_json::Value = serde_json::from_str(&stderr).unwrap();
     let diagnostic = &envelope["slug_graph_omissions"];
+    assert_eq!(diagnostic["late_rust_shape"]["frame_work"], serde_json::json!([5, 3]));
+    assert_eq!(diagnostic["late_rust_shape"]["probe_work"], 1);
     let rows = diagnostic["samples"].as_array().unwrap();
     assert_eq!(rows.len(), MAX_OMISSION_SAMPLES);
     assert_eq!(rows[0]["node"], 2);

@@ -530,10 +530,17 @@ def _validate_late_rust_shape(shape, proof):
             "rebuild_work": 65_536, "rebuild_refusals": 65_536}
     if isinstance(shape, dict) and "probe_work" in shape:
         caps["probe_work"] = 65_536
-    if (proof is None or not isinstance(shape, dict) or set(shape) != {*caps, "first_refusal"}
+    if (proof is None or not isinstance(shape, dict)
+            or set(shape) - {"frame_work"} != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
         raise ValueError("invalid late Rust shape census")
+    if "frame_work" in shape:
+        frames = shape["frame_work"]
+        if (not isinstance(frames, list) or len(frames) != 2
+                or any(type(units) is not int or not 0 <= units <= caps["work"] for units in frames)
+                or sum(frames) > shape["work"]):
+            raise ValueError("invalid late Rust selected frame work")
     _, start_work, start_definitions = proof["after_source_targets"]
     spent = shape["work"] - start_work
     if (shape["definitions"] < start_definitions

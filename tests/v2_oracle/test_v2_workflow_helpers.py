@@ -136,8 +136,16 @@ class PublicBootstrapTest(unittest.TestCase):
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=probes)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], probes)
+        frames = dict(probes, frame_work=[50_000, 5_000])
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                        proof_work=late_start, late_rust_shape=frames)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], frames)
         for invalid in (
             dict(late, rebuilt=True), dict(maximum, definitions=7_169),
+            dict(frames, frame_work=[True, 0]), dict(frames, frame_work=[1, -1]),
+            dict(frames, frame_work=[1]), dict(frames, frame_work=None),
+            dict(frames, frame_work=[54_000, 1_001]),
+            dict(frames, frame_work=[65_536, 1]),
             dict(probes, probe_work=1_307), dict(probes, probe_work=True),
             dict(late, rebuild_work=25_000), dict(late, first_refusal=[9_000, 11_000]),
             dict(late, first_refusal=[19_000, 10_000]), dict(late, rebuild_refusals=0),

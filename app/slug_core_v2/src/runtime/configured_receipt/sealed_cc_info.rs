@@ -499,10 +499,14 @@ fn admits_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
 const ALIAS_SYNTHETIC: u32 = 1 << 14;
 const ALIAS_BITS: u32 = 15;
 const ALIAS_MASK: u32 = (1 << ALIAS_BITS) - 1;
+const DEPSET_BITS: u32 = 12;
+const DEPSET_MASK: u32 = (1 << DEPSET_BITS) - 1;
+// This proof is local to the exact immutable definition and the CrateGroup role.
+const GROUP_MEMBERS_PROVED: u32 = 1 << (ALIAS_BITS + DEPSET_BITS);
 const FROZEN_ORIGINALS: usize = CC_ORIGINALS + RUST_ORIGINAL_SUFFIX;
 const _: () = assert!(FROZEN_ORIGINALS < ALIAS_SYNTHETIC as usize);
 const _: () = assert!(MAX_SYNTHETIC < ALIAS_SYNTHETIC as usize);
-const _: () = assert!(MAX_DEPSET_OCCURRENCES < 1 << 12);
+const _: () = assert!(MAX_DEPSET_OCCURRENCES <= DEPSET_MASK as usize);
 
 #[repr(transparent)]
 #[derive(Clone, Copy, Default)]
@@ -543,7 +547,20 @@ impl Definition {
     }
 
     fn depset(self) -> Option<u32> {
-        (self.0 >> ALIAS_BITS).checked_sub(1)
+        ((self.0 >> ALIAS_BITS) & DEPSET_MASK).checked_sub(1)
+    }
+
+    fn group_members_proved(self) -> bool {
+        self.0 & GROUP_MEMBERS_PROVED != 0
+    }
+
+    fn set_ordinals(
+        &mut self,
+        alias: Option<u32>,
+        depset: Option<u32>,
+    ) -> Result<(), GraphReceiptError> {
+        self.0 = Self::new(alias, depset)?.0 | (self.0 & GROUP_MEMBERS_PROVED);
+        Ok(())
     }
 }
 
@@ -572,6 +589,8 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) refused: usize,
     pub(in crate::runtime::configured_receipt) first_refusal: Option<[usize; 2]>,
     pub(in crate::runtime::configured_receipt) probe_work: usize,
+    // Total joint debit in selected frames, ordered [committed, rolled back].
+    pub(in crate::runtime::configured_receipt) frame_work: [u32; 2],
 }
 
 pub(super) struct CcInfos {
@@ -580,6 +599,7 @@ pub(super) struct CcInfos {
     ordinals: Vec<Definition>,
     definition_limit: usize,
     work: Cell<usize>,
+    frame_work: [u32; 2],
     rust_shape_reserved: usize,
     writer_refusal: Option<&'static str>,
 }
@@ -613,6 +633,7 @@ fn definition_scratch(initial: usize, capacity: usize) -> Option<usize> {
                 .checked_add(ordinals)?
                 .checked_add(size_of::<Vec<Definition>>())?
                 .checked_add(size_of::<Option<LateDefinitions>>())?
+                .checked_add(size_of::<[u32; 2]>())?
                 .checked_add(late)?
                 .checked_add(groups.max(files))?
                 .checked_add(pending)
@@ -632,7 +653,11 @@ impl CcInfos {
     pub(super) fn late_rust_shape(&self) -> Option<([usize; 2], LateIndexWork)> {
         self.admits_extended_rust_shapes().then(|| {
             let probe_work = self.late.as_ref().map_or(0, LateDefinitions::probe_work);
-            (self.proof_work(), LateIndexWork { probe_work, ..LateIndexWork::default() })
+            (self.proof_work(), LateIndexWork {
+                probe_work,
+                frame_work: self.frame_work,
+                ..LateIndexWork::default()
+            })
         })
     }
 
@@ -736,6 +761,7 @@ impl CcInfos {
             ordinals,
             definition_limit: initial,
             work: Cell::new(MAX_WORK),
+            frame_work: [0; 2],
             rust_shape_reserved: 0,
             writer_refusal: None,
         })
@@ -790,6 +816,7 @@ impl CcInfos {
         };
         let tag = selected_tag(provider.identity.as_ref()).ok_or(INVALID)?;
         let start = self.definition_count();
+        let work_before = self.work.get();
         // Check the entire fresh shape before assigning shared ordinals.
         let result = match self.admit_from(root, start, tag) {
             Ok(Ok(frame)) => {
@@ -811,7 +838,8 @@ impl CcInfos {
             Ok(Err(reason)) => Ok(Err(reason)),
             Err(cause) => Err(cause),
         };
-        if !matches!(&result, Ok(Ok(()))) {
+        let committed = matches!(&result, Ok(Ok(())));
+        if !committed {
             if let Some(late) = &mut self.late {
                 late.truncate(start - self.nodes.len());
             } else {
@@ -821,6 +849,9 @@ impl CcInfos {
             }
             self.ordinals.truncate(start);
         }
+        // Probes within a frame are included here and in the index census.
+        // Other joint debits, such as committed-crate lookups, stay residual.
+        self.frame_work[usize::from(!committed)] += (work_before - self.work.get()) as u32;
         result
     }
 
@@ -900,7 +931,7 @@ impl CcInfos {
             } else {
                 None
             };
-            self.ordinals[index] = Definition::new(alias, depset)?;
+            self.ordinals[index].set_ordinals(alias, depset)?;
         }
 
         let (visits, bytes) = writer.finished_usage()?;
@@ -1073,7 +1104,9 @@ impl CcInfos {
                                     return Ok(Err("allocator_libraries_unadmitted_payload"));
                                 }
                                 let child = admit!(self.add(Node::Sealed(child.identity())));
-                                if tag == RUST_CRATE_GROUP {
+                                if tag == RUST_CRATE_GROUP
+                                    && !self.ordinals[child as usize].group_members_proved()
+                                {
                                     group_sets
                                         .get_or_insert_with(|| GroupSets::with_capacity(self.definition_limit))
                                         .insert(child, ());
@@ -1155,8 +1188,8 @@ impl CcInfos {
         }))
     }
 
-    // Each retained depset is now in the shared table. Verify its member role
-    // once per trial before assigning publication ordinals or writing bytes.
+    // Verify each new member closure before assigning publication ordinals.
+    // A proved set reached through a transitive edge already covers its children.
     fn validate_group_sets(&mut self, mut groups: GroupSets) -> Admission<()> {
         const MEMBERS: &str = "crate_group_unadmitted_members";
         let mut index = 0;
@@ -1183,12 +1216,20 @@ impl CcInfos {
                         Ok(child) => child.ok_or(INVALID)?,
                         Err(reason) => return Ok(Err(reason)),
                     };
-                    groups.insert(child as u32, ());
+                    if !self.ordinals[child].group_members_proved() {
+                        groups.insert(child as u32, ());
+                    }
                 } else if provider_tag(&child) != Some(RUST_VARIANT) {
                     return Ok(Err(MEMBERS));
                 }
             }
             index += 1;
+        }
+        // Publish the role fact only after the whole pending closure passed.
+        // A later frame rollback removes fresh definitions and keeps this proof
+        // on older exact definitions. Neither path publishes any new ordinal.
+        for (id, ()) in groups {
+            self.ordinals[id as usize].0 |= GROUP_MEMBERS_PROVED;
         }
         Ok(Ok(()))
     }
@@ -1504,6 +1545,11 @@ fn packed_definition_ordinals_keep_the_existing_wire_domain() {
             let packed = Definition::new(alias, depset).unwrap();
             assert_eq!(packed.alias(), alias);
             assert_eq!(packed.depset(), depset);
+            let mut proved = Definition(GROUP_MEMBERS_PROVED);
+            proved.set_ordinals(alias, depset).unwrap();
+            assert!(proved.group_members_proved());
+            assert_eq!(proved.alias(), alias);
+            assert_eq!(proved.depset(), depset);
         }
     }
     assert_eq!(Definition::new(Some(last_frozen + 1), None).err(), Some(INVALID));
@@ -1762,6 +1808,187 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
     assert_eq!(outcomes, [Ok(()), Ok(())]);
     assert_eq!(staged, short_first);
     assert!(used > accepted_work);
+}
+
+#[cfg(test)]
+#[test]
+fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rollback() {
+    use std::any::Any;
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    #[derive(Debug)]
+    struct OriginalsBinding(usize);
+
+    impl PublishedOriginalBinding for OriginalsBinding {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            self.0
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(slot.index() + 1).filter(|index| index.get() <= self.0)
+        }
+    }
+
+    let provider = |draft: &mut PublishedValueArenaBuilder, name, children: &[PublishedNodeId]| {
+        let identity = ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, name).unwrap());
+        let (_, names) = schema(&identity).unwrap();
+        let edges: Vec<_> = children.iter().copied().map(PublishedEdge::Local).collect();
+        let values = draft.append_edges(&edges).unwrap();
+        let id = draft.reserve().unwrap();
+        draft.set_node(id, PublishedNode::Provider(PublishedProvider {
+            identity: identity.into(),
+            has_schema: true,
+            names: names
+                .iter()
+                .map(|&name| compact_str::CompactString::from(name))
+                .collect::<Arc<[_]>>()
+                .into(),
+            values,
+            files_to_run: None,
+        })).unwrap();
+        id
+    };
+    let set = |draft: &mut PublishedValueArenaBuilder, kind, depth, members: &[PublishedDepsetInput]| {
+        let id = draft.reserve().unwrap();
+        draft.set_depset(id, DepsetOrder::Default, kind, depth, AnalysisDepsetOccurrence::new(), members)
+            .unwrap();
+        id
+    };
+    let mut draft = PublishedValueArenaBuilder::new();
+    let none = draft.reserve().unwrap();
+    let none_row = draft.none_leaf().unwrap();
+    draft.set_node(none, none_row).unwrap();
+    let variant = provider(&mut draft, "DepVariantInfo", &[none; 5]);
+    let direct = PublishedDepsetInput::direct(PublishedEdge::Local(variant));
+    let inner = set(&mut draft, AnalysisValueType::Struct, 1, &[direct]);
+    let other_inner = set(&mut draft, AnalysisValueType::Struct, 1, &[direct]);
+    let mut outer = |child| {
+        let edge = PublishedDepsetInput::transitive(PublishedEdge::Local(child));
+        set(&mut draft, AnalysisValueType::Struct, 2, &[edge])
+    };
+    let shared = outer(inner);
+    let independent = outer(other_inner);
+    let empty = set(&mut draft, AnalysisValueType::Empty, 0, &[]);
+    let mut children = [empty; 10];
+    children[0] = none;
+    children[6] = inner;
+    let ordinary = provider(&mut draft, "DepInfo", &children);
+    let first = provider(&mut draft, "CrateGroupInfo", &[shared]);
+    let second = provider(&mut draft, "CrateGroupInfo", &[shared]);
+    let third = provider(&mut draft, "CrateGroupInfo", &[independent]);
+    let original_count = third.index() + 1;
+    for index in 0..original_count {
+        draft.set_original_slot(
+            PublishedNodeId::new(index).unwrap(),
+            PublishedRootSlot::new(index).unwrap(),
+        ).unwrap();
+    }
+    let arena = draft.seal(Arc::new(OriginalsBinding(original_count))).unwrap();
+    let key = |id| Node::Sealed(arena.value(id).unwrap().identity());
+    assert!(arena.value(shared).unwrap().publication_eq(&arena.value(independent).unwrap()));
+    assert!(key(shared) != key(independent));
+
+    let new_writer = || GraphReceiptWriter::new(
+        GraphReceiptVerb::Cquery,
+        "crate_group_member_test",
+        GraphReceiptLimits::new(8, 8_192, 65_536, 12),
+    ).unwrap();
+    let write = |joint: &mut CcInfos,
+                 originals: &mut Originals,
+                 writer: &mut GraphReceiptWriter,
+                 node: PublishedNodeId,
+                 mut budget| {
+        joint.write_selected(
+            originals,
+            writer,
+            &mut ReceiptConfigurations::default(),
+            &mut budget,
+            (node.index() as u32, 2),
+            &arena.value(node).unwrap(),
+        ).unwrap()
+    };
+
+    let run = |clear_proof| {
+        let mut joint = CcInfos::new().unwrap();
+        let mut writer = new_writer();
+        let mut originals = Originals::new().unwrap();
+        let budget = (8_192, 65_536);
+        assert_eq!(write(&mut joint, &mut originals, &mut writer, first, budget), Ok(()));
+        for node in [shared, inner] {
+            let index = joint.definition_index(key(node)).unwrap().unwrap();
+            assert!(joint.ordinals[index].group_members_proved());
+            if clear_proof {
+                joint.ordinals[index].0 &= !GROUP_MEMBERS_PROVED;
+            }
+        }
+        let work = joint.work.get();
+        assert_eq!(write(&mut joint, &mut originals, &mut writer, second, budget), Ok(()));
+        let second_work = work - joint.work.get();
+        let work = joint.work.get();
+        assert_eq!(write(&mut joint, &mut originals, &mut writer, third, budget), Ok(()));
+        (writer.finish().unwrap(), second_work, work - joint.work.get())
+    };
+    let (wire, reused, independent_work) = run(false);
+    let (uncached_wire, reread, uncached_independent_work) = run(true);
+    assert_eq!(wire, uncached_wire);
+    assert_eq!(reread - reused, 2);
+    assert_eq!(independent_work, uncached_independent_work);
+
+    let mut joint = CcInfos::new().unwrap();
+    let mut writer = new_writer();
+    let mut originals = Originals::new().unwrap();
+    assert_eq!(
+        write(&mut joint, &mut originals, &mut writer, ordinary, (8_192, 65_536)),
+        Ok(()),
+    );
+    let index = joint.definition_index(key(inner)).unwrap().unwrap();
+    assert!(!joint.ordinals[index].group_members_proved());
+    let definitions = joint.definition_count();
+    let aliases = originals.resolver.ordinal_checkpoint();
+    let usage = writer.finished_usage().unwrap();
+    let work_before = joint.work.get();
+    let committed = (MAX_WORK - work_before) as u32;
+    assert!(committed > 0);
+    assert_eq!(joint.frame_work, [committed, 0]);
+    assert_eq!(
+        write(&mut joint, &mut originals, &mut writer, first, (8_192, 0)),
+        Err("cc_info_receipt_byte_limit"),
+    );
+    let rolled_back = (work_before - joint.work.get()) as u32;
+    assert!(rolled_back > 0);
+    assert_eq!(joint.frame_work, [committed, rolled_back]);
+    assert_eq!(writer.finished_usage().unwrap(), usage);
+    assert_eq!(originals.resolver.ordinal_checkpoint(), aliases);
+    assert_eq!(joint.definition_count(), definitions);
+    assert!(joint.ordinals[index].group_members_proved());
+    assert!(joint.definition_index(key(first)).unwrap().is_none());
+    assert!(joint.definition_index(key(shared)).unwrap().is_none());
+    assert_eq!(joint.add(key(independent)), Ok(definitions as u32));
+    assert!(!joint.ordinals[definitions].group_members_proved());
+    assert_eq!(joint.frame_work, [committed, rolled_back]);
+    assert_eq!(joint.proof_work()[0], (committed + rolled_back) as usize + 1);
 }
 
 #[cfg(test)]
