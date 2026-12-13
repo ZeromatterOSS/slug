@@ -80,6 +80,8 @@ pub struct LoadingQueryWork {
     glob_prefix: [AtomicU64; 4],
     glob_prefix_refused: [AtomicU64; AdmissionRefusal::COUNT],
     detached_query: [AtomicU64; 4],
+    query_graph_measurements: [AtomicU64; 5],
+    query_graph_skips: [AtomicU64; 4],
     fifo_retry: Mutex<FifoRetry>,
     cursor: [AtomicU64; LoadingQueryCursorDisposition::RearmBlocked as usize + 1],
 }
@@ -260,7 +262,31 @@ impl LoadingQueryWork {
         self.detached_query[0].fetch_add(1, Ordering::Relaxed);
     }
 
+    pub(crate) fn record_query_graph_measurement(&self, measurement: Result<(), AdmissionRefusal>) {
+        use AdmissionRefusal::*;
+        let index = match measurement {
+            Ok(()) => 0,
+            Err(Shape) => 1,
+            Err(Budget) => 2,
+            Err(FullBody) => 3,
+            Err(Allocation) => 4,
+            Err(Slot | Cached | Busy | Retired) => return,
+        };
+        self.query_graph_measurements[index].fetch_add(1, Ordering::Relaxed);
+    }
+
     pub(crate) fn record_detached_query_admission(&self, outcome: Result<bool, AdmissionRefusal>) {
+        use AdmissionRefusal::*;
+        let shortcut = match outcome {
+            Err(Slot) => Some(0),
+            Err(Cached) => Some(1),
+            Err(Busy) => Some(2),
+            Err(Retired) => Some(3),
+            _ => None,
+        };
+        if let Some(shortcut) = shortcut {
+            self.query_graph_skips[shortcut].fetch_add(1, Ordering::Relaxed);
+        }
         let index = match outcome {
             Ok(true) => 1,
             Ok(false) => 2,
@@ -345,6 +371,7 @@ impl LoadingQueryWork {
             concat!(
                 ", build_step_ms(sync/glob)={:?}, ",
                 "build_query_graph(hit/attached/bare_fallback/refused)={:?}, ",
+                "query_graph_first(ok/shape/budget/body/alloc)={:?}, skips(slot/cached/busy/retired)={:?}, ",
                 "query_ms(anchor/route/root_package/external_package/merge/receipt/output/probe_inclusive)={:?}, ",
                 "loading_body_ms(root_source/loads/eval/external_source/loads/eval)={:?}, ",
                 "query_visits={}, query_attempt_visits(current/peak)={:?}, ",
@@ -360,6 +387,12 @@ impl LoadingQueryWork {
             ),
             &elapsed[LoadingQueryPhase::PackageStep as usize..],
             self.detached_query
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
+            self.query_graph_measurements
+                .each_ref()
+                .map(|count| count.load(Ordering::Relaxed)),
+            self.query_graph_skips
                 .each_ref()
                 .map(|count| count.load(Ordering::Relaxed)),
             &elapsed[..LoadingQueryPhase::RootSource as usize],

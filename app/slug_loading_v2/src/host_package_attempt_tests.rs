@@ -1573,6 +1573,11 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
     enum Offer {
         Bare,
         Graph(Result<bool, AdmissionRefusal>),
+        GraphMeasured(
+            Result<bool, AdmissionRefusal>,
+            Result<(), AdmissionRefusal>,
+            usize,
+        ),
     }
     let attached = Offer::Graph(Ok(true));
 
@@ -1628,7 +1633,8 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
         )
         .unwrap();
         let mut data = dice::UserComputationData::default();
-        data.data.set(crate::SelectedExtensionReplayMemo::clone(memo));
+        data.data
+            .set(crate::SelectedExtensionReplayMemo::clone(memo));
         let mut tx = updater.commit_with_data(data).await;
         let package = PackagePath::parse("pkg").unwrap();
         let input = HostPackageAttemptInput {
@@ -1666,8 +1672,13 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
             && let Some(globs) = &result.quiet_query_globs
         {
             let mut graph = filegroup_srcs(result.terminal.result.as_ref().unwrap(), "files");
-            if source == BUILD && name == "b.out" {
-                graph.push("x".repeat(8192));
+            let extra = match offer {
+                Offer::GraphMeasured(_, _, bytes) => bytes,
+                _ if source == BUILD && name == "b.out" => 8192,
+                _ => 0,
+            };
+            if extra != 0 {
+                graph.push("x".repeat(extra));
             }
             let prefix = memo.build_glob_prefix().unwrap();
             match offer {
@@ -1675,7 +1686,8 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                     assert!(globs.remember_bare);
                     prefix.remember(&input, &mapping, &globs.prepared).unwrap();
                 }
-                Offer::Graph(expected) => {
+                Offer::Graph(expected) | Offer::GraphMeasured(expected, _, _) => {
+                    let mut observed_measurement = None;
                     let admission = prefix.remember_query_graph(
                         &input,
                         &mapping,
@@ -1684,8 +1696,12 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                         None,
                         Arc::new(graph),
                         globs.remember_bare,
+                        |measurement| observed_measurement = Some(measurement),
                     );
                     assert_eq!(admission, expected);
+                    if let Offer::GraphMeasured(_, measurement, _) = offer {
+                        assert_eq!(observed_measurement, Some(measurement));
+                    }
                 }
             }
         }
@@ -1782,7 +1798,11 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
     fresh_memo.retire();
     assert!(prefix.usage() < charged);
     assert_eq!(graph.as_ref(), &["@@//pkg:a.out".to_owned()]);
-    assert_eq!(weak.strong_count(), 1, "only the returned graph owns the payload");
+    assert_eq!(
+        weak.strong_count(),
+        1,
+        "only the returned graph owns the payload"
+    );
     drop(graph);
     assert!(weak.upgrade().is_none());
 
@@ -1805,6 +1825,25 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
         .unwrap()
         .bare_body_bytes_for_test(&package)
         .unwrap();
+    let wide = new_memo();
+    assert!(matches!(
+        attempt(
+            &dice,
+            &wide,
+            BUILD,
+            "b.out",
+            true,
+            Offer::GraphMeasured(Ok(false), Err(AdmissionRefusal::FullBody), 129 * 1024)
+        )
+        .await,
+        SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))
+    ));
+    assert!(
+        wide.build_glob_prefix()
+            .unwrap()
+            .bare_body_bytes_for_test(&package)
+            .is_some()
+    );
     for (headroom, expected, installed) in [
         (body, Ok(false), Some(body)),
         (body - 1, Err(AdmissionRefusal::FullBody), None),
@@ -1819,7 +1858,7 @@ async fn detached_query_terminal_observes_exact_globs_before_reuse() {
                 BUILD,
                 "b.out",
                 true,
-                Offer::Graph(expected)
+                Offer::GraphMeasured(expected, Err(AdmissionRefusal::Budget), 8192)
             )
             .await,
             SourcePreparationOutcome::Complete(Ok(ProjectedHostPackageAttempt::Evaluated(_)))

@@ -306,7 +306,7 @@ impl BuildGlobPrefixMemo {
         mapping: &Arc<RunfilesRepositoryMapping>,
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
     ) -> Result<(), AdmissionRefusal> {
-        self.remember_slot(input, mapping, prepared, None, true)
+        self.remember_slot(input, mapping, prepared, None, true, |_| {})
             .map(|_| ())
     }
 
@@ -319,6 +319,7 @@ impl BuildGlobPrefixMemo {
         apparent: Option<&ApparentRepoName>,
         graph: Arc<T>,
         remember_bare: bool,
+        observe_measurement: impl FnOnce(Result<(), AdmissionRefusal>),
     ) -> Result<bool, AdmissionRefusal> {
         self.remember_slot(
             input,
@@ -326,6 +327,7 @@ impl BuildGlobPrefixMemo {
             prepared,
             Some((projector, apparent, graph)),
             remember_bare,
+            observe_measurement,
         )
     }
 
@@ -336,6 +338,7 @@ impl BuildGlobPrefixMemo {
         prepared: &SmallMap<HostGlobLoadingRequest, HostGlobPrepared>,
         terminal: Option<TerminalOffer<'_>>,
         remember_bare: bool,
+        observe_measurement: impl FnOnce(Result<(), AdmissionRefusal>),
     ) -> Result<bool, AdmissionRefusal> {
         use AdmissionRefusal::*;
 
@@ -367,6 +370,9 @@ impl BuildGlobPrefixMemo {
         // candidate releases its scratch and credit before a bare retry.
         let offered = if offer_graph { terminal } else { None };
         let mut candidate = self.measure_candidate(input, mapping, prepared, offered);
+        if offer_graph {
+            observe_measurement(candidate.as_ref().map(|_| ()).map_err(|refused| *refused));
+        }
         let graph_refused = offer_graph && candidate.is_err();
         let offered_bare = !offer_graph || graph_refused && remember_bare;
         if offer_graph && offered_bare {
@@ -514,9 +520,24 @@ impl BuildGlobPrefixMemo {
             .saturating_sub(self.budget.used_bytes())
             .saturating_add(credit.charged_bytes())
             .min(MAX_RETAINED_ENTRY);
-        let bytes =
-            allocative::size_of_reachable_up_to(&candidate, retainable, 1 << 15, &mut addresses)
-                .ok_or(FullBody)?;
+        // A first graph offer distinguishes immutable body shape from
+        // current room. Its original scratch-inclusive limit still governs
+        // admission, and the bounded census uses the same prepaid scratch.
+        let measurement_limit = if candidate.terminal.is_some() {
+            MAX_RETAINED_ENTRY
+        } else {
+            retainable
+        };
+        let bytes = allocative::size_of_reachable_up_to(
+            &candidate,
+            measurement_limit,
+            1 << 15,
+            &mut addresses,
+        )
+        .ok_or(FullBody)?;
+        if bytes > retainable {
+            return Err(Budget);
+        }
         drop(addresses);
         drop(address_credit);
         if let Some(additional) = bytes.checked_sub(credit.charged_bytes()) {

@@ -8141,6 +8141,11 @@ impl RepositoryPackageLoadObservationKey {
                                 apparent,
                                 graph.dupe(),
                                 globs.remember_bare,
+                                |measurement| {
+                                    if let Some(work) = &work {
+                                        work.record_query_graph_measurement(measurement);
+                                    }
+                                },
                             );
                             if let Some(work) = &work {
                                 work.record_detached_query_admission(outcome);
