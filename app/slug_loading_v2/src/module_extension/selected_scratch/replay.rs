@@ -457,6 +457,21 @@ impl SelectedExtensionReplayMemo {
         memo.budget.try_reserve(bytes).ok()
     }
 
+    /// Check optional cursor headroom without reserving bytes or raising the
+    /// measured peak. Actual cursor growth still takes reservation credit.
+    #[doc(hidden)]
+    pub fn query_path_cursor_has_room(&self, bytes: usize) -> bool {
+        let memo = self.0.get();
+        let state = memo.state.lock().expect("replay memo poisoned");
+        self.build_glob_prefix().is_some()
+            && !state.retired
+            && memo
+                .budget
+                .limit_bytes()
+                .saturating_sub(memo.budget.used_bytes())
+                >= bytes
+    }
+
     pub fn retire(&self) {
         if let Some(prefix) = self.build_glob_prefix() {
             prefix.retire();

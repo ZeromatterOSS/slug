@@ -199,20 +199,38 @@ pub struct QueryPathFrontier {
     credit: ImageDescriptorReservation,
 }
 
+#[derive(Debug)]
+enum CursorAdmissionError {
+    Budget(usize),
+    Other,
+}
+
+fn grow_cursor(
+    credit: &mut ImageDescriptorReservation,
+    bytes: usize,
+) -> Result<(), CursorAdmissionError> {
+    credit.try_grow(bytes).map_err(|error| match error {
+        ImageDescriptorBudgetError::ResourceLimit => {
+            // This exact prospective debit includes any simultaneous old and
+            // replacement tables. ResourceLimit means the sum fit usize.
+            CursorAdmissionError::Budget(credit.charged_bytes() + bytes)
+        }
+        _ => CursorAdmissionError::Other,
+    })
+}
+
 impl QueryPathFrontier {
     // Admission consumes the cursor. Any failure drops its names, labels and
     // credit together instead of exposing a partially admitted append.
-    fn enqueue(mut self, label: QueryLabel) -> Result<Self, ImageDescriptorBudgetError> {
+    fn enqueue(mut self, label: QueryLabel) -> Result<Self, CursorAdmissionError> {
         if self.seen.contains(&label) {
             return Ok(self);
         }
-        let (unshared, shared) = label
-            .cursor_storage()
-            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
-        self.credit.try_grow(unshared)?;
+        let (unshared, shared) = label.cursor_storage().ok_or(CursorAdmissionError::Other)?;
+        grow_cursor(&mut self.credit, unshared)?;
         for (id, bytes) in shared.into_iter().flatten() {
             if !self.paid_names.contains(&id) {
-                self.credit.try_grow(bytes)?;
+                grow_cursor(&mut self.credit, bytes)?;
                 append_cursor_row(
                     &mut self.paid_names,
                     id,
@@ -237,12 +255,19 @@ impl QueryPathFrontier {
         mut self,
         ctx: &mut DiceComputations<'_>,
         cancellations: &CancellationContext,
+        refused_cursor_bytes: &mut Option<usize>,
     ) -> Option<(Self, SourcePreparationNeeds)> {
         if cancellations.is_cancelled() {
             return None;
         }
         let query_work = Work::from_ctx(ctx);
         let note = |disposition| Work::cursor_disposition(query_work.as_ref(), disposition);
+        let mut remember_budget = |error: &CursorAdmissionError| {
+            if let CursorAdmissionError::Budget(bytes) = error {
+                *refused_cursor_bytes = Some(*bytes);
+                note(CursorDisposition::Budget);
+            }
+        };
         let workspace = self.workspace.dupe();
         let anchor = match ctx
             .compute(&RootModuleLoadingAnchorObservationKey::new(
@@ -275,11 +300,7 @@ impl QueryPathFrontier {
                     }
                     self = self
                         .enqueue(label?)
-                        .inspect_err(|error| {
-                            if *error == ImageDescriptorBudgetError::ResourceLimit {
-                                note(CursorDisposition::Budget);
-                            }
-                        })
+                        .inspect_err(&mut remember_budget)
                         .ok()?;
                 }
                 Err(error) if error.is_preparation_restart() => {
@@ -303,11 +324,7 @@ impl QueryPathFrontier {
                     for child in children.children() {
                         self = self
                             .enqueue(child.dupe())
-                            .inspect_err(|error| {
-                                if *error == ImageDescriptorBudgetError::ResourceLimit {
-                                    note(CursorDisposition::Budget);
-                                }
-                            })
+                            .inspect_err(&mut remember_budget)
                             .ok()?;
                     }
                 }
@@ -367,29 +384,31 @@ fn append_cursor_row<T: Dupe + std::hash::Hash>(
     row: T,
     backing: &mut usize,
     credit: &mut ImageDescriptorReservation,
-) -> Result<(), ImageDescriptorBudgetError> {
+) -> Result<(), CursorAdmissionError> {
     let mut replacement = 0;
     set.try_insert_unique_hashed_bounded(Hashed::new(row), |_, bytes| {
         if bytes != 0 {
             // Prepay the replacement while the old ordered table is live.
             if replacement != 0 {
-                return Err(ImageDescriptorBudgetError::ChargeOverflow);
+                return Err(CursorAdmissionError::Other);
             }
-            credit.try_grow(bytes)?;
+            grow_cursor(credit, bytes)?;
             replacement = bytes;
         }
         Ok(())
     })
     .map_err(|error| match error {
         BoundedMapError::Operation(error) => error,
-        _ => ImageDescriptorBudgetError::ChargeOverflow,
+        _ => CursorAdmissionError::Other,
     })?;
     if replacement != 0 {
         let retained = credit
             .charged_bytes()
             .checked_sub(*backing)
-            .ok_or(ImageDescriptorBudgetError::ChargeOverflow)?;
-        credit.shrink_to(retained)?;
+            .ok_or(CursorAdmissionError::Other)?;
+        credit
+            .shrink_to(retained)
+            .map_err(|_| CursorAdmissionError::Other)?;
         *backing = replacement;
     }
     Ok(())
@@ -766,7 +785,7 @@ mod query_cursor_storage_tests {
         let result = create(&short)
             .enqueue(first)
             .and_then(|cursor| cursor.enqueue(second));
-        assert!(result.is_err());
+        assert!(matches!(result, Err(CursorAdmissionError::Budget(bytes)) if bytes == exact_peak));
         assert_eq!(short.used_bytes(), 0);
     }
 }

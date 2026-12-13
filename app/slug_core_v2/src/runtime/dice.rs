@@ -1589,6 +1589,8 @@ struct NativeDemandAbortGuard<'a> {
     used_action_source_lookahead: bool,
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
     query_paths: QueryPathProgress,
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    query_path_budget: Option<QueryPathBudgetRefusal>,
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
@@ -1601,6 +1603,31 @@ enum QueryPathProgress {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+struct QueryPathBudgetRefusal {
+    scope: std::sync::Weak<source_service::SourceServiceScope>,
+    required: usize,
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
+impl QueryPathBudgetRefusal {
+    fn permits(
+        &self,
+        scope: &Arc<source_service::SourceServiceScope>,
+        memo: &slug_loading_v2::SelectedExtensionReplayMemo,
+    ) -> bool {
+        self.scope.as_ptr() != Arc::as_ptr(scope) || memo.query_path_cursor_has_room(self.required)
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_arch = "x86_64",
+    target_pointer_width = "64"
+))]
 struct QueryPathFrame {
     scope: std::sync::Weak<source_service::SourceServiceScope>,
     cursor: Mutex<Option<slug_query_v2::evaluator::QueryPathFrontier>>,
@@ -1632,7 +1659,10 @@ impl fmt::Display for ProvisionalQueryPaths {
 #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
 #[async_trait]
 impl Key for ProvisionalQueryPaths {
-    type Value = Option<(QueryPathAttemptId, slug_bzlmod_v2::SourcePreparationNeeds)>;
+    type Value = Option<(
+        QueryPathAttemptId,
+        Result<slug_bzlmod_v2::SourcePreparationNeeds, usize>,
+    )>;
 
     async fn compute(
         &self,
@@ -1640,20 +1670,32 @@ impl Key for ProvisionalQueryPaths {
         cancellations: &CancellationContext,
     ) -> Self::Value {
         let (id, frame) = {
-            let attempt = ctx.per_transaction_data().data.get::<QueryPathAttempt>().ok()?;
+            let attempt = ctx
+                .per_transaction_data()
+                .data
+                .get::<QueryPathAttempt>()
+                .ok()?;
             (attempt.id, attempt.frame.upgrade()?)
         };
         let scope = frame.scope.upgrade()?;
         scope.check().ok()?;
         let cursor = frame.cursor.lock().expect("Query path cursor").take()?;
-        let (cursor, needs) = cursor.advance(ctx, cancellations).await?;
+        let mut refused_cursor_bytes = None;
+        let advanced = cursor
+            .advance(ctx, cancellations, &mut refused_cursor_bytes)
+            .await;
         scope.check().ok()?;
         if cancellations.is_cancelled() {
             return None;
         }
-        needs.only_path_observations()?;
-        *frame.cursor.lock().expect("Query path cursor") = Some(cursor);
-        Some((id, needs))
+        if let Some((cursor, needs)) = advanced {
+            needs.only_path_observations()?;
+            *frame.cursor.lock().expect("Query path cursor") = Some(cursor);
+            Some((id, Ok(needs)))
+        } else {
+            let required = refused_cursor_bytes?.checked_add(frame._credit.charged_bytes())?;
+            Some((id, Err(required)))
+        }
     }
 
     fn equality(_: &Self::Value, _: &Self::Value) -> bool {
@@ -1907,7 +1949,7 @@ const MAX_NATIVE_REVISION_RETRIES: usize = 8;
 enum CommandAttemptResult<T> {
     Retry(slug_bzlmod_v2::SourcePreparationNeeds),
     #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
-    RetryWhole,
+    RetryWhole { query_budget: Option<usize> },
     PrepareSelected(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     ClaimExtension(slug_loading_v2::ObservedSelectedExtensionScratchPrefix),
     RevisionRetry {
@@ -8065,14 +8107,18 @@ impl WorkspaceRuntime {
                 ))]
                 let root_outcome = if let Some(attempt) = query_paths {
                     match transaction.compute(&ProvisionalQueryPaths).await {
-                        Ok(Some((id, needs))) if id == attempt.id => {
+                        Ok(Some((id, Ok(needs)))) if id == attempt.id => {
                             Ok(PreparationOutcome::Need(needs))
                         }
-                        _ => {
+                        result => {
+                            let query_budget = match result {
+                                Ok(Some((id, Err(bytes)))) if id == attempt.id => Some(bytes),
+                                _ => None,
+                            };
                             finish_probe_phase!(root_phase);
                             guard.seal_retry()?;
                             drop(transaction);
-                            return Ok(CommandAttemptResult::RetryWhole);
+                            return Ok(CommandAttemptResult::RetryWhole { query_budget });
                         }
                     }
                 } else {
@@ -8095,7 +8141,7 @@ impl WorkspaceRuntime {
                             finish_probe_phase!(root_phase);
                             guard.seal_retry()?;
                             drop(transaction);
-                            return Ok(CommandAttemptResult::RetryWhole);
+                            return Ok(CommandAttemptResult::RetryWhole { query_budget: None });
                         }
                     }
                 };
@@ -8609,6 +8655,7 @@ impl WorkspaceRuntime {
                     {
                         guard.clear_action_source_lookahead();
                         guard.query_paths = QueryPathProgress::Spent;
+                        guard.query_path_budget = None;
                     }
                     if let Some(graph) = &mut guard.qualification_graph {
                         graph.set_phase(QualificationGraphPhase::Claim);
@@ -8758,9 +8805,13 @@ impl WorkspaceRuntime {
                     target_arch = "x86_64",
                     target_pointer_width = "64"
                 ))]
-                CommandAttemptResult::RetryWhole => {
+                CommandAttemptResult::RetryWhole { query_budget } => {
                     guard.clear_action_source_lookahead();
-                    if matches!(&guard.query_paths, QueryPathProgress::Active(_)) {
+                    if let QueryPathProgress::Active(frame) = &guard.query_paths {
+                        guard.query_path_budget = query_budget.map(|required| QueryPathBudgetRefusal {
+                            scope: frame.scope.clone(),
+                            required,
+                        });
                         guard.query_paths = QueryPathProgress::Spent;
                         #[cfg(test)]
                         if !recorded_query_path_retry {
@@ -8779,6 +8830,7 @@ impl WorkspaceRuntime {
                     {
                         guard.clear_action_source_lookahead();
                         guard.query_paths = QueryPathProgress::Spent;
+                        guard.query_path_budget = None;
                     }
                     let command = guard.command.as_mut().unwrap();
                     command.forget_attempt_inputs();
@@ -11295,6 +11347,8 @@ impl<'a> NativeDemandAbortGuard<'a> {
             used_action_source_lookahead: false,
             #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
             query_paths: QueryPathProgress::default(),
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+            query_path_budget: None,
         }
     }
 
@@ -11393,9 +11447,10 @@ impl<'a> NativeDemandAbortGuard<'a> {
         appended: bool,
         writer_advanced: bool,
     ) {
-        if matches!(progress, NativeDemandProgress::Repositories)
-            || matches!(progress, NativeDemandProgress::Workspaces) && writer_advanced
-        {
+        if matches!(progress, NativeDemandProgress::Workspaces) && writer_advanced {
+            self.query_path_budget = None;
+            self.query_paths = QueryPathProgress::Available;
+        } else if matches!(progress, NativeDemandProgress::Repositories) {
             self.query_paths = QueryPathProgress::Available;
         } else if !appended {
             if matches!(&self.query_paths, QueryPathProgress::Active(_)) {
@@ -11404,9 +11459,13 @@ impl<'a> NativeDemandAbortGuard<'a> {
         } else if matches!(&self.query_paths, QueryPathProgress::Available)
             && let Some(root) = root.query_path_root()
         {
-            self.query_paths = self
-                .new_query_path_frame(root)
-                .map_or(QueryPathProgress::Spent, QueryPathProgress::Active);
+            self.query_paths = match self.new_query_path_frame(root) {
+                Some(frame) => {
+                    self.query_path_budget = None;
+                    QueryPathProgress::Active(frame)
+                }
+                None => QueryPathProgress::Spent,
+            };
         }
     }
 
@@ -11422,6 +11481,19 @@ impl<'a> NativeDemandAbortGuard<'a> {
         }
         scope.check().ok()?;
         let memo = command.extension_replay_memo.as_ref()?;
+        if self
+            .query_path_budget
+            .as_ref()
+            .is_some_and(|refusal| !refusal.permits(scope, memo))
+        {
+            slug_loading_v2::LoadingQueryWork::cursor_disposition(
+                self.qualification_graph
+                    .as_ref()
+                    .and_then(|graph| graph.loading_query_work.as_ref()),
+                slug_loading_v2::LoadingQueryCursorDisposition::RearmBlocked,
+            );
+            return None;
+        }
         let bytes = std::mem::size_of::<QueryPathFrame>()
             .checked_add(std::mem::size_of::<[usize; 2]>())?
             .checked_add(std::mem::align_of::<QueryPathFrame>())?;
@@ -17917,6 +17989,54 @@ parent = rule(implementation = _parent, attrs = {"left": attr.label(cfg = left),
                 ));
             }
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_pointer_width = "64"))]
+    #[test]
+    fn query_cursor_budget_replan_needs_headroom_only_in_the_exact_writer() {
+        use crate::runtime::repository_physical_root::RepositoryRootResourceLimits;
+        use crate::runtime::repository_physical_root::RepositoryRootResources;
+
+        let resources =
+            RepositoryRootResources::new(RepositoryRootResourceLimits::new(1 << 20, 1, 1).unwrap())
+                .unwrap();
+        let scope = || {
+            let work = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            source_service::SourceServiceScope::new_command(
+                NormalizedAbsolutePath::new("/workspace").unwrap(),
+                work,
+                work + std::time::Duration::from_secs(1),
+                source_service::SourceServiceLimits::default(),
+                resources.clone(),
+            )
+            .unwrap()
+        };
+        let original = scope();
+        let successor = scope();
+        let resources = slug_bzlmod_v2::SelectedScratchResources::new(
+            slug_bzlmod_v2::SelectedScratchPayloadBudget::new(0),
+            slug_workspace_v2::ImageDescriptorBudget::new(16),
+        );
+        let memo = slug_loading_v2::SelectedExtensionReplayMemo::new_with_build_glob_prefix(
+            &resources, 4096,
+        )
+        .unwrap();
+        let floor = QueryPathBudgetRefusal {
+            scope: Arc::downgrade(&original),
+            required: 301,
+        };
+        let fixed = memo.descriptor_usage().0;
+        let occupancy = memo.reserve_query_path_cursor(4096 - fixed - 301).unwrap();
+        let one = memo.reserve_query_path_cursor(1).unwrap();
+        let failed = memo.descriptor_usage();
+        assert!(!floor.permits(&original, &memo));
+        assert!(!floor.permits(&original, &memo));
+        assert!(floor.permits(&successor, &memo));
+        assert_eq!(memo.descriptor_usage(), failed);
+        drop(one);
+        assert!(floor.permits(&original, &memo));
+        assert_eq!(memo.descriptor_usage(), (failed.0 - 1, failed.1));
+        drop(occupancy);
     }
 
     #[test]

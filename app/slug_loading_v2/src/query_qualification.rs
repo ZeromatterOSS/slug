@@ -52,6 +52,7 @@ pub enum LoadingQueryCursorDisposition {
     Barrier,
     Budget,
     Drained,
+    RearmBlocked,
 }
 
 const PHASES: usize = LoadingQueryPhase::PackageGlob as usize + 1;
@@ -80,7 +81,7 @@ pub struct LoadingQueryWork {
     glob_prefix_refused: [AtomicU64; AdmissionRefusal::COUNT],
     detached_query: [AtomicU64; 4],
     fifo_retry: Mutex<FifoRetry>,
-    cursor: [AtomicU64; LoadingQueryCursorDisposition::Drained as usize + 1],
+    cursor: [AtomicU64; LoadingQueryCursorDisposition::RearmBlocked as usize + 1],
 }
 
 #[derive(Default)]
@@ -350,7 +351,7 @@ impl LoadingQueryWork {
                 "query_leading_needs(anchor/route/root_package/external_package)={:?}, ",
                 "query_memo_misses(route/root/external)={:?}, query_memo_saturated(route/root/external)={:?}, ",
                 "query_fifo_head(appended/same/first_op_changed)={:?}, ",
-                "query_cursor(need/append/barrier/budget/drain)={:?}, ",
+                "query_cursor(need/append/barrier/budget/drain/rearm_blocked)={:?}, ",
                 "build_glob_prefix(skipped_root/skipped_external/admitted/refused)={:?}, ",
                 "build_glob_refused(shape/slot/budget/full_body/alloc/cached/busy/retired)={:?}, ",
                 "package_attempts(returns/steps/sync_ms;",
