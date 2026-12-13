@@ -1,5 +1,7 @@
 //! Exact frozen CrateInfo shells and edge-free fields from the sealed provider.
 
+use std::sync::Arc;
+
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -67,6 +69,7 @@ struct OriginalOrdinalCheckpoint {
 
 struct Originals {
     resolver: SealedOccurrenceResolver,
+    late_ordinals: bool,
     depsets: Depsets,
     file_nodes: FileNodes,
     source_probes: usize,
@@ -152,15 +155,21 @@ pub(super) enum AllocatorArchiveRefusal {
     NativeFile,
     OrdinalBudget,
     OrdinalUnavailable,
+    OrdinalEntries,
+    LateConfiguration,
+    LateReceiptLimit,
 }
 
 impl AllocatorArchiveRefusal {
-    pub(super) const NAMES: [&str; 5] = [
+    pub(super) const NAMES: [&str; 8] = [
         "allocator_archive_schema",
         "allocator_archive_missing_original",
         "allocator_archive_native_file",
         "allocator_archive_ordinal_budget",
         "allocator_archive_ordinal_unavailable",
+        "allocator_archive_ordinal_entries",
+        "allocator_archive_late_configuration",
+        "allocator_archive_late_receipt_limit",
     ];
 }
 
@@ -176,10 +185,18 @@ impl AllocatorArchive {
         value: GraphReceiptValue<'_>,
         configurations: &mut ReceiptConfigurations,
     ) -> Written {
+        self.write_with(value, |bytes| configurations.register(bytes))
+    }
+
+    fn write_with(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configuration_id: impl FnMut(&Arc<[u8]>) -> Result<u32, GraphReceiptError>,
+    ) -> Written {
         value.record(1, |row| {
             row.field(1, |value| value.u32(self.provider))?;
             row.field(2, |value| {
-                super::write_crate_artifact(value, &self.artifact, configurations, Some(self.file))
+                super::write_crate_artifact_with(value, &self.artifact, Some(self.file), configuration_id)
             })
         })
     }
@@ -213,11 +230,21 @@ impl SealedCrateFields {
             .as_mut()
             .expect("admitted joint proof")
             .open_rust_definition_suffix();
+        self.open_late_ordinals()
+    }
+
+    pub(super) fn open_late_ordinals(&mut self) -> Result<(), GraphReceiptError> {
+        if self.1.is_none() {
+            cc_info::check_definition_scratch(0)?;
+        }
         let originals = self.0.as_mut().expect("baseline sealed provider visited");
-        originals
-            .resolver
-            .allow_late_ordinal_suffix(cc_info::RUST_ORIGINAL_SUFFIX)
-            .map_err(descriptor_error)
+        if !originals.late_ordinals {
+            originals.resolver.open_reserved_ordinal_prefix(CC_ORIGINALS).map_err(descriptor_error)?;
+            originals.resolver.allow_late_ordinal_suffix(cc_info::RUST_ORIGINAL_SUFFIX)
+                .map_err(descriptor_error)?;
+            originals.late_ordinals = true;
+        }
+        Ok(())
     }
 
     pub(super) fn proof_work(&self) -> [usize; 3] {
@@ -440,23 +467,76 @@ impl SealedCrateFields {
         let originals = self.0.as_mut().expect("original proof bank admitted");
         // Every candidate is already a retained provider row. Its original
         // lookups share the receipt's bounded resolver with the other fields.
+        let checkpoint = originals.resolver.ordinal_checkpoint();
         let mut ordinal = |value: &PublishedValueRef| match originals.resolver.identify(value) {
             Ok(Some(ordinal)) => Ok(Ok(ordinal.ordinal())),
             Ok(None) => Ok(Err(OrdinalUnavailable)),
+            Err(PublishedValueError::Limit("receipt original occurrence entries")) => {
+                Ok(Err(OrdinalEntries))
+            }
             Err(PublishedValueError::Limit(_)) => Ok(Err(OrdinalBudget)),
             Err(error) => Err(descriptor_error(error)),
         };
         // Preserve both lookups and their error precedence even if one is
         // unavailable. In particular a corrupt binding still fails closed.
-        let (provider, file) = match (ordinal(origin)?, ordinal(&file)?) {
-            (Ok(provider), Ok(file)) => (provider, file),
-            (Err(reason), _) | (_, Err(reason)) => return Ok(Err(reason)),
+        let result = (|| match (ordinal(origin)?, ordinal(&file)?) {
+            (Ok(provider), Ok(file)) => Ok(Ok(AllocatorArchive {
+                provider,
+                file,
+                artifact: artifact.clone(),
+            })),
+            // A fresh entry limit can change later only if both original
+            // proofs reached the ordinal table.
+            (Err(OrdinalEntries), Ok(_) | Err(OrdinalEntries)) | (Ok(_), Err(OrdinalEntries)) => {
+                Ok(Err(OrdinalEntries))
+            }
+            (Err(OrdinalEntries), Err(reason)) | (Err(reason), _) | (_, Err(reason)) => {
+                Ok(Err(reason))
+            }
+        })();
+        if !matches!(&result, Ok(Ok(_))) {
+            originals.resolver.discard_ordinals_after(checkpoint);
+        }
+        result
+    }
+
+    pub(super) fn write_late_allocator_archive(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, slot): (u32, usize),
+        provider: &ProviderOccurrence,
+        configurations: &mut ReceiptConfigurations,
+    ) -> Result<Result<(), AllocatorArchiveRefusal>, GraphReceiptError> {
+        use AllocatorArchiveRefusal::*;
+        let (visits, bytes) = writer.finished_usage()?;
+        let slot = u32::try_from(slot).map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Rows))?;
+        let checkpoint = self.0.as_ref().expect("baseline allocator examined").resolver.ordinal_checkpoint();
+        let archive = match self.capture_allocator_archive(provider)? {
+            Ok(archive) => archive,
+            Err(reason) => return Ok(Err(reason)),
         };
-        Ok(Ok(AllocatorArchive {
-            provider,
-            file,
-            artifact: artifact.clone(),
-        }))
+        let result = writer.try_record_within(10, *budget, |row| {
+            super::native_payloads::write_slot_fields(row, node, slot, |value| {
+                archive.write_with(value, |bytes| configurations.admitted_id(bytes))
+            })
+        });
+        if !matches!(&result, Ok(Ok(()))) {
+            self.0.as_mut().expect("baseline allocator examined").resolver.discard_ordinals_after(checkpoint);
+        }
+        match result {
+            Ok(Ok(())) => {
+                let (after_visits, after_bytes) = writer.finished_usage()?;
+                budget.0 -= after_visits - visits;
+                budget.1 -= after_bytes - bytes;
+                Ok(Ok(()))
+            }
+            Ok(Err(_)) => Ok(Err(LateReceiptLimit)),
+            Err(GraphReceiptError::Unsupported(
+                super::CC_INFO_CONFIGURATION_UNAVAILABLE | super::CC_INFO_CONFIGURATION_WORK_LIMIT,
+            )) => Ok(Err(LateConfiguration)),
+            Err(error) => Err(error),
+        }
     }
 
     pub(super) fn capture(
@@ -579,6 +659,7 @@ impl Originals {
         .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
             resolver,
+            late_ordinals: false,
             depsets: Depsets::with_capacity(MAX_DEPSET_OCCURRENCES),
             file_nodes: FileNodes::with_capacity(MAX_SOURCE_MEMBERS),
             source_probes: MAX_SOURCE_PROBES,
@@ -1480,8 +1561,49 @@ mod tests {
         let mut short = SealedCrateFields(Some(exact_budget), None);
         assert_eq!(
             short.capture_allocator_archive(&repeated).unwrap().err(),
-            Some(OrdinalBudget)
+            Some(OrdinalEntries)
         );
+        let resolver = &mut short.0.as_mut().unwrap().resolver;
+        assert_eq!(resolver.ordinal_checkpoint(), 0);
+        resolver.allow_late_ordinal_suffix(1).unwrap();
+
+        let make_writer = || {
+            let mut writer = GraphReceiptWriter::new(
+                GraphReceiptVerb::Cquery,
+                "allocator_archive_test",
+                GraphReceiptLimits::new(2, 64, 4096, 8),
+            )
+            .unwrap();
+            writer.record(1, |row| row.field(1, |value| value.u32(7))).unwrap();
+            writer
+        };
+        let prefix = make_writer().finish().unwrap();
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = make_writer();
+        let mut budget = (64, 4096);
+        assert_eq!(
+            short.write_late_allocator_archive(&mut writer, &mut budget, (0, 0), &repeated, &mut configurations).unwrap(),
+            Err(LateConfiguration)
+        );
+        assert_eq!(writer.finish().unwrap(), prefix);
+        assert_eq!(short.0.as_ref().unwrap().resolver.ordinal_checkpoint(), 0);
+        configurations.register(config.canonical_bytes_backing()).unwrap();
+        let sealed = configurations.finish(GraphReceiptVerb::Cquery).unwrap();
+        let mut too_small = make_writer();
+        assert_eq!(
+            short.write_late_allocator_archive(&mut too_small, &mut (64, 1), (0, 0), &repeated, &mut configurations).unwrap(),
+            Err(LateReceiptLimit)
+        );
+        assert_eq!(too_small.finish().unwrap(), prefix);
+        assert_eq!(short.0.as_ref().unwrap().resolver.ordinal_checkpoint(), 0);
+        let mut writer = make_writer();
+        assert_eq!(
+            short.write_late_allocator_archive(&mut writer, &mut budget, (0, 0), &repeated, &mut configurations).unwrap(),
+            Ok(())
+        );
+        assert_eq!(writer.finish().unwrap().rows, 2);
+        assert_eq!(short.0.as_ref().unwrap().resolver.ordinal_checkpoint(), 2);
+        assert_eq!(configurations.finish(GraphReceiptVerb::Cquery).unwrap(), sealed);
     }
 
     #[test]

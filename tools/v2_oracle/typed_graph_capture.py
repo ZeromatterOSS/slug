@@ -552,6 +552,13 @@ _CONFIGURED_PROVIDER_REFUSALS = {
 
 def _validate_configured_provider_refusals(key, refusals, counts):
     provider, reasons = _CONFIGURED_PROVIDER_REFUSALS[key]
+    if key == "allocator_archive_refusals" and isinstance(refusals, dict):
+        late = {
+            "allocator_archive_ordinal_entries", "allocator_archive_late_configuration",
+            "allocator_archive_late_receipt_limit",
+        }
+        if late & refusals.keys():
+            reasons = reasons | late
     if (counts is None or not isinstance(refusals, dict) or set(refusals) != reasons
             or any(type(count) is not int or not 0 <= count <= 32_768
                    for count in refusals.values())

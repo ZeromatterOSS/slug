@@ -75,8 +75,8 @@ const CQUERY_VISITS: usize = 2_000_000;
 const CQUERY_BYTES: usize = 64 << 20;
 // Each exact Rust provider identity occurs at most once per selected node.
 type PendingProofs = [u64; TOPOLOGY_NODES.div_ceil(64)];
-// Two deferred Rust provider kinds and one pending CrateInfo link per node.
-const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 3]>();
+// Two deferred Rust provider kinds plus pending CrateInfo and allocator rows per node.
+const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 4]>();
 const LATE_BUILD_INFO_PROOF_STORAGE: usize = std::mem::size_of::<PendingProofs>();
 
 fn mark_pending(pending: &mut PendingProofs, node: usize) {
@@ -1956,6 +1956,7 @@ fn cquery_receipt(
     // Each selected node has at most one exact CrateInfo provider slot.
     let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     let mut build_info_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
+    let mut allocator_archive_pending = [0; TOPOLOGY_NODES.div_ceil(64)];
     let mut source_target_fields = (0, 0);
     let mut has_sealed_rust_payload = false;
     let mut provider_omissions = ProviderOmissions::default();
@@ -2080,7 +2081,11 @@ fn cquery_receipt(
                 continue;
             }
             if let Some(refusal) = allocator_archive_refusal {
-                provider_omissions.record_allocator_archive(index as usize, ordinal, identity, refusal);
+                if refusal == AllocatorArchiveRefusal::OrdinalEntries {
+                    mark_pending(&mut allocator_archive_pending, index as usize);
+                } else {
+                    provider_omissions.record_allocator_archive(index as usize, ordinal, identity, refusal);
+                }
                 continue;
             }
             if let ProviderValue::OutputGroupInfo(provider) = provider {
@@ -2475,6 +2480,29 @@ fn cquery_receipt(
             Err(reason) => provider_omissions.record(node, slot, &crate_info_identity, reason),
         }
     }
+    if allocator_archive_pending.iter().any(|&word| word != 0) {
+        sealed_crate_fields.open_late_ordinals()
+            .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            if !is_pending(&allocator_archive_pending, node) {
+                continue;
+            }
+            let (slot, (identity, provider)) = analysis.providers().iter().enumerate()
+                .find(|(_, (identity, _))| is_allocator_archive(identity))
+                .expect("pending allocator archive slot is unchanged");
+            let ProviderValue::Occurrence(provider) = provider else {
+                unreachable!("pending allocator archive occurrence is unchanged");
+            };
+            match provider_identities.write(|writer| {
+                sealed_crate_fields.write_late_allocator_archive(
+                    writer, &mut link_payload_budget, (node as u32, slot), provider, &mut configurations,
+                )
+            })? {
+                Ok(()) => provider_payloads_unprojected -= 1,
+                Err(refusal) => provider_omissions.record_allocator_archive(node, slot, identity, refusal),
+            }
+        }
+    }
     let provider_identities = provider_identities.finish()?;
     provider_omissions.proof_work = Some(proof_work);
     Ok(CqueryGraphReceipt {
@@ -2692,6 +2720,9 @@ fn provider_omission_samples_keep_first_typed_identity_and_refusal() {
             "allocator_archive_native_file": 0,
             "allocator_archive_ordinal_budget": 2,
             "allocator_archive_ordinal_unavailable": 0,
+            "allocator_archive_ordinal_entries": 0,
+            "allocator_archive_late_configuration": 0,
+            "allocator_archive_late_receipt_limit": 0,
         })
     );
     let counts = &diagnostic["counts"];

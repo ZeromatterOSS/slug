@@ -89,6 +89,13 @@ class PublicBootstrapTest(unittest.TestCase):
             else:
                 with self.assertRaises(ValueError):
                     typed.decode_omission_samples(wire, "cquery")
+        late_archive = dict(archive, allocator_archive_ordinal_budget=0,
+                            allocator_archive_ordinal_entries=1, allocator_archive_late_configuration=0,
+                            allocator_archive_late_receipt_limit=1)
+        wire = envelope("cquery", [provider], oversize_identity_skipped=True,
+                        counts=allocator_counts, allocator_archive_refusals=late_archive)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["allocator_archive_refusals"],
+                         late_archive)
         filler = [dict(identity, source="@@//:a.bzl", name=f"Filler{i}", count=1) for i in range(32)]
         for outside_slots in (25, 26):
             wire = envelope("cquery", [provider], oversize_identity_skipped=False,
