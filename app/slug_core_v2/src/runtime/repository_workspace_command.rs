@@ -24,6 +24,7 @@ use super::super::mount_lease::selected_runtime_volume::SelectedRuntimeBaseSlot;
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::SealedArchiveLower;
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 use super::super::mount_lease::selected_runtime_volume::archive_overlay::grow_bound_archive;
+use super::view_comparison::CommandComparisonWorkspace;
 use super::*;
 use crate::runtime::repository_io::reservations::SourceRootClaim;
 
@@ -292,12 +293,14 @@ impl CreditedIncomingWorkspaceRequest {
         resources: &Arc<RepositoryRootResources>,
         scope: &SourceServiceScope,
         active: &dyn Fn() -> bool,
+        workspace: &mut CommandComparisonWorkspace,
     ) -> Result<(), PhysicalRootError> {
         // Memo aliases retire before the incoming request and its credit,
         // including a failed comparison or cancellation.
-        let mut comparison = ViewComparison::new(resources, scope, active).map_err(|error| {
-            error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
-        })?;
+        let mut comparison = ViewComparison::with_command_workspace(resources, scope, active, workspace)
+            .map_err(|error| {
+                error.at_workspace_allocation(scope, WorkspaceAllocationPhase::RequestComparison)
+            })?;
         if !self
             .request
             .try_eq_with_states(expected, &mut |a, b| comparison.state_ref_equal(a, b))
@@ -413,6 +416,7 @@ pub(in crate::runtime) struct RepositoryWorkspaceCommand {
     accepted_body_comparison_bytes: usize,
     #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
     process_probe: Option<RepositoryWorkspaceProcessProbe>,
+    comparison_workspace: CommandComparisonWorkspace,
     _control: resources::ResourceCredit,
     // LAST: a drain cannot report completion before authority/credits above.
     _retirement: RepositoryWorkspaceRetirementGuard,
@@ -510,14 +514,8 @@ impl RepositoryWorkspaceCommand {
         // Every command entry may compare foreign request/transcript/epoch
         // bodies before a per-operation IO guard. Keep this bounded working
         // allowance with the command throughout request/replay/finalization.
-        let control = resources.reserve(
-            add(
-                std::mem::size_of::<Self>(),
-                2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-            )?,
-            0,
-            0,
-        )?;
+        let control = resources.reserve(std::mem::size_of::<Self>(), 0, 0)?;
+        let comparison_workspace = CommandComparisonWorkspace::new(&resources)?;
         let retirement_credit = resources.reserve(arc_bytes::<RetirementState>()?, 0, 0)?;
         let retirement = RepositoryWorkspaceRetirementGuard {
             state: Arc::new(RetirementState {
@@ -563,6 +561,7 @@ impl RepositoryWorkspaceCommand {
             accepted_body_comparison_bytes: 0,
             #[cfg(all(test, target_arch = "x86_64", target_pointer_width = "64"))]
             process_probe: None,
+            comparison_workspace,
             _control: control,
             _retirement: retirement,
         })
@@ -1711,7 +1710,13 @@ impl RepositoryWorkspaceCommand {
                 incoming.request.operation().clone(),
             )
             .map_err(PhysicalRootError::Protocol)?;
-        incoming.compare_and_retire(&expected, &self.resources, scope, active)?;
+        incoming.compare_and_retire(
+            &expected,
+            &self.resources,
+            scope,
+            active,
+            &mut self.comparison_workspace,
+        )?;
         let request = expected;
         if !sources.dependencies().covers_state(request.predecessor()) {
             return Err(PhysicalRootError::Reservation);

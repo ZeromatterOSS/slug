@@ -103,6 +103,20 @@ struct NativeComparisonCoverage {
     _credit: ResourceCredit,
 }
 
+/// Pairwise decoder credit paid by the exclusive workspace writer. The
+/// writer lends it only while no other operation can use its allowance.
+pub(super) struct CommandComparisonWorkspace(ResourceCredit);
+
+impl CommandComparisonWorkspace {
+    pub(super) fn new(resources: &Arc<RepositoryRootResources>) -> Result<Self, PhysicalRootError> {
+        resources.reserve(comparison_working_bytes(), 0, 0).map(Self)
+    }
+}
+
+fn comparison_working_bytes() -> usize {
+    2 * RepositoryWorkspaceBody::decode_scratch_bytes()
+}
+
 pub(in crate::runtime) struct ViewComparison<'a> {
     states: Memo<StateKey, StateValue>,
     bodies: Memo<BodyKey, BodyValue>,
@@ -116,6 +130,7 @@ pub(in crate::runtime) struct ViewComparison<'a> {
     // caller can retain this memo after a frontier-validation call returns.
     coverage: Vec<NativeComparisonCoverage>,
     credit: ResourceCredit,
+    _command_workspace: Option<&'a mut CommandComparisonWorkspace>,
 }
 impl<'a> ViewComparison<'a> {
     pub(in crate::runtime) fn new(
@@ -123,17 +138,36 @@ impl<'a> ViewComparison<'a> {
         scope: &'a SourceServiceScope,
         active: &'a dyn Fn() -> bool,
     ) -> Result<Self, PhysicalRootError> {
+        Self::admit(resources, scope, active, None)
+    }
+
+    pub(super) fn with_command_workspace(
+        resources: &Arc<RepositoryRootResources>,
+        scope: &'a SourceServiceScope,
+        active: &'a dyn Fn() -> bool,
+        workspace: &'a mut CommandComparisonWorkspace,
+    ) -> Result<Self, PhysicalRootError> {
+        if !workspace.0.uses_retained_bank(resources) {
+            return Err(PhysicalRootError::Reservation);
+        }
+        Self::admit(resources, scope, active, Some(workspace))
+    }
+
+    fn admit(
+        resources: &Arc<RepositoryRootResources>,
+        scope: &'a SourceServiceScope,
+        active: &'a dyn Fn() -> bool,
+        command_workspace: Option<&'a mut CommandComparisonWorkspace>,
+    ) -> Result<Self, PhysicalRootError> {
         check(scope, active)?;
         // Operation/Read-result equality may decode without calling body_equal.
-        // Pay the complete semantic-comparison workspace at the outer entry.
-        let credit = resources.reserve(
-            add(
-                std::mem::size_of::<Self>() + 256,
-                2 * RepositoryWorkspaceBody::decode_scratch_bytes(),
-            )?,
-            0,
-            0,
-        )?;
+        // A writer's exclusive allowance covers that same synchronous work.
+        let working = if command_workspace.is_some() {
+            0
+        } else {
+            comparison_working_bytes()
+        };
+        let credit = resources.reserve(add(std::mem::size_of::<Self>() + 256, working)?, 0, 0)?;
         Ok(Self {
             states: Memo::default(),
             bodies: Memo::default(),
@@ -145,6 +179,7 @@ impl<'a> ViewComparison<'a> {
             compared_bytes: 0,
             coverage: Vec::new(),
             credit,
+            _command_workspace: command_workspace,
         })
     }
     pub(super) fn prepare_workspace_coverage(&mut self) -> Result<(), PhysicalRootError> {
@@ -515,6 +550,63 @@ mod tests {
         }
         assert_eq!(tiny.snapshot().retained_bytes, initial);
     }
+    #[test]
+    fn prepaid_command_decoder_keeps_memo_admission_exact() {
+        use slug_bzlmod_v2::REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES;
+        use slug_bzlmod_v2::RepositoryWorkspaceBodyBuilder;
+
+        const LIMIT: usize = 2 * 1024 * 1024;
+        let bank = RepositoryRootResources::new(
+            RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap(),
+        )
+        .unwrap();
+        let scope = super::super::tests::scope();
+        let baseline = bank.snapshot().retained_bytes;
+        let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
+        let admitted = bank.snapshot().retained_bytes;
+        let bytes = vec![7; 2 * REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES];
+        let mut builder = RepositoryWorkspaceBodyBuilder::new(bytes.len()).unwrap();
+        for block in bytes.chunks(REPOSITORY_WORKSPACE_BODY_CHUNK_BYTES) {
+            builder.append(block, &mut |_| Ok::<_, ()>(())).unwrap();
+        }
+        let packed = builder.finish().unwrap();
+        assert!(packed.raw_arc().is_none());
+        let raw = RepositoryWorkspaceBody::from(bytes);
+        let room = std::mem::size_of::<ViewComparison<'_>>() + 256
+            + memo_allocation_bound::<BodyKey, BodyValue>(16).unwrap();
+        let pressure = bank.reserve(LIMIT - admitted - room, 0, 0).unwrap();
+        let extra = bank.reserve(1, 0, 0).unwrap();
+        {
+            let mut comparison =
+                ViewComparison::with_command_workspace(&bank, &scope, &|| true, &mut workspace)
+                    .unwrap();
+            assert!(matches!(
+                comparison.body_equal(&packed, &raw),
+                Err(PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+                }) if used + requested == limit + 1
+            ));
+            assert!(comparison.bodies.is_empty());
+        }
+        drop(extra);
+        assert!(matches!(
+            ViewComparison::new(&bank, &scope, &|| true),
+            Err(PhysicalRootError::ResourceLimit { .. })
+        ));
+        {
+            let mut comparison =
+                ViewComparison::with_command_workspace(&bank, &scope, &|| true, &mut workspace)
+                    .unwrap();
+            assert!(comparison.body_equal(&packed, &raw).unwrap());
+            assert_eq!(comparison.compared_bytes, raw.len());
+            assert_eq!(bank.snapshot().retained_bytes, LIMIT);
+        }
+        drop(pressure);
+        assert_eq!(bank.snapshot().retained_bytes, admitted);
+        drop(workspace);
+        assert_eq!(bank.snapshot().retained_bytes, baseline);
+    }
+
     #[test]
     fn full_state_pairs_reuse_exact_body_proof_and_refuse_changed_metadata() {
         use slug_bzlmod_v2::RepositoryWorkspaceEntry;

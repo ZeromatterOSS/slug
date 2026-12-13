@@ -233,6 +233,7 @@ fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
         _credit: bank.reserve(foreign_bytes, 0, 0).unwrap(),
         request: foreign,
     };
+    let mut workspace = CommandComparisonWorkspace::new(&bank).unwrap();
     let working_bytes = 2 * RepositoryWorkspaceBody::decode_scratch_bytes();
     let pressure = bank
         .reserve(
@@ -253,7 +254,7 @@ fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
     drop(working);
 
     incoming
-        .compare_and_retire(&expected, &bank, &scope(), &|| true)
+        .compare_and_retire(&expected, &bank, &scope(), &|| true, &mut workspace)
         .unwrap();
     assert!(weak.upgrade().is_none());
     assert_eq!(expected_credit.retained_bytes_for_test(), quote(&expected));
@@ -270,7 +271,7 @@ fn following_archive_file_snapshot_does_not_retain_compared_request_credit() {
     drop(extra);
     let next = bank.reserve(SNAPSHOT_RETAINED, 0, 0).unwrap();
     assert_eq!(bank.snapshot().retained_bytes, LIMIT);
-    drop((next, exact, working, expected, expected_credit, pressure));
+    drop((next, exact, working, expected, expected_credit, pressure, workspace));
     assert_eq!(bank.snapshot().retained_bytes, baseline);
 }
 
