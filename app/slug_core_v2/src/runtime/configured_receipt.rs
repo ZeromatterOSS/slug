@@ -2303,7 +2303,9 @@ fn cquery_receipt(
                 .begin_extended_rust()
                 .map_err(|cause| CqueryReceiptFailure::section(PROVIDER_IDENTITY_SECTION, cause))?;
         }
-        for (node, analysis) in evaluation.analyses().enumerate() {
+        // Prefer deeper BFS rows for optional admission. The original node
+        // ordinals and exact sealed proofs remain the authority.
+        for (node, analysis) in evaluation.analyses().enumerate().rev() {
             if !extended.iter().any(|pending| is_pending(pending, node)) {
                 continue;
             }

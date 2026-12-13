@@ -1365,6 +1365,200 @@ fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
 
 #[cfg(test)]
 #[test]
+fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure() {
+    use std::any::Any;
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    #[derive(Debug)]
+    struct SyntheticOriginals(usize);
+    impl PublishedOriginalBinding for SyntheticOriginals {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+
+        fn root_count(&self) -> usize {
+            self.0
+        }
+
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            (slot.index() < self.0).then(|| NonZeroUsize::new(slot.index() + 1).unwrap())
+        }
+    }
+
+    fn provider<const N: usize>(
+        builder: &mut PublishedValueArenaBuilder,
+        name: &str,
+        fields: [&str; N],
+        inputs: [PublishedNodeId; N],
+    ) -> PublishedNodeId {
+        let identity = ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, name).unwrap());
+        let values = builder
+            .append_edges(&inputs.map(PublishedEdge::Local))
+            .unwrap();
+        let node = builder.reserve().unwrap();
+        builder
+            .set_node(
+                node,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: identity.into(),
+                    has_schema: true,
+                    names: fields.map(|field| field.into()).into(),
+                    values,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        node
+    }
+
+    fn depset(
+        builder: &mut PublishedValueArenaBuilder,
+        element: AnalysisValueType,
+        inputs: &[PublishedDepsetInput],
+    ) -> PublishedNodeId {
+        let node = builder.reserve().unwrap();
+        builder
+            .set_depset(
+                node,
+                DepsetOrder::Default,
+                element,
+                0,
+                AnalysisDepsetOccurrence::new(),
+                inputs,
+            )
+            .unwrap();
+        node
+    }
+
+    let mut builder = PublishedValueArenaBuilder::new();
+    let none = builder.reserve().unwrap();
+    let none_value = builder.none_leaf().unwrap();
+    builder.set_node(none, none_value).unwrap();
+    let files: [_; 16] = std::array::from_fn(|index| {
+        let node = builder.reserve().unwrap();
+        let label = CanonicalLabel::parse(&format!("@@//pkg:file{index}")).unwrap();
+        let file = builder
+            .native_atom(AnalysisValue::artifact(AnalysisArtifact::Source(label)))
+            .unwrap();
+        builder.set_node(node, PublishedNode::Native(file)).unwrap();
+        PublishedDepsetInput::direct(PublishedEdge::Local(node))
+    });
+    let empty = depset(&mut builder, AnalysisValueType::Empty, &[]);
+    let shared = depset(&mut builder, AnalysisValueType::Artifact, &files);
+    let foreign = depset(&mut builder, AnalysisValueType::Artifact, &files);
+    let opaque = provider(&mut builder, "Unadmitted", [], []);
+    let invalid = depset(
+        &mut builder,
+        AnalysisValueType::Struct,
+        &[PublishedDepsetInput::direct(PublishedEdge::Local(opaque))],
+    );
+
+    let rust_identity =
+        ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepInfo").unwrap());
+    let fields: [&str; 10] = schema(&rust_identity).unwrap().1.try_into().unwrap();
+    let rust = |builder: &mut PublishedValueArenaBuilder, files, final_set| {
+        let mut inputs = [empty; 10];
+        inputs[0] = none;
+        inputs[6] = files;
+        inputs[9] = final_set;
+        provider(builder, "DepInfo", fields, inputs)
+    };
+    let failed = rust(&mut builder, shared, invalid);
+    let parent = rust(&mut builder, shared, empty);
+    let child = rust(&mut builder, shared, empty);
+    let split = rust(&mut builder, foreign, empty);
+    let original_count = split.index() + 1;
+    for index in 0..original_count {
+        builder
+            .set_original_slot(
+                PublishedNodeId::new(index).unwrap(),
+                PublishedRootSlot::new(index).unwrap(),
+            )
+            .unwrap();
+    }
+    let arena = builder
+        .seal(Arc::new(SyntheticOriginals(original_count)))
+        .unwrap();
+
+    let prove = |order: &[(u32, PublishedNodeId)], allowance| {
+        let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
+        take_work(&mut joint.work, MAX_WORK - allowance).unwrap();
+        let mut originals = Originals::new().unwrap();
+        let mut configurations = ReceiptConfigurations::default();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "late_dep_info_test",
+            GraphReceiptLimits::new(8, 8_192, 65_536, 12),
+        )
+        .unwrap();
+        writer
+            .record(1, |row| row.field(1, |value| value.u32(7)))
+            .unwrap();
+        joint.open_rust_definition_suffix();
+        let mut budget = (8_192, 65_536);
+        let outcomes: Vec<_> = order
+            .iter()
+            .map(|&(ordinal, node)| {
+                joint
+                    .write_selected(
+                        &mut originals,
+                        &mut writer,
+                        &mut configurations,
+                        &mut budget,
+                        (ordinal, 2),
+                        &arena.value(node).unwrap(),
+                    )
+                    .unwrap()
+            })
+            .collect();
+        (writer.finish().unwrap(), allowance - joint.work, outcomes)
+    };
+
+    let plain = prove(&[], MAX_WORK).0;
+    let (refused, _, outcomes) = prove(&[(0, failed)], MAX_WORK);
+    assert_eq!(outcomes, [Err(DEP_INFO_SCHEMA)]);
+    assert_eq!(refused, plain);
+    let (joint, allowance, outcomes) = prove(&[(2, child), (1, parent)], MAX_WORK);
+    assert_eq!(outcomes, [Ok(()), Ok(())]);
+
+    let rows = [(0, failed), (1, parent), (2, child)];
+    let reverse = [rows[2], rows[1], rows[0]];
+    let (forward, _, outcomes) = prove(&rows, allowance);
+    assert_eq!(
+        outcomes,
+        [Err(DEP_INFO_SCHEMA), Err(WALK_WORK), Err(WALK_WORK)]
+    );
+    assert_eq!(forward, plain);
+    let (ordered, used, outcomes) = prove(&reverse, allowance);
+    assert_eq!(outcomes, [Ok(()), Ok(()), Err(WALK_WORK)]);
+    assert_eq!(used, allowance);
+    assert_eq!(ordered, joint);
+
+    let (independent, _, outcomes) = prove(&[(2, child), (1, split), (0, failed)], allowance);
+    assert_eq!(outcomes, [Ok(()), Err(WALK_WORK), Err(WALK_WORK)]);
+    assert_eq!(independent, prove(&[(2, child)], MAX_WORK).0);
+}
+
+#[cfg(test)]
+#[test]
 fn rust_shape_reservation_preserves_late_work_and_exact_shared_cap() {
     let mut joint = CcInfos::new().unwrap();
     joint.reserve_rust_shape();

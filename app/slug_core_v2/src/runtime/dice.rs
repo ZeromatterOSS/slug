@@ -4927,7 +4927,9 @@ impl CqueryCommandEvaluation {
         })
     }
 
-    pub fn analyses(&self) -> impl Iterator<Item = &ConfiguredNodeResult> {
+    pub fn analyses(
+        &self,
+    ) -> impl DoubleEndedIterator<Item = &ConfiguredNodeResult> + ExactSizeIterator {
         self.targets.iter().map(|target| target.analysis.as_ref())
     }
 
