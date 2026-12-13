@@ -6,20 +6,21 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-The installed O3 Cquery at `5a4f7060e` reproduces the stdout digest for
+The installed O3 Cquery at `ceaf3d698` reproduces the stdout digest for
 18,006 nodes and 68,895 edges across five configurations matched to Bazel 9.2.
 The typed receipt has 3,025 provider omissions, including 967 DepInfo rows.
 Of those, 949 reach the traversal-work limit, five the definition limit, and
-nine an unadmitted role. The source Target proof covers 48 fields and leaves
-813 pending. Prior action evidence pairs 4,027 actions and input memberships.
+nine an unadmitted role. The late Rust pass uses all 65,536 visits and 4,096
+definitions with zero index rebuilds. Source Target proof covers 48 fields
+with 813 pending. Prior evidence pairs 4,027 actions and their input memberships.
 
-Retained Aquery clears archive sealing and stops in `InitializeSelectedRuntime`
-at 394.08 s. The fixed launch reservation is 57,131 bytes short. Fresh Query
-reaches its 1,200.49 s deadline with 42.6 million visits and no terminal graph.
-Packed cursor storage lowered the shared reservation peak by 903,208 bytes.
-The terminal graph memo records 322 first budget refusals and 28 intrinsic
-body refusals. Both supervised lanes retire and restore the original output
-root. Full action fields and the isolated REAPI fixed point remain open.
+Retained Aquery clears selected runtime initialization and reaches Archive
+frontier preflight with 3,478 bytes free at 394.07 s. O3 native controls at
+`1f9799705` pass at this headroom by borrowing the exact fresh predecessor.
+Fresh Query reaches its 1,200.51 s deadline after 45.6 million visits and
+21,962 package graph memo hits. Both installed lanes retire and restore the
+original output root. Recheck the Archive prefix and full Query graph before
+the typed action comparison and isolated REAPI fixed point.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
