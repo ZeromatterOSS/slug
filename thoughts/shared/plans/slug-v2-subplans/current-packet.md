@@ -93,8 +93,8 @@ O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurati
 `be088befa` preserves exact Cquery stdout with 3,040 provider omissions. Original replay uses 73,686 units before CcInfo and 109,182 total. CcInfo spends 65,536 shape visits with zero committed definitions.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Retained Aquery on `be088befa` refuses adoption 19,711 bytes short. Paying actual catalog allocations clears adoption on `3ecc2e239`, then captured Source selection refuses at 378.48 s. Six O3 checks validate metadata-only selection and exact reader charges. The installed retry remains open.
-O3 Cquery on `3ecc2e239` exits 0 with 18,006 nodes and the same five configurations. Three new `glob` sources account for the 1,596 added DOT bytes. A prepaid ordinal suffix addresses the observed joint proof limit in six focused O3 checks. Whole provider coverage and independent topology comparison remain open. Broad Query hits 1,200 s at 38.75M visits.
+Retained Aquery clears adoption on `3ecc2e239` and captured Source selection on `7b6ee1e5e`. It refuses File operation 1 at 387.73 s, 106,581 bytes short. Retiring replay scratch before mutation passes three native O3 controls, including exact File and Template headroom. The installed retry remains open.
+O3 Cquery on `7b6ee1e5e` matches Bazel's 18,006 nodes and 68,895 directed edges across five configurations. The action check pairs 4,027 actions and matches the root repository mapping manifest. The ordinal suffix admits 4,096 joint definitions and leaves 3,025 provider omissions. Broad Query hits 1,200 s at 38.75M visits.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

@@ -518,6 +518,9 @@ impl RepositoryWorkspaceProgress {
         {
             return Ok(self);
         }
+        // Replay borrows the transcript only. Mutation and capture each admit
+        // their own working storage after the comparison allowance retires.
+        drop(semantic_working);
         #[cfg(all(test, feature = "native-probe-observer"))]
         let observer = capture();
         #[cfg(all(test, feature = "native-probe-observer"))]
@@ -552,15 +555,15 @@ impl RepositoryWorkspaceProgress {
                 | RepositoryWorkspaceOperation::Template {
                     path, body, mode, ..
                 } => {
-                    let path = Path::new(path.as_str());
-                    if let Some(parent) = path.parent() {
-                        io.ensure_directory(parent, 0o777)?;
-                    }
                     let _decode = self.builder.resources.reserve(
                         RepositoryWorkspaceBody::decode_scratch_bytes(),
                         0,
                         0,
                     )?;
+                    let path = Path::new(path.as_str());
+                    if let Some(parent) = path.parent() {
+                        io.ensure_directory(parent, 0o777)?;
+                    }
                     io.write_file_chunks(
                         path,
                         body.len() as u64,
@@ -637,9 +640,6 @@ impl RepositoryWorkspaceProgress {
                 }
             }
         };
-        // Replay/mutation finished. Any captured Read owns its own credit,
-        // and snapshot capture and transcript completion admit their scratch.
-        drop(semantic_working);
         #[cfg(all(test, feature = "native-probe-observer"))]
         if let Some(operation) = operation {
             operation.finish();

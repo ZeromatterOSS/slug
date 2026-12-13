@@ -284,6 +284,123 @@ fn native_symlink_snapshot_releases_mutation_comparison_credit() {
 
 #[test]
 #[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
+fn native_file_and_template_separate_replay_and_mutation_credits() {
+    const LIMIT: usize = 8 * 1024 * 1024;
+    const CONTROL_FILL: usize = LIMIT / 2;
+    const MODE: u16 = 0o640;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let selected = reservation(&fixture.path().join("root"), 949);
+    let decode = RepositoryWorkspaceBody::decode_scratch_bytes();
+    let run = |template, headroom: Option<usize>, refuse| {
+        let bank = resources();
+        let baseline = bank.snapshot().retained_bytes;
+        let scope = scope();
+        let builder = empty_builder(selected.clone(), bank.clone(), &scope);
+        let fd = builder.file.as_raw_fd();
+        let identity = builder.identity;
+        let progress = RepositoryWorkspaceProgress::new(builder, &scope, &|| true).unwrap();
+        let progress = apply(progress, packed_file_operation(), &scope);
+        let entry = progress.transcript().current().entry("out").unwrap();
+        let RepositoryWorkspaceNode::File(body) = entry.node() else {
+            panic!("expected the authenticated packed File predecessor");
+        };
+        assert_eq!(entry.mode(), 0o644);
+        assert!(body.raw_arc().is_none() && body.native_storage_bytes() < body.len());
+        let operation = if template {
+            RepositoryWorkspaceOperation::Template {
+                path: "out".into(),
+                mode: MODE,
+                body: body.clone(),
+                source: HostRepositoryLabelPathValue::new(
+                    NormalizedAbsolutePath::new("/tracked/template-source").unwrap(),
+                    PathObservationNamespace::Host,
+                )
+                .unwrap(),
+                source_body: body.clone(),
+                substitutions: SmallMap::new(),
+            }
+        } else {
+            RepositoryWorkspaceOperation::File {
+                path: "out".into(),
+                mode: MODE,
+                body: body.clone(),
+            }
+        };
+        let body = body.downgrade();
+        let request = progress.transcript().request(operation).unwrap();
+
+        // Make this operation, rather than predecessor construction, set the
+        // peak on each fresh bank. The request reuses the already paid body.
+        let settled = bank.snapshot().retained_bytes;
+        let fill = bank
+            .reserve(
+                headroom.map_or(CONTROL_FILL, |room| LIMIT - settled - room),
+                0,
+                0,
+            )
+            .unwrap();
+        let before = bank.snapshot();
+        assert_eq!(before.peak_retained_bytes, before.retained_bytes);
+        let result = progress.apply(request, &scope, &|| true);
+        let peak = bank.snapshot().peak_retained_bytes;
+        drop(fill);
+        if refuse {
+            let error = result.err().expect("one byte below exact headroom");
+            assert!(matches!(
+                error,
+                PhysicalRootError::ResourceLimit {
+                    bank: NativeResourceBank::RetainedBytes,
+                    used,
+                    requested,
+                    limit,
+                } if used + requested == limit + 1 && limit == LIMIT as u64
+            ));
+            assert!(body.upgrade().is_none());
+            assert_released(&bank, baseline, fd);
+            return 0;
+        }
+
+        let progress = result.unwrap();
+        let additional = peak - before.retained_bytes;
+        assert!(additional >= 2 * decode);
+        // Baseline always reaches this combined charge during File/Template
+        // write, even with all body allocations already retained.
+        assert!(additional < IO_SCRATCH + 3 * decode);
+        if let Some(room) = headroom {
+            assert_eq!(additional, room);
+            assert_eq!(peak, LIMIT);
+        }
+        assert_eq!(progress.transcript().records().len(), 2);
+        let entry = progress.transcript().current().entry("out").unwrap();
+        assert_eq!(entry.mode(), MODE);
+        assert!(matches!(
+            entry.node(),
+            RepositoryWorkspaceNode::File(file) if file.ptr_eq(&body.upgrade().unwrap())
+        ));
+        let root = progress.seal(2, &scope, &|| true).unwrap();
+        assert_eq!(root.identity, identity);
+        let mut bytes = Vec::new();
+        root.open_member("out", &scope, &|| true)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, [b'p'; 1024]);
+        drop(root);
+        assert!(body.upgrade().is_none());
+        assert_released(&bank, baseline, fd);
+        additional
+    };
+
+    for template in [false, true] {
+        let headroom = run(template, None, false);
+        run(template, Some(headroom), false);
+        run(template, Some(headroom - 1), true);
+    }
+}
+
+#[test]
+#[ignore = "requires the explicit trusted bwrap tmpfs/SCM_RIGHTS fixture"]
 fn native_ordered_progress_samples_replays_and_seals_without_host_path() {
     let host = tempfile::tempdir().unwrap();
     let reference = host.path().join("reference-dir");
