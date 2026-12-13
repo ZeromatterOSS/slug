@@ -6,23 +6,20 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 
 ## Current result and next checks
 
-The O3 candidate at `eaf9123fd` includes shared exact package Query graph
-backing from `98ba100f6`. For the same writer, an optional Query cursor
-rearms when current headroom fits the exact refused debit. Seven focused O3
-checks pass, and supervised scratch has retired.
+The installed O3 Cquery at `5a4f7060e` reproduces the stdout digest for
+18,006 nodes and 68,895 edges across five configurations matched to Bazel 9.2.
+The typed receipt has 3,025 provider omissions, including 967 DepInfo rows.
+Of those, 949 reach the traversal-work limit, five the definition limit, and
+nine an unadmitted role. The source Target proof covers 48 fields and leaves
+813 pending. Prior action evidence pairs 4,027 actions and input memberships.
 
-The installed O3 Cquery at `eaf9123fd` reproduces the stdout digest for
-18,006 nodes and 68,895 directed edges across five configurations independently
-matched to Bazel 9.2. The typed receipt has 3,025 provider omissions. The prior
-comparison pairs 4,027 actions and verifies input memberships. The full action
-fields and isolated REAPI fixed point remain open.
-
-Retained O3 Aquery at `eaf9123fd` reaches archive sealing in 394.71 s after
-the authorized rules_rust process result. Its fixed launch reservation is
-11,475 bytes short under the retained bank. Fresh O3 Query reaches its
-1,200.48 s deadline before emitting a terminal graph. The cursor records five
-budget refusals and 108 suppressed rearms. The previous image reported 106
-refusals. The supervisor retires both lanes and restores the original output root.
+Retained Aquery clears archive sealing and stops in `InitializeSelectedRuntime`
+at 394.08 s. The fixed launch reservation is 57,131 bytes short. Fresh Query
+reaches its 1,200.49 s deadline with 42.6 million visits and no terminal graph.
+Packed cursor storage lowered the shared reservation peak by 903,208 bytes.
+The terminal graph memo records 322 first budget refusals and 28 intrinsic
+body refusals. Both supervised lanes retire and restore the original output
+root. Full action fields and the isolated REAPI fixed point remain open.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
