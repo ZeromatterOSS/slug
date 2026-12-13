@@ -12,18 +12,19 @@ The same image matches all 18,006 configured nodes and 68,895 edges across
 five configurations. Independent evidence pairs 4,027 action declarations
 and their input memberships, with exact RepoMappingManifest bytes.
 
-The `75b8afd10` Cquery receipt has 2,933 omissions, including 887 DepInfo.
-The 6,144-definition frontier uses 55,746 visits and commits 6,143 definitions
-with zero index rebuilds. The wider trial at `4cff7bc68` reproduces stdout
-but spends 21,111 visits on one rebuild and regresses to 3,002 omissions.
-All 74 allocator refusals are ordinal limits. Source Target proof covers 48
-fields with 813 pending.
+The `75b8afd10` Cquery has 2,933 omissions, including 887 DepInfo. The
+6,144-definition frontier commits 6,143 definitions in 55,746 visits.
+The first wider trial spends 21,111 visits on one rebuild. At `3ac8f661b`
+the reversible index eliminates rebuilds and all 74 allocator proofs pass.
+Total omissions fall to 2,906. DepInfo has 929 omissions and consumes the
+remaining traversal credit before the wider table fills. Recheck the
+18,007-node graph against pinned Bazel with the new globbed source file.
 
-At `4cff7bc68`, retained Aquery clears Archive initialization and reaches
-trusted File index 1 at 393.84 s. The snapshot needs 22,332 bytes with
-22,171 free. Both scopes retire and restore the original output root.
-Keep accepted provider coverage while repairing the index and snapshot
-custody, then qualify full action fields and the isolated REAPI fixed point.
+Retained Aquery at `3ac8f661b` clears Archive initialization and the next
+File snapshot reservation. At 393.85 s, File completion needs 95,232 bytes
+with 29,291 free. Both scopes retire and restore the original output root.
+Complete provider and action-field coverage before qualifying the isolated
+REAPI fixed point with per-producer declared output commitments.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
