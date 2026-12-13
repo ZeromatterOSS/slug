@@ -94,7 +94,7 @@ O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurati
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
 Retained Aquery clears adoption on `3ecc2e239` and captured Source selection on `7b6ee1e5e`. It refuses File operation 1 at 387.73 s, 106,581 bytes short. Retiring replay scratch before mutation passes three native O3 controls, including exact File and Template headroom. The installed retry remains open.
-O3 Cquery on `7b6ee1e5e` matches Bazel's 18,006 nodes and 68,895 directed edges across five configurations. The action check pairs 4,027 actions and matches the root repository mapping manifest. The ordinal suffix admits 4,096 joint definitions and leaves 3,025 provider omissions. Six O3 checks validate quiet Query replay and glob fallback. The latest broad Query hits 1,200 s at 38.75M visits.
+O3 Cquery on `7b6ee1e5e` matches Bazel's 18,006 nodes and 68,895 edges in five configurations. The action check pairs 4,027 actions and matches the root repository mapping manifest. A compact table prepays 2,048 late Rust definitions in the same scratch. Seven O3 checks cover the bounds and nested Source/Env proofs. Quiet Query passes six replay and five command checks. The latest broad Query hits 1,200 s at 38.75M visits.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args

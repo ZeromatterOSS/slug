@@ -1,17 +1,16 @@
 //! Complete bounded C++ and Rust frames from sealed provider closures.
 
+use std::num::NonZeroU32;
 use std::ops::Range;
 
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
-use slug_build_api_v2::AnalysisDepset;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
 use slug_build_api_v2::AnalysisValue;
 use slug_build_api_v2::AnalysisValueKind;
 use slug_build_api_v2::AnalysisValueType;
 use slug_build_api_v2::CcHeaderInfo;
-use slug_build_api_v2::CcHeaderInfoOccurrence;
 use slug_build_api_v2::DepsetOrder;
 use slug_build_api_v2::ProviderIdentity;
 use slug_build_api_v2::published_value::PublishedDepset;
@@ -26,6 +25,8 @@ use slug_query_v2::receipt::GraphReceiptError;
 use slug_query_v2::receipt::GraphReceiptLimit;
 use slug_query_v2::receipt::GraphReceiptValue;
 use slug_query_v2::receipt::GraphReceiptWriter;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
@@ -41,8 +42,12 @@ use super::ReceiptConfigurations;
 use super::Written;
 use super::build_info::AdmittedBuildInfoBody;
 use super::build_info::original_ordinal;
+use super::source_target_parts;
 
 pub(super) const MAX_NODES: usize = 4096;
+// 12,288 existing frozen ordinals plus 2,048 reach the 7/8 load bound of
+// their 16,384-bucket index. Definitions also stay in their existing index class.
+pub(super) const RUST_DEFINITION_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
@@ -58,6 +63,8 @@ const RUST_CRATE: u16 = 45;
 const COMMITTED_CRATE_FRAME: u16 = 17;
 const RUST_BUILD_INFO: u16 = 46;
 const RUST_CRATE_GROUP: u16 = 47;
+const RUST_SOURCE_TARGET: u16 = 48;
+const RUST_ENV_MAP: u16 = 49;
 const DEP_INFO_FRAME: u16 = 14;
 const CRATE_GROUP_FRAME: u16 = 15;
 const VARIANT_WITHOUT_GROUP: u32 = 0b11011;
@@ -242,28 +249,12 @@ fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])>
     })
 }
 
-#[derive(Clone)]
+// The key itself owns the exact backing used by the definition writer.
+#[derive(Clone, Eq, Hash, PartialEq)]
 enum Node {
-    Sealed(PublishedValueRef),
-    NativeSet(AnalysisDepset),
-    Header(CcHeaderInfo),
-}
-
-#[derive(Eq, Hash, PartialEq)]
-enum Key {
     Sealed(PublishedValueIdentity),
     NativeSet(AnalysisDepsetNodeIdentity),
-    Header(CcHeaderInfoOccurrence),
-}
-
-impl Node {
-    fn key(&self) -> Key {
-        match self {
-            Self::Sealed(value) => Key::Sealed(value.identity()),
-            Self::NativeSet(set) => Key::NativeSet(set.node_identity()),
-            Self::Header(header) => Key::Header(header.occurrence().clone()),
-        }
-    }
+    Header(CcHeaderInfo),
 }
 
 enum Scalar<'a> {
@@ -330,10 +321,15 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
                 Some(Form::Native(Node::Header(header.clone()), 8))
             }
             AnalysisValueKind::Depset(set) if atom.value().original_origin().is_none() => {
-                Some(Form::Native(Node::NativeSet(set.clone()), 9))
+                Some(Form::Native(Node::NativeSet(set.node_identity()), 9))
             }
             _ => plain(atom.value()).map(Form::Plain),
         },
+        // This target has Null configuration and its sole DefaultInfo
+        // derives both files and executable from the same source singleton.
+        // The NativeSet definition preserves that exact depset and its alias.
+        PublishedNode::FileTarget(_) => source_target_parts(original)
+            .map(|(_, files)| Form::Native(Node::NativeSet(files.node_identity()), RUST_SOURCE_TARGET)),
         PublishedNode::Provider(row) => {
             let Some((tag, names)) = schema(row.identity.as_ref()) else {
                 return Ok(None);
@@ -383,17 +379,27 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
         }
         PublishedNode::List(edges) => Some(Form::Edges(3, *edges, None)),
         PublishedNode::Tuple(edges) => Some(Form::Edges(4, *edges, None)),
-        // Populated LTO/backends and extra-link callback providers are outside
-        // this closed vocabulary. Preserve the empty dictionary occurrence.
-        PublishedNode::Dictionary(edges)
-            if arena.edges(*edges).map_err(|_| INVALID)?.is_empty() =>
-        {
-            Some(Form::EmptyDict)
+        PublishedNode::Dictionary(edges) => {
+            let slots = arena.edges(*edges).map_err(|_| INVALID)?;
+            Some(if slots.is_empty() {
+                Form::EmptyDict
+            } else {
+                // The sealed dictionary range alternates keys and values.
+                // Admission restricts populated maps to CrateInfo.rustc_env.
+                Form::Edges(RUST_ENV_MAP, *edges, None)
+            })
         }
         PublishedNode::Depset(set) => Some(Form::Set(set)),
         _ => None,
     };
     Ok(form)
+}
+
+fn populated_dictionary(value: &PublishedValueRef) -> Result<bool, GraphReceiptError> {
+    let PublishedNode::Dictionary(edges) = value.node() else {
+        return Ok(false);
+    };
+    Ok(!value.arena().edges(*edges).map_err(|_| INVALID)?.is_empty())
 }
 
 fn provider_tag(value: &PublishedValueRef) -> Option<u16> {
@@ -421,6 +427,7 @@ fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
         (RUST_VARIANT, 3) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE),
         (RUST_VARIANT, 4) => kind == AnalysisValueType::None || provider == Some(RUST_DEP_INFO),
         (RUST_CRATE_GROUP, 0) => matches!(child.node(), PublishedNode::Depset(_)),
+        (RUST_ENV_MAP, _) => kind == AnalysisValueType::String,
         _ => true,
     }
 }
@@ -446,13 +453,20 @@ fn admits_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
     }
 }
 
+#[repr(C)]
+#[derive(Default)]
 struct Definition {
-    node: Node,
-    alias: Option<u32>,
-    depset: Option<u32>,
+    alias: Option<NonZeroU32>,
+    depset: Option<NonZeroU32>,
 }
 
-type Definitions = SmallMap<Key, Definition>;
+const _: () = assert!(std::mem::size_of::<Definition>() == std::mem::size_of::<[u32; 2]>());
+
+fn stored_ordinal(ordinal: u32) -> NonZeroU32 {
+    NonZeroU32::new(ordinal + 1).expect("bounded definition ordinal")
+}
+
+type Definitions = SmallMap<Node, Definition>;
 // Temporary exact definition indices for the stricter CrateGroup depset role.
 type GroupSets = SmallMap<u32, ()>;
 type Admission<T> = Result<Result<T, &'static str>, GraphReceiptError>;
@@ -472,6 +486,7 @@ struct Frame {
 
 pub(super) struct CcInfos {
     nodes: Definitions,
+    definition_limit: usize,
     work: usize,
     rust_shape_reserved: usize,
     writer_refusal: Option<&'static str>,
@@ -498,6 +513,11 @@ impl CcInfos {
 
     pub(super) fn release_rust_shape(&mut self) {
         self.work += std::mem::take(&mut self.rust_shape_reserved);
+        self.definition_limit = self.nodes.capacity();
+    }
+
+    pub(super) fn rust_definition_suffix_is_open(&self) -> bool {
+        self.definition_limit > MAX_NODES
     }
 
     pub(super) fn optional_writer_exhausted(&self) -> bool {
@@ -505,8 +525,22 @@ impl CcInfos {
     }
 
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
-        Definitions::storage_bytes_for_capacity(MAX_NODES)
-            .zip(GroupSets::storage_bytes_for_capacity(MAX_NODES))
+        Self::with_definition_frontier(MAX_NODES, MAX_NODES)
+    }
+
+    pub(super) fn with_reserved_rust_definitions() -> Result<Self, GraphReceiptError> {
+        Self::with_definition_frontier(MAX_NODES, MAX_NODES + RUST_DEFINITION_SUFFIX)
+    }
+
+    fn with_definition_frontier(
+        initial: usize,
+        capacity: usize,
+    ) -> Result<Self, GraphReceiptError> {
+        if initial > capacity || !Definitions::same_reserved_index_capacity(initial, capacity) {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
+        Definitions::storage_bytes_for_capacity(capacity)
+            .zip(GroupSets::storage_bytes_for_capacity(capacity))
             .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
             .and_then(|((definitions, groups), files)| {
                 // Group validation ends before the optional writer visits
@@ -516,7 +550,8 @@ impl CcInfos {
             .filter(|&bytes| bytes <= MAX_SCRATCH)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
-            nodes: Definitions::with_capacity(MAX_NODES),
+            nodes: Definitions::with_capacity(capacity),
+            definition_limit: initial,
             work: MAX_WORK,
             rust_shape_reserved: 0,
             writer_refusal: None,
@@ -525,22 +560,23 @@ impl CcInfos {
 
     fn add(&mut self, node: Node) -> Result<u32, &'static str> {
         take_work(&mut self.work, 1)?;
-        let key = node.key();
-        if let Some(index) = self.nodes.get_index_of(&key) {
+        let key = Hashed::new(node);
+        if let Some(index) = self.nodes.get_index_of_hashed(key.as_ref()) {
             return Ok(index as u32);
         }
         let index = self.nodes.len();
-        if index == MAX_NODES {
+        if index == self.definition_limit {
             return Err("cc_info_definition_limit");
         }
-        self.nodes.insert(
-            key,
-            Definition {
-                node,
-                alias: None,
-                depset: None,
-            },
-        );
+        // Rollback can leave tombstones. Keep the prepaid index allocation.
+        self.nodes
+            .prepare_reserved_append(|work| take_work(&mut self.work, work))
+            .map_err(|error| match error {
+                BoundedMapError::Operation(reason) => reason,
+                _ => "cc_info_definition_limit",
+            })?;
+        self.nodes
+            .insert_hashed_unique_unchecked(key, Definition::default());
         Ok(index as u32)
     }
 
@@ -604,7 +640,7 @@ impl CcInfos {
         // Reuse only the exact committed descriptor in this same writer.
         let Some(index) = self
             .nodes
-            .get_index_of(&Key::Sealed(root.identity()))
+            .get_index_of(&Node::Sealed(root.identity()))
             .filter(|_| provider_tag(root) == Some(RUST_CRATE))
         else {
             return Ok(Err("crate_info_original_projection_partial"));
@@ -642,11 +678,15 @@ impl CcInfos {
                 };
             }
         }
-        for index in frame.fresh.clone() {
-            let (_, definition) = self.nodes.get_index(index).expect("admitted definition");
-            let key = definition.node.key();
-            let (alias, occurrence) = match &definition.node {
-                Node::Sealed(original) => {
+        for (node, definition) in self
+            .nodes
+            .iter_mut()
+            .skip(frame.fresh.start)
+            .take(frame.fresh.len())
+        {
+            let (alias, occurrence) = match node {
+                Node::Sealed(key) => {
+                    let original = key.value();
                     let alias = match resolve_alias(originals, original)? {
                         Ok(alias) => alias,
                         Err(reason) => return Ok(Err(reason)),
@@ -657,16 +697,15 @@ impl CcInfos {
                     };
                     (Some(alias), occurrence)
                 }
-                Node::NativeSet(set) => (None, Some(set.occurrence())),
+                Node::NativeSet(set) => (None, Some(set.depset().occurrence())),
                 Node::Header(_) => (None, None),
             };
-            let definition = self.nodes.get_mut(&key).expect("admitted definition");
-            definition.alias = alias;
+            definition.alias = alias.map(stored_ordinal);
             if let Some(occurrence) = occurrence {
                 let Some(id) = originals.depset_ordinal(&occurrence) else {
                     return Ok(Err("cc_info_depset_occurrence_limit"));
                 };
-                definition.depset = Some(id);
+                definition.depset = Some(stored_ordinal(id));
             }
         }
 
@@ -721,7 +760,7 @@ impl CcInfos {
         index: usize,
         configs: &mut ReceiptConfigurations,
     ) -> Result<(), GraphReceiptError> {
-        let (_, definition) = self.nodes.get_index(index).expect("admitted definition");
+        let (node, _) = self.nodes.get_index(index).expect("admitted definition");
         let mut check = |file: &AnalysisArtifact| -> Result<(), GraphReceiptError> {
             if let AnalysisArtifact::Derived { owner, output } = file {
                 configs.admitted_id(owner.configuration_backing())?;
@@ -729,14 +768,14 @@ impl CcInfos {
             }
             Ok(())
         };
-        match &definition.node {
+        match node {
             Node::Sealed(original) => {
-                if let Some(Form::Plain(Scalar::File(file))) = form(original)? {
+                if let Some(Form::Plain(Scalar::File(file))) = form(original.value())? {
                     check(file)?;
                 }
             }
             Node::NativeSet(set) => {
-                for input in set.successors() {
+                for input in set.depset().successors() {
                     if let AnalysisDepsetSuccessor::Direct(leaf) = input
                         && let Some(Scalar::File(file)) = plain(leaf)
                     {
@@ -769,12 +808,13 @@ impl CcInfos {
                 }
             };
         }
-        let root = admit!(self.add(Node::Sealed(root.clone())));
+        let root = admit!(self.add(Node::Sealed(root.identity())));
         let mut index = start;
-        while let Some((_, definition)) = self.nodes.get_index(index) {
-            let node = definition.node.clone();
+        while let Some((node, _)) = self.nodes.get_index(index) {
+            let node = node.clone();
             match &node {
-                Node::Sealed(original) => {
+                Node::Sealed(key) => {
+                    let original = key.value();
                     let Some(form) = form(original)? else {
                         return Ok(Err(unsupported));
                     };
@@ -788,8 +828,17 @@ impl CcInfos {
                                 return Ok(Err(unsupported));
                             }
                             let edges = arena.edges(range).map_err(|_| INVALID)?;
+                            let env_slot = match original.node() {
+                                PublishedNode::Provider(provider) if tag == RUST_CRATE => {
+                                    provider.names.field_index("rustc_env")
+                                }
+                                _ => None,
+                            };
                             for (slot, edge) in edges.iter().enumerate() {
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
+                                if env_slot != Some(slot) && populated_dictionary(&child)? {
+                                    return Ok(Err(unsupported));
+                                }
                                 let declared_slot = slot + usize::from(
                                     tag == RUST_VARIANT && populated == Some(VARIANT_WITHOUT_GROUP) && slot >= 2,
                                 );
@@ -799,10 +848,10 @@ impl CcInfos {
                                 if !admits_child(tag, slot, &child) {
                                     return Ok(Err("allocator_libraries_unadmitted_payload"));
                                 }
-                                let child = admit!(self.add(Node::Sealed(child)));
+                                let child = admit!(self.add(Node::Sealed(child.identity())));
                                 if tag == RUST_CRATE_GROUP {
                                     group_sets
-                                        .get_or_insert_with(|| GroupSets::with_capacity(MAX_NODES))
+                                        .get_or_insert_with(|| GroupSets::with_capacity(self.nodes.capacity()))
                                         .insert(child, ());
                                 }
                             }
@@ -810,15 +859,22 @@ impl CcInfos {
                         Form::Set(set) => {
                             for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
                                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
-                                admit!(self.add(Node::Sealed(child)));
+                                if populated_dictionary(&child)? {
+                                    return Ok(Err(unsupported));
+                                }
+                                admit!(self.add(Node::Sealed(child.identity())));
                             }
+                        }
+                        Form::Native(_, RUST_SOURCE_TARGET) if !rust => {
+                            return Ok(Err(unsupported));
                         }
                         Form::Native(node, _) => {
                             admit!(self.add(node));
                         }
                     }
                 }
-                Node::NativeSet(set) => {
+                Node::NativeSet(key) => {
+                    let set = key.depset();
                     if !matches!(
                         set.element_type(),
                         AnalysisValueType::Empty
@@ -831,7 +887,7 @@ impl CcInfos {
                     for child in set.successors() {
                         match child {
                             AnalysisDepsetSuccessor::Transitive(child) => {
-                                admit!(self.add(Node::NativeSet(child)));
+                                admit!(self.add(Node::NativeSet(child.node_identity())));
                             }
                             AnalysisDepsetSuccessor::Direct(leaf) => {
                                 admit!(take_work(&mut self.work, 1));
@@ -875,10 +931,11 @@ impl CcInfos {
         const MEMBERS: &str = "crate_group_unadmitted_members";
         let mut index = 0;
         while let Some((&id, _)) = groups.get_index(index) {
-            let (_, definition) = self.nodes.get_index(id as usize).ok_or(INVALID)?;
-            let Node::Sealed(value) = &definition.node else {
+            let (node, _) = self.nodes.get_index(id as usize).ok_or(INVALID)?;
+            let Node::Sealed(key) = node else {
                 return Err(INVALID);
             };
+            let value = key.value();
             let PublishedNode::Depset(set) = value.node() else {
                 return Ok(Err(MEMBERS));
             };
@@ -892,7 +949,7 @@ impl CcInfos {
                 }
                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
                 if edge.is_transitive() {
-                    let child = self.nodes.get_index_of(&Key::Sealed(child.identity())).ok_or(INVALID)?;
+                    let child = self.nodes.get_index_of(&Node::Sealed(child.identity())).ok_or(INVALID)?;
                     groups.insert(child as u32, ());
                 } else if provider_tag(&child) != Some(RUST_VARIANT) {
                     return Ok(Err(MEMBERS));
@@ -915,16 +972,22 @@ impl CcInfos {
             row.field(2, |value| {
                 value.sequence(frame.fresh.len(), |items| {
                     for index in frame.fresh {
-                        let (_, definition) =
+                        let (node, definition) =
                             self.nodes.get_index(index).expect("admitted definition");
                         items.item(|value| {
                             value.record(1, |row| {
                                 row.field(1, |value| value.u32(index as u32))?;
                                 if let Some(alias) = definition.alias {
-                                    row.field(2, |value| value.u32(alias))?;
+                                    row.field(2, |value| value.u32(alias.get() - 1))?;
                                 }
                                 row.field(3, |value| {
-                                    self.write_definition(value, definition, configurations, originals)
+                                    self.write_definition(
+                                        value,
+                                        node,
+                                        definition,
+                                        configurations,
+                                        originals,
+                                    )
                                 })
                             })
                         })?;
@@ -937,7 +1000,7 @@ impl CcInfos {
 
     fn ordinal(&self, node: Node) -> Result<u32, GraphReceiptError> {
         self.nodes
-            .get_index_of(&node.key())
+            .get_index_of(&node)
             .map(|id| id as u32)
             .ok_or(INVALID)
     }
@@ -945,13 +1008,15 @@ impl CcInfos {
     fn write_definition(
         &self,
         value: GraphReceiptValue<'_>,
+        node: &Node,
         definition: &Definition,
         configs: &mut ReceiptConfigurations,
         originals: &mut Originals,
     ) -> Written {
-        let depset = || definition.depset.ok_or(INVALID);
-        match &definition.node {
-            Node::Sealed(original) => {
+        let depset = || definition.depset.map(|id| id.get() - 1).ok_or(INVALID);
+        match node {
+            Node::Sealed(key) => {
+                let original = key.value();
                 let arena = original.arena();
                 match form(original)?.ok_or(INVALID)? {
                     Form::Plain(scalar) => scalar.write(value, configs),
@@ -972,7 +1037,7 @@ impl CcInfos {
                                 for edge in edges.iter() {
                                     let child = arena.resolve(edge).map_err(|_| INVALID)?;
                                     items.item(|value| {
-                                        value.u32(self.ordinal(Node::Sealed(child))?)
+                                        value.u32(self.ordinal(Node::Sealed(child.identity()))?)
                                     })?;
                                 }
                                 Ok(())
@@ -997,7 +1062,7 @@ impl CcInfos {
                                     for edge in inputs.iter() {
                                         let child =
                                             arena.resolve(edge.edge()).map_err(|_| INVALID)?;
-                                        let id = self.ordinal(Node::Sealed(child))?;
+                                        let id = self.ordinal(Node::Sealed(child.identity()))?;
                                         items.item(|value| {
                                             value.bytes_parts([
                                                 &[u8::from(edge.is_transitive())],
@@ -1019,11 +1084,11 @@ impl CcInfos {
                 value,
                 10,
                 depset()?,
-                set.order(),
-                set.element_type(),
-                set.depth(),
+                set.depset().order(),
+                set.depset().element_type(),
+                set.depset().depth(),
                 |value| {
-                    let inputs = set.successors();
+                    let inputs = set.depset().successors();
                     value.sequence(inputs.len(), |items| {
                         for input in inputs {
                             items.item(|value| match input {
@@ -1031,7 +1096,7 @@ impl CcInfos {
                                     plain(leaf).ok_or(INVALID)?.write(value, configs)
                                 }
                                 AnalysisDepsetSuccessor::Transitive(child) => {
-                                    value.u32(self.ordinal(Node::NativeSet(child))?)
+                                    value.u32(self.ordinal(Node::NativeSet(child.node_identity()))?)
                                 }
                             })?;
                         }
@@ -1142,6 +1207,58 @@ fn original_occurrence_omissions_distinguish_each_admission_bank() {
         assert_eq!(actual, reason);
         assert!(actual.len() <= 48);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn joint_definition_storage_keeps_exact_keys_at_the_existing_cap() {
+    type DuplicatedOwners = SmallMap<Node, (Node, Option<u32>, Option<u32>)>;
+
+    let old = DuplicatedOwners::storage_bytes_for_capacity(MAX_NODES).unwrap();
+    let compact = Definitions::storage_bytes_for_capacity(MAX_NODES).unwrap();
+    assert!(compact + MAX_NODES * std::mem::size_of::<Node>() <= old);
+    assert_eq!(stored_ordinal(0).get() - 1, 0);
+    assert_eq!(stored_ordinal(1 << 31).get() - 1, 1 << 31);
+
+    let empty_header = || CcHeaderInfo::create(Default::default(), false, &[]).unwrap();
+    let first = Node::Header(empty_header());
+    let mut joint = CcInfos::new().unwrap();
+    assert_eq!(joint.add(first.clone()), Ok(0));
+    for index in 1..MAX_NODES {
+        assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
+    }
+    assert_eq!(joint.add(first), Ok(0));
+    assert_eq!(
+        joint.add(Node::Header(empty_header())),
+        Err("cc_info_definition_limit")
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
+    assert!(CcInfos::with_reserved_rust_definitions().is_ok());
+    assert!(!Definitions::same_reserved_index_capacity(4096, 7169));
+    assert!(CcInfos::with_definition_frontier(4096, 7169).is_err());
+
+    let fresh = || Node::Header(CcHeaderInfo::create(Default::default(), false, &[]).unwrap());
+    let repeat = fresh();
+    let limit = Err("cc_info_definition_limit");
+    let mut joint = CcInfos::with_definition_frontier(2, 4).unwrap();
+    joint.reserve_rust_shape();
+    assert_eq!(joint.add(repeat.clone()), Ok(0));
+    assert_eq!(joint.add(fresh()), Ok(1));
+    assert_eq!(joint.add(fresh()), limit);
+    assert_eq!(joint.add(repeat.clone()), Ok(0));
+    assert_eq!(joint.proof_work(), [4, 2]);
+
+    joint.release_rust_shape();
+    assert_eq!(joint.add(fresh()), Ok(2));
+    assert_eq!(joint.add(fresh()), Ok(3));
+    assert_eq!(joint.add(fresh()), limit);
+    assert_eq!(joint.add(repeat), Ok(0));
+    assert_eq!(joint.proof_work(), [8, 4]);
+    assert_eq!(joint.nodes.capacity(), 4);
 }
 
 #[cfg(test)]

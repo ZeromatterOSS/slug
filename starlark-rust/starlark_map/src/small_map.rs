@@ -268,16 +268,28 @@ impl<K, V> SmallMap<K, V> {
         Ok(map)
     }
 
-    fn fresh_allocation(count: usize) -> Option<(usize, usize)> {
-        let (work, index) = if count > NO_INDEX_THRESHOLD {
-            Index::fresh_allocation(count)?
+    fn fresh_index_allocation(count: usize) -> Option<(usize, usize)> {
+        if count > NO_INDEX_THRESHOLD {
+            Index::fresh_allocation(count)
         } else {
-            (0, 0)
-        };
+            Some((0, 0))
+        }
+    }
+
+    fn fresh_allocation(count: usize) -> Option<(usize, usize)> {
+        let (work, index) = Self::fresh_index_allocation(count)?;
         Some((
             work,
             VecMap::<K, V>::checked_backing_bytes(count)?.checked_add(index)?,
         ))
+    }
+
+    /// Whether two fresh reservations use the same index bytes and initialization work.
+    #[doc(hidden)]
+    pub fn same_reserved_index_capacity(before: usize, after: usize) -> bool {
+        Self::fresh_index_allocation(before)
+            .zip(Self::fresh_index_allocation(after))
+            .is_some_and(|(before, after)| before == after)
     }
 
     /// Backing storage for a fresh capacity reservation, excluding key/value payloads.

@@ -149,6 +149,19 @@ impl SealedOccurrenceResolver {
         self.ordinal_limit = self.ordinals.capacity();
     }
 
+    /// Open only the named prefix of the prepaid ordinal storage.
+    #[doc(hidden)]
+    pub fn open_reserved_ordinal_prefix(
+        &mut self,
+        limit: usize,
+    ) -> Result<(), PublishedValueError> {
+        if !(self.ordinal_limit..=self.ordinals.capacity()).contains(&limit) {
+            return Err(PublishedValueError::Invalid("receipt original occurrence frontier"));
+        }
+        self.ordinal_limit = limit;
+        Ok(())
+    }
+
     #[doc(hidden)]
     pub fn remaining_work(&self) -> usize {
         self.remaining_work
@@ -560,9 +573,14 @@ mod tests {
         assert_eq!(resolver.identify(&second), limit);
         assert_eq!(resolver.identify(&alias).unwrap(), first_id);
 
-        resolver.open_reserved_ordinal_frontier();
+        assert!(resolver.open_reserved_ordinal_prefix(4).is_err());
+        assert_eq!(resolver.identify(&second), limit);
+        resolver.open_reserved_ordinal_prefix(2).unwrap();
         let second_id = resolver.identify(&second).unwrap();
         assert_eq!(second_id.unwrap().ordinal(), 1);
+        assert!(resolver.open_reserved_ordinal_prefix(1).is_err());
+        assert_eq!(resolver.identify(&third), limit);
+        resolver.open_reserved_ordinal_frontier();
         let checkpoint = resolver.ordinal_checkpoint();
         assert_eq!(resolver.identify(&third).unwrap().unwrap().ordinal(), 2);
         assert_eq!(resolver.identify(&fresh), limit);

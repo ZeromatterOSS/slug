@@ -1,5 +1,7 @@
 //! Exact frozen CrateInfo shells and edge-free fields from the sealed provider.
 
+use std::num::NonZeroUsize;
+
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetNodeIdentity;
@@ -34,6 +36,8 @@ pub(super) use source_targets::SourceFieldAdmission;
 
 
 const MAX_ORIGINALS: usize = 8_192;
+const CC_ORIGINALS: usize = MAX_ORIGINALS + cc_info::MAX_NODES;
+const RUST_ORIGINALS: usize = CC_ORIGINALS + cc_info::RUST_DEFINITION_SUFFIX;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
 const MAX_REPLAY_WORK: usize = 262_144;
 const MAX_SCRATCH: usize = 3 << 20;
@@ -155,7 +159,7 @@ impl AllocatorArchive {
 impl SealedCrateFields {
     pub(super) fn reserve_selected_rust_shape_work(&mut self) -> Result<(), GraphReceiptError> {
         if self.1.is_none() {
-            self.1 = Some(cc_info::CcInfos::new()?);
+            self.1 = Some(cc_info::CcInfos::with_reserved_rust_definitions()?);
         }
         self.1.as_mut().expect("admitted joint proof").reserve_rust_shape();
         Ok(())
@@ -195,10 +199,16 @@ impl SealedCrateFields {
             self.1 = Some(cc_info::CcInfos::new()?);
         }
         let originals = self.0.as_mut().expect("admitted originals");
-        originals.resolver.open_reserved_ordinal_frontier();
-        self.1.as_mut().expect("admitted CcInfo table").write_selected(
-            originals, writer, configurations, budget, (node, slot), origin,
-        )
+        let joint = self.1.as_mut().expect("admitted CcInfo table");
+        if joint.rust_definition_suffix_is_open() {
+            originals.resolver.open_reserved_ordinal_frontier();
+        } else {
+            originals
+                .resolver
+                .open_reserved_ordinal_prefix(CC_ORIGINALS)
+                .map_err(descriptor_error)?;
+        }
+        joint.write_selected(originals, writer, configurations, budget, (node, slot), origin)
     }
 
     pub(super) fn write_committed_crate(
@@ -429,11 +439,15 @@ impl Originals {
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
-        // Each fresh sealed joint definition can require one additional
-        // frozen ordinal. Keep the required pass on its original frontier.
+        if !SmallMap::<NonZeroUsize, ()>::same_reserved_index_capacity(CC_ORIGINALS, RUST_ORIGINALS)
+        {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
+        // Each fresh sealed joint definition can require a frozen ordinal.
+        // Early proofs and Cc keep their original effective frontiers.
         let resolver = SealedOccurrenceResolver::with_reserved_ordinal_frontier(
             MAX_ORIGINALS,
-            MAX_ORIGINALS + cc_info::MAX_NODES,
+            RUST_ORIGINALS,
             MAX_REPLAY_WORK,
             bytes,
         )

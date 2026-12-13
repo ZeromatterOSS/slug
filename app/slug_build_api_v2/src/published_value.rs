@@ -631,6 +631,13 @@ impl PublishedValueRef {
 /// semantic Eq/hash; retaining the arena prevents address reuse while keyed.
 #[derive(Debug, Clone, Dupe, Allocative)]
 pub struct PublishedValueIdentity(PublishedValueRef);
+impl PublishedValueIdentity {
+    /// Borrow the exact descriptor already held by this owning key.
+    #[doc(hidden)]
+    pub fn value(&self) -> &PublishedValueRef {
+        &self.0
+    }
+}
 impl PartialEq for PublishedValueIdentity {
     fn eq(&self, other: &Self) -> bool {
         self.0.same_original(&other.0)
