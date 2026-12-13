@@ -150,6 +150,96 @@ fn native_original_rust_toolchain_formatter_edition_comparison() {
     rust_edition_comparison(true);
 }
 
+#[test]
+#[ignore = "one pinned Rust cquery with the existing source-only staged input JSON"]
+fn native_original_rust_library_glob_reuses_selected_source_target_definitions() {
+    let config_path = std::env::var_os("SLUG_NATIVE_RUST_INPUTS").expect("staged Rust inputs");
+    let config = read_config(Path::new(&config_path)).unwrap();
+    let staged = Path::new(config["workspace"].as_str().unwrap());
+    verify_inputs(&config, staged);
+    let owned = tempfile::tempdir().unwrap();
+    let workspace = owned.path();
+    for relative in OWNER_FILES {
+        let destination = workspace.join(relative);
+        fs::create_dir_all(destination.parent().unwrap()).unwrap();
+        fs::copy(staged.join(relative), destination).unwrap();
+    }
+    verify_inputs(&config, workspace);
+
+    // The original pinned rust_library performs glob(), analyzes each source
+    // target and publishes the exact compile_data_targets field. This width
+    // exceeds the required field codec's 256-member admission.
+    const FILES: usize = 257;
+    let build = workspace.join("pkg/BUILD.bazel");
+    let initial = fs::read_to_string(&build).unwrap();
+    let source = r#"srcs = ["lib.rs"],"#;
+    assert_eq!(initial.matches(source).count(), 1);
+    fs::write(
+        &build,
+        initial.replace(
+            source,
+            &format!("{source}\n    compile_data = glob([\"*.proof\"]),"),
+        ),
+    )
+    .unwrap();
+    for index in 0..FILES {
+        fs::write(
+            workspace.join(format!("pkg/row-{index:03}.proof")),
+            "glob input\n",
+        )
+        .unwrap();
+    }
+    let resources = bank();
+    let baseline = resources.snapshot().retained_bytes;
+    let mut runtime =
+        WorkspaceRuntime::new(workspace, crate::runtime::ProcessHostOwner::native()).unwrap();
+    runtime
+        .enable_general_repository_workspaces_for_test(resources.clone(), limits())
+        .unwrap();
+    let (mut root, inputs) = rust_cquery_request(&runtime, &config);
+    root.expression = QueryExpression::parse("deps(//pkg:support, 1)").unwrap();
+    root.roots = Arc::from([CqueryRootTarget {
+        requested: Arc::from("//pkg:support"),
+        canonical: CanonicalLabel::parse("@@//pkg:support").unwrap(),
+    }]);
+    root.literal_roots = Arc::from([(Arc::from("//pkg:support"), 0)]);
+    root.include_implicit = false;
+    let driven = runtime.drive_command(inputs, root).unwrap();
+    let evaluation = driven
+        .accepted
+        .terminal_for_test()
+        .result
+        .as_ref()
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        evaluation
+            .analyses()
+            .filter(|analysis| {
+                matches!(
+                    analysis.kind(),
+                    slug_analysis_v2::ConfiguredNodeKind::SourceFile
+                ) && analysis.key().label().target().as_str().ends_with(".proof")
+            })
+            .count(),
+        FILES
+    );
+    let stderr = evaluation.bootstrap_graph_receipt_stderr().unwrap();
+    let row = stderr
+        .lines()
+        .find(|line| line.starts_with(r#"{"slug_graph_crate_source_targets":"#))
+        .unwrap();
+    let value: Value = serde_json::from_str(row).unwrap();
+    assert_eq!(value["slug_graph_crate_source_targets"]["proved"], 1);
+    assert_eq!(value["slug_graph_crate_source_targets"]["unprojected"], 0);
+    drop(driven);
+    drop(runtime);
+    let cleanup = resources.snapshot();
+    assert_eq!(cleanup.native_fds, 0);
+    assert_eq!(cleanup.backing_bytes, 0);
+    assert_eq!(cleanup.retained_bytes, baseline);
+}
+
 fn rust_edition_comparison(with_formatter: bool) {
     let config_path = std::env::var_os("SLUG_NATIVE_RUST_INPUTS").expect("staged Rust inputs");
     let config = read_config(Path::new(&config_path)).unwrap();

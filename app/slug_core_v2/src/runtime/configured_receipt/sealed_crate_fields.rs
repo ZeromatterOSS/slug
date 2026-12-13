@@ -28,6 +28,10 @@ use super::write_crate_label;
 mod build_info;
 #[path = "sealed_cc_info.rs"]
 mod cc_info;
+#[path = "sealed_crate_source_targets.rs"]
+mod source_targets;
+pub(super) use source_targets::SourceFieldAdmission;
+
 
 const MAX_ORIGINALS: usize = 8_192;
 const MAX_DEPSET_OCCURRENCES: usize = 2_048;
@@ -45,7 +49,15 @@ const MAX_SOURCE_FRAME_BYTES: usize =
 #[derive(Default)]
 pub(super) struct SealedCrateFields(Option<Originals>, Option<cc_info::CcInfos>);
 
-pub(super) use cc_info::{is_selected_dep_info, is_selected_link_payload};
+pub(super) use cc_info::{is_selected_link_payload, is_selected_rust_payload};
+
+#[derive(Clone, Copy)]
+struct OriginalOrdinalCheckpoint {
+    frozen: usize,
+    synthetic: usize,
+    depsets: usize,
+    file_nodes: usize,
+}
 
 struct Originals {
     resolver: SealedOccurrenceResolver,
@@ -334,6 +346,38 @@ impl SealedCrateFields {
 }
 
 impl Originals {
+    fn ordinal_checkpoint(&self) -> OriginalOrdinalCheckpoint {
+        OriginalOrdinalCheckpoint {
+            frozen: self.resolver.ordinal_checkpoint(),
+            synthetic: self.build_info.synthetic_checkpoint(),
+            depsets: self.depsets.len(),
+            file_nodes: self.file_nodes.len(),
+        }
+    }
+
+    fn discard_ordinals_after(&mut self, checkpoint: OriginalOrdinalCheckpoint) {
+        self.resolver.discard_ordinals_after(checkpoint.frozen);
+        self.build_info.discard_synthetic_after(checkpoint.synthetic);
+        while self.depsets.len() > checkpoint.depsets {
+            let _ = self.depsets.pop();
+        }
+        while self.file_nodes.len() > checkpoint.file_nodes {
+            let _ = self.file_nodes.pop();
+        }
+    }
+
+    fn try_capture<T>(
+        &mut self,
+        capture: impl FnOnce(&mut Self) -> Result<Option<T>, GraphReceiptError>,
+    ) -> Result<Option<T>, GraphReceiptError> {
+        let checkpoint = self.ordinal_checkpoint();
+        let result = capture(self);
+        if !matches!(&result, Ok(Some(_))) {
+            self.discard_ordinals_after(checkpoint);
+        }
+        result
+    }
+
     fn new() -> Result<Self, GraphReceiptError> {
         let bytes = Depsets::storage_bytes_for_capacity(MAX_DEPSET_OCCURRENCES)
             .zip(FileNodes::storage_bytes_for_capacity(MAX_SOURCE_MEMBERS))
@@ -903,6 +947,20 @@ mod tests {
             )
             .unwrap();
             let mut configurations = ReceiptConfigurations::default();
+            // A late field mismatch occurs after the compile_data root and
+            // members have claimed aliases. The next accepted proof starts
+            // with the same ordinals as a registry that never saw that shape.
+            if out_kind == ActionOutputKind::File && !foreign_arm {
+                let invalid = arena.value(build).unwrap();
+                let invalid_deps = arena.value(deps).unwrap();
+                let mut originals = Originals::new().unwrap();
+                assert!(build_info::BuildInfoBody::capture(&mut originals, &invalid).unwrap().is_none());
+                assert!(build_info::BuildInfoDeps::capture(&mut originals, &invalid_deps).unwrap().is_none());
+                assert_eq!(originals.resolver.ordinal_checkpoint(), 0);
+                assert_eq!(originals.build_info.synthetic_checkpoint(), 0);
+                assert!(originals.depsets.is_empty());
+                assert!(originals.file_nodes.is_empty());
+            }
             if body_only {
                 let mut file_set = AnalysisValue::depset(files);
                 if !native {
@@ -961,6 +1019,9 @@ mod tests {
             assert_ne!(valid, digest(split, false, false, false, tree, body_only));
             assert_ne!(valid, digest(anchors, true, false, false, tree, body_only));
             assert!(digest(anchors, false, true, false, tree, body_only).is_some());
+            assert!(
+                digest(anchors, false, true, false, ActionOutputKind::File, body_only).is_none()
+            );
             assert_eq!(
                 digest(anchors, false, false, true, tree, body_only).is_some(),
                 body_only

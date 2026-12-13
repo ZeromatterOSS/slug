@@ -826,6 +826,15 @@ fn write_crate_artifact(
     configurations: &mut ReceiptConfigurations,
     occurrence: Option<u32>,
 ) -> Written {
+    write_crate_artifact_with(value, artifact, occurrence, |bytes| configurations.register(bytes))
+}
+
+fn write_crate_artifact_with(
+    value: GraphReceiptValue<'_>,
+    artifact: &AnalysisArtifact,
+    occurrence: Option<u32>,
+    mut configuration_id: impl FnMut(&Arc<[u8]>) -> Result<u32, GraphReceiptError>,
+) -> Written {
     match artifact {
         AnalysisArtifact::Source(label) => match occurrence {
             Some(occurrence) => {
@@ -845,10 +854,9 @@ fn write_crate_artifact(
                     ));
                 }
             };
-            let owner_id = configurations.register(owner.configuration_backing())?;
+            let owner_id = configuration_id(owner.configuration_backing())?;
             let root = output.root();
-            let root_id =
-                configurations.register(root.configuration().canonical_bytes_backing())?;
+            let root_id = configuration_id(root.configuration().canonical_bytes_backing())?;
             let [root_path, relative] = [root.path(), output.root_relative_path()];
             let metadata = u8::from(output.metadata() == ActionOutputMetadata::Constant);
             let ([repo, package, target], mapping) = label_components(owner.label());
@@ -1272,6 +1280,7 @@ fn write_crate_info_fields<'a>(
     collections: &mut CrateCollections,
     schemas: &mut CrateSchemas<'a>,
     originals: &mut sealed_crate_fields::SealedCrateFields,
+    pending_source_targets: &mut bool,
 ) -> Written {
     let fields = provider.fields();
     if fields.len() > u64::BITS as usize {
@@ -1318,6 +1327,8 @@ fn write_crate_info_fields<'a>(
         fields,
         remaining: remaining & !exact_originals.covered(),
     };
+    *pending_source_targets = fields.get_index_of("compile_data_targets")
+        .is_some_and(|slot| schema.remaining & (1 << slot) != 0);
     value.record(2, |row| {
         row.field(1, |value| write_crate_field_schema(value, schema, schemas))?;
         let covered = fields.len() - remaining.count_ones() as usize;
@@ -1384,6 +1395,7 @@ pub(super) struct CqueryGraphReceipt {
     native_default: native_default::NativeDefaultReceipt,
     pub(super) provider_payloads_unprojected: usize,
     provider_omissions: ProviderOmissions,
+    source_target_fields: (usize, usize),
 }
 
 impl CqueryCommandEvaluation {
@@ -1503,6 +1515,13 @@ impl CqueryGraphReceipt {
         .unwrap();
         self.provider_omissions.write_stderr(&mut stderr);
         self.native_default.write_auxiliary_omissions(&mut stderr);
+        let (pending, proved) = self.source_target_fields;
+        if pending != 0 {
+            writeln!(stderr,
+                r#"{{"slug_graph_crate_source_targets":{{"version":{},"verb":"cquery","proved":{},"unprojected":{}}}}}"#,
+                GRAPH_RECEIPT_VERSION, proved, pending - proved,
+            ).unwrap();
+        }
         Ok(stderr)
     }
 }
@@ -1717,6 +1736,16 @@ pub(super) fn cc_info_receipt_for_test(
     )
     .unwrap();
     let outcomes = providers.iter().map(|&(node, provider)| {
+        if provider.identity().user_id().is_some_and(|id| {
+            id.source_label() == build_info_shapes::PROVIDERS_SOURCE
+                && id.exported_name() == "BuildInfo"
+        }) {
+            return fields
+                .write_selected_build_info(&mut writer, node, 2, provider, &mut configurations)
+                .unwrap()
+                .then_some(())
+                .ok_or("selected_build_info_unadmitted_payload");
+        }
         fields.write_selected_link_payload(
             &mut writer, node, 2, provider, &mut configurations, &mut budget,
         ).unwrap()
@@ -1770,6 +1799,9 @@ fn cquery_receipt(
     let mut crate_info_shapes = CrateInfoShapes::default();
     let mut provider_payloads_unprojected = 0usize;
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
+    // Each selected node has at most one exact CrateInfo provider slot.
+    let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
+    let mut source_target_fields = (0, 0);
     let mut provider_omissions = ProviderOmissions::default();
     let mut native_payloads = native_payloads::NativePayloads::default();
     for (index, analysis) in evaluation.analyses().enumerate() {
@@ -1835,7 +1867,7 @@ fn cquery_receipt(
             // Admit this supplemental subgraph after the existing original
             // proofs have finished using the shared occurrence resolver.
             if (sealed_crate_fields::is_selected_link_payload(identity)
-                || sealed_crate_fields::is_selected_dep_info(identity))
+                || sealed_crate_fields::is_selected_rust_payload(identity))
                 && matches!(provider, ProviderValue::Occurrence(_))
             {
                 continue;
@@ -1931,6 +1963,7 @@ fn cquery_receipt(
                     "crate_info_projection_partial"
                 },
             );
+            let mut pending_source_targets = false;
             crate_info_fields
                 .record(1, |row| {
                     let ordinal = u32::try_from(ordinal)
@@ -1947,10 +1980,16 @@ fn cquery_receipt(
                             &mut crate_collections,
                             &mut crate_schemas,
                             &mut sealed_crate_fields,
+                            &mut pending_source_targets,
                         )
                     })
                 })
                 .map_err(|error| artifact_depsets.registration_failure(error))?;
+            if pending_source_targets {
+                let node = index as usize;
+                source_pending[node / 64] |= 1 << (node % 64);
+                source_target_fields.0 += 1;
+            }
             crate_info_shapes.record(provider);
         }
         provider_payloads_unprojected = provider_payloads_unprojected
@@ -2007,7 +2046,8 @@ fn cquery_receipt(
         native_bytes,
         &mut provider_omissions,
     )?;
-    let artifact_depsets = artifact_depsets.finish(&mut configurations)?;
+    let (artifact_depsets, source_artifacts) = artifact_depsets.seal(&mut configurations)?;
+    let source_artifacts = (source_target_fields.0 != 0).then_some(source_artifacts);
     let configuration_digest = configurations.finish(GraphReceiptVerb::Cquery)
         .map_err(|cause| CqueryReceiptFailure::section(CONFIGURATION_SECTION, cause))?;
     // Give the sealed link providers the actual joint slack after the required slices.
@@ -2021,7 +2061,7 @@ fn cquery_receipt(
         for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
                 let selected = if dep_info {
-                    sealed_crate_fields::is_selected_dep_info(identity)
+                    sealed_crate_fields::is_selected_rust_payload(identity)
                 } else {
                     sealed_crate_fields::is_selected_link_payload(identity)
                 };
@@ -2049,6 +2089,36 @@ fn cquery_receipt(
             }
         }
     }
+    if let Some(source_artifacts) = source_artifacts
+        && !sealed_crate_fields.optional_writer_exhausted()
+    {
+        use sealed_crate_fields::SourceFieldAdmission;
+        for (node, analysis) in evaluation.analyses().enumerate() {
+            if source_pending[node / 64] & (1 << (node % 64)) == 0 {
+                continue;
+            }
+            let (slot, (_, provider)) = analysis.providers().iter().enumerate()
+                .find(|(_, (id, _))| *id == &crate_info_identity)
+                .expect("a pending field has an admitted CrateInfo row");
+            let ProviderValue::Occurrence(provider) = provider else {
+                unreachable!("a pending field belongs to a CrateInfo occurrence");
+            };
+            match provider_identities.write(|writer| {
+                sealed_crate_fields.write_selected_source_field(
+                    writer,
+                    &mut link_payload_budget,
+                    (node as u32, slot as u32),
+                    provider,
+                    &source_artifacts,
+                    &artifact_depsets.sha256,
+                )
+            })? {
+                SourceFieldAdmission::Written => source_target_fields.1 += 1,
+                SourceFieldAdmission::Unproved => {}
+                SourceFieldAdmission::Limit => break,
+            }
+        }
+    }
     let provider_identities = provider_identities.finish()?;
     Ok(CqueryGraphReceipt {
         configurations: configuration_digest,
@@ -2061,6 +2131,7 @@ fn cquery_receipt(
         provider_payloads_unprojected: provider_payloads_unprojected - native_default.projected,
         provider_omissions,
         native_default,
+        source_target_fields,
     })
 }
 
@@ -2940,6 +3011,7 @@ fn crate_info_receipt_distinguishes_edition_and_exact_output_owner() {
                         &mut crate_collections,
                         &mut crate_schemas,
                         &mut sealed_crate_fields,
+                        &mut false,
                     )
                 })
             })

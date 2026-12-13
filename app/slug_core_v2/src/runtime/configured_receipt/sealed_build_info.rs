@@ -1,5 +1,7 @@
 //! Exact sealed BuildInfo bodies and their direct Rust dependency wrapper.
 
+use std::sync::Arc;
+
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisDepsetSuccessor;
@@ -18,7 +20,7 @@ use super::ReceiptConfigurations;
 use super::Written;
 use super::descriptor_error;
 use super::order_tag;
-use super::super::write_crate_artifact;
+use super::super::write_crate_artifact_with;
 use super::super::build_info_shapes::BUILD_INFO_FIELDS;
 use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::GraphReceiptError;
@@ -28,6 +30,7 @@ const MAX_MEMBERS: usize = 512;
 const MAX_MEMBER_PROBES: usize = 8192;
 const MAX_SYNTHETIC: usize = 4096;
 const NATIVE_LEAF: u32 = u32::MAX;
+const FILE_DAG: u32 = 3;
 const VARIANT_FIELDS: [&str; 5] = [
     "build_info",
     "cc_info",
@@ -93,9 +96,15 @@ enum ArtifactRole {
 }
 
 impl File {
-    fn write(&self, value: GraphReceiptValue<'_>, configs: &mut ReceiptConfigurations) -> Written {
+    fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configuration_id: impl FnMut(&Arc<[u8]>) -> Result<u32, GraphReceiptError>,
+    ) -> Written {
         match &self.artifact {
-            Some(artifact) => write_crate_artifact(value, artifact, configs, Some(self.occurrence)),
+            Some(artifact) => {
+                write_crate_artifact_with(value, artifact, Some(self.occurrence), configuration_id)
+            }
             None => value.u32(self.occurrence),
         }
     }
@@ -111,6 +120,11 @@ macro_rules! admit {
     };
 }
 
+#[path = "sealed_build_info_file_dag.rs"]
+mod file_dag;
+
+use file_dag::FileDag;
+
 pub(super) struct BuildInfoDeps {
     // Outer depset, variant identity and four explicitly absent arms.
     identities: [u32; 9],
@@ -120,6 +134,13 @@ pub(super) struct BuildInfoDeps {
 
 impl BuildInfoDeps {
     pub(super) fn capture(
+        originals: &mut Originals,
+        origin: &PublishedValueRef,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        originals.try_capture(|originals| Self::capture_body(originals, origin))
+    }
+
+    fn capture_body(
         originals: &mut Originals,
         origin: &PublishedValueRef,
     ) -> Result<Option<Self>, GraphReceiptError> {
@@ -153,7 +174,7 @@ impl BuildInfoDeps {
             identities[5 + slot] = admit!(original_ordinal(originals, &node)?);
         }
         let build = variant.arena().resolve(build).map_err(descriptor_error)?;
-        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build)?);
+        let body = admit!(BuildInfoBody::capture_prepaid(originals, &build, None)?);
         Ok(Some(Self {
             identities,
             variant_order,
@@ -172,14 +193,49 @@ impl BuildInfoDeps {
 }
 
 /// Complete body for the admitted BuildInfo declaration with a direct
-/// compile_data root. A surrounding Rust provider can preserve its own
-/// descriptor DAG and pass each exact BuildInfo edge here.
+/// compile_data root.
 pub(super) struct BuildInfoBody {
     // Provider, compile_data, representation, occurrence, order, depth, node.
     identities: [u32; 7],
     build_order: [u8; 7],
     optional: [File; 6],
     members: Vec<File>,
+}
+
+/// The late provider lane may also own a File DAG. Keeping it separate
+/// preserves the required BuildInfo and CrateInfo scratch admission.
+pub(super) struct AdmittedBuildInfoBody {
+    body: BuildInfoBody,
+    dag: Option<FileDag>,
+}
+
+impl AdmittedBuildInfoBody {
+    pub(super) fn extra_scratch_bytes() -> Option<usize> {
+        FileDag::scratch_bytes()?.checked_add(std::mem::size_of::<Option<FileDag>>())
+    }
+
+    pub(super) fn capture(
+        originals: &mut Originals,
+        build: &PublishedValueRef,
+    ) -> Result<Option<Self>, GraphReceiptError> {
+        if !originals.build_info.admit_provider_frame() {
+            return Ok(None);
+        }
+        originals.try_capture(|originals| {
+            let mut dag = None;
+            Ok(BuildInfoBody::capture_prepaid(originals, build, Some(&mut dag))?
+                .map(|body| Self { body, dag }))
+        })
+    }
+
+    pub(super) fn write(
+        &self,
+        value: GraphReceiptValue<'_>,
+        configs: &mut ReceiptConfigurations,
+    ) -> Written {
+        self.body
+            .write_with(value, None, self.dag.as_ref(), |bytes| configs.admitted_id(bytes))
+    }
 }
 
 impl BuildInfoBody {
@@ -191,13 +247,14 @@ impl BuildInfoBody {
         if !originals.build_info.admit_provider_frame() {
             return Ok(None);
         }
-        Self::capture_prepaid(originals, build)
+        originals.try_capture(|originals| Self::capture_prepaid(originals, build, None))
     }
 
     // The nested wrapper already prepays its provider frame.
     fn capture_prepaid(
         originals: &mut Originals,
         build: &PublishedValueRef,
+        mut admitted_dag: Option<&mut Option<FileDag>>,
     ) -> Result<Option<Self>, GraphReceiptError> {
         let (build_order, [compile_data, optional_edges @ ..]) =
             admit!(provider_fields(build, "BuildInfo", BUILD_INFO_FIELDS)?);
@@ -221,7 +278,13 @@ impl BuildInfoBody {
                 ]);
                 for input in inputs.iter() {
                     if input.is_transitive() {
-                        return Ok(None);
+                        let Some(dag) = admitted_dag.as_deref_mut() else {
+                            return Ok(None);
+                        };
+                        drop(std::mem::take(&mut members));
+                        *dag = Some(admit!(FileDag::capture(originals, &root)?));
+                        identities[2] = FILE_DAG;
+                        break;
                     }
                     let leaf = root.arena().resolve(input.edge()).map_err(descriptor_error)?;
                     members.push(admit!(read_file(originals, &leaf, ArtifactRole::CompileData, false)?));
@@ -244,7 +307,13 @@ impl BuildInfoBody {
                 ]);
                 for input in inputs {
                     let AnalysisDepsetSuccessor::Direct(leaf) = input else {
-                        return Ok(None);
+                        let Some(dag) = admitted_dag.as_deref_mut() else {
+                            return Ok(None);
+                        };
+                        drop(std::mem::take(&mut members));
+                        *dag = Some(admit!(FileDag::capture(originals, &root)?));
+                        identities[2] = FILE_DAG;
+                        break;
                     };
                     members.push(File {
                         occurrence: NATIVE_LEAF,
@@ -279,6 +348,16 @@ impl BuildInfoBody {
         configs: &mut ReceiptConfigurations,
         variant: Option<(&[u32; 9], &[u8; 5])>,
     ) -> Written {
+        self.write_with(value, variant, None, |bytes| configs.register(bytes))
+    }
+
+    fn write_with(
+        &self,
+        value: GraphReceiptValue<'_>,
+        variant: Option<(&[u32; 9], &[u8; 5])>,
+        dag: Option<&FileDag>,
+        mut configuration_id: impl FnMut(&Arc<[u8]>) -> Result<u32, GraphReceiptError>,
+    ) -> Written {
         value.record(1, |row| {
             let identities = self.identities.map(u32::to_be_bytes);
             row.field(1, |value| {
@@ -298,15 +377,18 @@ impl BuildInfoBody {
             row.field(2, |value| {
                 value.sequence(self.optional.len(), |items| {
                     for file in &self.optional {
-                        items.item(|value| file.write(value, configs))?;
+                        items.item(|value| file.write(value, &mut configuration_id))?;
                     }
                     Ok(())
                 })
             })?;
             row.field(3, |value| {
+                if let Some(dag) = dag {
+                    return dag.write(value, &mut configuration_id);
+                }
                 value.sequence(self.members.len(), |items| {
                     for file in &self.members {
-                        items.item(|value| file.write(value, configs))?;
+                        items.item(|value| file.write(value, &mut configuration_id))?;
                     }
                     Ok(())
                 })

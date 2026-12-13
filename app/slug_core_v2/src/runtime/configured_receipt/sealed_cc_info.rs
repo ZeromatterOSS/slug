@@ -31,6 +31,7 @@ use starlark_map::small_map::SmallMap;
 use super::super::CC_INFO_CONFIGURATION_UNAVAILABLE;
 use super::super::CC_INFO_CONFIGURATION_WORK_LIMIT;
 use super::super::REQUIRED_CRATE_FIELDS;
+use super::super::build_info_shapes::BUILD_INFO_FIELDS;
 use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::native_payloads::write_slot_fields;
 use super::super::write_artifact_with;
@@ -38,6 +39,7 @@ use super::super::write_crate_label;
 use super::Originals;
 use super::ReceiptConfigurations;
 use super::Written;
+use super::build_info::AdmittedBuildInfoBody;
 use super::build_info::original_ordinal;
 
 const MAX_NODES: usize = 4096;
@@ -53,7 +55,12 @@ const RUST_DEP_INFO: u16 = 42;
 const RUST_ALIAS: u16 = 43;
 const RUST_VARIANT: u16 = 44;
 const RUST_CRATE: u16 = 45;
+const RUST_BUILD_INFO: u16 = 46;
+const RUST_CRATE_GROUP: u16 = 47;
 const DEP_INFO_FRAME: u16 = 14;
+const CRATE_GROUP_FRAME: u16 = 15;
+const VARIANT_WITHOUT_GROUP: u32 = 0b11011;
+const UNPROVED_BUILD_INFO: &str = "dep_info_build_info_shape_or_proof_limit";
 
 // The pinned CrateInfo constructor can omit these declarations. Preserve
 // exactly which fields it populated by their position in this sorted schema.
@@ -90,6 +97,7 @@ fn selected_tag(identity: &ProviderIdentity) -> Option<u16> {
         32 => Some(12),
         ALLOCATOR_LIBRARIES => Some(13),
         RUST_DEP_INFO => Some(DEP_INFO_FRAME),
+        RUST_CRATE_GROUP => Some(CRATE_GROUP_FRAME),
         _ => None,
     }
 }
@@ -100,8 +108,10 @@ pub(in crate::runtime::configured_receipt) fn is_selected_link_payload(
     matches!(selected_tag(identity), Some(12 | 13))
 }
 
-pub(in crate::runtime::configured_receipt) fn is_selected_dep_info(identity: &ProviderIdentity) -> bool {
-    selected_tag(identity) == Some(DEP_INFO_FRAME)
+pub(in crate::runtime::configured_receipt) fn is_selected_rust_payload(
+    identity: &ProviderIdentity,
+) -> bool {
+    matches!(selected_tag(identity), Some(DEP_INFO_FRAME | CRATE_GROUP_FRAME))
 }
 
 fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])> {
@@ -225,6 +235,8 @@ fn schema(identity: &ProviderIdentity) -> Option<(u16, &'static [&'static str])>
             "build_info", "cc_info", "crate_group_info", "crate_info", "dep_info",
         ]),
         (PROVIDERS_SOURCE, "CrateInfo") => (RUST_CRATE, RUST_CRATE_FIELDS),
+        (PROVIDERS_SOURCE, "BuildInfo") => (RUST_BUILD_INFO, &BUILD_INFO_FIELDS),
+        (PROVIDERS_SOURCE, "CrateGroupInfo") => (RUST_CRATE_GROUP, &["dep_variant_infos"]),
         _ => return None,
     })
 }
@@ -297,6 +309,7 @@ enum Form<'a> {
     Plain(Scalar<'a>),
     Edges(u16, PublishedEdgeRange, Option<u32>),
     EmptyDict,
+    BuildInfo,
     Set(&'a PublishedDepset),
     Native(Node, u16),
 }
@@ -327,6 +340,9 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
             if !row.has_schema || row.files_to_run.is_some() {
                 return Ok(None);
             }
+            if tag == RUST_BUILD_INFO {
+                return Ok(Some(Form::BuildInfo));
+            }
             let populated = if tag == RUST_CRATE {
                 let mut mask = 0u32;
                 for field in row.names.iter() {
@@ -346,6 +362,13 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
                     return Ok(None);
                 }
                 Some(mask)
+            } else if tag == RUST_VARIANT
+                && row.names.iter().map(|name| name.as_str())
+                    .eq(names[..2].iter().chain(&names[3..]).copied())
+            {
+                // Pinned Prost and C++ injection omit crate_group_info.
+                // Keep that distinct from an explicitly populated None.
+                Some(VARIANT_WITHOUT_GROUP)
             } else {
                 if !row.names.iter().map(|name| name.as_str()).eq(names.iter().copied()) {
                     return Ok(None);
@@ -372,12 +395,16 @@ fn form(original: &PublishedValueRef) -> Result<Option<Form<'_>>, GraphReceiptEr
     Ok(form)
 }
 
-fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
-    let kind = child.value_type();
-    let provider = match child.node() {
+fn provider_tag(value: &PublishedValueRef) -> Option<u16> {
+    match value.node() {
         PublishedNode::Provider(value) => schema(value.identity.as_ref()).map(|(tag, _)| tag),
         _ => None,
-    };
+    }
+}
+
+fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
+    let kind = child.value_type();
+    let provider = provider_tag(child);
     match (tag, slot) {
         (RUST_DEP_INFO, 0) => matches!(kind, AnalysisValueType::None | AnalysisValueType::Artifact),
         (RUST_DEP_INFO, _) => match child.node() {
@@ -387,10 +414,12 @@ fn admits_rust_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
         },
         (RUST_ALIAS, 0) => provider == Some(RUST_CRATE),
         (RUST_ALIAS, 1) => kind == AnalysisValueType::String,
-        (RUST_VARIANT, 0 | 2) => kind == AnalysisValueType::None,
+        (RUST_VARIANT, 0) => kind == AnalysisValueType::None || provider == Some(RUST_BUILD_INFO),
+        (RUST_VARIANT, 2) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE_GROUP),
         (RUST_VARIANT, 1) => kind == AnalysisValueType::None || provider == Some(32),
         (RUST_VARIANT, 3) => kind == AnalysisValueType::None || provider == Some(RUST_CRATE),
         (RUST_VARIANT, 4) => kind == AnalysisValueType::None || provider == Some(RUST_DEP_INFO),
+        (RUST_CRATE_GROUP, 0) => matches!(child.node(), PublishedNode::Depset(_)),
         _ => true,
     }
 }
@@ -423,6 +452,8 @@ struct Definition {
 }
 
 type Definitions = SmallMap<Key, Definition>;
+// Temporary exact definition indices for the stricter CrateGroup depset role.
+type GroupSets = SmallMap<u32, ()>;
 type Admission<T> = Result<Result<T, &'static str>, GraphReceiptError>;
 
 fn write_admitted_artifact(
@@ -450,8 +481,19 @@ fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
 }
 
 impl CcInfos {
+    pub(super) fn optional_writer_exhausted(&self) -> bool {
+        self.writer_refusal.is_some()
+    }
+
     pub(super) fn new() -> Result<Self, GraphReceiptError> {
         Definitions::storage_bytes_for_capacity(MAX_NODES)
+            .zip(GroupSets::storage_bytes_for_capacity(MAX_NODES))
+            .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
+            .and_then(|((definitions, groups), files)| {
+                // Group validation ends before the optional writer visits
+                // BuildInfo definitions, one body at a time.
+                definitions.checked_add(groups.max(files))
+            })
             .filter(|&bytes| bytes <= MAX_SCRATCH)
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
@@ -500,11 +542,9 @@ impl CcInfos {
         let tag = selected_tag(provider.identity.as_ref()).ok_or(INVALID)?;
         let start = self.nodes.len();
         // Check the entire fresh shape before assigning shared ordinals.
-        let result = match self.admit_from(root, start, tag == DEP_INFO_FRAME) {
+        let result = match self.admit_from(root, start, tag) {
             Ok(Ok(frame)) => {
-                let original = originals.resolver.ordinal_checkpoint();
-                let synthetic = originals.build_info.synthetic_checkpoint();
-                let depsets = originals.depsets.len();
+                let checkpoint = originals.ordinal_checkpoint();
                 let result = self.resolve_and_write(
                     originals,
                     writer,
@@ -515,11 +555,7 @@ impl CcInfos {
                     tag,
                 );
                 if !matches!(&result, Ok(Ok(()))) {
-                    originals.resolver.discard_ordinals_after(original);
-                    originals.build_info.discard_synthetic_after(synthetic);
-                    while originals.depsets.len() > depsets {
-                        let _ = originals.depsets.pop();
-                    }
+                    originals.discard_ordinals_after(checkpoint);
                 }
                 result
             }
@@ -590,9 +626,12 @@ impl CcInfos {
         let slot = u32::try_from(slot).map_err(|_| INVALID)?;
         match writer.try_record_within(tag, *budget, |row| {
             write_slot_fields(row, node, slot, |value| {
-                self.write(value, frame, configurations)
+                self.write(value, frame, configurations, originals)
             })
         }) {
+            Err(GraphReceiptError::Unsupported(
+                reason @ (UNPROVED_BUILD_INFO | CC_INFO_CONFIGURATION_UNAVAILABLE),
+            )) => Ok(Err(reason)),
             Err(GraphReceiptError::Unsupported(CC_INFO_CONFIGURATION_WORK_LIMIT)) => {
                 self.writer_refusal = Some(CC_INFO_CONFIGURATION_WORK_LIMIT);
                 Ok(Err(CC_INFO_CONFIGURATION_WORK_LIMIT))
@@ -654,8 +693,14 @@ impl CcInfos {
         Ok(())
     }
 
-    fn admit_from(&mut self, root: &PublishedValueRef, start: usize, rust: bool) -> Admission<Frame> {
-        let unsupported = if rust { "dep_info_unadmitted_payload" } else { UNADMITTED };
+    fn admit_from(&mut self, root: &PublishedValueRef, start: usize, tag: u16) -> Admission<Frame> {
+        let rust = matches!(tag, DEP_INFO_FRAME | CRATE_GROUP_FRAME);
+        let unsupported = match tag {
+            CRATE_GROUP_FRAME => "crate_group_unadmitted_payload",
+            DEP_INFO_FRAME => "dep_info_unadmitted_payload",
+            _ => UNADMITTED,
+        };
+        let mut group_sets = None;
         macro_rules! admit {
             ($result:expr) => {
                 match $result {
@@ -676,20 +721,30 @@ impl CcInfos {
                     let arena = original.arena();
                     match form {
                         Form::Plain(_) | Form::EmptyDict => {}
-                        Form::Edges(tag, range, _) => {
+                        Form::BuildInfo if rust => {}
+                        Form::BuildInfo => return Ok(Err(unsupported)),
+                        Form::Edges(tag, range, populated) => {
                             if tag >= RUST_DEP_INFO && !rust {
                                 return Ok(Err(unsupported));
                             }
                             let edges = arena.edges(range).map_err(|_| INVALID)?;
                             for (slot, edge) in edges.iter().enumerate() {
                                 let child = arena.resolve(edge).map_err(|_| INVALID)?;
-                                if rust && !admits_rust_child(tag, slot, &child) {
+                                let declared_slot = slot + usize::from(
+                                    tag == RUST_VARIANT && populated == Some(VARIANT_WITHOUT_GROUP) && slot >= 2,
+                                );
+                                if rust && !admits_rust_child(tag, declared_slot, &child) {
                                     return Ok(Err(unsupported));
                                 }
                                 if !admits_child(tag, slot, &child) {
                                     return Ok(Err("allocator_libraries_unadmitted_payload"));
                                 }
-                                admit!(self.add(Node::Sealed(child)));
+                                let child = admit!(self.add(Node::Sealed(child)));
+                                if tag == RUST_CRATE_GROUP {
+                                    group_sets
+                                        .get_or_insert_with(|| GroupSets::with_capacity(MAX_NODES))
+                                        .insert(child, ());
+                                }
                             }
                         }
                         Form::Set(set) => {
@@ -745,10 +800,47 @@ impl CcInfos {
             }
             index += 1;
         }
+        if let Some(groups) = group_sets {
+            admit!(self.validate_group_sets(groups)?);
+        }
         Ok(Ok(Frame {
             root,
             fresh: start..index,
         }))
+    }
+
+    // Each retained depset is now in the shared table. Verify its member role
+    // once per trial before assigning publication ordinals or writing bytes.
+    fn validate_group_sets(&mut self, mut groups: GroupSets) -> Admission<()> {
+        const MEMBERS: &str = "crate_group_unadmitted_members";
+        let mut index = 0;
+        while let Some((&id, _)) = groups.get_index(index) {
+            let (_, definition) = self.nodes.get_index(id as usize).ok_or(INVALID)?;
+            let Node::Sealed(value) = &definition.node else {
+                return Err(INVALID);
+            };
+            let PublishedNode::Depset(set) = value.node() else {
+                return Ok(Err(MEMBERS));
+            };
+            if !matches!(set.element_type, AnalysisValueType::Empty | AnalysisValueType::Struct) {
+                return Ok(Err(MEMBERS));
+            }
+            let arena = value.arena();
+            for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
+                if let Err(limit) = take_work(&mut self.work, 1) {
+                    return Ok(Err(limit));
+                }
+                let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
+                if edge.is_transitive() {
+                    let child = self.nodes.get_index_of(&Key::Sealed(child.identity())).ok_or(INVALID)?;
+                    groups.insert(child as u32, ());
+                } else if provider_tag(&child) != Some(RUST_VARIANT) {
+                    return Ok(Err(MEMBERS));
+                }
+            }
+            index += 1;
+        }
+        Ok(Ok(()))
     }
 
     fn write(
@@ -756,6 +848,7 @@ impl CcInfos {
         value: GraphReceiptValue<'_>,
         frame: Frame,
         configurations: &mut ReceiptConfigurations,
+        originals: &mut Originals,
     ) -> Written {
         value.record(1, |row| {
             row.field(1, |value| value.u32(frame.root))?;
@@ -771,7 +864,7 @@ impl CcInfos {
                                     row.field(2, |value| value.u32(alias))?;
                                 }
                                 row.field(3, |value| {
-                                    self.write_definition(value, definition, configurations)
+                                    self.write_definition(value, definition, configurations, originals)
                                 })
                             })
                         })?;
@@ -794,6 +887,7 @@ impl CcInfos {
         value: GraphReceiptValue<'_>,
         definition: &Definition,
         configs: &mut ReceiptConfigurations,
+        originals: &mut Originals,
     ) -> Written {
         let depset = || definition.depset.ok_or(INVALID);
         match &definition.node {
@@ -802,6 +896,15 @@ impl CcInfos {
                 match form(original)?.ok_or(INVALID)? {
                     Form::Plain(scalar) => scalar.write(value, configs),
                     Form::EmptyDict => value.record(5, |_| Ok(())),
+                    Form::BuildInfo => {
+                        // Capture one body inside the tentative residual
+                        // frame. Only sealed configuration IDs are usable.
+                        let body = AdmittedBuildInfoBody::capture(originals, original)?
+                            .ok_or(GraphReceiptError::Unsupported(UNPROVED_BUILD_INFO))?;
+                        value.record(RUST_BUILD_INFO, |row| {
+                            row.field(1, |value| body.write(value, configs))
+                        })
+                    }
                     Form::Edges(tag, range, populated) => value.record(tag, |row| {
                         let edges = arena.edges(range).map_err(|_| INVALID)?;
                         row.field(1, |value| {

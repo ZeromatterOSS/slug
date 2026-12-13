@@ -1,0 +1,156 @@
+//! Late source Target proofs borrow exact already-sealed File definitions.
+
+use slug_build_api_v2::AnalysisValueType;
+use slug_build_api_v2::ProviderOccurrence;
+use slug_build_api_v2::published_value::PublishedNode;
+use slug_build_api_v2::published_value::PublishedValueError;
+use slug_query_v2::receipt::GraphReceiptError;
+use slug_query_v2::receipt::GraphReceiptWriter;
+
+use super::super::artifact_depsets::SealedSourceArtifacts;
+use super::super::native_payloads::write_slot_fields;
+use super::SealedCrateFields;
+use super::cc_info;
+use super::descriptor_error;
+use super::order_tag;
+use super::source_target_parts;
+
+const FRAME_TAG: u16 = 16;
+const UNPROVED: GraphReceiptError =
+    GraphReceiptError::Unsupported("unproved selected CrateInfo source Target field");
+const WORDS: usize = 5;
+const CHUNK: usize = 64;
+
+pub(in super::super) enum SourceFieldAdmission {
+    Written,
+    Unproved,
+    Limit,
+}
+
+impl SealedCrateFields {
+    pub(in super::super) fn optional_writer_exhausted(&self) -> bool {
+        self.1
+            .as_ref()
+            .is_some_and(cc_info::CcInfos::optional_writer_exhausted)
+    }
+
+    pub(in super::super) fn write_selected_source_field(
+        &mut self,
+        writer: &mut GraphReceiptWriter,
+        budget: &mut (usize, usize),
+        (node, provider_slot): (u32, u32),
+        provider: &ProviderOccurrence,
+        sources: &SealedSourceArtifacts,
+        artifacts_digest: &[u8; 32],
+    ) -> Result<SourceFieldAdmission, GraphReceiptError> {
+        let Some(origin) = provider.original_origin() else {
+            return Ok(SourceFieldAdmission::Unproved);
+        };
+        let Some(slot) = provider.fields().get_index_of("compile_data_targets") else {
+            return Ok(SourceFieldAdmission::Unproved);
+        };
+        // The required CrateInfo pass already checked this exact retained schema.
+        let invalid = || {
+            descriptor_error(PublishedValueError::Invalid(
+                "CrateInfo source Target field",
+            ))
+        };
+        let PublishedNode::Provider(row) = origin.node() else {
+            return Err(invalid());
+        };
+        let edge = origin
+            .arena()
+            .edges(row.values)
+            .map_err(descriptor_error)?
+            .get(slot)
+            .ok_or_else(invalid)?;
+        let root = origin.arena().resolve(edge).map_err(descriptor_error)?;
+        let PublishedNode::Depset(set) = root.node() else {
+            return Ok(SourceFieldAdmission::Unproved);
+        };
+        let inputs = root.arena().depset_inputs(set).map_err(descriptor_error)?;
+        if inputs.is_empty() || set.element_type != AnalysisValueType::ConfiguredTarget {
+            return Ok(SourceFieldAdmission::Unproved);
+        }
+        let originals = self
+            .0
+            .as_mut()
+            .expect("the required CrateInfo original was visited");
+        let checkpoint = originals.ordinal_checkpoint();
+        let usage = writer.finished_usage()?;
+        let result = writer.try_record_within(FRAME_TAG, *budget, |row| {
+            write_slot_fields(row, node, provider_slot, |value| {
+                let coordinates = [
+                    slot as u32,
+                    originals.ordinal(&root)?.ok_or(UNPROVED)?,
+                    originals.depset_ordinal(&set.occurrence).ok_or(UNPROVED)?,
+                    order_tag(set.order),
+                    set.depth as u32,
+                    inputs.len() as u32,
+                ]
+                .map(u32::to_be_bytes);
+                value.record(1, |row| {
+                    row.field(1, |value| {
+                        value.bytes_parts([coordinates.as_flattened(), artifacts_digest])
+                    })?;
+                    row.field(2, |value| {
+                        let mut inputs = inputs.iter();
+                        value.sequence(inputs.len().div_ceil(CHUNK), |rows| {
+                            let mut chunk = [[[0; 4]; WORDS]; CHUNK];
+                            while inputs.len() != 0 {
+                                let count = inputs.len().min(CHUNK);
+                                for (entry, input) in
+                                    chunk[..count].iter_mut().zip(inputs.by_ref().take(count))
+                                {
+                                    if input.is_transitive() {
+                                        return Err(UNPROVED);
+                                    }
+                                    let target = root
+                                        .arena()
+                                        .resolve(input.edge())
+                                        .map_err(descriptor_error)?;
+                                    let alias = originals.ordinal(&target)?.ok_or(UNPROVED)?;
+                                    let (_, files) =
+                                        source_target_parts(&target).ok_or(UNPROVED)?;
+                                    let id = sources.selected_id(files).ok_or(UNPROVED)?;
+                                    // Preserve aliases in the existing occurrence domains
+                                    // used by required fields and optional providers.
+                                    let occurrence =
+                                        originals.depsets.get_index_of(&files.occurrence());
+                                    let backing =
+                                        originals.file_nodes.get_index_of(&files.node_identity());
+                                    *entry = [
+                                        alias,
+                                        id,
+                                        occurrence.map_or(u32::MAX, |index| index as u32),
+                                        backing.map_or(u32::MAX, |index| index as u32),
+                                        files.depth() as u32,
+                                    ]
+                                    .map(u32::to_be_bytes);
+                                }
+                                rows.item(|value| {
+                                    value.bytes(chunk[..count].as_flattened().as_flattened())
+                                })?;
+                            }
+                            Ok(())
+                        })
+                    })
+                })
+            })
+        });
+        if !matches!(result, Ok(Ok(()))) {
+            originals.discard_ordinals_after(checkpoint);
+        }
+        match result {
+            Ok(Ok(())) => {
+                let (visits, bytes) = writer.finished_usage()?;
+                budget.0 -= visits - usage.0;
+                budget.1 -= bytes - usage.1;
+                Ok(SourceFieldAdmission::Written)
+            }
+            Ok(Err(_)) => Ok(SourceFieldAdmission::Limit),
+            Err(UNPROVED) => Ok(SourceFieldAdmission::Unproved),
+            Err(cause) => Err(cause),
+        }
+    }
+}

@@ -815,6 +815,66 @@ fn cquery_dep_info_proves_real_joint_rust_dependency_graph() {
 load('//rust/private:common.bzl', 'rust_common')
 load('//rust/private:rustc.bzl', 'collect_deps')
 load('//rust/private:utils.bzl', 'transform_deps')
+load('//rust/private:providers.bzl', 'BuildInfo')
+
+def _build(ctx):
+    flags = ctx.actions.declare_file('rust-build-flags')
+    ctx.actions.write(flags, '--cfg=from_build_info')
+    direct = [ctx.file.src]
+    transitive = []
+    out_dir = None
+    if ctx.attr.mode in ['mixed', 'reverse', 'bad_out_dir']:
+        tree = ctx.actions.declare_directory('cargo.data')
+        ctx.actions.run(outputs = [tree], executable = 'fixture_tool')
+        direct = [tree]
+        data = ctx.attr.data[DefaultInfo]
+        transitive = [data.files, data.default_runfiles.files]
+        if ctx.attr.mode == 'reverse':
+            transitive = [data.default_runfiles.files, data.files]
+        out_dir = flags if ctx.attr.mode == 'bad_out_dir' else tree
+    return [BuildInfo(
+        compile_data = depset(direct, transitive = transitive),
+        dep_env = flags,
+        flags = flags,
+        link_search_paths = None,
+        linker_flags = None,
+        out_dir = out_dir,
+        rustc_env = None,
+    )]
+
+rust_build = rule(implementation = _build, attrs = {
+    'src': attr.label(allow_single_file = True, default = '@@//:rustc'),
+    'data': attr.label(),
+    'mode': attr.string(),
+})
+
+def _data(ctx):
+    return [DefaultInfo(files = depset(ctx.files.srcs), runfiles = ctx.runfiles(files = ctx.files.runtime))]
+
+rust_build_data = rule(implementation = _data, attrs = {
+    'srcs': attr.label_list(allow_files = True),
+    'runtime': attr.label_list(allow_files = True),
+})
+
+def _group(ctx):
+    members = transform_deps(ctx.attr.deps)
+    if ctx.attr.mode == 'wrong':
+        members = [member.crate_info for member in members]
+    elif ctx.attr.mode == 'omitted':
+        members = [rust_common.dep_variant_info(
+            build_info = member.build_info,
+            cc_info = member.cc_info,
+            crate_info = member.crate_info,
+            dep_info = member.dep_info,
+        ) for member in members]
+    transitive = [group[rust_common.crate_group_info].dep_variant_infos for group in ctx.attr.groups]
+    return [rust_common.crate_group_info(dep_variant_infos = depset(members, transitive = transitive))]
+
+rust_group = rule(implementation = _group, attrs = {
+    'deps': attr.label_list(),
+    'groups': attr.label_list(),
+    'mode': attr.string(),
+})
 
 def _impl(ctx):
     variants = transform_deps(ctx.attr.deps)
@@ -836,49 +896,82 @@ def _impl(ctx):
         rustc_env = {},
         srcs = depset([ctx.file.src]),
     )
-    deps, _, _ = collect_deps(variants, [], ctx.attr.aliases)
-    return [crate, deps, DefaultInfo(files = depset([output]))]
+    deps, build, _ = collect_deps(variants, [], ctx.attr.aliases)
+    providers = [crate, deps, DefaultInfo(files = depset([output]))]
+    if build:
+        if ctx.attr.copy_build:
+            build = BuildInfo(
+                compile_data = build.compile_data,
+                dep_env = build.dep_env,
+                flags = build.flags,
+                link_search_paths = build.link_search_paths,
+                linker_flags = build.linker_flags,
+                out_dir = build.out_dir,
+                rustc_env = build.rustc_env,
+            )
+        providers.append(build)
+    if ctx.attr.group:
+        group = ctx.attr.group[rust_common.crate_group_info]
+        if ctx.attr.copy_group:
+            group = rust_common.crate_group_info(dep_variant_infos = group.dep_variant_infos)
+        providers.append(group)
+    return providers
 
 rust_receipt = rule(implementation = _impl, attrs = {
     'src': attr.label(allow_single_file = True, default = '@@//:rustc'),
     'deps': attr.label_list(),
     'aliases': attr.label_keyed_string_dict(),
     'with_target': attr.bool(),
+    'copy_build': attr.bool(),
+    'group': attr.label(),
+    'copy_group': attr.bool(),
 })
 "#;
     fs::write(root.join("rules_rust/rust_receipt.bzl"), rules).unwrap();
     let build = root.join("rules_rust/BUILD.bazel");
     let original = fs::read_to_string(&build).unwrap();
     let runtime = test_runtime(&root).unwrap();
-    let analyze = |alias: &str, with_target: bool| {
+    let analyze = |alias: &str, with_target: bool, build_mode: &str| {
         let with_target = if with_target { "True" } else { "False" };
+        let copy_build = if build_mode == "copy" {
+            "True"
+        } else {
+            "False"
+        };
+        let build_dep = if build_mode.is_empty() {
+            ""
+        } else {
+            ", ':receipt_build'"
+        };
         fs::write(&build, format!(
-            "load(':rust_receipt.bzl', 'rust_receipt')\n{original}\n\
+            "load(':rust_receipt.bzl', 'rust_receipt', 'rust_build', 'rust_build_data')\n{original}\n\
+             rust_build_data(name='receipt_build_data', srcs=['@@//:rustc', '@@//:rustdoc'], runtime=['@@//:rustc_lib', '@@//:header.h'])\n\
+             rust_build(name='receipt_build', mode='{build_mode}', data=':receipt_build_data')\n\
              rust_receipt(name='receipt_leaf', with_target={with_target})\n\
              rust_receipt(name='receipt_other')\n\
-             rust_receipt(name='receipt_middle', deps=[':receipt_leaf', ':receipt_other'])\n\
-             rust_receipt(name='receipt_top', deps=[':receipt_middle'], aliases={{':receipt_middle': '{alias}'}})\n",
+             rust_receipt(name='receipt_middle', deps=[':receipt_leaf', ':receipt_other'{build_dep}])\n\
+             rust_receipt(name='receipt_top', deps=[':receipt_middle'{build_dep}], aliases={{':receipt_middle': '{alias}'}}, copy_build={copy_build})\n",
         )).unwrap();
         request(&runtime, &root, true, "receipt_top", configured(false)).unwrap()
     };
-    let selected = |target: &ConfiguredNodeResult| {
+    let selected = |target: &ConfiguredNodeResult, name: &str| {
         target
             .providers()
             .occurrences()
             .find(|provider| {
                 provider.identity().user_id().is_some_and(|id| {
                     id.source_label() == "@@rules_rust+//rust/private:providers.bzl"
-                        && id.exported_name() == "DepInfo"
+                        && id.exported_name() == name
                 })
             })
             .unwrap()
             .clone()
     };
-    let result = analyze("renamed", false);
+    let result = analyze("renamed", false, "");
     let config = result.configured_target_key().unwrap();
-    let first = selected(&result);
-    let changed = selected(&analyze("different", false));
-    let refused = selected(&analyze("renamed", true));
+    let first = selected(&result, "DepInfo");
+    let changed = selected(&analyze("different", false, ""), "DepInfo");
+    let refused = selected(&analyze("renamed", true, ""), "DepInfo");
     let capture = |providers: &[(u32, &ProviderOccurrence)]| {
         cc_info_receipt_for_test(providers, Some(config), (8192, 65536))
     };
@@ -891,7 +984,116 @@ rust_receipt = rule(implementation = _impl, attrs = {
     let (after_refusal, status) = capture(&[(3, &refused), (4, &first)]);
     assert_eq!(status, [Err("dep_info_unadmitted_payload"), Ok(())]);
     assert_eq!(after_refusal, expected);
-    let restored = selected(&analyze("renamed", false));
+    let restored = selected(&analyze("renamed", false, ""), "DepInfo");
     assert_eq!(capture(&[(4, &restored)]), (expected, vec![Ok(())]));
+
+    let built = analyze("renamed", false, "direct");
+    let build_info = selected(&built, "BuildInfo");
+    let dep_info = selected(&built, "DepInfo");
+    let (joint, status) = capture(&[(4, &build_info), (5, &dep_info)]);
+    assert_eq!(status, [Ok(()), Ok(())]);
+    let copied = analyze("renamed", false, "copy");
+    let copied_build = selected(&copied, "BuildInfo");
+    let copied_deps = selected(&copied, "DepInfo");
+    let (split, status) = capture(&[(4, &copied_build), (5, &copied_deps)]);
+    assert_eq!(status, [Ok(()), Ok(())]);
+    assert_ne!(split[0], joint[0]);
+    assert_eq!(split[1], joint[1]);
+
+    let mixed = analyze("renamed", false, "mixed");
+    let mixed_build = selected(&mixed, "BuildInfo");
+    let mixed_deps = selected(&mixed, "DepInfo");
+    let mandatory = [(4, &build_info), (5, &mixed_build)];
+    let (direct, required) = capture(&mandatory);
+    let missing_mixed = Err("selected_build_info_unadmitted_payload");
+    assert_eq!(required, [Ok(()), missing_mixed]);
+    assert_eq!(direct[0].rows, 1);
+    assert_eq!(direct, capture(&[(4, &build_info)]).0);
+
+    let inputs = [(4, &build_info), (5, &mixed_build), (6, &mixed_deps)];
+    let (mixed_receipt, status) = capture(&inputs);
+    assert_eq!(status, [Ok(()), missing_mixed, Ok(())]);
+    assert_eq!(mixed_receipt[0].rows, 2);
+    assert_eq!(mixed_receipt[1], direct[1]);
+    let remaining = (
+        mixed_receipt[0].visits - direct[0].visits,
+        mixed_receipt[0].encoded_bytes - direct[0].encoded_bytes,
+    );
+    let budgeted = |inputs: &[(u32, &ProviderOccurrence)], remaining| {
+        cc_info_receipt_for_test(inputs, Some(config), remaining)
+    };
+    assert_eq!(budgeted(&inputs, remaining), (mixed_receipt, status));
+    let with_later = [inputs[0], inputs[1], inputs[2], (7, &dep_info)];
+    for (short, reason) in [
+        ((remaining.0 - 1, remaining.1), "cc_info_receipt_visit_limit"),
+        ((remaining.0, remaining.1 - 1), "cc_info_receipt_byte_limit"),
+    ] {
+        let (receipt, status) = budgeted(&with_later, short);
+        assert_eq!(status, [Ok(()), missing_mixed, Err(reason), Err(reason)]);
+        assert_eq!(receipt, direct);
+    }
+    let (_, status) = cc_info_receipt_for_test(&[(6, &mixed_deps)], None, (8192, 65536));
+    assert_eq!(status, [Err("cc_info_configuration_unavailable")]);
+
+    let changed = |mode| {
+        let result = analyze("renamed", false, mode);
+        let build = selected(&result, "BuildInfo");
+        let deps = selected(&result, "DepInfo");
+        let (receipt, status) = capture(&[(4, &build_info), (5, &build), (6, &deps)]);
+        assert_eq!(status, [Ok(()), missing_mixed, Ok(())]);
+        assert_eq!(receipt[1], direct[1]);
+        receipt
+    };
+    assert_ne!(changed("reverse")[0], mixed_receipt[0]);
+    assert_eq!(changed("mixed"), mixed_receipt);
+
+    let refused = selected(&analyze("renamed", false, "bad_out_dir"), "DepInfo");
+    let (after_refusal, status) = capture(&[(3, &refused), (4, &build_info), (5, &dep_info)]);
+    assert_eq!(
+        status,
+        [
+            Err("dep_info_build_info_shape_or_proof_limit"),
+            Ok(()),
+            Ok(())
+        ],
+    );
+    assert_eq!(after_refusal, joint);
+
+    let group = |mode, target| {
+        let copy = if mode == "copy" { "True" } else { "False" };
+        fs::write(&build, format!(
+            "load(':rust_receipt.bzl', 'rust_receipt', 'rust_group')\n{original}\n\
+             rust_receipt(name='receipt_leaf')\n\
+             rust_receipt(name='receipt_other')\n\
+             rust_group(name='receipt_group_child', deps=[':receipt_leaf'])\n\
+             rust_group(name='receipt_group', deps=[':receipt_other'], groups=[':receipt_group_child'], mode='{mode}')\n\
+             rust_receipt(name='receipt_middle', deps=[':receipt_group'])\n\
+             rust_receipt(name='receipt_top', deps=[':receipt_middle'], group=':receipt_group', copy_group={copy})\n",
+        )).unwrap();
+        request(&runtime, &root, true, target, configured(false)).unwrap()
+    };
+    let project_group = |target: &ConfiguredNodeResult| {
+        let group = selected(target, "CrateGroupInfo");
+        let deps = selected(target, "DepInfo");
+        let (receipt, statuses) = capture(&[(4, &group), (5, &deps)]);
+        assert_eq!(statuses, [Ok(()), Ok(())]);
+        receipt
+    };
+    let grouped = group("full", "receipt_top");
+    let expected = project_group(&grouped);
+    for mode in ["copy", "omitted"] {
+        let changed = project_group(&group(mode, "receipt_top"));
+        assert_ne!(changed[0], expected[0]);
+        assert_eq!(changed[1], expected[1]);
+    }
+    let refused = selected(&group("wrong", "receipt_group"), "CrateGroupInfo");
+    let group_info = selected(&grouped, "CrateGroupInfo");
+    let deps = selected(&grouped, "DepInfo");
+    let (after_refusal, statuses) = capture(&[(3, &refused), (4, &group_info), (5, &deps)]);
+    assert_eq!(
+        statuses,
+        [Err("crate_group_unadmitted_members"), Ok(()), Ok(())],
+    );
+    assert_eq!(after_refusal, expected);
     fs::remove_dir_all(root).unwrap();
 }

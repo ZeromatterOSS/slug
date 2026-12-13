@@ -59,12 +59,23 @@ struct Proof {
     // None is possible only for an ordinary, wide direct-only row.
     native_leaves: Option<bool>,
     definition: Definition,
+    selected_source: bool,
 }
 
 const _: () = assert!(MAX_HEIGHT <= u8::MAX as usize && std::mem::size_of::<Proof>() == 8);
 
 type Nodes = SmallMap<AnalysisDepsetNodeIdentity, Proof>;
 type Occurrences = SmallMap<AnalysisDepsetOccurrence, ()>;
+
+/// Read-only coordinates of completed definitions from selected source rows.
+pub(super) struct SealedSourceArtifacts(Nodes);
+
+impl SealedSourceArtifacts {
+    pub(super) fn selected_id(&self, root: &AnalysisDepset) -> Option<u32> {
+        let (index, _, proof) = self.0.get_full(&root.node_identity())?;
+        proof.selected_source.then_some(index as u32)
+    }
+}
 
 fn registry_storage(nodes: usize) -> Option<usize> {
     Nodes::storage_bytes_for_capacity(nodes)?
@@ -258,6 +269,7 @@ impl ArtifactDepsets {
                     height: 0,
                     native_leaves: None,
                     definition: Definition::Structural,
+                    selected_source: false,
                 },
             );
             (id, occurrence, false)
@@ -271,6 +283,7 @@ impl ArtifactDepsets {
                 height: 1,
                 native_leaves: None,
                 definition: Definition::Structural,
+                selected_source: false,
             };
             *self.nodes.get_mut(&key).expect("registered depset") = proof;
             self.bypassed_direct_slots += successors.len() as u64;
@@ -322,17 +335,34 @@ impl ArtifactDepsets {
             height: u8::try_from(height).expect("bounded depset height"),
             native_leaves: Some(native_leaves),
             definition,
+            selected_source: false,
         };
         *self.nodes.get_mut(&key).expect("registered depset") = proof;
         Ok((id as u32, proof))
     }
 
-    // The root bindings are emitted by the provider record. This flat table
-    // contains each definition once, with ordered direct and transitive slots.
+    pub(super) fn mark_selected_source(&mut self, files: &AnalysisDepset) {
+        if let Some(proof) = self.nodes.get_mut(&files.node_identity())
+            && matches!(proof.definition, Definition::SingletonSource)
+        {
+            proof.selected_source = true;
+        }
+    }
+
+    #[cfg(test)]
     pub(super) fn finish(
-        mut self,
+        self,
         configurations: &mut ReceiptConfigurations,
     ) -> ReceiptResult<GraphReceiptDigest> {
+        self.seal(configurations).map(|(digest, _)| digest)
+    }
+
+    // The root bindings are emitted by the provider record. This flat table
+    // contains each definition once, with ordered direct and transitive slots.
+    pub(super) fn seal(
+        mut self,
+        configurations: &mut ReceiptConfigurations,
+    ) -> ReceiptResult<(GraphReceiptDigest, SealedSourceArtifacts)> {
         if let Some(cause) = self.refusal {
             return Err(self.registration_failure(CqueryReceiptFailure::section(SECTION, cause)));
         }
@@ -426,7 +456,7 @@ impl ArtifactDepsets {
                 })
             })?;
         }
-        writer.finish()
+        Ok((writer.finish()?, SealedSourceArtifacts(self.nodes)))
     }
 
     pub(super) fn write_root(
@@ -826,6 +856,16 @@ fn packed_artifact_depsets_preserve_mapping_order_and_distinct_occurrences() {
     assert_eq!(register(&first, &first.clone()).0, [1, 1]);
     let split = register(&first, &same_body);
     assert_eq!(split.0, [1, 2]);
+    let mut selected = ArtifactDepsets::with_limit(3).unwrap();
+    assert_eq!(selected.register(&empty).unwrap(), 0);
+    assert_eq!(selected.register(&first).unwrap(), 1);
+    assert_eq!(selected.register(&same_body).unwrap(), 2);
+    selected.mark_selected_source(&first);
+    let (digest, sources) = selected.seal(&mut ReceiptConfigurations::default()).unwrap();
+    assert_eq!(digest, split.1);
+    assert_eq!(sources.selected_id(&first.clone()), Some(1));
+    assert_eq!(sources.selected_id(&same_body), None);
+    assert_eq!(sources.selected_id(&new_occurrence), None);
     assert_ne!(register(&first, &new_occurrence).1.sha256, split.1.sha256);
     let other_mapping = register(
         &first,

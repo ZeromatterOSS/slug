@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use slug_analysis_v2::ConfiguredNodeKind;
 use slug_build_api_v2::ActionOutputKind;
 use slug_build_api_v2::AnalysisArtifact;
 use slug_build_api_v2::AnalysisValueKind;
@@ -292,6 +293,17 @@ pub(super) fn capture(
                 })
             });
             written.map_err(|failure| writer_phase(failure, "provider writer"))?;
+            if matches!(analysis.kind(), ConfiguredNodeKind::SourceFile)
+                && analysis.key().configured_target().is_none()
+                && identity.is_builtin("DefaultInfo")
+                && compact == Some(true)
+                && let Some(default) = default
+                && default.files().node_identity() == files.files().node_identity()
+                && matches!(files.executable(), Some(AnalysisArtifact::Source(label))
+                    if label == analysis.key().label())
+            {
+                artifacts.mark_selected_source(files.files());
+            }
             projected += 1;
         }
     }
