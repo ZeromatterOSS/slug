@@ -194,6 +194,38 @@ const IO_SCRATCH: usize = super::repository_root_io::FILE_READ_BUFFER_BYTES
     + std::mem::size_of::<libc::statvfs>()
     + 1024;
 
+/// Parent I/O used by one synchronous seed after the initializer is reaped.
+struct LayerSeedIo<'a> {
+    root: &'a File,
+    resources: &'a Arc<RepositoryRootResources>,
+    scope: &'a Arc<SourceServiceScope>,
+    _credit: resources::ResourceCredit,
+}
+
+impl<'a> LayerSeedIo<'a> {
+    fn admit(
+        root: &'a File,
+        resources: &'a Arc<RepositoryRootResources>,
+        scope: &'a Arc<SourceServiceScope>,
+    ) -> Result<Self, PhysicalRootError> {
+        let credit = resources.reserve(IO_SCRATCH, 3, 0)?;
+        Ok(Self {
+            root,
+            resources,
+            scope,
+            _credit: credit,
+        })
+    }
+
+    fn belongs_to(
+        &self,
+        resources: &Arc<RepositoryRootResources>,
+        scope: &Arc<SourceServiceScope>,
+    ) -> bool {
+        Arc::ptr_eq(self.resources, resources) && Arc::ptr_eq(self.scope, scope)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::runtime) enum NativeResourceBank {
     RetainedBytes,
@@ -221,6 +253,8 @@ pub(in crate::runtime) enum WorkspaceAllocationPhase {
     CompletionScratch,
     MountPredecessor,
     WorkspacePublication,
+    ArchiveDecode,
+    ArchiveProjectionDecode,
     ProcessCapture(crate::runtime::repository_process_wire::RunMode),
     ProcessTemporary(crate::runtime::repository_process_wire::RunMode),
 }

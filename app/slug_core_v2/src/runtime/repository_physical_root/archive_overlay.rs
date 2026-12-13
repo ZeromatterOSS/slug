@@ -267,9 +267,9 @@ impl SealedArchiveLower {
             retirement.clone(),
             launcher,
             active,
-            |root| {
+            |seed| {
                 projection =
-                    Some(capture.project_first_archive(root, replay.as_deref(), scope, active)?);
+                    Some(capture.project_first_archive(seed, replay.as_deref(), scope, active)?);
                 Ok(())
             },
         ));

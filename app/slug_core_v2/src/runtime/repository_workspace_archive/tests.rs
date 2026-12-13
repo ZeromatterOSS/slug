@@ -296,11 +296,10 @@ fn pinned_xz_replay_verifies_the_fresh_source_without_copying_it() {
         let destination = tempfile::tempdir().unwrap();
         fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let root = File::open(destination.path()).unwrap();
-        let projected = acquire(scope)
-            .unwrap()
-            .for_first_projection()
-            .unwrap()
-            .project_first_archive(&root, Some(&replay), scope, &|| true)
+        let input = acquire(scope).unwrap().for_first_projection().unwrap();
+        let seed = LayerSeedIo::admit(&root, &bank, scope).unwrap();
+        let projected = input
+            .project_first_archive(&seed, Some(&replay), scope, &|| true)
             .unwrap();
         assert_eq!(
             fs::read(destination.path().join("dir/body")).unwrap(),
@@ -485,7 +484,12 @@ fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
     const SHORTAGE: usize = 19_251;
     let mode = crate::runtime::repository_process_wire::RunMode::InitializeSelectedRuntime;
     let scratch = IO_SCRATCH + DECODE_CONTROL;
-    for refuse_seed in [true, false] {
+    const OBSERVED_SEED_SHORTAGE: usize = 10_629;
+    for seed_headroom in [
+        DECODE_CONTROL - 1,
+        DECODE_CONTROL,
+        scratch - OBSERVED_SEED_SHORTAGE,
+    ] {
         let work = Instant::now() + Duration::from_secs(5);
         let scope = SourceServiceScope::new_command(
             request.reservation().workspace().clone(),
@@ -528,27 +532,26 @@ fn packed_replay_refunds_capture_credit_before_admitting_the_reader() {
             .unwrap();
         drop(initializer);
 
-        let seed = bank.reserve(IO_SCRATCH, 3, 0).unwrap();
-        let projection_bytes = size_of::<FirstArchiveProjection>()
-            + first_pinned_archive(&request).unwrap().strip_prefix().len();
-        let seed_pressure = refuse_seed.then(|| {
-            bank.reserve_optional(
-                BANK - bank.snapshot().retained_bytes + 1 - scratch - projection_bytes,
-                0,
-                0,
-            )
-            .unwrap()
-        });
         let destination = tempfile::tempdir().unwrap();
         fs::set_permissions(destination.path(), fs::Permissions::from_mode(0o755)).unwrap();
         let root = File::open(destination.path()).unwrap();
-        let result = input.project_first_archive(&root, Some(&replay), &scope, &|| true);
-        if refuse_seed {
+        let seed = LayerSeedIo::admit(&root, &bank, &scope).unwrap();
+        let projection_bytes = size_of::<FirstArchiveProjection>()
+            + first_pinned_archive(&request).unwrap().strip_prefix().len();
+        let seed_pressure = bank
+            .reserve_optional(
+                BANK - bank.snapshot().retained_bytes - seed_headroom - projection_bytes,
+                0,
+                0,
+            )
+            .unwrap();
+        let result = input.project_first_archive(&seed, Some(&replay), &scope, &|| true);
+        if seed_headroom < DECODE_CONTROL {
             assert!(matches!(
                 result,
                 Err(PhysicalRootError::ResourceLimit {
                     bank: NativeResourceBank::RetainedBytes, used, requested, limit,
-                }) if requested == scratch as u64 && used + requested == limit + 1
+                }) if requested == DECODE_CONTROL as u64 && used + requested == limit + 1
             ));
             assert!(fs::read_dir(destination.path()).unwrap().next().is_none());
         } else {

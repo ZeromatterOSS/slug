@@ -318,9 +318,9 @@ async fn install_with_base(
         launcher,
         active,
         admission,
-        |file| {
+        |seed| {
             view.seed_runtime(
-                file,
+                seed.root,
                 scope,
                 base.as_ref().map(|base| &base.facts),
                 native_roots,
@@ -354,7 +354,7 @@ async fn seal_layer(
     retirement: RepositoryWorkspaceRetirementObserver,
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
-    seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
+    seed: impl FnOnce(&LayerSeedIo<'_>) -> Result<(), PhysicalRootError>,
 ) -> Result<Volume, PhysicalRootError> {
     seal_layer_admitted(
         namespace, role, scope, resources, retirement, launcher, active, None, seed,
@@ -378,7 +378,7 @@ async fn seal_layer_admitted(
     launcher: &RepositoryWorkspaceLauncher,
     active: &(dyn Fn() -> bool + Sync),
     admission: Option<Arc<resources::ResourceCredit>>,
-    seed: impl FnOnce(&File) -> Result<(), PhysicalRootError>,
+    seed: impl FnOnce(&LayerSeedIo<'_>) -> Result<(), PhysicalRootError>,
 ) -> Result<Volume, PhysicalRootError> {
     let namespace = PinnedNamespace::new(namespace, resources)?;
     let display =
@@ -419,8 +419,8 @@ async fn seal_layer_admitted(
     };
     let volume = process_owner::run(setup, launcher.platform()?, active).await?;
     {
-        let _io = resources.reserve(IO_SCRATCH, 3, 0)?;
-        seed(&volume.root.file)?;
+        let io = LayerSeedIo::admit(&volume.root.file, resources, scope)?;
+        seed(&io)?;
     }
     let compact_archive_lower = role == SelectedLayerRole::ProjectedArchiveLower;
     let archive_lower_before = compact_archive_lower
@@ -1600,8 +1600,8 @@ mod tests {
                     .await
                     .unwrap();
             let seed = |path: &'static str, body: &'static [u8]| {
-                move |root: &File| {
-                    let root = RootIo::new(root, limits)?;
+                move |seed: &LayerSeedIo<'_>| {
+                    let root = RootIo::new(seed.root, limits)?;
                     root.ensure_directory(Path::new("input"), 0o755)?;
                     root.write_file(Path::new(path), body, 0o644, WriteMode::CreateNew, &|| true)?;
                     Ok(())

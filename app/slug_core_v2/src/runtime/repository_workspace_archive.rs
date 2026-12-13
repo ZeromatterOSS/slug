@@ -489,6 +489,9 @@ impl<'request> VerifiedWorkspaceArchiveCapture<'request> {
     fn reserve_decode_scratch(&self) -> Result<resources::ResourceCredit, PhysicalRootError> {
         self.resources
             .reserve(add(IO_SCRATCH, DECODE_CONTROL)?, 4, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(&self.scope, WorkspaceAllocationPhase::ArchiveDecode)
+            })
     }
 
     fn reserve_decode(&self) -> Result<Option<resources::ResourceCredit>, PhysicalRootError> {
@@ -688,14 +691,16 @@ impl FirstArchiveCapture<'_> {
 
     pub(super) fn project_first_archive<'replay>(
         self,
-        root: &File,
+        seed: &LayerSeedIo<'_>,
         replay: Option<&'replay ArchiveReplay>,
         scope: &Arc<SourceServiceScope>,
         active: &dyn Fn() -> bool,
     ) -> Result<PendingArchiveProjection<'replay>, PhysicalRootError> {
         let Self(capture) = self;
         capture.check_scope(scope, active)?;
-        if capture.request.reservation().workspace() != scope.workspace() {
+        if capture.request.reservation().workspace() != scope.workspace()
+            || !seed.belongs_to(&capture.resources, scope)
+        {
             return Err(PhysicalRootError::Reservation);
         }
         let archive = first_pinned_archive(capture.request)?;
@@ -710,11 +715,20 @@ impl FirstArchiveCapture<'_> {
         )?;
         let input = archive_emission::PinnedArchiveInput::new(archive, digest)
             .ok_or(PhysicalRootError::Reservation)?;
-        // The initializer has been reaped before its caller enters this
-        // seed. Admit normal extraction scratch before any rooted writes.
-        let _decode = capture.reserve_decode_scratch()?;
+        // This seed owner already pays for the same root's verification and
+        // write I/O. Prepay the additional decoder controls and preserve its
+        // separate descriptor allowance before any rooted writes.
+        let _decode = capture
+            .resources
+            .reserve(DECODE_CONTROL, 4, 0)
+            .map_err(|error| {
+                error.at_workspace_allocation(
+                    scope,
+                    WorkspaceAllocationPhase::ArchiveProjectionDecode,
+                )
+            })?;
         let io = RootIo::new(
-            root,
+            seed.root,
             io_limits(RepositoryWorkspaceMode::Archive, capture.request.reservation()),
         )?;
         seal::verify(&io, capture.request.predecessor(), scope, active)?;
