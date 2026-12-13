@@ -2336,14 +2336,7 @@ fn cquery_receipt(
             sealed_crate_fields.release_selected_rust_shape_work();
         }
         proof_work[checkpoint] = sealed_crate_fields.proof_work();
-        let mut analyses = evaluation.analyses().enumerate();
-        // Prefer the later selected rows for C++ link proofs. In a deps
-        // result these are usually producers whose exact bodies recur above.
-        while let Some((node, analysis)) = if dep_info {
-            analyses.next()
-        } else {
-            analyses.next_back()
-        } {
+        for (node, analysis) in evaluation.analyses().enumerate() {
             for (slot, (identity, provider)) in analysis.providers().iter().enumerate() {
                 let rust_kind = selected_rust_payload_kind(identity);
                 let selected = if dep_info {
