@@ -220,6 +220,7 @@ async fn build_info_aquery_real_producer_fields_scopes_and_borrowed_owners() {
             )
             .unwrap();
             let spec = action.build_info_transform_spec().unwrap();
+            assert!(view.has_pinned_bazel_9_2_cc_renderer());
             assert!(std::ptr::eq(view.action(), action));
             assert!(std::ptr::eq(view.spec(), spec));
             assert!(std::ptr::eq(view.context(), action.context().as_ref()));
@@ -425,7 +426,37 @@ async fn build_info_aquery_receipt_tracks_effective_execution_properties() {
     let evaluation = build_info_evaluation(&outcome);
     let owner = build_info_owner(evaluation);
     let spec = owner.actions()[1].build_info_transform_spec().unwrap();
-    let render = |value: &str| {
+    struct UntrustedRuntime;
+    impl std::fmt::Debug for UntrustedRuntime {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("UntrustedRuntime")
+        }
+    }
+    impl slug_build_api_v2::BuildInfoTransformRuntime for UntrustedRuntime {
+        fn render(
+            &self,
+            _: &[u8],
+            _: &[u8],
+            _: &dyn slug_build_api_v2::BuildInfoEvaluationContext,
+        ) -> Result<Vec<u8>, slug_build_api_v2::BuildInfoTransformError> {
+            panic!("Aquery must not invoke a BuildInfo transform")
+        }
+    }
+    let untrusted = BuildInfoTransformSpec::new(
+        BuildInfoTransformHeader::new(
+            spec.kind(),
+            spec.status().clone(),
+            spec.template().clone(),
+            spec.output().clone(),
+        )
+        .unwrap(),
+        slug_build_api_v2::RetainedBuildInfoTransform::from_published(
+            spec.callback().published_callable().clone(),
+            Arc::new(UntrustedRuntime),
+        )
+        .unwrap(),
+    );
+    let render = |value: &str, spec: &BuildInfoTransformSpec, omissions| {
         let node = build_info_node_with_platform(
             owner,
             vec![ActionSpec::build_info_transform(spec.clone())],
@@ -467,7 +498,7 @@ async fn build_info_aquery_receipt_tracks_effective_execution_properties() {
             .iter()
             .find_map(|row| row.get("slug_graph_coverage"))
             .unwrap();
-        assert_eq!(coverage["build_info_callbacks_unprojected"], 1);
+        assert_eq!(coverage["build_info_callbacks_unprojected"], omissions);
         assert_eq!(coverage["other_action_fields_unprojected"], 0);
         (
             stdout,
@@ -477,9 +508,14 @@ async fn build_info_aquery_receipt_tracks_effective_execution_properties() {
         )
     };
 
-    let first = render("value A");
-    let changed = render("value B");
-    let restored = render("value A");
+    let first = render("value A", spec, 0);
+    let changed = render("value B", spec, 0);
+    let restored = render("value A", spec, 0);
+    let refused = render("value A", &untrusted, 1);
+    assert_eq!(first.0, refused.0);
+    assert_eq!(first.1, refused.1);
+    assert_eq!(first.2, refused.2);
+    assert_ne!(first.3, refused.3);
     let a = "  ExecutionInfo: {a: 'value A', z: fixed}\n";
     let b = "  ExecutionInfo: {a: 'value B', z: fixed}\n";
     assert!(first.0.contains(a));

@@ -1,5 +1,6 @@
 //! Original build-info callback ownership and validated immutable action metadata.
 use std::alloc::Layout;
+use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
@@ -55,7 +56,7 @@ pub trait BuildInfoEvaluationContext {
 }
 /// The original frozen backend owns one budget/deadline across parsing, VM,
 /// validation, ordered replacement and final encoding. No consumer is retained.
-pub trait BuildInfoTransformRuntime: fmt::Debug + Send + Sync {
+pub trait BuildInfoTransformRuntime: Any + fmt::Debug + Send + Sync {
     fn render(
         &self,
         status: &[u8],
@@ -87,6 +88,11 @@ impl RetainedBuildInfoTransform {
     }
     pub fn published_callable(&self) -> &PublishedValueRef {
         &self.0.callable
+    }
+    /// A receipt may check the actual backend without invoking it.
+    #[doc(hidden)]
+    pub fn runtime_downcast_ref<T: BuildInfoTransformRuntime>(&self) -> Option<&T> {
+        (self.0.runtime.as_ref() as &dyn Any).downcast_ref::<T>()
     }
     pub fn render(
         &self,

@@ -146,6 +146,13 @@ impl<'a> ConfiguredBuildInfoActionView<'a> {
         self.spec().callback()
     }
 
+    /// This proves the finite recipe over the declared inputs. It does not
+    /// prepare workspace status, open the template, or render output bytes.
+    #[doc(hidden)]
+    pub fn has_pinned_bazel_9_2_cc_renderer(&self) -> bool {
+        crate::starlark_rule::pinned_bazel_9_2_cc_renderer(self.spec()).is_some()
+    }
+
     pub fn output(&self) -> &'a ActionOutput {
         self.spec().output()
     }

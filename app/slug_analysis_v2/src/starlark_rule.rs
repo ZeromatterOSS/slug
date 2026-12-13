@@ -2900,6 +2900,7 @@ mod integer_list_projection_tests {
 
 mod args_callbacks;
 mod build_info_transform;
+pub(crate) use build_info_transform::pinned_bazel_9_2_cc_renderer;
 mod function_owner;
 mod resource_set;
 mod source_authorities;

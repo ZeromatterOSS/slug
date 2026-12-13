@@ -37,7 +37,7 @@ pub(super) enum FileActionOmission {
         layout_unprojected: bool,
         inherits_launch_values: bool,
     },
-    BuildInfoCallbackAndContents,
+    BuildInfoCallback,
 }
 
 /// One retained support owner lets later actions link the already-written
@@ -269,6 +269,7 @@ pub(super) fn write_file_action_fields(
         }
         FileActionFields::BuildInfo(view) => {
             let spec = view.spec();
+            let pinned_renderer = view.has_pinned_bazel_9_2_cc_renderer();
             let properties = &view
                 .context()
                 .platform_fact()
@@ -289,9 +290,14 @@ pub(super) fn write_file_action_fields(
                         pairs(value, properties.iter().map(|(key, value)| (key.as_str(), value.as_str())))
                     })?;
                 }
+                if pinned_renderer {
+                    // Bazel 9.2 C++ status-to-header recipe. The role in
+                    // field 2 selects its exact ordered substitution program.
+                    row.field(6, |value| value.u32(1))?;
+                }
                 Ok(())
             })?;
-            Some(BuildInfoCallbackAndContents)
+            (!pinned_renderer).then_some(BuildInfoCallback)
         }
     };
     Ok(omission)

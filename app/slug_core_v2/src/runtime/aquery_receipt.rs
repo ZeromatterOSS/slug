@@ -999,7 +999,7 @@ impl ActionFields<'_> {
                         "manifest_bytes_absent",
                     );
                 }
-                Some(FileActionOmission::BuildInfoCallbackAndContents) => {
+                Some(FileActionOmission::BuildInfoCallback) => {
                     coverage.callbacks += 1;
                     coverage.samples.note(
                         Omission::Callbacks,

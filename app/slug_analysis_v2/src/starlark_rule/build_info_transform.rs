@@ -82,6 +82,7 @@ pub(super) use publication::complete;
 pub(super) use publication::prepare;
 #[cfg(test)]
 pub(super) use runtime::StarlarkBuildInfoRuntime as RuntimeAllocationType;
+pub(crate) use runtime::pinned_bazel_9_2_cc_renderer;
 
 #[cfg(test)]
 mod tests;
