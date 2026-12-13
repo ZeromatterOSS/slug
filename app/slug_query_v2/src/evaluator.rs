@@ -10,6 +10,7 @@
 
 //! Public loading-query evaluation facade.
 
+use std::borrow::Borrow;
 use std::fmt;
 use std::hash::Hash;
 use std::hash::Hasher;
@@ -170,12 +171,12 @@ impl RootQueryCommandObservationKey {
             policy: self.0.policy,
             completion: self.0.completion,
             literal: Box::from(literal),
-            seen: SmallSet::new(),
             packages: SmallSet::new(),
+            package_rows: CursorPages::default(),
+            fifo: CursorPages::default(),
             apparent: SmallSet::new(),
             paid_names: SmallSet::new(),
             next: 0,
-            seen_backing: 0,
             package_backing: 0,
             apparent_backing: 0,
             name_backing: 0,
@@ -206,15 +207,14 @@ pub struct QueryPathFrontier {
     policy: QueryPolicy,
     completion: QueryOutputCompletion,
     literal: Box<str>,
-    seen: SmallSet<CursorLabel>,
     packages: SmallSet<CursorPackage>,
+    package_rows: CursorPages<CursorPackageRows, 16>,
+    fifo: CursorPages<CursorLocation, 128>,
     apparent: SmallSet<Arc<ApparentRepoName>>,
     // Package prototypes retain the storage behind these addresses.
     paid_names: SmallSet<usize>,
-    // New labels append in first-seen order. The unprocessed suffix of
-    // the ordered set is the FIFO, including after suspension.
+    // The unprocessed suffix remains the exact order of discovery.
     next: usize,
-    seen_backing: usize,
     package_backing: usize,
     apparent_backing: usize,
     name_backing: usize,
@@ -241,24 +241,109 @@ impl Hash for CursorPackage {
     }
 }
 
+#[derive(Default)]
+struct CursorPackageRows {
+    targets: SmallSet<CursorTarget>,
+    backing: usize,
+}
+
 #[derive(Clone)]
-struct CursorLabel {
-    package: u32,
+struct CursorTarget {
     apparent: Option<std::num::NonZeroU32>,
     target: TargetName,
 }
-impl Dupe for CursorLabel {}
+impl Dupe for CursorTarget {}
 
-impl PartialEq for CursorLabel {
-    fn eq(&self, other: &Self) -> bool {
-        self.package == other.package && self.target == other.target
+impl Borrow<TargetName> for CursorTarget {
+    fn borrow(&self) -> &TargetName {
+        &self.target
     }
 }
-impl Eq for CursorLabel {}
-impl Hash for CursorLabel {
+impl PartialEq for CursorTarget {
+    fn eq(&self, other: &Self) -> bool {
+        self.target == other.target
+    }
+}
+impl Eq for CursorTarget {}
+impl Hash for CursorTarget {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.package.hash(state);
         self.target.hash(state);
+    }
+}
+
+#[derive(Default)]
+struct CursorLocation {
+    package: u32,
+    target: u32,
+}
+
+// A growing directory moves only box handles. Retained target pages and
+// prior FIFO rows never overlap a replacement of their own backing.
+struct CursorPages<T, const PAGE: usize> {
+    pages: Vec<Box<[T; PAGE]>>,
+    len: usize,
+}
+
+impl<T, const PAGE: usize> Default for CursorPages<T, PAGE> {
+    fn default() -> Self {
+        Self {
+            pages: Vec::new(),
+            len: 0,
+        }
+    }
+}
+
+impl<T: Default, const PAGE: usize> CursorPages<T, PAGE> {
+    fn get(&self, index: usize) -> Option<&T> {
+        if index >= self.len {
+            return None;
+        }
+        Some(&self.pages[index / PAGE][index % PAGE])
+    }
+
+    fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index >= self.len {
+            return None;
+        }
+        Some(&mut self.pages[index / PAGE][index % PAGE])
+    }
+
+    fn push(
+        &mut self,
+        value: T,
+        credit: &mut ImageDescriptorReservation,
+    ) -> Result<(), CursorAdmissionError> {
+        if self.len % PAGE == 0 {
+            if self.pages.len() == self.pages.capacity() {
+                let old = self.pages.capacity();
+                let new = old
+                    .checked_mul(2)
+                    .ok_or(CursorAdmissionError::Other)?
+                    .max(1);
+                let word = std::mem::size_of::<Box<[T; PAGE]>>();
+                grow_cursor(
+                    credit,
+                    new.checked_mul(word).ok_or(CursorAdmissionError::Other)?,
+                )?;
+                self.pages
+                    .try_reserve_exact(new - old)
+                    .map_err(|_| CursorAdmissionError::Other)?;
+                let extra = self.pages.capacity().saturating_sub(new);
+                grow_cursor(
+                    credit,
+                    extra.checked_mul(word).ok_or(CursorAdmissionError::Other)?,
+                )?;
+                credit
+                    .shrink_to(credit.charged_bytes() - old * word)
+                    .map_err(|_| CursorAdmissionError::Other)?;
+            }
+            grow_cursor(credit, std::mem::size_of::<[T; PAGE]>())?;
+            self.pages
+                .push(Box::new(std::array::from_fn(|_| T::default())));
+        }
+        self.pages[self.len / PAGE][self.len % PAGE] = value;
+        self.len += 1;
+        Ok(())
     }
 }
 
@@ -292,16 +377,21 @@ impl QueryPathFrontier {
         let existing = self.packages.get_index_of(&package);
         let package_id = u32::try_from(existing.unwrap_or(self.packages.len()))
             .map_err(|_| CursorAdmissionError::Other)?;
-        let mut row = CursorLabel {
-            package: package_id,
-            apparent: None,
-            target: canonical.target().clone(),
-        };
-        if self.seen.contains(&row) {
+        if let Some(index) = existing
+            && self
+                .package_rows
+                .get(index)
+                .expect("retained Query package")
+                .targets
+                .contains(canonical.target())
+        {
             return Ok(self);
         }
         label.owner_ref().map_err(|_| CursorAdmissionError::Other)?;
-        grow_cursor(&mut self.credit, row.target.retained_capacity_bytes())?;
+        grow_cursor(
+            &mut self.credit,
+            canonical.target().retained_capacity_bytes(),
+        )?;
         if existing.is_none() {
             let repo = canonical.package().repo();
             let path = canonical.package().package();
@@ -333,7 +423,13 @@ impl QueryPathFrontier {
                 &mut self.package_backing,
                 &mut self.credit,
             )?;
+            self.package_rows
+                .push(CursorPackageRows::default(), &mut self.credit)?;
         }
+        let mut row = CursorTarget {
+            apparent: None,
+            target: canonical.target().clone(),
+        };
         if let Some(apparent) = label.apparent_owner() {
             let existing = self.apparent.get_index_of(apparent.as_ref());
             row.apparent = u32::try_from(existing.unwrap_or(self.apparent.len()))
@@ -357,24 +453,30 @@ impl QueryPathFrontier {
                 )?;
             }
         }
-        append_cursor_row(
-            &mut self.seen,
-            row,
-            &mut self.seen_backing,
+        let rows = self
+            .package_rows
+            .get_mut(package_id as usize)
+            .expect("retained Query package");
+        let target = u32::try_from(rows.targets.len()).map_err(|_| CursorAdmissionError::Other)?;
+        append_cursor_row(&mut rows.targets, row, &mut rows.backing, &mut self.credit)?;
+        self.fifo.push(
+            CursorLocation {
+                package: package_id,
+                target,
+            },
             &mut self.credit,
         )?;
         Ok(self)
     }
 
-    fn package(&self, row: &CursorLabel) -> &CanonicalLabel {
-        &self
-            .packages
-            .get_index(row.package as usize)
-            .expect("retained Query package")
-            .0
+    fn row(&self, index: usize) -> Option<(&CanonicalLabel, &CursorTarget)> {
+        let location = self.fifo.get(index)?;
+        let package = &self.packages.get_index(location.package as usize)?.0;
+        let targets = &self.package_rows.get(location.package as usize)?.targets;
+        Some((package, targets.get_index(location.target as usize)?))
     }
 
-    fn apparent(&self, row: &CursorLabel) -> Option<&Arc<ApparentRepoName>> {
+    fn apparent(&self, row: &CursorTarget) -> Option<&Arc<ApparentRepoName>> {
         row.apparent.map(|id| {
             self.apparent
                 .get_index(id.get() as usize - 1)
@@ -411,7 +513,7 @@ impl QueryPathFrontier {
             .ok()?
         {
             LoadingPreparationOutcome::Complete(Ok(anchor)) => anchor,
-            LoadingPreparationOutcome::Need(need) if self.seen.is_empty() => {
+            LoadingPreparationOutcome::Need(need) if self.fifo.len == 0 => {
                 return finish_cursor_need(self, need, cancellations, note);
             }
             _ => return None,
@@ -427,7 +529,7 @@ impl QueryPathFrontier {
         )
         .with_graph_projection(QueryGraphProjection::Dependencies);
         environment.query_work = query_work.clone();
-        if self.seen.is_empty() {
+        if self.fifo.len == 0 {
             match environment.discover_literal_label(&self.literal).await {
                 Ok(label) => {
                     if cancellations.is_cancelled() {
@@ -445,13 +547,13 @@ impl QueryPathFrontier {
                 Err(_) => return None,
             }
         }
-        while self.next < self.seen.len() {
+        while self.next < self.fifo.len {
             if cancellations.is_cancelled() {
                 return None;
             }
             let discovered = {
-                let row = self.seen.get_index(self.next)?;
-                let canonical = self.package(row).with_target(row.target.clone());
+                let (package, row) = self.row(self.next)?;
+                let canonical = package.with_target(row.target.clone());
                 let label = QueryLabelRef::from_parts(&canonical, self.apparent(row));
                 environment.discover_dependencies(label).await
             };
@@ -478,19 +580,20 @@ impl QueryPathFrontier {
                         return None;
                     }
                     let need = if self.completion == QueryOutputCompletion::BootstrapDepsReceipt
-                        && self.seen.len() - self.next > 1
+                        && self.fifo.len - self.next > 1
                     {
                         environment
                             .batch_provisional_path_need(
                                 first,
-                                self.seen
-                                    .iter()
-                                    .skip(self.next + 1)
-                                    .map(|row| PendingDependency::Packed {
-                                        package: self.package(row),
+                                (self.next + 1..self.fifo.len).map(|index| {
+                                    let (package, row) =
+                                        self.row(index).expect("retained Query row");
+                                    PendingDependency::Packed {
+                                        package,
                                         target: &row.target,
                                         apparent: self.apparent(row),
-                                    }),
+                                    }
+                                }),
                             )
                             .await
                     } else {
@@ -868,9 +971,9 @@ mod query_cursor_storage_tests {
         cursor: &QueryPathFrontier,
         index: usize,
     ) -> (CanonicalLabel, Option<&Arc<ApparentRepoName>>) {
-        let row = cursor.seen.get_index(index).unwrap();
+        let (package, row) = cursor.row(index).unwrap();
         (
-            cursor.package(row).with_target(row.target.clone()),
+            package.with_target(row.target.clone()),
             cursor.apparent(row),
         )
     }
@@ -906,12 +1009,9 @@ mod query_cursor_storage_tests {
             .enqueue(first.dupe())
             .unwrap();
         let charged = budget.used_bytes();
-        let malformed_duplicate = QueryLabel::in_typed_package(
-            &package,
-            "a",
-            Some(Arc::new(ApparentRepoName::root())),
-        )
-        .unwrap();
+        let malformed_duplicate =
+            QueryLabel::in_typed_package(&package, "a", Some(Arc::new(ApparentRepoName::root())))
+                .unwrap();
         assert!(malformed_duplicate.owner_ref().is_err());
         let cursor = cursor.enqueue(alternate).unwrap();
         let cursor = cursor.enqueue(malformed_duplicate).unwrap();
@@ -925,7 +1025,7 @@ mod query_cursor_storage_tests {
             .unwrap();
         assert_eq!(cursor.packages.len(), 2);
         assert_eq!(cursor.apparent.len(), 2);
-        assert_eq!(cursor.seen.len(), 4);
+        assert_eq!(cursor.fifo.len, 4);
         for (index, expected) in [
             (0, Some("first")),
             (1, Some("alternate")),
@@ -965,6 +1065,61 @@ mod query_cursor_storage_tests {
         }
         drop(cursor);
         assert_eq!(budget.used_bytes(), 0);
+    }
+
+    #[test]
+    fn paged_cursor_avoids_global_membership_replacement_peak() {
+        // The old membership table held a package and a route word inline
+        // with each target. Charge only this backing and the target text
+        // for the comparison, giving the incumbent a lower bound.
+        #[derive(Clone, Eq, PartialEq, Hash)]
+        struct FormerRow(u32, Option<std::num::NonZeroU32>, TargetName);
+        impl Dupe for FormerRow {}
+
+        let packages: [_; 64] = std::array::from_fn(|index| {
+            PackageIdentifier::new(
+                CanonicalRepoName::root(),
+                PackagePath::parse(&format!("pkg{index}")).unwrap(),
+            )
+        });
+        let bank = ImageDescriptorBudget::new(2 << 20);
+        let mut cursor = cursor_key()
+            .path_frontier(bank.try_reserve(0).unwrap())
+            .unwrap();
+        let former_bank = ImageDescriptorBudget::new(2 << 20);
+        let mut former_credit = former_bank.try_reserve(0).unwrap();
+        let mut former = SmallSet::new();
+        let mut former_backing = 0;
+        // Interleave packages at FIFO boundaries and cross the old global
+        // 4,096-row growth boundary by exactly one.
+        for ordinal in 0..=4096 {
+            let package = ordinal % packages.len();
+            let target = format!("t{}", ordinal / packages.len());
+            let label = QueryLabel::in_typed_package(&packages[package], &target, None).unwrap();
+            let old_target = label.borrowed().canonical.target().clone();
+            grow_cursor(&mut former_credit, old_target.retained_capacity_bytes()).unwrap();
+            append_cursor_row(
+                &mut former,
+                FormerRow(package as u32, None, old_target),
+                &mut former_backing,
+                &mut former_credit,
+            )
+            .unwrap();
+            cursor = cursor.enqueue(label).unwrap();
+        }
+        for ordinal in [0, 127, 128, 129, 4095, 4096] {
+            let (label, route) = packed_label(&cursor, ordinal);
+            assert_eq!(label.package(), &packages[ordinal % packages.len()]);
+            assert_eq!(
+                label.target().as_str(),
+                format!("t{}", ordinal / packages.len())
+            );
+            assert!(route.is_none());
+        }
+        assert_eq!(cursor.fifo.len, 4097);
+        assert!(bank.peak_reserved_bytes() < former_bank.peak_reserved_bytes());
+        drop(cursor);
+        assert_eq!(bank.used_bytes(), 0);
     }
 
     #[test]
