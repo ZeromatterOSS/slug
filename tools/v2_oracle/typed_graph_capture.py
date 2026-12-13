@@ -507,7 +507,8 @@ def _validate_provider_omission_counts(counts, skipped):
 
 
 def _validate_late_rust_shape(shape, proof):
-    caps = {"work": 65_536, "definitions": 6_144, "rebuilt": 65_536,
+    # Match sealed_cc_info.rs: the 4096-row baseline's 8192 buckets at 7/8 load.
+    caps = {"work": 65_536, "definitions": 7_168, "rebuilt": 65_536,
             "rebuild_work": 65_536, "rebuild_refusals": 65_536}
     if (proof is None or not isinstance(shape, dict) or set(shape) != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum

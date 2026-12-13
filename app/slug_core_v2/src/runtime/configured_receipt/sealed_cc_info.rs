@@ -1,6 +1,6 @@
 //! Complete bounded C++ and Rust frames from sealed provider closures.
 
-use std::num::NonZeroU32;
+use std::mem::size_of;
 use std::ops::Range;
 
 use slug_build_api_v2::ActionOutputKind;
@@ -38,17 +38,23 @@ use super::super::build_info_shapes::PROVIDERS_SOURCE;
 use super::super::native_payloads::write_slot_fields;
 use super::super::write_artifact_with;
 use super::super::write_crate_label;
+use super::CC_ORIGINALS;
+use super::MAX_DEPSET_OCCURRENCES;
 use super::Originals;
 use super::ReceiptConfigurations;
 use super::Written;
 use super::build_info::AdmittedBuildInfoBody;
+use super::build_info::MAX_SYNTHETIC;
+use super::build_info::SYNTHETIC_ORIGINAL_BIT;
 use super::build_info::original_ordinal;
 use super::source_target_parts;
 
 pub(super) const MAX_NODES: usize = 4096;
-// Extended Rust definitions stay in the existing index class. Frozen
-// ordinals use their own lazily admitted suffix after the baseline proofs.
-pub(super) const RUST_DEFINITION_SUFFIX: usize = 2048;
+// A 4096-row baseline reserves 8192 buckets in the pinned SmallMap index.
+// Use its full 7/8 entry allowance for the late phase. A larger index
+// would change baseline probing and rollback/rebuild charges.
+const MAX_LATE_DEFINITIONS: usize = (MAX_NODES * 2 / 8) * 7;
+pub(super) const RUST_ORIGINAL_SUFFIX: usize = 2048;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");
@@ -481,20 +487,60 @@ fn admits_child(tag: u16, slot: usize, child: &PublishedValueRef) -> bool {
     }
 }
 
-#[repr(C)]
-#[derive(Default)]
-struct Definition {
-    alias: Option<NonZeroU32>,
-    depset: Option<NonZeroU32>,
+// The stored alias is zero when absent, 1-based otherwise, with a
+// separate synthetic bit. Decode back to the existing bit-31 wire domain.
+const ALIAS_SYNTHETIC: u32 = 1 << 14;
+const ALIAS_BITS: u32 = 15;
+const ALIAS_MASK: u32 = (1 << ALIAS_BITS) - 1;
+const FROZEN_ORIGINALS: usize = CC_ORIGINALS + RUST_ORIGINAL_SUFFIX;
+const _: () = assert!(FROZEN_ORIGINALS < ALIAS_SYNTHETIC as usize);
+const _: () = assert!(MAX_SYNTHETIC < ALIAS_SYNTHETIC as usize);
+const _: () = assert!(MAX_DEPSET_OCCURRENCES < 1 << 12);
+
+#[repr(transparent)]
+#[derive(Clone, Copy, Default)]
+struct Definition(u32);
+
+impl Definition {
+    fn new(alias: Option<u32>, depset: Option<u32>) -> Result<Self, GraphReceiptError> {
+        let alias = match alias {
+            None => 0,
+            Some(ordinal) if ordinal & SYNTHETIC_ORIGINAL_BIT != 0 => {
+                let ordinal = ordinal & !SYNTHETIC_ORIGINAL_BIT;
+                if ordinal as usize >= MAX_SYNTHETIC {
+                    return Err(INVALID);
+                }
+                ALIAS_SYNTHETIC | (ordinal + 1)
+            }
+            Some(ordinal) if (ordinal as usize) < FROZEN_ORIGINALS => ordinal + 1,
+            Some(_) => return Err(INVALID),
+        };
+        let depset = match depset {
+            None => 0,
+            Some(ordinal) if (ordinal as usize) < MAX_DEPSET_OCCURRENCES => ordinal + 1,
+            Some(_) => return Err(INVALID),
+        };
+        Ok(Self(alias | (depset << ALIAS_BITS)))
+    }
+
+    fn alias(self) -> Option<u32> {
+        let alias = self.0 & ALIAS_MASK;
+        let original = if alias & ALIAS_SYNTHETIC != 0 {
+            SYNTHETIC_ORIGINAL_BIT
+        } else {
+            0
+        };
+        (alias & !ALIAS_SYNTHETIC)
+            .checked_sub(1)
+            .map(|ordinal| original | ordinal)
+    }
+
+    fn depset(self) -> Option<u32> {
+        (self.0 >> ALIAS_BITS).checked_sub(1)
+    }
 }
 
-const _: () = assert!(std::mem::size_of::<Definition>() == std::mem::size_of::<[u32; 2]>());
-
-fn stored_ordinal(ordinal: u32) -> NonZeroU32 {
-    NonZeroU32::new(ordinal + 1).expect("bounded definition ordinal")
-}
-
-type Definitions = SmallMap<Node, Definition>;
+type Definitions = SmallMap<Node, ()>;
 // Temporary exact definition indices for the stricter CrateGroup depset role.
 type GroupSets = SmallMap<u32, ()>;
 type Admission<T> = Result<Result<T, &'static str>, GraphReceiptError>;
@@ -522,6 +568,7 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
 
 pub(super) struct CcInfos {
     nodes: Definitions,
+    ordinals: Vec<Definition>,
     definition_limit: usize,
     work: usize,
     rust_shape_reserved: usize,
@@ -532,6 +579,14 @@ pub(super) struct CcInfos {
 pub(super) fn check_definition_scratch(
     capacity: usize,
 ) -> Result<(), GraphReceiptError> {
+    definition_scratch(capacity)
+        .filter(|&bytes| bytes <= MAX_SCRATCH)
+        .map(|_| ())
+        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
+}
+
+fn definition_scratch(capacity: usize) -> Option<usize> {
+    let ordinals = capacity.checked_mul(size_of::<Definition>())?;
     Definitions::storage_bytes_for_capacity(capacity)
         .zip(GroupSets::storage_bytes_for_capacity(capacity))
         .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
@@ -539,11 +594,12 @@ pub(super) fn check_definition_scratch(
             // Group validation ends before a BuildInfo body is written.
             let pending = super::super::LATE_BUILD_INFO_PROOF_STORAGE
                 + super::super::LATE_RUST_PROOF_STORAGE;
-            definitions.checked_add(groups.max(files))?.checked_add(pending)
+            definitions
+                .checked_add(ordinals)?
+                .checked_add(size_of::<Vec<Definition>>())?
+                .checked_add(groups.max(files))?
+                .checked_add(pending)
         })
-        .filter(|&bytes| bytes <= MAX_SCRATCH)
-        .map(|_| ())
-        .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))
 }
 
 fn take_work(work: &mut usize, count: usize) -> Result<(), &'static str> {
@@ -591,7 +647,7 @@ impl CcInfos {
     }
 
     pub(super) fn with_reserved_rust_definitions() -> Result<Self, GraphReceiptError> {
-        Self::with_definition_frontier(MAX_NODES, MAX_NODES + RUST_DEFINITION_SUFFIX)
+        Self::with_definition_frontier(MAX_NODES, MAX_LATE_DEFINITIONS)
     }
 
     fn with_definition_frontier(
@@ -602,8 +658,16 @@ impl CcInfos {
             return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
         }
         check_definition_scratch(capacity)?;
+        let mut ordinals = Vec::new();
+        ordinals
+            .try_reserve_exact(capacity)
+            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        if ordinals.capacity() != capacity {
+            return Err(GraphReceiptError::Limit(GraphReceiptLimit::Bytes));
+        }
         Ok(Self {
             nodes: Definitions::with_capacity(capacity),
+            ordinals,
             definition_limit: initial,
             work: MAX_WORK,
             rust_shape_reserved: 0,
@@ -642,8 +706,8 @@ impl CcInfos {
                 BoundedMapError::Operation(reason) => reason,
                 _ => DEFINITION_LIMIT,
             })?;
-        self.nodes
-            .insert_hashed_unique_unchecked(key, Definition::default());
+        self.nodes.insert_hashed_unique_unchecked(key, ());
+        self.ordinals.push(Definition::default());
         Ok(index as u32)
     }
 
@@ -689,6 +753,7 @@ impl CcInfos {
             while self.nodes.len() > start {
                 let _ = self.nodes.pop();
             }
+            self.ordinals.truncate(start);
         }
         result
     }
@@ -745,12 +810,8 @@ impl CcInfos {
                 };
             }
         }
-        for (node, definition) in self
-            .nodes
-            .iter_mut()
-            .skip(frame.fresh.start)
-            .take(frame.fresh.len())
-        {
+        for index in frame.fresh.clone() {
+            let (node, _) = self.nodes.get_index(index).expect("admitted definition");
             let (alias, occurrence) = match node {
                 Node::Sealed(key) => {
                     let original = key.value();
@@ -767,13 +828,15 @@ impl CcInfos {
                 Node::NativeSet(set) => (None, Some(set.depset().occurrence())),
                 Node::Header(_) => (None, None),
             };
-            definition.alias = alias.map(stored_ordinal);
-            if let Some(occurrence) = occurrence {
+            let depset = if let Some(occurrence) = occurrence {
                 let Some(id) = originals.depset_ordinal(&occurrence) else {
                     return Ok(Err("cc_info_depset_occurrence_limit"));
                 };
-                definition.depset = Some(stored_ordinal(id));
-            }
+                Some(id)
+            } else {
+                None
+            };
+            self.ordinals[index] = Definition::new(alias, depset)?;
         }
 
         let (visits, bytes) = writer.finished_usage()?;
@@ -1075,13 +1138,13 @@ impl CcInfos {
             row.field(2, |value| {
                 value.sequence(frame.fresh.len(), |items| {
                     for index in frame.fresh {
-                        let (node, definition) =
-                            self.nodes.get_index(index).expect("admitted definition");
+                        let (node, _) = self.nodes.get_index(index).expect("admitted definition");
+                        let definition = self.ordinals[index];
                         items.item(|value| {
                             value.record(1, |row| {
                                 row.field(1, |value| value.u32(index as u32))?;
-                                if let Some(alias) = definition.alias {
-                                    row.field(2, |value| value.u32(alias.get() - 1))?;
+                                if let Some(alias) = definition.alias() {
+                                    row.field(2, |value| value.u32(alias))?;
                                 }
                                 row.field(3, |value| {
                                     self.write_definition(
@@ -1112,11 +1175,11 @@ impl CcInfos {
         &self,
         value: GraphReceiptValue<'_>,
         node: &Node,
-        definition: &Definition,
+        definition: Definition,
         configs: &mut ReceiptConfigurations,
         originals: &mut Originals,
     ) -> Written {
-        let depset = || definition.depset.map(|id| id.get() - 1).ok_or(INVALID);
+        let depset = || definition.depset().ok_or(INVALID);
         match node {
             Node::Sealed(key) => {
                 let original = key.value();
@@ -1314,35 +1377,72 @@ fn original_occurrence_omissions_distinguish_each_admission_bank() {
 
 #[cfg(test)]
 #[test]
-fn joint_definition_storage_keeps_exact_keys_at_the_existing_cap() {
-    type DuplicatedOwners = SmallMap<Node, (Node, Option<u32>, Option<u32>)>;
+fn joint_definition_storage_keeps_exact_keys_through_the_late_index_frontier() {
+    type LegacyDefinitions = SmallMap<Node, [u32; 2]>;
 
-    let old = DuplicatedOwners::storage_bytes_for_capacity(MAX_NODES).unwrap();
-    let compact = Definitions::storage_bytes_for_capacity(MAX_NODES).unwrap();
-    assert!(compact + MAX_NODES * std::mem::size_of::<Node>() <= old);
-    assert_eq!(stored_ordinal(0).get() - 1, 0);
-    assert_eq!(stored_ordinal(1 << 31).get() - 1, 1 << 31);
+    assert_eq!(MAX_LATE_DEFINITIONS, 7_168);
+    let old = LegacyDefinitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap();
+    let compact = Definitions::storage_bytes_for_capacity(MAX_LATE_DEFINITIONS).unwrap()
+        + MAX_LATE_DEFINITIONS * size_of::<Definition>()
+        + size_of::<Vec<Definition>>();
+    assert!(compact < old);
+    assert!(definition_scratch(MAX_LATE_DEFINITIONS).unwrap() <= MAX_SCRATCH);
+    assert!(!Definitions::same_reserved_index_capacity(MAX_NODES, MAX_LATE_DEFINITIONS + 1));
 
     let empty_header = || CcHeaderInfo::create(Default::default(), false, &[]).unwrap();
     let first = Node::Header(empty_header());
-    let mut joint = CcInfos::new().unwrap();
+    let mut joint = CcInfos::with_reserved_rust_definitions().unwrap();
     assert_eq!(joint.add(first.clone()), Ok(0));
     for index in 1..MAX_NODES {
         assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
     }
-    assert_eq!(joint.add(first), Ok(0));
+    assert_eq!(joint.add(first.clone()), Ok(0));
     assert_eq!(
         joint.add(Node::Header(empty_header())),
-        Err("cc_info_definition_limit")
+        Err(DEFINITION_LIMIT)
     );
+    joint.open_rust_definition_suffix();
+    for index in MAX_NODES..MAX_LATE_DEFINITIONS {
+        assert_eq!(joint.add(Node::Header(empty_header())), Ok(index as u32));
+    }
+    assert_eq!(joint.add(first), Ok(0));
+    assert_eq!(joint.ordinals.len(), MAX_LATE_DEFINITIONS);
+    assert_eq!(
+        joint.add(Node::Header(empty_header())),
+        Err(DEFINITION_LIMIT)
+    );
+    assert_eq!(joint.late_index.rebuilt, 0);
+}
+
+#[cfg(test)]
+#[test]
+fn packed_definition_ordinals_keep_the_existing_wire_domain() {
+    let last_frozen = FROZEN_ORIGINALS as u32 - 1;
+    let last_synthetic = SYNTHETIC_ORIGINAL_BIT | (MAX_SYNTHETIC as u32 - 1);
+    let last_depset = MAX_DEPSET_OCCURRENCES as u32 - 1;
+    for alias in [
+        None,
+        Some(0),
+        Some(last_frozen),
+        Some(SYNTHETIC_ORIGINAL_BIT),
+        Some(last_synthetic),
+    ] {
+        for depset in [None, Some(0), Some(last_depset)] {
+            let packed = Definition::new(alias, depset).unwrap();
+            assert_eq!(packed.alias(), alias);
+            assert_eq!(packed.depset(), depset);
+        }
+    }
+    assert_eq!(Definition::new(Some(last_frozen + 1), None).err(), Some(INVALID));
+    assert_eq!(Definition::new(Some(last_synthetic + 1), None).err(), Some(INVALID));
+    assert_eq!(Definition::new(None, Some(last_depset + 1)).err(), Some(INVALID));
 }
 
 #[cfg(test)]
 #[test]
 fn joint_rust_definitions_open_the_paid_suffix_at_the_phase_boundary() {
     assert!(CcInfos::with_reserved_rust_definitions().is_ok());
-    assert!(!Definitions::same_reserved_index_capacity(4096, 7169));
-    assert!(CcInfos::with_definition_frontier(4096, 7169).is_err());
+    assert!(CcInfos::with_definition_frontier(MAX_NODES, MAX_LATE_DEFINITIONS + 1).is_err());
 
     let fresh = || Node::Header(CcHeaderInfo::create(Default::default(), false, &[]).unwrap());
     let repeat = fresh();
@@ -1532,6 +1632,7 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
                     .unwrap()
             })
             .collect();
+        assert_eq!(joint.nodes.len(), joint.ordinals.len());
         (writer.finish().unwrap(), allowance - joint.work, outcomes)
     };
 

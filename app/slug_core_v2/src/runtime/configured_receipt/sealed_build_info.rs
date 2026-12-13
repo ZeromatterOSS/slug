@@ -29,7 +29,8 @@ use super::super::GraphReceiptLimit;
 
 const MAX_MEMBERS: usize = 512;
 const MAX_MEMBER_PROBES: usize = 8192;
-const MAX_SYNTHETIC: usize = 4096;
+pub(super) const MAX_SYNTHETIC: usize = 4096;
+pub(super) const SYNTHETIC_ORIGINAL_BIT: u32 = 1 << 31;
 const NATIVE_LEAF: u32 = u32::MAX;
 const FILE_DAG: u32 = 3;
 const VARIANT_FIELDS: [&str; 5] = [
@@ -477,14 +478,14 @@ pub(super) fn original_ordinal(
     let key = node.identity();
     let synthetic = &mut originals.build_info.synthetic;
     if let Some(index) = synthetic.get_index_of(&key) {
-        return Ok(Some((1 << 31) | index as u32));
+        return Ok(Some(SYNTHETIC_ORIGINAL_BIT | index as u32));
     }
     if synthetic.len() == MAX_SYNTHETIC {
         return Ok(None);
     }
     let index = synthetic.len();
     synthetic.insert(key, ());
-    Ok(Some((1 << 31) | index as u32))
+    Ok(Some(SYNTHETIC_ORIGINAL_BIT | index as u32))
 }
 
 fn admit_compile_data(

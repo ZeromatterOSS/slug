@@ -188,7 +188,7 @@ impl SealedCrateFields {
         let originals = self.0.as_mut().expect("baseline sealed provider visited");
         originals
             .resolver
-            .allow_late_ordinal_suffix(cc_info::RUST_DEFINITION_SUFFIX)
+            .allow_late_ordinal_suffix(cc_info::RUST_ORIGINAL_SUFFIX)
             .map_err(descriptor_error)
     }
 
