@@ -42,7 +42,7 @@ use super::Written;
 use super::build_info::AdmittedBuildInfoBody;
 use super::build_info::original_ordinal;
 
-const MAX_NODES: usize = 4096;
+pub(super) const MAX_NODES: usize = 4096;
 const MAX_WORK: usize = 65_536;
 const MAX_SCRATCH: usize = 1 << 20;
 const INVALID: GraphReceiptError = GraphReceiptError::Unsupported("invalid sealed CcInfo");

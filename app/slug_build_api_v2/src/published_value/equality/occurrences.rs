@@ -3,6 +3,8 @@ use std::num::NonZeroUsize;
 
 use fxhash::FxHashMap;
 use fxhash::FxHashSet;
+use starlark_map::Hashed;
+use starlark_map::small_map::BoundedMapError;
 use starlark_map::small_map::SmallMap;
 
 use super::*;
@@ -81,7 +83,8 @@ pub struct SealedOccurrenceResolver {
     arenas: SmallMap<PublishedArenaIdentity, OccurrenceSlots>,
     ordinals: SmallMap<NonZeroUsize, ()>,
     slots: usize,
-    entries: usize,
+    arena_limit: usize,
+    ordinal_limit: usize,
     remaining_work: usize,
     remaining_bytes: usize,
 }
@@ -100,17 +103,29 @@ impl SealedOccurrenceResolver {
     /// `work` covers lookup, slot initialization, and original decoder visits.
     /// `bytes` covers both fixed indexes and overlapping decode storage.
     pub fn new(entries: usize, work: usize, bytes: usize) -> Result<Self, PublishedValueError> {
-        if entries > RETAINED_FACT_LIMIT {
+        Self::with_reserved_ordinal_frontier(entries, entries, work, bytes)
+    }
+
+    /// Prepay a later phase's ordinal capacity while keeping the initial
+    /// ordinal limit equal to the number of allowed arena guards.
+    #[doc(hidden)]
+    pub fn with_reserved_ordinal_frontier(
+        arenas: usize,
+        ordinals: usize,
+        work: usize,
+        bytes: usize,
+    ) -> Result<Self, PublishedValueError> {
+        if arenas > ordinals || ordinals > RETAINED_FACT_LIMIT {
             return Err(PublishedValueError::Limit(
                 "receipt original occurrence entries",
             ));
         }
         let remaining_bytes =
             SmallMap::<PublishedArenaIdentity, OccurrenceSlots>::storage_bytes_for_capacity(
-                entries,
+                arenas,
             )
             .zip(SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(
-                entries,
+                ordinals,
             ))
             .and_then(|(arenas, ordinals)| arenas.checked_add(ordinals))
             .and_then(|bytes_used| bytes.checked_sub(bytes_used))
@@ -118,13 +133,20 @@ impl SealedOccurrenceResolver {
                 "receipt original occurrence bytes",
             ))?;
         Ok(Self {
-            arenas: SmallMap::with_capacity(entries),
-            ordinals: SmallMap::with_capacity(entries),
+            arenas: SmallMap::with_capacity(arenas),
+            ordinals: SmallMap::with_capacity(ordinals),
             slots: 0,
-            entries,
+            arena_limit: arenas,
+            ordinal_limit: arenas,
             remaining_work: work,
             remaining_bytes,
         })
+    }
+
+    /// Open the prepaid suffix without moving any committed frozen ordinals.
+    #[doc(hidden)]
+    pub fn open_reserved_ordinal_frontier(&mut self) {
+        self.ordinal_limit = self.ordinals.capacity();
     }
 
     #[doc(hidden)]
@@ -160,7 +182,7 @@ impl SealedOccurrenceResolver {
         let arena = value.arena();
         let identity = arena.identity();
         if !self.arenas.contains_key(&identity) {
-            if self.arenas.len() == self.entries {
+            if self.arenas.len() == self.arena_limit {
                 return Err(PublishedValueError::Limit(
                     "receipt original occurrence arenas",
                 ));
@@ -269,16 +291,27 @@ impl SealedOccurrenceResolver {
         let Some(OccurrenceKey::Frozen(key)) = key else {
             return Ok(None);
         };
-        let ordinal = match self.ordinals.get_index_of(&key) {
+        let key = Hashed::new(key);
+        let ordinal = match self.ordinals.get_index_of_hashed(key.as_ref()) {
             Some(index) => index,
             None => {
                 let index = self.ordinals.len();
-                if index == self.entries {
+                if index == self.ordinal_limit {
                     return Err(PublishedValueError::Limit(
                         "receipt original occurrence entries",
                     ));
                 }
-                self.ordinals.insert(key, ());
+                // Rolled-back rows can leave tombstones. Rebuild in place
+                // rather than letting an append grow the prepaid index.
+                self.ordinals
+                    .prepare_reserved_append(|work| {
+                        spend_receipt_work(&mut self.remaining_work, work)
+                    })
+                    .map_err(|error| match error {
+                        BoundedMapError::Operation(error) => error,
+                        _ => PublishedValueError::Invalid("receipt original occurrence index"),
+                    })?;
+                self.ordinals.insert_hashed_unique_unchecked(key, ());
                 index
             }
         };
@@ -392,7 +425,7 @@ mod tests {
 
     #[derive(Debug)]
     struct Binding {
-        slots: &'static [usize],
+        slots: Vec<usize>,
         imports: Vec<PublishedValueArena>,
     }
 
@@ -433,9 +466,14 @@ mod tests {
         append(builder, PublishedNode::Native(atom))
     }
 
-    fn seal(builder: PublishedValueArenaBuilder, slots: &'static [usize]) -> PublishedValueArena {
+    fn seal(builder: PublishedValueArenaBuilder, slots: &[usize]) -> PublishedValueArena {
         let imports = builder.imports().to_vec();
-        builder.seal(Arc::new(Binding { slots, imports })).unwrap()
+        builder
+            .seal(Arc::new(Binding {
+                slots: slots.to_vec(),
+                imports,
+            }))
+            .unwrap()
     }
 
     fn mixed(imported_payload: i64) -> PublishedValueRef {
@@ -498,6 +536,98 @@ mod tests {
                 "receipt original occurrence work"
             ))
         ));
+    }
+
+    #[test]
+    fn reserved_occurrence_frontier_keeps_initial_limits_and_committed_aliases() {
+        let mut draft = PublishedValueArenaBuilder::new();
+        let nodes = [0, 1, 2, 3, 0].map(|value| integer(&mut draft, value));
+        let arena = seal(draft, &[1, 2, 3, 4, 1]);
+        let [first, second, third, fresh, alias] = nodes.map(|node| arena.value(node).unwrap());
+        let bytes = SmallMap::<PublishedArenaIdentity, OccurrenceSlots>::storage_bytes_for_capacity(
+            1,
+        )
+        .unwrap()
+            + SmallMap::<NonZeroUsize, ()>::storage_bytes_for_capacity(3).unwrap();
+        assert!(matches!(
+            SealedOccurrenceResolver::with_reserved_ordinal_frontier(1, 3, 20, bytes - 1),
+            Err(PublishedValueError::Limit("receipt original occurrence bytes"))
+        ));
+        let mut resolver =
+            SealedOccurrenceResolver::with_reserved_ordinal_frontier(1, 3, 20, bytes).unwrap();
+        let first_id = resolver.identify(&first).unwrap();
+        let limit = Err(PublishedValueError::Limit("receipt original occurrence entries"));
+        assert_eq!(resolver.identify(&second), limit);
+        assert_eq!(resolver.identify(&alias).unwrap(), first_id);
+
+        resolver.open_reserved_ordinal_frontier();
+        let second_id = resolver.identify(&second).unwrap();
+        assert_eq!(second_id.unwrap().ordinal(), 1);
+        let checkpoint = resolver.ordinal_checkpoint();
+        assert_eq!(resolver.identify(&third).unwrap().unwrap().ordinal(), 2);
+        assert_eq!(resolver.identify(&fresh), limit);
+        resolver.discard_ordinals_after(checkpoint);
+        assert_eq!(resolver.identify(&fresh).unwrap().unwrap().ordinal(), 2);
+        assert_eq!(resolver.identify(&alias).unwrap(), first_id);
+        assert_eq!(resolver.identify(&second).unwrap(), second_id);
+        assert_eq!(
+            resolver.identify(&mixed(7)),
+            Err(PublishedValueError::Limit("receipt original occurrence arenas"))
+        );
+    }
+
+    #[test]
+    fn reserved_occurrence_frontier_pays_tombstone_rebuild_without_growing() {
+        // A 56-entry reservation uses 64 buckets. Fill a contiguous run,
+        // then roll back the last insertion so it leaves a tombstone.
+        const FRONTIER: usize = 56;
+        let mut slots = [0; FRONTIER + 1];
+        for identity in 1..65_536 {
+            let key = NonZeroUsize::new(identity).unwrap();
+            let bucket = (Hashed::new(key).hash().promote() & 63) as usize;
+            if let Some(slot) = slots.get_mut(bucket) {
+                if *slot == 0 {
+                    *slot = identity;
+                }
+            }
+        }
+        assert!(slots.iter().all(|&identity| identity != 0));
+        let mut draft = PublishedValueArenaBuilder::new();
+        let nodes = slots.map(|identity| integer(&mut draft, identity as i64));
+        let arena = seal(draft, &slots);
+        let values = nodes.map(|node| arena.value(node).unwrap());
+        let mut resolver =
+            SealedOccurrenceResolver::with_reserved_ordinal_frontier(1, FRONTIER, 1024, 16 << 10)
+                .unwrap();
+        resolver.open_reserved_ordinal_frontier();
+        let storage = resolver.ordinals.retained_storage_bytes_upper_bound();
+        for value in &values[..FRONTIER - 1] {
+            assert!(resolver.identify(value).unwrap().is_some());
+        }
+        let checkpoint = resolver.ordinal_checkpoint();
+        let trial = &values[FRONTIER - 1];
+        resolver.identify(trial).unwrap();
+        resolver.discard_ordinals_after(checkpoint);
+        let work = resolver.remaining_work();
+        assert_eq!(
+            resolver.identify(trial).unwrap().unwrap().ordinal(),
+            FRONTIER as u32 - 1,
+        );
+        let retry_work = work - resolver.remaining_work();
+        assert!(retry_work > 1, "the tombstone must require a paid rebuild");
+        assert_eq!(resolver.ordinals.retained_storage_bytes_upper_bound(), storage);
+        resolver.discard_ordinals_after(checkpoint);
+        resolver.remaining_work = retry_work - 1;
+        assert_eq!(
+            resolver.identify(&values[FRONTIER]),
+            Err(PublishedValueError::Limit("receipt original occurrence work"))
+        );
+        assert_eq!(resolver.ordinal_checkpoint(), checkpoint);
+        assert_eq!(resolver.ordinals.retained_storage_bytes_upper_bound(), storage);
+        assert_eq!(
+            resolver.identify(&values[0]).unwrap().unwrap().ordinal(),
+            0,
+        );
     }
 
     #[test]

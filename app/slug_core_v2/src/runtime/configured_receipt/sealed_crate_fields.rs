@@ -194,9 +194,10 @@ impl SealedCrateFields {
         if self.1.is_none() {
             self.1 = Some(cc_info::CcInfos::new()?);
         }
+        let originals = self.0.as_mut().expect("admitted originals");
+        originals.resolver.open_reserved_ordinal_frontier();
         self.1.as_mut().expect("admitted CcInfo table").write_selected(
-            self.0.as_mut().expect("admitted originals"),
-            writer, configurations, budget, (node, slot), origin,
+            originals, writer, configurations, budget, (node, slot), origin,
         )
     }
 
@@ -428,8 +429,15 @@ impl Originals {
                     .checked_sub(build_info::Budget::scratch_bytes()?)
             })
             .ok_or(GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
-        let resolver = SealedOccurrenceResolver::new(MAX_ORIGINALS, MAX_REPLAY_WORK, bytes)
-            .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
+        // Each fresh sealed joint definition can require one additional
+        // frozen ordinal. Keep the required pass on its original frontier.
+        let resolver = SealedOccurrenceResolver::with_reserved_ordinal_frontier(
+            MAX_ORIGINALS,
+            MAX_ORIGINALS + cc_info::MAX_NODES,
+            MAX_REPLAY_WORK,
+            bytes,
+        )
+        .map_err(|_| GraphReceiptError::Limit(GraphReceiptLimit::Bytes))?;
         Ok(Self {
             resolver,
             depsets: Depsets::with_capacity(MAX_DEPSET_OCCURRENCES),

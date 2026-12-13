@@ -93,7 +93,8 @@ O3 Cquery matches 18,003 nodes and 68,889 directed edges across five configurati
 `be088befa` preserves exact Cquery stdout with 3,040 provider omissions. Original replay uses 73,686 units before CcInfo and 109,182 total. CcInfo spends 65,536 shape visits with zero committed definitions.
 At `fc4a4ec1b`, installed Aquery passes O3 in 1,470.78 s with 4,027 action rows and 1,778 authored Args rows within the receipt cap.
 It projects the same 319 Rustc parameter lines at argv 191. Typed coverage retains 1,085 Spawn recipe, 12 resource and 16 other omissions.
-Retained Aquery on `be088befa` refuses after authorized Execute in 503.74 s. Adoption projection requests 1,951,512 bytes at 534,939,111 used against 536,870,912. Custody retires. Broad Query hits 1,200 s at 38.75M visits.
+Retained Aquery on `be088befa` runs 503.74 s and refuses adoption 19,711 bytes short. Paying actual catalog allocations clears adoption on `3ecc2e239`. Aquery then refuses captured Source selection at 378.48 s after the same Execute. Both scopes retire.
+O3 Cquery on `3ecc2e239` exits 0 with 18,006 nodes and the same five configurations. Three new `glob` sources account for the 1,596 added DOT bytes. A prepaid ordinal suffix addresses the observed joint proof limit in six focused O3 checks. Whole provider coverage and independent topology comparison remain open. Broad Query hits 1,200 s at 38.75M visits.
 
 Source-path lookahead, phase-sized selection, and borrowed certificate
 comparison clear preparation under the 512 MiB retained bank. Frozen Args
@@ -246,5 +247,4 @@ and ordering. [Recent history][previous-packet] [Prior physical refusal][physica
 [cold-build]: wp1225-current-cold-build-2026-11-29.json
 [startup-query]: wp1225-query-startup-2026-11-29.json
 [previous-packet]: https://github.com/ZeromatterOSS/slug/blob/558cfcadfd75b0bcd85e55077ff2f974862f926d/thoughts/shared/plans/slug-v2-subplans/current-packet.md
-
 [physical-refusal]: https://github.com/ZeromatterOSS/slug/blob/3d8818046dd389c997ceceba4caefbcf6bb685da/thoughts/shared/plans/slug-v2-subplans/current-packet.md#L14-L19
