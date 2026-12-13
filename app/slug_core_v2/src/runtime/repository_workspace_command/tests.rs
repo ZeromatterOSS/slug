@@ -103,6 +103,69 @@ fn epoch_transition_admits_exact_overlap_and_preserves_prior_on_refusal() {
 
 #[test]
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+fn projected_archive_retires_only_incoming_request_before_initialization() {
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveEffect;
+    use slug_bzlmod_v2::GeneratedRepositoryArchiveFormat;
+
+    let reservation = reservation(Path::new("/__slug_repositories__/first_archive"), 32);
+    let separate = RepositoryWorkspaceTranscript::new(reservation.clone(), 0o755).unwrap();
+    let epoch = RepositoryWorkspaceEpoch::fresh(
+        reservation.workspace().clone(),
+        reservation.lease(),
+        reservation.limits(),
+    )
+    .unwrap()
+    .reserve(reservation, 0o755)
+    .unwrap();
+    let operation = RepositoryWorkspaceOperation::Archive(
+        GeneratedRepositoryArchiveEffect::new(
+            Arc::from(["file:///tmp/first-archive.tar.gz".into()]),
+            Some([17; 32]),
+            "package".into(),
+            GeneratedRepositoryArchiveFormat::TarGz,
+            "".into(),
+            "".into(),
+        )
+        .unwrap(),
+    );
+    let request = separate.request(operation).unwrap();
+    archive::first_pinned_archive(&request).unwrap();
+    let canonical_state = epoch.transcripts().unwrap()[0].current();
+    assert!(!Arc::ptr_eq(canonical_state, request.predecessor()));
+    let quote = request.body_covered_storage_partition().unwrap().total_bytes().unwrap()
+        + std::mem::size_of::<RepositoryWorkspaceRequest>();
+    const LIMIT: usize = 64 * 1024;
+    let resources =
+        RepositoryRootResources::new(RepositoryRootResourceLimits::new(LIMIT, 1, 1).unwrap())
+            .unwrap();
+    let baseline = resources.snapshot().retained_bytes;
+    let pressure = resources.reserve(LIMIT - baseline - 2 * quote, 0, 0).unwrap();
+    let extra = resources.reserve(1, 0, 0).unwrap();
+    assert!(matches!(
+        RepositoryWorkspaceCommand::admit_projected_archive_request(
+            &epoch, &resources, request.clone(),
+        ),
+        Err(PhysicalRootError::ResourceLimit {
+            bank: NativeResourceBank::RetainedBytes, used, requested, limit,
+        }) if used + requested == limit + 1 && requested == (2 * quote) as u64
+    ));
+    drop(extra);
+    let (credit, expected) = RepositoryWorkspaceCommand::admit_projected_archive_request(
+        &epoch, &resources, request,
+    )
+    .unwrap();
+    assert!(Arc::ptr_eq(canonical_state, expected.predecessor()));
+    assert_eq!(credit.retained_bytes_for_test(), quote);
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT - quote);
+    let initializer = resources.reserve(quote, 0, 0).unwrap();
+    assert_eq!(resources.snapshot().retained_bytes, LIMIT);
+    assert!(resources.reserve(1, 0, 0).is_err());
+    drop((initializer, expected, credit, pressure));
+    assert_eq!(resources.snapshot().retained_bytes, baseline);
+}
+
+#[test]
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 fn process_job_drain_closes_admission_and_wakes_only_after_the_last_job() {
     use std::future::Future;
     use std::sync::atomic::AtomicUsize;
