@@ -165,6 +165,19 @@ class PublicBootstrapTest(unittest.TestCase):
         counted = envelope("aquery", [authored], counts=counts)
         self.assertEqual(typed.decode_omission_samples(counted, "aquery")["counts"], counts)
         self.assertEqual(typed.decode_sections(counted, "aquery"), ({}, {}))
+        groups = {"single": [5, 0, 0, 0, 0, 0, 2, 0], "mixed": 13}
+        grouped = envelope("aquery", [authored], counts=counts, authored_blocker_groups=groups)
+        self.assertEqual(typed.decode_omission_samples(grouped, "aquery")["authored_blocker_groups"], groups)
+        self.assertEqual(typed.decode_sections(grouped, "aquery"), ({}, {}))
+        for invalid in (dict(groups, mixed=12), dict(groups, mixed=True),
+                        dict(groups, single=[0, 5, 0, 0, 0, 0, 2, 0]),
+                        dict(groups, single=[5, 0, 0, 0, 0, 0, 2]), {}):
+            wire = envelope("aquery", [authored], counts=counts, authored_blocker_groups=invalid)
+            with self.assertRaises(ValueError):
+                typed.decode_omission_samples(wire, "aquery")
+        without_counts = envelope("aquery", [authored], authored_blocker_groups=groups)
+        with self.assertRaises(ValueError):
+            typed.decode_omission_samples(without_counts, "aquery")
         refused = dict(authored, category="authored_args_refusal", reason="visit_limit")
 
         for wire, verb in (

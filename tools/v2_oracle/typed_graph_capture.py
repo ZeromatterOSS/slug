@@ -235,11 +235,12 @@ def compare_graph_evidence(verb, first, second):
             "matches": complete and all(matches.values())}
 
 
-_AQUERY_AUTHORED_COUNT_KEYS = {
+# Wire order of the authored_blocker_groups.single array.
+_AQUERY_AUTHORED_COUNT_KEYS = (
     "file_depset_origin_unknown", "empty_depset_origin_unknown", "string_depset",
     "integer_depset", "other_depset", "map_each_sequence", "map_each_depset",
     "workspace_status_argument",
-}
+)
 
 
 def decode_omission_samples(stderr, verb):
@@ -262,6 +263,8 @@ def decode_omission_samples(stderr, verb):
                 keys |= {"proof_work", "late_rust_shape", *_CONFIGURED_PROVIDER_REFUSALS} & record.keys()
         if isinstance(record, dict) and "counts" in record:
             keys.add("counts")
+            if verb == "aquery" and "authored_blocker_groups" in record:
+                keys.add("authored_blocker_groups")
         if (not isinstance(record, dict) or set(record) != keys
                 or type(record.get("version")) is not int or record["version"] != 1
                 or record.get("verb") != verb or verb not in ("cquery", "aquery")):
@@ -309,12 +312,23 @@ def decode_omission_samples(stderr, verb):
         if verb == "aquery" and "counts" in record:
             counts = record["counts"]
             categories = {row["category"] for row in samples}
-            if (not isinstance(counts, dict) or set(counts) != _AQUERY_AUTHORED_COUNT_KEYS
+            if (not isinstance(counts, dict) or set(counts) != set(_AQUERY_AUTHORED_COUNT_KEYS)
                     or any(type(count) is not int or not 0 <= count <= 8192 for count in counts.values())
                     or not 0 < sum(counts.values()) <= 8192
                     or "spawn_recipe_details_unprojected" not in categories
                     or categories & {"field_receipt_refusal", "authored_args_refusal"}):
                 raise ValueError("invalid authored recipe omission counts")
+            if "authored_blocker_groups" in record:
+                groups = record["authored_blocker_groups"]
+                if not isinstance(groups, dict) or set(groups) != {"single", "mixed"}:
+                    raise ValueError("invalid authored recipe blocker groups")
+                single, mixed = groups["single"], groups["mixed"]
+                if (not isinstance(single, list) or len(single) != len(_AQUERY_AUTHORED_COUNT_KEYS)
+                        or any(type(value) is not int or not 0 <= value <= counts[key]
+                               for key, value in zip(_AQUERY_AUTHORED_COUNT_KEYS, single))
+                        or type(mixed) is not int or not 0 <= mixed <= 8192
+                        or sum(single) + mixed != sum(counts.values())):
+                    raise ValueError("authored recipe blocker groups disagree with first counts")
     return record
 
 

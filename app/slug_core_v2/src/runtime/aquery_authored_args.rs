@@ -47,6 +47,33 @@ pub(super) const BLOCKED_RECIPE_KEYS: [&str; 8] = [
     "workspace_status_argument",
 ];
 
+pub(super) const BLOCKER_GROUPS: usize = BLOCKED_RECIPE_KEYS.len() + 1;
+const _: () = assert!(BLOCKED_RECIPE_KEYS.len() <= u8::BITS as usize);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct RecipeBlockers {
+    first: Option<BlockedRecipe>,
+    seen: u8,
+}
+
+impl RecipeBlockers {
+    fn note(&mut self, reason: BlockedRecipe) {
+        self.first.get_or_insert(reason);
+        self.seen |= 1 << reason as usize;
+    }
+
+    pub(super) fn blocked(self) -> Option<(BlockedRecipe, usize)> {
+        let first = self.first?;
+        let group = if self.seen.is_power_of_two() {
+            first as usize
+        } else {
+            // All actions with more than one distinct blocker share this bin.
+            BLOCKER_GROUPS - 1
+        };
+        Some((first, group))
+    }
+}
+
 impl BlockedRecipe {
     pub(super) fn reason(self) -> &'static str {
         match self {
@@ -67,7 +94,7 @@ pub(super) fn capture(
     visits: usize,
     bytes: usize,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    mut observe: impl FnMut(u32, Option<BlockedRecipe>),
+    mut observe: impl FnMut(u32, RecipeBlockers),
 ) -> Result<GraphReceiptDigest, (Option<u32>, GraphReceiptError)> {
     let mut writer = GraphReceiptWriter::new(
         GraphReceiptVerb::Aquery,
@@ -84,7 +111,7 @@ pub(super) fn capture(
             continue;
         };
         let segments = spawn.command_line().segments();
-        let mut omission = None;
+        let mut omission = RecipeBlockers::default();
         let result = writer.record(1, |row| {
             row.field(1, |value| value.u32(ordinal as u32))?;
             row.field(2, |value| {
@@ -128,7 +155,7 @@ fn write_call(
     value: GraphReceiptValue<'_>,
     call: &RetainedArgCall,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<BlockedRecipe>,
+    omission: &mut RecipeBlockers,
 ) -> Written {
     match call {
         RetainedArgCall::Scalar(arg) => value.record(1, |row| {
@@ -147,7 +174,7 @@ fn write_vector(
     tag: u16,
     arg: &RetainedVectorArg,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<BlockedRecipe>,
+    omission: &mut RecipeBlockers,
 ) -> Written {
     let options = arg.options();
     value.record(tag, |row| {
@@ -183,7 +210,7 @@ fn write_vector(
             RetainedVectorSource::Depset(depset) => {
                 // The retained wrapper carries element type, but cannot distinguish
                 // raw evaluator depsets from restored or unwrapped originals.
-                omission.get_or_insert_with(|| match depset.element_type() {
+                omission.note(match depset.element_type() {
                     AnalysisValueType::Artifact => BlockedRecipe::FileDepset,
                     AnalysisValueType::Empty => BlockedRecipe::EmptyDepset,
                     AnalysisValueType::String => BlockedRecipe::StringDepset,
@@ -195,11 +222,11 @@ fn write_vector(
             RetainedVectorSource::Mapped { inputs, .. } => value.record(3, |row| {
                 row.field(1, |value| match inputs {
                     RetainedArgsInputs::Sequence(values) => {
-                        omission.get_or_insert(BlockedRecipe::MappedSequence);
+                        omission.note(BlockedRecipe::MappedSequence);
                         value.present(|value| value.u64(values.len() as u64))
                     }
                     RetainedArgsInputs::Depset(_) => {
-                        omission.get_or_insert(BlockedRecipe::MappedDepset);
+                        omission.note(BlockedRecipe::MappedDepset);
                         value.absent()
                     }
                 })
@@ -212,7 +239,7 @@ fn write_scalar(
     value: GraphReceiptValue<'_>,
     atom: &RetainedScalarValue,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<BlockedRecipe>,
+    omission: &mut RecipeBlockers,
 ) -> Written {
     match atom {
         RetainedScalarValue::String(text) => {
@@ -231,11 +258,11 @@ fn write_artifact(
     value: GraphReceiptValue<'_>,
     artifact: &AnalysisArtifact,
     coordinate: &impl Fn(&AnalysisArtifact) -> Option<(u32, u32)>,
-    omission: &mut Option<BlockedRecipe>,
+    omission: &mut RecipeBlockers,
 ) -> Written {
     if matches!(artifact, AnalysisArtifact::WorkspaceStatus(_)) {
         // Status input roles are covered separately in aquery_declarations.
-        omission.get_or_insert(BlockedRecipe::WorkspaceStatus);
+        omission.note(BlockedRecipe::WorkspaceStatus);
         return value.absent();
     }
     value.present(|value| write_field_artifact_reference(value, artifact, coordinate))
@@ -274,7 +301,7 @@ fn authored_artifact_uses_only_exact_declared_coordinates() {
             SECTION,
             GraphReceiptLimits::new(1, 128, budget, 16),
         )?;
-        let mut omission = None;
+        let mut omission = RecipeBlockers::default();
         writer.record(1, |row| {
             row.field(1, |value| {
                 write_artifact(
@@ -285,7 +312,7 @@ fn authored_artifact_uses_only_exact_declared_coordinates() {
                 )
             })
         })?;
-        assert!(omission.is_none());
+        assert!(omission.blocked().is_none());
         writer.finish()
     };
 
@@ -325,25 +352,26 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
     use slug_build_api_v2::RetainedVectorOptions;
     use slug_identity_v2::CanonicalLabel;
 
-    let digest = |call: RetainedArgCall| {
-        let recipe = RetainedArgsRecipe::new(vec![call], RetainedParamFileFormat::Multiline);
+    let digest_calls = |calls| {
+        let recipe = RetainedArgsRecipe::new(calls, RetainedParamFileFormat::Multiline);
         let words = recipe.render().unwrap();
         let mut writer = GraphReceiptWriter::new(
             GraphReceiptVerb::Aquery,
             SECTION,
-            GraphReceiptLimits::new(1, 96, 4096, 16),
+            GraphReceiptLimits::new(3, 96, 4096, 16),
         )
         .unwrap();
-        let mut omission = None;
-        writer
-            .record(1, |row| {
-                row.field(1, |value| {
-                    write_call(value, &recipe.calls()[0], &|_| None, &mut omission)
+        let mut omission = RecipeBlockers::default();
+        for call in recipe.calls() {
+            writer
+                .record(1, |row| {
+                    row.field(1, |value| write_call(value, call, &|_| None, &mut omission))
                 })
-            })
-            .unwrap();
-        (words, writer.finish().unwrap().sha256, omission)
+                .unwrap();
+        }
+        (words, writer.finish().unwrap().sha256, omission.blocked())
     };
+    let digest = |call| digest_calls(vec![call]);
     let literal =
         |value| RetainedArgCall::Scalar(RetainedScalarArg::new(None::<&str>, value, None::<&str>));
     let text = digest(literal(RetainedScalarValue::String("42".into())));
@@ -379,21 +407,29 @@ fn authored_args_differ_when_equal_rendered_words_hide_options_or_types() {
         RetainedVectorSource::Sequence(Vec::new().into()),
         false,
     ));
-    let depset = RetainedArgsDepset::new(AnalysisDepset::empty(DepsetOrder::Default)).unwrap();
-    let depset = digest(vector(RetainedVectorSource::Depset(depset), false));
+    let empty = RetainedArgsDepset::new(AnalysisDepset::empty(DepsetOrder::Default)).unwrap();
+    let empty_call = || vector(RetainedVectorSource::Depset(empty.clone()), false);
+    let depset = digest(empty_call());
     assert_eq!(empty_sequence.0, depset.0);
     assert_eq!(empty_sequence.2, None);
-    assert_eq!(depset.2, Some(BlockedRecipe::EmptyDepset));
+    assert_eq!(depset.2, Some((BlockedRecipe::EmptyDepset, BlockedRecipe::EmptyDepset as usize)));
 
     let file = AnalysisValue::artifact(AnalysisArtifact::Source(
         CanonicalLabel::parse("@@//:input").unwrap(),
     ));
     let files = AnalysisDepset::new(DepsetOrder::Default, vec![file], Vec::new()).unwrap();
     let files = RetainedArgsDepset::new(files).unwrap();
-    let files = digest(vector(RetainedVectorSource::Depset(files), false));
+    let file_call = || vector(RetainedVectorSource::Depset(files.clone()), false);
+    let files = digest(file_call());
     assert_eq!(
         files.1, depset.1,
         "the census must not change the authored digest"
     );
-    assert_eq!(files.2, Some(BlockedRecipe::FileDepset));
+    let file_only = Some((BlockedRecipe::FileDepset, BlockedRecipe::FileDepset as usize));
+    assert_eq!(files.2, file_only);
+    assert_eq!(digest_calls(vec![file_call(), file_call()]).2, file_only);
+    assert_eq!(
+        digest_calls(vec![file_call(), empty_call(), file_call()]).2,
+        Some((BlockedRecipe::FileDepset, BLOCKER_GROUPS - 1))
+    );
 }

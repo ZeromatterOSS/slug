@@ -190,6 +190,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
             let mut completed = 0;
             let mut first_partial = None;
             let mut blocked = [0; authored_args::BLOCKED_RECIPE_KEYS.len()];
+            let mut blocker_groups = [0; authored_args::BLOCKER_GROUPS];
             let coordinate =
                 |artifact: &AnalysisArtifact| declared_artifact_coordinate(&self.producers, artifact);
             let authored = authored_args::capture(
@@ -199,8 +200,9 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                 &coordinate,
                 |ordinal, omission| {
                     if coverage.pending_authored.contains(ordinal) {
-                        if let Some(reason) = omission {
+                        if let Some((reason, group)) = omission.blocked() {
                             blocked[reason as usize] += 1;
+                            blocker_groups[group] += 1;
                             first_partial.get_or_insert((ordinal, reason.reason()));
                         } else {
                             completed += 1;
@@ -216,6 +218,7 @@ impl<'a> AqueryDeclarationReceipt<'a> {
                     );
                     coverage.spawn_recipe -= completed;
                     samples.authored_counts = blocked;
+                    samples.authored_blocker_groups = blocker_groups;
                     if let Some((ordinal, reason)) = first_partial {
                         samples.note(Omission::SpawnRecipe, Some(ordinal), reason);
                     }
@@ -300,6 +303,7 @@ impl std::fmt::Display for OmissionReason {
 struct OmissionSamples {
     rows: [Option<(Option<u32>, OmissionReason)>; SAMPLE_CATEGORIES.len()],
     authored_counts: [u32; authored_args::BLOCKED_RECIPE_KEYS.len()],
+    authored_blocker_groups: [u32; authored_args::BLOCKER_GROUPS],
 }
 
 impl OmissionSamples {
@@ -385,6 +389,20 @@ impl OmissionSamples {
                 write!(output, r#""{key}":{count}"#).unwrap();
             }
             output.push('}');
+            let before_groups = output.len();
+            output.push_str(r#","authored_blocker_groups":{"single":["#);
+            let mixed = authored_args::BLOCKER_GROUPS - 1;
+            for (index, count) in self.authored_blocker_groups[..mixed].iter().enumerate() {
+                if index != 0 {
+                    output.push(',');
+                }
+                write!(output, "{count}").unwrap();
+            }
+            write!(output, r#"],"mixed":{}}}"#, self.authored_blocker_groups[mixed]).unwrap();
+            // A full original sidecar keeps its existing samples and counts.
+            if output.len() - start + "}}\n".len() > 2_048 {
+                output.truncate(before_groups);
+            }
         }
         output.push_str("}}\n");
         if output.len() - start > 2_048 {
@@ -2073,6 +2091,19 @@ fn aquery_omission_examples_keep_first_and_encode_whole_writer_refusal() {
     assert_eq!(
         samples.rows[Omission::SpawnRecipe as usize],
         Some((Some(13), OmissionReason::Fixed("map_each_sequence")))
+    );
+
+    samples.authored_counts[0] = 3;
+    samples.authored_blocker_groups[0] = 1;
+    samples.authored_blocker_groups[authored_args::BLOCKER_GROUPS - 1] = 2;
+    let mut output = String::new();
+    samples.append(&mut output, std::iter::empty());
+    let json: serde_json::Value = serde_json::from_str(&output).unwrap();
+    let omissions = &json["slug_graph_omissions"];
+    assert_eq!(omissions["counts"]["file_depset_origin_unknown"], 3);
+    assert_eq!(
+        omissions["authored_blocker_groups"],
+        serde_json::json!({"single": [1, 0, 0, 0, 0, 0, 0, 0], "mixed": 2})
     );
 
     let mut samples = OmissionSamples::default();
