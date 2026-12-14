@@ -170,7 +170,13 @@ class PublicBootstrapTest(unittest.TestCase):
         wire = envelope("cquery", [provider], oversize_identity_skipped=False,
                         proof_work=late_start, late_rust_shape=hit)
         self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], hit)
+        reused = dict(hit, prefix_link_reuse=[2, 17])
+        wire = envelope("cquery", [provider], oversize_identity_skipped=False,
+                        proof_work=late_start, late_rust_shape=reused)
+        self.assertEqual(typed.decode_omission_samples(wire, "cquery")["late_rust_shape"], reused)
         for invalid in (
+            dict(reused, prefix_link_reuse=[True, 1]), dict(reused, prefix_link_reuse=[0, 0]),
+            dict(reused, prefix_link_reuse=[2, 1]), dict(reused, prefix_link_reuse=[2, 31]),
             dict(hit, definition_fit_hits=[1, 1]), dict(hit, definition_fit_hits=[True, 0]),
             dict(frames, definition_fit_hits=[1, 0]),
             dict(frames, failed_frames={}), dict(probes, failed_frames=failed["failed_frames"]),

@@ -599,7 +599,7 @@ def _validate_late_rust_shape(shape, proof):
         caps["probe_work"] = 65_536
     if (proof is None or not isinstance(shape, dict)
             or set(shape) - {"frame_work", "failed_frames", "definition_capacity",
-                             "definition_fit_hits"} != {*caps, "first_refusal"}
+                             "definition_fit_hits", "prefix_link_reuse"} != {*caps, "first_refusal"}
             or any(type(shape[key]) is not int or not 0 <= shape[key] <= maximum
                    for key, maximum in caps.items())):
         raise ValueError("invalid late Rust shape census")
@@ -640,6 +640,13 @@ def _validate_late_rust_shape(shape, proof):
                 or any(type(count) is not int or not 0 <= count <= caps["work"] for count in hits)
                 or not 0 < sum(hits) <= failures):
             raise ValueError("invalid late Rust definition fit hits")
+    if "prefix_link_reuse" in shape:
+        reuse = shape["prefix_link_reuse"]
+        if (not isinstance(reuse, list) or len(reuse) != 2
+                or any(type(count) is not int for count in reuse)
+                or not 1 <= reuse[0] <= shape["work"]
+                or not reuse[0] <= reuse[1] <= 15 * reuse[0]):
+            raise ValueError("invalid late Rust committed prefix link reuse")
     _, start_work, start_definitions = proof["after_source_targets"]
     spent = shape["work"] - start_work
     if (shape["definitions"] < start_definitions

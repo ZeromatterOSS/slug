@@ -657,6 +657,67 @@ fn write_admitted_artifact(
 struct Frame {
     root: u32,
     fresh: Range<usize>,
+    link_lane: LinkLane,
+}
+
+const PREFIX_LINK_ENTRIES: usize = 16;
+const PREFIX_LINK_SLOTS: usize = 16;
+const DEPSET_LINKS: u16 = 0;
+const TRANSITIVE_LINK: u16 = 1 << 15;
+const _: () = assert!(
+    MAX_DEFINITION_ROWS < TRANSITIVE_LINK as usize && PREFIX_LINK_ENTRIES.is_power_of_two()
+);
+type PrefixLinkMemo = [Option<PrefixLinkProof>; PREFIX_LINK_ENTRIES];
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct LinkLane {
+    rust: bool,
+    extended: bool,
+}
+
+struct PrefixLinkCapture {
+    slots: [u16; PREFIX_LINK_SLOTS],
+    len: u8,
+    required_prefix: u16,
+}
+
+impl PrefixLinkCapture {
+    fn new(count: usize) -> Option<Self> {
+        (2..=PREFIX_LINK_SLOTS).contains(&count).then_some(Self {
+            slots: [0; PREFIX_LINK_SLOTS],
+            len: 0,
+            required_prefix: 0,
+        })
+    }
+
+    fn push(capture: &mut Option<Self>, start: usize, id: u32, transitive: bool) {
+        if id as usize >= start {
+            *capture = None;
+        } else if let Some(capture) = capture {
+            let id = id as u16;
+            capture.slots[usize::from(capture.len)] =
+                id | if transitive { TRANSITIVE_LINK } else { 0 };
+            capture.len += 1;
+            capture.required_prefix = capture.required_prefix.max(id + 1);
+        }
+    }
+
+    fn slots(&self) -> &[u16] {
+        &self.slots[..usize::from(self.len)]
+    }
+}
+
+struct PrefixLinkProof {
+    key: PublishedValueIdentity,
+    lane: LinkLane,
+    tag: u16,
+    links: PrefixLinkCapture,
+}
+
+impl PrefixLinkProof {
+    fn bucket(key: &PublishedValueIdentity) -> usize {
+        Hashed::new(key).hash().promote() as usize & (PREFIX_LINK_ENTRIES - 1)
+    }
 }
 
 const DEFINITION_FIT_SLOTS: usize = 16;
@@ -723,15 +784,6 @@ const FAILED_FRAME_REASONS: [&str; 6] = [
 ];
 // Each cell holds the number, total debit and maximum debit of positive-work refusals.
 type FailedFrameWork = [[[u32; 3]; FAILED_FRAME_REASONS.len()]; FAILED_FRAME_FAMILIES.len()];
-// Pending coordinates and refusal codes, the joint counters and their
-// diagnostic snapshot, and both BuildInfo index heads during a trial.
-const _: () = assert!(
-    size_of::<super::super::PendingBuildInfos>()
-        + 2 * size_of::<FailedFrameWork>()
-        + 2 * size_of::<BuildInfoHeads>()
-        <= super::super::LATE_BUILD_INFO_PROOF_STORAGE
-);
-
 // Count the complete suffix with every family and reason present, including an
 // extra leading separator per family/cell. Each scalar is bounded by MAX_WORK.
 const FAILED_FRAME_LOG_BYTES: usize = {
@@ -786,6 +838,8 @@ pub(in crate::runtime::configured_receipt) struct LateIndexWork {
     pub(in crate::runtime::configured_receipt) probe_work: usize,
     pub(in crate::runtime::configured_receipt) definition_capacity: Option<usize>,
     pub(in crate::runtime::configured_receipt) definition_fit_hits: [u32; 2],
+    // Positive shape hits and saved per-link minimum work.
+    pub(in crate::runtime::configured_receipt) prefix_link_reuse: [u32; 2],
     // Total joint debit in selected frames, ordered [committed, rolled back].
     pub(in crate::runtime::configured_receipt) frame_work: [u32; 2],
     pub(in crate::runtime::configured_receipt) failed_frames: FailedFrameWork,
@@ -834,6 +888,8 @@ pub(super) struct CcInfos {
     rust_shape_reserved: usize,
     writer_refusal: Option<WriterRefusal>,
     definition_fits: Option<Box<DefinitionFits>>,
+    prefix_links: Option<Box<PrefixLinkMemo>>,
+    prefix_link_reuse: [u32; 2],
     terminal_shape_work: bool,
 }
 
@@ -874,8 +930,15 @@ fn phase_scratch(
         .zip(AdmittedBuildInfoBody::extra_scratch_bytes())
         .and_then(|((definitions, groups), files)| {
             // Group validation ends before a BuildInfo body is written.
-            let pending = super::super::LATE_BUILD_INFO_PROOF_STORAGE
-                + super::super::LATE_RUST_PROOF_STORAGE;
+            // The failure census and its snapshot can both live during a
+            // terminal proof that also holds the current and trial BuildInfo
+            // index heads, alongside the pending controls and bitmaps.
+            let controls = super::super::LATE_PENDING_CONTROL_BYTES
+                + super::super::LATE_RUST_PROOF_STORAGE
+                + 2 * size_of::<FailedFrameWork>()
+                + 2 * size_of::<BuildInfoHeads>()
+                + size_of::<Option<Box<PrefixLinkMemo>>>()
+                + 2 * size_of::<[u32; 2]>();
             definitions
                 .checked_add(ordinals)?
                 .checked_add(size_of::<Vec<Definition>>())?
@@ -883,7 +946,7 @@ fn phase_scratch(
                 .checked_add(size_of::<[u32; 2]>())?
                 .checked_add(late)?
                 .checked_add(groups.max(files))?
-                .checked_add(pending)
+                .checked_add(controls)
         })
 }
 
@@ -923,6 +986,7 @@ impl CcInfos {
                         [roots + slot.hits[0], children + slot.hits[1]]
                     })
                 }),
+                prefix_link_reuse: self.prefix_link_reuse,
                 frame_work: self.frame_work,
                 failed_frames: self.failed_frames,
                 ..LateIndexWork::default()
@@ -949,6 +1013,7 @@ impl CcInfos {
             let primary = capacity.min(LEGACY_LATE_DEFINITIONS) - self.nodes.len();
             let extra = capacity.saturating_sub(LEGACY_LATE_DEFINITIONS);
             self.admit_definition_fits(primary, extra);
+            self.admit_prefix_links(primary, extra);
             let late = LateDefinitions::new(primary)?;
             let final_late = (extra != 0).then(|| LateDefinitions::new(extra)).transpose()?;
             self.late = Some(late);
@@ -1076,9 +1141,12 @@ impl CcInfos {
             rust_shape_reserved: 0,
             writer_refusal: None,
             definition_fits: None,
+            prefix_links: None,
+            prefix_link_reuse: [0; 2],
             terminal_shape_work: false,
         };
         joint.admit_definition_fits(0, 0);
+        joint.admit_prefix_links(0, 0);
         Ok(joint)
     }
 
@@ -1097,6 +1165,87 @@ impl CcInfos {
                 self.definition_fits = slots.into_boxed_slice().try_into().ok();
             }
         }
+    }
+
+    fn admit_prefix_links(&mut self, primary: usize, final_rows: usize) {
+        let fits = phase_scratch(self.nodes.capacity(), self.ordinals.capacity(), primary, final_rows)
+            .and_then(|bytes| {
+                let existing = usize::from(self.definition_fits.is_some()) * size_of::<DefinitionFits>();
+                bytes.checked_add(existing)?
+                    .checked_add(size_of::<PrefixLinkMemo>())?
+                    .checked_add(size_of::<Option<PrefixLinkProof>>())?
+                    .checked_add(size_of::<Option<PrefixLinkCapture>>())
+            })
+            .is_some_and(|bytes| bytes <= MAX_SCRATCH);
+        if !fits {
+            self.prefix_links = None;
+        } else if self.prefix_links.is_none() {
+            let mut proofs = Vec::new();
+            if proofs.try_reserve_exact(PREFIX_LINK_ENTRIES).is_ok()
+                && proofs.capacity() == PREFIX_LINK_ENTRIES
+            {
+                proofs.resize_with(PREFIX_LINK_ENTRIES, || None);
+                self.prefix_links = proofs.into_boxed_slice().try_into().ok();
+            }
+        }
+    }
+
+    fn start_link_capture(&self, count: usize) -> Option<PrefixLinkCapture> {
+        self.prefix_links.as_ref()?;
+        PrefixLinkCapture::new(count)
+    }
+
+    fn remember_prefix_links(
+        &mut self,
+        key: &PublishedValueIdentity,
+        lane: LinkLane,
+        tag: u16,
+        capture: Option<PrefixLinkCapture>,
+    ) {
+        if let Some(links) = capture
+            && let Some(memo) = &mut self.prefix_links
+        {
+            // Every slot refers to the committed prefix preceding the trial.
+            // This fact owns no trial identity, alias ordinal or writer state.
+            memo[PrefixLinkProof::bucket(key)] = Some(PrefixLinkProof {
+                key: key.clone(),
+                lane,
+                tag,
+                links,
+            });
+        }
+    }
+
+    fn committed_links(
+        &self,
+        key: &PublishedValueIdentity,
+        lane: LinkLane,
+        tag: u16,
+        start: usize,
+    ) -> Option<&[u16]> {
+        let proof = self.prefix_links.as_ref()?[PrefixLinkProof::bucket(key)].as_ref()?;
+        (proof.key == *key
+            && proof.lane == lane
+            && proof.tag == tag
+            && usize::from(proof.links.required_prefix) <= start)
+            .then(|| proof.links.slots())
+    }
+
+    fn use_prefix_link_proof(
+        &mut self,
+        key: &PublishedValueIdentity,
+        lane: LinkLane,
+        tag: u16,
+        start: usize,
+    ) -> Result<bool, &'static str> {
+        let Some(links) = self.committed_links(key, lane, tag, start) else {
+            return Ok(false);
+        };
+        let saved = links.len() as u32 - 1;
+        take_work(&self.work, 1)?;
+        self.prefix_link_reuse[0] += 1;
+        self.prefix_link_reuse[1] += saved;
+        Ok(true)
     }
 
     fn terminal_definition_frontier(&self) -> bool {
@@ -1473,6 +1622,10 @@ impl CcInfos {
     fn admit_from(&mut self, root: &PublishedValueRef, start: usize, tag: u16) -> Admission<Frame> {
         let dep_info = tag == DEP_INFO_FRAME;
         let rust = dep_info || matches!(tag, CRATE_GROUP_FRAME | DIRECT_CRATE_FRAME);
+        let link_lane = LinkLane {
+            rust,
+            extended: self.admits_extended_rust_shapes(),
+        };
         let unsupported = match tag {
             CRATE_GROUP_FRAME => "crate_group_unadmitted_payload",
             DEP_INFO_FRAME => "dep_info_unadmitted_payload",
@@ -1531,7 +1684,22 @@ impl CcInfos {
                             if tag >= RUST_DEP_INFO && !rust {
                                 return Ok(Err(unsupported));
                             }
+                            // Rust provider tags can require additional role
+                            // proof (including CrateGroup member closure).
+                            // Ordinary typed edge rows have no such work.
+                            let cacheable = tag < RUST_DEP_INFO;
+                            if cacheable
+                                && admit!(self.use_prefix_link_proof(key, link_lane, tag, start))
+                            {
+                                index += 1;
+                                continue;
+                            }
                             let edges = arena.edges(range).map_err(|_| INVALID)?;
+                            let mut prefix_links = if cacheable {
+                                self.start_link_capture(edges.len())
+                            } else {
+                                None
+                            };
                             let env_slot = match original.node() {
                                 PublishedNode::Provider(provider) if tag == RUST_CRATE => {
                                     provider.names.field_index("rustc_env")
@@ -1567,6 +1735,7 @@ impl CcInfos {
                                     None,
                                     terminal_child,
                                 ));
+                                PrefixLinkCapture::push(&mut prefix_links, start, child, false);
                                 if tag == RUST_CRATE_GROUP
                                     && !self.ordinals[child as usize].group_members_proved()
                                 {
@@ -1579,15 +1748,26 @@ impl CcInfos {
                                         .insert(child as usize);
                                 }
                             }
+                            self.remember_prefix_links(key, link_lane, tag, prefix_links);
                         }
                         Form::Set(set) => {
-                            for edge in arena.depset_inputs(set).map_err(|_| INVALID)?.iter() {
+                            if admit!(self.use_prefix_link_proof(key, link_lane, DEPSET_LINKS, start)) {
+                                index += 1;
+                                continue;
+                            }
+                            let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
+                            let mut prefix_links = self.start_link_capture(inputs.len());
+                            for edge in inputs.iter() {
                                 let child = arena.resolve(edge.edge()).map_err(|_| INVALID)?;
                                 if populated_dictionary(&child)? {
                                     return Ok(Err(child_role));
                                 }
-                                admit!(self.add(Node::Sealed(child.identity())));
+                                let id = admit!(self.add(Node::Sealed(child.identity())));
+                                PrefixLinkCapture::push(
+                                    &mut prefix_links, start, id, edge.is_transitive(),
+                                );
                             }
+                            self.remember_prefix_links(key, link_lane, DEPSET_LINKS, prefix_links);
                         }
                         Form::Native(node, RUST_SOURCE_TARGET) => {
                             if !rust {
@@ -1652,6 +1832,7 @@ impl CcInfos {
         Ok(Ok(Frame {
             root,
             fresh: start..index,
+            link_lane,
         }))
     }
 
@@ -1712,7 +1893,7 @@ impl CcInfos {
             row.field(1, |value| value.u32(frame.root))?;
             row.field(2, |value| {
                 value.sequence(frame.fresh.len(), |items| {
-                    for index in frame.fresh {
+                    for index in frame.fresh.clone() {
                         let node = self.definition_node(index).expect("admitted definition");
                         let definition = self.ordinals[index];
                         items.item(|value| {
@@ -1726,6 +1907,7 @@ impl CcInfos {
                                         value,
                                         node,
                                         definition,
+                                        &frame,
                                         configurations,
                                         originals,
                                     )
@@ -1751,6 +1933,7 @@ impl CcInfos {
         value: GraphReceiptValue<'_>,
         node: &Node,
         definition: Definition,
+        frame: &Frame,
         configs: &mut ReceiptConfigurations,
         originals: &mut Originals,
     ) -> Written {
@@ -1788,8 +1971,16 @@ impl CcInfos {
                         })
                     }
                     Form::Edges(tag, range, populated) => value.record(tag, |row| {
-                        let edges = arena.edges(range).map_err(|_| INVALID)?;
                         row.field(1, |value| {
+                            if let Some(links) = self.committed_links(key, frame.link_lane, tag, frame.fresh.start) {
+                                return value.sequence(links.len(), |items| {
+                                    for &id in links {
+                                        items.item(|value| value.u32(u32::from(id)))?;
+                                    }
+                                    Ok(())
+                                });
+                            }
+                            let edges = arena.edges(range).map_err(|_| INVALID)?;
                             value.sequence(edges.len(), |items| {
                                 for edge in edges.iter() {
                                     let child = arena.resolve(edge).map_err(|_| INVALID)?;
@@ -1806,7 +1997,6 @@ impl CcInfos {
                         Ok(())
                     }),
                     Form::Set(set) => {
-                        let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
                         write_set(
                             value,
                             6,
@@ -1815,6 +2005,21 @@ impl CcInfos {
                             set.element_type,
                             set.depth,
                             |value| {
+                                if let Some(links) = self.committed_links(
+                                    key, frame.link_lane, DEPSET_LINKS, frame.fresh.start,
+                                ) {
+                                    return value.sequence(links.len(), |items| {
+                                        for &link in links {
+                                            let id = u32::from(link & !TRANSITIVE_LINK);
+                                            let relation = u8::from(link & TRANSITIVE_LINK != 0);
+                                            items.item(|value| {
+                                                value.bytes_parts([&[relation], &id.to_be_bytes()])
+                                            })?;
+                                        }
+                                        Ok(())
+                                    });
+                                }
+                                let inputs = arena.depset_inputs(set).map_err(|_| INVALID)?;
                                 value.sequence(inputs.len(), |items| {
                                     for edge in inputs.iter() {
                                         let child =
@@ -2563,6 +2768,284 @@ fn late_dep_info_reverse_bfs_preserves_exact_shared_definitions_under_pressure()
 }
 
 #[cfg(test)]
+#[test]
+fn committed_prefix_links_keep_order_across_parent_rollback_and_ordinal_reuse() {
+    use std::any::Any;
+    use std::num::NonZeroUsize;
+    use std::sync::Arc;
+
+    use slug_build_api_v2::AnalysisDepsetOccurrence;
+    use slug_build_api_v2::ProviderId;
+    use slug_build_api_v2::published_value::PublishedDepsetInput;
+    use slug_build_api_v2::published_value::PublishedEdge;
+    use slug_build_api_v2::published_value::PublishedNodeId;
+    use slug_build_api_v2::published_value::PublishedOriginalBinding;
+    use slug_build_api_v2::published_value::PublishedProvider;
+    use slug_build_api_v2::published_value::PublishedRootSlot;
+    use slug_build_api_v2::published_value::PublishedValueArena;
+    use slug_build_api_v2::published_value::PublishedValueArenaBuilder;
+    use slug_query_v2::receipt::GraphReceiptLimits;
+    use slug_query_v2::receipt::GraphReceiptVerb;
+
+    #[derive(Debug)]
+    struct Anchored(usize);
+    impl PublishedOriginalBinding for Anchored {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+        fn root_count(&self) -> usize {
+            self.0
+        }
+        fn imported_arenas(&self) -> &[PublishedValueArena] {
+            &[]
+        }
+        fn anchored_occurrence(&self, slot: PublishedRootSlot) -> Option<NonZeroUsize> {
+            NonZeroUsize::new(slot.index() + 1).filter(|index| index.get() <= self.0)
+        }
+    }
+
+    let mut draft = PublishedValueArenaBuilder::new();
+    let none = draft.reserve().unwrap();
+    let none_leaf = draft.none_leaf().unwrap();
+    draft.set_node(none, none_leaf).unwrap();
+    let leaf = |draft: &mut PublishedValueArenaBuilder, text| {
+        let id = draft.reserve().unwrap();
+        let value = draft.string_leaf(text).unwrap();
+        draft.set_node(id, value).unwrap();
+        id
+    };
+    let a = leaf(&mut draft, "a");
+    let b = leaf(&mut draft, "b");
+    let c = leaf(&mut draft, "c");
+    let d = leaf(&mut draft, "d");
+    let set = |draft: &mut PublishedValueArenaBuilder, depth, slots: &[PublishedDepsetInput]| {
+        let id = draft.reserve().unwrap();
+        let element = if slots.is_empty() {
+            AnalysisValueType::Empty
+        } else {
+            AnalysisValueType::String
+        };
+        draft
+            .set_depset(
+                id,
+                DepsetOrder::Default,
+                element,
+                depth,
+                AnalysisDepsetOccurrence::new(),
+                slots,
+            )
+            .unwrap();
+        id
+    };
+    let direct = |id| PublishedDepsetInput::direct(PublishedEdge::Local(id));
+    let transitive = |id| PublishedDepsetInput::transitive(PublishedEdge::Local(id));
+    let a_set = set(&mut draft, 1, &[direct(a)]);
+    let b_set = set(&mut draft, 1, &[direct(b)]);
+    let empty = set(&mut draft, 0, &[]);
+    let shared = set(
+        &mut draft,
+        2,
+        &[transitive(b_set), direct(a), transitive(a_set), direct(a)],
+    );
+    let reordered = set(
+        &mut draft,
+        2,
+        &[transitive(a_set), direct(a), transitive(b_set), direct(a)],
+    );
+    let fresh = set(&mut draft, 1, &[direct(c), direct(d)]);
+    let provider = |draft: &mut PublishedValueArenaBuilder, first, second| {
+        let identity =
+            ProviderIdentity::user(ProviderId::new(PROVIDERS_SOURCE, "DepInfo").unwrap());
+        let (_, names) = schema(&identity).unwrap();
+        let mut slots = [PublishedEdge::Local(empty); 10];
+        slots[0] = PublishedEdge::Local(none);
+        slots[1] = PublishedEdge::Local(first);
+        slots[2] = PublishedEdge::Local(second);
+        let values = draft.append_edges(&slots).unwrap();
+        let id = draft.reserve().unwrap();
+        draft
+            .set_node(
+                id,
+                PublishedNode::Provider(PublishedProvider {
+                    identity: identity.into(),
+                    has_schema: true,
+                    names: names
+                        .iter()
+                        .map(|&name| compact_str::CompactString::from(name))
+                        .collect::<Arc<[_]>>()
+                        .into(),
+                    values,
+                    files_to_run: None,
+                }),
+            )
+            .unwrap();
+        id
+    };
+    let seed = provider(&mut draft, a_set, b_set);
+    let failed = provider(&mut draft, shared, fresh);
+    let replacement = provider(&mut draft, a_set, b_set);
+    let reuse = provider(&mut draft, shared, empty);
+    let swapped = provider(&mut draft, reordered, empty);
+    for index in 0..=swapped.index() {
+        draft
+            .set_original_slot(
+                PublishedNodeId::new(index).unwrap(),
+                PublishedRootSlot::new(index).unwrap(),
+            )
+            .unwrap();
+    }
+    let arena = draft.seal(Arc::new(Anchored(swapped.index() + 1))).unwrap();
+    let key = |node| arena.value(node).unwrap().identity();
+    let lane = LinkLane {
+        rust: true,
+        extended: false,
+    };
+    let mut trial = PrefixLinkCapture::new(2);
+    PrefixLinkCapture::push(&mut trial, 2, 1, false);
+    PrefixLinkCapture::push(&mut trial, 2, 2, true);
+    assert!(trial.is_none());
+
+    let run = |memo: bool| {
+        let mut joint = CcInfos::new().unwrap();
+        assert!(joint.prefix_links.is_some());
+        if !memo {
+            joint.prefix_links = None;
+        }
+        let mut originals = Originals::new().unwrap();
+        let mut writer = GraphReceiptWriter::new(
+            GraphReceiptVerb::Cquery,
+            "committed_prefix_links_test",
+            GraphReceiptLimits::new(8, 8_192, 65_536, 16),
+        )
+        .unwrap();
+        let write = |joint: &mut CcInfos,
+                     originals: &mut Originals,
+                     writer: &mut GraphReceiptWriter,
+                     node: PublishedNodeId| {
+            joint
+                .write_selected(
+                    originals,
+                    writer,
+                    &mut ReceiptConfigurations::default(),
+                    &mut (8_000, 65_000),
+                    (node.index() as u32, 0),
+                    &arena.value(node).unwrap(),
+                )
+                .unwrap()
+        };
+        assert_eq!(write(&mut joint, &mut originals, &mut writer, seed), Ok(()));
+        let start = joint.definition_count();
+        joint.definition_limit = start + 4;
+        let before = writer.finished_usage().unwrap();
+        let original_before = originals.ordinal_checkpoint();
+        assert_eq!(
+            write(&mut joint, &mut originals, &mut writer, failed),
+            Err(DEFINITION_LIMIT)
+        );
+        assert_eq!(joint.definition_count(), start);
+        assert_eq!(writer.finished_usage().unwrap(), before);
+        assert_eq!(originals.ordinal_checkpoint(), original_before);
+        assert!(
+            joint
+                .definition_index(Node::Sealed(key(shared)))
+                .unwrap()
+                .is_none()
+        );
+        if memo {
+            let id = |node| {
+                joint
+                    .definition_index(Node::Sealed(key(node)))
+                    .unwrap()
+                    .unwrap() as u16
+            };
+            assert_eq!(
+                joint.committed_links(&key(shared), lane, DEPSET_LINKS, start),
+                Some(
+                    [
+                        id(b_set) | TRANSITIVE_LINK,
+                        id(a),
+                        id(a_set) | TRANSITIVE_LINK,
+                        id(a)
+                    ]
+                    .as_slice()
+                )
+            );
+            assert!(
+                joint
+                    .committed_links(&key(shared), lane, DEPSET_LINKS, 0)
+                    .is_none()
+            );
+            assert!(
+                joint
+                    .committed_links(&key(reordered), lane, DEPSET_LINKS, start)
+                    .is_none()
+            );
+            assert!(
+                joint
+                    .committed_links(
+                        &key(shared),
+                        LinkLane {
+                            rust: false,
+                            ..lane
+                        },
+                        DEPSET_LINKS,
+                        start
+                    )
+                    .is_none()
+            );
+            assert!(
+                joint
+                    .committed_links(
+                        &key(shared),
+                        LinkLane {
+                            extended: true,
+                            ..lane
+                        },
+                        DEPSET_LINKS,
+                        start
+                    )
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            write(&mut joint, &mut originals, &mut writer, replacement),
+            Ok(())
+        );
+        assert_eq!(
+            joint
+                .definition_index(Node::Sealed(key(replacement)))
+                .unwrap(),
+            Some(start)
+        );
+        assert_eq!(
+            write(&mut joint, &mut originals, &mut writer, reuse),
+            Ok(())
+        );
+        assert_eq!(joint.prefix_link_reuse, if memo { [1, 3] } else { [0, 0] });
+        if memo {
+            let prior = joint.work.replace(0);
+            assert_eq!(
+                joint.use_prefix_link_proof(&key(shared), lane, DEPSET_LINKS, start),
+                Err(WALK_WORK),
+            );
+            joint.work.set(prior);
+            assert_eq!(joint.prefix_link_reuse, [1, 3]);
+        }
+        joint.definition_limit = MAX_NODES;
+        assert_eq!(
+            write(&mut joint, &mut originals, &mut writer, swapped),
+            Ok(())
+        );
+        assert_eq!(joint.prefix_link_reuse, if memo { [1, 3] } else { [0, 0] });
+        (writer.finish().unwrap(), joint.proof_work()[0])
+    };
+
+    let (cached, spent) = run(true);
+    let (uncached, full) = run(false);
+    assert_eq!(cached, uncached);
+    assert_eq!(full - spent, 3);
+}
+
 #[test]
 fn crate_group_member_proofs_reuse_only_exact_definitions_and_survive_parent_rollback() {
     use std::any::Any;

@@ -73,6 +73,7 @@ pub(super) use cc_info::{
 };
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct OriginalOrdinalCheckpoint {
     frozen: usize,
     synthetic: usize,

@@ -80,7 +80,8 @@ const CQUERY_VISITS: usize = 2_000_000;
 const CQUERY_BYTES: usize = 64 << 20;
 // Each exact Rust provider identity occurs at most once per selected node.
 type PendingProofs = [u64; TOPOLOGY_NODES.div_ceil(64)];
-// Two deferred Rust provider kinds plus pending CrateInfo and allocator rows per node.
+// Two deferred Rust provider kinds, allocator rows, and one CrateInfo
+// bitmap reused after the source-target pass.
 const LATE_RUST_PROOF_STORAGE: usize = std::mem::size_of::<[PendingProofs; 4]>();
 const LATE_BUILD_INFO_PROOF_STORAGE: usize = std::mem::size_of::<PendingProofs>();
 const BUILD_INFO_LATE_TAG: u16 = BuildInfoRetry::OrdinalEntries as u16;
@@ -224,10 +225,9 @@ struct TerminalShapes {
     mode: TerminalShapeMode,
 }
 
-const _: () = assert!(
-    std::mem::size_of::<(PendingBuildInfos, TerminalShapes, [usize; 2])>()
-        <= LATE_BUILD_INFO_PROOF_STORAGE
-);
+const LATE_PENDING_CONTROL_BYTES: usize =
+    std::mem::size_of::<(PendingBuildInfos, TerminalShapes, [usize; 2])>();
+const _: () = assert!(LATE_PENDING_CONTROL_BYTES <= LATE_BUILD_INFO_PROOF_STORAGE);
 
 impl TerminalShapes {
     const PER_WORD: usize = u16::BITS as usize / 2;
@@ -605,6 +605,11 @@ impl ProviderOmissions {
                 && (roots != 0 || children != 0)
             {
                 write!(stderr, r#","definition_fit_hits":[{roots},{children}]"#).unwrap();
+            }
+            if let [hits, saved] = index.prefix_link_reuse
+                && hits != 0
+            {
+                write!(stderr, r#","prefix_link_reuse":[{hits},{saved}]"#).unwrap();
             }
             index.write_failed_frames(stderr);
             stderr.push('}');
@@ -2463,7 +2468,7 @@ fn cquery_receipt(
     let mut provider_payloads_unprojected = 0usize;
     let mut sealed_crate_fields = sealed_crate_fields::SealedCrateFields::default();
     // Each selected node has at most one exact CrateInfo provider slot.
-    let mut source_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
+    let mut crate_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
     let mut build_info_pending = PendingBuildInfos::new();
     let terminal_identities = [
         ProviderIdentity::user(
@@ -2686,7 +2691,7 @@ fn cquery_receipt(
                 .map_err(|error| artifact_depsets.registration_failure(error))?;
             if pending_source_targets {
                 let node = index as usize;
-                source_pending[node / 64] |= 1 << (node % 64);
+                crate_pending[node / 64] |= 1 << (node % 64);
                 source_target_fields.pending += 1;
             }
             crate_info_shapes.record(provider);
@@ -2824,7 +2829,7 @@ fn cquery_receipt(
     {
         use sealed_crate_fields::SourceFieldAdmission;
         for (node, analysis) in evaluation.analyses().enumerate() {
-            if source_pending[node / 64] & (1 << (node % 64)) == 0 {
+            if !is_pending(&crate_pending, node) {
                 continue;
             }
             let (slot, (_, provider)) = analysis.providers().iter().enumerate()
@@ -2855,7 +2860,8 @@ fn cquery_receipt(
             }
         }
     }
-    let mut crate_pending = [0u64; TOPOLOGY_NODES.div_ceil(64)];
+    // Reuse the source-target bitmap for whole CrateInfo provider retries.
+    crate_pending.fill(0);
     for (node, analysis) in evaluation.analyses().enumerate() {
         let Some((slot, (_, ProviderValue::Occurrence(provider)))) = analysis
             .providers()
