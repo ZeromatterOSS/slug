@@ -14,17 +14,17 @@ edges, 4,027 action declarations and 385,945 input memberships. The 130
 literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
 binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
 
-Installed O3 Cquery at `3d7d70adb` completes in 1,050.09 s with 2,717 provider
-omissions, down 82 from `13560139a`. DepInfo returns to 811 and BuildInfo falls
-to 126. Of 861 source-target fields, 48 are proved, 810 hit the frozen ordinal
-entry cap and three have unproved shapes.
+Installed O3 Cquery at `7d9d1bc5e` returns the same graph in 1,050.24 s.
+Provider omissions reach 2,719, including 128 BuildInfo, up two. Source-target
+fields remain at 48 proved, 810 frozen-entry refusals and three shape refusals.
+The terminal retry has 21 ordinal slots and zero original work left.
 
-Fresh O3 Aquery at `13560139a` completes in 1,457.99 s with all BuildInfo
-callbacks, 1,073 authored Spawn recipe omissions and eight other action-field
-omissions. Retained Aquery after Cquery at `3d7d70adb` exits at a File body
-decoder reservation, 1,924 bytes short. The supervised scope retires and
-restores the original output root. Finish retained Aquery before the full
-configured and action-field comparison and isolated REAPI fixed point.
+Fresh O3 Aquery at `7d9d1bc5e` returns the same graph in 1,458.83 s with
+1,073 authored recipe omissions and eight C++ action-field omissions. All 126
+sole mapped-depset omissions are Cargo build-script actions. Retained Aquery
+stops at a rooted observation buffer reservation after authorized Execute.
+The scope retires the first daemon before the fresh replay and restores the
+original output root. The full typed and isolated REAPI gates remain open.
 
 The protected O3 self-query returned the exact Slug CLI label. Scoped configured
 Rust comparisons passed on both CLI routes. Protected cold Build produced and
