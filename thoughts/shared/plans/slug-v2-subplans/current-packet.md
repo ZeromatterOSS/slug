@@ -9,22 +9,27 @@ Status: INACTIVE_IMPLEMENTATION_IN_PROGRESS. General production remains Disabled
 Fresh installed O3 Query at `75b8afd10` completes in 878.87 s with complete
 typed coverage. Its 20,773 nodes and 50,299 edges match pinned Bazel 9.2.
 
-At `13560139a`, pinned Bazel matches all 18,013 configured nodes, 68,909
-edges, 4,027 action declarations and 385,945 input memberships. The 130
-literal FileWrite bodies, RepoMappingManifest and selected Rustc crate-root
-binding match. Bazel reproduced Stage 0 exactly from the 319-line parameter.
+At `14481fc58`, pinned Bazel matches 18,024 configured nodes, 68,931 edges,
+4,027 actions, 80,160 generated and status memberships, and 305,807 source
+memberships. The installed Cargo mapper joins its guarded providers at action
+519 through a child occurrence and refuses the reversed pair. At `13560139a`,
+the 130 literal FileWrite bodies, RepoMappingManifest, and selected Rustc
+crate-root binding matched. Bazel reproduced Stage 0 from the 319-line parameter.
 
-Installed O3 Cquery at `07c7db8ad` completes in 1,043.84 s with 2,706 provider
-omissions and 60 of 861 SourceTarget fields. Ordinal resolution uses 21,023
-of 26,871 terminal work units. One rebuild of the populated suffix accounts
-for about 10,750 units. Packed depset occupancy is 2,072.
+Installed O3 Cquery at `14481fc58` completes in 1,051.02 s and proves 92 of 861
+SourceTarget fields, up from 60 at `07c7db8ad`. The remaining 2,706 provider
+omissions include 965 CrateInfo, 815 CcInfo, 811 DepInfo, and 115 BuildInfo.
+There are 950 terminal direct CrateInfo definition-limit attempts. At
+`19f9cbeea`, five O3 controls verify packed terminal buckets and exact work.
 
 Fresh O3 Aquery at `07c7db8ad` completes in 1,453.41 s and commits five exact
 publication roots. It reports 1,073 authored recipe omissions and eight C++
 action-field omissions. Cargo build scripts account for all 126 sole mapped
-depset omissions. Retained Aquery reaches finalization verification with
-93,696 bytes free against a 96,316-byte reservation. The supervised run
-restores the output root. Whole typed and isolated REAPI gates remain open.
+depset omissions. At `14481fc58`, retained Aquery stops at Archive backing
+verification with 91,837 bytes free against a 96,164-byte reservation.
+`892318294` validates the metadata-sized quote through the native Archive
+successor and pre-ACK refusal. `9b6650fff` contains legacy archives in the
+supervised temporary parent. Whole typed and isolated REAPI gates remain open.
 
 Fourteen focused O3 checks pass at `065fc2752`. The installed first-Archive
 fixture publishes and replays a complete successor with 86,529 bytes free
