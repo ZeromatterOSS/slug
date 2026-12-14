@@ -110,21 +110,31 @@ def verified_elf(path, expected):
     if path.resolve(strict=True) != path:
         raise ValueError("expected a canonical regular executable path")
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd, "rb") as stream:
+    with os.fdopen(fd, "rb", buffering=0) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
             raise ValueError("expected a regular executable")
         if info.st_size != size:
             raise ValueError("executable size differs from its reviewed receipt")
-        _elf_header(stream.read(20))
-        stream.seek(0)
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        header = stream.read(20)
+        _elf_header(header)
+        digest = hashlib.sha256(header)
+        left = size - len(header)
+        while left:
+            block = stream.read(min(left, 1 << 20))
+            if not block:
+                raise ValueError("executable shrank while checking its receipt")
+            digest.update(block)
+            left -= len(block)
+        if stream.read(1):
+            raise ValueError("executable grew while checking its receipt")
         end = os.fstat(stream.fileno())
-    if digest != expected_hash or (
-        info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode
-    ) != (
-        end.st_mtime_ns, end.st_ctime_ns, end.st_size, end.st_mode
-    ) or identity(path.lstat()) != identity(info):
+
+    def stamp(info):
+        return (*identity(info), info.st_mtime_ns, info.st_ctime_ns, info.st_size, info.st_mode)
+
+    if (digest.hexdigest() != expected_hash or stamp(end) != stamp(info)
+            or stamp(path.lstat()) != stamp(info)):
         raise ValueError("executable bytes or identity differ from the receipt")
     return identity(info), stat.S_IMODE(info.st_mode)
 
@@ -726,6 +736,8 @@ def run_stages(
     for number in (1,) if single_stage else (1, 2):
         name = f"stage{number}"
         launch_identity, launch_mode = verified_elf(binary, expected)
+        if number == 2 and (launch_identity, launch_mode) != first_image:
+            raise RuntimeError("Stage 2 launch image identity or mode differs from Stage 1 publication")
         graph_abort = None
         # The daemon may still own the remote request after the client dies.
         # Retire it under custody before starting another independent stage.
@@ -858,8 +870,6 @@ def run_stages(
                     report("public_bootstrap_action_component_comparison",
                            **action_component_comparison)
                 _check_stage_boundary(active, stage_identity[name], daemon, generation)
-                if verified_elf(published, receipt["digest"])[0] != image:
-                    raise RuntimeError("Stage 2 publication changed before the retained replay")
                 cold_matches = {
                     "action_order": actions == first_actions,
                     "producer_order": producers == first_producers,
@@ -892,6 +902,8 @@ def run_stages(
                     break
             if number == 2 or single_stage:
                 report("public_bootstrap_warm_build_started", stage=name, **cold_digests)
+                if verified_elf(published, receipt["digest"]) != (image, output["mode"]):
+                    raise RuntimeError("publication identity or mode changed before the retained replay")
                 _clear_stage_publication(active, stage_identity[name], scratch)
                 completed, warm_seconds = run_build()
                 _require_completed_warm_build(completed)
@@ -1014,8 +1026,9 @@ def run_stages(
             if identity(parked.stat()) != stage_identity[name]:
                 raise RuntimeError("Stage 1 output was not parked with its original identity")
             binary, expected = parked / published.relative_to(active), receipt["digest"]
-            if verified_elf(binary, expected)[0] != image:
-                raise RuntimeError("parked Stage 1 executable differs from its public Build receipt")
+            first_image = (image, output["mode"])
+            if verified_elf(binary, expected) != first_image:
+                raise RuntimeError("parked Stage 1 executable identity or mode differs from its public Build receipt")
             first_actions = actions
             first_producers = producers
             first_producer_outputs = producer_outputs

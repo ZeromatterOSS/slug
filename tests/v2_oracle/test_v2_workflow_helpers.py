@@ -965,6 +965,12 @@ class PublicBootstrapTest(unittest.TestCase):
             self.assertEqual([call.args[0][0] for call in run.call_args_list], verbs)
             self.assertEqual(result["cquery"]["typed"]["coverage"]["provider_payloads_unprojected"], 1)
 
+    def test_bootstrap_prevents_launch_and_replay_after_same_inode_mode_drift(self):
+        for mode in ("parked_mode", "launch_mode", "prewarm_mode"):
+            with self.subTest(mode=mode):
+                self._check_bootstrap_warm_retry(mode, qualify=True)
+        self._check_bootstrap_warm_retry("prewarm_single_mode", warm_republish_only=True)
+
     def _check_bootstrap_warm_retry(
         self, mode, *, cold_identical=True, parameter_placement_identical=True,
         retained_probe=False, warm_republish_only=False, directory_witness=None,
@@ -1030,7 +1036,7 @@ class PublicBootstrapTest(unittest.TestCase):
             )
             output = {
                 "producer": 1, "manifest_sha256": "manifest", "digest": "executable",
-                "path": "bazel-out/fixture/bin/app/slug_cli_v2/slug",
+                "path": "bazel-out/fixture/bin/app/slug_cli_v2/slug", "mode": 0o555,
             }
             cold = ["first", "second"]
             second = cold if cold_identical else list(reversed(cold))
@@ -1147,10 +1153,24 @@ class PublicBootstrapTest(unittest.TestCase):
             }})
             if directory_witness == "comparison_error":
                 directory_compare.return_value["selected_rustc"] = {"error": "compare unavailable"}
+            parked_checks = 0
+
+            def elf_image(path, _digest):
+                nonlocal parked_checks
+                if path == root / "stage1-outputs" / "slug":
+                    parked_checks += 1
+                    if (mode == "parked_mode" and parked_checks == 1
+                            or mode == "launch_mode" and parked_checks == 2):
+                        return image, 0o500
+                if (mode == "prewarm_mode" and path == root / "stage2" / "slug"
+                        or mode == "prewarm_single_mode" and path == root / "stage1" / "slug"):
+                    return image, 0o500
+                return image, 0o555
+
             with mock.patch.multiple(
                 public_bootstrap,
                 profile_flags=mock.Mock(return_value=([], "profile", "worker")),
-                verified_elf=mock.Mock(return_value=(image, 0o555)),
+                verified_elf=mock.Mock(side_effect=elf_image),
                 _stage_with_native_store=stage,
                 start_nativelink=mock.Mock(return_value=SimpleNamespace(root=root, endpoint="local")),
                 stop_nativelink=mock.Mock(),
@@ -1174,6 +1194,16 @@ class PublicBootstrapTest(unittest.TestCase):
                 elif mode in ("disconnect", "unsafe_reset"):
                     with self.assertRaisesRegex(RuntimeError, "completed daemon|output custody"):
                         public_bootstrap.run_stages(custody, options)
+                elif mode in ("parked_mode", "launch_mode", "prewarm_mode", "prewarm_single_mode"):
+                    with self.assertRaisesRegex(RuntimeError, "identity or mode"):
+                        public_bootstrap.run_stages(
+                            custody, options, qualify=qualify, warm_republish_only=warm_republish_only,
+                        )
+                    cold_runs = 2 if mode == "prewarm_mode" else 1
+                    self.assertEqual(capture.call_count, cold_runs)
+                    self.assertEqual(public_bootstrap.stop_nativelink.call_count, cold_runs)
+                    reset.assert_not_called()
+                    return
                 else:
                     report = public_bootstrap.run_stages(
                         custody, options, retained_probe=retained_probe,
